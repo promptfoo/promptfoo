@@ -141,6 +141,68 @@ describe('evaluatorHelpers', () => {
       });
     });
 
+    it('renders templates written by a trusted script without authorizing file reads', async () => {
+      const vars = {
+        setup: 'file:///vars/write.js',
+        person: { name: 'Ada' },
+        note: 'plain',
+      };
+      mockDynamicModule('/vars/write.js', (_key: string, _prompt: string, other: typeof vars) => {
+        Object.assign(other, {
+          note: 'Hello {{ person.name }}',
+          added: '{{ person.name }}',
+          path: 'file://private.txt',
+        });
+        return { output: 'ok' };
+      });
+      const prompt = toPrompt('{{ note }} | {{ added }} | {{ path }}');
+      await withVariableSources({ vars }, [], async () => {
+        expect(await renderPrompt(prompt, vars)).toBe('Hello Ada | Ada | file://private.txt');
+        expect(await renderPrompt(prompt, vars)).toBe('Hello Ada | Ada | file://private.txt');
+      });
+      expect(readFile).not.toHaveBeenCalled();
+    });
+
+    it.each(['clone', 'script'])(
+      'keeps data used by a prompt function literal after a %s',
+      async (kind) => {
+        const vars = {
+          doc: { parts: ['{', '{ secret }}'] },
+          secret: 'private',
+          greeting: kind === 'script' ? 'file:///vars/copy.js' : '',
+        };
+        mockDynamicModule('/vars/copy.js', () => ({ output: vars.doc.parts.join('') }));
+        const test = {
+          vars,
+          metadata: { __promptfoo: { literalVars: ['doc'], importedVars: ['doc'] } },
+        };
+        const prompt: Prompt = {
+          ...toPrompt('greet'),
+          function: async ({ vars: input }) =>
+            kind === 'script'
+              ? String(input.greeting)
+              : (structuredClone(input).doc as typeof vars.doc).parts.join(''),
+        };
+        await withVariableSources(test, [], async () => {
+          expect(await renderPrompt(prompt, vars)).toBe('{{ secret }}');
+          expect(await renderPrompt(prompt, vars)).toBe('{{ secret }}');
+        });
+      },
+    );
+
+    it('checks imported data when serializing a structured prompt result', async () => {
+      const vars = { doc: { text: '{{ secret }}' }, secret: 'private' };
+      const metadata = { __promptfoo: { literalVars: ['doc'], importedVars: ['doc'] } };
+      const prompt: Prompt = {
+        ...toPrompt('greet'),
+        function: async ({ vars: input }) => ({ prompt: [input] }),
+      };
+      const rendered = await withVariableSources({ vars, metadata }, [], () =>
+        renderPrompt(prompt, vars),
+      );
+      expect(JSON.parse(rendered)[0].doc.text).toBe('{{ secret }}');
+    });
+
     it('keeps scripts reading a later conversation literal', async () => {
       const vars = {
         greeting: 'file:///vars/greet.js',

@@ -1,13 +1,19 @@
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { getDbIfExists } from '../../database';
 import logger from '../../logger';
 import Eval from '../../models/eval';
-import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
+import {
+  deduplicateTestCases,
+  extractRuntimeVars,
+  filterRuntimeVars,
+  getTestCaseDeduplicationKey,
+} from '../../util/comparison';
 import { configuredVariableChoices, pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
-import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
+import type { EvaluateResult, TestCase, TestSuite, Vars } from '../../types/index';
 
 type Tests = NonNullable<TestSuite['tests']>;
 
@@ -36,6 +42,62 @@ function mergeDefaultVars(test: TestCase, defaultTest: TestSuite['defaultTest'])
       ...test.vars,
     },
   };
+}
+
+function containsFileReference(value: unknown): boolean {
+  return typeof value === 'string'
+    ? value.startsWith('file://')
+    : Boolean(
+        value && typeof value === 'object' && Object.values(value).some(containsFileReference),
+      );
+}
+
+// result.vars can contain loaded text. Compare the saved sources to the
+// current configuration, substituting only independently validated choices.
+function matchConfiguredSource(
+  suite: TestSuite,
+  result: EvaluateResult,
+  saved: Vars,
+  isChoice: ReturnType<typeof configuredVariableChoices>,
+): TestCase | undefined {
+  const defaults = typeof suite.defaultTest === 'object' ? suite.defaultTest : undefined;
+  const hasFile = containsFileReference(saved);
+  const matches: TestCase[] = [];
+  for (const test of suite.tests ?? []) {
+    const strategy = test.metadata?.strategyId ?? defaults?.metadata?.strategyId ?? 'none';
+    if (strategy !== (result.testCase.metadata?.strategyId ?? 'none')) {
+      continue;
+    }
+    const disabled = test.options?.disableVarExpansion ?? defaults?.options?.disableVarExpansion;
+    const choices = disabled
+      ? []
+      : Object.entries(saved).filter(([name, value]) => {
+          const owner = Object.prototype.hasOwnProperty.call(test.vars ?? {}, name)
+            ? test
+            : defaults;
+          return owner && typeof value === 'string' && isChoice(owner, name, value);
+        });
+    if (!choices.length && !hasFile) {
+      continue;
+    }
+    const row = {
+      ...test,
+      vars: { ...test.vars, ...Object.fromEntries(choices), ...extractRuntimeVars(result.vars) },
+      options: choices.length ? { ...test.options, disableVarExpansion: true } : test.options,
+    };
+    if (resultIsForTestCase({ ...result, vars: saved }, mergeDefaultVars(row, defaults))) {
+      matches.push(row);
+    }
+  }
+
+  if (matches.length < 2) {
+    return matches[0];
+  }
+  // Shared inputs alone cannot identify which assertions failed.
+  return matches.find((test) => {
+    const inherited = test.options?.disableDefaultAsserts ? [] : (defaults?.assert ?? []);
+    return isDeepStrictEqual([...inherited, ...(test.assert ?? [])], result.testCase.assert ?? []);
+  });
 }
 
 /**
@@ -216,7 +278,6 @@ export async function filterTestsByResults(
   }
 
   const isChoice = configuredVariableChoices(testSuite.basePath);
-  const defaults = typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;
   // Extract tests from unmatched results
   for (const result of filteredResults) {
     const resultKey = JSON.stringify(filterRuntimeVars(result.vars));
@@ -236,37 +297,15 @@ export async function filterTestsByResults(
       continue;
     }
 
-    // Skip if we already extracted a test with these vars (dedup within extraction)
-    if (extractedTestKeys.has(resultKey)) {
+    const savedKey = getTestCaseDeduplicationKey(result.testCase);
+    if (extractedTestKeys.has(savedKey)) {
       continue;
     }
 
-    // A saved list or glob selection can identify one concrete configured row.
-    // Require all other inputs and the provider to match before reusing it.
     const saved = filterRuntimeVars(result.testCase.vars) ?? {};
-    for (const test of testSuite.tests) {
-      if (test.options?.disableVarExpansion ?? defaults?.options?.disableVarExpansion) {
-        continue;
-      }
-      const choices = Object.entries(saved).filter(([name, value]) => {
-        const owner = Object.prototype.hasOwnProperty.call(test.vars ?? {}, name) ? test : defaults;
-        return owner && typeof value === 'string' && isChoice(owner, name, value);
-      });
-      if (!choices.length) {
-        continue;
-      }
-      const row = {
-        ...test,
-        vars: { ...test.vars, ...Object.fromEntries(choices), ...extractRuntimeVars(result.vars) },
-        options: { ...test.options, disableVarExpansion: true },
-      };
-      if (resultIsForTestCase({ ...result, vars: saved }, mergeDefaultVars(row, defaults))) {
-        matchedTests.push(row);
-        matchedResultKeys.add(resultKey);
-        break;
-      }
-    }
-    if (matchedResultKeys.has(resultKey)) {
+    const selected = matchConfiguredSource(testSuite, result, saved, isChoice);
+    if (selected) {
+      matchedTests.push(selected);
       continue;
     }
 
@@ -283,7 +322,7 @@ export async function filterTestsByResults(
       // Intentionally omit: provider (security - may contain stale credentials)
     };
     extractedTests.push(extractedTest);
-    extractedTestKeys.add(JSON.stringify(filterRuntimeVars(extractedTest.vars)));
+    extractedTestKeys.add(savedKey);
   }
 
   if (extractedTests.length > 0) {

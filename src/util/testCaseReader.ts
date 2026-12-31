@@ -79,32 +79,34 @@ function markImportedVars(test: TestCase, names: Set<string>): void {
       __promptfoo: {
         ...test.metadata?.__promptfoo,
         literalVars: [...(getLiteralVarNames(test) ?? []), ...names],
+        importedVars: [...names],
       },
     };
   }
 }
 
-// A variable imported from a file is data. Only new directives introduced by
-// decoding need protection. Keep authored templates and normal lists usable.
-function introducesSource(value: unknown, original: unknown): boolean {
+// Track decoded structures at the file boundary. A transform can join
+// fragments or parse another layer of JSON. Direct text templates and
+// authored lists remain usable.
+function containsImportedData(value: unknown, original: unknown): boolean {
   if (value === original) {
     return false;
   }
-  if (typeof value === 'string') {
-    // Directly configured text files can contain templates. Strings found
-    // inside their decoded JSON or YAML data are never new instructions.
-    const text = value.trimStart();
+  if (typeof original === 'string' && original.startsWith('file://')) {
     return (
-      text.startsWith('file://') ||
-      text.startsWith('package:') ||
-      (original === undefined && /\{[{%#]/.test(text))
+      typeof value !== 'string' ||
+      /\.(?:json|ya?ml)$/i.test(original) ||
+      /^(?:file:\/\/|package:)/.test(value.trimStart())
     );
   }
   if (!value || typeof value !== 'object') {
     return false;
   }
+  if (getLiteralVarNames(value, 'inputVars')?.length || getLiteralVarNames(value)?.length) {
+    return true;
+  }
   return Object.entries(value).some(([key, child]) =>
-    introducesSource(child, ownField(original, key)),
+    containsImportedData(child, ownField(original, key)),
   );
 }
 
@@ -135,7 +137,7 @@ export async function readTestFiles(
             : maybeLoadConfigFromExternalFile(input);
         // A later vars file can replace a previously imported field.
         imported?.delete(name);
-        if (imported && introducesSource(value, input)) {
+        if (imported && containsImportedData(value, input)) {
           imported.add(name);
         }
         Object.defineProperty(ret, name, {
@@ -348,7 +350,7 @@ function csvRowsToTestCases(rows: CsvRow[], originals?: CsvRow[]): TestCase[] {
         const name = key.trim();
         if (
           Object.prototype.hasOwnProperty.call(test.vars, name) &&
-          introducesSource(value, ownField(originals[idx], key))
+          containsImportedData(value, ownField(originals[idx], key))
         ) {
           imported.add(name);
         }

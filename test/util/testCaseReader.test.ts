@@ -451,6 +451,87 @@ describe('structured test files', () => {
     ]);
   });
 
+  it.each(['vars', 'flat'])(
+    'keeps structured %s imports literal after parsing and joining',
+    async (kind) => {
+      await runDbMigrations();
+      const marker = 'file://' + write('marker.txt', 'private');
+      write(
+        'input.json',
+        JSON.stringify({
+          data: JSON.stringify({ content: marker }),
+          source: ['fil', marker.slice(3)],
+          parts: ['{', '{ secret }}'],
+        }),
+      );
+      write('vars.yaml', 'doc: file://input.json');
+      write('rows.yaml', '- doc: file://input.json');
+      const tests =
+        kind === 'vars'
+          ? [await readTest({ vars: 'vars.yaml' }, base)]
+          : await readTests({ path: 'rows.yaml' }, base);
+      const record = await evaluateSuite({
+        providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+        prompts: [toPrompt('{{ context.content }} | {{ nested.path }} | {{ nested.text }}')],
+        defaultTest: {
+          vars: { secret: 'hidden' },
+          options: {
+            transformVars: `return {
+              context: JSON.parse(vars.doc.data),
+              nested: { path: vars.doc.source.join(''), text: vars.doc.parts.join('') }
+            }`,
+          },
+        },
+        tests,
+      });
+      expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+        marker + ' | ' + marker + ' | {{ secret }}',
+      );
+    },
+  );
+
+  it('renders a configured prompt beside an unused structured import', async () => {
+    await runDbMigrations();
+    write('input.json', '{"body":"inert"}');
+    write('vars.yaml', 'doc: file://input.json\nname: Ada');
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [
+        {
+          ...toPrompt('greet'),
+          function: async () => ({ prompt: 'Hello {{ name }}', config: { temperature: 0 } }),
+        },
+      ],
+      defaultTest: await readTest({ vars: 'vars.yaml' }, base),
+      tests: [{}, await readTest({ vars: 'vars.yaml' }, base)],
+    });
+    expect((await record.toEvaluateSummary()).results.map((row) => row.response?.output)).toEqual([
+      'Hello Ada',
+      'Hello Ada',
+    ]);
+  });
+
+  it('preserves nested inputVars marked as literal in a vars file', async () => {
+    await runDbMigrations();
+    const marker = 'file://' + write('marker.txt', 'private');
+    write(
+      'protected-row.yaml',
+      JSON.stringify({
+        doc: { inputVars: { text: marker }, __promptfoo: { literalVars: ['text'] } },
+        name: 'Ada',
+        greeting: 'Hello {{ name }}',
+      }),
+    );
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ greeting }} | {{ doc.inputVars.text }}')],
+      tests: [await readTest({ vars: 'protected-row.yaml' }, base)],
+    });
+    expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+      'Hello Ada | ' + marker,
+    );
+  });
+
   it('keeps a normalized path in imported data literal', async () => {
     await runDbMigrations();
     const marker = 'file://' + write('marker.txt', 'private');
