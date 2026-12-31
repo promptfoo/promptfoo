@@ -243,11 +243,27 @@ function isExportObject(value: unknown): value is Record<string, unknown> {
 
 // Only graders opt into binding. Keep each value with the object it came from,
 // and never fetch a default getter again to discover the receiver.
-function selectGrader(namespace: Record<string, unknown>, name?: string) {
+function selectGrader(namespace: Record<string, unknown>, url: URL, name?: string) {
   const owner = namespace.default;
   if (!isExportObject(owner)) {
     // A CommonJS thenable may already have resolved to the grader during import.
     return name ? namespace[name] : (owner ?? namespace);
+  }
+
+  // Keep explicit named exports standalone even when a default object
+  // references them. Node also synthesizes names for CommonJS methods, so
+  // check the original wrapper when a loader has unwrapped its default.
+  function selectNamed(receiver: Record<string, unknown>, value: unknown) {
+    if (name && name !== 'default' && typeof value === 'function') {
+      const loader = createRequire(url);
+      const cached = loader.cache[loader.resolve(fileURLToPath(url))];
+      const named = cached ? cached.exports : namespace;
+      const explicit = cached ? named?.__esModule === true : isModuleNamespaceObject(namespace);
+      if (explicit && named !== receiver && named[name] === value) {
+        return value;
+      }
+    }
+    return bindGraderMethod(receiver, value);
   }
 
   const nested = owner.default;
@@ -261,12 +277,12 @@ function selectGrader(namespace: Record<string, unknown>, name?: string) {
     if (isExportObject(nested)) {
       const value = nested[name];
       if (value !== undefined) {
-        return bindGraderMethod(nested, value);
+        return selectNamed(nested, value);
       }
     }
     if (name !== 'default') {
       const sibling = Object.prototype.hasOwnProperty.call(owner, name) ? owner[name] : undefined;
-      return bindGraderMethod(owner, sibling) ?? namespace[name];
+      return selectNamed(owner, sibling) ?? namespace[name];
     }
   }
 
@@ -277,7 +293,7 @@ function selectGrader(namespace: Record<string, unknown>, name?: string) {
     return bindGraderMethod(owner, nested);
   }
   const value = owner[name];
-  return value === undefined ? namespace[name] : bindGraderMethod(owner, value);
+  return value === undefined ? namespace[name] : selectNamed(owner, value);
 }
 
 /**
@@ -309,7 +325,7 @@ export async function importModule(
       `Successfully imported module: ${JSON.stringify({ resolvedPath, moduleId: modulePath })}`,
     );
     if (bindToModule) {
-      return selectGrader(importedModule, functionName);
+      return selectGrader(importedModule, resolvedPath, functionName);
     }
 
     const mod = importedModule?.default?.default || importedModule?.default || importedModule;

@@ -211,9 +211,21 @@ describe('JavaScript file graders with the real module loader', () => {
       path.join(directory, 'barrel.mjs'),
       "export * as default from './grader.mjs';",
     );
+    fs.writeFileSync(
+      path.join(directory, 'dual.mjs'),
+      'export function grade() { return this === undefined; } export default { grade };',
+    );
+    fs.writeFileSync(
+      path.join(directory, 'method.cjs'),
+      "exports.expected = 'hello'; exports.grade = function() { return this.expected === 'hello'; };",
+    );
     const standalone = "'use strict'; function grade() { return this === undefined; }";
     const wrapper = "Object.defineProperty(exports, '__esModule', { value: true });";
     for (const ext of ['js', 'cjs']) {
+      fs.writeFileSync(
+        path.join(directory, `dual.${ext}`),
+        `${standalone} ${wrapper} exports.grade = grade; exports.default = { grade };`,
+      );
       for (const name of ['grade', 'default']) {
         fs.writeFileSync(
           path.join(directory, `${name}.${ext}`),
@@ -239,7 +251,10 @@ describe('JavaScript file graders with the real module loader', () => {
          }
        }
        await check('barrel.mjs', [undefined, 'default', 'grade']);
+       await check('dual.mjs', ['grade']);
+       await check('method.cjs', ['grade']);
        for (const ext of ['js', 'cjs']) {
+         await check('dual.' + ext, ['grade']);
          await check('grade.' + ext, ['grade']);
          await check('default.' + ext, [undefined, 'default']);
          await check('alias.' + ext, [undefined, 'default']);
