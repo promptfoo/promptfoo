@@ -803,6 +803,31 @@ describe('local and persisted grades', () => {
     expect(writes()).toEqual([]);
   });
 
+  it('keeps ratings separate when a comparison result appears in two columns', async () => {
+    settings.setState({ inComparisonMode: true, comparisonEvalIds: ['other', 'other'] });
+    const comparison = { ...output, id: 'other', text: 'Comparison' };
+    const data = {
+      head: { ...head, prompts: [prompt, prompt, prompt] },
+      body: [{ ...row, outputs: [output, comparison, { ...comparison }] }],
+    };
+    const view = renderTable(data);
+    await userEvent.click(screen.getAllByRole('button', { name: bad })[1]);
+    view.unmount();
+    const files = captureDownloads();
+    request.mockResolvedValueOnce(Response.json(data));
+    renderWithProviders(
+      <ToastProvider>
+        <DownloadDialog open onClose={() => {}} />
+      </ToastProvider>,
+    );
+    await userEvent.click(button('DPO JSON'));
+    expect(pages().at(-1)?.getAll('comparisonEvalIds')).toEqual(['other', 'other']);
+    expect(JSON.parse(await files[0].blob!.text())[0]).toMatchObject({
+      chosen: ['First answer', 'Comparison'],
+      rejected: ['Comparison'],
+    });
+  });
+
   it.each(['comparison', 'pending', 'failed'])(
     'exports the visible %s rating across pages',
     async (mode) => {

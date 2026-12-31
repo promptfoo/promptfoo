@@ -186,28 +186,27 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
     setLoadingTable(true);
     try {
       // Snapshot before fetching: a pending save may finish while the export is in flight.
+      // The same comparison can appear twice. Ratings belong to the individual column.
       const edits = new Map(
-        table.body
-          .flatMap((row) => row.outputs)
-          .filter((output) => unsavedRatings.has(output))
-          .map((output) => [output.id, output]),
+        table.body.map(({ testIdx, outputs }) => [
+          testIdx,
+          outputs.map((output) => (unsavedRatings.has(output) ? output : null)),
+        ]),
       );
       const response = await callApi(`/eval/${evalId}/table?${params}`);
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
       const fullTable: EvaluateTable = await response.json();
-      if (edits.size) {
-        for (const row of fullTable.body) {
-          for (const output of row.outputs) {
-            const edit = output && edits.get(output.id);
-            if (edit) {
-              output.pass = edit.pass;
-              output.score = edit.score;
-              output.gradingResult = edit.gradingResult;
-            }
+      for (const row of fullTable.body) {
+        edits.get(row.testIdx)?.forEach((edit, index) => {
+          const output = row.outputs[index];
+          if (edit && output && edit.id === output.id) {
+            output.pass = edit.pass;
+            output.score = edit.score;
+            output.gradingResult = edit.gradingResult;
           }
-        }
+        });
       }
       save(fullTable);
     } catch (error) {
