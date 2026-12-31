@@ -12,9 +12,11 @@ import { sha256 } from '../util/createHash';
 import { omitEvalRuntimeVars } from '../util/evalRuntimeVars';
 import { pathExists } from '../util/file';
 import { safeJsonStringify } from '../util/json';
+import { isSecretEnvVarName, looksLikeSecret, sanitizeUrl } from '../util/sanitizer';
 import { parseProviderScript } from './scriptBasedProvider';
 import { sanitizeScriptContext } from './scriptContext';
 import { buildScriptArgs } from './scriptResult';
+import { shouldBustProviderCache } from './shared';
 
 import type {
   ApiProvider,
@@ -30,6 +32,32 @@ const execFileAsync = util.promisify(execFile);
 
 interface GolangProviderConfig {
   goExecutable?: string;
+}
+
+// A Go map has no key order. Keep arrays ordered and bypass the cache entirely
+// if the script can see credentials, including those in provider options.
+function getScriptCacheKey(fileHash: string, inputs: unknown[]): string | undefined {
+  let sensitive = false;
+  const json = JSON.stringify(inputs, (key, value: unknown) => {
+    if (
+      isSecretEnvVarName(key) ||
+      key.toLowerCase() === 'headers' ||
+      (typeof value === 'string' &&
+        (looksLikeSecret(value) ||
+          ((value.includes('://') || value.includes('?') || value.includes('#')) &&
+            sanitizeUrl(value) !== value)))
+    ) {
+      sensitive = true;
+      return undefined;
+    }
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      return Object.fromEntries(
+        Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+      );
+    }
+    return value;
+  });
+  return sensitive ? undefined : `golang:${fileHash}:${sha256(json)}`;
 }
 
 export class GolangProvider implements ApiProvider {
@@ -93,15 +121,27 @@ export class GolangProvider implements ApiProvider {
       vars && typeof vars === 'object' && !Array.isArray(vars)
         ? omitEvalRuntimeVars(vars as Record<string, unknown>)
         : vars;
-    const cacheKey = usesCustomSerialization
-      ? undefined
-      : `golang:${this.scriptPath}:${apiType}:${fileHash}:${prompt}:${JSON.stringify(
-          this.options,
-        )}:${JSON.stringify(cacheVars)}`;
+    // Tests with identical prompts and vars can differ in options or metadata visible to Go.
+    // Keep that context in the key without storing its contents as plaintext.
+    const cacheContext =
+      scriptContext && typeof scriptContext === 'object'
+        ? { ...scriptContext, vars: cacheVars, evaluationId: undefined, testIdx: undefined }
+        : scriptContext;
+    const cacheKey =
+      usesCustomSerialization || shouldBustProviderCache(context) || !isCacheEnabled()
+        ? undefined
+        : getScriptCacheKey(fileHash, [
+            this.scriptPath,
+            this.functionName,
+            apiType,
+            prompt,
+            this.options,
+            cacheContext,
+          ]);
     const cache = await getCache();
     let cachedResult;
 
-    if (cacheKey !== undefined && isCacheEnabled()) {
+    if (cacheKey !== undefined) {
       cachedResult = (await cache.get(cacheKey)) as string;
     }
 
@@ -214,7 +254,7 @@ export class GolangProvider implements ApiProvider {
         abortSignal?.throwIfAborted();
         const result = JSON.parse(stdout);
 
-        if (cacheKey !== undefined && isCacheEnabled() && !('error' in result)) {
+        if (cacheKey !== undefined && !('error' in result)) {
           await cache.set(cacheKey, JSON.stringify(result));
         }
         return result;

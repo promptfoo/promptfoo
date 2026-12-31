@@ -198,10 +198,13 @@ describe('GolangProvider', () => {
 
   it('bypasses a stored response when disabled and replaces it after the source changes', async () => {
     const script = path.join(directory, 'main.go');
+    // Old keys omitted the function name and could replay another entry point.
     const relative = path.relative(process.cwd(), script);
-    // Key and JSON previously stored for a script containing exactly "package main".
-    const key = `golang:${relative}:call_api:512843855fcc92a51c810b1b58e0731c01eac9a6a23c157bfa02aad71edffbe7:hello:{"config":{}}:undefined`;
-    await getCache().set(key, '{"output":"stored"}');
+    const legacy = `golang:${relative}:call_api:512843855fcc92a51c810b1b58e0731c01eac9a6a23c157bfa02aad71edffbe7:hello:{"config":{}}:undefined`;
+    await getCache().set(legacy, '{"output":"other function"}');
+    stdout = '{"output":"stored"}';
+    expect(await provider.callApi('hello')).toEqual({ output: 'stored' });
+    stdout = '{"output":"answer"}';
     const read = vi.spyOn(getCache(), 'get');
     expect(await withCacheEnabled(false, () => provider.callApi('hello'))).toEqual({
       output: 'answer',
@@ -244,6 +247,34 @@ describe('GolangProvider', () => {
     expect(rerun.cached).toBe(true);
     expect(repeat.cached).toBeFalsy();
     expect(otherInput.cached).toBeFalsy();
+  });
+
+  it('distinguishes script inputs when a filtered rerun moves a test', async () => {
+    const call = (testIdx: number, tenant: string, temperature: number) =>
+      provider.callApi('hello', {
+        prompt: { raw: 'hello', label: 'test', config: { temperature } },
+        test: { metadata: { tenant } },
+        vars: { __evalId: `eval-${testIdx}` },
+        evaluationId: `eval-${testIdx}`,
+        testIdx,
+      });
+    expect((await call(0, 'red', 0)).cached).toBeFalsy();
+    expect((await call(1, 'blue', 0)).cached).toBeFalsy();
+    expect((await call(2, 'red', 1)).cached).toBeFalsy();
+    expect((await call(3, 'red', 0)).cached).toBe(true);
+  });
+
+  it('ignores map order but never caches credentials or forced refreshes', async () => {
+    const prompt = { raw: 'hello', label: 'test' };
+    await provider.callApi('hello', { prompt, vars: { a: 1, b: 2 } });
+    expect((await provider.callApi('hello', { prompt, vars: { b: 2, a: 1 } })).cached).toBe(true);
+    const read = vi.spyOn(getCache(), 'get');
+    const write = vi.spyOn(getCache(), 'set');
+    await provider.callApi('hello', { prompt, vars: { apiKey: 'private-example' } });
+    await provider.callApi('hello', { prompt, vars: { endpoint: '/chat?api_key=example' } });
+    await provider.callApi('hello', { prompt, vars: {}, bustCache: true });
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
   });
 
   it('executes again after a provider error', async () => {
