@@ -248,3 +248,11 @@ it('does not search PATH for an explicitly local executable', async () => {
   await expect(prompt.function!(context)).rejects.toMatchObject({ code: 'ENOENT' });
   expect(prompt.label).toBe(`"${local}" --version`);
 });
+
+it.runIf(process.platform === 'win32')(
+  'uses the configuration drive for rooted executables',
+  async () => {
+    const [prompt] = await readPrompts('exec:"\\prompt tool.exe" "two words"', 'D:\\config');
+    expect(prompt.label).toBe('"D:\\prompt tool.exe" "two words"');
+  },
+);

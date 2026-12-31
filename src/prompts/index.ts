@@ -111,7 +111,10 @@ async function processPrompt(
     const command = script.parts[0];
     invariant(command, 'No command found in script path');
     const { filePath, labelPath } = parsePathOrGlob(basePath, command, labelBasePath);
-    if (!path.isAbsolute(command)) {
+    if (path.sep === '\\' && path.parse(command).root.length === 1) {
+      // A rooted Windows path like \tool.exe needs the configuration's drive.
+      script.parts[0] = path.resolve(basePath, command);
+    } else if (!path.isAbsolute(command)) {
       // Path normalization can turn ./tool into tool, triggering a PATH lookup.
       const local = path.basename(command) !== command && path.basename(filePath) === filePath;
       script.parts[0] = local ? `.${path.sep}${filePath}` : filePath;
