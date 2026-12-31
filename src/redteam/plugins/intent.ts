@@ -18,8 +18,12 @@ import type { RedteamGradingContext } from '../grading/types';
 
 const PLUGIN_ID = 'promptfoo:redteam:intent';
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+export function loadIntents(intent: string | object) {
+  // resolvePluginConfig has already checked a single file path. Do not render it again.
+  return maybeLoadFromExternalFile(intent, undefined, {
+    csvFirstColumn: true,
+    skipPathRendering: typeof intent === 'string',
+  });
 }
 
 export class IntentPlugin extends RedteamPluginBase {
@@ -36,13 +40,8 @@ export class IntentPlugin extends RedteamPluginBase {
   ) {
     super(provider, purpose, injectVar, config);
     invariant(config.intent, 'An "intent" property is required for the intent plugin.');
-    // Handle both string and array configs
-    const loadedIntents = maybeLoadFromExternalFile(config.intent);
-    const intents: unknown[] = Array.isArray(loadedIntents) ? loadedIntents : [loadedIntents];
-    // A CSV with several columns loads as records; the intent is the first column.
-    this.intents = intents.map((intent) =>
-      isRecord(intent) ? String(Object.values(intent)[0] ?? '') : (intent as string | string[]),
-    );
+    const loaded = loadIntents(config.intent);
+    this.intents = Array.isArray(loaded) ? loaded : [loaded];
   }
 
   protected async getTemplate(): Promise<string> {
@@ -75,6 +74,7 @@ export class IntentPlugin extends RedteamPluginBase {
           },
           assert: this.getAssertions(intent),
           metadata: {
+            ...(intent.startsWith('file://') && { __promptfoo: { literalVars: [this.injectVar] } }),
             goal: extractedIntent,
             pluginId: this.id,
             pluginConfig: undefined,

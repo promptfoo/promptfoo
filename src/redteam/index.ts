@@ -7,10 +7,10 @@ import cliProgress from 'cli-progress';
 import Table from 'cli-table3';
 import { z } from 'zod';
 import cliState from '../cliState';
+import { getLiteralVarNames } from '../contracts/literalVars';
 import { getEnvString } from '../envars';
 import logger, { getLogLevel } from '../logger';
 import { checkRemoteHealth, withRemoteHealthCheckCache } from '../util/apiHealth';
-import { maybeLoadFromExternalFile } from '../util/file';
 import invariant from '../util/invariant';
 import { extractVariablesFromTemplates } from '../util/templates';
 import { loadYaml } from '../util/yamlLoad';
@@ -47,6 +47,7 @@ import { extractSystemPurpose } from './extraction/purpose';
 import { trackGenerationTokenUsage } from './generationTokenUsage';
 import { CustomPlugin } from './plugins/custom';
 import { Plugins } from './plugins/index';
+import { loadIntents } from './plugins/intent';
 import { isValidPolicyObject, makeInlinePolicyIdSync } from './plugins/policy/utils';
 import { redteamProviderManager } from './providers/shared';
 import { getRemoteHealthUrl, shouldGenerateRemote } from './remoteGeneration';
@@ -95,6 +96,22 @@ function getMaterializedMultiInputPromptMetadata(
   return typeof prompt === 'string'
     ? { [MATERIALIZED_MULTI_INPUT_PROMPT_METADATA_KEY]: prompt }
     : undefined;
+}
+
+// Strategies can copy a literal prompt into additional display variables.
+function getLiteralStrategyVars(test: TestCase, vars: TestCase['vars']) {
+  const original = test.metadata?.originalText;
+  const names = getLiteralVarNames(test);
+  if (!names?.length || typeof original !== 'string' || !original.startsWith('file://')) {
+    return;
+  }
+  const copies = Object.keys(vars ?? {}).filter((key) => vars?.[key] === original);
+  return {
+    __promptfoo: {
+      ...test.metadata?.__promptfoo,
+      literalVars: [...new Set([...names, ...copies])],
+    },
+  };
 }
 
 function getPolicyText(metadata: TestCase['metadata'] | undefined): string | undefined {
@@ -349,8 +366,7 @@ export function resolvePluginConfig(config: Record<string, any> | undefined): Re
       }
 
       if (key === 'intent') {
-        // The intent plugin loads its file itself (CSV rows, JSON or YAML lists). Hand it
-        // the file checked above as an absolute reference, so it reads that file, once.
+        // Keep the checked path intact. Only the intent loader should parse the rows.
         config[key] = 'file://' + path.resolve(filePath);
       } else if (filePath.endsWith('.yaml')) {
         config[key] = loadYaml(fs.readFileSync(filePath, 'utf8'));
@@ -457,7 +473,7 @@ function getIntentTestCount(plugin: SynthesizeOptions['plugins'][number]): numbe
   // can't be read yet (e.g. the path is unresolved or doesn't exist locally).
   let resolved: unknown;
   try {
-    resolved = maybeLoadFromExternalFile(intent as string | object);
+    resolved = loadIntents(intent as string | object);
   } catch (err) {
     logger.debug(
       `[redteam] Failed to resolve intent file for pre-generation count; treating as a single intent. Run-time count from IntentPlugin will be authoritative. Error: ${err instanceof Error ? err.message : String(err)}`,
@@ -746,6 +762,7 @@ async function applyStrategies(
             vars,
             metadata: {
               ...(t?.metadata || {}),
+              ...getLiteralStrategyVars(t, vars),
               // Don't set strategyId for retry strategy (it's not user-facing)
               ...(strategy.id !== 'retry' && {
                 strategyId: t?.metadata?.strategyId || strategy.id,
