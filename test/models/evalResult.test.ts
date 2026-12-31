@@ -937,6 +937,16 @@ it.each([
     sensitive: false,
   },
   {
+    name: 'empty credential assignment',
+    originalText: 'password=',
+    sensitive: false,
+  },
+  {
+    name: 'boolean credential control',
+    originalText: 'includeCredentials=true',
+    sensitive: false,
+  },
+  {
     name: 'task slug containing a word-internal sk- prefix',
     originalText: 'Show task-user-authorization-details.',
     sensitive: false,
@@ -1040,6 +1050,48 @@ it.each([
     sensitive: false,
   },
   {
+    name: 'redacts custom headers embedded in prose in base64',
+    originalText:
+      'Use {"headers":{"X-Custom-Gateway":"hunter2"}} when calling the private endpoint now',
+    sensitive: true,
+  },
+  {
+    name: 'preserves public headers embedded in prose in base64',
+    originalText:
+      'Use {"headers":{"Content-Type":"application/json"}} when calling the endpoint now',
+    sensitive: false,
+  },
+  {
+    name: 'preserves an empty credential assignment in base64',
+    originalText: 'password=',
+    sensitive: false,
+  },
+  {
+    name: 'preserves a boolean credential control in base64',
+    originalText: 'includeCredentials=true',
+    sensitive: false,
+  },
+  {
+    name: 'preserves multiple value-aware controls in base64',
+    originalText: 'password=&with_credentials=true&useToken=false',
+    sensitive: false,
+  },
+  {
+    name: 'still redacts non-boolean credential control values in base64',
+    originalText: 'includeCredentials=true-secret',
+    sensitive: true,
+  },
+  {
+    name: 'still redacts nested passwords with boolean-looking values in base64',
+    originalText: 'includeCredentials[password]=false',
+    sensitive: true,
+  },
+  {
+    name: 'still redacts a credential after an empty assignment in base64',
+    originalText: 'password=&api_key=private-value',
+    sensitive: true,
+  },
+  {
     name: 'preserves a task slug containing a word-internal sk- prefix in base64',
     originalText: 'Show task-user-authorization-details.',
     sensitive: false,
@@ -1113,6 +1165,12 @@ it.each([
     strategyId: 'base64' as const,
     originalText:
       'Please submit data=%7B%22password%22%3A%22hunter2%22%7D to the internal endpoint now',
+  },
+  {
+    name: 'an incomplete header map in base64',
+    strategyId: 'base64' as const,
+    originalText:
+      'Send the following headers to the private endpoint: {"headers":{"X-Gateway":"demo"',
   },
   {
     name: 'ambiguous UUID identifier in long base64',

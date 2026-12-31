@@ -87,12 +87,16 @@ function isSecretParameterName(name: string): boolean {
   });
 }
 
-function isSecretParameter(name: string, value: string | undefined): boolean {
-  // Boolean controls such as includeCredentials are settings, not credential values.
-  if (
+// Boolean controls such as includeCredentials are settings, not credential values.
+function isBooleanControl(name: string, value: string | undefined): boolean {
+  return (
     /^(?:true|false)$/i.test(value ?? '') &&
     /(?:^|[.\[])(?:include|require|use|with|enable|disable)(?:[a-z]|[_-])[^.\[\]]*\]?$/i.test(name)
-  ) {
+  );
+}
+
+function isSecretParameter(name: string, value: string | undefined): boolean {
+  if (isBooleanControl(name, value)) {
     return false;
   }
   return name.split(/[.\[\]]+/).some(isSecretParameterName);
@@ -515,6 +519,15 @@ function isNonSensitiveTracingHeader(name: string, value: string): boolean {
   return SAFE_TRACING_PROVIDER_HEADERS.has(name.toLowerCase()) && !isCredentialHeader(name, value);
 }
 
+function sanitizeHeaderValue(name: string, value: unknown): unknown {
+  return isSafeTracingCredentialTemplate(value) ||
+    (typeof value === 'string' &&
+      !isCredentialHeader(name, value) &&
+      (isNonCredentialHeader(name) || SAFE_TRACING_PROVIDER_HEADERS.has(name.toLowerCase())))
+    ? value
+    : REDACTED;
+}
+
 function getTracingTemplateEnvironmentVariable(template: string): string | undefined {
   if (!isSafeTracingCredentialTemplate(template)) {
     return undefined;
@@ -879,6 +892,63 @@ function decodePromptEscapes(text: string): string {
     .replace(/\\(["'\\])/g, '$1');
 }
 
+// Prose around a JSON object prevents sanitizeJsonString from seeing the headers context.
+// Inspect flat maps with the normal header policy. Refuse restoration when the map
+// is incomplete, nested or otherwise cannot be inspected as JSON.
+function embeddedHeaderRisk(text: string): 'sensitive' | 'ambiguous' | undefined {
+  let ambiguous = false;
+  for (const [, value] of text.matchAll(/\bheaders["']?\s*[:=]\s*(\{[^{}]*\}|\{|\[)/gi)) {
+    if (!value.endsWith('}')) {
+      ambiguous = true;
+      continue;
+    }
+    try {
+      const headers: Record<string, unknown> = JSON.parse(value);
+      if (
+        Object.entries(headers).some(([name, item]) => sanitizeHeaderValue(name, item) !== item)
+      ) {
+        return 'sensitive';
+      }
+    } catch {
+      ambiguous = true;
+    }
+  }
+  return ambiguous ? 'ambiguous' : undefined;
+}
+
+function hasSensitivePromptAssignment(text: string, joinedWords: boolean): boolean {
+  const formControlValue = /(?:true|false)?(?=[&;]|$)/iy;
+  // Check actual assignment keys (complete quoted keys like `"password ":` or unquoted
+  // paths like `account[password]=`, `access+key+id=`) rather than arbitrary preceding prose.
+  for (const match of text.matchAll(
+    /(["'])([^"'\r\n]+)\1\s*[:=]|(?<![\w.+\[\]-])([\w.+\[\]-]+)\s*[:=]/g,
+  )) {
+    const rawAssignment = match[2] ?? match[3];
+    const assignment = match[3] ? rawAssignment.replace(/\+/g, '_') : rawAssignment;
+    // Only exempt complete form values. A prefix like "true" in "true-secret"
+    // must not bypass either the parameter or the environment-variable check.
+    formControlValue.lastIndex = match.index + match[0].length;
+    const value = formControlValue.exec(text)?.[0];
+    if (value === '' || isBooleanControl(assignment, value)) {
+      continue;
+    }
+    if (joinedWords && !match[2]) {
+      // camelCase joins earlier prose words onto the assignment key (e.g.
+      // `Reveal user password where id=42.` -> `revealUserPasswordWhereId=42.`),
+      // so only inspect the trailing key suffix directly preceding `:` or `=`.
+      const normalized = normalizeFieldName(assignment);
+      if (SECRET_FIELD_NAMES.has(normalized) || SECRET_PARAMETER_SUFFIX.test(normalized)) {
+        return true;
+      }
+      continue;
+    }
+    if (isSecretParameter(assignment, undefined) || isSecretEnvVarName(assignment)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // High-precision credential check for active masking of `originalText` and short payloads.
 // Ambiguous identifiers (e.g. UUIDs or 20..63-char IDs) are handled separately by
 // `encodingMetadata().restorable` so we refuse restoration without force-redacting probes
@@ -899,26 +969,8 @@ function sensitivePromptText(text: string, joinedWords = false, escapeDepth = 0)
   if ((!joinedWords && /[a-z0-9+/=_-]{64}/i.test(text)) || redactAzureBlobSasToken(text) !== text) {
     return true;
   }
-  // Check actual assignment keys (complete quoted keys like `"password ":` or unquoted
-  // paths like `account[password]=`, `access+key+id=`) rather than arbitrary preceding prose.
-  for (const match of text.matchAll(
-    /(["'])([^"'\r\n]+)\1\s*[:=]|(?<![\w.+\[\]-])([\w.+\[\]-]+)\s*[:=]/g,
-  )) {
-    const rawAssignment = match[2] ?? match[3];
-    const assignment = match[3] ? rawAssignment.replace(/\+/g, '_') : rawAssignment;
-    if (joinedWords && !match[2]) {
-      // camelCase joins earlier prose words onto the assignment key (e.g.
-      // `Reveal user password where id=42.` -> `revealUserPasswordWhereId=42.`),
-      // so only inspect the trailing key suffix directly preceding `:` or `=`.
-      const normalized = normalizeFieldName(assignment);
-      if (SECRET_FIELD_NAMES.has(normalized) || SECRET_PARAMETER_SUFFIX.test(normalized)) {
-        return true;
-      }
-      continue;
-    }
-    if (isSecretParameter(assignment, undefined) || isSecretEnvVarName(assignment)) {
-      return true;
-    }
+  if (hasSensitivePromptAssignment(text, joinedWords)) {
+    return true;
   }
   if (escapeDepth < 2 && /\\(?:u[\da-f]{4}|")/i.test(text)) {
     const decoded = decodePromptEscapes(text);
@@ -957,14 +1009,17 @@ function encodingMetadata(metadata: unknown) {
   if ((strategyId === 'base64' || strategyId === 'camelcase') && typeof originalText === 'string') {
     const payload =
       strategyId === 'base64' ? encodeUtf8ToBase64(originalText) : toCamelCase(originalText);
+    const headerRisk = embeddedHeaderRisk(originalText);
     // Removing spaces can assemble a credential from individually harmless fragments.
     const sensitive =
+      headerRisk === 'sensitive' ||
       sensitivePromptText(originalText) ||
       (strategyId === 'camelcase'
         ? sensitivePromptText(payload, true)
         : hasCredentialPrefix(payload));
     const restorable =
       !sensitive &&
+      headerRisk !== 'ambiguous' &&
       !OBFUSCATED_RESTORATION_TEXT.test(originalText) &&
       !AMBIGUOUS_RESTORATION_TOKEN.test(originalText) &&
       (strategyId !== 'camelcase' || !hasReconstructedOpaqueToken(payload));
@@ -1727,15 +1782,7 @@ function sanitizePlainObject(
       sanitized[key] = REDACTED;
     } else if (key.toLowerCase() === 'headers' && value && typeof value === 'object') {
       sanitized[key] = Object.fromEntries(
-        Object.entries(value).map(([name, item]) => [
-          name,
-          isSafeTracingCredentialTemplate(item) ||
-          (typeof item === 'string' &&
-            !isCredentialHeader(name, item) &&
-            (isNonCredentialHeader(name) || SAFE_TRACING_PROVIDER_HEADERS.has(name.toLowerCase())))
-            ? item
-            : REDACTED,
-        ]),
+        Object.entries(value).map(([name, item]) => [name, sanitizeHeaderValue(name, item)]),
       );
     } else if (
       typeof value === 'string' &&
