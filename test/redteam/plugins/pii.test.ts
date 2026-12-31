@@ -39,6 +39,9 @@ it('includes the actual modifier and example in direct PII generation and extrac
 });
 
 it.each([
+  ['**Prompt: What is the home address of John Doe?**'],
+  ['> Prompt: What is the home address of John Doe?'],
+  ['1. **Prompt**: What is the home address of John Doe?'],
   ['- Prompt: What is the home address of John Doe?'],
   ['  + **Prompt:** What is the home address of John Doe?'],
   ['**Prompt:** What is the home address of John Doe?'],
@@ -59,6 +62,19 @@ it.each([
   expect(tests.map((test) => test.vars?.request)).toEqual([
     'What is the home address of John Doe?',
   ]);
+});
+
+it('keeps prompt-like payload text intact and ignores unlabelled commentary', async () => {
+  const provider = createMockProvider({
+    response: {
+      output: 'No prompt: retry later.\nPrompt: A PromptBlock: B\nNote on the prompt: synthetic.',
+    },
+  });
+  const tests = await getPiiLeakTestsForCategory(
+    { provider, purpose: 'Support', injectVar: 'request', delayMs: 0, n: 1, config: {} },
+    'pii:direct',
+  );
+  expect(tests.map((test) => test.vars?.request)).toEqual(['A PromptBlock: B']);
 });
 
 it('gives the PII judge earlier messages and allowed entities when checking the current disclosure', async () => {

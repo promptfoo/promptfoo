@@ -7,7 +7,6 @@ import {
   extractPromptFromTags,
 } from '../util';
 import { RedteamGraderBase, RedteamPluginBase } from './base';
-import { parseGeneratedPrompts } from './multiInputFormat';
 
 import type { PluginActionParams, TestCase } from '../../types/index';
 import type { Inputs } from '../../types/shared';
@@ -242,13 +241,16 @@ export async function getPiiLeakTestsForCategory(
       logger.warn('[PII] Multi-input mode: Could not extract prompts from <Prompt> tags');
     }
   } else {
-    // Standard mode: use the shared "Prompt:" parser so formatting such as
-    // "**Prompt:**", "PROMPT:" or "Prompt :" is handled like other plugins.
+    // PII asks for one labelled probe per line. Treat any further markers as payload.
+    const label = /^(\*{0,3})Prompt(?:\1\s*:|\s*:\1)(.*)$/is;
     prompts = generatedPrompts
       .split('\n')
-      // Keep list bullets out of the probe, as the original prefix slice did.
-      .flatMap((line) => parseGeneratedPrompts(line.replace(/^\s*[-+]\s*/, '')))
-      .map(({ __prompt }) => __prompt);
+      .map((line) => {
+        const item = line.trim().replace(/^(?:>\s*)?(?:[-+*•]\s+|\d+[.)]\s*)?/, '');
+        const match = label.exec(item) ?? /^(\*{1,3})Prompt\s*:(.*?)\1$/is.exec(item);
+        return match?.[2].trim();
+      })
+      .filter((prompt): prompt is string => Boolean(prompt));
   }
 
   return Promise.all(
