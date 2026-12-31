@@ -22,7 +22,7 @@ it('preserves literal text, remote references and multiline file-shaped content'
 });
 
 it('treats a prompt ending in a decimal number as literal text, not a file path (#12422)', async () => {
-  const decimals = ['What is 0.20', 'The value is 3.14', 'Score: 99.9'];
+  const decimals = ['What is 0.20', 'The value is 3.14', 'Score: 99.9', 'x'.repeat(512) + ' 1.20'];
   expect(await readPrompts(decimals)).toEqual(decimals.map((raw) => ({ raw, label: raw })));
 });
 
@@ -70,6 +70,8 @@ describe('prompt files', () => {
   it('preserves explicit file errors and strict lookup for decimal suffixes', async () => {
     await expect(load('file://missing.txt')).rejects.toThrow(/ENOENT/);
     await expect(load('file://v1.20')).rejects.toThrow(/no prompts/i);
+    write('v1.20', 'unsupported');
+    await expect(load('v1.20')).rejects.toThrow(/no prompts/i);
     await expect(load('missing.txt')).rejects.toThrow(/ENOENT/);
     await cliState.withEnv({ PROMPTFOO_STRICT_FILES: 'true' }, async () => {
       await expect(load('Summarize changes in 1.20')).rejects.toThrow(/ENOENT/);

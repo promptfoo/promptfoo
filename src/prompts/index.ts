@@ -77,7 +77,7 @@ async function processPromptFile(
     if (
       error instanceof Error &&
       'code' in error &&
-      error.code === 'ENOENT' &&
+      (error.code === 'ENOENT' || error.code === 'ENAMETOOLONG') &&
       prompt.raw &&
       !prompt.raw.startsWith('file://') &&
       /\d\.\d+$/.test(prompt.raw)
