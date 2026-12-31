@@ -25,8 +25,8 @@ import type {
 } from '@promptfoo/types';
 import type { VisibilityState } from '@tanstack/react-table';
 
-// Comparison edits live only as long as the displayed outputs, never across page loads.
-export const localComparisonRatings = new WeakSet<EvaluateTableOutput>();
+// Track edits by output identity so a completed save cannot clear a newer rating.
+export const unsavedRatings = new WeakSet<EvaluateTableOutput>();
 
 function computeHighlightCount(table: EvaluateTable | null): number {
   if (!table) {

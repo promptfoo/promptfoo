@@ -13,7 +13,7 @@ import { DownloadFormat, downloadBlob, useDownloadEval } from '../../../hooks/us
 import { useToast } from '../../../hooks/useToast';
 import { toPortableConfig } from '../../../utils/portableConfig';
 import {
-  localComparisonRatings,
+  unsavedRatings,
   useResultsViewSettingsStore,
   useTableStore as useResultsViewStore,
 } from './store';
@@ -185,17 +185,18 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
     }
     setLoadingTable(true);
     try {
+      // Snapshot before fetching: a pending save may finish while the export is in flight.
+      const edits = new Map(
+        table.body
+          .flatMap((row) => row.outputs)
+          .filter((output) => unsavedRatings.has(output))
+          .map((output) => [output.id, output]),
+      );
       const response = await callApi(`/eval/${evalId}/table?${params}`);
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
       const fullTable: EvaluateTable = await response.json();
-      const edits = new Map(
-        table.body
-          .flatMap((row) => row.outputs)
-          .filter((output) => localComparisonRatings.has(output))
-          .map((output) => [output.id, output]),
-      );
       if (edits.size) {
         for (const row of fullTable.body) {
           for (const output of row.outputs) {

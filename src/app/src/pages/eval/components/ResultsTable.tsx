@@ -59,7 +59,7 @@ import { ProviderDisplay } from './ProviderDisplay';
 import { type ProviderDef } from './providerConfig';
 import {
   isFilterApplied,
-  localComparisonRatings,
+  unsavedRatings,
   useResultsViewSettingsStore,
   useTableStore,
 } from './store';
@@ -1711,9 +1711,10 @@ function ResultsTable({
         gradingResult,
       });
 
+      const edited = newTable.body[rowIndex].outputs[promptIndex];
+      unsavedRatings.add(edited);
       setTable(newTable);
       if (inComparisonMode) {
-        localComparisonRatings.add(newTable.body[rowIndex].outputs[promptIndex]);
         showToast('Ratings are not saved in comparison mode', 'warning');
       } else {
         try {
@@ -1724,6 +1725,7 @@ function ResultsTable({
             gradingResult,
             table: newTable,
           });
+          unsavedRatings.delete(edited);
         } catch (error) {
           console.error('Failed to update table:', error);
         }

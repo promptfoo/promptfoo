@@ -785,9 +785,9 @@ describe('local and persisted grades', () => {
   });
 
   it('can annotate and rate a result in comparison mode without writing to either evaluation', async () => {
-    settings.setState({ inComparisonMode: true, comparisonEvalIds: ['other'] });
+    settings.setState({ inComparisonMode: true });
     const text = 'First line\n\tIndented   answer';
-    const view = renderTable({ head, body: [{ ...row, outputs: [{ ...output, text }] }] });
+    renderTable({ head, body: [{ ...row, outputs: [{ ...output, text }] }] });
     await userEvent.click(button('Edit comment'));
     const context = within(screen.getByRole('dialog')).getByText('First line Indented answer');
     expect(context.textContent).toBe(text);
@@ -801,23 +801,42 @@ describe('local and persisted grades', () => {
       { pass: false, score: 0, reason: manual, comment: 'Compare', assertion: human },
     ]);
     expect(writes()).toEqual([]);
-
-    // The full export has another page first and still contains the original, passing verdict.
-    view.unmount();
-    const files = captureDownloads();
-    const other = { ...row, testIdx: 1, outputs: [{ ...output, id: 'other' }] };
-    request.mockResolvedValueOnce(Response.json({ head, body: [other, row] }));
-    renderWithProviders(
-      <ToastProvider>
-        <DownloadDialog open onClose={() => {}} />
-      </ToastProvider>,
-    );
-    await userEvent.click(button('Human Eval YAML'));
-    expect(yaml.load(await files[0].blob!.text())).toMatchObject([
-      { assert: [{ value: 'JSON.parse(output).pass' }] },
-      { vars: { comment: 'Compare' }, assert: [{ value: '!JSON.parse(output).pass' }] },
-    ]);
   });
+
+  it.each(['comparison', 'pending', 'failed'])(
+    'exports the visible %s rating across pages',
+    async (mode) => {
+      settings.setState({
+        inComparisonMode: mode === 'comparison',
+        comparisonEvalIds: mode === 'comparison' ? ['other'] : [],
+      });
+      const view = renderGrade({ ...high, comment: 'Compare' });
+      const save = deferred<Response>();
+      if (mode === 'pending') {
+        request.mockReturnValueOnce(save.promise);
+      } else if (mode === 'failed') {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        request.mockResolvedValueOnce(new Response(null, { status: 500 }));
+      }
+      await userEvent.click(button(bad));
+      // The full export has another page first and still contains the original, passing verdict.
+      view.unmount();
+      const files = captureDownloads();
+      const other = { ...row, testIdx: 1, outputs: [{ ...output, id: 'other' }] };
+      request.mockResolvedValueOnce(Response.json({ head, body: [other, row] }));
+      renderWithProviders(
+        <ToastProvider>
+          <DownloadDialog open onClose={() => {}} />
+        </ToastProvider>,
+      );
+      await userEvent.click(button('Human Eval YAML'));
+      save.resolve(Response.json({}));
+      expect(yaml.load(await files[0].blob!.text())).toMatchObject([
+        { assert: [{ value: 'JSON.parse(output).pass' }] },
+        { vars: { comment: 'Compare' }, assert: [{ value: '!JSON.parse(output).pass' }] },
+      ]);
+    },
+  );
 });
 
 describe('variable cells', () => {
