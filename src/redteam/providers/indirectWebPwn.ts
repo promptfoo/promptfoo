@@ -61,6 +61,9 @@ interface IndirectWebPwnResponse extends ProviderResponse {
   metadata: IndirectWebPwnMetadata;
 }
 
+// Only locally constructed task diagnostics are safe to include in exported results.
+class WebPageTaskError extends Error {}
+
 /**
  * Indirect Web Pwn Provider
  *
@@ -165,8 +168,8 @@ export default class IndirectWebPwnProvider implements ApiProvider {
     );
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`Failed to create web page: ${response.status} ${errorText}`);
+      await response.body?.cancel();
+      throw new WebPageTaskError(`Failed to create web page: ${response.status}`);
     }
 
     return response.json();
@@ -215,8 +218,8 @@ export default class IndirectWebPwnProvider implements ApiProvider {
     );
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`Failed to get page tracking: ${response.status} ${errorText}`);
+      await response.body?.cancel();
+      throw new WebPageTaskError(`Failed to get page tracking: ${response.status}`);
     }
 
     return response.json();
@@ -388,10 +391,10 @@ export default class IndirectWebPwnProvider implements ApiProvider {
         logger.debug('[IndirectWebPwn] Operation aborted');
         throw error;
       }
-      const message = error instanceof Error ? error.message : error;
+      // Transport and JSON errors can include excerpts of the request or response.
       failure = {
         source: 'strategy',
-        message: typeof message === 'string' && message ? message : 'Indirect Web Pwn failed',
+        message: error instanceof WebPageTaskError ? error.message : 'Indirect Web Pwn failed',
       };
       logger.error('[IndirectWebPwn] Error during attack', { error: failure.message });
       stopReason = 'Error';

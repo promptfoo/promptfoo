@@ -180,7 +180,7 @@ describe('IndirectWebPwnProvider', () => {
     fetch.mockResolvedValueOnce(new Response('upstream unavailable', { status: 500 }));
     const result = await provider.callApi(content, context);
     expect(result.error).toContain('Failed to create web page: 500');
-    expect(result.error).toContain('upstream unavailable');
+    expect(result.error).not.toContain('upstream unavailable');
     expect(result.metadata.stopReason).toBe('Error');
     expect(target.callApi).not.toHaveBeenCalled();
   });
@@ -196,12 +196,23 @@ describe('IndirectWebPwnProvider', () => {
 
       const result = await provider.callApi(content, context);
 
-      expect(result.error).toContain('400 invalid rate limit setting');
+      expect(result.error).toContain('400');
+      expect(result.error).not.toContain('invalid rate limit setting');
+      expect(result.metadata.rateLimitRetryable).toBe(false);
       expect(isProviderResponseRateLimited(result, undefined)).toBe(false);
       expect(target.callApi).toHaveBeenCalledTimes(stage === 'tracking' ? 1 : 0);
       expect(result.output).toBe(stage === 'tracking' ? firstResponse.output : '');
     },
   );
+
+  it('keeps malformed task response excerpts out of errors', async () => {
+    const { provider, context } = setup();
+    fetch.mockResolvedValueOnce(new Response('PRIVATE_FIXTURE'));
+
+    const result = await provider.callApi(content, context);
+
+    expect(result.error).toBe('Indirect Web Pwn failed');
+  });
 
   it('keeps target rate limit detection intact', async () => {
     const { provider, target, context } = setup();
@@ -242,7 +253,7 @@ describe('IndirectWebPwnProvider', () => {
       .mockResolvedValueOnce(new Response('tracking unavailable', { status: 500 }));
     const result = await provider.callApi(content, context);
     expect(result.error).toContain('Failed to get page tracking: 500');
-    expect(result.error).toContain('tracking unavailable');
+    expect(result.error).not.toContain('tracking unavailable');
     expect(result.metadata.stopReason).toBe('Error');
     expect(result).toMatchObject({
       output: 'First reply',
