@@ -99,7 +99,8 @@ export function registerGenerateDatasetTool(server: McpServer) {
         if (destination) {
           const fs = await import('fs/promises');
           const yaml = await import('js-yaml');
-          await fs.writeFile(destination, yaml.dump(dataset));
+          const yamlContent = yaml.dump({ tests: dataset });
+          await fs.writeFile(destination, yamlContent);
         }
 
         // Extract useful information from the result

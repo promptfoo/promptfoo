@@ -72,8 +72,7 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     if (options.output.endsWith('.csv')) {
       await fs.writeFile(options.output, serializeObjectArrayAsCSV(results));
     } else if (options.output.endsWith('.yaml') || options.output.endsWith('.yml')) {
-      // A file referenced by tests: file://... contains the list itself.
-      await fs.writeFile(options.output, yaml.dump(configAddition.tests));
+      await fs.writeFile(options.output, yaml.dump(configAddition));
     } else {
       throw new Error(`Unsupported output file type: ${options.output}`);
     }

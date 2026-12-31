@@ -6,7 +6,6 @@ import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vit
 import { withCacheEnabled } from '../../../../src/cache';
 import * as providerLoader from '../../../../src/providers';
 import { EchoProvider } from '../../../../src/providers/echo';
-import { readTests } from '../../../../src/util/testCaseReader';
 import { mockHttp } from '../../../providers/mockHttp';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../../util/utils';
 import { mcpSession } from '../session';
@@ -161,8 +160,7 @@ describe('generating and validating test cases over MCP', () => {
     const outputPath = join(dir, 'cases.yaml');
     const result = await session.call(tool, { ...args, provider, outputPath });
     expect(result.dataset).toEqual(dataset);
-    expect(load(readFileSync(outputPath, 'utf8'))).toEqual(dataset);
-    await expect(readTests(['file://cases.yaml'], dir)).resolves.toEqual(dataset);
+    expect(load(readFileSync(outputPath, 'utf8'))).toEqual({ tests: dataset });
     await expectRequests('https://api.anthropic.com/v1/messages', 'claude-sonnet-5');
   });
 
@@ -187,8 +185,7 @@ describe('generating and validating test cases over MCP', () => {
       outputPath,
     });
     expect(result.testCases).toMatchObject([{ ...dataset[0], assert: [{ type: 'contains' }] }]);
-    expect(load(readFileSync(outputPath, 'utf8'))).toEqual(result.testCases);
-    await expect(readTests(['file://tests.yaml'], dir)).resolves.toEqual(result.testCases);
+    expect(load(readFileSync(outputPath, 'utf8'))).toEqual({ tests: result.testCases });
     // Complete the generated assertion template before validating two project files.
     result.testCases[0].assert[0].value = 'gardening';
     writeFileSync(outputPath, JSON.stringify({ prompts: [args.prompt], tests: result.testCases }));

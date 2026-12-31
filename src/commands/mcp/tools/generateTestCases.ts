@@ -124,7 +124,8 @@ export function registerGenerateTestCasesTool(server: McpServer) {
         if (outputPath) {
           const fs = await import('fs/promises');
           const yaml = await import('js-yaml');
-          await fs.writeFile(outputPath, yaml.dump(tests));
+          const yamlContent = yaml.dump({ tests });
+          await fs.writeFile(outputPath, yamlContent);
         }
 
         // Analyze the generated test cases
