@@ -6,6 +6,7 @@ import { afterEach, aroundEach, describe, expect, it, onTestFinished, vi } from 
 import { synthesize } from '../../src/assertions/synthesis';
 import { AzureChatCompletionProvider } from '../../src/providers/azure/chat';
 import { getHandlerForModel } from '../../src/providers/bedrock';
+import { ClaudeCodeSDKProvider } from '../../src/providers/claude-agent-sdk';
 import { getDefaultProviders } from '../../src/providers/defaults';
 import {
   mergeGoogleCompletionOptions,
@@ -189,6 +190,7 @@ describe('synthesize', () => {
     { parallel_tool_calls: false },
     { passthrough: { parallel_tool_calls: false } },
     { tools: ['Read'] },
+    { tools: ['{{ allowedCommand }}'] },
     { tools: { read: false, function_declarations: false } },
     { tools: { read: false, functionDeclarations: false } },
     {
@@ -300,6 +302,41 @@ describe('synthesize', () => {
         // A prompt-level toolConfig replaces the provider's entire policy.
         const merged = mergeGoogleCompletionOptions(provider.config, context?.prompt.config);
         expect(resolveGoogleToolConfig(merged).toolsDisabled).toBe(true);
+        return { output: 'None' };
+      });
+    vi.mocked(loadApiProvider).mockResolvedValue(provider);
+    await synthesize(options);
+    expect(provider.config).toBe(config);
+  });
+
+  it.each(['{{ allowedCommand }}', 'file://tools.json'])(
+    'keeps %s as a literal Claude agent tool permission',
+    async (name) => {
+      const config = { tools: [name], tool_choice: 'auto' };
+      const provider = new ClaudeCodeSDKProvider({ config });
+      vi.mocked(loadApiProvider).mockResolvedValue(provider);
+      vi.spyOn(provider, 'callApi')
+        .mockResolvedValueOnce({ output: { questions: [{ label: 'Tone', question: 'Polite?' }] } })
+        .mockImplementationOnce(async (_prompt, context) => {
+          expect(provider.config.tools).toEqual([name]);
+          expect(context?.prompt.config).not.toHaveProperty('tools');
+          return { output: 'None' };
+        });
+      await synthesize(options);
+    },
+  );
+
+  it('removes templated tool file lists alongside a named selector', async () => {
+    const config = {
+      tools: ["{{ toolsFile | default('file://tools.json') }}"],
+      tool_choice: { type: 'tool', name: 'lookup' },
+    };
+    const provider = createMockProvider({ config });
+    provider.callApi
+      .mockResolvedValueOnce({ output: { questions: [{ label: 'Tone', question: 'Polite?' }] } })
+      .mockImplementationOnce(async () => {
+        expect(provider.config.tools).toBeUndefined();
+        expect(provider.config.tool_choice).toBeUndefined();
         return { output: 'None' };
       });
     vi.mocked(loadApiProvider).mockResolvedValue(provider);

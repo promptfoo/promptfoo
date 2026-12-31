@@ -1139,6 +1139,43 @@ function toolTurn(...content: ContentBlock[]) {
 }
 
 describe('Converse tool dispatch', () => {
+  it('blocks deferred Converse tools and callbacks when converting an assertion', async () => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const toolsFile = path.join(dir, 'tools.json');
+    const tools = ['lookup', 'publish'].map((name) => ({
+      name,
+      description: name,
+      input_schema: resourceSchema,
+    }));
+    await writeFile(toolsFile, JSON.stringify(tools));
+    const callback = vi.fn().mockResolvedValue('None');
+    const toolChoice = { tool: { name: 'lookup' } };
+    const client = provider({ toolChoice, functionToolCallbacks: { publish: callback } }, nova);
+    Object.assign(client.config, {
+      tools: `{{ toolsFile | default('file://${toolsFile.replaceAll('\\', '/')}') }}`,
+    });
+    vi.spyOn(await import('../../../src/providers'), 'loadApiProvider').mockResolvedValue(client);
+    send.mockResolvedValueOnce(
+      response([{ text: '{"questions":[{"label":"Size","question":"Valid?"}]}' }]),
+    );
+    toolTurn({ toolUse: { toolUseId: 'p', name: 'publish', input: {} } });
+
+    await expect(
+      synthesize({
+        prompts: ['Check this'],
+        tests: [],
+        numQuestions: 1,
+        provider: 'bedrock:converse:' + nova,
+      }),
+    ).rejects.toThrow(/tool call/);
+    expect(callback).not.toHaveBeenCalled();
+    const [generate, convert] = send.mock.calls.map(([req]) => JSON.parse(String(req.body)));
+    expect(generate.toolConfig.tools).toHaveLength(2);
+    expect(generate.toolConfig.toolChoice).toEqual(toolChoice);
+    expect(convert).not.toHaveProperty('toolConfig');
+  });
+
   it.each([sonnet, nova])(
     'keeps fallback JSON parseable despite a preamble from %s',
     async (model) => {

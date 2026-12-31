@@ -1,6 +1,7 @@
 import { AzureChatCompletionProvider } from './azure/chat';
 import { AzureResponsesProvider } from './azure/responses';
 import { AwsBedrockConverseProvider } from './bedrock/converse';
+import { ClaudeCodeSDKProvider } from './claude-agent-sdk';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiResponsesProvider } from './openai/responses';
 
@@ -20,9 +21,16 @@ export function applyConversionOverrides(
   overrides: Record<string, unknown>,
   callsDenied: boolean,
 ) {
+  if (provider instanceof ClaudeCodeSDKProvider) {
+    // This SDK treats strings as permission names. Removing its list can enable file reads.
+    delete overrides.tools;
+    return;
+  }
   if (provider instanceof AwsBedrockConverseProvider) {
     // undefined would restore AWS_BEDROCK_STOP, which can include a newline.
     overrides.stopSequences = [];
+    // Converse uses this choice to disable both tool loading and callback dispatch.
+    overrides.tool_choice = 'none';
     return;
   }
 

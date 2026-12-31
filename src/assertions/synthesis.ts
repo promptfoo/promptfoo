@@ -249,7 +249,7 @@ const OUTPUT_CONFIG_KEYS = new Set([
 ]);
 
 // Agent providers also use `tools` for permission lists and presets.
-function hasToolDeclarations(value: unknown): boolean {
+function hasToolDeclarations(value: unknown, choice: unknown): boolean {
   // Gemini also accepts a single function declaration group in passthrough.
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     // OpenCode also allows arbitrary plugin names as boolean permission keys.
@@ -262,8 +262,11 @@ function hasToolDeclarations(value: unknown): boolean {
   return (
     Array.isArray(tools) &&
     tools.length > 0 &&
+    // A selector can restrict a file list that only renders into URLs at call time.
     tools.every((tool) =>
-      typeof tool === 'string' ? tool.startsWith('file://') : tool && typeof tool === 'object',
+      typeof tool === 'string'
+        ? tool.startsWith('file://') || (choice != null && /\{[{%#]/.test(tool))
+        : tool && typeof tool === 'object',
     )
   );
 }
@@ -301,6 +304,7 @@ function plainTextOverrides(
   tools: { disableCalls: boolean; keepDeclarations: boolean },
 ): Record<string, unknown> {
   const overrides: Record<string, unknown> = {};
+  const choice = config.tool_choice ?? config.toolChoice;
   for (const [key, nested] of Object.entries(config)) {
     const name = key.replaceAll('_', '').toLowerCase();
     // An explicit passthrough property, even null, wins over the root setting.
@@ -327,8 +331,8 @@ function plainTextOverrides(
       // MCP toolsets refer to their servers by name. Preserve or omit them together.
       ((name === 'tools' || key === 'mcp_servers') &&
         !tools.keepDeclarations &&
-        hasToolDeclarations(nested) &&
-        !toolsDisabled(config.tool_choice ?? config.toolChoice))
+        hasToolDeclarations(nested, choice) &&
+        !toolsDisabled(choice))
     ) {
       overrides[key] = undefined;
     } else if (
@@ -579,11 +583,19 @@ async function generateAssertions(
   }
   logger.debug(`Generated questions prompt:\n${newQuestionsPrompt}`);
   const questionConfig = answerOnlyConfig(providerModel);
-  async function requestAnswer(prompt: string, label: string, config: Record<string, unknown>) {
+  async function requestAnswer(
+    prompt: string,
+    label: string,
+    conversion?: Record<string, unknown>,
+  ) {
     const { output, finishReason, isRefusal } = await providerModel.callApi(prompt, {
-      prompt: { raw: prompt, label, config },
+      prompt: { raw: prompt, label, config: conversion ?? questionConfig },
       vars: {},
     });
+    invariant(
+      !conversion || finishReason !== 'tool_calls',
+      'Expected Python code or None, but the assertion conversion provider returned a tool call.',
+    );
     invariant(!isRefusal, 'The provider refused the assertion synthesis request.');
     invariant(
       finishReason !== 'length',
@@ -596,7 +608,7 @@ async function generateAssertions(
       : output;
   }
 
-  const reply = await requestAnswer(newQuestionsPrompt, 'Generate questions', questionConfig);
+  const reply = await requestAnswer(newQuestionsPrompt, 'Generate questions');
   logger.debug(`Received questions response:\n${reply}`);
   const respObjects = extractJsonObjects(typeof reply === 'string' ? reply : JSON.stringify(reply));
   invariant(
