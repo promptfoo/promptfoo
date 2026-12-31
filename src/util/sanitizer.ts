@@ -815,10 +815,16 @@ function sensitivePromptText(text: string, joinedWords = false): boolean {
   ) {
     return true;
   }
-  // Joining words produces long alphabetic runs even in ordinary prose.
-  // Check recognizable credentials first, since periods can also delimit JWTs.
-  if (joinedWords && /^[a-zA-Z.,!?;'()]+$/.test(text)) {
-    return /[A-Z]{20}/.test(text);
+  // Joining words produces long alphanumeric runs even in ordinary prose, including
+  // short numeric identifiers (e.g. "user 42"). Check recognizable credentials first,
+  // since periods can also delimit JWTs, and still reject uppercase/numeric keys or
+  // hex/high-entropy alphanumeric tokens assembled across spaces.
+  if (joinedWords && /^[a-zA-Z0-9.,!?;'()]+$/.test(text)) {
+    return (
+      /[A-Z0-9]{20}/.test(text) ||
+      /(?=[a-f0-9]{0,19}\d)[a-f0-9]{20}/i.test(text) ||
+      /(?:[a-z]\d|\d[a-z]){4}/i.test(text)
+    );
   }
   if (
     /[a-z0-9_+-]{20}|[a-z0-9+/=_-]{64}/i.test(text) ||
