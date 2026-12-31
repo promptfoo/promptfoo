@@ -116,6 +116,13 @@ describe('runAssertion', () => {
       ['cost', 0, { cost: 0.002 }, 'Cost 0.0020 is greater than threshold 0'],
       ['not-cost', 0.01, { cost: 0.01 }, 'Cost 0.010 is less than or equal to threshold 0.01'],
       ['not-perplexity', 5, atCutoff, 'Perplexity 5.00 is less than or equal to threshold 5'],
+      // A decimal ending in 3 parses to the same double but contradicts the displayed cutoff.
+      [
+        'not-cost',
+        0.007814407348632812,
+        { cost: 0.007814407348632812 },
+        'Cost 0.007814407348632812 is less than or equal to threshold 0.007814407348632812',
+      ],
       // Rounding must not print a value just past the threshold as the threshold itself.
       ['cost', 0.002, { cost: 0.00203 }, 'Cost 0.00203 is greater than threshold 0.002'],
       // ...or on the other side of a threshold that has more digits than the reason shows.

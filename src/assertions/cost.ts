@@ -25,7 +25,7 @@ export const handleCost = ({ cost, assertion, inverse }: AssertionParams): Gradi
     score: pass ? 1 : 0,
     reason: pass
       ? 'Assertion passed'
-      : `Cost ${formatAgainstThreshold(cost, assertion.threshold, (value, digits) => value.toPrecision(digits), 2)} is ${
+      : `Cost ${formatAgainstThreshold(cost, assertion.threshold, 'toPrecision')} is ${
           inverse ? 'less than or equal to' : 'greater than'
         } threshold ${assertion.threshold}`,
     assertion,

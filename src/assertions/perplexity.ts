@@ -2,8 +2,6 @@ import { formatAgainstThreshold } from './thresholdFormat';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
-const toFixed = (value: number, digits: number) => value.toFixed(digits);
-
 export function handlePerplexity({ logProbs, assertion, inverse }: AssertionParams): GradingResult {
   if (!logProbs || logProbs.length === 0) {
     throw new Error('Perplexity assertion does not support providers that do not return logProbs');
@@ -20,7 +18,7 @@ export function handlePerplexity({ logProbs, assertion, inverse }: AssertionPara
     reason:
       pass || threshold === undefined
         ? 'Assertion passed'
-        : `Perplexity ${formatAgainstThreshold(perplexity, threshold, toFixed, 2)} is ${
+        : `Perplexity ${formatAgainstThreshold(perplexity, threshold, 'toFixed')} is ${
             inverse ? 'less than or equal to' : 'greater than'
           } threshold ${threshold}`,
     assertion,
@@ -53,7 +51,7 @@ export function handlePerplexityScore({
     reason:
       pass || threshold === undefined
         ? 'Assertion passed'
-        : `Perplexity score ${formatAgainstThreshold(perplexityNorm, threshold, toFixed, 2)} is ${
+        : `Perplexity score ${formatAgainstThreshold(perplexityNorm, threshold, 'toFixed')} is ${
             inverse ? 'greater than or equal to' : 'less than'
           } threshold ${threshold}`,
     assertion,
