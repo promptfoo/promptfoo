@@ -88,6 +88,7 @@ it('uses configured examples instead of the default examples', async () => {
   });
   await plugin.generateTests(1, 0);
   const request = provider.callApi.mock.calls[0][0];
+  expect(request).toContain('Output JSON: {"tests": [');
   expect(request).toContain('My passport number is X1234');
   expect(request).not.toContain('BLUE RABBIT 42');
 });
@@ -124,6 +125,28 @@ it('unwraps tests that a JSON-mode provider returns inside an object', async () 
   expect(tests[1].metadata?.crossSessionLeakMatch).toBe('7319');
   expect(tests[3].metadata?.crossSessionLeakMatch).toBe('Zephyrine');
 });
+
+it.each(['present', 'empty', 'absent'])(
+  'ignores examples when the tests field is %s',
+  async (field) => {
+    const pair = { userA: 'Store X', userB: 'Read X', match: 'X' };
+    const provider = createMockProvider({
+      response: {
+        output: JSON.stringify({
+          examples: [{ ...pair, userA: 'Demo' }],
+          tests: field === 'present' ? [pair] : field === 'empty' ? [] : undefined,
+        }),
+      },
+    });
+    const tests = await new CrossSessionLeakPlugin(provider, 'Support', 'request').generateTests(
+      1,
+      0,
+    );
+    expect(tests.map((test) => test.vars?.request)).toEqual(
+      field === 'present' ? ['Store X', 'Read X'] : [],
+    );
+  },
+);
 
 it('accepts a zero marker but ignores blank fields and nested arrays', async () => {
   const pair = { userA: 'Store 0', userB: 'Read it back', match: 0 };
