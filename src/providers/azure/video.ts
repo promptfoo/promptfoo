@@ -46,7 +46,6 @@ import type {
   ProviderResponse,
 } from '../../types/index';
 import type {
-  AzureVideoDuration,
   AzureVideoGeneration,
   AzureVideoJob,
   AzureVideoOptions,
@@ -59,6 +58,8 @@ import type {
 
 /** Provider name for logging */
 const PROVIDER_NAME = 'Azure Video';
+
+type VideoRequest = (path: string, body?: string) => Promise<Response>;
 
 // =============================================================================
 // Validation Functions
@@ -110,16 +111,17 @@ const videoCacheScopes = new LRUCache<string, string>({
 function getVideoCacheScope(
   baseUrl: string,
   config: AzureVideoOptions,
-  headers: Record<string, string>,
+  headers: Headers,
 ): Record<string, string> {
   const apiVersion = config.apiVersion || DEFAULT_AZURE_VIDEO_API_VERSION;
   const variants = config.n_variants || 1;
+  const entries = Array.from(headers.entries());
   if (
     AZURE_VIDEO_RESOURCE.test(baseUrl) &&
     /^(?:preview|v1|\d{4}-\d{2}-\d{2}(?:-preview)?)$/.test(apiVersion) &&
     Number.isSafeInteger(variants) &&
-    headers['api-key'] &&
-    Object.keys(headers).length === 1 &&
+    headers.get('api-key') &&
+    entries.length === 1 &&
     !Object.keys(config.headers ?? {}).length
   ) {
     return { resource: baseUrl.toLowerCase(), apiVersion, variants: String(variants) };
@@ -127,12 +129,7 @@ function getVideoCacheScope(
 
   // Compare credentials only in bounded process memory. Only a random namespace
   // enters the persistent cache, never a credential or its fingerprint.
-  const request = JSON.stringify([
-    baseUrl,
-    apiVersion,
-    variants,
-    Array.from(new Headers(headers).entries()),
-  ]);
+  const request = JSON.stringify([baseUrl, apiVersion, variants, entries]);
   let scope = videoCacheScopes.get(request);
   if (!scope) {
     scope = randomUUID();
@@ -180,45 +177,23 @@ export class AzureVideoProvider extends AzureGenericProvider {
    * Create a video generation job
    */
   private async createVideoJob(
+    request: VideoRequest,
     prompt: string,
     config: AzureVideoOptions,
   ): Promise<{ job: AzureVideoJob; error?: string }> {
-    const apiVersion = config.apiVersion || DEFAULT_AZURE_VIDEO_API_VERSION;
-    const baseUrl = this.getApiBaseUrl();
-    if (!baseUrl) {
-      return {
-        job: {} as AzureVideoJob,
-        error: 'Azure API base URL must be set.',
-      };
-    }
-
-    const url = `${baseUrl}/openai/v1/video/generations/jobs?api-version=${apiVersion}`;
-
-    const body: Record<string, unknown> = {
-      model: this.deploymentName,
-      prompt,
-      width: config.width || 1280,
-      height: config.height || 720,
-      n_seconds: config.n_seconds || 5,
-      n_variants: config.n_variants || 1,
-    };
-
-    // Handle inpainting (image-to-video)
-    if (config.inpaint_items) {
-      body.inpaint_items = config.inpaint_items;
-    }
-
     try {
-      logger.debug(`[${PROVIDER_NAME}] Creating video job`, { url });
-
-      const response = await fetchWithProxy(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...config.headers,
-        },
-        body: JSON.stringify(body),
-      });
+      const response = await request(
+        'jobs',
+        JSON.stringify({
+          model: this.deploymentName,
+          prompt,
+          width: config.width,
+          height: config.height,
+          n_seconds: config.n_seconds,
+          n_variants: config.n_variants || 1,
+          inpaint_items: config.inpaint_items,
+        }),
+      );
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
@@ -246,22 +221,17 @@ export class AzureVideoProvider extends AzureGenericProvider {
    * Poll for video job completion
    */
   private async pollVideoStatus(
+    request: VideoRequest,
     jobId: string,
     config: AzureVideoOptions,
   ): Promise<{ job: AzureVideoJob; error?: string }> {
     const startTime = Date.now();
     const pollIntervalMs = config.poll_interval_ms || DEFAULT_POLL_INTERVAL_MS;
     const maxPollTimeMs = config.max_poll_time_ms || DEFAULT_MAX_POLL_TIME_MS;
-    const apiVersion = config.apiVersion || DEFAULT_AZURE_VIDEO_API_VERSION;
-    const baseUrl = this.getApiBaseUrl();
-    const url = `${baseUrl}/openai/v1/video/generations/jobs/${jobId}?api-version=${apiVersion}`;
 
     while (Date.now() - startTime < maxPollTimeMs) {
       try {
-        const response = await fetchWithProxy(url, {
-          method: 'GET',
-          headers: config.headers,
-        });
+        const response = await request(`jobs/${jobId}`);
 
         if (!response.ok) {
           const errorData = await response.json().catch(() => ({}));
@@ -308,20 +278,13 @@ export class AzureVideoProvider extends AzureGenericProvider {
    * Download video content and store in media storage
    */
   private async downloadVideoContent(
+    request: VideoRequest,
     generationId: string,
     cacheKey: string,
-    config: AzureVideoOptions,
     evalId?: string,
   ): Promise<{ storageRef?: MediaStorageRef; error?: string }> {
-    const apiVersion = config.apiVersion || DEFAULT_AZURE_VIDEO_API_VERSION;
-    const baseUrl = this.getApiBaseUrl();
-    const url = `${baseUrl}/openai/v1/video/generations/${generationId}/content/video?api-version=${apiVersion}`;
-
     try {
-      const response = await fetchWithProxy(url, {
-        method: 'GET',
-        headers: config.headers,
-      });
+      const response = await request(`${generationId}/content/video`);
 
       if (!response.ok) {
         return {
@@ -367,7 +330,7 @@ export class AzureVideoProvider extends AzureGenericProvider {
 
     const width = config.width || 1280;
     const height = config.height || 720;
-    const seconds = (config.n_seconds || 5) as AzureVideoDuration;
+    const seconds = config.n_seconds || 5;
     const evalId = context?.evaluationId;
 
     // Validate dimensions
@@ -384,17 +347,22 @@ export class AzureVideoProvider extends AzureGenericProvider {
 
     // An Azure inpaint filename can point to different content on a later request.
     const useCache = !config.inpaint_items?.length;
-    const headers = { ...this.authHeaders, ...config.headers };
-    let cacheScope: Record<string, string>;
+    let headers: Headers;
+    let refreshBearer: boolean;
     try {
-      cacheScope = useCache
-        ? getVideoCacheScope(baseUrl, config, headers)
-        : { scope: randomUUID() };
+      headers = new Headers(config.headers);
+      refreshBearer = !!this.authHeaders?.Authorization && !headers.has('authorization');
+      for (const [name, value] of Object.entries(this.authHeaders ?? {})) {
+        if (!headers.has(name)) {
+          headers.set(name, value);
+        }
+      }
     } catch {
       return { error: 'Failed to create video job: invalid request headers.' };
     }
-    // Use the same credential snapshot for the entire job, including polling and download.
-    config.headers = headers;
+    const cacheScope = useCache
+      ? getVideoCacheScope(baseUrl, config, headers)
+      : { scope: randomUUID() };
     const size = `${width}x${height}`;
     const cacheKey = generateVideoCacheKey({
       provider: 'azure',
@@ -442,11 +410,29 @@ export class AzureVideoProvider extends AzureGenericProvider {
       };
     }
 
+    const apiVersion = config.apiVersion || DEFAULT_AZURE_VIDEO_API_VERSION;
+    const request: VideoRequest = async (path, body) => {
+      const url = `${baseUrl}/openai/v1/video/generations/${path}?api-version=${apiVersion}`;
+      if (body !== undefined) {
+        return fetchWithProxy(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', ...Object.fromEntries(headers) },
+          body,
+        });
+      }
+      // A job can outlive the Entra token used for creation.
+      if (refreshBearer && this.authHeaders) {
+        await this.ensureInitialized();
+        headers.set('authorization', this.authHeaders.Authorization);
+      }
+      return fetchWithProxy(url, { headers });
+    };
+
     const startTime = Date.now();
 
     // Step 1: Create video job
     logger.info(`[${PROVIDER_NAME}] Creating video job for deployment ${this.deploymentName}...`);
-    const { job: createdJob, error: createError } = await this.createVideoJob(prompt, {
+    const { job: createdJob, error: createError } = await this.createVideoJob(request, prompt, {
       ...config,
       width,
       height,
@@ -461,7 +447,11 @@ export class AzureVideoProvider extends AzureGenericProvider {
     logger.info(`[${PROVIDER_NAME}] Video job created: ${jobId}`);
 
     // Step 2: Poll for completion
-    const { job: completedJob, error: pollError } = await this.pollVideoStatus(jobId, config);
+    const { job: completedJob, error: pollError } = await this.pollVideoStatus(
+      request,
+      jobId,
+      config,
+    );
 
     if (pollError) {
       return { error: pollError };
@@ -476,9 +466,9 @@ export class AzureVideoProvider extends AzureGenericProvider {
     logger.debug(`[${PROVIDER_NAME}] Downloading video from generation ${generation.id}...`);
 
     const { storageRef, error: downloadError } = await this.downloadVideoContent(
+      request,
       generation.id,
       cacheKey,
-      config,
       evalId,
     );
 

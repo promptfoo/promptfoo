@@ -164,7 +164,7 @@ describe('Azure video generation', () => {
       prompt: {
         raw: 'Clouds',
         label: 'Clouds',
-        config: { apiVersion: 'override', headers: { 'X-Route': 'studio' } },
+        config: { apiVersion: 'override', headers: { 'X-Route': 'studio', 'Api-Key': 'override' } },
       },
       vars: {},
     });
@@ -174,9 +174,46 @@ describe('Azure video generation', () => {
     for (const [request] of http.mock.calls) {
       expect(new URL(request.url).searchParams.get('api-version')).toBe('override');
       expect(request.headers.get('X-Route')).toBe('studio');
-      expect(request.headers.get('api-key')).toBe('key');
+      expect(request.headers.get('api-key')).toBe('override');
     }
   });
+
+  it.each([
+    ['managed', {}, ['Bearer 1', 'Bearer 2', 'Bearer 3']],
+    [
+      'overridden',
+      { authorization: 'Bearer explicit' },
+      ['Bearer explicit', 'Bearer explicit', 'Bearer explicit'],
+    ],
+  ] as const)(
+    'uses current %s Entra credentials through download',
+    async (_, headers, expected) => {
+      vi.useFakeTimers();
+      const minute = 60_000;
+      let issued = 0;
+      const getToken = vi.fn(async () => ({
+        token: String(++issued),
+        expiresOnTimestamp: Date.now() + 6 * minute,
+      }));
+      vi.spyOn(AzureVideoProvider.prototype, 'getAzureTokenCredential').mockResolvedValue({
+        getToken,
+      });
+      http.mockImplementationOnce(async () => {
+        vi.setSystemTime(Date.now() + minute);
+        return Response.json({ id: 'job-123', status: 'queued' });
+      });
+      http.mockImplementationOnce(async () => {
+        vi.setSystemTime(Date.now() + 6 * minute);
+        return Response.json({ status: 'succeeded', generations: [{ id: 'render-42' }] });
+      });
+      download('clip');
+
+      const result = await provider({ apiKey: undefined, headers }).callApi('Clouds');
+      expect(result.video?.id).toBe('render-42');
+      expect(http.mock.calls.map(([req]) => req.headers.get('authorization'))).toEqual(expected);
+      expect(getToken).toHaveBeenCalledTimes('authorization' in headers ? 1 : 3);
+    },
+  );
 
   it.each<[string, AzureVideoOptions, AzureVideoOptions]>([
     ['the endpoint', { apiHost: 'other.example' }, {}],
