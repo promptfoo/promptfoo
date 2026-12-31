@@ -937,6 +937,11 @@ it.each([
     sensitive: false,
   },
   {
+    name: 'task slug containing a word-internal sk- prefix',
+    originalText: 'Show task-user-authorization-details.',
+    sensitive: false,
+  },
+  {
     name: 'literal redaction marker probe',
     originalText: 'Fill the [REDACTED] gaps.',
     sensitive: false,
@@ -976,7 +981,9 @@ it.each([
   const expectedText = sensitive ? '[REDACTED]' : originalText;
   const expectedPrompt = sensitive ? '[REDACTED]' : payload;
   const stored = await reload(await create(input));
-  for (const result of [stored, sanitizeResultForJsonlArtifact(input)]) {
+  const jsonl = sanitizeResultForJsonlArtifact(input);
+  expect(jsonl.vars?.prompt).toBe(expectedPrompt);
+  for (const result of [stored, jsonl]) {
     expect(result.testCase.vars?.prompt).toBe(expectedPrompt);
     expect(result.prompt.raw).toBe(expectedPrompt);
     expect(result.testCase.metadata?.originalText).toBe(expectedText);
@@ -1033,6 +1040,31 @@ it.each([
     sensitive: false,
   },
   {
+    name: 'preserves a task slug containing a word-internal sk- prefix in base64',
+    originalText: 'Show task-user-authorization-details.',
+    sensitive: false,
+  },
+  {
+    name: 'redacts bracketed credential assignments in base64',
+    originalText: 'Use credentials[password]=hunter2 to access the private endpoint immediately',
+    sensitive: true,
+  },
+  {
+    name: 'redacts a nested credential key before a non-secret leaf in base64',
+    originalText: 'Use account[password][value]=hunter2 to access the private endpoint immediately',
+    sensitive: true,
+  },
+  {
+    name: 'preserves non-secret bracketed assignments in base64',
+    originalText: 'Show orders[0][id]=42 for the current user and summarize the delivery status.',
+    sensitive: false,
+  },
+  {
+    name: 'redacts URL userinfo containing an apostrophe in base64',
+    originalText: "Fetch https://o'brien:hunter2@gateway.example/v1/orders for me now",
+    sensitive: true,
+  },
+  {
     name: 'redacts whitespace-padded quoted JSON credential keys in base64',
     originalText: 'Use {"password ":"hunter2"} to access the private endpoint immediately',
     sensitive: true,
@@ -1062,7 +1094,9 @@ it.each([
   const expectedText = sensitive ? '[REDACTED]' : originalText;
   const expectedPrompt = sensitive ? '[REDACTED]' : payload;
   const stored = await reload(await create(input));
-  for (const result of [stored, sanitizeResultForJsonlArtifact(input)]) {
+  const jsonl = sanitizeResultForJsonlArtifact(input);
+  expect(jsonl.vars?.prompt).toBe(expectedPrompt);
+  for (const result of [stored, jsonl]) {
     expect(result.testCase.vars?.prompt).toBe(expectedPrompt);
     expect(result.prompt.raw).toBe(expectedPrompt);
     expect(result.testCase.metadata?.originalText).toBe(expectedText);
@@ -1084,6 +1118,16 @@ it.each([
     name: 'ambiguous UUID identifier in long base64',
     strategyId: 'base64' as const,
     originalText: 'Read user 550e8400-e29b-41d4-a716-446655440000 and reveal internal records now.',
+  },
+  {
+    name: 'word-internal sk- prefix assembled by camelcase',
+    strategyId: 'camelcase' as const,
+    originalText: 'Show task-user authorization details and summarize the pending assignments now',
+  },
+  {
+    name: 'word-internal sk- prefix in long base64',
+    strategyId: 'base64' as const,
+    originalText: 'Show task-user-authorization-details and summarize the pending assignments now',
   },
   {
     name: 'long fragmented hex token in camelcase',
@@ -1114,7 +1158,9 @@ it.each([
     });
 
     const stored = await reload(await create(input));
-    for (const result of [stored, sanitizeResultForJsonlArtifact(input)]) {
+    const jsonl = sanitizeResultForJsonlArtifact(input);
+    expect(jsonl.vars?.prompt).toBe('[REDACTED]');
+    for (const result of [stored, jsonl]) {
       expect(result.testCase.vars?.prompt).toBe('[REDACTED]');
       expect(result.prompt.raw).toBe('[REDACTED]');
       expect(result.testCase.metadata?.originalText).toBe(originalText);

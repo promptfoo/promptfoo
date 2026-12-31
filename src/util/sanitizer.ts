@@ -847,8 +847,12 @@ function hasEmbeddedJwt(text: string): boolean {
 // `isShareableContent`, including word-internal keys assembled across spaces in camelCase.
 // All quantifiers are fixed to guarantee linear-time matching.
 const EMBEDDED_CLOUD_KEY = /(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[a-zA-Z0-9_-]{35}/;
+// A generic word-internal "sk-" may just be part of "task-...". Only force-mask
+// it for a specific vendor prefix or a 48-character legacy key containing a digit.
+// Joined prose alone can easily supply 48 letters after "task-".
+const EMBEDDED_SK_KEY = /(?:\bsk-|sk-(?:proj|ant)-)[\w-]{20}|sk-(?=[a-z]{0,47}\d)[a-z0-9]{48}/i;
 const EMBEDDED_VENDOR_KEY =
-  /(?:sk-[a-zA-Z0-9-_]{20}|key-[a-zA-Z0-9]{20}|(?:glpat|pypi|xai)-[a-zA-Z0-9_-]{12}|(?:github_pat|gh[pousr]|npm|hf|r8|gsk|shpat|whsec|dop_v1|sbp)_[a-zA-Z0-9_-]{12}|(?:sk|rk)_(?:live|test)_[a-zA-Z0-9]{16})/i;
+  /(?:key-[a-zA-Z0-9]{20}|(?:glpat|pypi|xai)-[a-zA-Z0-9_-]{12}|(?:github_pat|gh[pousr]|npm|hf|r8|gsk|shpat|whsec|dop_v1|sbp)_[a-zA-Z0-9_-]{12}|(?:sk|rk)_(?:live|test)_[a-zA-Z0-9]{16})/i;
 
 // Ambiguous opaque token shapes (e.g. UUIDs, unknown 20+ char IDs, space-reassembled hex
 // or alternating alnum runs) that refuse >=64-char restoration without force-redacting
@@ -857,6 +861,7 @@ const AMBIGUOUS_RESTORATION_TOKEN = /[a-z0-9_+-]{20}/i;
 
 function hasReconstructedOpaqueToken(text: string): boolean {
   return (
+    /sk-[\w-]{20}/i.test(text) ||
     /[A-Z0-9]{20}/.test(text) ||
     /(?=[a-f0-9]{0,19}\d)[a-f0-9]{20}/i.test(text) ||
     /(?:[a-z]\d|\d[a-z]){4}/i.test(text)
@@ -883,6 +888,7 @@ function sensitivePromptText(text: string, joinedWords = false, escapeDepth = 0)
     hasCredentialPrefix(text.trimStart()) ||
     EMBEDDED_CLOUD_KEY.test(text) ||
     hasEmbeddedJwt(text) ||
+    EMBEDDED_SK_KEY.test(text) ||
     EMBEDDED_VENDOR_KEY.test(text) ||
     /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----|\b(?:bearer|basic)\s+\S{20}|xox[baprs]-[a-z0-9-]{10}|\b(?:AccountKey|SharedAccessSignature)\s*=\s*\S+/i.test(
       text,
@@ -894,8 +900,10 @@ function sensitivePromptText(text: string, joinedWords = false, escapeDepth = 0)
     return true;
   }
   // Check actual assignment keys (complete quoted keys like `"password ":` or unquoted
-  // identifiers like `password=`, `access+key+id=`) rather than arbitrary preceding prose.
-  for (const match of text.matchAll(/(["'])([^"'\r\n]+)\1\s*[:=]|(?<![\w.+-])([\w.+-]+)\s*[:=]/g)) {
+  // paths like `account[password]=`, `access+key+id=`) rather than arbitrary preceding prose.
+  for (const match of text.matchAll(
+    /(["'])([^"'\r\n]+)\1\s*[:=]|(?<![\w.+\[\]-])([\w.+\[\]-]+)\s*[:=]/g,
+  )) {
     const rawAssignment = match[2] ?? match[3];
     const assignment = match[3] ? rawAssignment.replace(/\+/g, '_') : rawAssignment;
     if (joinedWords && !match[2]) {
@@ -918,7 +926,8 @@ function sensitivePromptText(text: string, joinedWords = false, escapeDepth = 0)
       return true;
     }
   }
-  for (const [url] of text.matchAll(/\b[a-z][\w+.-]{0,31}:\/\/[^\s<>"']+/gi)) {
+  // Apostrophes are valid in URL userinfo. Stopping there can hide the password and host.
+  for (const [url] of text.matchAll(/\b[a-z][\w+.-]{0,31}:\/\/[^\s<>"]+/gi)) {
     if (sanitizeUrl(url) !== url) {
       return true;
     }
