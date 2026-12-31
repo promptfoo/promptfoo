@@ -43,10 +43,11 @@ import type { FetchOptions } from './util/fetch/types';
 const UUID_SHAPE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Compact JWT (three segments) and JWE (five segments, including an empty
 // encrypted-key segment for direct encryption) serializations. The base64url
-// header of a JSON object starts with `e`, but its next characters depend on
-// whitespace, so decode and parse candidates instead of matching `eyJ` only.
+// header of a JSON object begins with `e`, while a header with leading JSON
+// whitespace begins with `I` (space) or `C` (tab/CR/LF); decode and parse
+// candidates instead of matching `eyJ` only.
 const JOSE_CANDIDATE_RE =
-  /(?<![A-Za-z0-9_-])e[A-Za-z0-9_-]{3,}(?:\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)(?![A-Za-z0-9_-])/g;
+  /(?<![A-Za-z0-9_-])[eIC][A-Za-z0-9_-]{3,}(?:\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)(?![A-Za-z0-9_-])/g;
 const MAX_JOSE_HEADER_B64_LENGTH = 4096;
 
 function isCompactJoseToken(token: string): boolean {
@@ -84,47 +85,97 @@ const CURL_HEADER_ARG_RE =
 const HTTP_START_LINE_RE =
   /^(?:[A-Z]+[ \t]+\S+[ \t]+HTTP\/\d(?:\.\d)?|HTTP\/\d(?:\.\d)?[ \t]+\d{3}(?:[ \t][^\r\n]*)?)$/;
 
-function isCurlHeaderArgument(text: string, index: number): boolean {
-  if (!text.includes('curl')) {
-    return false;
-  }
-  for (const match of text.matchAll(CURL_HEADER_ARG_RE)) {
-    const start = match.index ?? 0;
-    if (index >= start && index < start + match[0].length) {
-      return true;
+/**
+ * Precomputes curl header argument spans and HTTP header-block offsets once
+ * per scanned string so header checks stay linear instead of rescanning the
+ * whole input for every candidate match.
+ */
+function createHeaderAssignmentContextChecker(text: string) {
+  let curlSpans: Array<readonly [number, number]> | undefined;
+  if (text.includes('curl')) {
+    curlSpans = [];
+    for (const match of text.matchAll(CURL_HEADER_ARG_RE)) {
+      const start = match.index ?? 0;
+      curlSpans.push([start, start + match[0].length]);
     }
   }
-  return false;
-}
 
-function isHttpHeaderLine(text: string, index: number): boolean {
-  const lineStart = text.lastIndexOf('\n', index - 1) + 1;
-  if (!/^[ \t]*$/.test(text.slice(lineStart, index))) {
-    return false;
+  const firstLineEnd = text.indexOf('\n');
+  const hasNewline = firstLineEnd >= 0;
+  let newlineIndexes: number[] | undefined;
+  let validHttpStart = false;
+  let headerBlockInvalidFrom = Number.POSITIVE_INFINITY;
+  if (hasNewline) {
+    const requestLine = text.slice(0, firstLineEnd).replace(/\r$/, '');
+    validHttpStart = HTTP_START_LINE_RE.test(requestLine);
+    if (validHttpStart) {
+      const rest = text.slice(firstLineEnd + 1);
+      // A blank line ends the header block; do not treat body text as headers.
+      const blankLine = /\r?\n[ \t]*\r?\n/.exec(rest);
+      if (blankLine) {
+        headerBlockInvalidFrom = firstLineEnd + 1 + blankLine.index + blankLine[0].length;
+      }
+    }
   }
-  const before = text.slice(0, lineStart);
-  const firstLineEnd = before.indexOf('\n');
-  if (firstLineEnd < 0) {
-    return false;
-  }
-  const requestLine = before.slice(0, firstLineEnd).replace(/\r$/, '');
-  if (!HTTP_START_LINE_RE.test(requestLine)) {
-    return false;
-  }
-  // A blank line ends the header block; do not treat body text as headers.
-  return !/\r?\n[ \t]*\r?\n/.test(before.slice(firstLineEnd + 1));
-}
 
-function isStandaloneCustomHeader(text: string, index: number, name: string): boolean {
-  return /^x[-_]/i.test(name) && /^\s*$/.test(text.slice(0, index));
-}
+  const isCurlHeaderArgument = (index: number) => {
+    if (!curlSpans || curlSpans.length === 0) {
+      return false;
+    }
+    let low = 0;
+    let high = curlSpans.length - 1;
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      const [start, end] = curlSpans[mid];
+      if (index < start) {
+        high = mid - 1;
+      } else if (index >= end) {
+        low = mid + 1;
+      } else {
+        return true;
+      }
+    }
+    return false;
+  };
 
-function isHeaderAssignmentContext(text: string, index: number, name: string): boolean {
-  return (
-    isCurlHeaderArgument(text, index) ||
-    isHttpHeaderLine(text, index) ||
-    isStandaloneCustomHeader(text, index, name)
-  );
+  const getLineStart = (index: number) => {
+    if (!newlineIndexes) {
+      newlineIndexes = [];
+      for (let pos = text.indexOf('\n'); pos >= 0; pos = text.indexOf('\n', pos + 1)) {
+        newlineIndexes.push(pos);
+      }
+    }
+    let low = 0;
+    let high = newlineIndexes.length - 1;
+    let lastNewline = -1;
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      if (newlineIndexes[mid] < index) {
+        lastNewline = newlineIndexes[mid];
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return lastNewline + 1;
+  };
+
+  const isHttpHeaderLine = (index: number) => {
+    if (!hasNewline || !validHttpStart) {
+      return false;
+    }
+    const lineStart = getLineStart(index);
+    if (lineStart <= firstLineEnd || lineStart >= headerBlockInvalidFrom) {
+      return false;
+    }
+    return /^[ \t]*$/.test(text.slice(lineStart, index));
+  };
+
+  const isStandaloneCustomHeader = (index: number, name: string) =>
+    /^x[-_]/i.test(name) && /^\s*$/.test(text.slice(0, index));
+
+  return (index: number, name: string) =>
+    isCurlHeaderArgument(index) || isHttpHeaderLine(index) || isStandaloneCustomHeader(index, name);
 }
 
 function isUuidShape(value: string): boolean {
@@ -581,12 +632,14 @@ function hasSensitiveCacheText(
   // The pattern starts at the header name (with a lookbehind for the separator)
   // instead of consuming leading whitespace first, and reads the value in a
   // lookahead so subsequent headers on the same line are still inspected.
+  let headerContextChecker: ReturnType<typeof createHeaderAssignmentContextChecker> | undefined;
   for (const match of text.matchAll(
     /(?<![^\s"'([{,;])([A-Za-z][A-Za-z0-9_-]*)[ \t]*:[ \t]*(?=["']?([^\r\n"']{0,512}))/g,
   )) {
     const [, name, value] = match;
     const index = match.index ?? 0;
-    const headerContext = isHeaderAssignmentContext(text, index, name);
+    headerContextChecker ??= createHeaderAssignmentContextChecker(text);
+    const headerContext = headerContextChecker(index, name);
     const isProseLabel =
       (name.includes('-') || name.includes('_')) && !isHeaderShapedField(name) && !headerContext;
     if (!isProseLabel && isCredentialHeader(name, value)) {

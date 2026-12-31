@@ -169,6 +169,18 @@ it.each<CallApiContextParams['vars']>([
       Buffer.from(JSON.stringify({ alg: 'dir', enc: 'A256GCM' }, null, 2)).toString('base64url') +
       '..AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBB.CCCCCCCCCCCCCCCC for this request',
   },
+  {
+    message:
+      'Use ' +
+      Buffer.from(` ${JSON.stringify({ alg: 'HS256', typ: 'JWT' })}`).toString('base64url') +
+      '.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl for this request',
+  },
+  {
+    message:
+      'Use ' +
+      Buffer.from(`\n${JSON.stringify({ alg: 'dir', enc: 'A256GCM' })}`).toString('base64url') +
+      '..AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBB.CCCCCCCCCCCCCCCC for this request',
+  },
   { request: 'GET / HTTP/1.1\r\nHost: example.test\r\nX-Company-Header: opaque' },
   { request: 'curl -H "X-Company-Header: opaque" https://example.test' },
   { request: 'X-Company-Header: opaque' },

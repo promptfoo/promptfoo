@@ -143,6 +143,20 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
   expect(hasSensitiveCacheValue(`Use ${prettyJwtHeader}.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl`)).toBe(
     true,
   );
+  const spacePrefixedJwtHeader = Buffer.from(
+    ` ${JSON.stringify({ alg: 'HS256', typ: 'JWT' })}`,
+  ).toString('base64url');
+  expect(
+    hasSensitiveCacheValue(`Use ${spacePrefixedJwtHeader}.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl`),
+  ).toBe(true);
+  const newlinePrefixedJweHeader = Buffer.from(
+    `\n${JSON.stringify({ alg: 'dir', enc: 'A256GCM' })}`,
+  ).toString('base64url');
+  expect(
+    hasSensitiveCacheValue(
+      `Use ${newlinePrefixedJweHeader}..AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBB.CCCCCCCCCCCCCCCC`,
+    ),
+  ).toBe(true);
   expect(hasSensitiveCacheValue({ customerId: '01941e3d-e000-7000-8000-000000000001' })).toBe(
     false,
   );
@@ -197,6 +211,19 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
     hasSensitiveCacheValue('See https://example.test/docs and https://example.test/guide'),
   ).toBe(false);
   expect(hasSensitiveCacheValue('Note: hello world')).toBe(false);
+});
+
+it('scans large curl header blocks for sensitive headers', () => {
+  const benignHeaders = Array.from(
+    { length: 2000 },
+    () => '-H "Content-Type: application/json"',
+  ).join(' ');
+  expect(hasSensitiveCacheValue(`curl ${benignHeaders} https://example.test`)).toBe(false);
+  expect(
+    hasSensitiveCacheValue(
+      `curl ${benignHeaders} -H "X-Honeycomb-Team: opaque" https://example.test`,
+    ),
+  ).toBe(true);
 });
 
 describe('request identity and replay', () => {
