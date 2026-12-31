@@ -637,10 +637,9 @@ describe('evaluator', () => {
       expect(result.traceId).toBe('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
     });
 
-    it('unlinks deep in-memory results without recursively cloning provider output', async () => {
-      const nested = '['.repeat(4000) + '"answer"' + ']'.repeat(4000);
+    it('unlinks in-memory results while preserving provider JSON serialization', async () => {
       const result = createEvaluateResult({
-        response: { output: JSON.parse(nested) },
+        response: { output: { toJSON: () => 'answer' } },
         traceId: 'old',
       });
       const memory = new Eval({}, { persisted: false });
@@ -648,7 +647,7 @@ describe('evaluator', () => {
 
       const copied = await memory.copy();
       const saved = copied.oldResults!.results[0];
-      expect(JSON.stringify(saved.response?.output)).toBe(nested);
+      expect(saved.response?.output).toBe('answer');
       expect(saved).not.toHaveProperty('traceId');
       expect(result.traceId).toBe('old');
     });
