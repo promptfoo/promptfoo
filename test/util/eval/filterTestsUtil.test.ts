@@ -323,3 +323,45 @@ it('keeps a restored model register opaque', async () => {
     'file://missing-model-output.txt',
   );
 });
+
+it.each(['glob', 'list'])('loads only configured %s choices on replay', async (choice) => {
+  const dir = createTempDir();
+  onTestFinished(() => removeTempDir(dir));
+  const file = 'file://' + path.join(dir, 'marker.txt');
+  const foreign = 'file://' + path.join(dir, 'private.txt');
+  writeFileSync(path.join(dir, 'marker.txt'), 'loaded');
+  const doc = choice === 'glob' ? file.replace('marker.txt', 'mark*.txt') : [file, 'file://x.txt'];
+  const current = { description: 'active', vars: { doc, lang: ['en', 'fr'] } };
+  const failing = resultsFile(
+    [
+      { doc: file, lang: 'en' },
+      { doc: foreign, lang: 'en' },
+      { doc: file, lang: 'other' },
+    ].map((vars) => ({
+      vars,
+      testCase: { vars, description: 'stored' },
+      success: false,
+    })),
+  );
+  const [picked, ...rest] = await filterTests({ ...suite, tests: [current] }, { failing });
+  expect(picked).toMatchObject({ description: 'active', options: { disableVarExpansion: true } });
+  expect(await renderPrompt({ raw: '{{ doc }}', label: 'doc' }, picked.vars ?? {})).toBe('loaded');
+  expect(rest.map((row) => row.metadata?.__promptfoo?.replayedVars)).toEqual([true, true]);
+});
+
+it('does not authorize choices when expansion is disabled or a row is external', async () => {
+  const vars = { doc: 'file://inert.py' };
+  const failing = resultsFile([{ vars, testCase: { vars }, success: false }]);
+  const test = { vars: { doc: [vars.doc] } };
+  for (const overrides of [
+    { options: { disableVarExpansion: true } },
+    { metadata: { __promptfoo: { remote: true } } },
+    { metadata: { __promptfoo: { literalVars: ['doc'] } } },
+  ]) {
+    const [selected] = await filterTests(
+      { ...suite, tests: [{ ...test, ...overrides }] },
+      { failing },
+    );
+    expect(selected.metadata?.__promptfoo?.replayedVars).toBe(true);
+  }
+});

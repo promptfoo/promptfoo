@@ -4,7 +4,7 @@ import { getDbIfExists } from '../../database';
 import logger from '../../logger';
 import Eval from '../../models/eval';
 import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
-import { pathExists } from '../../util/file';
+import { configuredVariableChoices, pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
@@ -215,6 +215,8 @@ export async function filterTestsByResults(
     }
   }
 
+  const isChoice = configuredVariableChoices(testSuite.basePath);
+  const defaults = typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;
   // Extract tests from unmatched results
   for (const result of filteredResults) {
     const resultKey = JSON.stringify(filterRuntimeVars(result.vars));
@@ -239,10 +241,39 @@ export async function filterTestsByResults(
       continue;
     }
 
+    // A saved list or glob selection can identify one concrete configured row.
+    // Require all other inputs and the provider to match before reusing it.
+    const saved = filterRuntimeVars(result.testCase.vars) ?? {};
+    for (const test of testSuite.tests) {
+      if (test.options?.disableVarExpansion ?? defaults?.options?.disableVarExpansion) {
+        continue;
+      }
+      const choices = Object.entries(saved).filter(([name, value]) => {
+        const owner = Object.prototype.hasOwnProperty.call(test.vars ?? {}, name) ? test : defaults;
+        return owner && typeof value === 'string' && isChoice(owner, name, value);
+      });
+      if (!choices.length) {
+        continue;
+      }
+      const row = {
+        ...test,
+        vars: { ...test.vars, ...Object.fromEntries(choices), ...extractRuntimeVars(result.vars) },
+        options: { ...test.options, disableVarExpansion: true },
+      };
+      if (resultIsForTestCase({ ...result, vars: saved }, mergeDefaultVars(row, defaults))) {
+        matchedTests.push(row);
+        matchedResultKeys.add(resultKey);
+        break;
+      }
+    }
+    if (matchedResultKeys.has(resultKey)) {
+      continue;
+    }
+
     // Extract test case, filtering runtime vars and omitting provider (security)
     const extractedTest: TestCase = {
       description: result.testCase.description,
-      vars: filterRuntimeVars(result.testCase.vars) || {},
+      vars: saved,
       assert: result.testCase.assert,
       metadata: {
         ...result.testCase.metadata,

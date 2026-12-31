@@ -164,9 +164,12 @@ it('does not borrow another row’s file permission after a beforeAll hook', asy
   ]);
 });
 
-it.each([
+it.each<[string, string | number | object]>([
   ['sessionId', 'id'],
   ['_tag', 'x'],
+  ['_index', 1],
+  ['sessionId', 2],
+  ['_meta', { tag: 'safe' }],
 ])('allows dynamic prompt config with an ordinary %s', async (key, value) => {
   const record = await evaluateSuite({
     providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],

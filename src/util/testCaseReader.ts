@@ -21,6 +21,7 @@ import { runPython } from '../python/pythonUtils';
 import telemetry from '../telemetry';
 import { isApiProvider } from '../types/providers';
 import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } from './azureBlob';
+import { isRuntimeVar } from './comparison';
 import { maybeLoadConfigFromExternalFile } from './file';
 import { isJavascriptFile } from './fileExtensions';
 import { renderEnvOnlyInObject } from './render';
@@ -65,9 +66,34 @@ function isRemoteTestCase(test: TestCaseWithVarsFile): boolean {
   return test.metadata?.__promptfoo?.remote === true;
 }
 
+// A variable imported from a file is data. Only new directives introduced by
+// decoding need protection. Keep authored templates and normal lists usable.
+function introducesSource(value: unknown, original: unknown): boolean {
+  if (value === original) {
+    return false;
+  }
+  if (typeof value === 'string') {
+    // Directly configured text files can contain templates. Strings found
+    // inside their decoded JSON or YAML data are never new instructions.
+    return (
+      value.startsWith('file://') ||
+      value.startsWith('package:') ||
+      (original === undefined && /\{[{%#]/.test(value))
+    );
+  }
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const before =
+    original && typeof original === 'object' ? (original as Record<string, unknown>) : {};
+  return Object.entries(value).some(([key, child]) => introducesSource(child, before[key]));
+}
+
 export async function readTestFiles(
   pathOrGlobs: string | string[],
   basePath: string = cliState.basePath || '',
+  imported?: Set<string>,
+  literalVars?: string[],
 ): Promise<Record<string, string | string[] | object>> {
   if (typeof pathOrGlobs === 'string') {
     pathOrGlobs = [pathOrGlobs];
@@ -83,8 +109,23 @@ export async function readTestFiles(
 
     for (const p of paths) {
       const rawData = loadYaml(await fsPromises.readFile(p, 'utf-8'));
-      const yamlData = maybeLoadConfigFromExternalFile(rawData);
-      Object.assign(ret, yamlData);
+      for (const [name, input] of Object.entries(rawData ?? {})) {
+        const value =
+          isRuntimeVar(name) || literalVars?.includes(name)
+            ? input
+            : maybeLoadConfigFromExternalFile(input);
+        // A later vars file can replace a previously imported field.
+        imported?.delete(name);
+        if (imported && introducesSource(value, input)) {
+          imported.add(name);
+        }
+        Object.defineProperty(ret, name, {
+          value,
+          writable: true,
+          configurable: true,
+          enumerable: true,
+        });
+      }
     }
   }
   return ret;
@@ -487,7 +528,18 @@ async function loadTestWithVars(
 ): Promise<TestCase> {
   const ret: TestCase = { ...testCase, vars: undefined };
   if (typeof testCase.vars === 'string' || Array.isArray(testCase.vars)) {
-    ret.vars = await readTestFiles(testCase.vars, testBasePath);
+    const imported = new Set<string>();
+    const literal = getLiteralVarNames(testCase);
+    ret.vars = await readTestFiles(testCase.vars, testBasePath, imported, literal);
+    if (imported.size) {
+      ret.metadata = {
+        ...ret.metadata,
+        __promptfoo: {
+          ...ret.metadata?.__promptfoo,
+          literalVars: [...(literal ?? []), ...imported],
+        },
+      };
+    }
   } else {
     ret.vars = testCase.vars;
   }

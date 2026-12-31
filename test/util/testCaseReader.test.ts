@@ -404,6 +404,35 @@ describe('structured test files', () => {
     });
   });
 
+  it('keeps decoded JSON literal but lets a test override an imported default', async () => {
+    await runDbMigrations();
+    const marker = 'file://' + write('marker.txt', 'private');
+    const override = 'file://' + write('override.txt', 'loaded');
+    write('input.json', JSON.stringify({ path: marker, template: '{{ secret }}' }));
+    write('vars.yaml', 'doc: file://input.json');
+    write('defaults-row.yaml', 'vars: vars.yaml');
+    const defaults = await readTest('defaults-row.yaml', base, true);
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ doc.path or doc }} | {{ doc.template }}')],
+      defaultTest: defaults,
+      tests: [{ vars: { secret: 'hidden' } }, { vars: { secret: 'hidden', doc: override } }],
+    });
+    expect((await record.toEvaluateSummary()).results.map((row) => row.response?.output)).toEqual([
+      marker + ' | {{ secret }}',
+      'loaded | ',
+    ]);
+  });
+
+  it('lets the last vars file replace loaded data without freezing text templates or lists', async () => {
+    write('input.json', '{"path":"file://private.txt"}');
+    write('greeting.txt', 'Hi {{ name }}');
+    write('first.yaml', 'doc: file://input.json');
+    write('second.yaml', 'doc: file://greeting.txt\nlang: [en, fr]');
+    const test = await readTest({ vars: ['first.yaml', 'second.yaml'] }, base);
+    expect(test).toEqual({ vars: { doc: 'Hi {{ name }}', lang: ['en', 'fr'] } });
+  });
+
   it('keeps variable precedence within globs and across explicit paths', async () => {
     write('vars/alpha.yaml', 'target: alpha');
     write('vars/omega.yaml', 'target: omega');
