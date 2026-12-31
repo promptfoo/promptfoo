@@ -167,6 +167,22 @@ describe('OrcaRouter requests', () => {
     expect(body).not.toHaveProperty('temperature');
   });
 
+  it('preserves required tools for a mixed fallback while omitting Claude sampling', async () => {
+    const primary = 'anthropic/claude-sonnet-5.6';
+    await provider(
+      {
+        models: ['{{ secondary }}'],
+        tool_choice: 'required',
+        passthrough: { top_p: 0.5, top_k: 10 },
+      },
+      primary,
+    ).callApi('Hi', { vars: { secondary: model }, prompt: { raw: 'Hi', label: 'Hi' } });
+    const body = await request().json();
+    expect(body).toMatchObject({ model: primary, models: [model], tool_choice: 'required' });
+    expect(body).not.toHaveProperty('top_p');
+    expect(body).not.toHaveProperty('top_k');
+  });
+
   it.each([opus, 'anthropic/claude-opus-25', 'deepseek/deepseek-reasoner', 'deepseek/deepseek-r3'])(
     'omits even a passthrough temperature for %s while preserving max_tokens',
     async (name) => {

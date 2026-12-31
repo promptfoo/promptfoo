@@ -26,6 +26,13 @@ afterEach(() => {
 });
 
 describe('sanitizeConfigForOutput', () => {
+  it('redacts inline Java keystores in saved HTTP providers', () => {
+    const provider = (jksContent: string) => ({
+      providers: [{ id: 'http', config: { tls: { jksContent, keyAlias: 'client' } } }],
+    });
+    expect(sanitizeConfigForOutput(provider('AP8='))).toEqual(provider('[REDACTED]'));
+  });
+
   it('redacts credentials on saved provider endpoints and preserves public resource URLs', () => {
     const resourceUrl = 'https://gateway.example/resources/2e163f4d-28e2-4f84-b6d2-05e13058d6aa';
     const settings = (address: string, user: string) => ({
@@ -962,3 +969,18 @@ it.each(['AccountKey', 'SharedAccessSignature'])(
     expect(config.env.AZURE_STORAGE_CONNECTION_STRING).toContain(credential);
   },
 );
+
+it('preserves literal variables for replay when stripping test metadata', () => {
+  const vars = { ticket: 'file://example.md' };
+  const metadata = { __promptfoo: { literalVars: ['ticket'] } };
+  const config = { tests: [{ vars, metadata: { ...metadata, note: 'private note' } }] };
+
+  const saved = sanitizeConfigForOutput(config, { shouldStripMetadata: true });
+  expect(saved.tests).toEqual([{ vars, metadata }]);
+
+  const stripped = sanitizeConfigForOutput(config, {
+    shouldStripMetadata: true,
+    shouldStripTestVars: true,
+  });
+  expect(stripped.tests).toEqual([{}]);
+});

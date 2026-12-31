@@ -52,6 +52,25 @@ describe('handleWebhook', () => {
     });
   });
 
+  it.each([
+    ['an error status', () => new Response('', { status: 404 }), 'Webhook response status: 404'],
+    [
+      'no verdict',
+      () => Response.json({ ok: true }),
+      'must be a JSON object with a boolean "pass"',
+    ],
+  ])('fails on %s, and marks that as no verdict on the output', async (_name, respond, reason) => {
+    transport.mockImplementation(async () => respond());
+    for (const inverse of [false, true]) {
+      await expect(handleWebhook({ ...webhookParams(), inverse })).resolves.toMatchObject({
+        pass: false,
+        score: 0,
+        reason: expect.stringContaining(reason),
+        metadata: { graderError: true },
+      });
+    }
+  });
+
   it('times out a webhook response whose body stalls after the headers', async () => {
     vi.useFakeTimers();
     const restoreEnv = mockProcessEnv({ WEBHOOK_TIMEOUT: '1000' });
