@@ -519,6 +519,39 @@ describe('shell tool calls', () => {
     }
   });
 
+  it.each([
+    'gen_ai.tool.type',
+    'gen_ai.tool.call.id',
+    'tool.description',
+    'tool.name.extra',
+    'gen_ai.tool.definitions.0.function.name',
+    'tool.result.tool.name',
+  ])('does not infer shell use from %s on a command span', async (key) => {
+    const trace = createTrace([{ name: 'run', attributes: { [key]: 'shell', command: 'pwd' } }]);
+    expect((await runTraceAssertion({ type: used, value: 'shell' }, trace)).pass).toBe(false);
+  });
+
+  it('recognizes tool call name attributes', async () => {
+    const trace = createTrace([
+      { name: 'run', attributes: { 'tool.call.name': 'shell', command: 'pwd' } },
+    ]);
+    expect((await runTraceAssertion({ type: used, value: 'shell' }, trace)).pass).toBe(true);
+  });
+
+  it('does not disclose ignored argument names from a shell call', async () => {
+    const trace = createTrace([toolSpan('shell', '{"cmd":"pwd","ticket-private":1}')]);
+    const value = { name: 'shell', args: { cmd: 'pwd' }, mode: 'exact', ignore: 'ticket-*' };
+    const result = await runTraceAssertion({ type: 'trajectory:tool-args-match', value }, trace);
+    expect(result.pass).toBe(true);
+    expect(result.reason).not.toContain('ticket-private');
+  });
+
+  it('matches shell tools only by tool name even when arguments are missing', async () => {
+    const trace = createTrace([{ ...toolSpan('exec_command'), name: 'git status' }]);
+    expect((await runTraceAssertion({ type: used, value: 'exec_command' }, trace)).pass).toBe(true);
+    expect((await runTraceAssertion({ type: used, value: 'git*' }, trace)).pass).toBe(false);
+  });
+
   it('does not match a span named after its command by that command', async () => {
     const trace = createTrace([
       { ...toolSpan('exec_command', '{"cmd":"git status"}'), name: 'git status' },

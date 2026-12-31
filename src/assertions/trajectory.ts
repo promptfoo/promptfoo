@@ -477,9 +477,11 @@ export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingR
   const basePass = matchedStep !== undefined;
   const pass = applyInverse(basePass, params.inverse);
   // Script-provided arguments and defaults can have getters. Preserve the diagnostic read order.
-  const ignoredArgs = matchedStep ? stripIgnoredArgs(matchedStep.args, ignore).stripped : [];
-  const ignoredDefaults = matchedStep
-    ? stripDefaults(stripIgnoredArgs(matchedStep.args, ignore).cleaned, defaults).stripped
+  // Even ignored keys can reveal shell argument data.
+  const diagnosticStep = matchedStep?.commandToolName ? undefined : matchedStep;
+  const ignoredArgs = diagnosticStep ? stripIgnoredArgs(diagnosticStep.args, ignore).stripped : [];
+  const ignoredDefaults = diagnosticStep
+    ? stripDefaults(stripIgnoredArgs(diagnosticStep.args, ignore).cleaned, defaults).stripped
     : [];
   const ignoredArgsSuffix =
     ignoredArgs.length > 0 ? `. Ignored argument(s): ${ignoredArgs.join(', ')}` : '';

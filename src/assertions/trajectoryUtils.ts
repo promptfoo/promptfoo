@@ -134,9 +134,10 @@ function extractToolName(span: TraceSpan): string | undefined {
   }
 
   for (const [key, value] of Object.entries(attributes)) {
+    // A tool type, call ID or description can look like a shell tool name.
     const isNameKey =
-      /tool.?name|function.?name/i.test(key) ||
-      (/(^|[._])tool($|[._])/i.test(key) && !/result|output|definition/i.test(key));
+      !/result|output|definition/i.test(key) &&
+      (/(?:tool|function)(?:[._]?call)?[._-]?name$/i.test(key) || /(^|[._])tool$/i.test(key));
     if (!isNameKey || typeof value !== 'string') {
       continue;
     }
@@ -368,11 +369,7 @@ export function extractTrajectorySteps(trace: TraceData): TrajectoryStep[] {
  */
 export function extractToolSteps(trace: TraceData): TrajectoryStep[] {
   return extractTrajectorySteps(trace).flatMap((step): TrajectoryStep[] => {
-    if (step.type === 'tool') {
-      return [step];
-    }
-
-    if (step.type === 'command' && step.commandToolName) {
+    if (step.commandToolName) {
       return [
         {
           ...step,
@@ -384,7 +381,7 @@ export function extractToolSteps(trace: TraceData): TrajectoryStep[] {
       ];
     }
 
-    return [];
+    return step.type === 'tool' ? [step] : [];
   });
 }
 
