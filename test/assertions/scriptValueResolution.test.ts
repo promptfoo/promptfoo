@@ -35,6 +35,8 @@ describe('a file script as the expected value', () => {
   it.each([
     ['file://group:one/../checks.mjs:test:grade', '() => false'],
     ['file://checks.mjs:length', '() => false'],
+    ['file://checks.mjs:toString', '() => false'],
+    ['file://checks.mjs:caller', '() => false'],
     ['javascript:file://checks.mjs:metrics', '{ metrics: { metrics: () => true } }'],
   ])(
     'selects the right CSV grader when the module also exports a default: %s',
@@ -46,7 +48,7 @@ describe('a file script as the expected value', () => {
         `export default ${defaultExport};
        export const check = output => output === 'ok';
        export const metrics = () => false;
-       export { check as 'test:grade', check as length };`,
+       export { check as 'test:grade', check as length, check as toString, check as caller };`,
       );
       const result = await cliState.withBasePath(directory, () =>
         runAssertion({

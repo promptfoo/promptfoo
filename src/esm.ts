@@ -256,18 +256,15 @@ export async function importModule(
 
     if (functionName) {
       logger.debug(`Returning named export: ${functionName}`);
-      // Default exports can hide named graders (including "length" on a function).
-      // Keep callable and wrapped graders for the assertion resolver to unwrap.
-      const selected = mod[functionName];
-      if (
-        options?.fallbackToNamedExport &&
-        typeof selected !== 'function' &&
-        typeof selected !== 'object' &&
-        typeof importedModule[functionName] === 'function'
-      ) {
-        return importedModule[functionName];
+      if (options?.fallbackToNamedExport && typeof importedModule[functionName] === 'function') {
+        // Preserve graders wrapped by the default export. Inherited methods (e.g.
+        // toString) and function metadata (e.g. length) must not mask a named grader.
+        const own = Object.hasOwn(mod, functionName) ? mod[functionName] : undefined;
+        return typeof own === 'function' || typeof own === 'object'
+          ? own
+          : importedModule[functionName];
       }
-      return selected;
+      return mod[functionName];
     }
     return mod;
   } catch (err) {

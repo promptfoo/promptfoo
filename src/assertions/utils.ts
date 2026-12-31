@@ -96,7 +96,11 @@ export async function resolveJavaScriptFileFunction(
   const requiredModule = await importModule(filePath, functionName, {
     fallbackToNamedExport: true,
   });
-  if (functionName && typeof requiredModule?.[functionName] === 'function') {
+  if (
+    functionName &&
+    (typeof requiredModule !== 'function' || Object.hasOwn(requiredModule, functionName)) &&
+    typeof requiredModule?.[functionName] === 'function'
+  ) {
     return requiredModule[functionName].bind(requiredModule);
   } else if (typeof requiredModule === 'function') {
     return requiredModule;
