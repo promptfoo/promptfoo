@@ -45,6 +45,8 @@ providers:
       additionalOption: 123
 ```
 
+Go providers can reuse cached replies across evals and when a test moves. Older cache entries are ignored because they can match a different function or test. Requests with detected credentials bypass the cache. The script still receives runtime identifiers such as `ctx.vars.__evalId`, `ctx.vars.__evalStepId` and `ctx.testIdx`. If your output depends on these identifiers, run with `--no-cache` or include the relevant value in the rendered prompt.
+
 ## Example Implementation
 
 Create an importable module in a disposable directory:
