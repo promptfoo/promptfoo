@@ -11,6 +11,7 @@ import cliState from '../../src/cliState';
 import logger from '../../src/logger';
 import { GolangProvider } from '../../src/providers/golangCompletion';
 import * as files from '../../src/util/file';
+import { isSecretEnvVarName } from '../../src/util/sanitizer';
 import { createTempDir, removeTempDir } from '../util/utils';
 
 import type { CallApiContextParams } from '../../src/types/providers';
@@ -39,6 +40,10 @@ describe('GolangProvider', () => {
 
   aroundEach((run) => withCacheNamespace(randomUUID(), () => withCacheEnabled(true, run)));
   beforeEach(async () => {
+    // Cache tests require a credential-free subprocess. Vitest supplies mock keys by default.
+    for (const name of Object.keys(process.env).filter(isSecretEnvVarName)) {
+      vi.stubEnv(name, undefined);
+    }
     root = createTempDir();
     directory = path.join(root, 'module');
     vi.spyOn(os, 'tmpdir').mockReturnValue(root);
@@ -53,6 +58,7 @@ describe('GolangProvider', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     removeTempDir(root);
   });
@@ -221,6 +227,8 @@ describe('GolangProvider', () => {
   });
 
   it('hits the cache across eval runs that differ only in eval runtime vars', async () => {
+    vi.stubEnv('PWD', directory);
+    vi.stubEnv('OLDPWD', root);
     const callWithVars = (vars: Record<string, string | number>) =>
       provider.callApi('hello', { prompt: { raw: 'hello', label: 'test' }, vars });
 
@@ -275,6 +283,64 @@ describe('GolangProvider', () => {
     await provider.callApi('hello', { prompt, vars: {}, bustCache: true });
     expect(read).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it('never reads or stores replies with credentials in the subprocess environment', async () => {
+    const read = vi.spyOn(getCache(), 'get');
+    const write = vi.spyOn(getCache(), 'set');
+    for (const account of ['first', 'second']) {
+      await cliState.withEnvFileOverrides({ OPENAI_API_KEY: account }, () =>
+        provider.callApi('hello'),
+      );
+      expect(execute.mock.lastCall?.[2].env?.OPENAI_API_KEY).toBe(account);
+    }
+    for (const endpoint of [
+      'https://user:pass@example.invalid',
+      '//user:pass@example.invalid',
+      '/chat?api_key=example',
+      'Bearer example-credential-for-testing',
+    ]) {
+      await cliState.withEnvFileOverrides({ MODEL_ENDPOINT: endpoint }, () =>
+        provider.callApi('hello'),
+      );
+    }
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('invalidates results after a module dependency changes', async () => {
+    const helper = path.join(directory, 'helpers', 'reply.go');
+    await fs.mkdir(path.dirname(helper));
+    await fs.writeFile(helper, 'package helpers\nconst Reply = "A"');
+    await provider.callApi('hello');
+    expect((await provider.callApi('hello')).cached).toBe(true);
+    await fs.writeFile(helper, 'package helpers\nconst Reply = "B"');
+    expect((await provider.callApi('hello')).cached).toBeFalsy();
+  });
+
+  it('uses the options serialized for Go when sorting the cache inputs', async () => {
+    const call = (temperature: number) =>
+      new GolangProvider(path.join(directory, 'main.go'), {
+        config: { temperature: Object(temperature) },
+      }).callApi('hello');
+    await call(0);
+    expect((await call(1)).cached).toBeFalsy();
+    expect((await call(1)).cached).toBe(true);
+  });
+
+  it('ignores trace correlation but preserves user metadata in the cache key', async () => {
+    const call = (id: string, tenant: string) =>
+      provider.callApi('hello', {
+        prompt: { raw: 'hello', label: 'test' },
+        traceparent: 'trace-' + id,
+        evaluationId: id,
+        testCaseId: 'case-' + id,
+        test: { metadata: { tracingEnabled: true, evaluationId: id, tenant } },
+        vars: {},
+      });
+    await call('first', 'red');
+    expect((await call('again', 'red')).cached).toBe(true);
+    expect((await call('again', 'blue')).cached).toBeFalsy();
   });
 
   it('executes again after a provider error', async () => {

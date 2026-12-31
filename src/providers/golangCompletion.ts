@@ -34,18 +34,48 @@ interface GolangProviderConfig {
   goExecutable?: string;
 }
 
+function hasCredentialValue(value: string) {
+  // A long absolute path can look like a base64 token. Still inspect URL credentials.
+  const url = value.startsWith('//') ? 'https:' + value : value;
+  return (
+    (!path.isAbsolute(value) && looksLikeSecret(value)) ||
+    ((url.includes('://') || url.includes('?') || url.includes('#')) && sanitizeUrl(url) !== url)
+  );
+}
+
 // A Go map has no key order. Keep arrays ordered and bypass the cache entirely
 // if the script can see credentials, including those in provider options.
-function getScriptCacheKey(fileHash: string, inputs: unknown[]): string | undefined {
+async function getScriptCacheKey(
+  moduleRoot: string,
+  target: unknown[],
+  jsonArgs: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  // Normalize precisely what Go receives, including boxed primitives and raw JSON.
+  const args = JSON.parse(jsonArgs);
+  const context: CallApiContextParams | undefined = args[2];
+  if (context) {
+    if (context.vars && typeof context.vars === 'object' && !Array.isArray(context.vars)) {
+      context.vars = omitEvalRuntimeVars(context.vars);
+    }
+    const metadata = context.test?.metadata;
+    if (metadata?.tracingEnabled && metadata.evaluationId === context.evaluationId) {
+      delete metadata.evaluationId;
+    }
+    if (context.traceparent) {
+      delete context.traceparent;
+      delete context.testCaseId;
+    }
+    delete context.evaluationId;
+    delete context.testIdx;
+  }
   let sensitive = false;
-  const json = JSON.stringify(inputs, (key, value: unknown) => {
+  const json = JSON.stringify([target, args], (key, value: unknown) => {
     if (
       isSecretEnvVarName(key) ||
       key.toLowerCase() === 'headers' ||
-      (typeof value === 'string' &&
-        (looksLikeSecret(value) ||
-          ((value.includes('://') || value.includes('?') || value.includes('#')) &&
-            sanitizeUrl(value) !== value)))
+      (typeof value === 'string' && hasCredentialValue(value)) ||
+      (typeof value === 'number' && !Number.isFinite(value))
     ) {
       sensitive = true;
       return undefined;
@@ -57,7 +87,23 @@ function getScriptCacheKey(fileHash: string, inputs: unknown[]): string | undefi
     }
     return value;
   });
-  return sensitive ? undefined : `golang:${fileHash}:${sha256(json)}`;
+  if (sensitive) {
+    return undefined;
+  }
+
+  // The wrapper imports the provider package, which can depend on other Go
+  // sources in this module. Include relative paths as well as file contents.
+  const entries = await fs.readdir(moduleRoot, { recursive: true, withFileTypes: true });
+  const files = entries
+    .filter(
+      (entry) => !entry.isDirectory() && /\.go$|^go\.(?:mod|sum|work|work\.sum)$/.test(entry.name),
+    )
+    .map((entry) => path.relative(moduleRoot, path.join(entry.parentPath, entry.name)));
+  const sources: [string, string][] = [];
+  for (const file of files.sort()) {
+    sources.push([file, sha256(await fs.readFile(path.join(moduleRoot, file), { signal }))]);
+  }
+  return `golang:${sha256(JSON.stringify(sources))}:${sha256(json)}`;
 }
 
 export class GolangProvider implements ApiProvider {
@@ -108,36 +154,30 @@ export class GolangProvider implements ApiProvider {
     const absPath = path.resolve(this.options?.config?.basePath || '', this.scriptPath);
     const moduleRoot = await this.findModuleRoot(path.dirname(absPath));
     logger.debug(`Found module root at ${moduleRoot}`);
-    logger.debug(`Computing file hash for script ${absPath}`);
-    const fileHash = sha256(await fs.readFile(absPath, 'utf-8'));
-    const {
-      value: scriptContext,
-      vars,
-      usesCustomSerialization,
-    } = sanitizeScriptContext('GolangProvider', context);
-    // Eval runtime vars change per run (`__evalId`) or with the test's position (`__evalStepId`), so
-    // keeping them in the key would prevent cross-run hits. Repeats have their own cache namespace.
-    const cacheVars =
-      vars && typeof vars === 'object' && !Array.isArray(vars)
-        ? omitEvalRuntimeVars(vars as Record<string, unknown>)
-        : vars;
-    // Tests with identical prompts and vars can differ in options or metadata visible to Go.
-    // Keep that context in the key without storing its contents as plaintext.
-    const cacheContext =
-      scriptContext && typeof scriptContext === 'object'
-        ? { ...scriptContext, vars: cacheVars, evaluationId: undefined, testIdx: undefined }
-        : scriptContext;
+    const { value: scriptContext, usesCustomSerialization } = sanitizeScriptContext(
+      'GolangProvider',
+      context,
+    );
+    const args = buildScriptArgs(apiType, prompt, this.options, scriptContext);
+    const jsonArgs = safeJsonStringify(args) || '[]';
+    // The Go process inherits invocation-local file overrides as well as shell credentials.
+    const env = { ...getProcessEnv() };
     const cacheKey =
-      usesCustomSerialization || shouldBustProviderCache(context) || !isCacheEnabled()
+      usesCustomSerialization ||
+      shouldBustProviderCache(context) ||
+      !isCacheEnabled() ||
+      Object.entries(env).some(([key, value]) => {
+        // Shell working directories also end in PWD.
+        const directory = (key === 'PWD' || key === 'OLDPWD') && value && path.isAbsolute(value);
+        return (!directory && isSecretEnvVarName(key)) || (value && hasCredentialValue(value));
+      })
         ? undefined
-        : getScriptCacheKey(fileHash, [
-            this.scriptPath,
-            this.functionName,
-            apiType,
-            prompt,
-            this.options,
-            cacheContext,
-          ]);
+        : await getScriptCacheKey(
+            moduleRoot,
+            [absPath, this.functionName, apiType],
+            jsonArgs,
+            abortSignal,
+          );
     const cache = await getCache();
     let cachedResult;
 
@@ -150,8 +190,6 @@ export class GolangProvider implements ApiProvider {
       logger.debug(`Returning cached ${apiType} result for script ${absPath}`);
       return { ...JSON.parse(cachedResult), cached: true };
     } else {
-      const args = buildScriptArgs(apiType, prompt, this.options, scriptContext);
-      const jsonArgs = safeJsonStringify(args) || '[]';
       logger.debug(`Running Golang script ${absPath} with scriptPath ${this.scriptPath}`);
       const functionName = this.functionName || apiType;
 
@@ -189,7 +227,6 @@ export class GolangProvider implements ApiProvider {
         );
         const tempScriptPath = path.join(tempDir, relativeScriptPath);
         const goExecutable = this.config.goExecutable || 'go';
-        const env = getProcessEnv();
         const runCommand = async (file: string, args: string[], cwd?: string) => {
           abortSignal?.throwIfAborted();
           const execution = execFileAsync(file, args, {
