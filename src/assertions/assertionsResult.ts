@@ -4822,8 +4822,11 @@ function retainedCopyEntryIndexes(
   // Whether a dependency root holds an occurrence of the
   // identity from the candidate copy's own originating
   // occurrence: under its originating group, or under no
-  // originating group at all, as a standalone genuine entry
-  // beneath a fresh wrapper does. An occurrence under a
+  // originating group at all, as a detached original standing
+  // at the root or inside a retained recorded aggregate does.
+  // An original moved under a fresh raw wrapper is that
+  // wrapper's occurrence, scoped to it, and does not support
+  // a copy moved under a separate wrapper. An occurrence under a
   // different originating group belongs to that group's
   // observation, and linking the copy to that root skipped
   // the surviving leaf of the dropped group when the other
@@ -4865,7 +4868,16 @@ function retainedCopyEntryIndexes(
       inheritedContext?: InheritedAssertionContext;
       underOrigin: boolean;
       foreign: boolean;
-    }[] = [{ node: root, inheritedContext: undefined, underOrigin: false, foreign: false }];
+      rawWrapper: boolean;
+    }[] = [
+      {
+        node: root,
+        inheritedContext: undefined,
+        underOrigin: false,
+        foreign: false,
+        rawWrapper: false,
+      },
+    ];
     let supports = false;
     while (stack.length > 0 && !supports) {
       const frame = stack.pop()!;
@@ -4891,8 +4903,18 @@ function retainedCopyEntryIndexes(
         (canonicalGroup !== originParent &&
           ((foreignGroups?.has(canonicalGroup) ?? false) ||
             (foreignGroups?.has(resolvedGroup) ?? false)));
+      const rawWrapper =
+        frame.rawWrapper ||
+        (Array.isArray(node.componentResults) &&
+          !node.assertion &&
+          node.metadata?.componentResultsCopyEntries === undefined &&
+          canonicalGroup !== originParent &&
+          resolvedGroup !== originParent &&
+          !(foreignGroups?.has(canonicalGroup) ?? false) &&
+          !(foreignGroups?.has(resolvedGroup) ?? false) &&
+          canonical !== identity.canonical);
       const nodeAssertionKey = occurrenceAssertionKey(node, frame.inheritedContext);
-      const stateKey = `${nodeAssertionKey}|${underOrigin ? 1 : 0}|${foreign ? 1 : 0}`;
+      const stateKey = `${nodeAssertionKey}|${underOrigin ? 1 : 0}|${foreign ? 1 : 0}|${rawWrapper ? 1 : 0}`;
       let states = visitedStates.get(resolved);
       if (!states) {
         states = new Set();
@@ -4907,7 +4929,7 @@ function retainedCopyEntryIndexes(
         nodeAssertionKey === identity.assertionKey &&
         !isCopyEntry(resolved) &&
         !candidateEntries.has(resolved) &&
-        (underOrigin || !foreign)
+        (underOrigin || (!foreign && !rawWrapper))
       ) {
         supports = true;
         break;
@@ -4921,6 +4943,7 @@ function retainedCopyEntryIndexes(
               inheritedContext: childContext,
               underOrigin,
               foreign,
+              rawWrapper,
             });
           }
         }
@@ -5008,29 +5031,41 @@ function retainedCopyEntryIndexes(
   // nothing. A cycle back to an ancestor contributes nothing
   // beyond the acyclic paths, matching the ancestor guard
   // summaries apply.
-  let childrenByContext: Map<OccurrenceContext, [OccurrenceContext, number][]> | undefined;
   const genuineSupportSlots = (
     identity: OccurrenceIdentity,
     cap: number,
   ): { total: number; byOrigin: Map<GradingResult, number>; standalone: number } => {
     const { genuineContexts } = genuineAncestorsFor(identity);
-    if (!childrenByContext) {
-      childrenByContext = new Map();
-      for (const [child, childParents] of parents) {
-        for (const [parent, multiplicity] of childParents) {
-          let list = childrenByContext.get(parent);
-          if (!list) {
-            list = [];
-            childrenByContext.set(parent, list);
-          }
-          list.push([child, multiplicity]);
-        }
+    const rootSlotsMemo = new Map<OccurrenceContext, number>();
+    const rootSlots = (context: OccurrenceContext): number => {
+      const memoized = rootSlotsMemo.get(context);
+      if (memoized !== undefined) {
+        return memoized;
       }
-    }
-    const rootSlots = (context: OccurrenceContext): number =>
-      (rootIndexes.get(context) ?? []).filter(
+      const slots = (rootIndexes.get(context) ?? []).filter(
         (index) => !candidateSet.has(index) && !repeatIndexes.has(index),
       ).length;
+      rootSlotsMemo.set(context, slots);
+      return slots;
+    };
+    // Descent edges restricted to this identity's genuine
+    // contexts, built from genuine parent edges only: scanning
+    // a wide wrapper's full child list for every child identity
+    // is quadratic when retained groups share many children.
+    const genuineChildren = new Map<OccurrenceContext, [OccurrenceContext, number][]>();
+    for (const child of genuineContexts) {
+      for (const [parent, multiplicity] of parents.get(child) ?? []) {
+        if (!genuineContexts.has(parent)) {
+          continue;
+        }
+        let list = genuineChildren.get(parent);
+        if (!list) {
+          list = [];
+          genuineChildren.set(parent, list);
+        }
+        list.push([child, multiplicity]);
+      }
+    }
     // Occurrences of a context reachable from genuine roots
     // through genuine contexts, capped.
     const upMemo = new Map<OccurrenceContext, number>();
@@ -5104,7 +5139,7 @@ function retainedCopyEntryIndexes(
           }
           visiting.add(context);
           stack.push({ context, expanded: true });
-          for (const [child] of childrenByContext!.get(context) ?? []) {
+          for (const [child] of genuineChildren.get(context) ?? []) {
             if (genuineContexts.has(child) && !downMemo.has(child)) {
               stack.push({ context: child, expanded: false });
             }
@@ -5113,7 +5148,7 @@ function retainedCopyEntryIndexes(
         }
         visiting.delete(context);
         let count = isGenuineIdentityOccurrence(context) ? 1 : 0;
-        for (const [child, multiplicity] of childrenByContext!.get(context) ?? []) {
+        for (const [child, multiplicity] of genuineChildren.get(context) ?? []) {
           if (!genuineContexts.has(child) || visiting.has(child)) {
             continue;
           }
@@ -5685,6 +5720,7 @@ function candidateOccurrenceAncestors(
   // standalone genuine entry. Identity when no scorer ran.
   resolveLineage: ResolveIdentity = identityResolve,
   externalOriginSlots: ExternalOriginSlot[] = [],
+  receivedOwners: Set<GradingResult> = new Set(),
 ): number[][][] {
   // One originating slot, or a whole originating group when
   // the slot is not yet known. Tokens are interned per group
@@ -6486,6 +6522,36 @@ function candidateOccurrenceAncestors(
     if (resolvedGroup !== lineageGroup && originParents.has(resolvedGroup)) {
       addOrigin(originToken(resolvedGroup));
     }
+    // A fresh raw wrapper scopes the occurrences inside it:
+    // an original moved under one is that wrapper's
+    // occurrence, not unrestricted standalone support for a
+    // copy moved under a separate wrapper. Tying the chain
+    // to the wrapper itself narrows support to plain
+    // candidates, as an unrelated originating group does.
+    // Retained recorded aggregates and originating groups
+    // keep their own ties above.
+    if (
+      Array.isArray(node.componentResults) &&
+      !node.assertion &&
+      node.metadata?.componentResultsCopyEntries === undefined &&
+      !receivedOwners.has(resolvedNode) &&
+      !receivedOwners.has(node) &&
+      !originParents.has(lineageGroup) &&
+      !originParents.has(resolvedGroup) &&
+      !flattenedCopyOriginals.has(resolvedNode) &&
+      !isSavedCopyEntry(resolvedNode, savedCopyOriginals) &&
+      node.componentResults.some(
+        (child) =>
+          child &&
+          typeof child === 'object' &&
+          !Array.isArray(child.componentResults) &&
+          byCanonical.has(canonicalWithSaved(child, resolveIdentity, savedCopyOriginals)) &&
+          !flattenedCopyOriginals.has(resolveIdentity(child)) &&
+          !isSavedCopyEntry(resolveIdentity(child), savedCopyOriginals),
+      )
+    ) {
+      addOrigin(originToken(resolvedNode));
+    }
     if (copyOrigin && copyOriginParent !== undefined && originParents.has(copyOriginParent)) {
       addOrigin(
         originSlotToken(
@@ -7113,6 +7179,7 @@ function resolveNestedCopyCandidates(
   savedCopyOriginals: Map<GradingResult, GradingResult> = new Map(),
   resolveLineage: ResolveIdentity = identityResolve,
   externalOriginSlots: ExternalOriginSlot[] = [],
+  receivedOwners: Set<GradingResult> = new Set(),
 ): void {
   if (candidates.length === 0) {
     return;
@@ -7130,6 +7197,7 @@ function resolveNestedCopyCandidates(
     savedCopyOriginals,
     resolveLineage,
     externalOriginSlots,
+    receivedOwners,
   );
   const skipped = settleCandidateDecisions(occurrences);
   candidates.forEach((candidate, index) => {
@@ -8645,6 +8713,7 @@ function nestedCopyEntryIndexes(
       savedCopyOriginals,
       resolveLineage,
       externalOriginSlots,
+      receivedOwners,
     );
     const resolvedTainted = candidates.filter(
       (candidate) =>

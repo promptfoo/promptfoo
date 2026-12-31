@@ -259,11 +259,13 @@ describe('calculateGraderCalibration', () => {
     expect(summary!.bins[7].count).toBe(1);
   });
 
-  it('5070790703 does not treat a rendered script as the expected class', () => {
-    // A templated JavaScript assertion returning a classifier
-    // result keeps the classifier assertion, while the rendered
-    // JavaScript source lands in renderedAssertionValue. That
-    // script is not the expected label.
+  it('5070790703 keeps the rendered value authoritative over the template', () => {
+    // Re-decided in v28 (5111694894): a rendered value
+    // beside a classifier assertion is the expected label
+    // and is never replaced by the template value merely
+    // because that value is in the distribution. Saved
+    // results holding script source as the rendered value
+    // therefore score that source as the expected label.
     const summary = calculateGraderCalibration([
       {
         gradingResult: {
@@ -281,9 +283,31 @@ describe('calculateGraderCalibration', () => {
     ]);
     expect(summary).toBeDefined();
     expect(summary!.scoredAssertions).toBe(1);
-    expect(summary!.labels).toEqual(['cat']);
-    expect(summary!.accuracy).toBeCloseTo(1);
-    expect(summary!.brierScore).toBeCloseTo(0.08);
+    expect(summary!.labels).toEqual(['cat', 'return { pass: true };']);
+    expect(summary!.accuracy).toBeCloseTo(0);
+    expect(summary!.brierScore).toBeCloseTo(1.68);
+  });
+
+  it('5111694894 does not replace a rendered label with the template in the distribution', () => {
+    const summary = calculateGraderCalibration([
+      {
+        gradingResult: {
+          componentResults: [
+            {
+              assertion: { type: 'classifier', value: '{{label}}' },
+              metadata: {
+                classification: { '{{label}}': 0.9, dog: 0.1 },
+                renderedAssertionValue: 'cat',
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    expect(summary).toBeDefined();
+    expect(summary!.scoredAssertions).toBe(1);
+    expect(summary!.accuracy).toBeCloseTo(0);
+    expect(summary!.brierScore).toBeCloseTo(1.82);
   });
 
   it('scores a classifier nested in an assert-set exactly once', async () => {
@@ -11441,6 +11465,27 @@ describe('calculateGraderCalibration', () => {
       }
     });
 
+    it('5111694872 does not rescan wide sibling lists for every copy identity', async () => {
+      // Two retained groups share many distinct children.
+      // Support calculation restricted to each identity's
+      // genuine edges stays near-linear; rescanning both
+      // groups' full child lists per identity is quadratic.
+      // Correctness at scale only: no new timing assertion,
+      // the existing timing family is unchanged.
+      const count = 4000;
+      const children = Array.from({ length: count }, () => classifier('cat'));
+      const group = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: children,
+      });
+      const result = await aggregate([group(), group()]);
+      const summary = calculateGraderCalibration([{ gradingResult: result }]);
+      expect(summary).toBeDefined();
+      expect(summary!.scoredAssertions).toBe(count * 2);
+    });
+
     it('5107952133 caches shared sibling origin sets across copy candidates', async () => {
       // An inner aggregate holds many one-child groups sharing
       // one leaf, and an outer scorer retains the aggregate
@@ -11881,6 +11926,53 @@ describe('calculateGraderCalibration', () => {
           ],
           scored: 3,
           accuracy: 2 / 3,
+        },
+        {
+          // 5111694888: original and second-group copy each
+          // moved under separate fresh wrappers keeps three
+          // observations, as keeping the copy at the root does.
+          returned: (received) => [
+            { pass: true, score: 1, reason: 'wrapper ok', componentResults: [shared] },
+            {
+              pass: true,
+              score: 1,
+              reason: 'wrapper ok',
+              componentResults: [received[3]],
+            },
+            received[4],
+          ],
+          scored: 3,
+          accuracy: 2 / 3,
+        },
+        {
+          // Nested fresh wrappers scope like direct ones:
+          // original two wrappers deep, copy under a separate
+          // wrapper, keeps three observations.
+          returned: (received) => [
+            {
+              pass: true,
+              score: 1,
+              reason: 'wrapper ok',
+              componentResults: [
+                { pass: true, score: 1, reason: 'wrapper ok', componentResults: [shared] },
+              ],
+            },
+            { pass: true, score: 1, reason: 'wrapper ok', componentResults: [received[3]] },
+            received[4],
+          ],
+          scored: 3,
+          accuracy: 2 / 3,
+        },
+        {
+          // Original and copy inside the same fresh wrapper:
+          // the original suppresses its copy there, two
+          // observations.
+          returned: (received) => [
+            { pass: true, score: 1, reason: 'wrapper ok', componentResults: [shared, received[3]] },
+            received[4],
+          ],
+          scored: 2,
+          accuracy: 1 / 2,
         },
         {
           returned: (received) => [shared, received[1], received[3], received[4]],

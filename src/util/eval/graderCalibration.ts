@@ -295,7 +295,6 @@ function assertionContext(
 function getExpectedLabel(
   component: GraderCalibrationGradingResult,
   assertion?: GraderCalibrationGradingResult['assertion'],
-  distribution?: Record<string, unknown>,
   inheritedRenderedAssertionValue?: string,
 ): string | undefined {
   // runAssertions records the rendered value in metadata when it differs from
@@ -311,22 +310,12 @@ function getExpectedLabel(
         ? undefined
         : inheritedRenderedAssertionValue;
   if (typeof rendered === 'string') {
-    // A templated script assertion returning a classifier result
-    // preserves the classifier assertion while the rendered
-    // script source lands in renderedAssertionValue. When that
-    // rendered text is not a distribution label but the
-    // classifier value is, the classifier value is the expected
-    // label and the script is not.
-    const value = assertion?.value;
-    if (
-      distribution &&
-      typeof value === 'string' &&
-      value.length > 0 &&
-      !(rendered in distribution) &&
-      value in distribution
-    ) {
-      return value;
-    }
+    // The rendered value is authoritative: a template value
+    // that happens to appear in the distribution must not
+    // replace it, and an expected class missing from the
+    // distribution is scored as missing, not rewritten to a
+    // predicted label. Saved results holding script source
+    // as the rendered value score that source as the label.
     // An explicitly empty rendered string means the template rendered to
     // nothing: there is no expected class. Do not fall back to the template,
     // whose literal text (e.g. '{{label}}') is not a class.
@@ -369,12 +358,7 @@ function scoreComponent(
   if (Math.abs(scoreSum - 1) > DISTRIBUTION_SUM_TOLERANCE) {
     return undefined;
   }
-  const expected = getExpectedLabel(
-    component,
-    assertion,
-    distribution,
-    inheritedRenderedAssertionValue,
-  );
+  const expected = getExpectedLabel(component, assertion, inheritedRenderedAssertionValue);
   if (expected === undefined) {
     return undefined;
   }
