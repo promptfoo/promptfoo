@@ -8,6 +8,7 @@ import { parse as parseCsv } from 'csv-parse/sync';
 import dedent from 'dedent';
 import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
 import cliState from '../cliState';
+import { getLiteralVarNames } from '../contracts/literalVars';
 import { testCaseFromCsvRow } from '../csv';
 import { getEnvBool, getEnvString } from '../envars';
 import { importModule } from '../esm';
@@ -21,7 +22,7 @@ import telemetry from '../telemetry';
 import { isApiProvider } from '../types/providers';
 import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } from './azureBlob';
 import { isRuntimeVar } from './comparison';
-import { maybeLoadConfigFromExternalFile } from './file';
+import { localFilePath, maybeLoadConfigFromExternalFile } from './file';
 import { isJavascriptFile } from './fileExtensions';
 import { renderEnvOnlyInObject } from './render';
 import { getExcelWorkbookPath, parseXlsxFile } from './xlsx';
@@ -69,6 +70,7 @@ export async function readTestFiles(
   pathOrGlobs: string | string[],
   basePath: string = cliState.basePath || '',
   loadedKeys?: Set<string>,
+  literalKeys?: string[],
 ): Promise<Record<string, string | string[] | object>> {
   if (typeof pathOrGlobs === 'string') {
     pathOrGlobs = [pathOrGlobs];
@@ -84,29 +86,21 @@ export async function readTestFiles(
 
     for (const p of paths) {
       const rawData = loadYaml(await fsPromises.readFile(p, 'utf-8'));
-      // Preserve structured values and glob handling from the existing vars-file loader.
-      const seen = new WeakMap<object, unknown>();
       for (const [key, value] of Object.entries(rawData ?? {})) {
-        // An external structured value is data through test expansion and replay.
-        // Directly authored scalar package references still use the normal renderer.
-        // Top-level file references have always used the active config directory.
-        // Nested fields resolve from the vars file that declares them.
-        const referenceBase = typeof value === 'string' ? cliState.basePath : path.dirname(p);
-        const loaded = isRuntimeVar(key)
-          ? value
-          : mapVarsFileReferences(
-              value,
-              (ref) => maybeLoadConfigFromExternalFile(ref, undefined, referenceBase),
-              seen,
-            );
-        if (
-          typeof value === 'object' ||
-          (typeof value === 'string' && value.startsWith('file://'))
-        ) {
-          loadedKeys?.add(key);
-        } else {
-          loadedKeys?.delete(key);
-        }
+        // A later vars file can replace a previously loaded variable. Only mark
+        // values that actually contain file inputs, never plain package choices.
+        loadedKeys?.delete(key);
+        const loaded =
+          isRuntimeVar(key) || literalKeys?.includes(key)
+            ? value
+            : mapVarsFileReferences(value, (ref) => {
+                loadedKeys?.add(key);
+                return maybeLoadConfigFromExternalFile(
+                  ref,
+                  undefined,
+                  varBasePath(value, path.dirname(p), cliState.basePath),
+                );
+              });
         Object.defineProperty(ret, key, {
           value: loaded,
           enumerable: true,
@@ -517,7 +511,7 @@ async function loadTestWithVars(
   const ret: TestCase = { ...testCase, vars: undefined };
   if (typeof testCase.vars === 'string' || Array.isArray(testCase.vars)) {
     const keys = new Set<string>();
-    ret.vars = await readTestFiles(testCase.vars, testBasePath, keys);
+    ret.vars = await readTestFiles(testCase.vars, testBasePath, keys, getLiteralVarNames(testCase));
     if (keys.size > 0) {
       ret.metadata = {
         ...ret.metadata,
@@ -553,6 +547,14 @@ export async function readTestConfig(
   );
 }
 
+function isFileContainer(value: unknown): value is object {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return Array.isArray(value) || prototype === Object.prototype || prototype === null;
+}
+
 function mapVarsFileReferences(
   value: unknown,
   resolveReference: (reference: string) => unknown,
@@ -561,25 +563,13 @@ function mapVarsFileReferences(
   if (typeof value === 'string' && value.startsWith('file://')) {
     return resolveReference(value);
   }
-  if (!value || typeof value !== 'object') {
+  if (!isFileContainer(value)) {
     return value;
   }
   if (seen.has(value)) {
     return seen.get(value);
   }
-  if (Array.isArray(value)) {
-    const result: unknown[] = [];
-    seen.set(value, result);
-    for (const item of value) {
-      result.push(mapVarsFileReferences(item, resolveReference, seen));
-    }
-    return result;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null) {
-    return value;
-  }
-  const result: Record<string, unknown> = Object.create(prototype);
+  const result = Array.isArray(value) ? [] : Object.create(Object.getPrototypeOf(value));
   seen.set(value, result);
   for (const [key, item] of Object.entries(value)) {
     Object.defineProperty(result, key, {
@@ -593,49 +583,49 @@ function mapVarsFileReferences(
 }
 
 function absoluteVarsFileReference(value: string, basePath: string): string {
-  const reference = renderEnvOnlyInObject(value);
-  const referencePath = reference.slice(7);
-  // file:///C:/... is the canonical Windows form. Preserve POSIX paths.
-  const localPath =
-    process.platform === 'win32' && /^\/[A-Za-z]:[\\/]/.test(referencePath)
-      ? referencePath.slice(1)
-      : referencePath;
-  return `file://${path.resolve(basePath, localPath)}`;
+  return `file://${path.resolve(basePath, localFilePath(renderEnvOnlyInObject(value)))}`;
 }
 
-function resolveNestedVarsFileReferences(
-  vars: TestCase['vars'],
-  basePath: string,
-  preloaded: readonly string[] = [],
+// generateVarCombinations treats a string-first list as scalar alternatives.
+function varBasePath<T extends string | undefined>(
+  value: unknown,
+  nested: string,
+  scalar: T,
+): string | T {
+  return typeof value === 'string' || (Array.isArray(value) && typeof value[0] === 'string')
+    ? scalar
+    : nested;
+}
+
+function excludedVarNames(test: TestCaseWithVarsFile): Set<string> {
+  return new Set([
+    ...(getLiteralVarNames(test) ?? []),
+    ...(getLiteralVarNames(test, 'vars', 'varsFileKeys') ?? []),
+  ]);
+}
+
+function resolveVarFileReferences(
+  test: TestCase,
+  nestedBasePath: string,
+  scalarBasePath?: string,
 ): TestCase['vars'] {
-  if (!vars) {
-    return vars;
+  if (!test.vars) {
+    return test.vars;
   }
-  const seen = new WeakMap<object, unknown>();
-  return Object.fromEntries(
-    Object.entries(vars).map(([key, value]) => {
-      // generateVarCombinations expands a string-first list into scalar inputs.
-      // Like a single file variable, each alternative uses the config directory.
-      const alternatives = Array.isArray(value) && typeof value[0] === 'string';
-      if (
-        !value ||
-        typeof value !== 'object' ||
-        alternatives ||
-        isRuntimeVar(key) ||
-        preloaded.includes(key)
-      ) {
-        return [key, value];
-      }
-      return [
-        key,
-        mapVarsFileReferences(
-          value,
-          (reference) => absoluteVarsFileReference(reference, basePath),
-          seen,
-        ),
-      ];
-    }),
-  ) as TestCase['vars'];
+  const excluded = excludedVarNames(test);
+  const result = { ...test.vars };
+  const seen = new WeakMap<object, unknown>([[test.vars, result]]);
+  for (const [key, value] of Object.entries(test.vars)) {
+    const base = varBasePath(value, nestedBasePath, scalarBasePath);
+    if (base !== undefined && !isRuntimeVar(key) && !excluded.has(key)) {
+      result[key] = mapVarsFileReferences(
+        value,
+        (ref) => absoluteVarsFileReference(ref, base),
+        seen,
+      ) as typeof value;
+    }
+  }
+  return result;
 }
 
 async function readTestWithEnv(
@@ -659,16 +649,18 @@ async function readTestWithEnv(
     effectiveBasePath = path.dirname(testFilePath);
     const rawContent = loadYaml(await fsPromises.readFile(testFilePath, 'utf-8'));
     const rawTestCase = maybeLoadConfigFromExternalFile(rawContent) as TestCaseWithVarsFile;
+    if (isRemoteTestCase(rawTestCase)) {
+      return rawTestCase as TestCase;
+    }
     testCase = await loadTestWithVars(rawTestCase, effectiveBasePath);
   } else {
     testCase = await loadTestWithVars(test, sourceBasePath);
   }
 
-  const preloaded = testCase.metadata?.__promptfoo?.varsFileKeys;
-  testCase.vars = resolveNestedVarsFileReferences(
-    testCase.vars,
+  testCase.vars = resolveVarFileReferences(
+    testCase,
     typeof test === 'string' ? effectiveBasePath : nestedBasePath,
-    Array.isArray(preloaded) ? preloaded : [],
+    loadProviders ? undefined : basePath,
   );
 
   const providerId =
@@ -693,21 +685,6 @@ async function readTestWithEnv(
   }
 
   if (!loadProviders) {
-    if (testCase.vars) {
-      const seen = new WeakMap<object, unknown>();
-      testCase.vars = Object.fromEntries(
-        Object.entries(testCase.vars).map(([key, value]) => [
-          key,
-          isRuntimeVar(key) || (Array.isArray(preloaded) && preloaded.includes(key))
-            ? value
-            : mapVarsFileReferences(
-                value,
-                (reference) => absoluteVarsFileReference(reference, basePath),
-                seen,
-              ),
-        ]),
-      ) as TestCase['vars'];
-    }
     if (typeof testCase.provider === 'string' && testCase.provider.startsWith('file://')) {
       testCase.provider = absoluteVarsFileReference(testCase.provider, effectiveBasePath);
     } else if (
@@ -1085,7 +1062,7 @@ function hasGlobMagic(reference: string): boolean {
  */
 function resolveTestsFileReference(reference: string, basePath: string): string[] {
   reference = renderEnvOnlyInObject(reference);
-  const withoutScheme = reference.replace(/^file:\/\//, '');
+  const withoutScheme = localFilePath(reference);
   if (isRemoteTestsReference(withoutScheme)) {
     return [];
   }
@@ -1139,23 +1116,15 @@ function collectNestedFileReferences(
         : ext === 'jsonl'
           ? parseJsonlLines(raw, testsFile)
           : loadYaml(raw);
-    const rows = Array.isArray(parsed) ? parsed : [parsed];
-    const varsFiles = rows.flatMap((row) =>
-      row && (typeof row.vars === 'string' || Array.isArray(row.vars))
-        ? resolveTestsWatchPaths([{ vars: row.vars }], varsBasePath)
-        : [],
+    const rows = (Array.isArray(parsed) ? parsed : [parsed]).filter(
+      (row) => row && !isRemoteTestCase(row),
     );
-    // Nested var references follow the declaring row. Top-level paths and providers
-    // retain their existing resolution bases, including standalone scalar sources.
-    const scopedRows = rows.map((row) => {
-      if (
-        row?.vars &&
-        !Array.isArray(row.vars) &&
-        typeof row.vars === 'object' &&
-        !isRemoteTestCase(row)
-      ) {
-        row = { ...row, vars: resolveNestedVarsFileReferences(row.vars, path.dirname(testsFile)) };
-      }
+    const varsFiles = rows.flatMap((row) =>
+      collectVarFiles(row, basePath, path.dirname(testsFile), varsBasePath),
+    );
+    // Handle vars separately above. Script providers use the row's directory,
+    // while provider config files keep using the config directory.
+    const scopedRows = rows.map(({ vars: _vars, ...row }) => {
       const provider = row?.provider;
       const id = typeof provider === 'string' ? provider : provider?.id;
       if (typeof id !== 'string' || !id.startsWith('file://')) {
@@ -1188,11 +1157,12 @@ function collectConfigFileReferences(
   value: unknown,
   basePath: string,
   seen: WeakSet<object> = new WeakSet(),
+  literalKeys?: string[],
 ): string[] {
   if (typeof value === 'string') {
     return value.startsWith('file://') ? resolveTestsFileReference(value, basePath) : [];
   }
-  if (typeof value !== 'object' || value === null) {
+  if (!isFileContainer(value)) {
     return [];
   }
   // A YAML anchor can make a config self-referential, which would recurse forever.
@@ -1201,8 +1171,48 @@ function collectConfigFileReferences(
     return [];
   }
   seen.add(value);
-  const children = Array.isArray(value) ? value : Object.values(value);
-  return children.flatMap((item) => collectConfigFileReferences(item, basePath, seen));
+  return Object.entries(value).flatMap(([key, item]) =>
+    literalKeys?.includes(key)
+      ? []
+      : collectConfigFileReferences(item, basePath, seen, getLiteralVarNames(value, key)),
+  );
+}
+
+function collectVarFiles(
+  test: TestCaseWithVarsFile,
+  basePath: string,
+  nestedBasePath = basePath,
+  varsBasePath = basePath,
+): string[] {
+  const { vars } = test;
+  if (!vars || isRemoteTestCase(test)) {
+    return [];
+  }
+  if (typeof vars === 'string' || Array.isArray(vars)) {
+    // Bare vars-file imports follow the tests file unless the source is standalone.
+    return (Array.isArray(vars) ? vars : [vars]).flatMap((ref) =>
+      resolveTestsFileReference(ref, varsBasePath).flatMap((file) => {
+        try {
+          // Watch references declared in the vars file, never paths in their contents.
+          const raw = loadYaml(fs.readFileSync(file, 'utf8'));
+          if (isFileContainer(raw) && !Array.isArray(raw)) {
+            const row = { ...test, vars: raw as TestCase['vars'] };
+            return [file, ...collectVarFiles(row, basePath, path.dirname(file))];
+          }
+        } catch {
+          // Keep watching the source itself while the user fixes it.
+        }
+        return [file];
+      }),
+    );
+  }
+  const excluded = excludedVarNames(test);
+  const seen = new WeakSet<object>([vars]);
+  return Object.entries(vars).flatMap(([key, value]) =>
+    isRuntimeVar(key) || excluded.has(key)
+      ? []
+      : collectConfigFileReferences(value, varBasePath(value, nestedBasePath, basePath), seen),
+  );
 }
 
 /**
@@ -1249,26 +1259,14 @@ export function resolveTestsWatchPaths(
     }
     if ('path' in entry && typeof entry.path === 'string') {
       return [
-        ...resolveTestsFileReference(entry.path, basePath),
+        ...resolveTestsFileReference(entry.path, basePath).flatMap((file) => [
+          file,
+          ...collectNestedFileReferences(file, basePath, basePath),
+        ]),
         ...collectConfigFileReferences((entry as { config?: unknown }).config, basePath),
       ];
     }
-    if ('vars' in entry && entry.vars) {
-      // `vars` may be a file reference, or a list of them, rather than a mapping, e.g.
-      // `{ vars: 'vars/*.yaml' }`. loadTestWithVars() hands both forms straight to
-      // readTestFiles(), so they carry no file:// scheme and resolve as written.
-      if (typeof entry.vars === 'string' || Array.isArray(entry.vars)) {
-        const references = Array.isArray(entry.vars) ? entry.vars : [entry.vars];
-        return references.flatMap((value) =>
-          typeof value === 'string' ? resolveTestsFileReference(value, basePath) : [],
-        );
-      }
-      // Remote rows are data. Only dependencies in authored variables belong in watch mode.
-      return entry.metadata?.__promptfoo?.remote
-        ? []
-        : collectConfigFileReferences(entry.vars, basePath);
-    }
-    return [];
+    return 'vars' in entry ? collectVarFiles(entry, basePath) : [];
   });
 
   return Array.from(new Set(paths));

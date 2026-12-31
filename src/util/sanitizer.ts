@@ -3,10 +3,12 @@
  * Uses a custom recursive approach for reliable deep object sanitization.
  */
 import deepEqual from 'fast-deep-equal';
+import { AgentOutcomeCaseSchema } from '../contracts/agentOutcomes';
+import { getLiteralVarNames } from '../contracts/literalVars';
 import { createCircularReplacer } from './circularReplacer';
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './gradingProvider';
 
-import type { EvalRuntimeOptions, UnifiedConfig } from '../types';
+import type { EvalRuntimeOptions, TestCaseWithVarsFile, UnifiedConfig } from '../types';
 
 const MAX_DEPTH = 4;
 const DUMMY_BASE = 'http://placeholder';
@@ -223,6 +225,7 @@ export const SECRET_FIELD_NAMES = new Set([
   'passphrase',
   'certificatecontent',
   'keystorecontent',
+  'jkscontent',
   'pfx',
   'pfxcontent',
   'keycontent',
@@ -795,6 +798,64 @@ export function stripTestProviderPromptSelectors<T>(test: T): T {
   return mapTestProviderRefs(test, stripProviderPromptSelectors);
 }
 
+/** Keep only metadata required for safe replay after user metadata has been stripped. */
+export function projectOperationalMetadata(
+  metadata: TestCaseWithVarsFile['metadata'],
+  retainedVars: TestCaseWithVarsFile['vars'],
+  includeProviderOrigin = false,
+) {
+  const internal = metadata?.__promptfoo;
+  const literalVars = retainedVars ? getLiteralVarNames({ metadata }) : undefined;
+  // Preserve only the validated assignment already disclosed in the retained vars. Never
+  // promote vars to a trusted assignment or erase a conflicting plugin ID to validate one.
+  const assigned = metadata?.agentOutcome
+    ? AgentOutcomeCaseSchema.safeParse(metadata.agentOutcome)
+    : undefined;
+  const sent =
+    retainedVars && typeof retainedVars === 'object' && !Array.isArray(retainedVars)
+      ? retainedVars.agentOutcome
+      : undefined;
+  const trial = sent ? AgentOutcomeCaseSchema.safeParse(sent) : undefined;
+  const agentOutcome =
+    assigned?.success &&
+    trial?.success &&
+    (metadata?.pluginId === undefined || metadata.pluginId === assigned.data.pluginId) &&
+    deepEqual(assigned.data, trial.data)
+      ? assigned.data
+      : undefined;
+  const limit = metadata?.pluginConfig?.maxCharsPerMessage;
+  const maxCharsPerMessage =
+    agentOutcome && typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0
+      ? limit
+      : undefined;
+  const origin =
+    internal?.remote === true
+      ? { remote: true }
+      : includeProviderOrigin && typeof internal?.providerBasePath === 'string'
+        ? { providerBasePath: internal.providerBasePath }
+        : undefined;
+  const varsFileKeys =
+    retainedVars && typeof retainedVars === 'object'
+      ? getLiteralVarNames({ metadata }, 'vars', 'varsFileKeys')?.filter(
+          (key) => key === '[REDACTED]' || Object.hasOwn(retainedVars, key),
+        )
+      : undefined;
+  if (!origin && !literalVars && !varsFileKeys && !agentOutcome) {
+    return undefined;
+  }
+  return {
+    ...((origin || literalVars || varsFileKeys) && {
+      __promptfoo: {
+        ...origin,
+        ...(literalVars && { literalVars }),
+        ...(varsFileKeys && { varsFileKeys }),
+      },
+    }),
+    ...(agentOutcome && { agentOutcome }),
+    ...(maxCharsPerMessage !== undefined && { pluginConfig: { maxCharsPerMessage } }),
+  };
+}
+
 /** Sanitize exported/shared configuration while preserving safe tracing env references. */
 export function sanitizeConfigForOutput(
   config: Partial<UnifiedConfig>,
@@ -881,13 +942,9 @@ export function sanitizeConfigForOutput(
       delete test.vars;
     }
     if (stripMetadata && 'metadata' in test) {
-      // Remote-row safety and local replay origins are operational metadata.
-      if (test.metadata?.__promptfoo?.remote === true) {
-        test.metadata = { __promptfoo: { remote: true } };
-      } else if (typeof test.metadata?.__promptfoo?.providerBasePath === 'string') {
-        test.metadata = {
-          __promptfoo: { providerBasePath: test.metadata.__promptfoo.providerBasePath },
-        };
+      const metadata = projectOperationalMetadata(test.metadata, test.vars, true);
+      if (metadata) {
+        test.metadata = metadata;
       } else {
         delete test.metadata;
       }
@@ -942,7 +999,7 @@ function isClassInstance(obj: any): boolean {
   return hasMethods;
 }
 
-function redactAzureBlobSasToken(value: string): string {
+function redactAzureBlobSasToken(value: string, marker = REDACTED): string {
   if (!/^az:\/\//i.test(value)) {
     return value;
   }
@@ -973,7 +1030,7 @@ function redactAzureBlobSasToken(value: string): string {
       }
 
       redacted = true;
-      return `${encodedName}=${encodeURIComponent(REDACTED)}`;
+      return `${encodedName}=${encodeURIComponent(marker)}`;
     })
     .join('&');
 
@@ -986,13 +1043,13 @@ function redactAzureBlobSasToken(value: string): string {
  * Redact SAS credentials embedded in Azure Blob config references without
  * applying broader output sanitization to configuration consumed by clients.
  */
-export function redactAzureBlobSasTokens<T>(value: T): T {
+export function redactAzureBlobSasTokens<T>(value: T, marker = REDACTED): T {
   if (typeof value === 'string') {
-    return redactAzureBlobSasToken(value) as T;
+    return redactAzureBlobSasToken(value, marker) as T;
   }
 
   if (Array.isArray(value)) {
-    return value.map((item) => redactAzureBlobSasTokens(item)) as T;
+    return value.map((item) => redactAzureBlobSasTokens(item, marker)) as T;
   }
 
   if (!value || typeof value !== 'object' || isClassInstance(value)) {
@@ -1001,7 +1058,7 @@ export function redactAzureBlobSasTokens<T>(value: T): T {
 
   const redactedEntries = Object.entries(value).map(([key, item]) => [
     key,
-    redactAzureBlobSasTokens(item),
+    redactAzureBlobSasTokens(item, marker),
   ]);
   return Object.fromEntries(redactedEntries) as T;
 }

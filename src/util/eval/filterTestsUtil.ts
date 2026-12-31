@@ -4,7 +4,7 @@ import { getDbIfExists } from '../../database';
 import logger from '../../logger';
 import Eval from '../../models/eval';
 import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
-import { pathExists } from '../../util/file';
+import { configuredVariableChoices, pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
@@ -215,6 +215,8 @@ export async function filterTestsByResults(
     }
   }
 
+  const isChoice = configuredVariableChoices(testSuite.basePath);
+  const defaults = typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;
   // Extract tests from unmatched results
   for (const result of filteredResults) {
     const resultKey = JSON.stringify(filterRuntimeVars(result.vars));
@@ -239,14 +241,53 @@ export async function filterTestsByResults(
       continue;
     }
 
+    // A glob match or list alternative identifies one concrete row. Only restore
+    // choices authorized by the current test. Keep all other report data literal.
+    const saved = filterRuntimeVars(result.testCase.vars) ?? {};
+    for (const test of testSuite.tests) {
+      if (test.options?.disableVarExpansion ?? defaults?.options?.disableVarExpansion) {
+        continue;
+      }
+      const choices = Object.fromEntries(
+        Object.entries(saved).filter(([name, value]) => {
+          const owner = Object.hasOwn(test.vars ?? {}, name) ? test : testSuite.defaultTest;
+          return (
+            typeof value === 'string' && typeof owner === 'object' && isChoice(owner, name, value)
+          );
+        }),
+      );
+      if (Object.keys(choices).length) {
+        const row = {
+          ...test,
+          vars: { ...test.vars, ...choices, ...extractRuntimeVars(result.vars) },
+          // This is already an atomic choice. A filename can itself contain glob syntax.
+          options: { ...test.options, disableVarExpansion: true },
+        };
+        if (
+          resultIsForTestCase(
+            { ...result, vars: saved },
+            mergeDefaultVars(row, testSuite.defaultTest),
+          )
+        ) {
+          matchedTests.push(row);
+          matchedResultKeys.add(resultKey);
+          break;
+        }
+      }
+    }
+    if (matchedResultKeys.has(resultKey)) {
+      continue;
+    }
+
     // Extract test case, filtering runtime vars and omitting provider (security)
+    const vars = filterRuntimeVars(result.testCase.vars) || {};
     const extractedTest: TestCase = {
       description: result.testCase.description,
-      vars: filterRuntimeVars(result.testCase.vars) || {},
+      vars,
       assert: result.testCase.assert,
       metadata: {
         ...result.testCase.metadata,
-        __promptfoo: { ...result.testCase.metadata?.__promptfoo, replayedVars: true },
+        __promptfoo: { ...result.testCase.metadata?.__promptfoo, literalVars: Object.keys(vars) },
       },
       options: result.testCase.options,
       // Intentionally omit: provider (security - may contain stale credentials)

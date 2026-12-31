@@ -184,8 +184,10 @@ describe('local tabular test files', () => {
       'file://xlsx-{date-formats,xml-entities}.xlsx',
       path.join(__dirname, '../fixtures'),
     );
-    // #12731 stores 45293 three times. The first date format spells each y as _x0079_.
+    // The date formats share serial 45293 with the numeric cell. #12731 escapes y as _x0079_.
     const date = String(new Date(Date.UTC(2024, 0, 2)));
+    // A time alone is on day zero in Excel's 1900 date system.
+    const time = String(new Date(Date.UTC(1899, 11, 31, 6)));
     expect(rows).toHaveLength(2);
     expect(rows.map((row) => row.vars)).toEqual(
       expect.arrayContaining([
@@ -194,14 +196,24 @@ describe('local tabular test files', () => {
           plain_date: date,
           number: '45293',
           iso_date: date,
-          // In Excel's 1900 date system, serial 1 is January 1. A time alone is on day zero.
-          time_only: String(new Date(Date.UTC(1899, 11, 31, 6))),
+          time_only: time,
           first_day: String(new Date(Date.UTC(1900, 0, 1))),
+          compact_date: date, // yyyymmdd
+          compact_time: time, // hhmm
         },
-        // #10249 left entities escaped in both the header and cell values.
+        // Decode entities (#10249) and keep the entire cell across CDATA and comments.
         { 'q&a': 'Does AT&T <b> work?', expected: `5 > 3 && "quoted" 'ok'` },
       ]),
     );
+  });
+
+  it('reads ISO and serial times with the 1904 Excel date system', async () => {
+    // The variable is an ISO time-only cell. The expectation is a time-formatted serial 0.25.
+    const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-time-1904.xlsx'));
+    const time = String(new Date(Date.UTC(1904, 0, 1, 6)));
+    expect(rows).toMatchObject([
+      { vars: { time_only: time }, assert: [{ type: 'equals', value: time }] },
+    ]);
   });
 
   it('keeps variables and assertions paired when Excel omits row and cell addresses', async () => {
@@ -210,6 +222,37 @@ describe('local tabular test files', () => {
       { vars: { word: 'red' }, assert: [{ type: 'equals', value: 'red' }] },
       { vars: { word: 'blue' }, assert: [{ type: 'equals', value: 'blue' }] },
     ]);
+  });
+
+  it('recognizes elapsed-time formats without converting unrelated bracketed formats', async () => {
+    // Both rows store 0.25: elapsed uses [sss] / [ssss].000, expectations use h:mm:ss.
+    // Mixed [hms] and unsupported [d] / [dd] formats must remain numeric.
+    const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-elapsed-formats.xlsx'));
+    const time = String(new Date(Date.UTC(1899, 11, 31, 6)));
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.vars).toEqual({
+        elapsed: time,
+        mixed: '0.25',
+        number: '0.25',
+        bracketed_days: '0.25',
+      });
+      expect(row.assert).toEqual([{ type: 'equals', value: time }]);
+    }
+  });
+
+  it('decodes supplementary Unicode entities in Excel variables and expectations', async () => {
+    // The workbook spells the same character as hexadecimal and decimal XML references.
+    const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-unicode-entities.xlsx'));
+    expect(rows).toMatchObject([
+      { vars: { word: '🙂' }, assert: [{ type: 'equals', value: '🙂' }] },
+    ]);
+  });
+
+  it('rejects an illegal XML character reference in an Excel cell', async () => {
+    await expect(
+      readTests(path.join(__dirname, '../fixtures/xlsx-invalid-entity.xlsx')),
+    ).rejects.toThrow(/Failed to parse Excel file.*invalid character reference/);
   });
 
   it('explains how to install the optional workbook reader', async () => {
@@ -295,6 +338,17 @@ describe('structured test files', () => {
     ]);
   });
 
+  it('resolves a reference to data with a literal $ref field in listed JSON', async () => {
+    const fields = { $ref: { type: 'string' } };
+    const rows = [{ vars: { fields } }, { vars: { copy: { $ref: '#/0/vars/fields' } } }];
+    write('cases.json', JSON.stringify(rows));
+
+    await expect(readTests(['cases.json'], base)).resolves.toEqual([
+      rows[0],
+      { vars: { copy: fields } },
+    ]);
+  });
+
   it('rejects invalid CSV bytes and preserves valid UTF-8 text with a BOM', async () => {
     const file = write('encoding.csv', '\uFEFFquestion\n서울');
     await expect(readTests(file)).resolves.toMatchObject([{ vars: { question: '서울' } }]);
@@ -348,6 +402,48 @@ describe('structured test files', () => {
       description: 'merged',
       metadata: { __promptfoo: { varsFileKeys: ['code'] } },
       vars: { topic: 'café', version: 'new', code: 'en' },
+    });
+  });
+
+  it('keeps paths in imported data literal across YAML aliases', async () => {
+    write('inputs/vars.yaml', 'doc: &shared { report: file://payload.json }\nalias: *shared');
+    const payload = { path: 'file://from-payload.txt' };
+    write('inputs/payload.json', JSON.stringify(payload));
+    const result = await readTest({ vars: 'inputs/vars.yaml' }, base);
+    expect(result.vars).toEqual({ doc: { report: payload }, alias: { report: payload } });
+    expect(result.metadata?.__promptfoo?.varsFileKeys).toEqual(['doc', 'alias']);
+    expect(resolveTestsWatchPaths([result], base)).toEqual([]);
+  });
+
+  it('marks only file-backed values after merging vars files', async () => {
+    write('first.yaml', 'choices: file://data.txt');
+    write('data.txt', 'package:from-file:fn');
+    write(
+      'inputs/second.yaml',
+      [
+        'choices: [package:one:fn, package:two:fn]',
+        'mixed: [file://data.txt, package:three:fn]',
+        'sessionId: { path: file://missing.txt }',
+      ].join('\n'),
+    );
+    const result = await readTest({ vars: ['first.yaml', 'inputs/second.yaml'] }, base);
+    expect(result.vars).toEqual({
+      choices: ['package:one:fn', 'package:two:fn'],
+      mixed: ['package:from-file:fn', 'package:three:fn'],
+      sessionId: { path: 'file://missing.txt' },
+    });
+    expect(result.metadata?.__promptfoo?.varsFileKeys).toEqual(['mixed']);
+  });
+
+  it('resolves scalar alternatives and structured arrays from their respective directories', async () => {
+    write(
+      'rows/cases.yaml',
+      '- vars: { choices: [file://one.txt, file://two.txt], data: [{ note: file://note.txt }] }',
+    );
+    const [saved] = await readTestConfigs('rows/cases.yaml', base);
+    expect(saved.vars).toEqual({
+      choices: ['one.txt', 'two.txt'].map((name) => `file://${path.join(base, name)}`),
+      data: [{ note: `file://${path.join(base, 'rows', 'note.txt')}` }],
     });
   });
 
@@ -639,34 +735,5 @@ describe('remote tests', () => {
       'Failed to parse JSONL test file az://account/container/tests.jsonl?<redacted> on line 2:',
     );
     await expect(result).rejects.not.toThrow('SECRETSIG');
-  });
-});
-
-it('loads structured vars relative to their declaring file and retains provenance', async () => {
-  const cases = path.join(base, 'nested-cases');
-  fs.mkdirSync(cases);
-  fs.writeFileSync(path.join(cases, 'vars.yaml'), 'nested: { data: file://payload.json }');
-  const payload = { path: 'file://from-payload.txt' };
-  fs.writeFileSync(path.join(cases, 'payload.json'), JSON.stringify(payload));
-  const result = await readTest({ vars: 'nested-cases/vars.yaml' }, base);
-  expect(result.vars).toEqual({ nested: { data: payload } });
-  expect(result.metadata?.__promptfoo?.varsFileKeys).toEqual(['nested']);
-});
-
-it('keeps restored session values literal in a vars file', async () => {
-  fs.writeFileSync(path.join(base, 'session-vars.yaml'), 'sessionId: { path: file://sample.png }');
-  const result = await readTest({ vars: 'session-vars.yaml' }, base);
-  expect(result.vars).toEqual({ sessionId: { path: 'file://sample.png' } });
-});
-
-it('resolves scalar alternatives and structured arrays from their respective directories', async () => {
-  write(
-    'rows/cases.yaml',
-    '- vars: { choices: [file://one.txt, file://two.txt], data: [{ note: file://note.txt }] }',
-  );
-  const [saved] = await readTestConfigs('rows/cases.yaml', base);
-  expect(saved.vars).toEqual({
-    choices: ['one.txt', 'two.txt'].map((name) => `file://${path.join(base, name)}`),
-    data: [{ note: `file://${path.join(base, 'rows', 'note.txt')}` }],
   });
 });

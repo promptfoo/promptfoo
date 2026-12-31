@@ -39,6 +39,60 @@ describe('resolveTestsWatchPaths', () => {
     );
   });
 
+  it('uses the declaring directory for nested values and the config directory for alternatives', async () => {
+    fs.mkdirSync(path.join(base, 'nested'));
+    const source = 'nested/source.json';
+    const vars = {
+      report: { path: 'file://report.txt' },
+      legacy: 'file://vars.csv',
+      choices: ['file://gen.py'],
+    };
+    fs.writeFileSync(path.join(base, source), JSON.stringify([{ vars }]));
+    const dependencies = ['nested/report.txt', 'vars.csv', 'gen.py'].map((name) =>
+      path.join(base, name),
+    );
+    const rows = await readTests(source, base);
+    expect(resolve(source).sort()).toEqual([...dependencies, path.join(base, source)].sort());
+    expect(resolve({ path: source }).sort()).toEqual(resolve(source).sort());
+    expect(resolve(rows).sort()).toEqual(dependencies.sort());
+  });
+
+  it('watches authored nested dependencies and ignores loaded, generated, runtime and remote data', () => {
+    const data = { path: 'file://output.json' };
+    const row = {
+      vars: {
+        input: [{ file: 'file://vars.csv' }],
+        generated: data,
+        loaded: data,
+        sessionId: data,
+      },
+      metadata: { __promptfoo: { literalVars: ['generated'], varsFileKeys: ['loaded'] } },
+    };
+    const remote = { vars: { output: data }, metadata: { __promptfoo: { remote: true } } };
+    expect(resolve([row, remote])).toEqual([path.join(base, 'vars.csv')]);
+    fs.writeFileSync(path.join(base, 'rows.yaml'), JSON.stringify([row, remote]));
+    expect(resolve('rows.yaml').sort()).toEqual([
+      path.join(base, 'rows.yaml'),
+      path.join(base, 'vars.csv'),
+    ]);
+  });
+
+  it('watches imported inputs without following references in their contents', () => {
+    fs.mkdirSync(path.join(base, 'inputs'));
+    fs.writeFileSync(path.join(base, 'rows.yaml'), 'vars: inputs/vars.yaml');
+    fs.writeFileSync(path.join(base, 'inputs/vars.yaml'), 'doc: { data: file://payload.json }');
+    fs.writeFileSync(path.join(base, 'inputs/payload.json'), '{"file":"file://output.json"}');
+    expect(resolve('rows.yaml').sort()).toEqual(
+      ['inputs/payload.json', 'inputs/vars.yaml', 'rows.yaml'].map((name) => path.join(base, name)),
+    );
+  });
+
+  it('does not enumerate binary data while watching nested variables', () => {
+    const bytes = new Uint8Array(2);
+    Object.defineProperty(bytes, 'source', { enumerable: true, value: 'file://ignored.txt' });
+    expect(resolve([{ vars: { doc: { bytes } } }])).toEqual([]);
+  });
+
   it('watches the files matched by POSIX punctuation and printable classes', () => {
     fs.mkdirSync(path.join(base, 'fixtures'));
     const symbol = path.join(base, 'fixtures/case-€.yaml');

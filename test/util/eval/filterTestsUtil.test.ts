@@ -267,9 +267,9 @@ it('rebuilds generated cases once without stale credentials or runtime state', a
     {
       ...generated,
       vars: inputs,
-      metadata: { ...generated.metadata, __promptfoo: { replayedVars: true } },
+      metadata: { ...generated.metadata, __promptfoo: { literalVars: Object.keys(inputs) } },
     },
-    { ...failed, metadata: { __promptfoo: { replayedVars: true } } },
+    { ...failed, metadata: { __promptfoo: { literalVars: ['input'] } } },
   ]);
   expect(await filterTests({ prompts: [], providers: [] }, { failing })).toEqual([]);
 });
@@ -302,8 +302,52 @@ it.each([
     expect(await filterTests({ ...suite, tests }, { failing, metadata: 'type=unit' })).toEqual([
       tests.length
         ? expected
-        : { ...expected, metadata: { ...unit, __promptfoo: { replayedVars: true } } },
-      { ...generated, metadata: { ...unit, __promptfoo: { replayedVars: true } } },
+        : { ...expected, metadata: { ...unit, __promptfoo: { literalVars: ['input'] } } },
+      { ...generated, metadata: { ...unit, __promptfoo: { literalVars: ['input'] } } },
     ]);
   },
 );
+
+it('replays only glob matches and alternatives authorized by the current config', async () => {
+  const dir = createTempDir();
+  onTestFinished(() => removeTempDir(dir));
+  const prefix = 'file://' + dir + path.sep;
+  writeFileSync(path.join(dir, 'body.txt'), 'sample');
+  writeFileSync(path.join(dir, 'other.txt'), 'private');
+  const vars = { report: prefix + 'body.txt', lang: 'en' };
+  const foreign = { ...vars, report: prefix + 'other.txt' };
+  const current = {
+    description: 'current',
+    vars: { report: prefix + 'bo*.txt', lang: ['en', 'fr'] },
+  };
+  const failing = resultsFile(
+    [vars, foreign].map((vars) => ({
+      vars,
+      success: false,
+      testCase: { vars, description: 'stored' },
+    })),
+  );
+  const tests = await filterTests({ ...suite, tests: [current] }, { failing });
+  expect(tests[0]).toEqual({ ...current, vars, options: { disableVarExpansion: true } });
+  expect(tests[1].metadata?.__promptfoo?.literalVars).toEqual(['report', 'lang']);
+});
+
+it('keeps disabled alternatives inert on replay', async () => {
+  const vars = { doc: 'file://canary.js' };
+  const failing = resultsFile([{ vars, testCase: { vars }, success: false }]);
+  const options = { disableVarExpansion: true };
+  const test = { vars: { doc: [vars.doc] } };
+  for (const config of [
+    { tests: [{ ...test, options }] },
+    { tests: [test], defaultTest: { options } },
+  ]) {
+    const [saved] = await filterTests({ ...suite, ...config }, { failing });
+    expect(saved.metadata?.__promptfoo?.literalVars).toEqual(['doc']);
+  }
+  vi.stubEnv('PROMPTFOO_DISABLE_VAR_EXPANSION', '1');
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const [saved] = await filterTests({ ...suite, tests: [test] }, { failing });
+  expect(saved.metadata?.__promptfoo?.literalVars).toEqual(['doc']);
+});

@@ -3,6 +3,7 @@ import fs from 'fs/promises';
 import * as path from 'path';
 
 import cliState from './cliState';
+import { getLiteralVarNames } from './contracts/literalVars';
 import { getEnvBool } from './envars';
 import { importModule } from './esm';
 import { getPrompt as getHeliconePrompt } from './integrations/helicone';
@@ -15,6 +16,7 @@ import telemetry from './telemetry';
 import {
   type ApiProvider,
   type CompletedPrompt,
+  type EvalRegisters,
   type EvaluateResult,
   isApiProvider,
   type NunjucksFilterMap,
@@ -22,19 +24,16 @@ import {
   type TestCase,
   type TestSuite,
   type UnifiedConfig,
+  type Vars,
   type VarValue,
 } from './types/index';
-import {
-  isAudioFile,
-  isImageFile,
-  isJavascriptFile,
-  isVideoFile,
-  parseFileUrl,
-} from './util/fileExtensions';
+import { isAudioFile, isImageFile, isJavascriptFile, isVideoFile } from './util/fileExtensions';
+import { localFilePath, parseFileUrl } from './util/functions/loadFunction';
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './util/gradingProvider';
 import { isRuntimeVar, renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
+import { loadOptionalPackage } from './util/optionalPackage';
 import { extractVariablesFromTemplate, getNunjucksEngine } from './util/templates';
 import { transform } from './util/transform';
 import { loadYaml } from './util/yamlLoad';
@@ -44,16 +43,14 @@ type FileMetadata = Record<string, { path: string; type: string; format?: string
 export async function extractTextFromPDF(pdfPath: string): Promise<string> {
   logger.debug(`Extracting text from PDF: ${pdfPath}`);
   try {
-    const { PDFParse } = await import('pdf-parse');
-    const dataBuffer = await fs.readFile(pdfPath);
-    const parser = new PDFParse({ data: dataBuffer });
-    const result = await parser.getText();
-    await parser.destroy();
-    return result.text.trim();
-  } catch (error) {
-    if (error instanceof Error && error.message.includes("Cannot find module 'pdf-parse'")) {
-      throw new Error('pdf-parse is not installed. Please install it with: npm install pdf-parse');
+    const { PDFParse } = loadOptionalPackage<typeof import('pdf-parse')>('pdf-parse', '^2.4.5');
+    const parser = new PDFParse({ data: await fs.readFile(pdfPath) });
+    try {
+      return (await parser.getText()).text.trim();
+    } finally {
+      await parser.destroy();
     }
+  } catch (error) {
     throw new Error(
       `Failed to extract text from PDF ${pdfPath}: ${error instanceof Error ? error.message : String(error)}`,
     );
@@ -64,6 +61,7 @@ export function resolveVariables(
   variables: Record<string, VarValue>,
   skipResolveVars?: string[],
   varsResolvedFromSkipped?: Set<string>,
+  engine = getNunjucksEngine(),
 ): Record<string, VarValue> {
   let resolved: boolean;
   const regex = /\{\{\s*(\w+)\s*\}\}/; // Matches {{variableName}}, {{ variableName }}, etc.
@@ -84,19 +82,15 @@ export function resolveVariables(
       if (!match || variables[match[1]] === undefined) {
         continue;
       }
-      const [, source] = match;
-      const protectedSource =
-        skipResolveVars?.includes(source) || varsResolvedFromSkipped?.has(source);
-      if (protectedSource) {
-        // Render the remaining authored placeholders together before marking the alias as data.
-        // A replacement callback never scans placeholders supplied by the provider.
-        variables[key] = value.replace(/\{\{\s*(\w+)\s*\}\}/g, (placeholder, name: string) =>
-          variables[name] === undefined ? placeholder : String(variables[name]),
-        );
+      const [placeholder, name] = match;
+      if (skipResolveVars?.includes(name) || varsResolvedFromSkipped?.has(name)) {
+        // Render the authored expression once, including adjacent filters or blocks.
+        // Never parse the inserted provider text as another template.
+        variables[key] = engine.renderString(autoWrapRawIfPartialNunjucks(value), variables);
         varsResolvedFromSkipped?.add(key);
       } else {
-        // Replace one ordinary reference per pass; replacing all can expand recursive aliases exponentially.
-        variables[key] = value.replace(match[0], () => String(variables[source]));
+        // One replacement per pass bounds self-referential aliases and keeps $& literal.
+        variables[key] = value.replace(placeholder, () => variables[name] as string);
       }
       resolved = false;
     }
@@ -127,34 +121,43 @@ function referencesUndefinedVariables(template: string, vars: Record<string, Var
   });
 }
 
-type SourceScope = {
-  references: Map<string, Set<string>>;
-  registers: ReadonlySet<string>;
-};
+type Row = Pick<TestCase, 'vars' | 'metadata'>;
 
-const variableSources = new AsyncLocalStorage<SourceScope>();
+export function loadedKeys(row: Row): string[] {
+  return getLiteralVarNames(row, 'vars', 'varsFileKeys') ?? [];
+}
 
-// Only configured files and templates can authorize a read or substitution. Runtime data can be
-// copied to a different key or serialized by a strategy or extension.
-function* variableReferences(value: unknown): Generator<string> {
+export function literalKeys(row: Row): string[] {
+  const names = Object.keys(row.vars ?? {});
+  return row.metadata?.__promptfoo?.remote
+    ? names
+    : [...(getLiteralVarNames(row) ?? []), ...names.filter(isRuntimeVar)];
+}
+
+export function dataKeys(row: Row): string[] {
+  return [...literalKeys(row), ...loadedKeys(row)];
+}
+
+function isSource(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    (value.startsWith('file://') || value.startsWith('package:') || /\{[{%#]/.test(value))
+  );
+}
+
+// Snapshot strings before a hook can mutate or serialize an aliased object.
+function* sources(value: unknown) {
   const pending = [value];
   const seen = new WeakSet<object>();
   while (pending.length) {
-    const entry = pending.pop();
-    if (typeof entry === 'string') {
-      if (
-        entry.startsWith('file://') ||
-        entry.includes('{{') ||
-        entry.includes('{%') ||
-        entry.includes('{#')
-      ) {
-        yield entry;
-      }
-    } else if (entry && typeof entry === 'object' && !seen.has(entry)) {
-      seen.add(entry);
-      const proto = Object.getPrototypeOf(entry);
-      if (Array.isArray(entry) || proto === null || proto === Object.prototype) {
-        for (const child of Object.values(entry)) {
+    const item = pending.pop();
+    if (isSource(item)) {
+      yield item;
+    } else if (item && typeof item === 'object' && !seen.has(item)) {
+      seen.add(item);
+      const prototype = Object.getPrototypeOf(item);
+      if (Array.isArray(item) || prototype === null || prototype === Object.prototype) {
+        for (const child of Object.values(item)) {
           pending.push(child);
         }
       }
@@ -162,125 +165,99 @@ function* variableReferences(value: unknown): Generator<string> {
   }
 }
 
-type VariableCase = Pick<TestCase, 'vars' | 'metadata'>;
-
-function loadedKeys(test: VariableCase): string[] {
-  const keys = test.metadata?.__promptfoo?.varsFileKeys;
-  return Array.isArray(keys) ? keys : [];
+export function setLoadedKeys(row: Row, names: string[]) {
+  if (names.length || loadedKeys(row).length) {
+    row.metadata = {
+      ...row.metadata,
+      __promptfoo: { ...row.metadata?.__promptfoo, varsFileKeys: names },
+    };
+  }
 }
 
-function externalVars(test: VariableCase): boolean {
-  return Boolean(test.metadata?.__promptfoo?.remote || test.metadata?.__promptfoo?.replayedVars);
-}
-
-// A stored output cannot authorize a file read. A media URL already declared
-// on this row under the same name can still be loaded from the configuration.
-export function opaqueRegisterKeys(
-  test: VariableCase,
-  registers: Record<string, VarValue> = {},
-): string[] {
-  return Object.keys(registers).filter((key) => {
-    const value = registers[key];
-    return !(
-      typeof value === 'string' &&
-      value.startsWith('file://') &&
-      Object.prototype.hasOwnProperty.call(test.vars ?? {}, key) &&
-      test.vars?.[key] === value &&
-      !externalVars(test) &&
-      !loadedKeys(test).includes(key) &&
-      !isRuntimeSource(key, value) &&
-      (isAudioFile(value) || isImageFile(value) || isVideoFile(value))
-    );
-  });
-}
-
-export function withVariableSources<T>(
-  tests: VariableCase[],
-  registerNames: string[],
-  run: () => T,
-): T {
-  const registers = new Set(registerNames);
-  const references = new Map<string, Set<string>>();
-  for (const test of tests) {
-    if (externalVars(test)) {
-      continue;
+// A trusted input transform can replace an imported value with a new reference.
+// Copies of the imported data (including renamed keys) must stay inert.
+export function trackTransformInputs(row: Row) {
+  const data = new Set<string>();
+  for (const name of loadedKeys(row)) {
+    for (const ref of sources(row.vars?.[name])) {
+      data.add(ref);
     }
-    const vars = test.vars;
-    if (!vars || typeof vars !== 'object') {
-      continue;
+  }
+  return (vars: Vars) => {
+    if (data.size || loadedKeys(row).length) {
+      setLoadedKeys(
+        row,
+        Object.keys(vars).filter((name) =>
+          Array.from(sources(vars[name])).some((ref) => data.has(ref)),
+        ),
+      );
     }
-    const runtime = new Set(runtimeVarKeys(vars as Record<string, VarValue>));
-    const loaded = new Set(loadedKeys(test));
-    for (const [key, value] of Object.entries(vars)) {
-      if (registers.has(key) || runtime.has(key)) {
-        continue;
-      }
-      for (const ref of variableReferences(value)) {
-        if (loaded.has(key) && ref.startsWith('file://')) {
-          continue;
+  };
+}
+
+export function snapshotHookInputs(input: Row) {
+  const data = new Set(dataKeys(input));
+  const allowed = new Map<string, Set<string>>();
+  for (const [name, value] of Object.entries(input.vars ?? {})) {
+    if (!data.has(name)) {
+      allowed.set(name, new Set(sources(value)));
+    }
+  }
+  return (row: Row) => {
+    const loaded = new Set(loadedKeys(row));
+    for (const [name, value] of Object.entries(row.vars ?? {})) {
+      for (const ref of sources(value)) {
+        if (!allowed.get(name)?.has(ref)) {
+          loaded.add(name);
+          break;
         }
-        const refs = references.get(key) ?? new Set<string>();
-        refs.add(ref);
-        references.set(key, refs);
       }
     }
-  }
-  return variableSources.run({ references, registers }, run);
+    setLoadedKeys(row, [...loaded]);
+  };
 }
 
-export function withReplaySources<T>(suite: TestSuite, run: () => T): T {
-  const tests: VariableCase[] = [...(suite.tests ?? [])];
-  if (suite.defaultTest && typeof suite.defaultTest === 'object') {
-    tests.push(suite.defaultTest);
-  }
-  for (const scenario of suite.scenarios ?? []) {
-    for (const test of [...(scenario.config ?? []), ...(scenario.tests ?? [])]) {
-      tests.push(test);
+// Strategies can spread, rename or JSON-clone the variables and render again.
+// Only this row's original scalar sources may be interpreted on those renders.
+const rowSources = new AsyncLocalStorage<{
+  allowed: Map<string, string>;
+  protectedKeys: Set<string>;
+}>();
+
+export function withVariableSources<T>(test: Row, registers: EvalRegisters = {}, run: () => T): T {
+  const data = new Set(dataKeys(test));
+  const allowed = new Map<string, string>();
+  for (const [name, value] of Object.entries(test.vars ?? {})) {
+    if (data.has(name) || !isSource(value)) {
+      continue;
+    }
+    // A register can reuse media already explicitly declared on this row.
+    if (
+      !Object.hasOwn(registers, name) ||
+      (registers[name] === value &&
+        value.startsWith('file://') &&
+        (isImageFile(value) || isAudioFile(value) || isVideoFile(value)))
+    ) {
+      allowed.set(name, value);
     }
   }
-  // Scope restored cases before hooks and variable expansion. Ordinary
-  // configuration transforms can still produce their own file inputs.
-  const replay = tests.some(
-    (test) =>
-      externalVars(test) ||
-      loadedKeys(test).length ||
-      runtimeVarKeys(test.vars as Record<string, VarValue>).length,
+  return rowSources.run(
+    {
+      allowed,
+      protectedKeys: new Set(Object.keys(registers).filter((name) => !allowed.has(name))),
+    },
+    run,
   );
-  return replay ? withVariableSources(tests, [], run) : run();
 }
 
-export function allowExpandedFiles(key: string, pattern: string, matches: string[]): void {
-  const refs = variableSources.getStore()?.references.get(key);
-  if (refs?.has(pattern)) {
-    for (const match of matches) {
-      refs.add(`file://${match}`);
-    }
-  }
-}
-
-function isRuntimeSource(key: string, value: VarValue): boolean {
-  if (isRuntimeVar(key)) {
-    return true;
-  }
-  const scope = variableSources.getStore();
-  if (!scope) {
-    return false;
-  }
-  if (scope.registers.has(key)) {
-    return true;
-  }
-  for (const ref of variableReferences(value)) {
-    if (!scope.references.get(key)?.has(ref)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function runtimeVarKeys(vars?: Record<string, VarValue>): string[] {
-  return Object.entries(vars ?? {})
-    .filter(([key, value]) => isRuntimeSource(key, value))
-    .map(([key]) => key);
+function runtimeVarKeys(vars: Vars): string[] {
+  const row = rowSources.getStore();
+  return Object.keys(vars).filter(
+    (name) =>
+      isRuntimeVar(name) ||
+      row?.protectedKeys.has(name) ||
+      (row && isSource(vars[name]) && row.allowed.get(name) !== vars[name]),
+  );
 }
 
 /**
@@ -288,13 +265,16 @@ export function runtimeVarKeys(vars?: Record<string, VarValue>): string[] {
  * @param vars The variables object containing potential file references
  * @returns An object mapping variable names to their file metadata
  */
-export function collectFileMetadata(vars: Record<string, VarValue>): FileMetadata {
+export function collectFileMetadata(
+  vars: Record<string, VarValue>,
+  literalVars?: string[],
+): FileMetadata {
   const fileMetadata: FileMetadata = {};
-  const runtime = new Set(runtimeVarKeys(vars));
+  const skip = new Set([...(literalVars ?? []), ...runtimeVarKeys(vars)]);
 
   for (const [varName, value] of Object.entries(vars)) {
-    if (!runtime.has(varName) && typeof value === 'string' && value.startsWith('file://')) {
-      const filePath = path.resolve(cliState.basePath || '', value.slice('file://'.length));
+    if (!skip.has(varName) && typeof value === 'string' && value.startsWith('file://')) {
+      const filePath = path.resolve(cliState.basePath || '', localFilePath(value));
       const fileExtension = filePath.split('.').pop() || '';
 
       if (isImageFile(filePath)) {
@@ -396,103 +376,69 @@ function detectMimeFromBase64(base64Data: string): string | null {
   return null;
 }
 
+// Matches the whole name, so `pre_conversation_context` does not count.
+const CONVERSATION_IDENTIFIER = /(?<![\p{ID_Continue}$])_conversation(?![\p{ID_Continue}$])/u;
+
 /**
- * Resolves `file://` references nested inside a vars value.
- *
- * Top-level vars are handled by renderPrompt, where a reference may also invoke a
- * JavaScript/Python var script or be encoded as base64 media. Nested references are
- * plain data, so only text and YAML files are read here; script and media references
- * are left as authored rather than parsed as text.
+ * Whether the source of a prompt function contains `_conversation`. Source code cannot be parsed
+ * as a template. Prompts loaded from files keep it in `raw`. Inline prompt objects may have it
+ * only in `function`.
  */
-async function resolveNestedFileReferences(
-  value: VarValue,
-  basePath: string,
-  resolved: WeakMap<object, VarValue> = new WeakMap(),
-): Promise<VarValue> {
-  if (value && typeof value === 'object') {
-    if (resolved.has(value)) {
-      return resolved.get(value)!;
-    }
-    if (Array.isArray(value)) {
-      const result: VarValue[] = [];
-      resolved.set(value, result);
-      for (const item of value) {
-        result.push(await resolveNestedFileReferences(item as VarValue, basePath, resolved));
-      }
-      return result;
-    }
-    const prototype = Object.getPrototypeOf(value);
-    if (prototype !== null && prototype !== Object.prototype) {
+export function promptFunctionUsesConversation(prompt: Pick<Prompt, 'raw' | 'function'>): boolean {
+  return (
+    Boolean(prompt.function) &&
+    (CONVERSATION_IDENTIFIER.test(prompt.raw) ||
+      CONVERSATION_IDENTIFIER.test(String(prompt.function)))
+  );
+}
+
+async function resolveNestedFiles(
+  value: unknown,
+  seen: WeakMap<object, unknown>,
+  load: (filePath: string) => Promise<string>,
+): Promise<unknown> {
+  if (typeof value === 'string' && value.startsWith('file://')) {
+    const { filePath } = parseFileUrl(value);
+    const extension = path.extname(filePath).toLowerCase();
+    if (
+      isJavascriptFile(filePath) ||
+      extension === '.py' ||
+      extension === '.pdf' ||
+      isImageFile(filePath) ||
+      isVideoFile(filePath) ||
+      isAudioFile(filePath)
+    ) {
       return value;
     }
-    const result: Record<string, VarValue> = Object.create(prototype);
-    resolved.set(value, result);
-    for (const [key, item] of Object.entries(value)) {
-      Object.defineProperty(result, key, {
-        value: await resolveNestedFileReferences(item as VarValue, basePath, resolved),
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
-    }
-    return result;
+    return load(path.resolve(process.cwd(), cliState.basePath || '', filePath));
   }
-  if (typeof value !== 'string' || !value.startsWith('file://')) {
+  if (!value || typeof value !== 'object') {
     return value;
   }
-
-  const { filePath: referencePath } = parseFileUrl(value);
-  const filePath = path.resolve(process.cwd(), basePath, referencePath);
-  const fileExtension = path.extname(filePath).toLowerCase();
-
-  // These types are loaded with top-level-only semantics (var name, prompt, and provider
-  // context), so leave nested references to them untouched.
-  if (
-    isJavascriptFile(filePath) ||
-    fileExtension === '.py' ||
-    fileExtension === '.pdf' ||
-    isImageFile(filePath) ||
-    isVideoFile(filePath) ||
-    isAudioFile(filePath)
-  ) {
-    logger.debug('[EvaluatorHelpers] Leaving nested file reference unresolved', { value });
+  if (seen.has(value)) {
+    return seen.get(value);
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) {
     return value;
   }
-
-  // Object context, not interpolation: structured log transports keep the path a field.
-  logger.debug('[EvaluatorHelpers] Loading nested var file reference', { filePath });
-  if (fileExtension === '.yaml' || fileExtension === '.yml') {
-    return JSON.stringify(loadYaml(await fs.readFile(filePath, 'utf8')) as string | object);
-  }
-  return (await fs.readFile(filePath, 'utf8')).trim();
-}
-
-// A symbol preserves register provenance through strategy-level object spreads
-// while leaving the public/serialized variables unchanged.
-const runtimeFileVarNames = Symbol('runtimeFileVarNames');
-
-export function setRuntimeFileVarNames(vars: Record<string, VarValue>, names: string[]): void {
-  if (names.length > 0) {
-    const previous = (vars as typeof vars & { [runtimeFileVarNames]?: ReadonlySet<string> })[
-      runtimeFileVarNames
-    ];
-    Object.defineProperty(vars, runtimeFileVarNames, {
-      value: new Set([...(previous ?? []), ...names]),
+  const result = Array.isArray(value) ? new Array(value.length) : Object.create(proto);
+  seen.set(value, result);
+  for (const [key, child] of Object.entries(value)) {
+    // Define even __proto__ as an own property. Read sequentially to bound open files.
+    Object.defineProperty(result, key, {
+      value: await resolveNestedFiles(child, seen, load),
       enumerable: true,
       configurable: true,
+      writable: true,
     });
   }
+  return result;
 }
 
-const loadedVarsFileNames = Symbol('loadedVarsFileNames');
-
-export function setLoadedVarsFileNames(
-  vars: Record<string, VarValue>,
-  names: readonly string[],
-): void {
-  if (names.length > 0) {
-    Object.defineProperty(vars, loadedVarsFileNames, { value: new Set(names), enumerable: true });
-  }
+async function loadTextFile(filePath: string): Promise<string> {
+  const text = await fs.readFile(filePath, 'utf8');
+  return /\.ya?ml$/i.test(filePath) ? JSON.stringify(loadYaml(text)) : text.trim();
 }
 
 /**
@@ -506,7 +452,9 @@ export function setLoadedVarsFileNames(
  *                         rendering for. This is critical for red team testing where injection
  *                         variables contain attack payloads (e.g., SSTI, XSS) that should NOT be
  *                         evaluated by Promptfoo before reaching the target.
- * @param nestedFileVarNames - Configured variables eligible for nested file loading.
+ * @param options.nestedFileVarNames Configured variables eligible for nested file loading.
+ * @param options.literalFunctionResult Treat prompt function output as final when it can contain
+ *                                      generated literal variables.
  * @returns The rendered prompt string
  */
 export async function renderPrompt(
@@ -515,7 +463,7 @@ export async function renderPrompt(
   nunjucksFilters?: NunjucksFilterMap,
   provider?: ApiProvider,
   skipRenderVars?: string[],
-  nestedFileVarNames?: ReadonlySet<string>,
+  options?: { literalFunctionResult?: boolean; nestedFileVarNames?: ReadonlySet<string> },
 ): Promise<string> {
   const nunjucks = getNunjucksEngine();
   let inCustomFilter = false;
@@ -530,32 +478,45 @@ export async function renderPrompt(
       return result;
     });
   }
-  const opaque = runtimeVarKeys(vars);
-  if (opaque.length) {
-    skipRenderVars = [...(skipRenderVars ?? []), ...opaque];
-  }
   const loadedMimeTypes = setLoadedFileMimeTypes(vars);
-  const runtimeVars = (vars as typeof vars & { [runtimeFileVarNames]?: ReadonlySet<string> })[
-    runtimeFileVarNames
-  ];
-  const skipVars = runtimeVars ? [...(skipRenderVars ?? []), ...runtimeVars] : skipRenderVars;
-  const preloadedVars = (vars as typeof vars & { [loadedVarsFileNames]?: ReadonlySet<string> })[
-    loadedVarsFileNames
-  ];
+  // Preserve the original exclusions when a strategy renders again without options.
+  if (options?.nestedFileVarNames) {
+    for (const name of skipRenderVars ?? []) {
+      if (Object.hasOwn(vars, name)) {
+        rowSources.getStore()?.protectedKeys.add(name);
+      }
+    }
+  }
+  skipRenderVars = [...(skipRenderVars ?? []), ...runtimeVarKeys(vars)];
 
   let basePrompt = prompt.raw;
+  // Check now, because a script variable or the prompt function can remove it from `vars`.
+  const receivesConversation =
+    prompt.function &&
+    (Array.isArray(vars._conversation) ||
+      (vars._conversation !== undefined && promptFunctionUsesConversation(prompt)));
 
-  const resolved = new WeakMap<object, VarValue>();
+  // Resolve structured input before running variable scripts. Never re-enter the
+  // root through a cycle: it also holds conversation history and registers.
+  if (options?.nestedFileVarNames) {
+    const seen = new WeakMap<object, unknown>([[vars, vars]]);
+    for (const name of options.nestedFileVarNames) {
+      const value = vars[name];
+      if (value && typeof value === 'object' && !skipRenderVars.includes(name)) {
+        vars[name] = (await resolveNestedFiles(value, seen, loadTextFile)) as VarValue;
+      }
+    }
+  }
 
   // Load files
   for (const [varName, value] of Object.entries(vars)) {
-    if (preloadedVars?.has(varName) || skipVars?.includes(varName)) {
+    if (skipRenderVars?.includes(varName)) {
       continue;
     }
 
     if (typeof value === 'string' && value.startsWith('file://')) {
       const basePath = cliState.basePath || '';
-      const filePath = path.resolve(process.cwd(), basePath, value.slice('file://'.length));
+      const filePath = path.resolve(process.cwd(), basePath, localFilePath(value));
       const fileExtension = filePath.split('.').pop();
 
       logger.debug(`Loading var ${varName} from file: ${filePath}`);
@@ -592,10 +553,6 @@ export async function renderPrompt(
           `pythonScriptOutput.output must be a string. Received: ${typeof pythonScriptOutput.output}`,
         );
         vars[varName] = pythonScriptOutput.output.trim();
-      } else if (fileExtension === 'yaml' || fileExtension === 'yml') {
-        vars[varName] = JSON.stringify(
-          loadYaml(await fs.readFile(filePath, 'utf8')) as string | object,
-        );
       } else if (fileExtension === 'pdf' && !getEnvBool('PROMPTFOO_DISABLE_PDF_AS_TEXT')) {
         telemetry.record('feature_used', {
           feature: 'extract_text_from_pdf',
@@ -663,7 +620,7 @@ export async function renderPrompt(
           );
         }
       } else {
-        vars[varName] = (await fs.readFile(filePath, 'utf8')).trim();
+        vars[varName] = await loadTextFile(filePath);
       }
     } else if (isPackagePath(value)) {
       const basePath = cliState.basePath || '';
@@ -687,8 +644,6 @@ export async function renderPrompt(
         );
       }
       vars[varName] = javascriptOutput.output;
-    } else if (nestedFileVarNames?.has(varName) && value !== null && typeof value === 'object') {
-      vars[varName] = await resolveNestedFileReferences(value, cliState.basePath || '', resolved);
     }
   }
 
@@ -705,6 +660,11 @@ export async function renderPrompt(
 
         // Merge config if provided
         if (result.config) {
+          if (options?.literalFunctionResult && Object.keys(result.config).length) {
+            throw new Error(
+              'Move dynamic prompt config to static config when using generated literal variables.',
+            );
+          }
           prompt.config = {
             ...(prompt.config || {}),
             ...result.config,
@@ -717,20 +677,26 @@ export async function renderPrompt(
     } else {
       throw new Error(`Prompt function must return a string or object, got ${typeof result}`);
     }
+    // The function had access to the raw payload. Rendering its output again could execute
+    // attacker-supplied Nunjucks tags, even inside an otherwise valid JSON prompt.
+    if (options?.literalFunctionResult) {
+      return basePrompt;
+    }
   }
 
   // Remove any trailing newlines from vars, as this tends to be a footgun for JSON prompts.
   for (const key of Object.keys(vars)) {
-    if (typeof vars[key] === 'string' && !skipVars?.includes(key)) {
+    if (typeof vars[key] === 'string' && !skipRenderVars?.includes(key)) {
       vars[key] = (vars[key] as string).replace(/\n$/, '');
     }
   }
   // Resolve variable mappings
   const varsResolvedFromSkipped = new Set<string>();
-  resolveVariables(vars, skipVars, varsResolvedFromSkipped);
-  // Strategies spread the mutated vars and render again. An alias that now contains
-  // runtime text needs the same protection as the original register on that render.
-  setRuntimeFileVarNames(vars, [...varsResolvedFromSkipped]);
+  resolveVariables(vars, skipRenderVars, varsResolvedFromSkipped, nunjucks);
+  // The result can contain earlier model output, which must never run as a template.
+  if (receivesConversation || (prompt.function && rowSources.getStore()?.protectedKeys.size)) {
+    return basePrompt;
+  }
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {
     const portKeyResult = await getPortkeyPrompt(prompt.raw.slice('portkey://'.length), vars);
@@ -827,7 +793,7 @@ export async function renderPrompt(
       Object.entries(vars).map(([key, value]) => {
         if (
           typeof value !== 'string' ||
-          skipVars?.includes(key) ||
+          skipRenderVars?.includes(key) ||
           varsResolvedFromSkipped.has(key)
         ) {
           return [key, value];

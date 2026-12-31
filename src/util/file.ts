@@ -6,6 +6,7 @@ import { parse as csvParse } from 'csv-parse/sync';
 import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
 import nunjucks from 'nunjucks';
 import cliState from '../cliState';
+import { getLiteralVarNames, processConfigField } from '../contracts/literalVars';
 import {
   getEnvBool,
   getEnvOverrides,
@@ -21,9 +22,54 @@ import { relativeFilePath, safeJoin, safeResolve } from './pathUtils';
 import { renderVarsInObject } from './render';
 import { loadYaml } from './yamlLoad';
 
-import type { NunjucksFilterMap, OutputFile, VarValue } from '../types';
+import type { NunjucksFilterMap, OutputFile, TestCase, VarValue } from '../types';
 
 export { localFilePath };
+
+/** Validate a saved variable choice against the current test. Expand each configured glob at most once. */
+export function configuredVariableChoices(basePath = cliState.basePath) {
+  const disabled = getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION');
+  const matches = new Map<string, Set<string>>();
+  return (test: TestCase, name: string, choice: string) => {
+    if (disabled) {
+      return false;
+    }
+    const value = test.vars?.[name];
+    if (
+      test.metadata?.__promptfoo?.remote ||
+      getLiteralVarNames(test)?.includes(name) ||
+      getLiteralVarNames(test, 'vars', 'varsFileKeys')?.includes(name)
+    ) {
+      return false;
+    }
+    if (Array.isArray(value)) {
+      return typeof value[0] === 'string' && value.includes(choice);
+    }
+    if (
+      typeof value !== 'string' ||
+      !value.startsWith('file://') ||
+      !choice.startsWith('file://')
+    ) {
+      return false;
+    }
+    const pattern = localFilePath(value);
+    if (!hasMagic(pattern, { magicalBraces: true, windowsPathsNoEscape: true })) {
+      return false;
+    }
+    if (!matches.has(pattern)) {
+      matches.set(
+        pattern,
+        new Set(
+          globSync(pattern, {
+            cwd: basePath || process.cwd(),
+            windowsPathsNoEscape: true,
+          }),
+        ),
+      );
+    }
+    return matches.get(pattern)?.has(localFilePath(choice));
+  };
+}
 
 const loadedFileMimeTypes = Symbol('loadedFileMimeTypes');
 type VarsWithFileMimeTypes = Record<string, unknown> & {
@@ -305,7 +351,9 @@ export function maybeLoadConfigFromExternalFile(
       const isVarsField = key === 'vars';
 
       const childContext = isAssertionValue ? 'assertion' : isVarsField ? 'vars' : context;
-      const value = maybeLoadConfigFromExternalFile(config[key], childContext);
+      const value = processConfigField(config, key, config[key], (child) =>
+        maybeLoadConfigFromExternalFile(child, childContext),
+      );
 
       if (key === '__proto__') {
         Object.defineProperty(result, key, {
