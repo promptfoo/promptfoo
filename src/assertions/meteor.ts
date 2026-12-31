@@ -21,177 +21,128 @@ function loadNatural() {
 type NaturalDependencies = ReturnType<typeof loadNatural>;
 let natural: NaturalDependencies | undefined;
 
-type WordPair = [number, string];
-type MatchPair = [number, number];
-
 interface MeteorAssertion {
-  type: string;
   threshold?: number;
   alpha?: number;
   beta?: number;
   gamma?: number;
 }
 
-function tokenize(text: string): WordPair[] {
-  return text.split(/\s+/).map((word, idx) => {
-    let end = word.length;
-    while (word[end - 1] === '.') {
-      end--;
-    }
-    return [idx, word.slice(0, end).toLowerCase()];
-  });
+function tokenize(candidate: string): string[] {
+  return candidate
+    .split(/\s+/)
+    .map((word) => {
+      // Scan backward to avoid regex backtracking on long runs of non-trailing periods.
+      let end = word.length;
+      while (end > 0 && word[end - 1] === '.') {
+        end--;
+      }
+      return word.slice(0, end).toLowerCase();
+    })
+    .filter(Boolean);
 }
 
-function matchExactEnums(
-  enumCandidateList: WordPair[],
-  enumReferenceList: WordPair[],
-): [MatchPair[], WordPair[], WordPair[]] {
-  const wordMatch: MatchPair[] = [];
-  let candidateEnd = enumCandidateList.length - 1;
-  let referenceEnd = enumReferenceList.length - 1;
-
-  // An aligned suffix already has the rightmost matches; it needs no index.
-  while (
-    candidateEnd >= 0 &&
-    referenceEnd >= 0 &&
-    enumCandidateList[candidateEnd][1] === enumReferenceList[referenceEnd][1]
-  ) {
-    wordMatch.push([enumCandidateList[candidateEnd--][0], enumReferenceList[referenceEnd--][0]]);
-  }
-  if (candidateEnd < 0 || referenceEnd < 0) {
-    return [
-      wordMatch,
-      enumCandidateList.slice(0, candidateEnd + 1),
-      enumReferenceList.slice(0, referenceEnd + 1),
-    ];
-  }
-
-  const candidateCopy: WordPair[] = [];
-  const referencePositions = new Map<string, number[]>();
-  const matchedReferences = new Uint8Array(referenceEnd + 1);
-
-  for (let j = 0; j <= referenceEnd; j++) {
-    const word = enumReferenceList[j][1];
-    const positions = referencePositions.get(word);
-    if (positions) {
-      positions.push(j);
+function referencePositions(words: string[], used: Uint8Array, key: (word: string) => string) {
+  const positions = new Map<string, number[]>();
+  for (let j = 0; j < words.length; j++) {
+    if (used[j]) {
+      continue;
+    }
+    const word = key(words[j]);
+    const indices = positions.get(word);
+    if (indices) {
+      indices.push(j);
     } else {
-      referencePositions.set(word, [j]);
+      positions.set(word, [j]);
     }
   }
-
-  // Pop the rightmost remaining reference to preserve the greedy alignment.
-  for (let i = candidateEnd; i >= 0; i--) {
-    const candidate = enumCandidateList[i];
-    const j = referencePositions.get(candidate[1])?.pop();
-    if (j === undefined) {
-      candidateCopy.push(candidate);
-    } else {
-      wordMatch.push([candidate[0], enumReferenceList[j][0]]);
-      matchedReferences[j] = 1;
-    }
-  }
-
-  return [
-    wordMatch,
-    candidateCopy.reverse(),
-    enumReferenceList.filter((_, j) => j <= referenceEnd && !matchedReferences[j]),
-  ];
+  return positions;
 }
 
-async function matchSynonymEnums(
-  enumCandidateList: WordPair[],
-  enumReferenceList: WordPair[],
-  WordNet: NaturalDependencies['WordNet'],
-): Promise<MatchPair[]> {
-  const actualWordNet = new WordNet();
-  const wordMatch: MatchPair[] = [];
-  const referenceCopy = [...enumReferenceList];
+async function align(
+  candidate: string[],
+  reference: string[],
+  { stemmer, WordNet }: NaturalDependencies,
+): Promise<Int32Array> {
+  // Each candidate keeps its original index and can claim one reference across all stages.
+  const alignment = new Int32Array(candidate.length).fill(-1);
+  const used = new Uint8Array(reference.length);
+  let remaining = Math.min(candidate.length, reference.length);
+  function match(i: number, j: number) {
+    alignment[i] = j;
+    used[j] = 1;
+    remaining--;
+  }
 
-  for (let i = enumCandidateList.length - 1; i >= 0; i--) {
-    const candidateWord = enumCandidateList[i][1];
-
-    // Get all synsets and their synonyms
-    const candidateSynsets = await new Promise<DataRecord[]>((resolve) => {
-      actualWordNet.lookup(candidateWord, (results: DataRecord[]) => resolve(results));
-    });
-
-    // Create set of synonyms, filtering out ones with underscores
-    // and including the original word
-    const candidateSynonymSet = new Set([
-      candidateWord,
-      ...candidateSynsets.flatMap((synset) =>
-        synset.synonyms.filter((syn: string) => !syn.includes('_')),
-      ),
-    ]);
-
-    for (let j = referenceCopy.length - 1; j >= 0; j--) {
-      const referenceWord = referenceCopy[j][1];
-      if (candidateSynonymSet.has(referenceWord)) {
-        wordMatch.push([enumCandidateList[i][0], referenceCopy[j][0]]);
-        referenceCopy.splice(j, 1);
-        break;
+  // Even fully aligned inputs must report missing WordNet data.
+  const wordNet = new WordNet();
+  const exact = (word: string) => word;
+  const stem = (word: string) => stemmer.stem(word);
+  for (const key of [exact, stem]) {
+    const positions = referencePositions(reference, used, key);
+    for (let i = candidate.length - 1; i >= 0; i--) {
+      if (alignment[i] !== -1) {
+        continue;
+      }
+      const position = positions.get(key(candidate[i]))?.pop();
+      if (position !== undefined) {
+        match(i, position);
+        if (!remaining) {
+          return alignment;
+        }
       }
     }
   }
 
-  return wordMatch;
-}
-
-function countChunks(matches: MatchPair[]): number {
-  if (matches.length === 0) {
-    return 0;
-  }
-  let chunks = 1;
-  for (let i = 0; i < matches.length - 1; i++) {
-    if (matches[i + 1][0] !== matches[i][0] + 1 || matches[i + 1][1] !== matches[i][1] + 1) {
-      chunks++;
+  // WordNet indexes original words. Compare positions across all synonyms, since
+  // their order in a synset says nothing about their order in the reference.
+  const positions = referencePositions(reference, used, exact);
+  for (let i = candidate.length - 1; i >= 0 && remaining > 0; i--) {
+    if (alignment[i] !== -1) {
+      continue;
+    }
+    const synsets = await new Promise<DataRecord[]>((resolve) => {
+      wordNet.lookup(candidate[i], resolve);
+    });
+    const synonyms = synsets.flatMap((synset) =>
+      synset.synonyms.filter((word) => !word.includes('_')),
+    );
+    let best = -1;
+    for (const synonym of synonyms) {
+      best = Math.max(best, positions.get(synonym)?.at(-1) ?? -1);
+    }
+    if (best !== -1) {
+      positions.get(reference[best])?.pop();
+      match(i, best);
     }
   }
-  return chunks;
+  return alignment;
 }
 
 async function calculateSingleMeteorScore(
-  enumReference: WordPair[],
-  enumCandidate: WordPair[],
-  { stemmer, WordNet }: NaturalDependencies,
+  reference: string[],
+  candidate: string[],
+  dependencies: NaturalDependencies,
   { alpha = 0.9, beta = 3, gamma = 0.5 }: MeteorAssertion,
 ): Promise<number> {
-  const translationLength = enumCandidate.length;
-  const referenceLength = enumReference.length;
-
-  // Stage 1: Exact matches
-  const [exactMatches, remainingCandidate, remainingReference] = matchExactEnums(
-    enumCandidate,
-    enumReference,
-  );
-
-  // Stage 2: Stem matches
-  const stem = ([idx, word]: WordPair): WordPair => [idx, stemmer.stem(word)];
-  const [stemMatches, remainingCandidateAfterStem, remainingReferenceAfterStem] = matchExactEnums(
-    remainingCandidate.map(stem),
-    remainingReference.map(stem),
-  );
-
-  // WordNet indexes original words, while the previous stage compares stems.
-  const synonymMatches = await matchSynonymEnums(
-    remainingCandidateAfterStem.map(([idx]) => enumCandidate[idx]),
-    remainingReferenceAfterStem.map(([idx]) => enumReference[idx]),
-    WordNet,
-  );
-
-  // Combine all matches
-  const allMatches = [...exactMatches, ...stemMatches, ...synonymMatches].sort(
-    (a, b) => a[0] - b[0],
-  );
-  const matchesCount = allMatches.length;
-
-  if (translationLength === 0 || referenceLength === 0 || matchesCount === 0) {
-    return 0.0;
+  const alignment = await align(candidate, reference, dependencies);
+  let matchesCount = 0;
+  let chunkCount = 0;
+  for (let i = 0; i < alignment.length; i++) {
+    if (alignment[i] === -1) {
+      continue;
+    }
+    matchesCount++;
+    if (i === 0 || alignment[i - 1] === -1 || alignment[i - 1] + 1 !== alignment[i]) {
+      chunkCount++;
+    }
+  }
+  if (matchesCount === 0) {
+    return 0;
   }
 
-  const precision = matchesCount / translationLength;
-  const recall = matchesCount / referenceLength;
+  const precision = matchesCount / candidate.length;
+  const recall = matchesCount / reference.length;
   const denominator = alpha * precision + (1 - alpha) * recall;
 
   if (denominator === 0) {
@@ -199,7 +150,6 @@ async function calculateSingleMeteorScore(
   }
 
   const fmean = (precision * recall) / denominator;
-  const chunkCount = countChunks(allMatches);
   const fragFrac = chunkCount / matchesCount;
   const penalty = gamma * Math.pow(fragFrac, beta);
 
@@ -227,16 +177,14 @@ export async function handleMeteorAssertion({
     throw error;
   }
 
-  const dependencies = natural;
   const candidate = tokenize(outputString);
-  const options = assertion as unknown as MeteorAssertion;
+  const options = assertion as MeteorAssertion;
   const threshold = options.threshold ?? 0.5;
-  const scores = await Promise.all(
-    references.map((reference) =>
-      calculateSingleMeteorScore(tokenize(reference), candidate, dependencies, options),
-    ),
-  );
-  const score = Math.max(...scores);
+  let score = -Infinity;
+  for (const reference of references) {
+    const next = await calculateSingleMeteorScore(tokenize(reference), candidate, natural, options);
+    score = Math.max(score, next);
+  }
 
   const pass = inverse ? score < threshold : score >= threshold;
 

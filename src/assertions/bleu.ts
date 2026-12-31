@@ -9,10 +9,7 @@
  * {@link https://doi.org/10.3115/1073083.1073135}
  */
 
-import { countNGrams, getNGrams } from './ngrams';
-import { getTextReferences } from './textReferences';
-
-import type { AssertionParams, GradingResult } from '../types/index';
+import { countNGrams, countOverlap, ngramGrader } from './ngrams';
 
 /**
  * Calculates the brevity penalty for BLEU score.
@@ -106,8 +103,7 @@ export function calculateBleuScore(
   const usableOrders: { precision: number; weight: number }[] = [];
 
   for (let n = 1; n <= maxN; n++) {
-    const candidateNGrams = getNGrams(candidateWords, n);
-    const totalCount = candidateNGrams.length;
+    const { counts, total } = countNGrams(candidateWords, n);
 
     // If the candidate is shorter than n tokens, no n-grams of this order can
     // exist. Skip the order and renormalize the weights over the remaining
@@ -119,30 +115,24 @@ export function calculateBleuScore(
     // is the more useful behavior for a thresholded assertion.) A genuine
     // zero-overlap precision (n-grams exist but none match) is still kept and
     // smoothed below.
-    if (totalCount === 0) {
+    if (total === 0) {
       continue;
     }
-
-    const candidateNGramCounts = countNGrams(candidateNGrams);
 
     // BLEU modified precision caps each candidate n-gram count at the largest count
     // found in any single reference, allowing different references to supply matches.
     const maxReferenceNGramCounts = new Map<string, number>();
     for (const referenceWords of referenceWordsList) {
-      const referenceNGramCounts = countNGrams(getNGrams(referenceWords, n));
+      const { counts: referenceNGramCounts } = countNGrams(referenceWords, n);
       for (const [gram, count] of referenceNGramCounts) {
-        if (candidateNGramCounts.has(gram) && count > (maxReferenceNGramCounts.get(gram) ?? 0)) {
+        if (counts.has(gram) && count > (maxReferenceNGramCounts.get(gram) ?? 0)) {
           maxReferenceNGramCounts.set(gram, count);
         }
       }
     }
 
-    let clippedCount = 0;
-    for (const [gram, count] of candidateNGramCounts) {
-      clippedCount += Math.min(count, maxReferenceNGramCounts.get(gram) ?? 0);
-    }
-
-    usableOrders.push({ precision: clippedCount / totalCount, weight: weights[n - 1] });
+    const clippedCount = countOverlap(counts, maxReferenceNGramCounts);
+    usableOrders.push({ precision: clippedCount / total, weight: weights[n - 1] });
   }
 
   const bp = calculateBrevityPenalty(candidateWords.length, closestRefLength);
@@ -166,37 +156,4 @@ export function calculateBleuScore(
   return bp * Math.exp(weightedScore);
 }
 
-/**
- * Handles BLEU score assertion for promptfoo.
- * Compares output against reference(s) using BLEU metric.
- *
- * @param assertion - The assertion configuration
- * @param inverse - Whether to invert the comparison
- * @param outputString - Actual output to evaluate
- * @param renderedValue - Expected output(s)
- * @returns Result of the BLEU score comparison
- */
-export function handleBleuScore({
-  assertion,
-  inverse,
-  outputString,
-  renderedValue,
-}: Pick<
-  AssertionParams,
-  'assertion' | 'renderedValue' | 'outputString' | 'inverse'
->): GradingResult {
-  const references = getTextReferences(renderedValue, 'bleu');
-
-  const threshold: number = (assertion.threshold as number) ?? 0.5;
-  const score = calculateBleuScore(outputString, references);
-  const pass = score >= threshold !== inverse;
-
-  return {
-    pass,
-    score: inverse ? 1 - score : score,
-    reason: pass
-      ? 'Assertion passed'
-      : `BLEU score ${score.toFixed(4)} is ${inverse ? 'greater than or equal to' : 'less than'} threshold ${threshold}`,
-    assertion,
-  };
-}
+export const handleBleuScore = ngramGrader('bleu', calculateBleuScore);

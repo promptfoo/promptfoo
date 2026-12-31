@@ -24,6 +24,7 @@ vi.mock('../../src/util/optionalPackage', () => ({
               const synonyms: Record<string, string[]> = {
                 feline: ['cat', 'house_cat'],
                 canine: ['dog'],
+                pet: ['cat', 'dog'],
               };
               callback(synonyms[word] ? [{ synonyms: synonyms[word] }] : []);
             }
@@ -55,19 +56,24 @@ describe('METEOR matching', () => {
   beforeEach(() => loadDatabase.mockReset());
   afterEach(() => loadDatabase.mockReset());
 
+  it('does not award matches for whitespace or period-only tokens', async () => {
+    expect((await score('  ...  ', '  ...  ')).score).toBe(0);
+    expect((await score('  cat  ', 'cat')).score).toBe(0.5);
+  });
+
   it('trims trailing periods but preserves long runs inside words', async () => {
     const word = `a${'.'.repeat(100_000)}b`;
     expect((await score(`${word}...`, word)).pass).toBe(true);
     expect((await score(word, 'ab')).pass).toBe(false);
   });
 
-  it('preserves the missing WordNet data error when Natural is installed', async () => {
+  it.each(['feline', 'cat'])('preserves missing WordNet data errors with %s', async (word) => {
     const failure = new Error("Cannot find module 'wordnet-db'");
     loadDatabase.mockImplementationOnce(() => {
       throw failure;
     });
 
-    await expect(score('feline', 'cat')).rejects.toBe(failure);
+    await expect(score(word, 'cat')).rejects.toBe(failure);
   });
 
   it.each([
@@ -81,6 +87,13 @@ describe('METEOR matching', () => {
     expect(result.score).toBeCloseTo(10 / 21, 12);
     expect(result.pass).toBe(false);
     expect(result.reason).toBe('METEOR score 0.4762 did not meet threshold 0.5');
+  });
+
+  it.each([
+    ['feline pet', 'cat dog'],
+    ['canine pet', 'dog cat'],
+  ])('uses the rightmost available synonym in %s against %s', async (output, reference) => {
+    expect((await score(output, reference)).score).toBe(15 / 16);
   });
 
   it('rejects an unknown word and a multiword WordNet synonym', async () => {

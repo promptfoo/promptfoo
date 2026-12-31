@@ -100,12 +100,20 @@ describe('conversation history', () => {
     expect(new URL(http.mock.calls[0][0].url).pathname).toBe(path);
   });
 
+  it('never substitutes the hosted key for a missing named key', () => {
+    mockProcessEnv({ ELEVENLABS_TEAM_KEY: undefined, ELEVENLABS_API_KEY: 'host' });
+    expect(
+      () =>
+        new ElevenLabsHistoryProvider(id, {
+          config: { baseUrl: 'https://gateway.example', apiKeyEnvar: 'ELEVENLABS_TEAM_KEY' },
+        }),
+    ).toThrow('ELEVENLABS_TEAM_KEY');
+  });
+
   it.each([
     ['config', 'provider', 'process', 'fallback', 'config'],
     ['', 'provider', 'process', 'fallback', 'provider'],
-    [undefined, '', 'process', 'fallback', 'process'],
-    [undefined, undefined, undefined, 'fallback', 'fallback'],
-    [undefined, undefined, undefined, '', 'host'],
+    [undefined, undefined, 'process', 'fallback', 'process'],
   ])(
     'authenticates with the first available key among config %j, named provider %j, named process %j and default provider %j',
     async (apiKey, namedProvider, namedProcess, defaultProvider, expected) => {

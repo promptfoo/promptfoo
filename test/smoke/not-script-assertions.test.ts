@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CLI_PATH, runCli } from './runCli';
+import { checkBuiltCli, runCli } from './runCli';
 
 const CONFIG_PATH = path.resolve(__dirname, 'fixtures/configs/not-script-assertions.yaml');
 const OUTPUT_DIR = path.resolve(__dirname, '.temp-output-not-script-assertions');
@@ -33,9 +33,7 @@ function expectComponentResult(
 
 describe('Negated script assertion smoke tests', () => {
   beforeAll(() => {
-    if (!fs.existsSync(CLI_PATH)) {
-      throw new Error(`Built CLI not found at ${CLI_PATH}. Run 'npm run build' first.`);
-    }
+    checkBuiltCli();
 
     fs.mkdirSync(OUTPUT_DIR, { recursive: true });
   });

@@ -2,7 +2,7 @@
 title: MiniMax Provider
 sidebar_label: MiniMax
 sidebar_position: 50
-description: Configure MiniMax's OpenAI-compatible API with the flagship M3 model and prior M2.7 routes, featuring large context windows and prompt caching for LLM testing.
+description: Use MiniMax M4, M4 Highspeed, and M3.1 Flash in Promptfoo. Configure thinking depth, output limits, and cost estimates for the global and US endpoints.
 ---
 
 # MiniMax
@@ -16,69 +16,48 @@ description: Configure MiniMax's OpenAI-compatible API with the flagship M3 mode
 
 ## Configuration
 
-Basic configuration example:
-
-```yaml
-providers:
-  - id: minimax:MiniMax-M3
-    config:
-      temperature: 0.7
-      max_completion_tokens: 2048
-      apiKey: YOUR_MINIMAX_API_KEY
-
-  - id: minimax:MiniMax-M2.7
-    config:
-      max_completion_tokens: 2048
-```
+Use `minimax:<model>`. To grade only the final answer, set `showThinking: false` as in the [example below](#example-usage).
 
 ### Configuration Options
 
-- `temperature` - Range `[0, 2]`, with a vendor default of `1` when omitted
-- `max_completion_tokens` - Maximum completion tokens. Legacy `max_tokens` config is translated to this field for compatibility. Limits depend on the model; see the [MiniMax API reference](https://platform.minimax.io/docs/api-reference/text-openai-api).
-- `apiBaseUrl` - Optional custom MiniMax-compatible proxy endpoint
-- `top_p`
+- `reasoning_effort` - M4, M4 Highspeed, and M3.1 Flash accept `low`, `medium`, `high`, `xhigh`, or `max` (default). Thinking is always on. These models use fixed `temperature` and `top_p` settings.
+- `max_completion_tokens` - Budget for reasoning and the final answer combined. A small budget can leave the answer empty. Promptfoo also accepts `max_tokens` and translates it to this field.
+- `apiBaseUrl` - Defaults to `https://api.minimax.io/v1`. For M4 or M4 Highspeed on MiniMax's US hosting endpoint, use `https://api-us.minimax.io/v1` with a pay-as-you-go key.
 - `tools` and `tool_choice` - Use these for tool calling. MiniMax rejects the deprecated `function_call` parameter.
 
-When MiniMax reports prompt-cache reads, promptfoo calculates cost using the returned cached token count and the model's cache-read rate.
+Promptfoo estimates [pay-as-you-go costs](https://platform.minimax.io/docs/pricing/overview) using the model, endpoint, and reported cache reads. To override rates, set `inputCost`, `outputCost`, and `cacheReadCost` in USD per token.
 
 ## Available Models
 
+Use `minimax:MiniMax-M4`, `minimax:MiniMax-M4-Highspeed`, or `minimax:MiniMax-M3.1-Flash` for text, image, and video inputs. See MiniMax's [model comparison](https://platform.minimax.io/docs/guides/text-models-matrix) for input and output limits.
+
+MiniMax also hosts DeepSeek V4.1 Flash as `minimax:DeepSeek-Flash`. Promptfoo uses peak rates for this route. For a DeepSeek API key, use the [DeepSeek provider](/docs/providers/deepseek/).
+
 ### MiniMax-M3 (Default)
 
-- Flagship model with up to a 1M token context window (512K guaranteed minimum) and up to 128K output
-- Multimodal: supports text, image, and video input
+The shorthand `minimax:` selects `MiniMax-M3`. Promptfoo accounts for M3's higher rates above 512,000 input tokens and for `service_tier: priority`.
 
-:::note
+### Legacy M2.7 models {#minimax-m27}
 
-M3 is the default. Compare the [current API prices](https://platform.minimax.io/docs/pricing/overview) for your model, context length, and service tier before choosing a model for cost-sensitive workloads. Subscription Token Plans use a separate billing system.
+<a id="minimax-m27-highspeed" />
 
-:::
-
-### MiniMax-M2.7
-
-- Previous-generation flagship model
-- 204,800 token context window
-
-### MiniMax-M2.7-highspeed
-
-- High-speed version of M2.7 for low-latency scenarios
-- 204,800 token context window
+[MiniMax ended pay-as-you-go support](https://platform.minimax.io/docs/faq/models) for `MiniMax-M2.7` and `MiniMax-M2.7-highspeed` on November 18, 2026. M Plan and Token Plan requests have redirected to `MiniMax-M3.1-Flash` since October 19. Use that ID explicitly and recheck your scores.
 
 ## Example Usage
 
-Here's an example comparing MiniMax with OpenAI:
+Compare M4 and M3.1 Flash at the same reasoning effort.
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: minimax:MiniMax-M3
+  - id: minimax:MiniMax-M4
     config:
-      temperature: 0.7
-      max_completion_tokens: 2048
-  - id: openai:gpt-4o
+      reasoning_effort: low
+      showThinking: false
+  - id: minimax:MiniMax-M3.1-Flash
     config:
-      temperature: 0.7
-      max_tokens: 4000
+      reasoning_effort: low
+      showThinking: false
 
 prompts:
   - 'Answer the following question: {{question}}'

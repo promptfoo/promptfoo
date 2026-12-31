@@ -24,6 +24,8 @@ class MCPClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("--no-readability-js", config["fetch"]["args"])
         args = config["filesystem"]["args"]
         self.assertIn("--ignore-scripts", args)
+        self.assertIn("--read-only", args)
+        self.assertIn("--confine-roots", args)
         self.assertTrue(
             any(
                 arg.startswith("@modelcontextprotocol/server-filesystem@")
