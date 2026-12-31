@@ -97,7 +97,8 @@ prompts:
 
 providers:
   - id: google:gemini-3.1-pro-preview
-    prompts: gemini_prompt
+    prompts:
+      - gemini_prompt
   - id: openai:gpt-5.4
     prompts:
       - gpt_prompt

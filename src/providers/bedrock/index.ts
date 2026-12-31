@@ -766,6 +766,31 @@ function getInvokeTokenUsage(response: any, _promptText: string): TokenUsage {
   };
 }
 
+// Native stop reasons that FINISH_REASON_MAP leaves as they are. That map also decides tool calls and
+// refusals for unrelated endpoints, so these stay here.
+const NATIVE_FINISH_REASONS = new Map([
+  ['complete', 'stop'],
+  ['finish', 'stop'],
+  ['finished', 'stop'],
+  ['stop_criteria_met', 'stop'],
+  ['error_limit', 'length'],
+  ['content_filtered', 'content_filter'],
+  ['error_toxic', 'content_filter'],
+]);
+
+/** Model families report the stop reason in their first result or, without a list, at the top level. */
+function getInvokeFinishFields(response: any): { finishReason?: string } {
+  const result =
+    (response?.choices ?? response?.generations ?? response?.outputs ?? response?.results)?.[0] ??
+    response;
+  const { finishReason } = getFinishFields(
+    result?.finish_reason ?? result?.stop_reason ?? result?.stopReason ?? result?.completionReason,
+  );
+  return finishReason
+    ? { finishReason: NATIVE_FINISH_REASONS.get(finishReason) ?? finishReason }
+    : {};
+}
+
 const BEDROCK_MISTRAL_CHAT_MODEL = {
   params: async (
     config: BedrockMistralGenerationOptions,
@@ -2613,36 +2638,10 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
       if (error) {
         return { error };
       }
-      // InvokeModel returns each model's native envelope, including on cache hits.
-      let reason =
-        output.stop_reason ??
-        output.stopReason ??
-        output.outputs?.[0]?.stop_reason ??
-        output.choices?.[0]?.finish_reason ??
-        output.finish_reason;
-      // Read the finish reason from the same generation as the selected text.
-      if (model === BEDROCK_MODEL.TITAN_TEXT) {
-        reason = output.results?.[0]?.completionReason ?? reason;
-        if (reason === 'FINISHED' || reason === 'STOP_CRITERIA_MET') {
-          reason = 'stop';
-        } else if (reason === 'CONTENT_FILTERED') {
-          reason = 'content_filter';
-        }
-      } else if (
-        model === BEDROCK_MODEL.COHERE_COMMAND ||
-        model === BEDROCK_MODEL.COHERE_COMMAND_R
-      ) {
-        if (model === BEDROCK_MODEL.COHERE_COMMAND) {
-          reason = output.generations?.[0]?.finish_reason ?? reason;
-        }
-        if (reason === 'COMPLETE') {
-          reason = 'stop';
-        }
-      }
       return {
         ...(ergo
           ? getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)
-          : getFinishFields(reason)),
+          : getInvokeFinishFields(output)),
         output: model.output(
           context?.binaryRubric ? { ...mergedConfig, showThinking: false } : mergedConfig,
           output,
