@@ -18,6 +18,7 @@ import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars'
 import {
   literalKeys,
   loadedKeys,
+  mergeVariableSources,
   runExtensionHook,
   setLoadedKeys,
   snapshotHookInputs,
@@ -1093,25 +1094,6 @@ function buildScenarioTests(
   return scenarioTests.map((test) => mergeScenarioTest(testSuite, data, test, scenarioIndex));
 }
 
-// Provenance follows the winning value when a scenario or test overrides a default.
-function mergeLoadedKeys(row: AtomicTestCase, ...layers: (AtomicTestCase | undefined)[]) {
-  if (!layers.some((layer) => layer && loadedKeys(layer).length)) {
-    return;
-  }
-  const names = new Set<string>();
-  for (const layer of layers) {
-    if (layer) {
-      for (const name of Object.keys(layer.vars ?? {})) {
-        names.delete(name);
-      }
-      for (const name of loadedKeys(layer)) {
-        names.add(name);
-      }
-    }
-  }
-  setLoadedKeys(row, [...names]);
-}
-
 function mergeScenarioTest(
   testSuite: TestSuite,
   data: NonNullable<TestSuite['scenarios']>[number]['config'][number],
@@ -1143,7 +1125,7 @@ function mergeScenarioTest(
     assert: [...(data.assert || []), ...(test.assert || [])],
     metadata: mergedMetadata,
   } as AtomicTestCase;
-  mergeLoadedKeys(row, defaultTest, data, test);
+  mergeVariableSources(row, defaultTest, data, test);
   return row;
 }
 
@@ -1155,7 +1137,7 @@ async function prepareTestVariables(
   const inputTransformDefault = getDefaultTest(testSuite)?.options?.transformVars;
 
   for (const testCase of tests) {
-    mergeLoadedKeys(testCase, getDefaultTest(testSuite), testCase);
+    mergeVariableSources(testCase, getDefaultTest(testSuite), testCase);
     testCase.vars = {
       ...(getDefaultTest(testSuite)?.vars || {}),
       ...testCase?.vars,

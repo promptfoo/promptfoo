@@ -351,3 +351,30 @@ it('keeps disabled alternatives inert on replay', async () => {
   const [saved] = await filterTests({ ...suite, tests: [test] }, { failing });
   expect(saved.metadata?.__promptfoo?.literalVars).toEqual(['doc']);
 });
+
+it.each([false, true])(
+  'matches configured scalar sources when the report stores loaded text (disableVarExpansion=%s)',
+  async (disableVarExpansion) => {
+    const vars = { doc: 'file://report.txt' };
+    const current = { description: 'current', vars, options: { disableVarExpansion } };
+    const failing = resultsFile([
+      { vars: { doc: 'body', sessionId: 'id' }, success: false, testCase: { vars } },
+      {
+        vars: { doc: 'foreign' },
+        success: false,
+        testCase: { vars: { doc: 'file://foreign.txt' } },
+      },
+    ]);
+    const [matched, foreign] = await filterTests({ ...suite, tests: [current] }, { failing });
+    expect(matched).toEqual({ ...current, vars: { ...vars, sessionId: 'id' } });
+    expect(foreign.metadata?.__promptfoo?.literalVars).toEqual(['doc']);
+  },
+);
+
+it('keeps different configured files whose rendered text happens to match', async () => {
+  const tests = ['file://one.txt', 'file://two.txt'].map((doc) => ({ vars: { doc } }));
+  const failing = resultsFile(
+    tests.map((testCase) => ({ vars: { doc: 'same body' }, success: false, testCase })),
+  );
+  expect(await filterTests({ ...suite, tests }, { failing })).toEqual(tests);
+});
