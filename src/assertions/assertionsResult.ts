@@ -4655,7 +4655,24 @@ function retainedCopyEntryIndexes(
   // so its emitted set names no foreign group, while the
   // inner list's recorded leaf copies name both groups.
   const discoveredOriginParents = new Map<OccurrenceIdentity, Set<GradingResult>>();
-  const siblingOriginCache = new Map<GradingResult, Map<OccurrenceIdentity, Set<GradingResult>>>();
+  // Recorded sibling origins per chain parent, indexed once
+  // for this pass by canonical identity and assertion:
+  // rescanning every recorded slot for every distinct copy
+  // identity is quadratic when two groups share many
+  // distinct children and the inner aggregate is aggregated
+  // again. Nothing in this pass mutates a chain parent's
+  // recorded entries or the origin records they resolve
+  // through (origin records are written at emission and at
+  // recorded-lineage stamping, both outside this pass), and
+  // the recorded-slot cache only memoizes a parent's own
+  // recorded indexes, so an index built at the first query
+  // for a parent reads the same state a later rescan would.
+  // Buckets are shared and never mutated once built;
+  // consumers only iterate them.
+  const siblingOriginIndex = new Map<
+    GradingResult,
+    Map<GradingResult, Map<string, Set<GradingResult>>>
+  >();
   const followedOriginCache = new Map<
     string,
     {
@@ -4670,29 +4687,40 @@ function retainedCopyEntryIndexes(
     chainParent: GradingResult,
     identity: OccurrenceIdentity,
   ): Set<GradingResult> => {
-    const siblings = new Set<GradingResult>();
-    const recorded = recordedCopySlotsFor(chainParent, retainedOriginCaches);
-    if (!recorded || !Array.isArray(chainParent.componentResults)) {
-      return siblings;
-    }
-    for (const slot of recorded) {
-      const entry = chainParent.componentResults[slot];
-      if (
-        !entry ||
-        typeof entry !== 'object' ||
-        canonicalOf(entry) !== identity.canonical ||
-        occurrenceAssertionKey(entry, undefined) !== identity.assertionKey
-      ) {
-        continue;
+    let byCanonical = siblingOriginIndex.get(chainParent);
+    if (!byCanonical) {
+      byCanonical = new Map();
+      siblingOriginIndex.set(chainParent, byCanonical);
+      const recorded = recordedCopySlotsFor(chainParent, retainedOriginCaches);
+      if (recorded && Array.isArray(chainParent.componentResults)) {
+        for (const slot of recorded) {
+          const entry = chainParent.componentResults[slot];
+          if (!entry || typeof entry !== 'object') {
+            continue;
+          }
+          const siblingRecord =
+            flattenedCopyOriginParents.get(entry) ??
+            flattenedCopyOriginParents.get(resolveIdentity(entry));
+          if (siblingRecord === undefined) {
+            continue;
+          }
+          const canonical = canonicalOf(entry);
+          let byAssertion = byCanonical.get(canonical);
+          if (!byAssertion) {
+            byAssertion = new Map();
+            byCanonical.set(canonical, byAssertion);
+          }
+          const assertionKey = occurrenceAssertionKey(entry, undefined);
+          let siblings = byAssertion.get(assertionKey);
+          if (!siblings) {
+            siblings = new Set();
+            byAssertion.set(assertionKey, siblings);
+          }
+          siblings.add(siblingRecord.canonical);
+        }
       }
-      const siblingRecord =
-        flattenedCopyOriginParents.get(entry) ??
-        flattenedCopyOriginParents.get(resolveIdentity(entry));
-      if (siblingRecord !== undefined) {
-        siblings.add(siblingRecord.canonical);
-      }
     }
-    return siblings;
+    return byCanonical.get(identity.canonical)?.get(identity.assertionKey) ?? new Set();
   };
   const discoverSiblingOrigins = (
     index: number,
@@ -4715,17 +4743,7 @@ function retainedCopyEntryIndexes(
       discovered.add(sibling);
     }
     for (const chainParent of originChain ?? []) {
-      let byIdentity = siblingOriginCache.get(chainParent);
-      if (!byIdentity) {
-        byIdentity = new Map();
-        siblingOriginCache.set(chainParent, byIdentity);
-      }
-      let siblings = byIdentity.get(identity);
-      if (!siblings) {
-        siblings = siblingOriginsIn(chainParent, identity);
-        byIdentity.set(identity, siblings);
-      }
-      for (const sibling of siblings) {
+      for (const sibling of siblingOriginsIn(chainParent, identity)) {
         discovered.add(sibling);
       }
     }

@@ -12221,6 +12221,67 @@ describe('calculateGraderCalibration', () => {
       expect(summary!.scoredAssertions).toBe(count * 2);
     });
 
+    it('5113379721 indexes recorded siblings once instead of rescanning per copy identity', async () => {
+      // Two groups share many distinct children in an inner
+      // aggregate, and aggregating that aggregate again with
+      // no scorer resolves each child's recorded sibling
+      // origins. Rescanning every recorded slot for every
+      // distinct identity is quadratic in the child count;
+      // indexing the recorded siblings by canonical identity
+      // and assertion once per parent list keeps the reads
+      // linear. The Map/Set work counter cannot see a plain
+      // array scan, so count numeric-index reads of the
+      // inner list directly with a Proxy: the quadratic scan
+      // reads it about 4 * count^2 times, every other pass
+      // together a linear number of times. Quadrupling the
+      // child count multiplies linear reads by about four
+      // and quadratic reads by about thirteen at these
+      // sizes, so the bound of six sits between those rates.
+      const run = async (count: number, reloadInner: boolean): Promise<number> => {
+        const children = Array.from({ length: count }, () => classifier('cat'));
+        const group = (): GradingResult => ({
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: children,
+        });
+        const built = await aggregate([group(), group()]);
+        const inner = reloadInner ? (JSON.parse(JSON.stringify(built)) as GradingResult) : built;
+        let reads = 0;
+        const original = inner.componentResults!;
+        inner.componentResults = new Proxy(original, {
+          get(target, prop, receiver) {
+            if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+              reads++;
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+        let outer: GradingResult;
+        try {
+          outer = await aggregate([inner]);
+        } finally {
+          inner.componentResults = original;
+        }
+        for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary).toBeDefined();
+          expect(summary!.scoredAssertions).toBe(count * 2);
+          expect(summary!.accuracy).toBe(1);
+        }
+        return reads;
+      };
+      const small = await run(100, false);
+      const large = await run(400, false);
+      expect(large / Math.max(small, 1)).toBeLessThan(6);
+      expect(large).toBeLessThan(400 * 250);
+      // A JSON-reloaded inner aggregate scores the same
+      // count; its copies carry no live origin records, so
+      // this bound is a sanity check, not the guard above.
+      const reloaded = await run(400, true);
+      expect(reloaded).toBeLessThan(400 * 250);
+    });
+
     it('5107952133 caches shared sibling origin sets across copy candidates', async () => {
       // An inner aggregate holds many one-child groups sharing
       // one leaf, and an outer scorer retains the aggregate
