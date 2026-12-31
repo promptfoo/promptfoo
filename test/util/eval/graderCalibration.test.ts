@@ -5458,6 +5458,142 @@ describe('calculateGraderCalibration', () => {
       }
     });
 
+    it('5112928270 indexes a promoted aggregate under each child inheritance', async () => {
+      // The same promoted aggregate retained directly and under
+      // a javascript wrapper: its own assertion key is identical
+      // in both places, but its children inherit no context in
+      // one and javascript in the other. Merging the two
+      // occurrence contexts indexes only one descendant context
+      // and leaves a redundant emitted group copy genuine: five
+      // observations at 3 / 5 instead of four at 1 / 2, in
+      // either input order, live and after persistence.
+      const group = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      });
+      const inner = await aggregate(
+        [group(), classifier('dog')],
+        async (_s, context) =>
+          context!.componentResults!.find((entry) => entry.assertion?.value === 'dog')!,
+      );
+      const jsWrap = (entry: GradingResult): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'javascript wrapper',
+        assertion: { type: 'javascript', value: 'return true' },
+        componentResults: [entry],
+      });
+      for (const inputs of [
+        [inner, jsWrap(inner)],
+        [jsWrap(inner), inner],
+      ]) {
+        const outer = await aggregate(inputs);
+        for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(4);
+          expect(summary!.accuracy).toBeCloseTo(1 / 2);
+        }
+      }
+    });
+
+    it('5112928278 allocates a serialized copy claim to the supported occurrence', async () => {
+      // A scorer that JSON-serializes its return loses the
+      // nested copy identity before role resolution runs: the
+      // unsupported root clone consumed the sole stamp
+      // allowance in traversal order, so the supported nested
+      // clone beside the original resolved as a raw addition
+      // and scored again, four at 3 / 4 instead of the
+      // in-process three at 2 / 3, in either order.
+      const shared = classifier('cat');
+      const group = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [shared],
+      });
+      const wrap = (entries: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: entries,
+      });
+      for (const serialize of [false, true]) {
+        for (const mirror of [false, true]) {
+          const result = await aggregate(
+            [group(), group(), classifier('dog')],
+            async (_s, context) => {
+              const received = context!.componentResults!;
+              const returned = mirror
+                ? [wrap([shared, received[1]]), received[1], received[4]]
+                : [received[1], wrap([shared, received[1]]), received[4]];
+              return {
+                pass: true,
+                score: 1,
+                reason: 'custom scoring',
+                componentResults: serialize ? JSON.parse(JSON.stringify(returned)) : returned,
+              };
+            },
+          );
+          for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+            const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+            expect(summary!.scoredAssertions).toBe(3);
+            expect(summary!.accuracy).toBeCloseTo(2 / 3);
+          }
+        }
+      }
+    });
+
+    it('5112928278 keeps serialized repeats genuine past the supported claim', async () => {
+      // Support priority spends the one allowance on the
+      // first supported nested clone only: a second nested
+      // clone in the same list, and a clone in a sibling
+      // wrapper after it, are genuine repeats in the
+      // serialized return exactly as in process.
+      const shared = classifier('cat');
+      const group = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [shared],
+      });
+      const wrap = (entries: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: entries,
+      });
+      for (const returned of [
+        (received: GradingResult[]) => [
+          received[1],
+          wrap([shared, received[1], received[1]]),
+          received[4],
+        ],
+        (received: GradingResult[]) => [
+          received[1],
+          wrap([shared, received[1]]),
+          wrap([received[1]]),
+          received[4],
+        ],
+      ]) {
+        const result = await aggregate(
+          [group(), group(), classifier('dog')],
+          async (_s, context) => ({
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: JSON.parse(JSON.stringify(returned(context!.componentResults!))),
+          }),
+        );
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(4);
+          expect(summary!.accuracy).toBeCloseTo(3 / 4);
+        }
+      }
+    });
+
     it('5069463930 clears a promoted record when the selected occurrence is removed', async () => {
       // An identical twin remains: the root is the surviving
       // occurrence of the selected evaluation and scores beside

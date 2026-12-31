@@ -1111,6 +1111,25 @@ function occurrenceAssertionKey(
   return effectiveAssertionKey(undefined, entry.metadata?.renderedAssertionValue);
 }
 
+// Memo key for a traversal state that expands a node's
+// children: the assertion the node itself is scored under
+// paired with the context its children inherit. A promoted
+// node's own assertion aliases a retained component and does
+// not define its children's context, so the same promoted
+// aggregate retained directly and under a javascript wrapper
+// has one own key but two child inheritances. Keying a
+// visited or expansion memo on the own key alone merges
+// those occurrences, indexes only one descendant context,
+// and leaves a redundant emitted copy genuine. Identity
+// matching keeps using occurrenceAssertionKey alone; only
+// state that expands children uses this pair.
+function occurrenceStateKey(entry: GradingResult, inherited?: InheritedAssertionContext): string {
+  return JSON.stringify([
+    occurrenceAssertionKey(entry, inherited),
+    assertionContextKey(childAssertionContext(entry, inherited)),
+  ]);
+}
+
 // Metadata for a flattened copy carrying the rendered label of
 // the assertion it inherited: the child's own metadata entries
 // survive, and so does its container type. Only a plain object,
@@ -3578,7 +3597,7 @@ function findPromotedOccurrence(
     if (!node || typeof node !== 'object') {
       continue;
     }
-    const contextKey = occurrenceAssertionKey(node, inheritedContext);
+    const contextKey = occurrenceStateKey(node, inheritedContext);
     if (exit) {
       ancestors.delete(node);
       // A search that pruned a cycle back to an ancestor may have
@@ -4230,7 +4249,7 @@ function retainedCopyEntryIndexes(
   ): OccurrenceContext => {
     const resolved = resolveIdentity(node);
     const effectiveContext = assertionContext(node, inheritedContext);
-    const key = occurrenceAssertionKey(node, inheritedContext);
+    const key = occurrenceStateKey(node, inheritedContext);
     let byAssertion = contexts.get(resolved);
     if (!byAssertion) {
       byAssertion = new Map();
@@ -4914,7 +4933,7 @@ function retainedCopyEntryIndexes(
           !(foreignGroups?.has(resolvedGroup) ?? false) &&
           canonical !== identity.canonical);
       const nodeAssertionKey = occurrenceAssertionKey(node, frame.inheritedContext);
-      const stateKey = `${nodeAssertionKey}|${underOrigin ? 1 : 0}|${foreign ? 1 : 0}|${rawWrapper ? 1 : 0}`;
+      const stateKey = `${occurrenceStateKey(node, frame.inheritedContext)}|${underOrigin ? 1 : 0}|${foreign ? 1 : 0}|${rawWrapper ? 1 : 0}`;
       let states = visitedStates.get(resolved);
       if (!states) {
         states = new Set();
@@ -6728,7 +6747,7 @@ function candidateOccurrenceAncestors(
     if (!Array.isArray(node.componentResults) || node.componentResults.length === 0) {
       continue;
     }
-    const expansionKey = occurrenceAssertionKey(node, inheritedContext);
+    const expansionKey = occurrenceStateKey(node, inheritedContext);
     let expansionsByAssertion = expandedUnder.get(resolvedNode);
     if (!expansionsByAssertion) {
       expansionsByAssertion = new Map();
@@ -7737,7 +7756,7 @@ function recordableSubtrees(
       }
       const childContext = childAssertionContext(node, inheritedContext);
       const assertionKey = occurrenceAssertionKey(node, inheritedContext);
-      const contextKey = `${excluded ? 'x' : 'g'}:${assertionKey}`;
+      const contextKey = `${excluded ? 'x' : 'g'}:${occurrenceStateKey(node, inheritedContext)}`;
       let contexts = visitedContexts.get(node);
       if (contexts?.has(contextKey)) {
         continue;
@@ -10456,6 +10475,76 @@ function stampComponentProvenance(
         used.set(id, usedCount + 1);
         return true;
       });
+      // A serialized copy clone beside its genuine original
+      // is the supported occurrence role resolution can
+      // suppress; an unsupported clone of the same copy
+      // elsewhere is the genuine addition. Serialization
+      // loses the nested clone identity before those roles
+      // run, so allocating the sole stamp allowance in
+      // traversal order let an unsupported root clone claim
+      // it and left the supported nested clone raw, scoring
+      // it again beside the original. Supported copy clones
+      // therefore claim ahead of unsupported ones within
+      // each phase below, exactly as the identical
+      // in-process return reads. Support is read from stamp
+      // identity, never object identity, so live and
+      // serialized returns allocate alike, and the genuine
+      // keys of a parent list are built once for every copy
+      // clone in it instead of rescanning the list per copy.
+      // A copy beneath another copy has no support: the
+      // original beside it sits inside a skipped subtree.
+      const supportedCopyClone = new Set<GradingResult>();
+      {
+        const genuineKeysByParent = new Map<GradingResult, Set<GradingResult>>();
+        const genuineKeysOf = (parent: GradingResult): Set<GradingResult> => {
+          let keys = genuineKeysByParent.get(parent);
+          if (!keys) {
+            keys = new Set();
+            for (const entry of parent.componentResults ?? []) {
+              if (!entry || typeof entry !== 'object' || isCopyNode(entry)) {
+                continue;
+              }
+              const entryId = provenanceId(entry);
+              const issuedEntry = stamped.has(entry)
+                ? entry
+                : entryId === undefined
+                  ? undefined
+                  : issued.get(entryId);
+              if (issuedEntry) {
+                keys.add(entryCanonicalSurrogate(issuedEntry));
+              }
+            }
+            genuineKeysByParent.set(parent, keys);
+          }
+          return keys;
+        };
+        for (let position = 0; position < returned.length; position++) {
+          const node = returned[position];
+          const parent = returnedParent[position];
+          if (
+            !parent ||
+            returnedUnderCopy[position] ||
+            stamped.has(node) ||
+            wholeListRepeatEntries.has(node) ||
+            !isCopyNode(node)
+          ) {
+            continue;
+          }
+          const id = provenanceId(node);
+          const issuedCopy = id === undefined ? undefined : issued.get(id);
+          if (!issuedCopy) {
+            continue;
+          }
+          const savedOriginal = savedCopyOriginals.get(issuedCopy);
+          const canonicalKey =
+            savedOriginal && savedOriginal !== issuedCopy
+              ? entryCanonicalSurrogate(savedOriginal)
+              : entryCanonicalSurrogate(issuedCopy);
+          if (genuineKeysOf(parent).has(canonicalKey)) {
+            supportedCopyClone.add(node);
+          }
+        }
+      }
       const stampedClaims: GradingResult[] = [];
       const wholeListClaims: GradingResult[][] = [[], []];
       const cloneClaims: GradingResult[][][] = [
@@ -10491,6 +10580,24 @@ function stampComponentProvenance(
               cloneDemand.set(id, (cloneDemand.get(id) ?? 0) + 1);
             }
           }
+        }
+      }
+      // Supported copy clones first within each phase, stable
+      // in returned order among themselves and among the
+      // unsupported clones behind them.
+      for (const under of [0, 1]) {
+        for (const phase of [0, 1]) {
+          const nodes = cloneClaims[under][phase];
+          if (!nodes.some((node) => supportedCopyClone.has(node))) {
+            continue;
+          }
+          const demand = cloneDemandCounted[under][phase];
+          const order = Array.from({ length: nodes.length }, (_entry, index) => index).sort(
+            (a, b) =>
+              Number(supportedCopyClone.has(nodes[b])) - Number(supportedCopyClone.has(nodes[a])),
+          );
+          cloneClaims[under][phase] = order.map((index) => nodes[index]);
+          cloneDemandCounted[under][phase] = order.map((index) => demand[index]);
         }
       }
       const claim = (node: GradingResult, pastAllowance: boolean, demandCounted: boolean): void => {
@@ -11269,7 +11376,7 @@ export class AssertionsResult {
             if (!node || typeof node !== 'object') {
               continue;
             }
-            const contextKey = occurrenceAssertionKey(node, inheritedContext);
+            const contextKey = occurrenceStateKey(node, inheritedContext);
             if (exit) {
               ancestors.delete(node);
               // A search that pruned a cycle back to an ancestor
