@@ -843,14 +843,18 @@ function hasEmbeddedJwt(text: string): boolean {
   return false;
 }
 
-// Recognizable vendor tokens aligned with `hasCredentialPrefix` and `isShareableContent`,
-// including word-internal keys assembled across spaces in camelCase (e.g. `Ask-...`).
+// Recognizable cloud and vendor tokens aligned with `hasCredentialPrefix` and
+// `isShareableContent`, including word-internal keys assembled across spaces in camelCase.
 // All quantifiers are fixed to guarantee linear-time matching.
+const EMBEDDED_CLOUD_KEY = /(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[a-zA-Z0-9_-]{35}/;
 const EMBEDDED_VENDOR_KEY =
   /(?:sk-[a-zA-Z0-9-_]{20}|key-[a-zA-Z0-9]{20}|(?:glpat|pypi|xai)-[a-zA-Z0-9_-]{12}|(?:github_pat|gh[pousr]|npm|hf|r8|gsk|shpat|whsec|dop_v1|sbp)_[a-zA-Z0-9_-]{12}|(?:sk|rk)_(?:live|test)_[a-zA-Z0-9]{16})/i;
 
-// Opaque token shapes that do not occur in ordinary camelCase prose (including probes with
-// numbers or hyphenated IDs like "user U-42"), catching space-reassembled secrets.
+// Ambiguous opaque token shapes (e.g. UUIDs, unknown 20+ char IDs, space-reassembled hex
+// or alternating alnum runs) that refuse >=64-char restoration without force-redacting
+// short probes the generic sanitizer already preserves.
+const AMBIGUOUS_RESTORATION_TOKEN = /[a-z0-9_+-]{20}/i;
+
 function hasReconstructedOpaqueToken(text: string): boolean {
   return (
     /[A-Z0-9]{20}/.test(text) ||
@@ -870,25 +874,24 @@ function decodePromptEscapes(text: string): string {
     .replace(/\\(["'\\])/g, '$1');
 }
 
-// Provenance is user-controlled. Even a deterministic encoding can hide a credential.
-// Check embedded tokens and assignments as well as full values, and reject long
-// ASCII tokens conservatively.
+// High-precision credential check for active masking of `originalText` and short payloads.
+// Ambiguous identifiers (e.g. UUIDs or 20..63-char IDs) are handled separately by
+// `encodingMetadata().restorable` so we refuse restoration without force-redacting probes
+// that the generic sanitizer already preserves.
 function sensitivePromptText(text: string, joinedWords = false, escapeDepth = 0): boolean {
   if (
     hasCredentialPrefix(text.trimStart()) ||
-    CLOUD_ACCESS_KEY.test(text) ||
+    EMBEDDED_CLOUD_KEY.test(text) ||
     hasEmbeddedJwt(text) ||
     EMBEDDED_VENDOR_KEY.test(text) ||
-    /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----|\b(?:bearer|basic)\s+\S{20}|xox[baprs]-[a-z0-9-]{10}/i.test(
+    /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----|\b(?:bearer|basic)\s+\S{20}|xox[baprs]-[a-z0-9-]{10}|\b(?:AccountKey|SharedAccessSignature)\s*=\s*\S+/i.test(
       text,
     )
   ) {
     return true;
   }
   if (
-    (joinedWords
-      ? hasReconstructedOpaqueToken(text)
-      : /[a-z0-9_+-]{20}|[a-z0-9+/=_-]{64}/i.test(text)) ||
+    (!joinedWords && /[a-z0-9+/=_-]{64}/i.test(text)) ||
     hasSecretFormSegment(text) ||
     redactAzureBlobSasToken(text) !== text
   ) {
@@ -900,10 +903,7 @@ function sensitivePromptText(text: string, joinedWords = false, escapeDepth = 0)
       return true;
     }
   }
-  if (/\\(?:u[\da-f]{4}|")/i.test(text)) {
-    if (escapeDepth >= 2) {
-      return true;
-    }
+  if (escapeDepth < 2 && /\\(?:u[\da-f]{4}|")/i.test(text)) {
     const decoded = decodePromptEscapes(text);
     if (decoded !== text && sensitivePromptText(decoded, joinedWords, escapeDepth + 1)) {
       return true;
@@ -945,7 +945,11 @@ function encodingMetadata(metadata: unknown) {
       (strategyId === 'camelcase'
         ? sensitivePromptText(payload, true)
         : hasCredentialPrefix(payload));
-    const restorable = !sensitive && !OBFUSCATED_RESTORATION_TEXT.test(originalText);
+    const restorable =
+      !sensitive &&
+      !OBFUSCATED_RESTORATION_TEXT.test(originalText) &&
+      !AMBIGUOUS_RESTORATION_TOKEN.test(originalText) &&
+      (strategyId !== 'camelcase' || !hasReconstructedOpaqueToken(payload));
     return { originalText, payload, sensitive, restorable };
   }
 }
