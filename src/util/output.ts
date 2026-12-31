@@ -26,7 +26,7 @@ import {
   ResultFailureReason,
 } from '../types';
 import { streamEvalCsv } from './eval/evalTableUtils';
-import { prepareJsonlOutputPath } from './exportToFile/resolveJsonlOutputPath';
+import { prepareJsonlOutputPath, resolveJsonlSibling } from './exportToFile/resolveJsonlOutputPath';
 import invariant from './invariant';
 import { writeJunitXmlOutput } from './junit';
 import {
@@ -282,11 +282,10 @@ async function writeJsonlOutput(
     }
   }
   const recoveredResults = recovery?.rows;
-  // Replacing just the basename keeps the sidecar in the same physical directory.
-  const name =
-    typeof jsonlOutputPath === 'string' ? jsonlOutputPath : jsonlOutputPath.toString('latin1');
-  const temp = path.format({ ...path.parse(name), base: `.promptfoo-${randomUUID()}.tmp` });
-  const tempOutputPath = typeof jsonlOutputPath === 'string' ? temp : Buffer.from(temp, 'latin1');
+  const tempOutputPath = await resolveJsonlSibling(
+    jsonlOutputPath,
+    `.promptfoo-${randomUUID()}.tmp`,
+  );
   try {
     try {
       await fsPromises.writeFile(tempOutputPath, '');

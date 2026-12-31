@@ -9,17 +9,44 @@ function missing(error: NodeJS.ErrnoException): undefined {
   return undefined;
 }
 
+// node:path requires strings. On POSIX, Latin-1 maps each raw byte to one
+// character so separators survive and non-UTF-8 names round-trip unchanged.
+const encoding = path.sep === '/' ? 'latin1' : 'utf8';
+function pathText(file: string | Buffer) {
+  return Buffer.from(file).toString(encoding);
+}
+
+function native(name: string) {
+  const bytes = Buffer.from(name, encoding);
+  return isUtf8(bytes) ? bytes.toString() : bytes;
+}
+
+// A link target or a temporary name may exceed PATH_MAX when appended to
+// the original directory. Use a shorter reachable POSIX prefix if possible.
+export async function resolveJsonlSibling(file: string | Buffer, target: string | Buffer) {
+  const base = pathText(target);
+  if (path.isAbsolute(base)) {
+    return native(base);
+  }
+  const parts = path.parse(pathText(file));
+  if (path.sep === '/' && parts.dir) {
+    const dir = await fs.realpath(native(parts.dir), { encoding }).catch(() => undefined);
+    // The absolute name may be inaccessible even when relative access works.
+    if (dir && dir.length < parts.dir.length && (await fs.stat(native(dir)).catch(() => false))) {
+      parts.dir = dir;
+    }
+  }
+  // Unlike join/resolve, format preserves parent segments around symlinks.
+  return native(path.format({ ...parts, base }));
+}
+
 // Leave existing parents to the OS. POSIX follows a symlink before '..',
 // while Win32 normally normalizes '..' before following a junction.
 export async function prepareJsonlOutputPath(
   file: string | Buffer,
   links = 0,
 ): Promise<string | Buffer> {
-  // node:path requires strings. Latin-1 maps each raw symlink byte to a single
-  // character so separators survive and non-UTF-8 names round-trip unchanged.
-  const name = typeof file === 'string' ? file : file.toString('latin1');
-  const native = (value: string) =>
-    typeof file === 'string' ? value : Buffer.from(value, 'latin1');
+  const name = pathText(file);
   const parent = path.dirname(name);
   const directory = await fs.stat(native(parent)).catch(missing);
   if (!directory?.isDirectory()) {
@@ -44,22 +71,10 @@ export async function prepareJsonlOutputPath(
     throw Object.assign(new Error(`ELOOP: too many symbolic links, '${file}'`), { code: 'ELOOP' });
   }
 
-  const encoding = path.sep === '/' ? 'latin1' : 'utf8';
-  const target = await fs.readlink(link, { encoding });
-  let dir = Buffer.from(native(parts.dir));
-  // Concatenating relative links can exceed PATH_MAX. Prefer a shorter
-  // existing prefix on POSIX, but keep relative access from a restricted cwd.
-  if (path.sep === '/' && dir.length && !path.isAbsolute(target)) {
-    const shorter = await fs.realpath(dir, { encoding: 'buffer' }).catch(() => undefined);
-    if (shorter && shorter.length < dir.length && (await fs.stat(shorter).catch(() => false))) {
-      dir = shorter;
-    }
-  }
-  // Unlike join/resolve, format preserves all parent segments in both paths.
-  const next = path.isAbsolute(target)
-    ? target
-    : path.format({ ...parts, dir: dir.toString(encoding), base: target });
-  const suffix = name.endsWith('/') || name.endsWith(path.sep) ? path.sep : '';
-  const bytes = Buffer.from(next + suffix, encoding);
-  return prepareJsonlOutputPath(isUtf8(bytes) ? bytes.toString() : bytes, links + 1);
+  const target = await fs.readlink(link, { encoding: 'buffer' });
+  const next =
+    name.endsWith('/') || name.endsWith(path.sep)
+      ? Buffer.concat([target, Buffer.from(path.sep)])
+      : target;
+  return prepareJsonlOutputPath(await resolveJsonlSibling(file, next), links + 1);
 }

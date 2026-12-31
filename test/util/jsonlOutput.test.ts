@@ -514,3 +514,20 @@ it.runIf(process.platform === 'linux').each(['existing', 'missing'])(
     expect(fs.readlinkSync(filename)).toBe(prefix + 'next');
   },
 );
+
+it.runIf(process.platform === 'linux')(
+  'keeps an atomic rewrite when only the longer temporary name would exceed PATH_MAX',
+  async () => {
+    fs.mkdirSync(path.join(dir, 's'));
+    const count = Math.floor((4095 - Buffer.byteLength(filename)) / 's/../'.length);
+    const output = dir + '/' + 's/../'.repeat(count) + 'out.jsonl';
+    fs.writeFileSync(output, original);
+    const snapshot = path.join(dir, 'snapshot');
+    fs.linkSync(filename, snapshot);
+
+    await writeOutput(output, record, null);
+
+    expect(JSON.parse(read()).response.output).toBe('new');
+    expect(read(snapshot)).toBe(original);
+  },
+);
