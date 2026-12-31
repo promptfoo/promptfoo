@@ -11,7 +11,6 @@ import Typography from '@mui/material/Typography';
 import Layout from '@theme/Layout';
 import LogoPanda from '../../../static/img/logo-panda.svg';
 import PageMetadata from '../../components/PageMetadata';
-import { SITE_CONSTANTS } from '../../constants';
 import {
   type Article,
   COMPANY_INFO,
@@ -136,15 +135,13 @@ const PressContent = () => {
         {/* Company Overview Section */}
         <PressSection id="about-promptfoo" title="About Promptfoo">
           <Typography variant="body1" component="p" sx={{ mb: 2 }}>
-            Promptfoo is a leading provider of AI security solutions, helping developers and
-            enterprises build secure, reliable AI applications. Based in {COMPANY_INFO.headquarters}
-            , Promptfoo is now part of OpenAI and continues as an open-source AI security project.
+            Promptfoo provides tools for evaluating model responses and testing AI applications for
+            security weaknesses. Based in {COMPANY_INFO.headquarters}, Promptfoo is part of OpenAI
+            and continues as an open-source AI security project.
           </Typography>
           <Typography variant="body1" component="p" sx={{ mb: 2 }}>
-            Our core product is an open-source pentesting and evaluation framework used by{' '}
-            {SITE_CONSTANTS.USER_COUNT_DISPLAY}+ developers. Promptfoo is among the most popular
-            evaluation frameworks and is the first product to adapt AI-specific pentesting
-            techniques to your application.
+            The open-source framework supports evals, adversarial test generation, and result
+            review.
           </Typography>
         </PressSection>
 
@@ -152,6 +149,9 @@ const PressContent = () => {
 
         {/* Featured Podcasts Section */}
         <PressSection id="featured-podcasts" title="Podcast Appearances">
+          <Typography variant="body1" component="p" sx={{ mb: 2 }}>
+            Andreessen Horowitz, an early Promptfoo investor, produced the a16z episodes.
+          </Typography>
           <Grid container spacing={4}>
             {FEATURED_PODCASTS.map((podcast) => (
               <CoverageCard key={podcast.link} item={podcast} date={podcast.date}>
@@ -183,8 +183,9 @@ const PressContent = () => {
                   January 2025
                 </Typography>
                 <Typography variant="body1" component="p" sx={{ mb: 2 }}>
-                  Our groundbreaking research on AI censorship and content filtering in DeepSeek
-                  models has been widely covered by major technology and news publications.
+                  Promptfoo published an analysis of DeepSeek response patterns in January 2025. The
+                  articles below covered that work; response patterns alone do not establish a
+                  model's motive or the mechanism behind them.
                 </Typography>
                 <Typography variant="body2" component="p" sx={{ mb: 2 }}>
                   <Link to="/blog/deepseek-censorship/">Read the original research →</Link>
@@ -204,17 +205,15 @@ const PressContent = () => {
         {/* Educational Resources Section */}
         <PressSection id="educational-resources" title="Educational Resources">
           <Typography variant="body1" component="p" sx={{ mb: 2 }}>
-            Leading AI platforms have integrated Promptfoo into their official educational
-            materials, recognizing it as an essential tool for LLM application development,
-            evaluation, and security. These courses and workshops, developed in partnership with
-            industry leaders, provide comprehensive training on building reliable AI applications.
+            These linked courses and workshops include material about Promptfoo. Their scope, dates,
+            and availability are set by the respective publishers.
           </Typography>
           <Grid container spacing={4}>
             {EDUCATIONAL_RESOURCES.map((resource) => (
               <CoverageCard key={resource.link} item={resource} date={resource.year}>
                 <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', mt: 'auto' }}>
                   <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                    {resource.duration}
+                    {resource.format}
                   </Typography>
                   <Link href={resource.link}>View course →</Link>
                 </Box>
@@ -241,7 +240,8 @@ const PressContent = () => {
         {/* Brand Assets Section */}
         <PressSection id="brand-assets" title="Brand Assets">
           <Typography variant="body1" component="p" sx={{ mb: 2 }}>
-            Download official Promptfoo logos and brand assets for media use.
+            Download the Promptfoo logo below. Confirm the permissions and brand requirements for
+            your intended use.
           </Typography>
           <Grid container spacing={4}>
             <Grid size={{ xs: 12, md: 6 }}>
@@ -336,8 +336,7 @@ const PressContent = () => {
 };
 
 const PressPage = () => {
-  const description =
-    'Press resources and media information for Promptfoo - Leading the future of AI security testing.';
+  const description = 'Press resources, company information, and published coverage of Promptfoo.';
 
   return (
     <Layout title="Press | Promptfoo" description={description}>
