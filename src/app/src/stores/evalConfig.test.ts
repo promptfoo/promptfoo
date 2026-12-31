@@ -184,6 +184,24 @@ describe('evalConfig store', () => {
       expect(localStorage.getItem('promptfoo')).not.toContain('old-');
     });
 
+    it('masks ambient Anthropic headers on custom endpoints after draft reload', async () => {
+      const provider = {
+        id: 'anthropic:messages:example',
+        config: { apiBaseUrl: 'https://proxy.test' },
+      };
+      const draft = {
+        env: { ANTHROPIC_CUSTOM_HEADERS: 'X-Proxy: suite-secret' },
+        providers: [{ ...provider, env: { ANTHROPIC_CUSTOM_HEADERS: 'X-Proxy: target-secret' } }],
+      };
+      const mask = { ANTHROPIC_CUSTOM_HEADERS: '' };
+      const restored = { env: mask, providers: [{ ...provider, env: mask }] };
+      expectSaved(draft, restored);
+      await useStore.persist.rehydrate();
+      expect(useStore.getState().getTestSuite()).toMatchObject(restored);
+      await rehydrateLegacy(draft);
+      expect(useStore.getState().getTestSuite()).toMatchObject(restored);
+    });
+
     it('strips credential keys and recognizable secrets under neutral environment names', () => {
       const env = {
         API_BASE_URL: 'https://api.example.com',
@@ -428,6 +446,7 @@ describe('evalConfig store', () => {
         max_tokens_to_sample: 64,
         maxResponseTokens: 128,
         max_thinking_tokens: 4096,
+        thinking: { type: 'enabled', budget_tokens: 2048 },
         isPayPerToken: true,
         prompt_cache_key: 'partition-a',
         session_key: 'session-continuity-id',
@@ -438,7 +457,11 @@ describe('evalConfig store', () => {
         tokenEstimation: { enabled: true, multiplier: 1.5 },
         privateKeyPath: '/var/run/certs/signing-key.pem',
         keyAlias: 'service-signing-key',
-        tls: { keyPath: '/var/run/certs/client.key', certPath: '/var/run/certs/client.crt' },
+        tls: {
+          keyInputType: 'path',
+          keyPath: '/var/run/certs/client.key',
+          certPath: '/var/run/certs/client.crt',
+        },
       };
       const publicEnv = {
         AZURE_TOKEN_SCOPE: 'https://cognitiveservices.azure.com/.default',
@@ -578,7 +601,21 @@ describe('evalConfig store', () => {
       expect(useStore.getState().getTestSuite()).toMatchObject({ providers: [provider], env });
       expect(savedConfig().env).toEqual({ REGION: 'west' });
       expect(savedConfig().providers[0].env).toEqual({ REGION: 'east' });
+      expect(savedConfig().providers[0].config).toEqual(provider.config);
       expect(localStorage.getItem('promptfoo')).not.toMatch(/provider-value|root-value/);
+    });
+
+    it('drops malformed selectors and never exempts selector names in HTTP data', () => {
+      expectSavedHttp(
+        {
+          cfAigTokenEnvar: 'Bearer inline-secret',
+          apiKeyEnvar: { value: 'inline-secret' },
+          apiBearerTokenEnvar: 'a'.repeat(64),
+          headers: { apiKeyEnvar: 'inline_secret' },
+          body: { cfAigTokenEnvar: 'inline_secret' },
+        },
+        { headers: {}, body: {} },
+      );
     });
 
     it('redacts URL credentials in provider strings, command-line options and sharing links', () => {
@@ -1001,6 +1038,41 @@ describe('evalConfig store', () => {
       expect(config.tools[1].headers).toEqual(headers);
       expect(config.apiKey).toBeUndefined();
       expect(localStorage.getItem('promptfoo')).not.toMatch(/mcp-password|-secret/);
+    });
+
+    it('preserves tool declarations inside HTTP bodies while scrubbing tool and MCP credentials', () => {
+      const parameters = {
+        type: 'object',
+        properties: { password: { type: 'string' }, useDefaultApiKey: { type: 'boolean' } },
+      };
+      const tool = { type: 'function', function: { name: 'login', parameters } };
+      const mcp = { type: 'mcp', server_url: 'https://example.test/mcp' };
+      expectSavedHttp(
+        {
+          body: {
+            tools: [
+              { ...tool, apiKey: 'secret' },
+              { ...mcp, authorization: 'secret', headers: privateHeaders },
+            ],
+            schema: { password: 'secret' },
+            parameters: {
+              properties: {
+                password: 'secret',
+                token: { type: 'bearer', value: 'secret' },
+                apiKey: { type: 'string', default: 'secret' },
+                authorization: { type: 'string', const: 'secret' },
+              },
+            },
+          },
+        },
+        {
+          body: {
+            tools: [tool, { ...mcp, headers: publicHeaders }],
+            schema: {},
+            parameters: { properties: {} },
+          },
+        },
+      );
     });
 
     it('removes authorization from a draft containing a single MCP tool object', () => {
