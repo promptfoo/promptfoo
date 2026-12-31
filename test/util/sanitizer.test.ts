@@ -2,7 +2,6 @@ import { format } from 'node:util';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  looksLikeSecret,
   sanitizeBody,
   sanitizeConfigForOutput,
   sanitizeHeaders,
@@ -567,16 +566,6 @@ it.each([
     apiKey: '[REDACTED]',
     model: 'echo',
     nested: '[...]',
-  });
-});
-
-describe('looksLikeSecret', () => {
-  it.each(['-', '=', '_', '+', '/'])('does not report a long run of %s alone', (character) => {
-    expect(looksLikeSecret(character.repeat(80))).toBe(false);
-  });
-
-  it('still reports a long base64 value', () => {
-    expect(looksLikeSecret('Zm9vYmFy'.repeat(8))).toBe(true);
   });
 });
 

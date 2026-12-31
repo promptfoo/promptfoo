@@ -33,7 +33,26 @@ export function isShareableContent(text: string): boolean {
   ) {
     return false;
   }
-  for (const [value] of text.matchAll(
+  // Only exempt unindented comment banners and Markdown rules. Indented
+  // lines can be credentials in YAML block scalars, even with a comment prefix.
+  const withoutSeparators = text.replace(
+    /^(?:(?:\/\/|#)[ \t]+(?:={64,}|-{64,}|_{64,}|\+{64,}|\/{64,})|\|[-:| \t]{64,}\|)[ \t]*$/gm,
+    (line) => (line.startsWith('|') && !/-{64,}/.test(line) ? line : ''),
+  );
+  // A banner can itself be a value in a block scalar or multiline string.
+  // Keep the stricter check for possible multiline credentials.
+  if (withoutSeparators !== text) {
+    // Match names without consuming the following key in a nested mapping.
+    // Skip TypeScript index signatures and Zod string schema declarations.
+    for (const [, name] of text.matchAll(
+      /\b([\w-]{1,100})["']?\s*[:=](?![ \t]*(?:string\]|z\.string\(\)))/g,
+    )) {
+      if (isSecretEnvVarName(name.replaceAll('-', '_'))) {
+        return false;
+      }
+    }
+  }
+  for (const [value] of withoutSeparators.matchAll(
     /(?:sk-|key-|AKIA|AIza)[A-Za-z0-9_-]+|[A-Za-z0-9+/=_-]{64,}/g,
   )) {
     if (looksLikeSecret(value)) {
