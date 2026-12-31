@@ -1,5 +1,7 @@
-import { createServer } from 'node:https';
+import { once } from 'node:events';
+import { createServer, request as httpsRequest } from 'node:https';
 import { createRequire } from 'node:module';
+import { json } from 'node:stream/consumers';
 
 import request from 'supertest';
 import { expect, it } from 'vitest';
@@ -39,4 +41,23 @@ it.each([
     .send(body)
     .expect(200);
   expect(response.body.choices[0].message.content).toBe(`Mock response for: ${expected}`);
+});
+
+it('decodes a prompt split inside a UTF-8 character', async () => {
+  const { cert, key } = identity;
+  const body = Buffer.from('{"prompt":"🌍"}');
+  const split = body.indexOf('🌍') + 1;
+  const server = createServer({ cert, key }, (req, res) => {
+    handleRequest(req, res);
+    // Wait for the first chunk to reach the handler so the writes cannot coalesce.
+    req.once('data', () => client.end(body.subarray(split)));
+  });
+  const client = httpsRequest(`${await listen(server, 'https')}/api/chat`, {
+    method: 'POST',
+    ca: cert,
+  });
+  client.write(body.subarray(0, split));
+  const [response] = await once(client, 'response');
+  expect(response.statusCode).toBe(200);
+  expect(await json(response)).toMatchObject({ result: 'Mock response for: 🌍' });
 });
