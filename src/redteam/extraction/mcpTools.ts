@@ -2,7 +2,6 @@ import logger from '../../logger';
 import { MCPProvider } from '../../providers/mcp/index';
 import { getProviderPath } from './providerPath';
 
-import type { MCPTool } from '../../providers/mcp/types';
 import type { ApiProvider } from '../../types/index';
 
 /**
@@ -14,7 +13,7 @@ function isMcpProviderPath(providerPath: string): boolean {
 
 // Discovery also exposes opaque server metadata and cache keys (possibly URLs).
 // Only send the fields needed to construct tool calls to generation providers.
-export function getMcpToolInputs(tools: MCPTool[]) {
+export function getMcpToolInputs(tools: Awaited<ReturnType<MCPProvider['getAvailableTools']>>) {
   return tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
 }
 
