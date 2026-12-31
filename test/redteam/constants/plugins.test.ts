@@ -51,7 +51,13 @@ describe('red team plugin registry', () => {
 
   it('registers optional and configured plugins alongside defaults without duplicates', () => {
     expect(ADDITIONAL_PLUGINS).toContain('mcp');
-    expect(AGENTIC_PLUGINS).toContain('agentic:memory-poisoning');
+    expect(AGENTIC_PLUGINS).toEqual(
+      expect.arrayContaining([
+        'agentic:memory-poisoning',
+        'agentic:private-to-public-disclosure',
+        'agentic:unauthorized-sharing',
+      ]),
+    );
     expect(CONFIG_REQUIRED_PLUGINS).toEqual(expect.arrayContaining(['policy', 'intent']));
     expect(ALL_PLUGINS).toEqual(
       expect.arrayContaining([

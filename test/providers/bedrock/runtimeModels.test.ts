@@ -26,11 +26,22 @@ describe('Bedrock Runtime model compatibility', () => {
     },
   );
 
+  it.each(['mantle', 'responses', 'messages', 'converse'])(
+    'rejects the bare GLM 5.4 ID on %s',
+    async (api) => {
+      await expect(factory.create(`bedrock:${api}:zai.glm-5.4`, {}, {} as never)).rejects.toThrow(
+        'us.zai.glm-5.4',
+      );
+    },
+  );
+
   it.each([
     'anthropic.claude-fable-5-1',
     'anthropic.claude-mythos-5-1',
     'anthropic.claude-fable-5-2',
     'anthropic.claude-mythos-5-2',
+    'anthropic.claude-opus-5-6',
+    'anthropic.claude-sonnet-5-6',
   ])('rejects the bare %s ID on Converse and InvokeModel', async (model) => {
     await expect(factory.create(`bedrock:converse:${model}`, {}, {} as never)).rejects.toThrow(
       `bedrock:global.${model}`,
@@ -168,6 +179,9 @@ describe('Bedrock Runtime model compatibility', () => {
     'us.xai.grok-4.7',
     'global.xai.grok-4.7',
     'us.zai.glm-5.3',
+    'us.zai.glm-5.4',
+    'global.zai.glm-5.4',
+    'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.zai.glm-5.4',
     'global.zai.glm-5.3',
     'us.moonshotai.kimi-k3',
     'global.moonshotai.kimi-k3',
@@ -218,6 +232,8 @@ describe('Bedrock Runtime pricing', () => {
   it.each([
     ['us.xai.grok-4.7', 2.2, 6.6, 0.55, 0],
     ['us.zai.glm-5.3', 1.848, 5.808, 0.3432, 2.31],
+    ['us.zai.glm-5.4', 1.54, 4.84, 0.286, 1.925],
+    ['global.zai.glm-5.4', 1.4, 4.4, 0.26, 1.75],
     ['global.zai.glm-5.3', 1.68, 5.28, 0.312, 2.1],
     ['global.xai.grok-4.7', 2, 6, 0.5, 0],
     ['us.moonshotai.kimi-k3', 3.3, 16.5, 0.33, 4.125],
@@ -252,6 +268,10 @@ describe('Bedrock Runtime pricing', () => {
     ).toBeUndefined();
   });
 
+  it.each(['us.zai.glm-5.4', 'global.xai.grok-4.6'])('rejects negative usage for %s', (model) => {
+    expect(calculateBedrockCost(model, -1, 2, 10, 0, 'us-east-1')).toBeUndefined();
+  });
+
   it.each([
     'us.xai.grok-4.6',
     'global.xai.grok-4.6',
@@ -259,6 +279,7 @@ describe('Bedrock Runtime pricing', () => {
     'global.xai.grok-4.7',
     'us.zai.glm-5.3',
     'global.zai.glm-5.3',
+    'us.zai.glm-5.4',
     'us.moonshotai.kimi-k3',
     'global.moonshotai.kimi-k3',
     'in.moonshotai.kimi-k3',
@@ -274,10 +295,38 @@ describe('Bedrock Runtime pricing', () => {
     expect(provider.id()).toBe(`bedrock:converse:${arn}`);
   });
 
-  it('does not reuse GLM 5 pricing for a bare GLM 5.3 ID', () => {
-    expect(getBedrockPricing('us.zai.glm-5.3', 'us-east-1')).toBeUndefined();
-    expect(calculateBedrockCost('zai.glm-5.3', 800, 500)).toBeUndefined();
+  it('limits GLM 5.4 costs to the source regions for each profile', () => {
+    const us = 'us.zai.glm-5.4';
+    const global = 'global.zai.glm-5.4';
+    const arn = 'arn:aws:bedrock:us-east-2:123456789012:inference-profile/' + us;
+    expect(calculateBedrockCost(arn, 1000, 1000)).toBeCloseTo(0.00638, 12);
+    expect(calculateBedrockCost(arn, 1000, 1000, 0, 0, 'us-east-1')).toBeUndefined();
+    expect(calculateBedrockCost(us, 1000, 1000, 0, 0, 'ca-west-1')).toBeUndefined();
+    expect(calculateBedrockCost(global, 1000, 1000, 0, 0, 'ca-west-1')).toBeCloseTo(0.0058, 12);
+    expect(calculateBedrockCost(global, 1000, 1000, 0, 0, 'us-gov-east-1')).toBeUndefined();
+    expect(calculateBedrockCost(global, 1000, 1000, 0, 0, 'me-central-1')).toBeUndefined();
   });
+
+  it('does not price unlisted GLM cache durations or invalid meters', () => {
+    const id = 'global.zai.glm-5.4';
+    expect(calculateBedrockCost(id, 100, 100, 0, 10, undefined, undefined, 10)).toBeUndefined();
+    expect(calculateBedrockCost(id, 100, -1)).toBeUndefined();
+    expect(calculateBedrockCost(id, 100, 100, 0.5)).toBeUndefined();
+    expect(calculateBedrockCost(id, Number.MAX_SAFE_INTEGER, 100, 1)).toBeUndefined();
+    expect(calculateBedrockCost(id, Number.MAX_SAFE_INTEGER, 1)).toBeUndefined();
+  });
+
+  it.each(['zai.glm-5.3', 'zai.glm-5.4', 'zai.glm-5.future'])(
+    'does not reuse GLM 5 pricing for %s',
+    (id) => {
+      expect(getBedrockPricing(`us.${id}`, 'us-east-1')).toBeUndefined();
+      expect(calculateBedrockCost(id, 800, 500)).toBeUndefined();
+      expect(calculateBedrockCost(`eu.${id}`, 800, 500)).toBeUndefined();
+      expect(
+        calculateBedrockCost(`arn:aws:bedrock:us-east-1::foundation-model/us.${id}`, 800, 500),
+      ).toBeUndefined();
+    },
+  );
 
   it.each([
     'in.moonshotai.kimi-k3',
