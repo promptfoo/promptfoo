@@ -9147,12 +9147,19 @@ describe('calculateGraderCalibration', () => {
         return performance.now() - started;
       };
       await run(1000);
-      // Fastest of three runs at each width, so a scheduling
-      // pause on a shared runner cannot inflate either side
-      // of the ratio on its own.
-      const small = Math.min(await run(12000), await run(12000), await run(12000));
-      const large = Math.min(await run(48000), await run(48000), await run(48000));
-      expect(large / Math.max(small, 1)).toBeLessThan(6);
+      // Fastest of three interleaved runs at each width, so a
+      // scheduling pause or a slow period on a shared runner
+      // is unlikely to inflate one side of the ratio alone.
+      // The bound is the geometric midpoint between the
+      // fourfold growth of keyed membership and the
+      // sixteenfold growth of rescanning per sibling.
+      let small = Number.POSITIVE_INFINITY;
+      let large = Number.POSITIVE_INFINITY;
+      for (let round = 0; round < 3; round++) {
+        small = Math.min(small, await run(12000));
+        large = Math.min(large, await run(48000));
+      }
+      expect(large / Math.max(small, 1)).toBeLessThan(8);
     });
 
     it('5084096124 does not rescan origin multiplicity per copy candidate', async () => {
@@ -11522,6 +11529,76 @@ describe('calculateGraderCalibration', () => {
           expect(summary!.scoredAssertions).toBe(3);
           expect(summary!.accuracy).toBeCloseTo(2 / 3);
         }
+      }
+    });
+
+    it('5110870678 pairs reloaded descendants with array assertion values', async () => {
+      // A saved aggregate holds a wrapper around a group, the
+      // recorded copy of that group, and the flattened copy of
+      // the group's child, whose assertion value is an array
+      // with a correct classifier beneath it, beside an
+      // incorrect sibling. After a JSON reload the copied
+      // child's array value is a distinct object with the same
+      // contents, so comparing assertion values by reference
+      // rejected pairing that subtree with its original. A
+      // later scorer that removes the original wrapper and
+      // retains the copied group plus its flattened child copy
+      // then counted the classifier twice: three observations
+      // at 2 / 3 instead of two at 1 / 2.
+      const child = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'child ok',
+        assertion: { type: 'contains', value: ['x'] },
+        componentResults: [classifier('cat')],
+      });
+      const group = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [child()],
+      });
+      const saved: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'saved ok',
+        componentResults: [
+          {
+            pass: true,
+            score: 1,
+            reason: 'wrapper ok',
+            componentResults: [group()],
+          },
+          group(),
+          child(),
+          classifier('dog'),
+        ],
+        metadata: {
+          componentResultsCopyEntries: [1, 2],
+          componentResultCopyProvenance: [
+            { copyPath: [1], originalPath: [0, 0] },
+            { copyPath: [2], originalPath: [0, 0, 0] },
+          ],
+        },
+      };
+      const reloaded = JSON.parse(JSON.stringify(saved)) as GradingResult;
+      const outer = await aggregate([reloaded], async (_scores, context) => {
+        const received = context!.componentResults!;
+        // Received order: saved aggregate, original wrapper,
+        // copied group, flattened child copy, incorrect
+        // classifier. Remove the original wrapper.
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [received[2], received[3], received[4]],
+        };
+      });
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
       }
     });
   });

@@ -1334,6 +1334,46 @@ interface CopyRoleOverride {
 // evaluations one canonical identity and skip a genuine leaf.
 type DescendantIdentityCache = Map<GradingResult, Map<GradingResult, boolean>>;
 
+// Assertion values compare structurally: an array or object
+// value reloaded from persistence is a distinct object with the
+// same contents, and reference comparison would reject pairing
+// the descendant subtree it sits on with its original. A
+// function value has no persisted form, so it still compares
+// by reference alone.
+function sameAssertionValue(left: unknown, right: unknown): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (typeof left === 'function' || typeof right === 'function') {
+    return false;
+  }
+  if (typeof left !== typeof right || left === null || right === null) {
+    return false;
+  }
+  try {
+    // A nested function, a bigint, or a non-plain object has no
+    // persisted form either: stringifying would drop it or
+    // throw, so decline to pair instead of comparing what is
+    // left. Key order differences also decline, which is the
+    // conservative reading; a JSON round trip preserves order.
+    const persisted = (_key: string, value: unknown): unknown => {
+      if (typeof value === 'function' || typeof value === 'bigint') {
+        throw new TypeError('not a persisted assertion value');
+      }
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const prototype = Object.getPrototypeOf(value);
+        if (prototype !== Object.prototype && prototype !== null) {
+          throw new TypeError('not a persisted assertion value');
+        }
+      }
+      return value;
+    };
+    return JSON.stringify(left, persisted) === JSON.stringify(right, persisted);
+  } catch {
+    return false;
+  }
+}
+
 // Pair equivalence is memoized in the cache shared by every copy
 // registration in one snapshot, and each pair is settled bottom-up
 // once: the pairing walk asks about every descendant pair, so
@@ -1403,7 +1443,7 @@ function sameDescendantIdentity(
     let cacheable = true;
     let same =
       left.assertion?.type === right.assertion?.type &&
-      left.assertion?.value === right.assertion?.value &&
+      sameAssertionValue(left.assertion?.value, right.assertion?.value) &&
       left.metadata?.renderedAssertionValue === right.metadata?.renderedAssertionValue &&
       JSON.stringify(left.metadata?.classification) ===
         JSON.stringify(right.metadata?.classification);
