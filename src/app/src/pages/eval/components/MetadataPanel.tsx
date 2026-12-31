@@ -1,6 +1,6 @@
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { HIDDEN_METADATA_KEYS } from '@app/constants';
-import { isHttpUrl } from '@app/utils/isValidUrl';
+import { isHttpUrl, parseUrl } from '@app/utils/isValidUrl';
 import {
   determinePolicyTypeFromId,
   makeCustomPolicyCloudUrl,
@@ -61,6 +61,7 @@ export function MetadataPanel({
         <tbody>
           {metadataEntries.map(([key, value]) => {
             const stringValue = typeof value === 'string' ? value : JSON.stringify(value);
+            const url = typeof value === 'string' ? parseUrl(value) : null;
             let cell: React.ReactNode;
 
             // Is reusable custom policy name?
@@ -93,18 +94,16 @@ export function MetadataPanel({
               } else {
                 cell = <td className="p-2 whitespace-pre-wrap break-words">{stringValue}</td>;
               }
-            }
-            // Is HTTP(S) URL?
-            else if (typeof value === 'string' && isHttpUrl(value)) {
+            } else if (url && isHttpUrl(url)) {
               cell = (
                 <td className="p-2 whitespace-pre-wrap break-all">
                   <a
-                    href={value}
+                    href={url.href}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="text-primary hover:underline"
                   >
-                    {value}
+                    {stringValue}
                   </a>
                 </td>
               );
