@@ -32,6 +32,7 @@ import {
 import { FILE_METADATA_KEY, HUMAN_ASSERTION_TYPE } from '@promptfoo/providers/constants';
 import {
   type EvalResultsFilterMode,
+  type EvalTableGrouping,
   type EvaluateTable,
   type EvaluateTableOutput,
   type EvaluateTableRow,
@@ -40,6 +41,7 @@ import {
   type Vars,
 } from '@promptfoo/types';
 import { EVAL_TABLE_MAX_PAGE_SIZE } from '@promptfoo/types/evalConstants';
+import { ResultFailureReason } from '@promptfoo/types/results';
 import invariant from '@promptfoo/util/invariant';
 import { getActualPrompt } from '@promptfoo/util/providerResponse';
 import {
@@ -62,7 +64,13 @@ import {
   ResultsTableGroupHeaderRow,
   useCollapsedGroups,
 } from './ResultsTableGroups';
-import { isFilterApplied, useResultsViewSettingsStore, useTableStore } from './store';
+import {
+  isFilterApplied,
+  isFilteredQuery,
+  localGroupRatings,
+  useResultsViewSettingsStore,
+  useTableStore,
+} from './store';
 import TruncatedText from './TruncatedText';
 import { useGroupBy } from './useGroupBy';
 import { useHeaderCollapse } from './useHeaderCollapse';
@@ -987,6 +995,32 @@ function buildRatingTableUpdate({
   };
 }
 
+// Adjust the server totals by one cell. The loaded page can contain only
+// part of a group and a passing override can retain the original error reason.
+function rateGroupedOutput(
+  grouping: EvalTableGrouping,
+  rowIndex: number,
+  promptIndex: number,
+  output: EvaluateTableOutput,
+): EvalTableGrouping {
+  const value = grouping.rowGroups[rowIndex];
+  const index = grouping.groups.findIndex((group) => group.value === value);
+  const group = grouping.groups[index];
+  const counts = group?.prompts[promptIndex];
+  const other = output.failureReason === ResultFailureReason.ERROR ? 'error' : 'fail';
+  const from = output.pass ? 'pass' : other;
+  const to = output.pass ? other : 'pass';
+  if (!counts?.[from]) {
+    return grouping;
+  }
+
+  const prompts = [...group.prompts];
+  prompts[promptIndex] = { ...counts, [from]: counts[from] - 1, [to]: counts[to] + 1 };
+  const groups = [...grouping.groups];
+  groups[index] = { ...group, prompts };
+  return { ...grouping, groups };
+}
+
 async function saveManualRating({
   evalId,
   resultId,
@@ -1682,7 +1716,6 @@ function ResultsTable({
     setLightboxOpen(!lightboxOpen);
   };
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   const handleRating = React.useCallback(
     async (
       rowIndex: number,
@@ -1715,7 +1748,22 @@ function ResultsTable({
         gradingResult,
       });
 
-      setTable(newTable);
+      const { activeEvalQuery, grouping: currentGroups } = useTableStore.getState();
+      // Filters can exclude individual cells of an otherwise visible row.
+      // Only the server knows which results still match after the save.
+      const options = activeEvalQuery?.options;
+      const refreshGroups = currentGroups && options?.groupBy && isFilteredQuery(options);
+      const changed = existingOutput.pass !== ratingUpdate.pass;
+      const edited = newTable.body[rowIndex].outputs[promptIndex];
+      if (currentGroups) {
+        localGroupRatings.add(edited);
+      }
+      setTable(
+        newTable,
+        changed && currentGroups && !refreshGroups
+          ? rateGroupedOutput(currentGroups, rowIndex, promptIndex, existingOutput)
+          : currentGroups,
+      );
       if (inComparisonMode) {
         showToast('Ratings are not saved in comparison mode', 'warning');
       } else {
@@ -1727,12 +1775,27 @@ function ResultsTable({
             gradingResult,
             table: newTable,
           });
+          localGroupRatings.delete(edited);
+          // The user may have changed pages while the rating was saving.
+          const current = useTableStore.getState().activeEvalQuery;
+          if (
+            evalId &&
+            current?.evalId === evalId &&
+            current.options.groupBy &&
+            (refreshGroups || current !== activeEvalQuery)
+          ) {
+            await fetchEvalData(evalId, {
+              ...current.options,
+              skipLoadingState: true,
+              skipSettingEvalId: true,
+            });
+          }
         } catch (error) {
           console.error('Failed to update table:', error);
         }
       }
     },
-    [body, head, setTable, evalId, inComparisonMode, showToast],
+    [body, head, setTable, evalId, inComparisonMode, showToast, version, fetchEvalData],
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: row positions should stay paired with the loaded body until the next page payload arrives.

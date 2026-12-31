@@ -1100,6 +1100,98 @@ describe('grouped rows', () => {
     expect(describeBodyRows()).toHaveLength(5);
   });
 
+  it('keeps cross-page group totals in sync with a local rating and its reversal', async () => {
+    window.history.replaceState({}, '', '/eval/sample?groupBy=category');
+    const counts = { pass: 30, fail: 19, error: 1 };
+    const group = { value: null, testCount: 51, prompts: [counts] };
+    store.setState({
+      grouping: { key: 'category', groups: [group], rowGroups: [null] },
+    });
+    const initial: EvaluateTableOutput = { ...output, pass: false, score: 0, failureReason: 2 };
+    renderTable({ head, body: [{ ...row, testIdx: 78, outputs: [initial] }] });
+    const header = button('Collapse category group Ungrouped');
+    expect(header).toHaveTextContent('60.0% (30/50)');
+
+    const save = deferred<Response>();
+    request.mockReturnValueOnce(save.promise);
+    await userEvent.click(button('Mark test passed'));
+    expect(header).toHaveTextContent('62.0% (31/50)');
+    expect(header).toHaveTextContent('51 tests');
+    expect(header.querySelector('[title]')).toHaveAttribute(
+      'title',
+      '31 passed, 19 failed, 0 errors',
+    );
+    await act(async () => save.resolve(Response.json({})));
+    await userEvent.click(button('Mark test failed'));
+    expect(header).toHaveTextContent('60.0% (30/50)');
+    expect(store.getState().grouping?.groups).toEqual([group]);
+    expect(counts).toEqual({ pass: 30, fail: 19, error: 1 });
+  });
+
+  it('rechecks filtered group membership without replacing a pending edit', async () => {
+    window.history.replaceState({}, '', '/eval/sample?groupBy=category');
+    const options = {
+      groupBy: 'category',
+      pageIndex: 1,
+      pageSize: 50,
+      filterMode: 'all' as const,
+      filters: [],
+      searchText: 'answer',
+    };
+    const summary = (pass: number) => ({
+      ...grouping,
+      groups: [
+        { value: 'cars', testCount: 3, prompts: [{ pass, fail: 3 - pass, error: 0 }] },
+        grouping.groups[1],
+      ],
+    });
+    store.setState({ grouping: summary(3), activeEvalQuery: { evalId: 'sample', options } });
+    renderTable(groupedTable);
+    const refresh = deferred<Response>();
+    const save = deferred<Response>();
+    request.mockImplementation(async (url, init) => {
+      if (init?.method === 'POST' && String(url).includes('/a/rating')) {
+        return save.promise;
+      }
+      return String(url).includes(tablePath) ? refresh.promise : Response.json({});
+    });
+    const fail = (text: string) =>
+      userEvent.click(
+        within(screen.getByText(text).closest('tr')!).getByRole('button', {
+          name: 'Mark test failed',
+        }),
+      );
+    await fail('Second car answer');
+    await waitFor(() => expect(pages()).toHaveLength(1));
+    const table = store.getState().table;
+    await fail('Car answer');
+    await act(async () =>
+      refresh.resolve(
+        Response.json({
+          table,
+          grouping: summary(2),
+          filteredCount: 120,
+          totalCount: 120,
+          config: {},
+          version: 4,
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(button('Collapse category group cars')).toHaveTextContent('66.7% (2/3)'),
+    );
+    expect(Object.fromEntries(pages()[0])).toMatchObject({
+      search: 'answer',
+      groupBy: 'category',
+      offset: '50',
+    });
+    expect(store.getState().table?.body[0].outputs[0].pass).toBe(false);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await act(async () => save.resolve(new Response(null, { status: 500 })));
+    expect(error).toHaveBeenCalled();
+    expect(pages()).toHaveLength(1);
+  });
+
   it('renders plain rows when the grouping does not match the URL key', () => {
     window.history.replaceState({}, '', '/eval/sample');
     store.setState({ grouping, filteredResultsCount: 3, totalResultsCount: 3 });

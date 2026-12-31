@@ -19,11 +19,29 @@ import type {
   EvalTableGrouping,
   EvaluateStats,
   EvaluateTable,
+  EvaluateTableOutput,
   PromptMetrics,
   RedteamPluginObject,
   UnifiedConfig,
 } from '@promptfoo/types';
 import type { VisibilityState } from '@tanstack/react-table';
+
+// Each manual rating creates a new output. A background refresh must keep
+// pending and failed edits for cells still present on the refreshed page.
+export const localGroupRatings = new WeakSet<EvaluateTableOutput>();
+
+function retainLocalRatings(table: EvaluateTable, previous: EvaluateTable) {
+  const byTest = new Map(previous.body.map((row) => [row.testIdx, row.outputs]));
+  for (const row of table.body) {
+    const edits = byTest.get(row.testIdx);
+    row.outputs.forEach((output, index) => {
+      const edit = edits?.[index];
+      if (edit && edit.id === output?.id && localGroupRatings.has(edit)) {
+        row.outputs[index] = edit;
+      }
+    });
+  }
+}
 
 function computeHighlightCount(table: EvaluateTable | null): number {
   if (!table) {
@@ -224,6 +242,10 @@ type EvalTableQuery = {
   >;
 };
 
+export function isFilteredQuery({ filterMode, searchText, filters }: EvalTableQuery['options']) {
+  return filterMode !== 'all' || Boolean(searchText) || filters.length > 0;
+}
+
 interface ColumnState {
   selectedColumns: string[];
   columnVisibility: VisibilityState;
@@ -279,7 +301,7 @@ interface TableState {
   setAuthor: (author: string | null) => void;
 
   table: EvaluateTable | null;
-  setTable: (table: EvaluateTable | null) => void;
+  setTable: (table: EvaluateTable | null, grouping?: EvalTableGrouping | null) => void;
 
   config: Partial<UnifiedConfig> | null;
   setConfig: (config: Partial<UnifiedConfig> | null) => void;
@@ -575,9 +597,10 @@ export const useTableStore = create<TableState>()(
      * Note: This method is only used when ratings are updated; therefore filters
      * are not updated.
      */
-    setTable: (table: EvaluateTable | null) => {
+    setTable: (table, grouping = null) => {
       set((prevState) => ({
         table,
+        grouping,
         highlightedResultsCount: computeHighlightCount(table),
         userRatedResultsCount: computeUserRatedCount(table),
         filters: prevState.filters,
@@ -724,8 +747,17 @@ export const useTableStore = create<TableState>()(
           ]);
 
           // A socket refresh or page change may have started a newer request.
-          if (get().activeEvalQuery !== query) {
+          const latest = get();
+          if (latest.activeEvalQuery !== query) {
             return data;
+          }
+
+          if (groupBy && skipLoadingState && latest.evalId === id && latest.table) {
+            // An unfiltered page already includes the newer rating in its totals.
+            if (latest.table !== currentState.table && !isFilteredQuery(query.options)) {
+              return data;
+            }
+            retainLocalRatings(data.table, latest.table);
           }
 
           set((prevState) => ({
