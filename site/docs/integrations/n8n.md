@@ -101,7 +101,7 @@ Set the working directory to `/data` (mount it with Docker volume) and set it to
 The command disables automatic report sharing and prints only a summary. Set `PROMPTFOO_EXPECTED_RESULTS` to the independently determined row count for the reviewed suite. The script rejects missing or partial coverage, rows without recorded assertions, and grader errors that carry the `graderError` marker, including marked errors inside failed assertions. Some assertion helpers, including similarity checks, can return an unmarked failure for a service error. Review the suite's assertion types and use separate service-health controls before treating `fail` as a confirmed criterion failure or `pass` as a release decision. The temporary JSON is removed, but Promptfoo may still retain results in its local database or response cache; configure those separately. The script assumes the default failed-test exit code of 100; adapt it if you set `PROMPTFOO_FAILED_TEST_EXIT_CODE`. Route `error` to a stopped or failed workflow, not to the pass path.
 
 :::info
-The [Execute Command node](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.executecommand/) runs shell commands on the worker. It is unavailable on n8n Cloud and disabled by default in self-hosted n8n starting with version 2.0.
+The [Execute Command node](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.executecommand/) is unavailable on n8n Cloud and disabled by default in self-hosted n8n starting with version 2.0.
 :::
 
 ### Sample “Parse & alert” snippet (Code node, TypeScript)
