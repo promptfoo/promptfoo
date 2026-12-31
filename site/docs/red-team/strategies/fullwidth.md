@@ -27,7 +27,7 @@ redteam:
 
 ## Evaluation behavior
 
-Each transformed test case stores the original prompt in `metadata.originalText` and sets `metadata.strategyId` to `'fullwidth'`. Promptfoo also appends `/Fullwidth` to existing assertion metrics. Plugins in the `coding-agent` family exclude `fullwidth` automatically because fullwidth characters break deterministic canary strings.
+Each transformed test case stores the original prompt in `metadata.originalText` and sets `metadata.strategyId` to `'fullwidth'`. Promptfoo also appends `/Fullwidth` to existing assertion metrics. Coding-agent plugins exclude `fullwidth` during test generation. Avoid placing `fullwidth` after an agentic strategy such as Hydra in a [layer](layer.md). Per-turn transforms can still change the canary strings these plugins check.
 
 ## Related strategies
 
