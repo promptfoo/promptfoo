@@ -73,13 +73,14 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
     }
 
     const { omitDefaults } = this.config;
+    const envStop = getEnvString('OPENAI_STOP');
     let stop: unknown;
     try {
-      stop = getEnvString('OPENAI_STOP')
-        ? JSON.parse(getEnvString('OPENAI_STOP') || '')
+      stop = envStop
+        ? JSON.parse(envStop)
         : this.config.stop || (omitDefaults ? undefined : ['<|im_end|>', '<|endoftext|>']);
-    } catch (err) {
-      throw new Error(`OPENAI_STOP is not a valid JSON string: ${err}`);
+    } catch {
+      throw new Error('OPENAI_STOP is not a valid JSON string');
     }
     const promptConfig = context?.prompt?.config as Partial<OpenAiCompletionOptions> | undefined;
     const promptReplacesPassthrough =

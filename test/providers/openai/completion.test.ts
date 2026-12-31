@@ -194,10 +194,10 @@ describe('legacy Completions', () => {
       return sent().json();
     };
     expect(await send()).toEqual(body);
-    const configured = { max_tokens: 0, temperature: 0.2, best_of: 2, stop: ['END'] };
+    const configured = { max_tokens: 0, temperature: 0, best_of: 2, stop: [] };
     expect(await send(configured)).toEqual({ ...body, ...configured });
-    mockProcessEnv({ OPENAI_MAX_TOKENS: '64', OPENAI_TOP_P: '0.5' });
-    expect(await send()).toEqual({ ...body, max_tokens: 64, top_p: 0.5 });
+    mockProcessEnv({ OPENAI_MAX_TOKENS: '64', OPENAI_TOP_P: '0.5', OPENAI_STOP: '["END"]' });
+    expect(await send()).toEqual({ ...body, max_tokens: 64, top_p: 0.5, stop: ['END'] });
   });
 
   it('traces the stop and penalty settings resolved from the environment', async () => {
@@ -361,10 +361,10 @@ describe('Completion errors', () => {
     },
   );
 
-  it('rejects malformed OPENAI_STOP before dispatch', async () => {
-    mockProcessEnv({ OPENAI_STOP: '{invalid' });
-    await expect(provider().callApi('Hello')).rejects.toThrow(
-      'OPENAI_STOP is not a valid JSON string',
+  it('rejects malformed OPENAI_STOP before dispatch without exposing its value', async () => {
+    mockProcessEnv({ OPENAI_STOP: 'private-stop' });
+    await expect(provider({ omitDefaults: true }).callApi('Hello')).rejects.toThrow(
+      /^OPENAI_STOP is not a valid JSON string$/,
     );
     expect(http).not.toHaveBeenCalled();
   });
