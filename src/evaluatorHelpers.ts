@@ -714,7 +714,7 @@ async function loadVariableSources(
     }
     const load = async (context: Record<string, VarValue>, path: string, ref: string) => {
       const result = await loadVarValue(context, path, ref, prompt, provider, mimeTypes);
-      const script = isPackagePath(ref) || isJavascriptFile(ref) || ref.endsWith('.py');
+      const script = ref.endsWith('.py') || isJavascriptFile(ref) || isPackagePath(ref);
       if (script && hasOpaqueInputs) {
         // A script can synthesize part of a template from opaque input.
         skipped.add(name);
