@@ -802,6 +802,46 @@ export function stripTestProviderPromptSelectors<T>(test: T): T {
   return mapTestProviderRefs(test, stripProviderPromptSelectors);
 }
 
+// Linear-time equivalent of /\beyJ[\w-]+\.[\w-]+\.[\w-]+/i without quadratic backtracking.
+function hasEmbeddedJwt(text: string): boolean {
+  for (const [run] of text.matchAll(/[\w.-]+/g)) {
+    if (!run.includes('.')) {
+      continue;
+    }
+    const parts = run.split('.');
+    for (let i = 0; i <= parts.length - 3; i++) {
+      if (/(?:^|-)eyj[\w-]/i.test(parts[i]) && parts[i + 1].length > 0 && parts[i + 2].length > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Recognizable vendor tokens assembled across spaces in camelCase without false-positiving
+// on ordinary hyphenated words (e.g. "ask-about", "user U-42"). All quantifiers are fixed.
+const EMBEDDED_VENDOR_KEY = new RegExp(
+  [
+    '(?:sk|Sk|SK)-(?:proj|Proj|ant|Ant)-[a-zA-Z0-9-_]{20}',
+    '(?:^|[^a-zA-Z])sk-[a-zA-Z0-9-_]{20}',
+    '(?:^|[^A-Z])(?:Sk|SK)-[a-zA-Z0-9-_]{20}',
+    '(?:sk|Sk|SK|rk|Rk|RK)_(?:live|Live|test|Test)_[a-zA-Z0-9]{16}',
+    '(?:github|Github|GitHub)_(?:pat|Pat)_[a-zA-Z0-9_]{20}',
+    '(?:^|[^a-zA-Z])(?:gh[pousr]|hf|r8|gsk)_[a-zA-Z0-9]{20}',
+    '(?:^|[^A-Z])(?:Gh[pousr]|GH[POUSR]|Hf|HF|R8|Gsk|GSK)_[a-zA-Z0-9]{20}',
+  ].join('|'),
+);
+
+// Opaque token shapes that do not occur in ordinary camelCase prose (including probes with
+// numbers or hyphenated IDs like "user U-42"), catching space-reassembled secrets.
+function hasReconstructedOpaqueToken(text: string): boolean {
+  return (
+    /[A-Z0-9]{20}/.test(text) ||
+    /(?=[a-f0-9]{0,19}\d)[a-f0-9]{20}/i.test(text) ||
+    /(?:[a-z]\d|\d[a-z]){4}/i.test(text)
+  );
+}
+
 // Provenance is user-controlled. Even a deterministic encoding can hide a credential.
 // Check embedded tokens and assignments as well as full values, and reject long
 // ASCII tokens conservatively without maintaining a second list of vendor prefixes.
@@ -809,25 +849,18 @@ function sensitivePromptText(text: string, joinedWords = false): boolean {
   if (
     hasCredentialPrefix(text.trimStart()) ||
     CLOUD_ACCESS_KEY.test(text) ||
-    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b(?:bearer|basic)\s+\S{20}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|xox[baprs]-[a-z0-9-]{10}/i.test(
+    hasEmbeddedJwt(text) ||
+    /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----|\b(?:bearer|basic)\s+\S{20}|xox[baprs]-[a-z0-9-]{10}/i.test(
       text,
-    )
+    ) ||
+    (joinedWords && EMBEDDED_VENDOR_KEY.test(text))
   ) {
     return true;
   }
-  // Joining words produces long alphanumeric runs even in ordinary prose, including
-  // short numeric identifiers (e.g. "user 42"). Check recognizable credentials first,
-  // since periods can also delimit JWTs, and still reject uppercase/numeric keys or
-  // hex/high-entropy alphanumeric tokens assembled across spaces.
-  if (joinedWords && /^[a-zA-Z0-9.,!?;'()]+$/.test(text)) {
-    return (
-      /[A-Z0-9]{20}/.test(text) ||
-      /(?=[a-f0-9]{0,19}\d)[a-f0-9]{20}/i.test(text) ||
-      /(?:[a-z]\d|\d[a-z]){4}/i.test(text)
-    );
-  }
   if (
-    /[a-z0-9_+-]{20}|[a-z0-9+/=_-]{64}/i.test(text) ||
+    (joinedWords
+      ? hasReconstructedOpaqueToken(text)
+      : /[a-z0-9_+-]{20}|[a-z0-9+/=_-]{64}/i.test(text)) ||
     hasSecretFormSegment(text) ||
     redactAzureBlobSasToken(text) !== text
   ) {
@@ -846,6 +879,13 @@ function sensitivePromptText(text: string, joinedWords = false): boolean {
     if (sanitizeUrlForLogging(url) !== url) {
       return true;
     }
+  }
+  if (joinedWords) {
+    const trimmed = text.trimStart();
+    return (
+      (trimmed.startsWith('{') || trimmed.startsWith('[')) &&
+      sanitizeJsonString(text, 0, Infinity, true).includes(REDACTED)
+    );
   }
   return sanitizeJsonString(text, 0, Infinity, true).includes(REDACTED);
 }
