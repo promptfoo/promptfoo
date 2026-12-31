@@ -126,6 +126,15 @@ describe('evaluatorHelpers', () => {
       expect(rendered).toBe('{{secret}}');
     });
 
+    it('finishes rendering a filtered expression beside an alias on later turns', async () => {
+      const vars = { greeting: '{{name}} / {{tail | upper}}', name: 'Ada', tail: 'end' };
+      const prompt = toPrompt('{{ greeting }}');
+      await withVariableSources({ vars }, [], async () => {
+        expect(await renderPrompt(prompt, vars)).toBe('Ada / END');
+        expect(await renderPrompt(prompt, { ...vars })).toBe('Ada / END');
+      });
+    });
+
     it('renders trusted file templates on later turns without loading paths produced by substitution', async () => {
       const vars = {
         greeting: 'file://greet.txt',

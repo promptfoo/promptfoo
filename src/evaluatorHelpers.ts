@@ -251,6 +251,9 @@ function suiteCases(suite: TestSuite): VariableCase[] {
   return cases;
 }
 
+// Only serialized hook copies need a link to their original row.
+const hookOrigins = new WeakMap<VariableCase, VariableCase>();
+
 // A hook can copy literal data into another variable or round-trip rows through
 // JSON. Restrict only this hook, leaving unrelated transforms in their own row.
 export async function withReplaySources<
@@ -261,12 +264,13 @@ export async function withReplaySources<
   if (!before.some((test) => getLiteralVarNames(test)?.length)) {
     return run();
   }
-  // Capture each row separately before a hook can mutate it. Keep identity
-  // across reordering and use the row position for a JSON round trip.
+  // A beforeAll hook can reorder, add or remove rows. Never borrow the
+  // permissions of whichever test previously occupied a returned position.
   const scopes = new Map(before.map((test) => [test, sourceScope(test)]));
   const result = await run();
-  for (const [index, test] of cases(result).entries()) {
-    const scope = scopes.get(test) ?? scopes.get(before[index]) ?? sourceScope({});
+  for (const test of cases(result)) {
+    const original = 'test' in input ? input.test : (hookOrigins.get(test) ?? test);
+    const scope = scopes.get(original) ?? sourceScope({});
     variableSources.run(scope, () => preserveLiteralVars(test, {}));
   }
   return result;
@@ -1356,9 +1360,36 @@ function prepareSerializedHookContext<C>(hookName: string, context: C) {
     }
     return Object.keys(rest).length > 0 ? rest : undefined;
   };
+  const input = mapHookLiveValues(hookName, context, toStandIn);
+  const suite = hookName === 'beforeAll' && (context as BeforeHookContext).suite;
+  const originals = suite ? suiteCases(suite) : [];
+  // Send an index on the Python transport copies only. Consume it before the
+  // next hook and follow the original row through multiple serializations.
+  const marker = '__promptfoo_source_ref';
+  const copied = (input as BeforeHookContext).suite;
+  const trackRows = originals.some((test) => getLiteralVarNames(test)?.length);
+  if (copied && trackRows) {
+    for (const [index, row] of suiteCases(copied).entries()) {
+      Reflect.set(row, marker, index);
+    }
+  }
   return {
-    input: mapHookLiveValues(hookName, context, toStandIn),
-    restore: <R>(returned: R): R => mapHookLiveValues(hookName, returned, fromStandIn),
+    input,
+    restore: <R>(returned: R): R => {
+      const result = mapHookLiveValues(hookName, returned, fromStandIn);
+      const restored = (result as BeforeHookContext | undefined)?.suite;
+      if (restored && trackRows) {
+        for (const row of suiteCases(restored)) {
+          const index = Reflect.get(row, marker);
+          Reflect.deleteProperty(row, marker);
+          if (Number.isInteger(index) && originals[index]) {
+            const original = originals[index];
+            hookOrigins.set(row, hookOrigins.get(original) ?? original);
+          }
+        }
+      }
+      return result;
+    },
   };
 }
 
