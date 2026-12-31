@@ -549,7 +549,7 @@ export class HydraProvider implements ApiProvider {
           targetProvider,
           // The injection variable and every value the attacker's JSON supplied
           // are data: nothing inside them should be rendered or loaded.
-          [this.injectVar, ...(materializedInputVars?.attackerProvidedVars ?? [])],
+          [this.injectVar, ...Object.keys(currentRenderInputVars ?? {})],
         );
       } else {
         // Stateless: send full conversation history as JSON

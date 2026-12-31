@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { isRuntimeVarTagged } from '../../../src/evaluatorHelpers';
+import { renderPrompt } from '../../../src/evaluatorHelpers';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
 import { doEval } from '../../../src/node/doEval';
@@ -318,5 +318,8 @@ it('keeps a restored model register opaque', async () => {
     },
   ]);
   const [selected] = await filterTests(suite, { failing });
-  expect(isRuntimeVarTagged(selected.vars!._saved)).toBe(true);
+  const raw = '{{ _saved.result }}';
+  expect(await renderPrompt({ raw, label: raw }, selected.vars ?? {})).toBe(
+    'file://missing-model-output.txt',
+  );
 });

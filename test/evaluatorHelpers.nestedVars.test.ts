@@ -1,88 +1,34 @@
-import * as fs from 'fs';
+import path from 'node:path';
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   carryRuntimeVars,
   markRuntimeVar,
   renderPrompt,
   runtimeVarKeys,
+  withVariableSources,
 } from '../src/evaluatorHelpers';
 import { runPython } from '../src/python/pythonUtils';
 import { mockProcessEnv } from './util/utils';
 
 import type { Prompt, VarValue } from '../src/types/index';
 
-// Use vi.hoisted to define mocks and helpers that need to be accessible in vi.mock factories
-const { actualPathResolve, dynamicModuleMocks, fsMocks, mockDynamicModule, mockPathResolve } =
-  vi.hoisted(() => {
-    const actualPath = require('path');
-    const actualPathResolve = actualPath.resolve.bind(actualPath);
-    const mockPathResolve = vi.fn((...paths: string[]) => actualPathResolve(...paths));
-    const dynamicModuleMocks = new Map<string, any>();
-    const mockDynamicModule = (filePath: string, moduleExport: any) => {
-      const resolvedPath = actualPathResolve(filePath);
-      dynamicModuleMocks.set(resolvedPath, moduleExport);
-    };
-    const fsMocks = {
-      readFileSync: vi.fn(),
-      writeFileSync: vi.fn(),
-      statSync: vi.fn(),
-      readdirSync: vi.fn(),
-      existsSync: vi.fn(),
-      mkdirSync: vi.fn(),
-    };
-    return {
-      actualPathResolve,
-      dynamicModuleMocks,
-      fsMocks,
-      mockDynamicModule,
-      mockPathResolve,
-    };
-  });
-vi.mock('path', async () => {
-  const actual = await vi.importActual<typeof import('path')>('path');
-  return {
-    ...actual,
-    resolve: (...paths: string[]) => mockPathResolve(...paths),
-  };
-});
-vi.mock('fs', () => ({
-  ...fsMocks,
-  promises: {
-    readFile: fsMocks.readFileSync,
-  },
+const { readFile, scripts } = vi.hoisted(() => ({
+  readFile: vi.fn(),
+  scripts: new Map<string, unknown>(),
 }));
-vi.mock('fs/promises', () => ({
-  default: {
-    readFile: fsMocks.readFileSync,
-  },
-  readFile: fsMocks.readFileSync,
-}));
+
+vi.mock('fs/promises', () => ({ default: { readFile }, readFile }));
 vi.mock('../src/esm', () => ({
   getDirectory: () => '/test/dir',
-  importModule: vi.fn(async (filePath: string, functionName?: string) => {
-    // Check if we have a dynamic mock for this path
-    const resolvedPath = actualPathResolve(filePath);
-    if (dynamicModuleMocks.has(resolvedPath)) {
-      const mod = dynamicModuleMocks.get(resolvedPath);
-      if (functionName) {
-        return mod[functionName];
-      }
-      return mod;
-    }
-    // For tests that don't set up dynamic mocks, return a simple function
-    return (varName: string) => ({
-      output: `Dynamic value for ${varName}`,
-    });
-  }),
-  resolvePackageEntryPoint: vi.fn((packageName: string, _baseDir: string) => {
-    // Return a mock path for the package (matches what dynamic module mocks expect)
-    return `/node_modules/${packageName}/index.js`;
-  }),
+  importModule: async (file: string) => scripts.get(file),
 }));
-vi.mock('../src/python/pythonUtils', () => ({
-  runPython: vi.fn(),
-}));
+vi.mock('../src/python/pythonUtils', () => ({ runPython: vi.fn() }));
+
+function mockDynamicModule(file: string, source: unknown) {
+  scripts.set(path.resolve(file), source);
+}
+
 function toPrompt(text: string): Prompt {
   return {
     raw: text,
@@ -90,26 +36,16 @@ function toPrompt(text: string): Prompt {
   };
 }
 describe('evaluatorHelpers', () => {
-  /**
-   * Reset shared mock state before each test to ensure test isolation.
-   *
-   * - dynamicModuleMocks: Clears the Map used by mockDynamicModule() to prevent
-   *   module mocks from leaking between tests (e.g., renderPrompt external JS tests)
-   * - mockPathResolve: Resets to default implementation since some tests override it
-   *   with custom behavior (e.g., collectFileMetadata returns only the last path segment)
-   * - vi.clearAllMocks(): Clears call history for all mocks to ensure clean assertions
-   */
   beforeEach(() => {
-    vi.clearAllMocks();
-    // `clearAllMocks()` only drops call history. A test that installs a default
-    // implementation — not just `mockReturnValueOnce` — would otherwise keep
-    // answering for every later test in this file, masking loader regressions.
-    vi.mocked(fs.readFileSync).mockReset();
+    readFile.mockReset();
     vi.mocked(runPython).mockReset();
-    dynamicModuleMocks.clear();
-    mockPathResolve.mockReset();
-    mockPathResolve.mockImplementation((...paths: string[]) => actualPathResolve(...paths));
+    scripts.clear();
   });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   describe('renderPrompt', () => {
     beforeEach(() => {
       mockProcessEnv({
@@ -118,6 +54,93 @@ describe('evaluatorHelpers', () => {
       mockProcessEnv({
         PROMPTFOO_DISABLE_JSON_AUTOESCAPE: undefined,
       });
+    });
+    it('keeps model templates copied by a variable script literal', async () => {
+      const vars = {
+        setup: 'file:///vars/copy.js',
+        saved: '{{ secret }}',
+        note: 'plain',
+        secret: 'hidden',
+      };
+      mockDynamicModule('/vars/copy.js', (_key: string, _prompt: string, other: typeof vars) => {
+        other.note = other.saved;
+        return { output: other.saved };
+      });
+      await withVariableSources({ vars }, ['saved'], async () => {
+        const prompt = toPrompt('{{ note }} | {{ setup }}');
+        expect(await renderPrompt(prompt, vars)).toBe('{{ secret }} | {{ secret }}');
+        expect(await renderPrompt(prompt, vars)).toBe('{{ secret }} | {{ secret }}');
+      });
+    });
+    it('rechecks sources after an earlier script copies stored data into a nested variable', async () => {
+      const vars = {
+        setup: 'file:///vars/setup.js',
+        context: { data: {} },
+        saved: markRuntimeVar({
+          text: 'file://unexpected.txt',
+          derived: 'file:///vars/model.js',
+          python: 'file://model.py',
+        }),
+      };
+      const unexpected = vi.fn(() => ({ output: 'executed' }));
+      mockDynamicModule('/vars/model.js', unexpected);
+      mockDynamicModule('/vars/setup.js', (_key: string, _prompt: string, other: typeof vars) => {
+        Object.assign(other.context.data, other.saved);
+        return { output: 'ok' };
+      });
+      vi.mocked(runPython).mockResolvedValue({ output: 'executed' });
+      readFile.mockResolvedValue('loaded');
+      const prompt = toPrompt(
+        '{{ context.data.text }} {{ context.data.derived }} {{ context.data.python }}',
+      );
+      const output = await renderPrompt(prompt, vars);
+      expect(output).toBe('file://unexpected.txt file:///vars/model.js file://model.py');
+      expect(readFile).not.toHaveBeenCalled();
+      expect(unexpected).not.toHaveBeenCalled();
+      expect(runPython).not.toHaveBeenCalled();
+    });
+
+    it('keeps an alias of a skipped object opaque', async () => {
+      const payload = { text: 'file://data/private.txt' };
+      const vars = { other: payload, payload };
+      readFile.mockResolvedValue('unexpected');
+      const output = await renderPrompt(toPrompt('{{ other.text }}'), vars, {}, undefined, [
+        'payload',
+      ]);
+      expect(output).toBe(payload.text);
+      expect(readFile).not.toHaveBeenCalled();
+    });
+
+    it('does not evaluate a tag assembled with stored output returned by a script', async () => {
+      const vars = {
+        left: '{{',
+        derived: 'file:///vars/copy.js',
+        alias: '{{ left }}{{ derived }}',
+        secret: 'hidden',
+        saved: 'secret}}',
+      };
+      mockDynamicModule('/vars/copy.js', () => ({ output: vars.saved }));
+      const rendered = await withVariableSources({ vars }, ['saved'], () =>
+        renderPrompt(toPrompt('{{ alias }}'), vars),
+      );
+      expect(rendered).toBe('{{secret}}');
+    });
+
+    it('renders trusted file templates on later turns without loading paths produced by substitution', async () => {
+      const vars = {
+        greeting: 'file://greet.txt',
+        name: 'Lee',
+        person: { title: 'Dr' },
+        path: '{{ saved }}',
+        saved: 'file://model.txt',
+      };
+      const prompt = toPrompt('{{ greeting }} | {{ path }}');
+      readFile.mockResolvedValue('Hello {{ name }} {{ person.title }}');
+      await withVariableSources({ vars }, ['saved'], async () => {
+        expect(await renderPrompt(prompt, vars)).toBe('Hello Lee Dr | file://model.txt');
+        expect(await renderPrompt(prompt, { ...vars })).toBe('Hello Lee Dr | file://model.txt');
+      });
+      expect(readFile).toHaveBeenCalledTimes(1);
     });
     it('should load file:// references nested inside a var object', async () => {
       const prompt = toPrompt('Report: {{ reporting_period.previous.report }}');
@@ -132,9 +155,9 @@ describe('evaluatorHelpers', () => {
           },
         },
       };
-      vi.spyOn(fs, 'readFileSync').mockReturnValueOnce('loaded from nested file');
+      readFile.mockResolvedValueOnce('loaded from nested file');
       const renderedPrompt = await renderPrompt(prompt, vars, {});
-      expect(fs.readFileSync).toHaveBeenCalledWith(expect.stringContaining('report.txt'), 'utf8');
+      expect(readFile).toHaveBeenCalledWith(expect.stringContaining('report.txt'), 'utf8');
       expect(renderedPrompt).toBe('Report: loaded from nested file');
     });
     it('should load file:// references nested inside a var array', async () => {
@@ -142,11 +165,9 @@ describe('evaluatorHelpers', () => {
       const vars = {
         docs: ['file://data/a.txt', 'file://data/b.txt'],
       };
-      vi.spyOn(fs, 'readFileSync')
-        .mockReturnValueOnce('first document')
-        .mockReturnValueOnce('second document');
+      readFile.mockResolvedValueOnce('first document').mockResolvedValueOnce('second document');
       const renderedPrompt = await renderPrompt(prompt, vars, {});
-      expect(fs.readFileSync).toHaveBeenCalledTimes(2);
+      expect(readFile).toHaveBeenCalledTimes(2);
       expect(renderedPrompt).toBe('First: first document');
     });
     it('should leave nested variables untouched when they hold no file references', async () => {
@@ -167,7 +188,7 @@ describe('evaluatorHelpers', () => {
       // Same object, not a structural copy: large variables are not rebuilt on
       // every render.
       expect(vars.reporting_period).toBe(reportingPeriod);
-      expect(fs.readFileSync).not.toHaveBeenCalled();
+      expect(readFile).not.toHaveBeenCalled();
     });
     it('should not recurse forever on circular structured variables', async () => {
       const circular: Record<string, VarValue> = {
@@ -188,10 +209,10 @@ describe('evaluatorHelpers', () => {
       const vars = {
         circular,
       };
-      vi.spyOn(fs, 'readFileSync').mockReturnValueOnce('loaded report');
+      readFile.mockResolvedValueOnce('loaded report');
       const renderedPrompt = await renderPrompt(toPrompt('{{ circular.report }}'), vars, {});
       expect(renderedPrompt).toBe('loaded report');
-      expect(fs.readFileSync).toHaveBeenCalledTimes(1);
+      expect(readFile).toHaveBeenCalledTimes(1);
     });
     it('should not dereference a top-level _conversation var', async () => {
       const vars = {
@@ -208,7 +229,7 @@ describe('evaluatorHelpers', () => {
         {},
       );
       expect(renderedPrompt).toBe('file://data/reply.txt');
-      expect(fs.readFileSync).not.toHaveBeenCalled();
+      expect(readFile).not.toHaveBeenCalled();
     });
     it('should not dereference structured values the model produced at runtime', async () => {
       const saved = markRuntimeVar({
@@ -225,13 +246,13 @@ describe('evaluatorHelpers', () => {
         {},
       );
       expect(renderedPrompt).toBe('model summary file://data/secret.txt');
-      expect(fs.readFileSync).not.toHaveBeenCalled();
+      expect(readFile).not.toHaveBeenCalled();
     });
     it('should keep an own __proto__ key when rebuilding a nested variable', async () => {
       const vars = {
         payload: JSON.parse('{"__proto__": {"marker": true}, "report": "file://data/report.txt"}'),
       };
-      vi.spyOn(fs, 'readFileSync').mockReturnValueOnce('loaded report');
+      readFile.mockResolvedValueOnce('loaded report');
       await renderPrompt(toPrompt('{{ payload.report }}'), vars, {});
       const rebuilt = vars.payload as Record<string, VarValue>;
       expect(Object.prototype.hasOwnProperty.call(rebuilt, '__proto__')).toBe(true);
@@ -280,7 +301,7 @@ describe('evaluatorHelpers', () => {
           derived: 'file:///vars/derive.js',
         },
       };
-      vi.spyOn(fs, 'readFileSync').mockReturnValueOnce('report body');
+      readFile.mockResolvedValueOnce('report body');
       const renderedPrompt = await renderPrompt(toPrompt('{{ context.derived }}'), vars, {});
       expect(renderedPrompt).toBe('derived');
       // A top-level sibling is loaded before the script runs, so a nested source
@@ -297,7 +318,7 @@ describe('evaluatorHelpers', () => {
           },
         }),
       );
-      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+      readFile.mockResolvedValue('SECRET BODY');
       const renderedPrompt = await renderPrompt(
         toPrompt('{{ saved.result.report }}'),
         {
@@ -306,7 +327,7 @@ describe('evaluatorHelpers', () => {
         {},
       );
       expect(renderedPrompt).toBe('file://data/secret.txt');
-      expect(fs.readFileSync).not.toHaveBeenCalled();
+      expect(readFile).not.toHaveBeenCalled();
     });
     it('should not load a nested file reference inside a skipped variable', async () => {
       // Red team providers put the values the attacker's JSON supplied into
@@ -319,7 +340,7 @@ describe('evaluatorHelpers', () => {
           },
         },
       };
-      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+      readFile.mockResolvedValue('SECRET BODY');
       const renderedPrompt = await renderPrompt(
         toPrompt('{{ attack.message.content }}'),
         vars,
@@ -328,7 +349,7 @@ describe('evaluatorHelpers', () => {
         ['attack'],
       );
       expect(renderedPrompt).toBe('file://data/secret.txt');
-      expect(fs.readFileSync).not.toHaveBeenCalled();
+      expect(readFile).not.toHaveBeenCalled();
     });
     it('should keep a register opaque after a transform copies the variable map', async () => {
       // A `.py`/`.js` transform returns JSON, so the per-turn variables are a deep
@@ -340,10 +361,10 @@ describe('evaluatorHelpers', () => {
       };
       const copied = JSON.parse(JSON.stringify(vars)) as Record<string, VarValue>;
       carryRuntimeVars(runtimeVarKeys(vars), copied);
-      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+      readFile.mockResolvedValue('SECRET BODY');
       const renderedPrompt = await renderPrompt(toPrompt('{{ saved.result }}'), copied, {});
       expect(renderedPrompt).toBe('file://data/secret.txt');
-      expect(fs.readFileSync).not.toHaveBeenCalled();
+      expect(readFile).not.toHaveBeenCalled();
     });
     it('should keep a child of a register opaque when it becomes its own variable', async () => {
       // `transformVars` can select a subtree out of the register and return it as
@@ -357,10 +378,10 @@ describe('evaluatorHelpers', () => {
         saved,
         selected: (saved as Record<string, VarValue>).result,
       };
-      vi.spyOn(fs, 'readFileSync').mockReturnValue('SECRET BODY');
+      readFile.mockResolvedValue('SECRET BODY');
       const renderedPrompt = await renderPrompt(toPrompt('{{ selected.report }}'), vars, {});
       expect(renderedPrompt).toBe('file://data/secret.txt');
-      expect(fs.readFileSync).not.toHaveBeenCalled();
+      expect(readFile).not.toHaveBeenCalled();
     });
     it('should leave a tagged array alone next to a file reference', async () => {
       // `scanNestedReferences()` reports nothing for a tagged array, so the walk
@@ -372,10 +393,10 @@ describe('evaluatorHelpers', () => {
           report: 'file://data/report.txt',
         },
       };
-      vi.spyOn(fs, 'readFileSync').mockReturnValue('report body');
+      readFile.mockResolvedValue('report body');
       const renderedPrompt = await renderPrompt(toPrompt('{{ bundle.report }}'), vars, {});
       expect(renderedPrompt).toBe('report body');
-      expect(fs.readFileSync).toHaveBeenCalledTimes(1);
+      expect(readFile).toHaveBeenCalledTimes(1);
       expect((vars.bundle as Record<string, VarValue>).saved).toEqual(['file://data/secret.txt']);
     });
     it('should expose later siblings to a nested script', async () => {
@@ -413,12 +434,12 @@ describe('evaluatorHelpers', () => {
           summary: 'file://data/report.txt',
         },
       };
-      vi.spyOn(fs, 'readFileSync').mockReturnValueOnce('loaded summary');
+      readFile.mockResolvedValueOnce('loaded summary');
       const renderedPrompt = await renderPrompt(prompt, vars, {});
       expect(renderedPrompt).toBe('loaded summary');
       expect((vars.history as Record<string, VarValue>)._conversation).toBe(conversation);
       // Only the summary is read; the conversation entry is left alone.
-      expect(fs.readFileSync).toHaveBeenCalledTimes(1);
+      expect(readFile).toHaveBeenCalledTimes(1);
     });
   });
 });

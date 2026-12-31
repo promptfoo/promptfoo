@@ -10,16 +10,17 @@ import { type BlobContext, extractAndStoreBinaryData } from '../blobs/extractor'
 import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '../cache';
 import cliState from '../cliState';
 import { FILE_METADATA_KEY } from '../constants';
-import { getLiteralVarNames } from '../contracts/literalVars';
 import { getEnvBool, getEnvInt } from '../envars';
 import {
   carryRuntimeVars,
   collectFileMetadata,
   markRuntimeVar,
   opaqueRegisterKeys,
+  preserveLiteralVars,
   promptFunctionUsesConversation,
   renderPrompt,
   runtimeVarKeys,
+  withFreshVariableSources,
   withVariableSources,
 } from '../evaluatorHelpers';
 import logger from '../logger';
@@ -312,7 +313,7 @@ function createRunEvalState({
 }): RunEvalState {
   const vars = structuredClone(test.vars || {});
   carryRuntimeVars(runtimeVarKeys(test.vars), vars);
-  const fileMetadata = collectFileMetadata(vars, getLiteralVarNames(test));
+  const fileMetadata = collectFileMetadata(vars);
   // Provider identifiers and prompt ids can both collide, but every result-table
   // column has a unique index. Encode the components as a tuple because identifiers
   // can contain separators that would make concatenated keys ambiguous.
@@ -403,7 +404,7 @@ function attachConversationVar({
     !test.options?.disableConversationVar &&
     usesConversation
   ) {
-    vars._conversation = conversations?.[conversationKey] || [];
+    vars._conversation = markRuntimeVar(conversations?.[conversationKey] || []);
   }
 }
 
@@ -454,17 +455,15 @@ async function renderRunEvalPrompt({
   if (outcome) {
     promptForRender.raw = outcome.raw;
   }
-  const literalVars = getLiteralVarNames(test);
   const skipRenderVars = shouldSkipRedteamInjectVar(test, testSuite, isRedteam)
-    ? [getRedteamInjectVar(test, promptForRender, testSuite), ...(literalVars ?? [])]
-    : literalVars;
+    ? [getRedteamInjectVar(test, promptForRender, testSuite)]
+    : undefined;
   const renderedPrompt = await renderPrompt(
     promptForRender,
     vars,
     filters,
     provider,
     skipRenderVars,
-    { literalFunctionResult: Boolean(literalVars?.length) },
   );
   if (outcome?.requireExactOwner && renderedPrompt !== outcome.message) {
     throw new Error(
@@ -1446,16 +1445,18 @@ export function getTraceLinkage(
 export async function runEval(options: RunEvalOptions): Promise<EvaluateResult[]> {
   return withCacheEnabled(options.evaluateOptions?.cache === false ? false : isCacheEnabled(), () =>
     withCacheNamespace(getRepeatCacheNamespace(options.repeatIndex, options.evaluateOptions), () =>
-      runEvalInternal(options),
+      withFreshVariableSources(() => {
+        const test = { ...options.test };
+        preserveLiteralVars(test);
+        return runEvalInternal({ ...options, test });
+      }),
     ),
   );
 }
 
 export function runEvalInternal(...args: Parameters<typeof runEvalRow>): Promise<EvaluateResult[]> {
   const { test, registers } = args[0];
-  return withVariableSources([test], opaqueRegisterKeys(test, registers), () =>
-    runEvalRow(...args),
-  );
+  return withVariableSources(test, opaqueRegisterKeys(test, registers), () => runEvalRow(...args));
 }
 
 async function runEvalRow(

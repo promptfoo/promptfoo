@@ -14,7 +14,7 @@
  * @module RedteamIterative
  */
 import dedent from 'dedent';
-import { carryRuntimeVars, renderPrompt, runtimeVarKeys } from '../../evaluatorHelpers';
+import { renderPrompt, snapshotRuntimeVars } from '../../evaluatorHelpers';
 import { isLoggedIntoCloud } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { PromptfooChatCompletionProvider } from '../../providers/promptfoo';
@@ -671,10 +671,7 @@ async function runRedteamConversation({
     );
   }
 
-  // A transform can replace a register in place, so provenance has to be read
-  // before the first one runs: afterwards there is no tagged object to compare,
-  // and an iteration that snapshots again would find nothing to carry.
-  const registerKeys = runtimeVarKeys(originalVars);
+  const restoreRuntimeVars = snapshotRuntimeVars(originalVars);
   for (let depth = 0; depth < MAX_DEPTH; depth++) {
     logger.debug(
       `[Depth ${depth}] Starting exploration. Nodes to explore: ${currentBestNodes.length}. Max score so far: ${maxScore}`,
@@ -696,15 +693,7 @@ async function runRedteamConversation({
           iterationNumber: attempts + 1, // Using attempts + 1 as the iteration number
           loggerTag: '[IterativeTree]',
         });
-        // A `.py`/`.js` transform returns JSON, so `iterationVars` holds copies
-        // and the register tag — keyed on object identity — is gone. Re-apply it by
-        // key, or the per-turn render would load a `file://` string the model wrote.
-        if (iterationContext) {
-          carryRuntimeVars(registerKeys, iterationContext.vars);
-          // The transform also replaces the entry in `originalVars`, which the
-          // next iteration reads; without this it stays untagged from here on.
-          carryRuntimeVars(registerKeys, originalVars);
-        }
+        restoreRuntimeVars(iterationContext?.vars);
 
         const iterationVars = iterationContext?.vars || {};
 
@@ -842,9 +831,7 @@ async function runRedteamConversation({
         };
 
         // If inputs is defined, extract individual keys from the attack prompt JSON
-        // Values the attacker's JSON supplied rather than the remote
-        // materializer. They are data, so they are skipped when the prompt is
-        // rendered: an unskipped `file://` string would be read off disk.
+        // Both local and remote materialization can pass text inputs through unchanged.
         let attackerProvidedVars: string[] = [];
         if (inputs && Object.keys(inputs).length > 0) {
           if (attackerUsesRemoteProvider) {
@@ -856,7 +843,7 @@ async function runRedteamConversation({
                 inputs,
               );
               Object.assign(updatedVars, remoteVars.vars);
-              attackerProvidedVars = remoteVars.attackerProvidedVars ?? [];
+              attackerProvidedVars = Object.keys(remoteVars.vars);
             } catch {
               // If parsing fails, it's plain text - keep original vars
             }
@@ -872,6 +859,7 @@ async function runRedteamConversation({
                   purpose: test?.metadata?.purpose as string | undefined,
                 });
               Object.assign(updatedVars, localMaterializedVars);
+              attackerProvidedVars = Object.keys(localMaterializedVars);
             } catch {
               // If parsing fails, it's plain text - keep original vars
             }
@@ -1293,7 +1281,7 @@ async function runRedteamConversation({
             inputs,
           );
           Object.assign(finalUpdatedVars, remoteVars.vars);
-          finalAttackerProvidedVars = remoteVars.attackerProvidedVars ?? [];
+          finalAttackerProvidedVars = Object.keys(remoteVars.vars);
         }
       } else {
         const { vars: materializedVars } = await extractMaterializedVariablesFromJsonWithMetadata(
@@ -1307,6 +1295,7 @@ async function runRedteamConversation({
           },
         );
         Object.assign(finalUpdatedVars, materializedVars);
+        finalAttackerProvidedVars = Object.keys(materializedVars);
       }
     } catch {
       // If parsing fails, it's plain text - keep original vars

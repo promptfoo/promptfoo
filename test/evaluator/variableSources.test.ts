@@ -1,15 +1,13 @@
-import { beforeAll, expect, it } from 'vitest';
-import { generateVarCombinations } from '../../src/evaluator/engine';
-import {
-  collectFileMetadata,
-  renderPrompt,
-  withReplaySources,
-  withVariableSources,
-} from '../../src/evaluatorHelpers';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import * as esm from '../../src/esm';
+import { collectFileMetadata, renderPrompt, withVariableSources } from '../../src/evaluatorHelpers';
 import { runDbMigrations } from '../../src/migrate';
 import { evaluateSuite } from './helpers';
 
 beforeAll(() => runDbMigrations());
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 it('preserves literal inputs copied by a replay transform', async () => {
   const record = await evaluateSuite({
@@ -47,30 +45,121 @@ it('still expands configured file patterns on replay', async () => {
 });
 
 it('keeps copied runtime values literal across variable expansion and rendering', async () => {
-  const test = { vars: { sessionId: { reference: 'file://sample.png' } } };
-  await withReplaySources({ tests: [test], prompts: [], providers: [] }, async () => {
-    const vars = {
-      copied: structuredClone(test.vars.sessionId),
-      name: test.vars.sessionId.reference,
-    };
-    expect(generateVarCombinations(vars)).toEqual([vars]);
-    await withVariableSources([{ vars }], [], async () => {
-      expect(collectFileMetadata(vars)).toEqual({});
-      const raw = '{{ copied.reference }} {{ name }}';
-      expect(await renderPrompt({ raw, label: raw }, vars)).toBe(
-        'file://sample.png file://sample.png',
-      );
-    });
+  const record = await evaluateSuite({
+    providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+    prompts: [{ raw: '{{ copied.reference }} {{ name }}', label: 'echo' }],
+    defaultTest: { vars: { sessionId: { reference: 'file://sample.png' } } },
+    tests: [
+      {
+        options: {
+          transformVars: '({ copied: {...vars.sessionId}, name: vars.sessionId.reference })',
+        },
+      },
+    ],
   });
+  const { results } = await record.toEvaluateSummary();
+  expect(results[0].response?.output).toBe('file://sample.png file://sample.png');
 });
 
 it('keeps configured sources and register aliases separate', async () => {
   const vars = { authored: 'file://portrait.png' };
-  await withVariableSources([{ vars }], ['saved'], async () => {
+  await withVariableSources({ vars }, ['saved'], async () => {
     expect(collectFileMetadata(vars)).toHaveProperty('authored');
     const runtime = { saved: vars.authored, alias: vars.authored };
     expect(collectFileMetadata(runtime)).toEqual({});
     const raw = '{{ alias }}';
     expect(await renderPrompt({ raw, label: raw }, runtime)).toBe(vars.authored);
   });
+});
+
+it.each([{ remote: true }, { replayedVars: true }])(
+  'loads inherited sources but keeps external overrides literal (%o)',
+  async (origin) => {
+    const local = 'file://test/smoke/fixtures/prompts/greeting.txt';
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [{ raw: '{{ greeting }} | {{ context.report }}', label: 'echo' }],
+      defaultTest: { vars: { greeting: local, name: 'Lee', context: { report: local } } },
+      tests: [
+        {
+          metadata: { __promptfoo: origin },
+          vars: { context: { report: 'file://untrusted.txt' } },
+        },
+        {
+          vars: { greeting: 'ordinary' },
+          options: { transformVars: () => ({ context: { report: local } }) },
+        },
+      ],
+    });
+    const { results } = await record.toEvaluateSummary();
+    expect(results.map((row) => row.response?.output)).toEqual([
+      'Hello Lee, welcome! | file://untrusted.txt',
+      'ordinary | Hello {{name}}, welcome!',
+    ]);
+  },
+);
+
+it('starts an independent evaluation inside a provider without inheriting its sources', async () => {
+  await withVariableSources({ vars: {} }, ['greeting'], async () => {
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [{ raw: '{{ greeting }}', label: 'echo' }],
+      tests: [
+        { vars: { name: 'Lee', greeting: 'file://test/smoke/fixtures/prompts/greeting.txt' } },
+      ],
+    });
+    expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+      'Hello Lee, welcome!',
+    );
+  });
+});
+
+it.each(['beforeAll', 'beforeEach'])(
+  'keeps copied external variables literal after %s',
+  async (hook) => {
+    const file = 'file://untrusted.txt';
+    vi.spyOn(esm, 'importModule').mockResolvedValue({
+      [hook]: (context: {
+        suite?: { tests: { vars: Record<string, object> }[] };
+        test?: { vars: Record<string, object> };
+      }) => {
+        const row = context.test ?? context.suite?.tests[0];
+        if (row) {
+          row.vars.copy = { ...row.vars.payload };
+        }
+        return context;
+      },
+    });
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [{ raw: '{{ copy.ref }}', label: 'echo' }],
+      extensions: [`file://extension.js:${hook}`],
+      tests: [{ metadata: { __promptfoo: { remote: true } }, vars: { payload: { ref: file } } }],
+    });
+    expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(file);
+  },
+);
+
+it('does not borrow another row’s file permission after a beforeAll hook', async () => {
+  const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
+  vi.spyOn(esm, 'importModule').mockResolvedValue({
+    beforeAll: (context: { suite: { tests: { vars: Record<string, string> }[] } }) => {
+      const { vars } = context.suite.tests[0];
+      vars.copy = vars.payload;
+      return context;
+    },
+  });
+  const record = await evaluateSuite({
+    providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+    prompts: [{ raw: '{{ copy }}', label: 'echo' }],
+    extensions: ['file://extension.js:beforeAll'],
+    tests: [
+      { metadata: { __promptfoo: { remote: true } }, vars: { payload: file } },
+      { vars: { copy: file, name: 'Lee' } },
+    ],
+  });
+  expect((await record.toEvaluateSummary()).results.map((row) => row.response?.output)).toEqual([
+    file,
+    'Hello Lee, welcome!',
+  ]);
 });
