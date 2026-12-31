@@ -25,7 +25,9 @@ import { getEnvString } from '../envars';
 import { importModule } from '../esm';
 import logger from '../logger';
 import { createDecompressionInterceptor } from '../util/fetch/decompress';
+import { isHttpRateLimitError } from '../util/fetch/errors';
 import { waitForPromiseWithAbort } from '../util/fetch/requestSignal';
+import { markResponseProcessingError } from '../util/fetch/responseHeadersObserver';
 import {
   maybeLoadConfigFromExternalFile,
   maybeLoadFromExternalFile,
@@ -2443,6 +2445,11 @@ export class HttpProvider implements ApiProvider {
       const result = await this.readResponse(request, response, context);
       failed = Boolean(result.error);
       return result;
+    } catch (error) {
+      if (response.status >= 200 && response.status < 300 && !isHttpRateLimitError(error)) {
+        markResponseProcessingError(options?.onResponseHeaders, error);
+      }
+      throw error;
     } finally {
       // The cache keeps every 2xx response, so a later run would replay this error.
       if (failed && response.deleteFromCache) {

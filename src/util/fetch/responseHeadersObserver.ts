@@ -126,6 +126,16 @@ export function composeResponseHeadersObservers(
   return combined;
 }
 
+// A parser can quote "timeout" or "429" after a successful HTTP request.
+// Record the failure on this attempt, as with a caller exception, without
+// changing the thrown value or affecting later calls that reuse the error.
+export function markResponseProcessingError(
+  observer: ResponseHeadersObserver | undefined,
+  error: unknown,
+): void {
+  (observer as OwnedObserver | undefined)?.[CALLER_ERRORS]?.add(error);
+}
+
 export function isResponseHeadersObserverError(
   observer: ResponseHeadersObserver | undefined,
   error: unknown,

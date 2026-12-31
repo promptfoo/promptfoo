@@ -54,19 +54,45 @@ describe('response handling', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it('does not repeat a request because a response header mentions a timeout', async () => {
-    const init = { headers: { 'Keep-Alive': 'timeout=5' } };
-    vi.mocked(fetch).mockImplementation(async () => new Response('{"answer":"Paris"}', init));
-    const registry = new RateLimitRegistry({ maxConcurrency: 1 });
-    onTestFinished(() => registry.dispose());
-    const client = provider({ ...get, transformResponse: 'json.data.answer' });
-    await expect(
-      withCacheNamespace(crypto.randomUUID(), () =>
-        wrapProviderWithRateLimiting(client, registry).callApi('q'),
-      ),
-    ).rejects.toThrow('{"answer":"Paris"} : {"answer":"Paris"} : {"status":200}');
-    expect(fetch).toHaveBeenCalledOnce();
-  });
+  it.each([
+    ['{"answer":"Paris"}', { transformResponse: 'json.data.answer' }, /HTTP 200.*answer/],
+    ['{}', { transformResponse: '(json) => json.data.timeout' }, /HTTP 200.*timeout/],
+    ['network', { transformResponse: 'JSON.parse(text)' }, /HTTP 200.*SyntaxError/],
+    ['{"timeout":0}', { validateStatus: 'status === 201' }, /status 200/],
+  ] as const)(
+    'does not retry a POST after rejecting a 200 reply %s',
+    async (body, config, error) => {
+      const headers = { 'Keep-Alive': 'timeout=5' };
+      vi.mocked(fetch).mockImplementation(async () => new Response(body, { headers }));
+      const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+      onTestFinished(() => registry.dispose());
+      const client = post({ q: '{{prompt}}' }, config);
+      await expect(
+        withCacheNamespace(crypto.randomUUID(), () =>
+          withCacheEnabled(true, () => wrapProviderWithRateLimiting(client, registry).callApi('q')),
+        ),
+      ).rejects.toThrow(error);
+      expect(fetch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([Object.freeze(new Error('timeout')), { message: 'network' }])(
+    'preserves a parser exception without retrying its message ($message)',
+    async (failure) => {
+      const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+      onTestFinished(() => registry.dispose());
+      const sessionParser = () => {
+        throw failure;
+      };
+      const client = post({ q: '{{prompt}}' }, { sessionParser });
+      await expect(
+        withCacheNamespace(crypto.randomUUID(), () =>
+          withCacheEnabled(true, () => wrapProviderWithRateLimiting(client, registry).callApi('q')),
+        ),
+      ).rejects.toBe(failure);
+      expect(fetch).toHaveBeenCalledOnce();
+    },
+  );
 
   it('keeps the original error when the call is cancelled during eviction', async () => {
     const controller = new AbortController();
