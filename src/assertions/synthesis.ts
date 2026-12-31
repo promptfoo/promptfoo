@@ -1,10 +1,10 @@
 import dedent from 'dedent';
 import cliState from '../cliState';
 import logger from '../logger';
+import { answerOnlyConfig, omitChatTools } from '../providers/assertionGeneration';
 import { getDefaultProviders } from '../providers/defaults';
 import { HttpProvider } from '../providers/http';
 import { loadApiProvider } from '../providers/index';
-import { omitChatTools } from '../providers/mcp/chat';
 import { sampleArray, withGenerationProgress } from '../util/generation';
 import invariant from '../util/invariant';
 import { extractJsonObjects } from '../util/json';
@@ -272,6 +272,25 @@ function toolsDisabled(choice: unknown): boolean {
   return choice === 'none' || choice === 'NONE';
 }
 
+function nestedOutputConfig(
+  name: string,
+  config: Record<string, unknown>,
+  changes: Record<string, unknown>,
+  disableCalls: boolean,
+) {
+  // Amazon Nova requires toolConfig.tools whenever the container is present.
+  if (name === 'toolconfig' && 'tools' in changes && changes.tools === undefined) {
+    return undefined;
+  }
+  const updated = { ...config, ...changes };
+  // An own undefined choice masks a top-level denial. Anthropic also needs
+  // its native denial to survive the extra_body spread.
+  if (updated.tool_choice === undefined || (disableCalls && name === 'extrabody')) {
+    delete updated.tool_choice;
+  }
+  return updated;
+}
+
 // Allow multiline Python or None while preserving other request settings.
 function plainTextOverrides(
   config: Record<string, unknown>,
@@ -313,15 +332,10 @@ function plainTextOverrides(
       typeof nested === 'object' &&
       !Array.isArray(nested)
     ) {
-      const changes = plainTextOverrides(nested as Record<string, unknown>, tools);
+      const child = nested as Record<string, unknown>;
+      const changes = plainTextOverrides(child, tools);
       if (Object.keys(changes).length) {
-        const updated = { ...nested, ...changes };
-        // An own undefined choice in passthrough masks a top-level denial.
-        // Anthropic also needs its native denial to survive the extra_body spread.
-        if (updated.tool_choice === undefined || (tools.disableCalls && name === 'extrabody')) {
-          delete updated.tool_choice;
-        }
-        overrides[key] = updated;
+        overrides[key] = nestedOutputConfig(name, child, changes, tools.disableCalls);
       }
     }
   }
@@ -560,8 +574,7 @@ async function generateAssertions(
     newQuestionsPrompt = `${newQuestionsPrompt}\n${instructions}`;
   }
   logger.debug(`Generated questions prompt:\n${newQuestionsPrompt}`);
-  // These parsers need the final answer, even when the provider uses extended thinking.
-  const questionConfig = { showThinking: false };
+  const questionConfig = answerOnlyConfig(providerModel);
   async function requestAnswer(prompt: string, label: string, config: Record<string, unknown>) {
     const { output, finishReason, isRefusal } = await providerModel.callApi(prompt, {
       prompt: { raw: prompt, label, config },

@@ -1,7 +1,16 @@
-import { AzureChatCompletionProvider } from '../azure/chat';
-import { OpenAiChatCompletionProvider } from '../openai/chat';
+import { AzureChatCompletionProvider } from './azure/chat';
+import { OpenAiChatCompletionProvider } from './openai/chat';
+import { OpenAiResponsesProvider } from './openai/responses';
 
-import type { ApiProvider } from '../../types/index';
+import type { ApiProvider } from '../types/index';
+
+// Both synthesis steps parse the final answer. Setting showThinking on a
+// migrated Responses provider selects Chat and loses the response history.
+export function answerOnlyConfig(provider: ApiProvider) {
+  return provider instanceof OpenAiResponsesProvider
+    ? { suppressReasoningOutput: true }
+    : { showThinking: false };
+}
 
 /** Omit tool parameters together for a text-only Chat request. */
 export function omitChatTools(

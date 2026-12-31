@@ -2,6 +2,7 @@ import { SingleBar } from 'cli-progress';
 import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest';
 import { synthesize } from '../../src/assertions/synthesis';
 import { AzureChatCompletionProvider } from '../../src/providers/azure/chat';
+import { getHandlerForModel } from '../../src/providers/bedrock';
 import { getDefaultProviders } from '../../src/providers/defaults';
 import {
   mergeGoogleCompletionOptions,
@@ -10,7 +11,10 @@ import {
 import { HttpProvider } from '../../src/providers/http';
 import { loadApiProvider } from '../../src/providers/index';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
-import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
+import {
+  createOpenAiTextProvider,
+  OpenAiResponsesProvider,
+} from '../../src/providers/openai/responses';
 import { TrueFoundryProvider } from '../../src/providers/truefoundry';
 import { createChatCompletion, createCompletedResponse } from '../factories/literalFixtures';
 import { createMockProvider } from '../factories/provider';
@@ -297,10 +301,57 @@ describe('synthesize', () => {
     expect(provider.config).toBe(config);
   });
 
+  it.each(['amazon.nova-lite-v1:0', 'amazon.nova-2-lite-v1:0'])(
+    'omits the native tool container for %s conversion',
+    async (model) => {
+      const tools = [{ toolSpec: { name: 'lookup', inputSchema: { json: { type: 'object' } } } }];
+      const toolConfig = { tools, toolChoice: { tool: { name: 'lookup' } } };
+      const provider = createMockProvider({ config: { toolConfig } });
+      vi.mocked(loadApiProvider).mockResolvedValue(provider);
+      const payloads: unknown[] = [];
+      provider.callApi.mockImplementation(async (prompt, context) => {
+        const config = { ...provider.config, ...context?.prompt.config };
+        payloads.push(await getHandlerForModel(model).params(config, prompt, [], model));
+        return {
+          output:
+            payloads.length === 1
+              ? '{"questions":[{"label":"Tone","question":"Polite?"}]}'
+              : 'None',
+        };
+      });
+
+      await synthesize(options);
+      expect(payloads[0]).toMatchObject({ toolConfig });
+      expect(payloads[1]).not.toHaveProperty('toolConfig');
+      expect(provider.config).toEqual({ toolConfig });
+    },
+  );
+
   describe('OpenAI tool restrictions', () => {
     const http = mockHttp('OPENAI_');
     aroundEach(withoutCache);
     const questions = '{"questions":[{"label":"Tone","question":"Polite?"}]}';
+
+    it.each([{ previous_response_id: 'resp_123' }, { passthrough: { conversation: 'conv_123' } }])(
+      'retains Responses history on a migrated model with %o',
+      async (history) => {
+        const provider = createOpenAiTextProvider('gpt-4.1', {
+          config: { apiKey: 'test-key', ...history },
+        });
+        vi.mocked(loadApiProvider).mockResolvedValue(provider);
+        http.mockResolvedValueOnce(Response.json(createCompletedResponse(questions)));
+        http.mockResolvedValueOnce(Response.json(createCompletedResponse('None')));
+
+        expect(await synthesize(options)).toEqual([
+          { type: 'pi', metric: 'Tone', value: 'Polite?' },
+        ]);
+        expect(http).toHaveBeenCalledTimes(2);
+        for (const [request] of http.mock.calls) {
+          expect(request.url).toMatch(/\/responses$/);
+          expect(await request.json()).toMatchObject(history.passthrough ?? history);
+        }
+      },
+    );
 
     it('disables hosted tools from a reusable Responses prompt during conversion', async () => {
       const prompt = { id: 'pmpt_example' };
@@ -310,9 +361,13 @@ describe('synthesize', () => {
       });
       vi.mocked(loadApiProvider).mockResolvedValue(provider);
       http.mockResolvedValueOnce(Response.json(createCompletedResponse(questions)));
-      http.mockResolvedValueOnce(Response.json(createCompletedResponse('None')));
+      const conversion = createCompletedResponse('None');
+      const reasoning = { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Notes' }] };
+      http.mockResolvedValueOnce(
+        Response.json({ ...conversion, output: [reasoning, ...conversion.output] }),
+      );
 
-      await synthesize(options);
+      expect(await synthesize(options)).toEqual([{ type: 'pi', metric: 'Tone', value: 'Polite?' }]);
       const [[generate], [convert]] = http.mock.calls;
       expect(await generate.json()).toMatchObject({ prompt, tool_choice: choice });
       expect(await convert.json()).toMatchObject({ prompt, tool_choice: 'none' });
