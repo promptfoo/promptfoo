@@ -99,6 +99,18 @@ describe('local profile extraction', () => {
       ['*NSYNC', 'Azure', 'Windows', 'Yahoo*'],
     ],
     [
+      'nested emphasis with and without a space after the label',
+      [
+        '*Entity:**Ada***',
+        '*Entity: **Ada***',
+        '*Entity:**{{x}}***',
+        '**Entity:**Lin****',
+        '*Entity:* **Kai**',
+        '*Entity:* **{{var}}**',
+      ].join('\n'),
+      ['Ada', 'Ada', 'Lin', 'Kai'],
+    ],
+    [
       'separately emphasized labels and values',
       ['**Entity**:**Azure**', '**Entity**:**{{company}}**', '**Entity:****Acme**'].join('\n'),
       ['Azure', 'Acme'],
