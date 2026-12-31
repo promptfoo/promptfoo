@@ -552,8 +552,8 @@ async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> 
     testSuite = { ...testSuite, providerPromptMap: map };
   }
 
-  const { suite } = await withReplaySources({ suite: testSuite }, () =>
-    runExtensionHook(testSuite.extensions, 'beforeAll', { suite: testSuite }),
+  const { suite } = await withReplaySources({ suite: testSuite }, (context) =>
+    runExtensionHook(testSuite.extensions, 'beforeAll', context),
   );
   if (seededMap) {
     // Hooks may mutate legacy map arrays. Only changed entries override instance filters;
@@ -2574,8 +2574,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     },
   ) {
     if (testSuite.extensions?.length) {
-      const { test } = await withReplaySources({ test: evalStep.test }, () =>
-        runExtensionHook(testSuite.extensions, 'beforeEach', { test: evalStep.test }),
+      const { test } = await withReplaySources({ test: evalStep.test }, (context) =>
+        runExtensionHook(testSuite.extensions, 'beforeEach', context),
       );
       evalStep.test = test;
     }

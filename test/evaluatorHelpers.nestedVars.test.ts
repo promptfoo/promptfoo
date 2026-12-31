@@ -323,6 +323,28 @@ describe('evaluatorHelpers', () => {
       // sibling variables it documents as `otherVars`.
       expect(calls[0][0]).toBe('context.prompt');
     });
+    it('keeps nested script updates visible to later sources and the caller', async () => {
+      readFile.mockResolvedValue('stale');
+      const vars = {
+        context: { setup: 'file:///vars/setup.js', sibling: 'file://old.txt' },
+        note: 'file://old.txt',
+        observed: 'file:///vars/read.js',
+      };
+      mockDynamicModule('/vars/setup.js', (_key: string, _prompt: string, other: typeof vars) => {
+        other.note = 'updated';
+        other.context.sibling = 'changed';
+        return { output: 'done' };
+      });
+      mockDynamicModule('/vars/read.js', (_key: string, _prompt: string, other: typeof vars) => ({
+        output: other.note,
+      }));
+      const prompt = toPrompt('{{ note }} / {{ observed }}');
+      expect(await renderPrompt(prompt, vars)).toBe('updated / updated');
+      expect(vars.note).toBe('updated');
+      expect(vars.context.sibling).toBe('changed');
+      expect(readFile).not.toHaveBeenCalled();
+    });
+
     it('should expose already loaded nested siblings to a nested script', async () => {
       const seen: unknown[] = [];
       mockDynamicModule('/vars/derive.js', (...args: unknown[]) => {
