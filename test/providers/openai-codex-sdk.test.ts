@@ -448,7 +448,10 @@ describe('OpenAICodexSDKProvider', () => {
           command('workspace', 'cat "' + local + '" "' + repo + '"'),
           command('configured', 'cat "' + home + '" ' + system),
           command('profile', 'cat ' + profile),
-          command('quoted', "/bin/bash -lc 'cat .agents/skills/quoted/SKILL.md'"),
+          command(
+            'quoted',
+            "/bin/bash -lc '/etc/codex/skills/foo/run.sh && cat .agents/skills/quoted/SKILL.md'",
+          ),
           command('current-directory', 'cat ./.agents/skills/current/SKILL.md ./' + relative),
           command('repeated', 'echo "`cat ' + relative + '`" "$(cat ' + relative + ')"'),
         ]),
@@ -496,6 +499,7 @@ describe('OpenAICodexSDKProvider', () => {
         answer('ok', undefined, [
           command('unquoted', 'cat /tmp/my codex home/skills/outside/SKILL.md'),
           command('nested', "/bin/bash -lc 'cat /tmp/my codex home/skills/outside/SKILL.md'"),
+          command('punctuation', 'cat "/tmp/my codex home/skills/outside/SKILL.md;"'),
           command('suffix', 'cat "/tmp/my codex home/skills/outside/SKILL.md".bak'),
           command('unclosed', 'cat "/tmp/my codex home/skills/outside/SKILL.md'),
           command('prefixed', 'cat "/backup/tmp/my codex home/skills/outside/SKILL.md"'),

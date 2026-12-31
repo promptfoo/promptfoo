@@ -1,5 +1,7 @@
 import path from 'path';
 
+import { escapeRegExp } from '../../util/text';
+
 import type { SkillCallEntry } from '../../types/index';
 
 export interface CodexSkillPathCandidate {
@@ -56,25 +58,17 @@ export function extractCodexSkillPathCandidates(
 ): CodexSkillPathCandidate[] {
   const matches = new Map<string, CodexSkillPathCandidate>();
 
-  // A quoted skill path can contain whitespace. Keep scanning inside quoted
-  // shell commands (bash -lc 'cat "..."') and never join separate arguments.
-  const command = text.replace(/\\/g, '/');
-  const words = /\S+/g;
-  for (let match = words.exec(command); match; match = words.exec(command)) {
-    const start = match.index;
-    const quote = command[start];
-    if (
-      (quote === '"' || quote === "'") &&
-      skillRootPrefixes.some((root) => command.startsWith(`${root}/skills/`, start + 1))
-    ) {
-      const end = command.indexOf(quote, start + 1);
-      if (end >= words.lastIndex) {
-        // Include the rest of the word so "SKILL.md".bak cannot match.
-        words.lastIndex = end;
-        words.exec(command);
-      }
-    }
-    const token = command.slice(start, words.lastIndex).replace(/^[`"'([{<]+|[`"',;:)\]}>]+$/g, '');
+  // Keep only complete, quoted paths together. Matching a whole shell command
+  // as one quoted string would miss paths nested inside bash -lc 'cat "..."'.
+  const spacedRoots = skillRootPrefixes.filter((root) => /\s/.test(root)).map(escapeRegExp);
+  const words = spacedRoots.length
+    ? new RegExp(
+        String.raw`(["'])(?:${spacedRoots.join('|')})/skills/[^/\s"']+/SKILL\.md\1\S*|\S+`,
+        'g',
+      )
+    : /\S+/g;
+  for (const [raw] of text.replace(/\\/g, '/').matchAll(words)) {
+    const token = raw.replace(/^[`"'([{<]+|[`"',;:)\]}>]+$/g, '');
     const skill = token.match(/^(.*)\/skills\/([A-Za-z0-9._:-]+)\/SKILL\.md$/);
     if (!skill) {
       continue;
