@@ -594,24 +594,20 @@ function requiredElementPaths(value: unknown): string[] | undefined {
   if (value == null) {
     return undefined;
   }
-  let paths: unknown[];
   if (typeof value === 'string') {
-    paths = value.split(',');
-  } else if (Array.isArray(value)) {
-    paths = value;
-  } else if (typeof value === 'object' && Object.keys(value).length === 0) {
-    return undefined;
-  } else if (
-    typeof value === 'object' &&
-    'requiredElements' in value &&
-    Array.isArray(value.requiredElements)
-  ) {
-    paths = value.requiredElements;
-  } else {
+    value = value.split(',');
+  } else if (typeof value === 'object' && !Array.isArray(value)) {
+    if (Object.keys(value).length === 0) {
+      return undefined;
+    }
+    value = 'requiredElements' in value ? value.requiredElements : undefined;
+  }
+  if (!Array.isArray(value)) {
     throw new Error('xml assertion must contain a string, array value, or no value');
   }
 
-  return paths.map((element) => {
+  // Array.from also validates empty slots in lists returned by scripts.
+  return Array.from(value, (element: unknown) => {
     // Older lists can contain numeric entries. Avoid coercing arbitrary objects.
     const path =
       typeof element === 'string' || Number.isFinite(element) ? String(element).trim() : '';
