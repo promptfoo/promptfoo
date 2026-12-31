@@ -1803,21 +1803,16 @@ export default class Eval {
     const newEvalId = await db.transaction(async (tx) => {
       // List queries omit embedded results and a saved table can change after load.
       // Use the same snapshot as the result rows. Keep normalized metadata verbatim.
-      let results: object;
-      if (this.persisted) {
-        const row = await tx
-          .select({ raw: sql<string>`${evalsTable.results}` })
-          .from(evalsTable)
-          .where(eq(evalsTable.id, this.id))
-          .get();
-        invariant(row, 'Source evaluation no longer exists');
-        const saved = copySavedResults(row.raw);
-        results = sql`${saved.results}`;
-        copiedCount = saved.count;
-      } else {
-        results = structuredClone(this.oldResults ?? {});
-        copiedCount = unlinkLegacyTraces(results);
-      }
+      const snapshot = this.persisted
+        ? await tx
+            .select({ raw: sql<string>`${evalsTable.results}` })
+            .from(evalsTable)
+            .where(eq(evalsTable.id, this.id))
+            .get()
+        : { raw: JSON.stringify(this.oldResults ?? {}) };
+      invariant(snapshot, 'Source evaluation no longer exists');
+      const saved = copySavedResults(snapshot.raw);
+      copiedCount = saved.count;
 
       // Create the new eval record first
       const id = await insertEval(tx, {
@@ -1826,7 +1821,7 @@ export default class Eval {
         description: copyDescription,
         config: sanitizeTracingConfigForPersistence(newConfig),
         // The parent row stores the entire legacy summary, or duration metadata for newer runs.
-        results,
+        results: sql`${saved.results}`,
         prompts: newPrompts,
         vars: newVars,
         runtimeOptions: sanitizeRuntimeOptions(this.runtimeOptions),

@@ -29,6 +29,7 @@ import { oldStyleEval } from '../factories/data/eval/database_records';
 import {
   createCompletedPrompt,
   createEvaluateResult,
+  createEvaluateSummaryV2,
   createPromptMetrics,
 } from '../factories/eval';
 import EvalFactory from '../factories/evalFactory';
@@ -634,6 +635,22 @@ describe('evaluator', () => {
 
       expect(copied.oldResults).toEqual(original);
       expect(result.traceId).toBe('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+    });
+
+    it('unlinks deep in-memory results without recursively cloning provider output', async () => {
+      const nested = '['.repeat(4000) + '"answer"' + ']'.repeat(4000);
+      const result = createEvaluateResult({
+        response: { output: JSON.parse(nested) },
+        traceId: 'old',
+      });
+      const memory = new Eval({}, { persisted: false });
+      memory.oldResults = createEvaluateSummaryV2({ results: [result] });
+
+      const copied = await memory.copy();
+      const saved = copied.oldResults!.results[0];
+      expect(JSON.stringify(saved.response?.output)).toBe(nested);
+      expect(saved).not.toHaveProperty('traceId');
+      expect(result.traceId).toBe('old');
     });
 
     it('keeps normalized duration data and unknown JSON values intact', async () => {
