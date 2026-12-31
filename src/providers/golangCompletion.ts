@@ -137,6 +137,13 @@ async function getScriptCacheKey(
   for (const file of files.sort()) {
     const filename = path.join(moduleRoot, file);
     const content = filename === target[0] ? script : await fs.readFile(filename, { signal });
+    // With CGO_ENABLED unset, Go selects cgo builds by compiler availability.
+    if (
+      content.includes('cgo') &&
+      /\/\/[ \t]*(?:go:build|\+build)[ \t]+.*\bcgo\b/.test(content.toString())
+    ) {
+      return undefined;
+    }
     sources.push([file, sha256(content)]);
   }
   return `golang:${sha256(JSON.stringify(sources))}:${sha256(json)}`;

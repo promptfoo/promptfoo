@@ -350,6 +350,15 @@ describe('GolangProvider', () => {
     expect(write).not.toHaveBeenCalled();
   });
 
+  it('avoids caching sources selected by C compiler availability', async () => {
+    await fs.writeFile(path.join(directory, 'fallback.go'), '//go:build !cgo\n\npackage main');
+    const read = vi.spyOn(getCache(), 'get');
+    const write = vi.spyOn(getCache(), 'set');
+    await provider.callApi('hello');
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it('invalidates results after a module dependency changes', async () => {
     const helper = path.join(directory, 'helpers', 'reply.go');
     await fs.mkdir(path.dirname(helper));
