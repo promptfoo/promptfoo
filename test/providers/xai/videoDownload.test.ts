@@ -1,6 +1,7 @@
 import { MockAgent } from 'undici';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cloudConfig } from '../../../src/globalConfig/cloud';
+import logger from '../../../src/logger';
 import { XAIVideoProvider } from '../../../src/providers/xai/video';
 import { resetMediaStorage } from '../../../src/storage';
 import * as config from '../../../src/util/config/manage';
@@ -89,6 +90,23 @@ it.each([api, cdn])(
       null,
       null,
     ]);
+  },
+);
+
+it.each([false, true])(
+  'rejects URL credentials before dispatch (redirect: %s)',
+  async (redirect) => {
+    const origin = 'https://user:secret@vidgen.x.ai';
+    if (redirect) {
+      reply(api, 0, origin + '/1');
+    }
+    reply(cdn, redirect ? 1 : 0);
+    const debug = vi.spyOn(logger, 'debug');
+    expect((await download(redirect ? api : origin)).error).toContain(
+      'must not contain credentials',
+    );
+    expect(seen).toHaveLength(redirect ? 1 : 0);
+    expect(debug).not.toHaveBeenCalledWith(expect.stringContaining('user:secret'));
   },
 );
 

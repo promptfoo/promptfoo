@@ -655,6 +655,10 @@ export class XAIVideoProvider implements ApiProvider {
       if (current.protocol !== 'https:' && current.protocol !== 'http:') {
         throw new Error('Unsupported video download protocol');
       }
+      // fetchWithProxy turns URL credentials into a Basic auth header.
+      if (current.username || current.password) {
+        throw new Error('Video download URL must not contain credentials');
+      }
       authenticated &&= current.origin === apiOrigin;
       const controller = new AbortController();
       const response = await fetchWithProxy(current.href, {
@@ -870,7 +874,6 @@ export class XAIVideoProvider implements ApiProvider {
     const actualDuration = videoDuration ?? duration;
 
     // Step 3: Download and store video
-    logger.debug(`[${PROVIDER_NAME}] Downloading video from ${completedVideoUrl}`);
     const { storageKey, error: downloadError } = await this.downloadAndStoreVideo(
       completedVideoUrl,
       cacheKey,
