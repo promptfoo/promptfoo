@@ -11,6 +11,7 @@
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { requestsComparisonJson } from './cliOutput';
 import { requestsStructuredCodeScanOutput } from './codeScan/util/structuredOutputDetect';
 
 type NodeEngineComparatorOperator = '=' | '>' | '>=' | '<' | '<=';
@@ -163,6 +164,8 @@ if (invokedAsCli && requestsStructuredCodeScanOutput(process.argv.slice(2))) {
   // Reserve stdout for the SARIF/JSON payload: quiet the logger and route
   // whatever it still emits to stderr so it cannot corrupt that payload.
   Object.assign(process.env, { LOG_LEVEL: 'error', PROMPTFOO_LOG_TO_STDERR: 'true' });
+} else if ((invokedAsCli || import.meta.main) && requestsComparisonJson(process.argv.slice(2))) {
+  Object.assign(process.env, { PROMPTFOO_LOG_TO_STDERR: 'true' });
 }
 
 // Update argv[1] so isMainModule() in main.ts correctly detects CLI execution.

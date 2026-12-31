@@ -18,7 +18,12 @@ if (minimum.patch) {
   unsupported.push(`v${minimum.major}.${minimum.minor - 1}.0`);
 }
 
-function launch(entry: string, version: string, args: string[] = [], runtime?: 'Bun' | 'Deno') {
+function launch(
+  entry: string | string[],
+  version: string,
+  args: string[] = [],
+  runtime?: 'Bun' | 'Deno',
+) {
   // Capture the settings at the import boundary. The logger reads them during module evaluation.
   const preload = `
     import { registerHooks } from 'node:module';
@@ -35,9 +40,10 @@ function launch(entry: string, version: string, args: string[] = [], runtime?: '
     });
   `;
   const hook = `data:text/javascript,${encodeURIComponent(preload)}`;
+  const script = typeof entry === 'string' ? [path.join(src, entry)] : entry;
   const result = spawnSync(
     process.execPath,
-    ['--import', 'tsx', '--import', hook, path.join(src, entry), ...args],
+    ['--import', 'tsx', '--import', hook, ...script, ...args],
     {
       encoding: 'utf8',
       env: { ...process.env, ...spoofedNodeVersionEnv(version), LOG_LEVEL: 'debug' },
@@ -105,6 +111,29 @@ it.each(launchers)(
     expect(JSON.parse(stdout)).toEqual([path.join(src, cli), 'error', 'true']);
   },
 );
+
+it('preserves host logging when the shipped launcher is imported', () => {
+  const entry = pathToFileURL(path.join(src, shipped)).href;
+  const { status, stdout, stderr } = launch(
+    ['--input-type=module', '-e', `await import(${JSON.stringify(entry)})`, 'host.mjs'],
+    `v${minimum.version}`,
+    ['compare', 'a.json', 'b.json', '--json'],
+  );
+  expect(status, stderr).toBe(0);
+  expect(JSON.parse(stdout)).toEqual([path.join(src, 'main.js'), 'debug', null]);
+});
+
+it.each(launchers)('%s keeps verbose comparison logs off stdout', (entry, cli) => {
+  const { status, stdout, stderr } = launch(entry, `v${minimum.version}`, [
+    '--verbose',
+    'compare',
+    'a.json',
+    'b.json',
+    '--json',
+  ]);
+  expect(status, stderr).toBe(0);
+  expect(JSON.parse(stdout)).toEqual([path.join(src, cli), 'debug', 'true']);
+});
 
 it.each(launchers)(
   '%s preserves ordinary logging and accepts a Node.js build suffix',

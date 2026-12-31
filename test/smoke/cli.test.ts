@@ -196,6 +196,25 @@ describe('CLI Smoke Tests', () => {
       expect(stdout).toContain('--no-cache');
     });
 
+    it('keeps comparison JSON on stdout with verbose logging', () => {
+      const dir = fs.mkdtempSync(path.join(__dirname, '.temp-output-'));
+      try {
+        const file = path.join(dir, 'empty.json');
+        fs.writeFileSync(file, JSON.stringify({ results: { version: 3, results: [] } }));
+        const { exitCode, stdout, stderr } = runEntrypoint([
+          'compare',
+          file,
+          file,
+          '--json',
+          '--verbose',
+        ]);
+        expect(exitCode, stderr).toBe(0);
+        expect(JSON.parse(stdout).gradedOnBoth).toBe(0);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     it('1.1.4 - handles unknown command gracefully', () => {
       const { stderr, exitCode } = runCli(['unknowncommand123']);
 

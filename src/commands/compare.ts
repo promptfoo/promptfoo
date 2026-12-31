@@ -14,7 +14,20 @@ export function compareCommand(
     .action(async (a: string, b: string, { json }: { json?: boolean }) => {
       try {
         const comparison = await compareEvals(a, b);
-        logger.info(json ? JSON.stringify(comparison, null, 2) : renderComparison(comparison));
+        if (json) {
+          // Finish writing before the CLI starts its shutdown timer.
+          await new Promise<void>((resolve, reject) => {
+            process.stdout.write(JSON.stringify(comparison, null, 2) + '\n', 'utf8', (error) => {
+              if (error) {
+                reject(error);
+              } else {
+                resolve();
+              }
+            });
+          });
+        } else {
+          logger.info(renderComparison(comparison));
+        }
       } catch (error) {
         logger.error(`Failed to compare evals: ${error instanceof Error ? error.message : error}`);
         process.exitCode = 1;

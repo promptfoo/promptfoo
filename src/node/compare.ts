@@ -185,12 +185,17 @@ function formatRate(pass: number, graded: number): string {
   return graded === 0 ? '-' : `${((100 * pass) / graded).toFixed(1)}% (${pass}/${graded})`;
 }
 
+// File and provider labels must stay on one line and cannot control the terminal.
+function display(value: unknown) {
+  return String(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ');
+}
+
 export function renderComparison(comparison: EvalComparison): string {
   const { a, b, changes } = comparison;
   const line = (measure: string, format: (side: CompareSide) => string) => ({
     Measure: measure,
-    [`A: ${a.name}`]: format(a),
-    [`B: ${b.name}`]: format(b),
+    [`A: ${display(a.name)}`]: format(a),
+    [`B: ${display(b.name)}`]: format(b),
   });
   const table = [
     line('pass rate', (side) => formatRate(side.pass, comparison.gradedOnBoth)),
@@ -201,7 +206,7 @@ export function renderComparison(comparison: EvalComparison): string {
   ];
   for (const name of Object.keys(a.byProvider).sort()) {
     table.push(
-      line(`  ${name}`, (side) => {
+      line(`  ${display(name)}`, (side) => {
         const { pass, graded } = side.byProvider[name];
         return formatRate(pass, graded);
       }),
@@ -220,16 +225,16 @@ export function renderComparison(comparison: EvalComparison): string {
     `${changes.length} changed outcome${changes.length === 1 ? '' : 's'} (A → B):`,
     ...changes.map((change) => {
       const arrow = change.b === 'pass' ? chalk.green('fail → pass') : chalk.red('pass → fail');
-      const prompt = multiplePrompts ? ` prompt ${change.promptIdx}` : '';
-      return `  ${arrow}  ${change.provider}${prompt}  ${change.test}`;
+      const prompt = multiplePrompts ? ` prompt ${display(change.promptIdx)}` : '';
+      return `  ${arrow}  ${display(change.provider)}${prompt}  ${display(change.test)}`;
     }),
   ];
   return lines.join('\n');
 }
 
 async function loadSummary(ref: string) {
-  if (ref.endsWith('.json')) {
-    return readOutput(ref).results;
+  if (ref.toLowerCase().endsWith('.json')) {
+    return readOutput(ref)?.results;
   }
   const eval_ = ref === 'latest' ? await Eval.latest() : await Eval.findById(ref);
   if (!eval_) {
@@ -240,6 +245,12 @@ async function loadSummary(ref: string) {
 
 async function loadComparisonInput(name: string): Promise<ComparisonInput> {
   const summary = await loadSummary(name);
+  if (
+    !Array.isArray(summary?.results) ||
+    summary.results.some((row) => typeof row?.success !== 'boolean' || !Number.isFinite(row.score))
+  ) {
+    throw new Error(`Invalid eval results in ${name}`);
+  }
   const prompts = 'table' in summary ? summary.table.head.prompts : summary.prompts;
   return { name, results: summary.results, prompts };
 }

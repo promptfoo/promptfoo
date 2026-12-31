@@ -10,6 +10,7 @@ import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { compareResults, renderComparison } from '../../src/node/compare';
 import { ResultFailureReason } from '../../src/types/index';
+import { oldStyleEval } from '../factories/data/eval/database_records';
 import { createEvaluateResult } from '../factories/eval';
 
 import type { EvaluateResult } from '../../src/types/index';
@@ -236,6 +237,17 @@ describe('renderComparison edge cases', () => {
     expect(text).toContain('0 changed outcomes (A → B):');
   });
 
+  it('keeps terminal controls and fabricated lines out of comparison output', () => {
+    const name = 'quiz\x1b[2J\n  fail → pass  fake';
+    const comparison = compare([result(name, 'p\r', 'pass')], [result(name, 'p\r', 'fail')]);
+    comparison.a.name = 'a\x1b[2J';
+    const text = renderComparison(comparison);
+    expect(text).not.toContain('\x1b[2J');
+    expect(text).not.toContain('\r');
+    expect(text).not.toContain('\n  fail → pass');
+    expect(comparison.changes[0].test).toBe(name);
+  });
+
   it('names the prompt when the evals have several', () => {
     const text = renderComparison(
       compare(
@@ -273,8 +285,23 @@ describe('compare command', () => {
   }
 
   async function compareJson(a: string, b: string) {
-    await run(a, b, '--json');
-    return JSON.parse(vi.mocked(logger.info).mock.calls[0][0] as string);
+    let flushed = false;
+    const stdout = vi
+      .spyOn(process.stdout, 'write')
+      .mockImplementation((_chunk, _encoding, done) => {
+        setImmediate(() => {
+          flushed = true;
+          done?.();
+        });
+        return false;
+      });
+    try {
+      await run(a, b, '--json');
+      expect(flushed).toBe(true);
+      return JSON.parse(stdout.mock.calls.map(([chunk]) => chunk).join(''));
+    } finally {
+      stdout.mockRestore();
+    }
   }
 
   function writeResultsFile(name: string, results: EvaluateResult[], header = {}) {
@@ -297,7 +324,7 @@ describe('compare command', () => {
   }
 
   it('prints a comparison in JSON or plain text without failing on a regression', async () => {
-    const a = writeResultsFile('a.json', [result('t1', 'p', 'pass')]);
+    const a = writeResultsFile('first run.JSON', [result('t1', 'p', 'pass')]);
     const b = writeResultsFile('b.json', [result('t1', 'p', 'fail')]);
 
     const output = await compareJson(a, b);
@@ -349,6 +376,23 @@ describe('compare command', () => {
     expect(output.changes).toEqual([
       { test: 't1', provider: 'p', promptIdx: 0, a: 'pass', b: 'fail' },
     ]);
+  });
+
+  it('reads legacy JSON with graded rows that predate prompt and test indices', async () => {
+    const file = path.join(tempDir, 'legacy.json');
+    fs.writeFileSync(file, JSON.stringify(oldStyleEval()));
+
+    expect(await compareJson(file, file)).toMatchObject({ gradedOnBoth: 2, changes: [] });
+  });
+
+  it('rejects a malformed row instead of counting it as graded', async () => {
+    const file = path.join(tempDir, 'broken.json');
+    fs.writeFileSync(file, JSON.stringify({ results: { version: 3, results: [{}] } }));
+
+    await run(file, file, '--json');
+
+    expect(process.exitCode).toBe(1);
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Invalid eval results'));
   });
 
   it('fails when an eval does not exist', async () => {
