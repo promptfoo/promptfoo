@@ -8455,7 +8455,9 @@ function nestedCopyEntryIndexes(
           // entry already occurring there has claimed its one
           // redundant occurrence, so the same entry under a wrapper
           // a scorer appended is a genuine repeat, not a second
-          // copy summaries may also skip.
+          // copy summaries may also skip. The one exception is
+          // a nested occurrence beside its genuine original,
+          // handled where repeats are decided below.
           seenCopies.set(resolved, { list: scoringComponents, index });
         }
         rootSeenCopies.add(resolved);
@@ -8551,6 +8553,7 @@ function nestedCopyEntryIndexes(
       // tree is garbage-collection work with no verdict in it.
       let repeatIndexes: Set<number> | undefined;
       let candidateIndexesInList: Set<number> | undefined;
+      let genuineSurrogates: Set<GradingResult> | undefined;
       const childContext = childAssertionContext(node, inheritedContext);
       // A recognized copy needs its roles recorded wherever the list
       // now sits, including under a fresh wrapper a scorer returned
@@ -8617,8 +8620,39 @@ function nestedCopyEntryIndexes(
             // beside it. Within one list a second occurrence at a
             // different index is still a genuine repeat, and a copy
             // in a fresh list after any earlier claim is genuine.
+            // A nested copy beside its genuine original is
+            // supported there even when an unskipped root
+            // occurrence of the same copy claimed the
+            // allowance first: reserving it for the root left
+            // the redundant nested occurrence scoring beside
+            // the original. An orphaned nested copy with no
+            // original beside it stays a genuine repeat.
+            // Keyed once per list: scanning the list for every
+            // copy candidate is quadratic on a wide list.
+            if (
+              seen !== undefined &&
+              seen.list === scoringComponents &&
+              components !== scoringComponents &&
+              !genuineSurrogates
+            ) {
+              genuineSurrogates = new Set();
+              for (const entry of components) {
+                if (entry && typeof entry === 'object') {
+                  const entryResolved = resolveIdentity(entry);
+                  if (!flattenedCopyOriginals.has(entryResolved)) {
+                    genuineSurrogates.add(entryCanonicalSurrogate(entryResolved));
+                  }
+                }
+              }
+            }
+            const supportedBesideOriginal =
+              seen !== undefined &&
+              seen.list === scoringComponents &&
+              components !== scoringComponents &&
+              (genuineSurrogates?.has(entryCanonicalSurrogate(resolved)) ?? false);
             const repeat =
               seen !== undefined &&
+              !supportedBesideOriginal &&
               (seen.list === components
                 ? seen.index !== index
                 : !isWholeListRepeatCached(components));

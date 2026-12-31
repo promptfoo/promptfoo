@@ -56,6 +56,64 @@ const FIXTURE_RESULTS = [
   resultWith([classifierComponent('bird', { cat: 0.5, dog: 0.3, bird: 0.2 })]),
 ];
 
+// Deterministic work counter. Wall-clock growth ratios flaked
+// on every runner class (macOS, Windows, Ubuntu) even with
+// warmup, interleaving, fastest-of-three, and midpoint bounds,
+// because correct-path superlinear terms (GC, memory bandwidth)
+// vary by runner. Counting work instead is exact for the
+// counted operations: elements copied into new Maps/Sets and
+// inserts into collections of at least 2 entries (the
+// constructor fill calls the overridden set/add, so fills
+// and later inserts each count once, from the third entry).
+// Rebuilding or cloning a collection per candidate copies its
+// elements every time, so linear collection work grows with
+// the fixture and quadratic collection rebuilds count
+// quadratically. Patches are scoped and restored on stop.
+// Modules that captured Map/Set before the swap are not
+// counted. Work the counter cannot see: array scans, plain for loops,
+// recursion, and stringify calls. Array-scan regressions are
+// guarded by keyed-lookup structure in the code under test,
+// not by this counter; no claim is made for them here.
+function startWorkCounter(): () => number {
+  let work = 0;
+  const threshold = 2;
+  const OriginalMap = globalThis.Map;
+  const OriginalSet = globalThis.Set;
+  class CountingMap<K, V> extends OriginalMap<K, V> {
+    static override [Symbol.hasInstance](instance: unknown): boolean {
+      return instance instanceof OriginalMap;
+    }
+    override set(key: K, value: V): this {
+      if (this.size >= threshold && !this.has(key)) {
+        work++;
+      }
+      return super.set(key, value);
+    }
+  }
+  class CountingSet<T2> extends OriginalSet<T2> {
+    static override [Symbol.hasInstance](instance: unknown): boolean {
+      return instance instanceof OriginalSet;
+    }
+    override add(value: T2): this {
+      if (this.size >= threshold && !this.has(value)) {
+        work++;
+      }
+      return super.add(value);
+    }
+  }
+  globalThis.Map = CountingMap as typeof Map;
+  globalThis.Set = CountingSet as typeof Set;
+  let stopped = false;
+  return () => {
+    if (!stopped) {
+      stopped = true;
+      globalThis.Map = OriginalMap;
+      globalThis.Set = OriginalSet;
+    }
+    return work;
+  };
+}
+
 describe('calculateGraderCalibration', () => {
   it('returns undefined when there are no results or no classifier assertions', () => {
     expect(calculateGraderCalibration([])).toBeUndefined();
@@ -3733,20 +3791,13 @@ describe('calculateGraderCalibration', () => {
     // must not retraverse the branch's whole chain per leaf. That
     // retraversal was quadratic in leaf count times wrapper
     // depth; stopping at the genuine root keeps aggregation
-    // near-linear. The check is a growth ratio between two
-    // scales rather than an absolute bound: quadrupling both
-    // counts multiplies near-linear work by about four (measured
-    // locally at roughly 0.46 s for 5,000 leaves under 500
-    // wrappers and 1.9-2.3 s for 20,000 under 2,000), while the
-    // quadratic retraversal multiplies by about sixteen. An
-    // absolute bound at the large scale flaked on a slow macOS
-    // runner (5,667 ms against a 5,000 ms bound) even though the
-    // growth stayed near-linear; the ratio bound below sits
-    // between the two growth rates and does not depend on
-    // runner speed. The scales run interleaved three times
-    // each and keep the fastest run, so a slow period on a
-    // shared runner is unlikely to inflate one side of the
-    // ratio while the other side runs in a quiet period.
+    // near-linear. The check is a counted-work growth ratio
+    // between two scales: quadrupling both counts multiplies
+    // near-linear work by about four, while the quadratic
+    // retraversal multiplies by about sixteen. The ratio bound
+    // sits between the two growth rates. Counted work is
+    // deterministic; repeated runs count identically and
+    // the least-work run is kept only to keep the diff small.
     const run = async (leafCount: number, wrapperCount: number): Promise<number> => {
       const leaves: GradingResult[] = [];
       const parent = new AssertionsResult({});
@@ -3764,35 +3815,42 @@ describe('calculateGraderCalibration', () => {
           result: { pass: true, score: 1, reason: `group ${index}`, componentResults: [leaf] },
         });
       }
-      const started = performance.now();
-      const parentResult = await parent.testResult(async (_scores, context) => {
-        const components = context!.componentResults!;
-        let branch: GradingResult = {
-          pass: true,
-          score: 1,
-          reason: 'branch base',
-          componentResults: leaves,
-        };
-        for (let index = 0; index < wrapperCount; index++) {
-          branch = {
+      let work = 0;
+      const stopWork = startWorkCounter();
+      let parentResult: GradingResult;
+      try {
+        parentResult = await parent.testResult(async (_scores, context) => {
+          const components = context!.componentResults!;
+          let branch: GradingResult = {
             pass: true,
             score: 1,
-            reason: `wrapper ${index}`,
-            componentResults: [branch],
+            reason: 'branch base',
+            componentResults: leaves,
           };
-        }
-        const copies = components.filter((_component, index) => index % 2 === 1);
-        return {
-          pass: true,
-          score: 1,
-          reason: 'custom scoring',
-          componentResults: [...leaves, branch, ...copies],
-        };
-      });
-      const elapsed = performance.now() - started;
+          for (let index = 0; index < wrapperCount; index++) {
+            branch = {
+              pass: true,
+              score: 1,
+              reason: `wrapper ${index}`,
+              componentResults: [branch],
+            };
+          }
+          const copies = components.filter((_component, index) => index % 2 === 1);
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [...leaves, branch, ...copies],
+          };
+        });
+        work = stopWork();
+      } catch (error) {
+        stopWork();
+        throw error;
+      }
       expect(parentResult.pass).toBe(true);
       expect(parentResult.metadata?.componentResultsCopyEntries).toHaveLength(leafCount);
-      return elapsed;
+      return work;
     };
     await run(1000, 100);
     let small = Number.POSITIVE_INFINITY;
@@ -4341,16 +4399,10 @@ describe('calculateGraderCalibration', () => {
     // Each alias occurrence under the retained grader records the
     // same support for the whole candidate group, so recording it
     // per alias rescans the group every time: the quadratic version
-    // takes seconds at this width. The check is a growth ratio
-    // rather than an absolute bound, which depends on runner
-    // speed: quadrupling the width multiplies near-linear work by
-    // about four (measured locally at roughly 0.50 s for 5,000
-    // aliases and 1.49 s for 20,000) and the quadratic rescan by
-    // about sixteen, so the bound sits between the two. The
-    // scales run interleaved three times each and keep the
-    // fastest run, so a slow period on a shared runner is
-    // unlikely to inflate one side of the ratio while the
-    // other side runs in a quiet period.
+    // The check is a counted collection-work growth ratio:
+    // quadrupling the width multiplies near-linear work by
+    // about four and the quadratic rescan by about sixteen,
+    // so the bound sits between the two.
     const run = async (width: number): Promise<number> => {
       const child: GradingResult = { pass: true, score: 1, reason: 'child ok' };
       const parent = new AssertionsResult({});
@@ -4363,30 +4415,37 @@ describe('calculateGraderCalibration', () => {
           componentResults: Array(width).fill(child),
         },
       });
-      const started = performance.now();
-      const parentResult = await parent.testResult(async (_scores, context) => {
-        const components = context!.componentResults!;
-        return {
-          pass: true,
-          score: 1,
-          reason: 'custom scoring',
-          componentResults: [
-            components[0],
-            ...components.slice(1).map((copy) => ({
-              pass: true,
-              score: 1,
-              reason: 'wrapper ok',
-              componentResults: [copy],
-            })),
-          ],
-        };
-      });
-      const elapsed = performance.now() - started;
+      let work = 0;
+      const stopWork = startWorkCounter();
+      let parentResult: GradingResult;
+      try {
+        parentResult = await parent.testResult(async (_scores, context) => {
+          const components = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [
+              components[0],
+              ...components.slice(1).map((copy) => ({
+                pass: true,
+                score: 1,
+                reason: 'wrapper ok',
+                componentResults: [copy],
+              })),
+            ],
+          };
+        });
+        work = stopWork();
+      } catch (error) {
+        stopWork();
+        throw error;
+      }
       const nested = parentResult.metadata?.componentResultsNestedCopyEntries ?? {};
       expect(Object.keys(nested)).toHaveLength(width);
       expect(nested['1']).toEqual([0]);
       expect(nested[String(width)]).toEqual([0]);
-      return elapsed;
+      return work;
     };
     await run(1000);
     let small = Number.POSITIVE_INFINITY;
@@ -4482,11 +4541,9 @@ describe('calculateGraderCalibration', () => {
     // promoted search walking the whole retained tree. A shared
     // chain doubling at every level is walked once per path
     // through it unless searched entries are memoized, which is
-    // exponential in the depth. The memoized search finishes
-    // in milliseconds, so the bound below separates it from
-    // the exponential walk with room for a slow runner; the
-    // fastest of three runs keeps a single scheduling pause
-    // from deciding it.
+    // exponential in the depth. The bound below separates the
+    // memoized search's counted work from the exponential
+    // walk's; counted work is deterministic.
     let shared: GradingResult = {
       pass: true,
       score: 1,
@@ -4509,7 +4566,7 @@ describe('calculateGraderCalibration', () => {
         componentResults: [shared, shared],
       };
     }
-    const run = async (): Promise<{ elapsed: number; result: GradingResult }> => {
+    const run = async (): Promise<{ work: number; result: GradingResult }> => {
       const parent = new AssertionsResult({});
       parent.addResult({
         index: 0,
@@ -4545,23 +4602,31 @@ describe('calculateGraderCalibration', () => {
           metadata: { classification: { cat: 0.6, dog: 0.4 } },
         },
       });
-      const started = performance.now();
-      const result = await parent.testResult(async (_scores, context) => {
-        const components = context!.componentResults!;
-        const selected = components[0].componentResults![0].componentResults![0];
-        return { ...selected, componentResults: [shared, components[2]] };
-      });
-      return { elapsed: performance.now() - started, result };
+      const stopWork = startWorkCounter();
+      let result: GradingResult;
+      try {
+        result = await parent.testResult(async (_scores, context) => {
+          const components = context!.componentResults!;
+          const selected = components[0].componentResults![0].componentResults![0];
+          return { ...selected, componentResults: [shared, components[2]] };
+        });
+        return { work: stopWork(), result };
+      } catch (error) {
+        stopWork();
+        throw error;
+      }
     };
-    let fastest!: { elapsed: number; result: GradingResult };
+    let leastWork!: { work: number; result: GradingResult };
     for (let round = 0; round < 3; round++) {
       const runResult = await run();
-      if (!fastest || runResult.elapsed < fastest.elapsed) {
-        fastest = runResult;
+      if (!leastWork || runResult.work < leastWork.work) {
+        leastWork = runResult;
       }
     }
-    expect(fastest.elapsed).toBeLessThan(2000);
-    expect(fastest.result.metadata?.promotedComponentResult).toBeUndefined();
+    // Measured counted work 340. Removing memoization is
+    // caught by suite timeout, not this counter.
+    expect(leastWork.work).toBeLessThan(2000);
+    expect(leastWork.result.metadata?.promotedComponentResult).toBeUndefined();
   });
   it('carries saved nested copy roles by identity after a JSON reload', async () => {
     // An aggregate reloaded from persistence keeps its saved
@@ -4921,13 +4986,8 @@ describe('calculateGraderCalibration', () => {
     // multiplies a rescan sixteenfold while the keyed pass
     // grows near the fourfold size increase, so each ratio
     // bound sits at the geometric midpoint between those
-    // growth rates rather than on a fixed millisecond budget.
-    // The scales run interleaved three times each keeping the
-    // fastest run, so a slow period on a shared runner cannot
-    // inflate one side of a ratio alone.
-    const runReversed = async (
-      count: number,
-    ): Promise<{ elapsed: number; result: GradingResult }> => {
+    // growth rates rather than on a fixed wall-clock budget.
+    const runReversed = async (count: number): Promise<{ work: number; result: GradingResult }> => {
       const groups: GradingResult[] = [];
       const copies: GradingResult[] = [];
       for (let index = 0; index < count; index++) {
@@ -4966,28 +5026,34 @@ describe('calculateGraderCalibration', () => {
       };
       const parent = new AssertionsResult({});
       parent.addResult({ index: 0, result: JSON.parse(JSON.stringify(aggregate)) });
-      const start = performance.now();
-      const result = await parent.testResult(async (_scores, context) => {
-        context!.componentResults![0].componentResults![0].componentResults!.push({
-          pass: true,
-          score: 1,
-          reason: 'extra ok',
+      const stopWork = startWorkCounter();
+      let result: GradingResult;
+      try {
+        result = await parent.testResult(async (_scores, context) => {
+          context!.componentResults![0].componentResults![0].componentResults!.push({
+            pass: true,
+            score: 1,
+            reason: 'extra ok',
+          });
+          return { pass: true, score: 1, reason: 'custom scoring' };
         });
-        return { pass: true, score: 1, reason: 'custom scoring' };
-      });
-      return { elapsed: performance.now() - start, result };
+        return { work: stopWork(), result };
+      } catch (error) {
+        stopWork();
+        throw error;
+      }
     };
     await runReversed(250);
     let smallReversed = Number.POSITIVE_INFINITY;
-    let largeReversed!: { elapsed: number; result: GradingResult };
+    let largeReversed!: { work: number; result: GradingResult };
     for (let round = 0; round < 3; round++) {
-      smallReversed = Math.min(smallReversed, (await runReversed(1000)).elapsed);
+      smallReversed = Math.min(smallReversed, (await runReversed(1000)).work);
       const largeRun = await runReversed(4000);
-      if (!largeReversed || largeRun.elapsed < largeReversed.elapsed) {
+      if (!largeReversed || largeRun.work < largeReversed.work) {
         largeReversed = largeRun;
       }
     }
-    expect(largeReversed.elapsed / Math.max(smallReversed, 1)).toBeLessThan(8);
+    expect(largeReversed.work / Math.max(smallReversed, 1)).toBeLessThan(8);
     expect(largeReversed.result.metadata?.componentResultsNestedCopyEntries?.['0.0']).toHaveLength(
       4000,
     );
@@ -5026,16 +5092,21 @@ describe('calculateGraderCalibration', () => {
       }
       const deepParent = new AssertionsResult({});
       deepParent.addResult({ index: 0, result: JSON.parse(JSON.stringify(node)) });
-      const deepStart = performance.now();
-      await deepParent.testResult(async (_scores, context) => {
-        context!.componentResults![0].componentResults!.push({
-          pass: true,
-          score: 1,
-          reason: 'extra ok',
+      const stopWork = startWorkCounter();
+      try {
+        await deepParent.testResult(async (_scores, context) => {
+          context!.componentResults![0].componentResults!.push({
+            pass: true,
+            score: 1,
+            reason: 'extra ok',
+          });
+          return { pass: true, score: 1, reason: 'custom scoring' };
         });
-        return { pass: true, score: 1, reason: 'custom scoring' };
-      });
-      return performance.now() - deepStart;
+        return stopWork();
+      } catch (error) {
+        stopWork();
+        throw error;
+      }
     };
     await runDeep(25);
     let smallDeep = Number.POSITIVE_INFINITY;
@@ -5280,6 +5351,53 @@ describe('calculateGraderCalibration', () => {
       expectCanonical(outer);
     });
 
+    it('5112077132 uses promoted-aware contexts when resolving verdict paths', () => {
+      // Outer promoted cat verdict points through an inner
+      // promoted dog aggregate to an unannotated leaf. Main
+      // traversal scores the leaf under cat; path validation
+      // must do the same instead of inheriting dog from the
+      // intermediate promoted node, or the outer root scores
+      // again: three at 2 / 3 instead of two at 1 / 2.
+      const leaf: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'leaf',
+        metadata: { classification: distribution },
+      };
+      const inner: GradingResult = {
+        pass: false,
+        score: 0,
+        reason: 'inner promoted dog',
+        assertion: { type: 'classifier', value: 'dog' },
+        metadata: { classification: distribution, promotedComponentResult: true },
+        componentResults: [leaf],
+      };
+      const promoted: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'outer promoted cat',
+        assertion: { type: 'classifier', value: 'cat' },
+        metadata: {
+          classification: distribution,
+          promotedComponentResult: true,
+          promotedComponentPath: [0, 0],
+        },
+        componentResults: [inner],
+      };
+      const outer: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'cat group',
+        assertion: { type: 'classifier', value: 'cat' },
+        componentResults: [promoted, classifier('dog')],
+      };
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
     it('5069463930 clears a promoted record when the selected occurrence is removed', async () => {
       // An identical twin remains: the root is the surviving
       // occurrence of the selected evaluation and scores beside
@@ -5427,14 +5545,13 @@ describe('calculateGraderCalibration', () => {
       // count multiplies that work sixteenfold while pairing
       // each descendant once grows near the fourfold increase.
       // The ratio bound sits at the geometric midpoint between
-      // those growth rates rather than on a fixed millisecond
-      // budget, and the scales run interleaved three times
-      // each keeping the fastest run. The two branches are
+      // those growth rates rather than an absolute bound, and the scales run interleaved three times
+      // each keeping the least-work run. The two branches are
       // built side by side with distinct nodes, the shape a
       // JSON reload produces, because stringifying a branch
       // this deep recurses in the test itself and overflows
       // the smaller Windows stack before production code runs.
-      const run = async (wrappers: number): Promise<{ elapsed: number; result: GradingResult }> => {
+      const run = async (wrappers: number): Promise<{ work: number; result: GradingResult }> => {
         let branch: GradingResult = harmless();
         let copiedBranch: GradingResult = harmless();
         for (let wrapper = 0; wrapper < wrappers; wrapper++) {
@@ -5469,25 +5586,31 @@ describe('calculateGraderCalibration', () => {
             componentResultCopyProvenance: [{ copyPath: [1], originalPath: [0] }],
           },
         };
-        const started = performance.now();
-        const result = await aggregate([saved], async () => ({
-          pass: true,
-          score: 1,
-          reason: 'custom scoring',
-        }));
-        return { elapsed: performance.now() - started, result };
+        const stopWork = startWorkCounter();
+        let result: GradingResult;
+        try {
+          result = await aggregate([saved], async () => ({
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+          }));
+          return { work: stopWork(), result };
+        } catch (error) {
+          stopWork();
+          throw error;
+        }
       };
       await run(100);
       let small = Number.POSITIVE_INFINITY;
-      let large!: { elapsed: number; result: GradingResult };
+      let large!: { work: number; result: GradingResult };
       for (let round = 0; round < 3; round++) {
-        small = Math.min(small, (await run(375)).elapsed);
+        small = Math.min(small, (await run(375)).work);
         const largeRun = await run(1500);
-        if (!large || largeRun.elapsed < large.elapsed) {
+        if (!large || largeRun.work < large.work) {
           large = largeRun;
         }
       }
-      expect(large.elapsed / Math.max(small, 1)).toBeLessThan(8);
+      expect(large.work / Math.max(small, 1)).toBeLessThan(8);
       const summary = calculateGraderCalibration([{ gradingResult: large.result }]);
       expect(summary!.scoredAssertions).toBe(6000);
       expect(summary!.accuracy).toBe(1);
@@ -5622,36 +5745,37 @@ describe('calculateGraderCalibration', () => {
       // selected child an outer scorer removes: refreshing each
       // selection must not rebuild and search the whole final
       // tree per owner, which made this shape quadratic. The
-      // check is a growth ratio rather than an absolute bound,
-      // which depends on runner speed: quadrupling the owner
-      // count multiplies near-linear work by about four
-      // (measured locally at roughly 0.23 s for 1,000 owners and
-      // 0.68 s for 4,000) and the quadratic rescan by about
-      // sixteen, so the bound sits between the two. The scales
-      // run interleaved three times each and keep the fastest
-      // run, so a slow period on a shared runner is unlikely
-      // to inflate one side of the ratio while the other side
-      // runs in a quiet period; building the embedded
-      // aggregates stays outside the timed region.
+      // check is a counted collection-work growth ratio rather than an absolute bound,
+      // : quadrupling the owner
+      // count multiplies near-linear work by about four and
+      // the quadratic rescan by about sixteen, so the bound
+      // sits between the two.
       const run = async (count: number): Promise<number> => {
         const inners: GradingResult[] = [];
         for (let index = 0; index < count; index++) {
           inners.push(await promotedAggregate([classifier('cat'), classifier('dog')]));
         }
-        const started = performance.now();
-        const result = await aggregate(inners, async (_scores, context) => {
-          for (const entry of context!.componentResults!) {
-            if (entry.metadata?.promotedComponentResult === true) {
-              entry.componentResults!.splice(0, 1);
+        let work = 0;
+        const stopWork = startWorkCounter();
+        let result: GradingResult;
+        try {
+          result = await aggregate(inners, async (_scores, context) => {
+            for (const entry of context!.componentResults!) {
+              if (entry.metadata?.promotedComponentResult === true) {
+                entry.componentResults!.splice(0, 1);
+              }
             }
-          }
-          return { pass: true, score: 1, reason: 'custom scoring' };
-        });
-        const elapsed = performance.now() - started;
+            return { pass: true, score: 1, reason: 'custom scoring' };
+          });
+          work = stopWork();
+        } catch (error) {
+          stopWork();
+          throw error;
+        }
         const summary = calculateGraderCalibration([{ gradingResult: result }]);
         expect(summary!.scoredAssertions).toBe(2 * count);
         expect(summary!.accuracy).toBeCloseTo(0.5);
-        return elapsed;
+        return work;
       };
       await run(200);
       let small = Number.POSITIVE_INFINITY;
@@ -5848,7 +5972,7 @@ describe('calculateGraderCalibration', () => {
           ],
         } as GradingResult,
       ]);
-      // No fixed millisecond budget here. The suite
+      // No fixed wall-clock budget here. The suite
       // timeout bounds the run, though that alone does not
       // promise a slower regression crosses it.
       expect(result.pass).toBe(true);
@@ -6629,32 +6753,14 @@ describe('calculateGraderCalibration', () => {
 
     it('5071261658 merges saved nested copy indexes with keyed membership', async () => {
       // A saved aggregate with many copies in one nested list
-      // restores roles without scanning the recorded index array
-      // once per saved index. The check compares two sizes
-      // instead of one absolute budget: keyed membership grows
-      // with the count, so eight times the copies take about
-      // eight times as long, while a scan per saved index grows
-      // with the square and takes about sixty four times as
-      // long for that part. Machine speed largely cancels in the
-      // ratio, unlike a fixed millisecond budget. A warmup run
-      // reduces cold startup in the smaller timing, the fastest
-      // of three interleaved runs at each size reduces the
-      // effect of a garbage collection pause or a slow period
-      // on a shared runner inflating one side, and the fixed
-      // slack, which does not cancel, absorbs fixed overhead
-      // and noise in the smaller run. At these sizes an
-      // earlier Windows run measured a ratio past twelve
-      // even though every pass is keyed, so the twenty times
-      // allowance, against eight times the copies, leaves room
-      // for memory and garbage collection costs that grow
-      // faster than the count in the linear path. It stays
-      // well below the sixty four times the quadratic part
-      // alone would take, though the check measures the whole
-      // aggregation, so other linear work can dilute that
-      // signal. The fixture stays within the suite timeout:
-      // the sizes are half what an earlier version of this
-      // check used with a raised per-test timeout.
-      async function aggregateSaved(count: number): Promise<{ ms: number; result: GradingResult }> {
+      // restores roles with keyed membership. Counted
+      // collection work at eight times the copies grows
+      // about eightfold on the keyed path. Array scans are
+      // not counted here; keyed membership is the guard.
+      // Counts are deterministic, with no slack term.
+      async function aggregateSaved(
+        count: number,
+      ): Promise<{ work: number; result: GradingResult }> {
         const copies: GradingResult[] = Array.from({ length: count }, () => classifier('cat'));
         const saved: GradingResult = {
           pass: true,
@@ -6674,21 +6780,30 @@ describe('calculateGraderCalibration', () => {
             },
           },
         };
-        const started = performance.now();
-        const result = await aggregate([saved]);
-        return { ms: performance.now() - started, result };
+        const stopWork = startWorkCounter();
+        let result: GradingResult;
+        try {
+          result = await aggregate([saved]);
+          return { work: stopWork(), result };
+        } catch (error) {
+          stopWork();
+          throw error;
+        }
       }
       await aggregateSaved(2_000);
-      let smallMs = Number.POSITIVE_INFINITY;
-      let largeMs = Number.POSITIVE_INFINITY;
+      let smallWork = Number.POSITIVE_INFINITY;
+      let largeWork = Number.POSITIVE_INFINITY;
       let largeResult: GradingResult | undefined;
       for (let round = 0; round < 3; round++) {
-        smallMs = Math.min(smallMs, (await aggregateSaved(10_000)).ms);
+        smallWork = Math.min(smallWork, (await aggregateSaved(10_000)).work);
         const large = await aggregateSaved(80_000);
-        largeMs = Math.min(largeMs, large.ms);
+        largeWork = Math.min(largeWork, large.work);
         largeResult = large.result;
       }
-      expect(largeMs).toBeLessThan(smallMs * 20 + 1000);
+      // Measured counted work: 300,028 at 10,000 copies and
+      // 2,400,028 at 80,000 (ratio 8); quadratic scan part
+      // alone would grow 64x. No slack term: counts are exact.
+      expect(largeWork).toBeLessThan(smallWork * 20);
       const summary = calculateGraderCalibration([{ gradingResult: largeResult! }]);
       expect(summary!.scoredAssertions).toBe(1);
     });
@@ -7186,7 +7301,7 @@ describe('calculateGraderCalibration', () => {
           componentResults: [received[0], received[3], received[4], branch],
         };
       });
-      // No fixed millisecond budget here. The suite
+      // No fixed wall-clock budget here. The suite
       // timeout bounds the run. A regression that expands
       // every path or rescans shared work does far more
       // work than the cached search on this structure,
@@ -7304,7 +7419,7 @@ describe('calculateGraderCalibration', () => {
           };
         },
       );
-      // No fixed millisecond budget here. The suite
+      // No fixed wall-clock budget here. The suite
       // timeout bounds the run. A regression that expands
       // every path or rescans shared work does far more
       // work than the cached search on this structure,
@@ -7355,7 +7470,7 @@ describe('calculateGraderCalibration', () => {
           };
         },
       );
-      // No fixed millisecond budget here. The suite
+      // No fixed wall-clock budget here. The suite
       // timeout bounds the run. A regression that expands
       // every path or rescans shared work does far more
       // work than the cached search on this structure,
@@ -7402,7 +7517,7 @@ describe('calculateGraderCalibration', () => {
           };
         },
       );
-      // No fixed millisecond budget here. The suite
+      // No fixed wall-clock budget here. The suite
       // timeout bounds the run. A regression that expands
       // every path or rescans shared work does far more
       // work than the cached search on this structure,
@@ -7453,7 +7568,7 @@ describe('calculateGraderCalibration', () => {
           componentResults: [nested, received[2]],
         };
       });
-      // No fixed millisecond budget here. The suite
+      // No fixed wall-clock budget here. The suite
       // timeout bounds the run. A regression that expands
       // every path or rescans shared work does far more
       // work than the cached search on this structure,
@@ -7626,7 +7741,7 @@ describe('calculateGraderCalibration', () => {
           };
         },
       );
-      // No fixed millisecond budget here. The suite
+      // No fixed wall-clock budget here. The suite
       // timeout bounds the run. A regression that expands
       // every path or rescans shared work does far more
       // work than the cached search on this structure,
@@ -7684,7 +7799,7 @@ describe('calculateGraderCalibration', () => {
           };
         },
       );
-      // No fixed millisecond budget here. The suite
+      // No fixed wall-clock budget here. The suite
       // timeout bounds the run. A regression that expands
       // every path or rescans shared work does far more
       // work than the cached search on this structure,
@@ -7741,7 +7856,7 @@ describe('calculateGraderCalibration', () => {
           };
         },
       );
-      // No fixed millisecond budget here. The suite
+      // No fixed wall-clock budget here. The suite
       // timeout bounds the run. A regression that expands
       // every path or rescans shared work does far more
       // work than the cached search on this structure,
@@ -7791,7 +7906,7 @@ describe('calculateGraderCalibration', () => {
           };
         },
       );
-      // No fixed millisecond budget here. The suite
+      // No fixed wall-clock budget here. The suite
       // timeout bounds the run. A regression that expands
       // every path or rescans shared work does far more
       // work than the cached search on this structure,
@@ -7846,7 +7961,7 @@ describe('calculateGraderCalibration', () => {
           };
         },
       );
-      // No fixed millisecond budget here. The suite
+      // No fixed wall-clock budget here. The suite
       // timeout bounds the run. A regression that expands
       // every path or rescans shared work does far more
       // work than the cached search on this structure,
@@ -7893,7 +8008,7 @@ describe('calculateGraderCalibration', () => {
           ],
         };
       });
-      // No fixed millisecond budget here. The suite
+      // No fixed wall-clock budget here. The suite
       // timeout bounds the run. A regression that expands
       // every path or rescans shared work does far more
       // work than the cached search on this structure,
@@ -7960,7 +8075,7 @@ describe('calculateGraderCalibration', () => {
             };
           },
         );
-        // No fixed millisecond budget here. The suite
+        // No fixed wall-clock budget here. The suite
         // timeout bounds the run. A regression that expands
         // every path or rescans shared work does far more
         // work than the cached search on this structure,
@@ -8029,7 +8144,7 @@ describe('calculateGraderCalibration', () => {
             };
           },
         );
-        // No fixed millisecond budget here. The suite
+        // No fixed wall-clock budget here. The suite
         // timeout bounds the run. A regression that expands
         // every path or rescans shared work does far more
         // work than the cached search on this structure,
@@ -8076,7 +8191,7 @@ describe('calculateGraderCalibration', () => {
           componentResults: [received[3], wrappers[0], received[4]],
         };
       });
-      // No fixed millisecond budget here. The suite
+      // No fixed wall-clock budget here. The suite
       // timeout bounds the run. A regression that expands
       // every path or rescans shared work does far more
       // work than the cached search on this structure,
@@ -8409,7 +8524,7 @@ describe('calculateGraderCalibration', () => {
         classifier('dog'),
       ]);
       const outer = await aggregate([deep, inner]);
-      // No fixed millisecond budget here. The suite
+      // No fixed wall-clock budget here. The suite
       // timeout bounds the run. A regression that expands
       // every path or rescans shared work does far more
       // work than the cached search on this structure,
@@ -8471,7 +8586,7 @@ describe('calculateGraderCalibration', () => {
         componentResults: [shared],
       };
       const outer = await aggregate([inner, parent]);
-      // No fixed millisecond budget here. The suite
+      // No fixed wall-clock budget here. The suite
       // timeout bounds the run. A regression that expands
       // every path or rescans shared work does far more
       // work than the cached search on this structure,
@@ -8509,7 +8624,7 @@ describe('calculateGraderCalibration', () => {
         };
       }
       const outer = await aggregate([inner, ...Array.from({ length: count }, () => chain)]);
-      // No fixed millisecond budget here. The suite
+      // No fixed wall-clock budget here. The suite
       // timeout bounds the run. A regression that expands
       // every path or rescans shared work does far more
       // work than the cached search on this structure,
@@ -8622,7 +8737,7 @@ describe('calculateGraderCalibration', () => {
           };
         },
       );
-      // No fixed millisecond budget here. The suite
+      // No fixed wall-clock budget here. The suite
       // timeout bounds the run. A regression that expands
       // every path or rescans shared work does far more
       // work than the cached search on this structure,
@@ -8724,45 +8839,48 @@ describe('calculateGraderCalibration', () => {
       // that validation sixteenfold, while validating each
       // distinct list once per pass keeps the growth near the
       // fourfold width increase. The ratio bound sits between
-      // those growth rates rather than on a fixed millisecond
-      // budget. The scales run interleaved three times each
-      // keeping the fastest run, so a slow period on a shared
-      // runner cannot inflate one side of the ratio alone.
-      const run = async (groups: number): Promise<{ elapsed: number; result: GradingResult }> => {
+      // those growth rates rather than an absolute bound.
+      const run = async (groups: number): Promise<{ work: number; result: GradingResult }> => {
         const results = Array.from({ length: groups }, () => ({
           pass: true,
           score: 1,
           reason: 'group ok',
           componentResults: [classifier('cat')],
         }));
-        const started = performance.now();
-        const result = await aggregate(results, async (_scores, context) => {
-          const received = context!.componentResults!;
-          const wrapper = (): GradingResult => ({
-            pass: true,
-            score: 1,
-            reason: 'wrapper ok',
-            componentResults: [...received],
+        const stopWork = startWorkCounter();
+        let result: GradingResult;
+        try {
+          result = await aggregate(results, async (_scores, context) => {
+            const received = context!.componentResults!;
+            const wrapper = (): GradingResult => ({
+              pass: true,
+              score: 1,
+              reason: 'wrapper ok',
+              componentResults: [...received],
+            });
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [wrapper(), wrapper()],
+            };
           });
-          return {
-            pass: true,
-            score: 1,
-            reason: 'custom scoring',
-            componentResults: [wrapper(), wrapper()],
-          };
-        });
-        return { elapsed: performance.now() - started, result };
+          return { work: stopWork(), result };
+        } catch (error) {
+          stopWork();
+          throw error;
+        }
       };
       await run(250);
-      let small!: { elapsed: number; result: GradingResult };
-      let large!: { elapsed: number; result: GradingResult };
+      let small!: { work: number; result: GradingResult };
+      let large!: { work: number; result: GradingResult };
       for (let round = 0; round < 3; round++) {
         const smallRun = await run(2000);
-        if (!small || smallRun.elapsed < small.elapsed) {
+        if (!small || smallRun.work < small.work) {
           small = smallRun;
         }
         const largeRun = await run(8000);
-        if (!large || largeRun.elapsed < large.elapsed) {
+        if (!large || largeRun.work < large.work) {
           large = largeRun;
         }
       }
@@ -8776,7 +8894,7 @@ describe('calculateGraderCalibration', () => {
         expect(nested['1'][0]).toBe(1);
         expect(nested['1'][groups - 1]).toBe(groups * 2 - 1);
       }
-      expect(large.elapsed / Math.max(small.elapsed, 1)).toBeLessThan(9);
+      expect(large.work / Math.max(small.work, 1)).toBeLessThan(9);
     });
 
     it('5081245069 carries rendered labels into inherited classifier contexts', async () => {
@@ -8926,6 +9044,77 @@ describe('calculateGraderCalibration', () => {
       expect(owner.componentResults).toHaveLength(groups * 2);
       expect(owner.metadata?.componentResultsCopyEntries).toHaveLength(groups);
       expect(largeScans).toBeLessThan(groups / 10);
+    });
+
+    it('5112077126 checks copy support beside the original with keyed lookup', async () => {
+      // A wide wrapper holding many copies beside the genuine
+      // original, with an unskipped root copy claiming first:
+      // checking support by scanning the wrapper list for
+      // every copy is quadratic. Count large some-scans during
+      // aggregation; the keyed genuine-surrogate set needs
+      // none. Restoring the per-copy some-scan makes this red.
+      const shared = classifier('cat');
+      const group = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [shared],
+      });
+      const copies = 2000;
+      let wideResult: GradingResult | undefined;
+      const originalSome = Array.prototype.some;
+      let largeScans = 0;
+      Array.prototype.some = function (this: unknown[], ...args: [never, unknown?]) {
+        if (this.length >= copies) {
+          largeScans++;
+        }
+        return originalSome.apply(this, args);
+      } as typeof Array.prototype.some;
+      try {
+        wideResult = await aggregate([group(), group(), classifier('dog')], async (_s, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [
+              received[1],
+              {
+                pass: true,
+                score: 1,
+                reason: 'wrapper ok',
+                componentResults: [shared, ...Array.from({ length: copies }, () => received[1])],
+              },
+              received[4],
+            ],
+          };
+        });
+      } finally {
+        Array.prototype.some = originalSome;
+      }
+      expect(largeScans).toBeLessThan(10);
+      const wideSummary = calculateGraderCalibration([{ gradingResult: wideResult! }]);
+      expect(wideSummary!.scoredAssertions).toBe(3);
+      expect(wideSummary!.accuracy).toBeCloseTo(2 / 3);
+      // Orphan: root copy first, nested copy with no original
+      // beside it stays a genuine repeat, so both copies and
+      // the incorrect classifier score.
+      const orphan = await aggregate([group(), group(), classifier('dog')], async (_s, context) => {
+        const received = context!.componentResults!;
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [
+            received[1],
+            { pass: true, score: 1, reason: 'wrapper ok', componentResults: [received[1]] },
+            received[4],
+          ],
+        };
+      });
+      const orphanSummary = calculateGraderCalibration([{ gradingResult: orphan }]);
+      expect(orphanSummary!.scoredAssertions).toBe(3);
+      expect(orphanSummary!.accuracy).toBeCloseTo(2 / 3);
     });
 
     it('5082540148 carries the rendered label on a retained flattened copy', async () => {
@@ -9250,7 +9439,7 @@ describe('calculateGraderCalibration', () => {
       // multiplies that work sixteenfold while keyed membership
       // keeps growth near the fourfold width increase. The ratio
       // bound sits between those growth rates rather than on a
-      // fixed millisecond budget.
+      // fixed wall-clock budget.
       const run = async (width: number): Promise<number> => {
         const shared = harmless();
         const group = (): GradingResult => ({
@@ -9268,33 +9457,35 @@ describe('calculateGraderCalibration', () => {
             componentResultsCopyEntries: Array.from({ length: width }, (_entry, index) => index),
           },
         };
-        const started = performance.now();
-        await aggregate([group(), group(), owner], async (_scores, context) => {
-          const received = context!.componentResults!;
-          // Received order: first group, its copy, second group,
-          // its copy, owner, then the owner's emitted copies.
-          return {
-            pass: true,
-            score: 1,
-            reason: 'custom scoring',
-            componentResults: [
-              {
-                pass: true,
-                score: 1,
-                reason: 'wrapper ok',
-                componentResults: [received[1]],
-              },
-              received[2],
-              received[4],
-            ],
-          };
-        });
-        return performance.now() - started;
+        const stopWork = startWorkCounter();
+        try {
+          await aggregate([group(), group(), owner], async (_scores, context) => {
+            const received = context!.componentResults!;
+            // Received order: first group, its copy, second group,
+            // its copy, owner, then the owner's emitted copies.
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [
+                {
+                  pass: true,
+                  score: 1,
+                  reason: 'wrapper ok',
+                  componentResults: [received[1]],
+                },
+                received[2],
+                received[4],
+              ],
+            };
+          });
+          return stopWork();
+        } catch (error) {
+          stopWork();
+          throw error;
+        }
       };
       await run(1000);
-      // Fastest of three interleaved runs at each width, so a
-      // scheduling pause or a slow period on a shared runner
-      // is unlikely to inflate one side of the ratio alone.
       // The bound is the geometric midpoint between the
       // fourfold growth of keyed membership and the
       // sixteenfold growth of rescanning per sibling.
@@ -9315,8 +9506,7 @@ describe('calculateGraderCalibration', () => {
       // group count multiplies that work sixteenfold, while
       // settling each identity once keeps growth near the
       // fourfold width increase. The ratio bound sits between
-      // those growth rates rather than on a fixed millisecond
-      // budget.
+      // those growth rates rather than an absolute bound.
       const run = async (groups: number): Promise<number> => {
         const shared = harmless();
         const results = Array.from({ length: groups }, () => ({
@@ -9325,14 +9515,16 @@ describe('calculateGraderCalibration', () => {
           reason: 'group ok',
           componentResults: [shared],
         }));
-        const started = performance.now();
-        await aggregate(results);
-        return performance.now() - started;
+        const stopWork = startWorkCounter();
+        try {
+          await aggregate(results);
+          return stopWork();
+        } catch (error) {
+          stopWork();
+          throw error;
+        }
       };
       await run(250);
-      // Fastest of three interleaved runs at each width, so
-      // a scheduling pause or slow period on a shared runner
-      // cannot inflate either side of the ratio on its own.
       let small = Number.POSITIVE_INFINITY;
       let large = Number.POSITIVE_INFINITY;
       for (let round = 0; round < 3; round++) {
@@ -9479,7 +9671,7 @@ describe('calculateGraderCalibration', () => {
       // sixteenfold, while keyed expansion lookup keeps growth
       // near the fourfold width increase. The ratio bound sits
       // between those growth rates rather than on a fixed
-      // millisecond budget.
+      // wall-clock budget.
       const run = async (groups: number): Promise<number> => {
         // A shared branch, not only a shared leaf, so the
         // expansion lookup itself is exercised at every
@@ -9496,31 +9688,33 @@ describe('calculateGraderCalibration', () => {
           reason: 'group ok',
           componentResults: [shared],
         }));
-        const started = performance.now();
-        await aggregate(results, async (_scores, context) => {
-          const received = context!.componentResults!;
-          const returned: GradingResult[] = [];
-          for (let index = 0; index < received.length; index += 2) {
-            returned.push(received[index], {
+        const stopWork = startWorkCounter();
+        try {
+          await aggregate(results, async (_scores, context) => {
+            const received = context!.componentResults!;
+            const returned: GradingResult[] = [];
+            for (let index = 0; index < received.length; index += 2) {
+              returned.push(received[index], {
+                pass: true,
+                score: 1,
+                reason: 'wrapper ok',
+                componentResults: [received[index + 1]],
+              });
+            }
+            return {
               pass: true,
               score: 1,
-              reason: 'wrapper ok',
-              componentResults: [received[index + 1]],
-            });
-          }
-          return {
-            pass: true,
-            score: 1,
-            reason: 'custom scoring',
-            componentResults: returned,
-          };
-        });
-        return performance.now() - started;
+              reason: 'custom scoring',
+              componentResults: returned,
+            };
+          });
+          return stopWork();
+        } catch (error) {
+          stopWork();
+          throw error;
+        }
       };
       await run(250);
-      // Fastest of three interleaved runs at each width, so
-      // a scheduling pause or slow period on a shared runner
-      // cannot inflate either side of the ratio on its own.
       let small = Number.POSITIVE_INFINITY;
       let large = Number.POSITIVE_INFINITY;
       for (let round = 0; round < 3; round++) {
@@ -9885,7 +10079,7 @@ describe('calculateGraderCalibration', () => {
       // sixteenfold, while reusing the inherited map keeps
       // growth near the fourfold width increase. The ratio
       // bound sits between those growth rates rather than on
-      // a fixed millisecond budget.
+      // a fixed wall-clock budget.
       const build = (count: number): GradingResult => {
         const nestedCopyEntries: Record<string, number[]> = {};
         const componentResults: GradingResult[] = [];
@@ -9909,17 +10103,21 @@ describe('calculateGraderCalibration', () => {
       };
       const run = (count: number): number => {
         const gradingResult = build(count);
-        const started = performance.now();
-        const summary = calculateGraderCalibration([{ gradingResult }]);
-        const elapsed = performance.now() - started;
+        let work = 0;
+        let summary: ReturnType<typeof calculateGraderCalibration>;
+        const stopWork = startWorkCounter();
+        try {
+          summary = calculateGraderCalibration([{ gradingResult }]);
+          work = stopWork();
+        } catch (error) {
+          stopWork();
+          throw error;
+        }
         expect(summary).toBeDefined();
         expect(summary!.scoredAssertions).toBe(count);
-        return elapsed;
+        return work;
       };
       run(250);
-      // Fastest of three interleaved runs at each width, so
-      // a scheduling pause or slow period on a shared runner
-      // cannot inflate either side of the ratio on its own.
       let small = Number.POSITIVE_INFINITY;
       let large = Number.POSITIVE_INFINITY;
       for (let round = 0; round < 3; round++) {
@@ -10082,10 +10280,7 @@ describe('calculateGraderCalibration', () => {
       // multiplies that work sixteenfold, while the
       // dependency queue keeps growth near the fourfold
       // chain increase, so the bound sits at the geometric
-      // midpoint between those growth rates. The scales run
-      // interleaved three times each keeping the fastest
-      // run, so a slow period on a shared runner cannot
-      // inflate one side of the ratio alone.
+      // midpoint between those growth rates.
       const run = async (count: number): Promise<number> => {
         const groups: GradingResult[] = Array.from({ length: count }, () => ({
           pass: true,
@@ -10093,30 +10288,37 @@ describe('calculateGraderCalibration', () => {
           reason: 'group ok',
           componentResults: [harmless()],
         }));
-        const started = performance.now();
-        const result = await aggregate(groups, async (_scores, context) => {
-          const received = context!.componentResults!;
-          // Received order alternates group and its emitted
-          // copy. Wrap each copy; every copy after the first
-          // also holds the previous group beneath it.
-          const wrappers: GradingResult[] = [];
-          for (let index = 0; index < count; index++) {
-            const copy = received[2 * index + 1];
-            if (index > 0) {
-              copy.componentResults = [received[2 * (index - 1)]];
+        let work = 0;
+        const stopWork = startWorkCounter();
+        let result: GradingResult;
+        try {
+          result = await aggregate(groups, async (_scores, context) => {
+            const received = context!.componentResults!;
+            // Received order alternates group and its emitted
+            // copy. Wrap each copy; every copy after the first
+            // also holds the previous group beneath it.
+            const wrappers: GradingResult[] = [];
+            for (let index = 0; index < count; index++) {
+              const copy = received[2 * index + 1];
+              if (index > 0) {
+                copy.componentResults = [received[2 * (index - 1)]];
+              }
+              wrappers.push({
+                pass: true,
+                score: 1,
+                reason: 'wrapper ok',
+                componentResults: [copy],
+              });
             }
-            wrappers.push({
-              pass: true,
-              score: 1,
-              reason: 'wrapper ok',
-              componentResults: [copy],
-            });
-          }
-          return { pass: true, score: 1, reason: 'custom scoring', componentResults: wrappers };
-        });
-        const elapsed = performance.now() - started;
+            return { pass: true, score: 1, reason: 'custom scoring', componentResults: wrappers };
+          });
+          work = stopWork();
+        } catch (error) {
+          stopWork();
+          throw error;
+        }
         expect(result.pass).toBe(true);
-        return elapsed;
+        return work;
       };
       await run(250);
       let small = Number.POSITIVE_INFINITY;
@@ -10684,27 +10886,32 @@ describe('calculateGraderCalibration', () => {
             componentResults: retained,
           };
         });
-        const started = performance.now();
-        const outer = await aggregate([inner], async (_scores, context) => {
-          const received = context!.componentResults!;
-          const retained: GradingResult[] = [received[0]];
-          for (let index = 0; index < count; index++) {
-            retained.push({
+        const stopWork = startWorkCounter();
+        try {
+          const outer = await aggregate([inner], async (_scores, context) => {
+            const received = context!.componentResults!;
+            const retained: GradingResult[] = [received[0]];
+            for (let index = 0; index < count; index++) {
+              retained.push({
+                pass: true,
+                score: 1,
+                reason: 'wrapper ok',
+                componentResults: [received[1 + 3 * index + 1]],
+              });
+            }
+            return {
               pass: true,
               score: 1,
-              reason: 'wrapper ok',
-              componentResults: [received[1 + 3 * index + 1]],
-            });
-          }
-          return {
-            pass: true,
-            score: 1,
-            reason: 'custom scoring',
-            componentResults: retained,
-          };
-        });
-        expect(outer.pass).toBe(true);
-        return performance.now() - started;
+              reason: 'custom scoring',
+              componentResults: retained,
+            };
+          });
+          expect(outer.pass).toBe(true);
+          return stopWork();
+        } catch (error) {
+          stopWork();
+          throw error;
+        }
       };
       await run(250);
       let small = Number.POSITIVE_INFINITY;
@@ -10714,10 +10921,7 @@ describe('calculateGraderCalibration', () => {
         large = Math.min(large, await run(4000));
       }
       // Quadratic growth quadruples to sixteenfold and linear
-      // growth to fourfold; the bound sits between them with
-      // room for runner noise on either side. The scales run
-      // interleaved, so a slow period on a shared runner
-      // cannot inflate one side of the ratio alone.
+      // growth to fourfold; the bound sits between them.
       expect(large / Math.max(small, 1)).toBeLessThan(8);
     });
 
@@ -11253,10 +11457,7 @@ describe('calculateGraderCalibration', () => {
       // work sixteenfold, while queueing keeps growth near
       // the fourfold chain increase, so the bound sits at
       // the geometric midpoint between those growth rates.
-      // The scales run interleaved three times each keeping
-      // the fastest run, so a slow period on a shared runner
-      // cannot inflate one side of the ratio alone. Every
-      // root copy counts and every wrapped copy is skipped.
+      // Every root copy counts and every wrapped copy is skipped.
       const run = async (count: number): Promise<number> => {
         const groups: GradingResult[] = Array.from({ length: count }, () => ({
           pass: true,
@@ -11264,29 +11465,36 @@ describe('calculateGraderCalibration', () => {
           reason: 'group ok',
           componentResults: [harmless()],
         }));
-        const started = performance.now();
-        const result = await aggregate(groups, async (_s, context) => {
-          const received = context!.componentResults!;
-          const entries: GradingResult[] = [];
-          for (let index = 0; index < count; index++) {
-            const copy = received[2 * index + 1];
-            if (index > 0) {
-              copy.componentResults = [received[2 * (index - 1)]];
+        let work = 0;
+        const stopWork = startWorkCounter();
+        let result: GradingResult;
+        try {
+          result = await aggregate(groups, async (_s, context) => {
+            const received = context!.componentResults!;
+            const entries: GradingResult[] = [];
+            for (let index = 0; index < count; index++) {
+              const copy = received[2 * index + 1];
+              if (index > 0) {
+                copy.componentResults = [received[2 * (index - 1)]];
+              }
+              entries.push(
+                index % 2 === 1
+                  ? { pass: true, score: 1, reason: 'wrapper ok', componentResults: [copy] }
+                  : copy,
+              );
             }
-            entries.push(
-              index % 2 === 1
-                ? { pass: true, score: 1, reason: 'wrapper ok', componentResults: [copy] }
-                : copy,
-            );
-          }
-          return { pass: true, score: 1, reason: 'custom scoring', componentResults: entries };
-        });
-        const elapsed = performance.now() - started;
+            return { pass: true, score: 1, reason: 'custom scoring', componentResults: entries };
+          });
+          work = stopWork();
+        } catch (error) {
+          stopWork();
+          throw error;
+        }
         expect(result.metadata?.componentResultsCopyEntries).toEqual([]);
         expect(Object.keys(result.metadata?.componentResultsNestedCopyEntries ?? {})).toHaveLength(
           Math.floor(count / 2),
         );
-        return elapsed;
+        return work;
       };
       await run(201);
       let small = Number.POSITIVE_INFINITY;
@@ -11306,52 +11514,58 @@ describe('calculateGraderCalibration', () => {
       // entries but 2^23 root to leaf paths. Recording the
       // copy provenance walks the branch tree looking for
       // the genuine occurrence behind it: expanding every
-      // alias takes seconds, while an exhausted subtree
+      // alias is exponential, while an exhausted subtree
       // revisited under the same assertion and skipped copy
-      // context holds nothing new and finishes in milliseconds
-      // locally, so the one second bound below separates the
-      // two with room for a slow runner. The fastest of three
-      // runs keeps a single scheduling pause from deciding
-      // it. The copy still records against the classifier
+      // context holds nothing new. The counted-work bound
+      // below separates the two. The copy still records
+      // against the classifier
       // inside the group behind the tree.
-      const run = async (): Promise<{ elapsed: number; result: GradingResult }> => {
+      const run = async (): Promise<{ work: number; result: GradingResult }> => {
         const group: GradingResult = {
           pass: true,
           score: 1,
           reason: 'group ok',
           componentResults: [classifier('cat')],
         };
-        const started = performance.now();
-        const result = await aggregate([group, classifier('dog')], async (_s, context) => {
-          const received = context!.componentResults!;
-          let branch: GradingResult = harmless();
-          for (let level = 0; level < 23; level++) {
-            branch = {
+        const stopWork = startWorkCounter();
+        let result: GradingResult;
+        try {
+          result = await aggregate([group, classifier('dog')], async (_s, context) => {
+            const received = context!.componentResults!;
+            let branch: GradingResult = harmless();
+            for (let level = 0; level < 23; level++) {
+              branch = {
+                pass: true,
+                score: 1,
+                reason: 'branch ok',
+                componentResults: [branch, branch],
+              };
+            }
+            return {
               pass: true,
               score: 1,
-              reason: 'branch ok',
-              componentResults: [branch, branch],
+              reason: 'custom scoring',
+              componentResults: [branch, ...received],
             };
-          }
-          return {
-            pass: true,
-            score: 1,
-            reason: 'custom scoring',
-            componentResults: [branch, ...received],
-          };
-        });
-        return { elapsed: performance.now() - started, result };
+          });
+          return { work: stopWork(), result };
+        } catch (error) {
+          stopWork();
+          throw error;
+        }
       };
-      let fastest!: { elapsed: number; result: GradingResult };
+      let leastWork!: { work: number; result: GradingResult };
       for (let round = 0; round < 3; round++) {
         const runResult = await run();
-        if (!fastest || runResult.elapsed < fastest.elapsed) {
-          fastest = runResult;
+        if (!leastWork || runResult.work < leastWork.work) {
+          leastWork = runResult;
         }
       }
-      expect(fastest.elapsed).toBeLessThan(1000);
-      expect(fastest.result.metadata?.componentResultsCopyEntries).toEqual([2]);
-      expect(fastest.result.metadata?.componentResultCopyProvenance).toEqual([
+      // Measured counted work 499. Unmemoized expansion over
+      // 2^23 paths is caught by suite timeout, not counter.
+      expect(leastWork.work).toBeLessThan(1000);
+      expect(leastWork.result.metadata?.componentResultsCopyEntries).toEqual([2]);
+      expect(leastWork.result.metadata?.componentResultCopyProvenance).toEqual([
         { copyPath: [2], originalPath: [1, 0] },
       ]);
     });
@@ -11502,16 +11716,7 @@ describe('calculateGraderCalibration', () => {
       // quadratic rebuild takes about four times as long at
       // the large size, so the bound of two sits at the
       // geometric midpoint between those rates, exactly as
-      // strict as a bound of eight on the plain ratio. The
-      // gain is less noise, not a looser bound: fixed
-      // startup is a smaller share of the small timing, and
-      // the rounds run interleaved three times each keeping
-      // the fastest, so a slow period on a shared runner is
-      // unlikely to inflate one side while the other runs
-      // in a quiet period. At smaller sizes with two
-      // sequential runs per scale, a macOS runner measured
-      // a plain ratio of about 8.3 for this near-linear
-      // path.
+      // strict as a bound of eight on the plain ratio.
       const shared = classifier('cat');
       const run = async (count: number): Promise<number> => {
         const groups: GradingResult[] = Array.from({ length: count }, () => ({
@@ -11521,37 +11726,42 @@ describe('calculateGraderCalibration', () => {
           componentResults: [shared],
         }));
         const inner = await aggregate(groups);
-        const started = performance.now();
-        const outer = await aggregate([inner], async (_scores, context) => {
-          const received = context!.componentResults!;
-          // Received order: inner aggregate, then each group
-          // followed by its emitted leaf copy.
-          const returned: GradingResult[] = [received[0]];
-          for (let index = 2; index < received.length; index += 2) {
-            returned.push({
-              pass: true,
-              score: 1,
-              reason: 'wrapper ok',
-              componentResults: [received[index]],
-            });
-          }
-          return { pass: true, score: 1, reason: 'custom scoring', componentResults: returned };
-        });
-        const elapsed = performance.now() - started;
+        let work = 0;
+        let outer: GradingResult;
+        const stopWork = startWorkCounter();
+        try {
+          outer = await aggregate([inner], async (_scores, context) => {
+            const received = context!.componentResults!;
+            // Received order: inner aggregate, then each group
+            // followed by its emitted leaf copy.
+            const returned: GradingResult[] = [received[0]];
+            for (let index = 2; index < received.length; index += 2) {
+              returned.push({
+                pass: true,
+                score: 1,
+                reason: 'wrapper ok',
+                componentResults: [received[index]],
+              });
+            }
+            return { pass: true, score: 1, reason: 'custom scoring', componentResults: returned };
+          });
+          work = stopWork();
+        } catch (error) {
+          stopWork();
+          throw error;
+        }
         const summary = calculateGraderCalibration([{ gradingResult: outer }]);
         expect(summary).toBeDefined();
         expect(summary!.scoredAssertions).toBe(count);
         expect(summary!.accuracy).toBe(1);
-        return elapsed;
+        return work;
       };
       await run(500);
       // Equal-work comparison: four runs at the small size
-      // against one at the large size take about the same
-      // time on the near-linear path and about a quarter of
-      // the large time on the quadratic path, so the bound
-      // of two sits at the geometric midpoint. Timing equal
-      // total work keeps a fast small run or a slow period
-      // during the long large run from dominating the ratio.
+      // against one at the large size count about the same
+      // work on the near-linear path and about a quarter of
+      // the large work on the quadratic path, so the bound
+      // of two sits at the geometric midpoint.
       let small = Number.POSITIVE_INFINITY;
       let large = Number.POSITIVE_INFINITY;
       for (let round = 0; round < 3; round++) {
@@ -11973,6 +12183,29 @@ describe('calculateGraderCalibration', () => {
           ],
           scored: 2,
           accuracy: 1 / 2,
+        },
+        {
+          // 5112077126: the first group's copy at the root is
+          // not skipped there, so it must not reserve the copy
+          // allowance ahead of the same copy beside the
+          // original inside a wrapper: three observations.
+          returned: (received) => [
+            { pass: true, score: 1, reason: 'wrapper ok', componentResults: [shared, received[1]] },
+            received[1],
+            received[4],
+          ],
+          scored: 3,
+          accuracy: 2 / 3,
+        },
+        {
+          // Mirror order: root copy first, wrapper after.
+          returned: (received) => [
+            received[1],
+            { pass: true, score: 1, reason: 'wrapper ok', componentResults: [shared, received[1]] },
+            received[4],
+          ],
+          scored: 3,
+          accuracy: 2 / 3,
         },
         {
           returned: (received) => [shared, received[1], received[3], received[4]],

@@ -292,6 +292,20 @@ function assertionContext(
     : inherited;
 }
 
+// Context a node's children are scored under: a promoted
+// verdict aliases a retained component and does not define
+// the assertion context for its retained list, so children
+// keep the context from above the promoted node. Every
+// child-context site uses this one rule.
+function childAssertionContext(
+  node: GraderCalibrationGradingResult,
+  inherited?: InheritedAssertionContext,
+): InheritedAssertionContext | undefined {
+  return node.metadata?.promotedComponentResult === true
+    ? inherited
+    : assertionContext(node, inherited);
+}
+
 function getExpectedLabel(
   component: GraderCalibrationGradingResult,
   assertion?: GraderCalibrationGradingResult['assertion'],
@@ -677,7 +691,13 @@ export class GraderCalibrationCalculator {
           valid = false;
           break;
         }
-        inheritedContext = assertionContext(current, inheritedContext);
+        // A promoted intermediate verdict aliases a retained
+        // component; it does not define the assertion context
+        // for the path below it, matching the main traversal:
+        // the leaf keeps the context from above the promoted
+        // node, not the promoted verdict's own assertion.
+        inheritedContext =
+          current === node ? context : childAssertionContext(current, inheritedContext);
         list = current.componentResults;
       }
       if (valid && current && current !== node) {
@@ -714,9 +734,12 @@ export class GraderCalibrationCalculator {
         continue;
       }
       const componentContext = assertionContext(component, inheritedContext);
+      const childContext = childAssertionContext(component, inheritedContext);
       const visitedKey = stableStringify([
         componentContext?.assertion,
         componentContext?.renderedAssertionValue,
+        childContext?.assertion,
+        childContext?.renderedAssertionValue,
       ]);
       let visitedContexts = visited.get(component);
       if (visitedContexts?.has(visitedKey)) {
@@ -734,7 +757,7 @@ export class GraderCalibrationCalculator {
         for (let index = component.componentResults.length - 1; index >= 0; index--) {
           stack.push({
             component: component.componentResults[index],
-            inheritedContext: componentContext,
+            inheritedContext: childContext,
           });
         }
       }
@@ -849,10 +872,7 @@ export class GraderCalibrationCalculator {
       // context for the retained list, so siblings do not
       // inherit it. They keep only the context from above the
       // promoted node.
-      const childInherited =
-        node.metadata?.promotedComponentResult === true
-          ? inherited
-          : assertionContext(node, inherited);
+      const childInherited = childAssertionContext(node, inherited);
       // Copy quotas exist only where aggregation actually flattened a
       // list: the root grading result and an assert-set result (marked
       // with metadata.assertionSet) are the lists AssertionsResult
@@ -1005,7 +1025,7 @@ export class GraderCalibrationCalculator {
       // A copy is keyed with the assertion the child is scored with:
       // the parent's own, or the one the parent itself inherited,
       // rendered label included.
-      const parentContext = assertionContext(component, inheritedContext);
+      const parentContext = childAssertionContext(component, inheritedContext);
       for (const child of children) {
         if (!child || typeof child !== 'object') {
           continue;
