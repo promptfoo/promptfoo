@@ -1,7 +1,11 @@
 import dedent from 'dedent';
 import cliState from '../cliState';
 import logger from '../logger';
-import { answerOnlyConfig, applyConversionOverrides } from '../providers/assertionGeneration';
+import {
+  answerOnlyConfig,
+  applyConversionOverrides,
+  conversionPromptConfig,
+} from '../providers/assertionGeneration';
 import { getDefaultProviders } from '../providers/defaults';
 import { HttpProvider } from '../providers/http';
 import { loadApiProvider } from '../providers/index';
@@ -241,6 +245,8 @@ const OUTPUT_CONSTRAINTS = new Set([
 const OUTPUT_CONFIG_KEYS = new Set([
   'extrabody',
   'generationconfig',
+  'interfaceconfig',
+  'textgenerationconfig',
   'options',
   'outputconfig',
   'passthrough',
@@ -249,7 +255,7 @@ const OUTPUT_CONFIG_KEYS = new Set([
 ]);
 
 // Agent providers also use `tools` for permission lists and presets.
-function hasToolDeclarations(value: unknown, choice: unknown): boolean {
+function hasToolDeclarations(value: unknown, hasSelector: boolean): boolean {
   // Gemini also accepts a single function declaration group in passthrough.
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     // OpenCode also allows arbitrary plugin names as boolean permission keys.
@@ -258,6 +264,9 @@ function hasToolDeclarations(value: unknown, choice: unknown): boolean {
       ('function_declarations' in value && Array.isArray(value.function_declarations))
     );
   }
+  if (hasSelector && typeof value === 'function') {
+    return true;
+  }
   const tools = typeof value === 'string' ? [value] : value;
   return (
     Array.isArray(tools) &&
@@ -265,7 +274,7 @@ function hasToolDeclarations(value: unknown, choice: unknown): boolean {
     // A selector can restrict a file list that only renders into URLs at call time.
     tools.every((tool) =>
       typeof tool === 'string'
-        ? tool.startsWith('file://') || (choice != null && /\{[{%#]/.test(tool))
+        ? tool.startsWith('file://') || (hasSelector && /\{[{%#]/.test(tool))
         : tool && typeof tool === 'object',
     )
   );
@@ -301,7 +310,7 @@ function nestedOutputConfig(
 // Allow multiline Python or None while preserving other request settings.
 function plainTextOverrides(
   config: Record<string, unknown>,
-  tools: { disableCalls: boolean; keepDeclarations: boolean },
+  tools: { disableCalls: boolean; keepDeclarations: boolean; hasSelector: boolean },
 ): Record<string, unknown> {
   const overrides: Record<string, unknown> = {};
   const choice = config.tool_choice ?? config.toolChoice;
@@ -331,7 +340,7 @@ function plainTextOverrides(
       // MCP toolsets refer to their servers by name. Preserve or omit them together.
       ((name === 'tools' || key === 'mcp_servers') &&
         !tools.keepDeclarations &&
-        hasToolDeclarations(nested, choice) &&
+        hasToolDeclarations(nested, tools.hasSelector || choice != null) &&
         !toolsDisabled(choice))
     ) {
       overrides[key] = undefined;
@@ -589,7 +598,11 @@ async function generateAssertions(
     conversion?: Record<string, unknown>,
   ) {
     const { output, finishReason, isRefusal } = await providerModel.callApi(prompt, {
-      prompt: { raw: prompt, label, config: conversion ?? questionConfig },
+      prompt: {
+        raw: prompt,
+        label,
+        config: conversion ? conversionPromptConfig(conversion) : questionConfig,
+      },
       vars: {},
     });
     invariant(
@@ -656,10 +669,15 @@ async function generateAssertions(
     originalConfig?.passthrough?.reasoning?.experimental?.persistent != null ||
     (typeof model === 'string' && model.toLowerCase().includes('deep-research'));
   // Assistants, MCP and reusable Responses prompts can supply tools remotely.
+  const input = originalConfig?.passthrough?.input;
   const disableCalls =
     keepDeclarations ||
     originalConfig?.mcp?.enabled === true ||
     originalConfig?.passthrough?.prompt?.id != null ||
+    (Array.isArray(input) &&
+      input.some(
+        (item) => item?.type === 'additional_tools' || item?.type === 'tool_search_output',
+      )) ||
     'assistantConfig' in providerModel;
   // Removing an override can expose the root 'none' choice. Chat still
   // validates that choice against the merged tools list.
@@ -674,6 +692,12 @@ async function generateAssertions(
       : {
           ...plainTextOverrides(originalConfig ?? {}, {
             disableCalls,
+            // A nested selector can restrict a separately rendered root declaration.
+            hasSelector: [
+              originalConfig,
+              originalConfig?.passthrough,
+              originalConfig?.extra_body,
+            ].some((scope) => scope?.tool_choice != null || scope?.toolChoice != null),
             keepDeclarations: keepDeclarations || callsDenied,
           }),
           ...(disableCalls && { tool_choice: 'none' }),

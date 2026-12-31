@@ -1,6 +1,7 @@
 import logger from '../../logger';
 import { getFinishFields } from '../finishReason';
 import { formatOpenAiError, getOpenAICompletionTokenDetails } from '../openai/util';
+import { isAssertionConversion } from '../textConversion';
 import { isRootFinalAnswer } from './stream';
 import type { ChatCompletionMessageToolCall } from 'openai/resources/chat/completions';
 
@@ -12,6 +13,15 @@ import type {
   ResponseOutputItem,
   ResponseProcessingOptions,
 } from './types';
+
+function hasToolCall(item: ResponseOutputItem): boolean {
+  return (
+    item?.type === 'function_call' ||
+    item?.type === 'custom_tool_call' ||
+    item?.type === 'tool_use' ||
+    (Array.isArray(item?.content) && item.content.some(hasToolCall))
+  );
+}
 
 // Evaluations written for Chat inspect the nested payload and replay the
 // call ID as tool_call_id on the next turn.
@@ -114,6 +124,12 @@ export class ResponsesProcessor {
       return {
         error: formatOpenAiError(data),
       };
+    }
+
+    // A model can return a call even if no tool was offered. Reject it before
+    // dispatching callbacks or accepting serialized tool data as Python.
+    if (isAssertionConversion(requestConfig) && data.output?.some?.(hasToolCall)) {
+      return { finishReason: 'tool_calls' };
     }
 
     // Keep usable partial output while exposing why generation stopped.

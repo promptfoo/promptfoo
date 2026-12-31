@@ -17,6 +17,7 @@ import { sleep, sleepWithAbort } from '../util/time';
 import { createEmptyTokenUsage } from '../util/tokenUsageUtils';
 import { resolveProviderApiKey } from './credentials';
 import { parseChatPrompt } from './shared';
+import { isAssertionConversion } from './textConversion';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -301,7 +302,13 @@ export class ReplicateProvider implements ApiProvider {
     return withPredictionLease((retain) =>
       withGenAISpan(
         spanContext,
-        () => this.callApiInternal(prompt, options, retain),
+        () =>
+          this.callApiInternal(
+            prompt,
+            options,
+            retain,
+            isAssertionConversion(context?.prompt?.config),
+          ),
         extractGenAIResponse,
       ),
     );
@@ -311,6 +318,7 @@ export class ReplicateProvider implements ApiProvider {
     prompt: string,
     options?: CallApiOptionsParams,
     retainPrediction?: (release: () => void) => void,
+    omitStops = false,
   ): Promise<ProviderResponse> {
     if (!this.apiKey) {
       throw new Error(
@@ -353,6 +361,11 @@ export class ReplicateProvider implements ApiProvider {
         ...Object.fromEntries(Object.entries(inputOptions).filter(([_, v]) => v !== undefined)),
       },
     };
+
+    // Omit the model option after applying both explicit and environment defaults.
+    if (omitStops) {
+      delete data.input.stop_sequences;
+    }
 
     let cache;
     let cacheKey;

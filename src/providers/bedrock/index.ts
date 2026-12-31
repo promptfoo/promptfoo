@@ -21,6 +21,7 @@ import {
 } from '../anthropic/util';
 import { getChatFinishFields } from '../finishReason';
 import { parseChatPrompt, shouldBustProviderCache } from '../shared';
+import { isAssertionConversion } from '../textConversion';
 import {
   AwsBedrockGenericProvider,
   type BedrockOptions,
@@ -2701,6 +2702,11 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
 
     const model = getHandlerForModel(this.modelName, mergedConfig);
     const params = await model.params(mergedConfig, prompt, stop, this.modelName, context?.vars);
+    // InvokeModel handlers can restore AWS_BEDROCK_STOP even for an empty stop list.
+    if (isAssertionConversion(context?.prompt?.config)) {
+      delete params.stop;
+      delete params.stop_sequences;
+    }
 
     const ergo = isBedrockErgoModel(this.modelName, mergedConfig.inferenceModelType);
     if (ergo) {

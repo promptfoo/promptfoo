@@ -2,25 +2,46 @@ import { AzureChatCompletionProvider } from './azure/chat';
 import { AzureResponsesProvider } from './azure/responses';
 import { AwsBedrockConverseProvider } from './bedrock/converse';
 import { ClaudeCodeSDKProvider } from './claude-agent-sdk';
+import { GoogleGenericProvider } from './google/base';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiResponsesProvider } from './openai/responses';
+import { ReplicateProvider } from './replicate';
+import { XAIResponsesProvider } from './xai/responses';
 
-import type { ApiProvider } from '../types/index';
+interface ToolSettings {
+  mcp?: { enabled?: boolean };
+  mcp_servers?: unknown[];
+  passthrough?: { mcp_servers?: unknown[]; parallel_tool_calls?: boolean };
+}
 
 // Both synthesis steps parse the final answer. Setting showThinking on a
 // migrated Responses provider selects Chat and loses the response history.
-export function answerOnlyConfig(provider: ApiProvider) {
+export function answerOnlyConfig(provider: object) {
   return provider instanceof OpenAiResponsesProvider
     ? { suppressReasoningOutput: true }
     : { showThinking: false };
 }
 
+export { conversionPromptConfig } from './textConversion';
+
 /** Keep native defaults and late-bound tools out of text conversion. */
 export function applyConversionOverrides(
-  provider: ApiProvider,
+  provider: { config?: ToolSettings },
   overrides: Record<string, unknown>,
   callsDenied: boolean,
 ) {
+  if (provider instanceof ReplicateProvider) {
+    // Replicate forwards all instance settings as model inputs.
+    delete overrides.maxTokens;
+    delete overrides.showThinking;
+    return;
+  }
+  if (provider instanceof GoogleGenericProvider && provider.config?.tools) {
+    // A shared Google adapter falls back to instance tools on undefined.
+    overrides.tools = [];
+    overrides.tool_choice = 'none';
+    return;
+  }
   if (provider instanceof ClaudeCodeSDKProvider) {
     // This SDK treats strings as permission names. Removing its list can enable file reads.
     delete overrides.tools;
@@ -44,6 +65,7 @@ export function applyConversionOverrides(
     overrides.tool_choice !== 'none' &&
     (isChat ||
       provider instanceof OpenAiResponsesProvider ||
+      provider instanceof XAIResponsesProvider ||
       provider instanceof AzureResponsesProvider)
   ) {
     overrides.tools = undefined;

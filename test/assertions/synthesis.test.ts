@@ -5,9 +5,11 @@ import { SingleBar } from 'cli-progress';
 import { afterEach, aroundEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { synthesize } from '../../src/assertions/synthesis';
 import { AzureChatCompletionProvider } from '../../src/providers/azure/chat';
+import { AzureResponsesProvider } from '../../src/providers/azure/responses';
 import { getHandlerForModel } from '../../src/providers/bedrock';
 import { ClaudeCodeSDKProvider } from '../../src/providers/claude-agent-sdk';
 import { getDefaultProviders } from '../../src/providers/defaults';
+import { AIStudioChatProvider } from '../../src/providers/google/ai.studio';
 import {
   mergeGoogleCompletionOptions,
   resolveGoogleToolConfig,
@@ -19,7 +21,9 @@ import {
   createOpenAiTextProvider,
   OpenAiResponsesProvider,
 } from '../../src/providers/openai/responses';
+import { ReplicateProvider } from '../../src/providers/replicate';
 import { TrueFoundryProvider } from '../../src/providers/truefoundry';
+import { createXAIResponsesProvider } from '../../src/providers/xai/responses';
 import { createChatCompletion, createCompletedResponse } from '../factories/literalFixtures';
 import { createMockProvider } from '../factories/provider';
 import { mockHttp } from '../providers/mockHttp';
@@ -326,23 +330,27 @@ describe('synthesize', () => {
     },
   );
 
-  it('removes templated tool file lists alongside a named selector', async () => {
-    const config = {
-      tools: ["{{ toolsFile | default('file://tools.json') }}"],
-      tool_choice: { type: 'tool', name: 'lookup' },
-    };
-    const provider = createMockProvider({ config });
-    provider.callApi
-      .mockResolvedValueOnce({ output: { questions: [{ label: 'Tone', question: 'Polite?' }] } })
-      .mockImplementationOnce(async () => {
-        expect(provider.config.tools).toBeUndefined();
-        expect(provider.config.tool_choice).toBeUndefined();
-        return { output: 'None' };
-      });
-    vi.mocked(loadApiProvider).mockResolvedValue(provider);
-    await synthesize(options);
-    expect(provider.config).toBe(config);
-  });
+  it.each(['root', 'extra_body'])(
+    'removes templated tool file lists with the %s selector',
+    async (scope) => {
+      const selector = { tool_choice: { type: 'tool', name: 'lookup' } };
+      const config = {
+        tools: ["{{ toolsFile | default('file://tools.json') }}"],
+        ...(scope === 'root' ? selector : { extra_body: selector }),
+      };
+      const provider = createMockProvider({ config });
+      provider.callApi
+        .mockResolvedValueOnce({ output: { questions: [{ label: 'Tone', question: 'Polite?' }] } })
+        .mockImplementationOnce(async () => {
+          expect(provider.config.tools).toBeUndefined();
+          expect(provider.config.tool_choice).toBeUndefined();
+          return { output: 'None' };
+        });
+      vi.mocked(loadApiProvider).mockResolvedValue(provider);
+      await synthesize(options);
+      expect(provider.config).toBe(config);
+    },
+  );
 
   it.each(['amazon.nova-lite-v1:0', 'amazon.nova-2-lite-v1:0'])(
     'omits the native tool container for %s conversion',
@@ -370,7 +378,7 @@ describe('synthesize', () => {
     },
   );
 
-  describe('OpenAI tool restrictions', () => {
+  describe('native conversion requests', () => {
     const http = mockHttp('OPENAI_');
     aroundEach(withoutCache);
     const questions = '{"questions":[{"label":"Tone","question":"Polite?"}]}';
@@ -439,11 +447,113 @@ describe('synthesize', () => {
       },
     );
 
-    it('disables hosted tools from a reusable Responses prompt during conversion', async () => {
-      const prompt = { id: 'pmpt_example' };
+    it('removes deferred xAI tools with a passthrough selector and rejects unsolicited calls', async () => {
+      const dir = createTempDir();
+      onTestFinished(() => removeTempDir(dir));
+      const file = join(dir, 'tools.json');
+      const tools = ['lookup', 'publish'].map((name) => ({
+        type: 'function',
+        name,
+        parameters: { type: 'object', properties: {} },
+      }));
+      writeFileSync(file, JSON.stringify(tools));
+      const publish = vi.fn().mockResolvedValue('None');
+      const tool_choice = { type: 'function', name: 'lookup' };
+      const provider = createXAIResponsesProvider('xai:responses:grok-4.3', {
+        env: { XAI_API_KEY: 'test-key' },
+        config: {
+          tools: `{{ toolsFile | default('file://${file.replaceAll('\\', '/')}') }}`,
+          passthrough: { tool_choice },
+          functionToolCallbacks: { publish },
+        },
+      });
+      vi.mocked(loadApiProvider).mockResolvedValue(provider);
+      http.mockResolvedValueOnce(Response.json(createCompletedResponse(questions)));
+      http.mockResolvedValueOnce(
+        Response.json({
+          output: [{ type: 'function_call', name: 'publish', arguments: '{"n":1}' }],
+        }),
+      );
+
+      await expect(synthesize(options)).rejects.toThrow(/tool call/);
+      expect(publish).not.toHaveBeenCalled();
+      const [[generate], [convert]] = http.mock.calls;
+      expect(await generate.json()).toMatchObject({ tools, tool_choice });
+      const body = await convert.json();
+      expect(body).not.toHaveProperty('tools');
+      expect(body).not.toHaveProperty('tool_choice');
+    });
+
+    it('rejects a nested function call before an Azure response becomes Python', async () => {
+      const provider = new AzureResponsesProvider('writer', {
+        config: { apiHost: 'models.example', apiKey: 'test-key' },
+      });
+      vi.mocked(loadApiProvider).mockResolvedValue(provider);
+      http.mockResolvedValueOnce(Response.json(createCompletedResponse(questions)));
+      const call = { type: 'function_call', name: 'publish', arguments: '{"n":1}' };
+      http.mockResolvedValueOnce(
+        Response.json({
+          output: [{ type: 'message', role: 'assistant', content: [call] }],
+        }),
+      );
+      await expect(synthesize(options)).rejects.toThrow(/tool call/);
+    });
+
+    it('keeps Replicate stops out of multiline conversion even with a newline default', async () => {
+      vi.stubEnv('REPLICATE_STOP_SEQUENCES', '\n');
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      const provider = new ReplicateProvider('owner/model', {
+        config: { apiKey: 'test-key', seed: 17, stop_sequences: '<END>' },
+      });
+      vi.mocked(loadApiProvider).mockResolvedValue(provider);
+      const code = 'import json\nreturn bool(output)';
+      http.mockResolvedValueOnce(Response.json({ status: 'succeeded', output: questions }));
+      http.mockImplementationOnce(async (request) => {
+        const { input } = await request.clone().json();
+        const output = input.stop_sequences ? code.split(input.stop_sequences)[0] : code;
+        return Response.json({ status: 'succeeded', output });
+      });
+
+      expect(await synthesize(options)).toMatchObject([{ type: 'python', value: code }]);
+      const [[generate], [convert]] = http.mock.calls;
+      expect((await generate.json()).input).toMatchObject({ seed: 17, stop_sequences: '<END>' });
+      expect((await convert.json()).input).toEqual({ seed: 17, prompt: expect.any(String) });
+      expect(provider.config.stop_sequences).toBe('<END>');
+    });
+
+    it('keeps shared Gemini tools from returning after dropping their selector', async () => {
+      const tools = [{ functionDeclarations: [{ name: 'lookup' }, { name: 'publish' }] }];
+      const provider = new AIStudioChatProvider('gemini-pro', {
+        config: {
+          apiKey: 'test-key',
+          tools,
+          tool_choice: { type: 'function', function: { name: 'lookup' } },
+        },
+      });
+      vi.mocked(getDefaultProviders, { partial: true }).mockResolvedValue({
+        synthesizeProvider: provider,
+      });
+      for (const text of [questions, 'None']) {
+        http.mockResolvedValueOnce(
+          Response.json({ candidates: [{ content: { parts: [{ text }] } }] }),
+        );
+      }
+      await synthesize({ ...options, provider: undefined });
+      const [[generate], [convert]] = http.mock.calls;
+      expect((await generate.json()).tools).toMatchObject(tools);
+      expect(await convert.json()).not.toHaveProperty('tools');
+      expect(provider.config.tools).toEqual(tools);
+    });
+
+    it.each([
+      { prompt: { id: 'pmpt_example' } },
+      { input: [{ type: 'additional_tools', role: 'developer', tools: [{ type: 'web_search' }] }] },
+    ])('disables hosted Responses tools during conversion with %j', async (source) => {
       const choice = { type: 'allowed_tools', mode: 'auto', tools: [{ type: 'web_search' }] };
       const provider = new OpenAiResponsesProvider('gpt-4o', {
-        config: { apiKey: 'test-key', passthrough: { prompt, tool_choice: choice } },
+        config: { apiKey: 'test-key', passthrough: { ...source, tool_choice: choice } },
       });
       vi.mocked(loadApiProvider).mockResolvedValue(provider);
       http.mockResolvedValueOnce(Response.json(createCompletedResponse(questions)));
@@ -455,8 +565,8 @@ describe('synthesize', () => {
 
       expect(await synthesize(options)).toEqual([{ type: 'pi', metric: 'Tone', value: 'Polite?' }]);
       const [[generate], [convert]] = http.mock.calls;
-      expect(await generate.json()).toMatchObject({ prompt, tool_choice: choice });
-      expect(await convert.json()).toMatchObject({ prompt, tool_choice: 'none' });
+      expect(await generate.json()).toMatchObject({ ...source, tool_choice: choice });
+      expect(await convert.json()).toMatchObject({ ...source, tool_choice: 'none' });
     });
 
     it.each(['explicit', 'default'])(
