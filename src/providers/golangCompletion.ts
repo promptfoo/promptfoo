@@ -43,21 +43,37 @@ function hasCredentialValue(value: string) {
   );
 }
 
+// Build flags and architecture feature tags (Go's buildcfg.GOGOARCH) can
+// change source selection. Flags may also contain private linker arguments.
+const goBuildSetting =
+  /^(?:GO(?:FLAGS|EXPERIMENT|OS|ARCH|386|AMD64|ARM(?:64)?|MIPS(?:64)?|PPC64|RISCV64|WASM)|CGO_.*)$/i;
+
 // go env -w can set build flags even when the shell has none. Follow Go's
 // os.UserConfigDir without reading or hashing a potentially sensitive file.
 async function hasGoEnvFile(env: NodeJS.ProcessEnv): Promise<boolean> {
-  if (env.GOENV) {
-    return env.GOENV !== 'off';
-  }
+  let goEnv = env.GOENV;
   let configDir;
   if (process.platform === 'win32') {
-    configDir = env.APPDATA || env.AppData;
+    // The environment snapshot loses Windows' case-insensitive lookup.
+    const keys = Object.keys(env).filter((key) => /^(GOENV|APPDATA)$/i.test(key));
+    const settings = Object.fromEntries(keys.map((key) => [key.toUpperCase(), env[key]]));
+    if (Object.keys(settings).length !== keys.length) {
+      return true;
+    }
+    goEnv = settings.GOENV;
+    configDir = settings.APPDATA;
   } else if (process.platform === 'darwin') {
     configDir = env.HOME && path.join(env.HOME, 'Library', 'Application Support');
   } else {
     configDir = env.XDG_CONFIG_HOME || (env.HOME && path.join(env.HOME, '.config'));
   }
-  return configDir ? pathExists(path.join(configDir, 'go', 'env')).catch(() => true) : false;
+  if (goEnv) {
+    return goEnv !== 'off';
+  }
+  // Relative paths resolve from the temporary build directory.
+  return configDir
+    ? !path.isAbsolute(configDir) || pathExists(path.join(configDir, 'go', 'env')).catch(() => true)
+    : false;
 }
 
 // A Go map has no key order. Keep arrays ordered and bypass the cache entirely
@@ -189,8 +205,7 @@ export class GolangProvider implements ApiProvider {
       shouldBustProviderCache(context) ||
       !isCacheEnabled() ||
       Object.entries(env).some(([key, value]) => {
-        // Build flags can select different sources or contain private linker values.
-        if (value && /^(GOFLAGS|GOEXPERIMENT|GOOS|GOARCH|CGO_.*)$/i.test(key)) {
+        if (value && goBuildSetting.test(key)) {
           return true;
         }
         // Shell working directories also end in PWD.

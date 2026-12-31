@@ -45,7 +45,7 @@ describe('GolangProvider', () => {
       vi.stubEnv(name, undefined);
     }
     vi.stubEnv('GOENV', 'off');
-    for (const name of ['GOFLAGS', 'GOEXPERIMENT', 'GOOS', 'GOARCH', 'CGO_ENABLED']) {
+    for (const name of ['GOFLAGS', 'GOEXPERIMENT', 'GOOS', 'GOARCH', 'GOAMD64', 'CGO_ENABLED']) {
       vi.stubEnv(name, undefined);
     }
     root = createTempDir();
@@ -327,19 +327,25 @@ describe('GolangProvider', () => {
     expect(await provider.callApi('hello')).toEqual({ output: 'answer', cached: true });
   });
 
-  it('avoids reusing builds selected by cgo or persistent Go settings', async () => {
+  it('avoids reusing builds selected by cgo, architecture tags or persistent settings', async () => {
     const config = path.join(root, 'go', 'env');
     await fs.mkdir(path.dirname(config));
     await fs.writeFile(config, 'GOFLAGS=-tags=variant');
     const read = vi.spyOn(getCache(), 'get');
     const write = vi.spyOn(getCache(), 'set');
-    for (const env of [{ CGO_ENABLED: '0' }, { GOENV: config }]) {
+    for (const env of [{ CGO_ENABLED: '0' }, { GOAMD64: 'v2' }, { GOENV: config }]) {
       await cliState.withEnvFileOverrides(env, () => provider.callApi('hello'));
     }
     vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
     vi.stubEnv('GOENV', undefined);
     vi.stubEnv('XDG_CONFIG_HOME', root);
     await provider.callApi('hello');
+    vi.stubEnv('XDG_CONFIG_HOME', '');
+    vi.stubEnv('HOME', '..');
+    await provider.callApi('hello');
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    await cliState.withEnvFileOverrides({ appdata: root }, () => provider.callApi('hello'));
+    await cliState.withEnvFileOverrides({ GoEnv: config }, () => provider.callApi('hello'));
     expect(read).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
   });
