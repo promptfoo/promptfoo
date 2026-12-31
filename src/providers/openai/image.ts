@@ -892,9 +892,7 @@ export async function callOpenAiImageApi(
     (!sendsToOpenAiApi && hasSensitiveHeader);
   const request = { method: 'POST', headers, body: serializedBody, ...(signal && { signal }) };
 
-  const response = await fetchProviderApi(url, request, timeout, 'json', bustCache);
-  throwIfAborted(signal);
-  return response;
+  return fetchProviderApi(url, request, timeout, 'json', bustCache);
 }
 
 export async function processApiResponse(
@@ -959,6 +957,35 @@ export class OpenAiImageProvider extends OpenAiGenericProvider {
     this.config = options.config || {};
   }
 
+  protected async requestImage(
+    url: string,
+    body: Record<string, unknown>,
+    headers: Record<string, string>,
+    signal?: AbortSignal,
+  ) {
+    let response;
+    try {
+      response = await callOpenAiImageApi(url, body, headers, getRequestTimeoutMs(), signal);
+    } catch (err) {
+      rethrowCallerAbort(err, signal);
+      const error = `API call error: ${String(err)}`;
+      logger.error(error);
+      return { error };
+    }
+
+    const { data, status, statusText } = response;
+    if (status < 200 || status >= 300) {
+      return {
+        error: `API error: ${status} ${statusText}\n${typeof data === 'string' ? data : JSON.stringify(data)}`,
+      };
+    }
+    // Preserve completed provider errors for each provider's own formatter.
+    if (!data?.error) {
+      throwIfAborted(signal);
+    }
+    return response;
+  }
+
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
@@ -1010,30 +1037,17 @@ export class OpenAiImageProvider extends OpenAiGenericProvider {
       ...this.getOpenAiRequestHeaders(config.headers),
     };
 
-    let response: FetchWithCacheResult<any>;
-    try {
-      response = await callOpenAiImageApi(
-        appendOpenAiApiPath(this.getApiUrl(), endpoint),
-        body,
-        headers,
-        getRequestTimeoutMs(),
-        callApiOptions?.abortSignal,
-      );
-    } catch (err) {
-      rethrowCallerAbort(err, callApiOptions?.abortSignal);
-      logger.error(`API call error: ${String(err)}`);
-      return {
-        error: `API call error: ${String(err)}`,
-      };
+    const response = await this.requestImage(
+      appendOpenAiApiPath(this.getApiUrl(), endpoint),
+      body,
+      headers,
+      callApiOptions?.abortSignal,
+    );
+    if ('error' in response) {
+      return response;
     }
 
-    const { data, cached, status, statusText, latencyMs } = response;
-    if (status < 200 || status >= 300) {
-      return {
-        error: `API error: ${status} ${statusText}\n${typeof data === 'string' ? data : JSON.stringify(data)}`,
-      };
-    }
-
+    const { data, cached, latencyMs } = response;
     const result = await processApiResponse(
       data,
       prompt,

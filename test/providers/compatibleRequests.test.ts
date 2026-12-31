@@ -503,10 +503,14 @@ describe.each([
   'xai:image:grok-imagine-image',
   'nscale:image:black-forest-labs/FLUX.1-schnell',
 ])('%s image cancellation', (id) => {
-  it.each(['before', 'during', 'late'])('rejects an abort %s transport', async (stage) => {
+  async function generate(abortSignal: AbortSignal) {
     const provider = await loadApiProvider(id, {
       options: { config: { apiKey: 'provider-secret' } },
     });
+    return withFetchRetryContext(0, () => provider.callApi('hello', undefined, { abortSignal }));
+  }
+
+  it.each(['before', 'during', 'late'])('rejects an abort %s transport', async (stage) => {
     const controller = new AbortController();
     const stop = () => controller.abort(new Error('stop image'));
     send.mockImplementationOnce(async (request) => {
@@ -520,13 +524,33 @@ describe.each([
     if (stage === 'before') {
       stop();
     }
-    await expect(
-      withFetchRetryContext(0, () =>
-        provider.callApi('hello', undefined, { abortSignal: controller.signal }),
-      ),
-    ).rejects.toMatchObject({ name: 'AbortError', message: 'stop image' });
+    await expect(generate(controller.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+      message: 'stop image',
+    });
     expect(send).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1);
   });
+
+  it.each([
+    [403, { detail: 'forbidden' }, 'API error: 403'],
+    [200, { error: { message: 'image policy rejection' } }, 'image policy rejection'],
+  ] as const)(
+    'preserves a completed HTTP %i error on late abort',
+    async (status, body, message) => {
+      const controller = new AbortController();
+      const response = Response.json(body, { status });
+      const read = response.text.bind(response);
+      response.text = async () => {
+        const text = await read();
+        controller.abort();
+        return text;
+      };
+      send.mockResolvedValueOnce(response);
+      const result = await generate(controller.signal);
+      expect(result.error).toContain(message);
+      expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
 });
 
 it('preserves the Nscale image connection passed to the legacy creator', async () => {
