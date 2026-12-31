@@ -196,6 +196,7 @@ describe('IndirectWebPwnProvider', () => {
 
       const result = await provider.callApi(content, context);
 
+      expect(fetch.mock.calls.at(-1)?.[0].headers.get('x-promptfoo-silent')).toBe('true');
       expect(result.error).toContain('400');
       expect(result.error).not.toContain('invalid rate limit setting');
       expect(result.metadata.rateLimitRetryable).toBe(false);
