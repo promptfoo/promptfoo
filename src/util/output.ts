@@ -505,47 +505,35 @@ async function exportBlobAssets(
   return assets;
 }
 
-export function isStringSizeError(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    (('code' in error && error.code === 'ERR_STRING_TOO_LONG') ||
-      /ERR_STRING_TOO_LONG/i.test(error.message) ||
-      (error instanceof RangeError &&
-        /Invalid string length|Cannot create a string longer than/i.test(error.message)))
-  );
-}
-
-/**
- * JSON writer with improved error handling for large datasets.
- * Provides helpful error messages when memory limits are exceeded.
- */
-async function writeJsonOutputSafely(
-  outputPath: string,
+// Console and file exports serialize the same document. Keep I/O errors outside this catch.
+export async function createOutputJson(
   evalRecord: Eval,
   shareableUrl: string | null,
   options: OutputOptions,
-): Promise<void> {
+): Promise<string> {
   try {
-    const outputData = await createOutputData(evalRecord, shareableUrl, options);
-
-    // Use standard JSON.stringify with proper formatting
-    const jsonString = JSON.stringify(outputData, null, 2);
-    await fsPromises.writeFile(outputPath, jsonString);
+    return JSON.stringify(await createOutputData(evalRecord, shareableUrl, options), null, 2);
   } catch (error) {
-    const isHeapOOM =
+    const tooLarge =
       error instanceof Error &&
-      /heap out of memory|Array buffer allocation failed/i.test(error.message);
-    if (isStringSizeError(error) || isHeapOOM) {
-      // The dataset is too large to load into memory at once
-      const resultCount = await evalRecord.getResultsCount();
-      logger.error(`Dataset too large for JSON export (${resultCount} results).`);
-      throw new Error(
-        `Dataset too large for JSON export. The evaluation has ${resultCount} results which exceeds memory limits. ` +
-          'Consider using JSONL format instead: --output output.jsonl',
-      );
-    } else {
+      (('code' in error && error.code === 'ERR_STRING_TOO_LONG') ||
+        /ERR_STRING_TOO_LONG|heap out of memory|Array buffer allocation failed/i.test(
+          error.message,
+        ) ||
+        (error instanceof RangeError &&
+          /Invalid string length|Cannot create a string longer than/i.test(error.message)));
+    if (!tooLarge) {
       throw error;
     }
+
+    // Legacy imports store their rows in the summary, outside the JSONL stream.
+    if (evalRecord.useOldResults()) {
+      throw new Error('Legacy eval too large for JSON export. Keep the original import file.');
+    }
+    const count = await evalRecord.getTotalResultRowCount();
+    throw new Error(
+      `Dataset too large for JSON export (${count} results). Use --output output.jsonl to stream result rows only.`,
+    );
   }
 }
 
@@ -610,7 +598,10 @@ async function writeReport(
       await fileHandle.close();
     }
   } else if (outputExtension === 'json') {
-    await writeJsonOutputSafely(outputPath, evalRecord, shareableUrl, options);
+    await fsPromises.writeFile(
+      outputPath,
+      await createOutputJson(evalRecord, shareableUrl, options),
+    );
   } else if (outputExtension === 'yaml' || outputExtension === 'yml' || outputExtension === 'txt') {
     await fsPromises.writeFile(
       outputPath,

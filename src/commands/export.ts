@@ -8,7 +8,7 @@ import logger from '../logger';
 import Eval from '../models/eval';
 import telemetry from '../telemetry';
 import { getLogDirectory, getLogFiles } from '../util/logs';
-import { createOutputData, isStringSizeError, writeOutput } from '../util/output';
+import { createOutputJson, writeOutput } from '../util/output';
 import type { Command } from 'commander';
 
 /**
@@ -124,32 +124,12 @@ export function exportCommand(program: Command) {
           return;
         }
 
+        const options = { includeMedia: Boolean(cmdObj.includeMedia) };
         if (cmdObj.output) {
-          await writeOutput(cmdObj.output, result, null, {
-            includeMedia: Boolean(cmdObj.includeMedia),
-          });
-
+          await writeOutput(cmdObj.output, result, null, options);
           logger.info(`Eval with ID ${evalId} has been successfully exported to ${cmdObj.output}.`);
         } else {
-          try {
-            const jsonData = JSON.stringify(
-              await createOutputData(result, null, {
-                includeMedia: Boolean(cmdObj.includeMedia),
-              }),
-              null,
-              2,
-            );
-            logger.info(jsonData);
-          } catch (error) {
-            if (isStringSizeError(error)) {
-              logger.error(
-                `Eval too large to output to console. Use -o to export to a file instead:\n\n  promptfoo export eval ${evalId} -o output.jsonl\n`,
-              );
-              process.exitCode = 1;
-              return;
-            }
-            throw error;
-          }
+          logger.info(await createOutputJson(result, null, options));
         }
 
         telemetry.record('command_used', {
