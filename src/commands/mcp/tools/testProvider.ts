@@ -88,6 +88,10 @@ export function registerTestProviderTool(server: McpServer) {
             `Provider test`,
           );
 
+          if (response.error) {
+            throw new Error(response.error);
+          }
+
           const endTime = Date.now();
           const responseTime = endTime - startTime;
 
