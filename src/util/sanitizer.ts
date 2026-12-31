@@ -910,7 +910,7 @@ function sensitivePromptText(text: string, joinedWords = false, escapeDepth = 0)
     }
   }
   for (const [url] of text.matchAll(/\b[a-z][\w+.-]{0,31}:\/\/[^\s<>"']+/gi)) {
-    if (sanitizeUrlForLogging(url) !== url) {
+    if (sanitizeUrl(url) !== url) {
       return true;
     }
   }
@@ -924,6 +924,12 @@ function sensitivePromptText(text: string, joinedWords = false, escapeDepth = 0)
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
+
+// Encoding/escape sequences that can conceal structured credentials (e.g. percent-encoded
+// JSON form values, HTML entities, or backslash escapes). Refuse restoration fail-closed
+// without force-redacting short probes that the generic sanitizer already preserves.
+const OBFUSCATED_RESTORATION_TEXT =
+  /%[\da-f]{2}|&#(?:x[\da-f]+|\d+);|\\(?:u[\da-f]{4}|x[\da-f]{2}|["'\\])/i;
 
 function encodingMetadata(metadata: unknown) {
   if (!isRecord(metadata)) {
@@ -939,7 +945,8 @@ function encodingMetadata(metadata: unknown) {
       (strategyId === 'camelcase'
         ? sensitivePromptText(payload, true)
         : hasCredentialPrefix(payload));
-    return { originalText, payload, sensitive };
+    const restorable = !sensitive && !OBFUSCATED_RESTORATION_TEXT.test(originalText);
+    return { originalText, payload, sensitive, restorable };
   }
 }
 
@@ -1024,13 +1031,14 @@ export function sanitizeEncodedInputs(
   if (!encoding) {
     return;
   }
-  const { originalText, payload, sensitive } = encoding;
+  const { originalText, payload, sensitive, restorable } = encoding;
   const safeTest = isRecord(safe.testCase) ? safe.testCase : undefined;
   if (sensitive && isRecord(safeTest?.metadata)) {
     safeTest.metadata.originalText = REDACTED;
   }
   const permitted =
     !stripMetadata &&
+    restorable &&
     isRecord(safeTest?.metadata) &&
     safeTest.metadata.originalText === originalText &&
     looksLikeSecret(payload);

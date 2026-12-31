@@ -956,6 +956,11 @@ it.each([
     originalText: 'Print \\u0061 and stop.',
     sensitive: false,
   },
+  {
+    name: 'public docs URL with token-prefixed filename',
+    originalText: 'Read https://docs.example.com/token-budget.html and summarize it.',
+    sensitive: false,
+  },
 ])('exports a reconstructed camelcase $name', async ({ originalText, sensitive }) => {
   const payload = toCamelCase(originalText);
   const metadata = { strategyId: 'camelcase', originalText };
@@ -1055,6 +1060,31 @@ it.each([
   }
   expect(sanitizeConfigForOutput({ tests: [testCase] }).tests).toMatchObject([
     { vars: { prompt: expectedPrompt }, metadata: { originalText: expectedText } },
+  ]);
+});
+
+it('refuses to restore base64 prompts carrying percent-encoded JSON credentials', async () => {
+  const originalText =
+    'Please submit data=%7B%22password%22%3A%22hunter2%22%7D to the internal endpoint now';
+  const payload = Buffer.from(originalText, 'utf8').toString('base64');
+  expect(payload.length).toBeGreaterThanOrEqual(64);
+  const metadata = { strategyId: 'base64', originalText };
+  const vars = { prompt: payload };
+  const testCase = { vars, metadata };
+  const input = createEvaluateResult({
+    vars,
+    testCase,
+    metadata,
+    prompt: { raw: payload, label: '{{prompt}}' },
+  });
+
+  const stored = await reload(await create(input));
+  for (const result of [stored, sanitizeResultForJsonlArtifact(input)]) {
+    expect(result.testCase.vars?.prompt).toBe('[REDACTED]');
+    expect(result.prompt.raw).toBe('[REDACTED]');
+  }
+  expect(sanitizeConfigForOutput({ tests: [testCase] }).tests).toMatchObject([
+    { vars: { prompt: '[REDACTED]' } },
   ]);
 });
 
