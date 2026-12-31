@@ -262,25 +262,24 @@ export async function recalculatePromptMetrics(
 
   const prepared = prepareDerivedMetrics(derivedMetrics);
   const activeNames = new Set(prepared?.map(({ name }) => name));
-  const derivedNames = new Set([
-    ...(evalRecord.config.derivedMetrics ?? []).map(({ name }) => name),
-    ...activeNames,
-  ]);
+  // Seed omitted scores before evaluating any formula that can reference them.
+  const omitted = (evalRecord.config.derivedMetrics ?? []).filter(
+    ({ name }) => !activeNames.has(name),
+  );
   const retained = new Set<string>();
   for (const [promptIdx, metrics] of promptMetricsMap) {
     const previous = evalRecord.prompts[promptIdx].metrics?.namedScores ?? {};
-    if (prepared?.length) {
-      const count = metrics.testPassCount + metrics.testFailCount + metrics.testErrorCount;
-      updateDerivedMetrics(metrics, prepared, count, { previous });
-    }
-    // Only derived scores can outlive their rows, including metrics omitted by -c.
-    for (const name of derivedNames) {
-      if (metrics.namedScores[name] == null && Object.hasOwn(previous, name)) {
+    for (const { name } of omitted) {
+      if (!Object.hasOwn(metrics.namedScores, name) && Object.hasOwn(previous, name)) {
         metrics.namedScores[name] = previous[name];
-        if (warnOnOmittedMetrics && !activeNames.has(name)) {
+        if (warnOnOmittedMetrics) {
           retained.add(name);
         }
       }
+    }
+    if (prepared?.length) {
+      const count = metrics.testPassCount + metrics.testFailCount + metrics.testErrorCount;
+      updateDerivedMetrics(metrics, prepared, count, { previous });
     }
     evalRecord.prompts[promptIdx].metrics = metrics;
   }

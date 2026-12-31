@@ -15,3 +15,9 @@ export function afterEach({ result }) {
     return { result: { ...result, namedScores: { ...result.namedScores, ProviderError: 1 } } };
   }
 }
+
+export function scoreError(hook, { result }) {
+  if (hook === 'afterEach' && result.error) {
+    return { result: { ...result, namedScores: { Hits: 1 } } };
+  }
+}

@@ -68,7 +68,7 @@ describe('retry CLI derived metrics', () => {
 
   const fixtures = new URL('../fixtures/retry-derived-metrics/', import.meta.url);
 
-  function hook(name: 'beforeAll' | 'afterEach' | 'afterAll') {
+  function hook(name: 'beforeAll' | 'afterEach' | 'afterAll' | 'scoreError') {
     return `file://${path.join(directory, 'hooks.mjs')}:${name}`;
   }
 
@@ -354,6 +354,65 @@ describe('retry CLI derived metrics', () => {
       { Hits: 2, Fn: 20, Dep: 21, Rows: 2 },
     ]);
   });
+
+  it('evaluates an override using an omitted function score', async () => {
+    const { cli, run, failNext } = setup([{ name: 'Fn' }, { name: 'Dep', value: 'Fn + 1' }]);
+    failNext();
+    await run();
+    const saved = (await Eval.latest())!;
+    const override = writeConfig('override', [{ name: 'Dep', value: 'Fn + 2' }]);
+    await cli('retry', saved.id, '-c', override, '--no-share');
+    expect((await Eval.findById(saved.id))!.prompts[1].metrics?.namedScores).toEqual({
+      Hits: 2,
+      Fn: 20,
+      Dep: 22,
+    });
+  });
+
+  it('replaces a scored error before evaluating a function on the replacement', async () => {
+    const { cli, run, file, failNext, afterAllScores } = setup(
+      [{ name: 'Fn' }, { name: 'Dep', value: 'Fn + 1' }],
+      [hook('scoreError'), hook('afterAll')],
+    );
+    failNext();
+    await run();
+    const saved = (await Eval.latest())!;
+    expect(saved.prompts[0].metrics?.namedScores.Hits).toBe(2);
+    await cli('retry', saved.id, '-c', file, '--no-share');
+    const expected = { Hits: 2, Fn: 20, Dep: 21 };
+    expect((await Eval.findById(saved.id))!.prompts[0].metrics?.namedScores).toEqual(expected);
+    expect(afterAllScores()[0]).toEqual(expected);
+  });
+
+  it.each([false, true])(
+    'distinguishes a missing score from a retained zero (retained: %s)',
+    async (retained) => {
+      const { cli, run, file, failNext, afterAllScores } = setup(
+        [{ name: 'Fallback' }],
+        [hook('afterEach'), hook('afterAll')],
+      );
+      if (retained) {
+        const configPath = path.join(directory, 'config.json');
+        const config = JSON.parse(readFileSync(configPath, 'utf8'));
+        config.tests[0].assert.push({
+          type: 'javascript',
+          value:
+            '({pass:true,score:1,reason:"measured",namedScores:{ProviderError:0},namedScoreWeights:{ProviderError:0}})',
+        });
+        writeFileSync(configPath, JSON.stringify(config));
+      }
+      failNext();
+      await run();
+      const saved = (await Eval.latest())!;
+      expect(saved.prompts[0].metrics?.namedScores).toMatchObject({ ProviderError: 1 });
+      await cli('retry', saved.id, '-c', file, '--no-share');
+      const expected = retained
+        ? { Hits: 2, ProviderError: 0, Fallback: 0 }
+        : { Hits: 2, Fallback: 2 };
+      expect(afterAllScores()[0]).toEqual(expected);
+      expect((await Eval.findById(saved.id))!.prompts[0].metrics?.namedScores).toEqual(expected);
+    },
+  );
 
   it('recomputes a changed formula from the untouched column’s function score', async () => {
     const { cli, run, failNext } = setup([{ name: 'Fn' }, { name: 'Dep', value: 'Fn + 1' }]);

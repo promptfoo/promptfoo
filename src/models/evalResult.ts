@@ -240,6 +240,27 @@ export default class EvalResult {
     return results.map((result) => new EvalResult({ ...result, persisted: true }));
   }
 
+  // Scored failures can include large grading payloads. Only read the fields
+  // used by the metric accumulator, in bounded batches of selected row IDs.
+  static async *readScoredErrors(evalId: string, ids: string[]) {
+    const db = await getDb();
+    const { id, testIdx, promptIdx, namedScores, gradingResult, testCase } = evalResultsTable;
+    for (let i = 0; i < ids.length; i += 100) {
+      yield* await db
+        .select({ testIdx, promptIdx, namedScores, gradingResult, testCase })
+        .from(evalResultsTable)
+        .where(
+          and(
+            eq(evalResultsTable.evalId, evalId),
+            eq(evalResultsTable.failureReason, ResultFailureReason.ERROR),
+            inArray(id, ids.slice(i, i + 100)),
+            sql`${namedScores} <> '{}'`,
+          ),
+        )
+        .all();
+    }
+  }
+
   /** Only the identifiers needed to scope retries and clean up replaced errors. */
   static async getErrorIndexRows(evalId: string) {
     const db = await getDb();

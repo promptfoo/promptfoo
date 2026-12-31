@@ -51,6 +51,13 @@ export interface EvaluationStore<
   appendPrompts(prompts: CompletedPrompt[]): Promise<void>;
   hasResultPersistenceFailure(result: Pick<EvaluateResult, 'promptIdx' | 'testIdx'>): boolean;
   readCompletedIndexPairs(options?: { excludeErrors?: boolean }): Promise<Set<string>>;
+  /** Read only the scores and grading inputs needed to replace saved contributions. */
+  readScoredErrors?(ids: string[]): AsyncIterable<
+    Pick<EvaluateResult, 'testIdx' | 'promptIdx' | 'gradingResult'> & {
+      namedScores: Record<string, number> | null;
+      testCase: EvaluateResult['testCase'] | null;
+    }
+  >;
   /** Persisted stores can avoid reading full outputs to identify retry candidates. */
   readErrorIndexRows?(): Promise<Pick<EvaluateResult, 'id' | 'testIdx' | 'promptIdx'>[]>;
   readFailedResultsByTestIdx(testIdx: number): Promise<TResult[]>;

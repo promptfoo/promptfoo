@@ -80,7 +80,11 @@ import {
 } from '../util/gradingProvider';
 import invariant from '../util/invariant';
 import { safeJsonStringify, summarizeEvaluateResultForLogging } from '../util/json';
-import { accumulateNamedMetric, backfillNamedScoreWeights } from '../util/namedMetrics';
+import {
+  accumulateNamedMetric,
+  backfillNamedScoreWeights,
+  type NamedMetricAccumulator,
+} from '../util/namedMetrics';
 import { filterFiniteScores } from '../util/numeric';
 import { getProviderPromptOverride, isPromptAllowed } from '../util/promptMatching';
 import {
@@ -413,7 +417,8 @@ export function updateDerivedMetrics(
       } else {
         // User functions need a real evaluation step. Reuse their result for later formulas.
         if (Object.hasOwn(source.previous, name)) {
-          evalContext[name] = source.previous[name];
+          metrics.namedScores[name] ??= source.previous[name];
+          evalContext[name] = metrics.namedScores[name];
         }
         continue;
       }
@@ -2282,6 +2287,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   rateLimitRegistry: RateLimitRegistry | undefined;
   private readonly comparisonProviders = new Map<string, ComparisonProviders>();
   private readonly currentResultKeys = new Set<string>();
+  private readonly retryContributions = new Map<string, NamedMetricAccumulator>();
   private readonly retryErrorResultIds = new Set(
     cliState.retryMode ? cliState._retryErrorResultIds : [],
   );
@@ -2483,6 +2489,25 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
   }
 
+  private async collectRetryContributions() {
+    if (!this.store.readScoredErrors) {
+      return;
+    }
+    for await (const row of this.store.readScoredErrors([...this.retryErrorResultIds])) {
+      const key = getResultIndexKey(row);
+      const totals = this.retryContributions.get(key) ?? { namedScores: {}, namedScoresCount: {} };
+      for (const [metricName, metricValue] of Object.entries(row.namedScores ?? {})) {
+        accumulateNamedMetric(totals, {
+          metricName,
+          metricValue,
+          gradingResult: row.gradingResult,
+          testVars: row.testCase?.vars ?? {},
+        });
+      }
+      this.retryContributions.set(key, totals);
+    }
+  }
+
   private updatePromptMetricsForRow({
     derivedMetrics,
     evalStep,
@@ -2496,6 +2521,27 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     promptEvalCount: number;
     row: EvaluateResult;
   }): void {
+    // Only remove a scored error when its replacement arrives. Counts, not
+    // weights, distinguish a missing score from a real zero-weight contribution.
+    const previous = this.retryContributions.get(getResultIndexKey(row));
+    if (previous) {
+      for (const [name, score] of Object.entries(previous.namedScores)) {
+        if (!Object.hasOwn(metrics.namedScoresCount, name)) {
+          continue;
+        }
+        metrics.namedScoresCount[name] -= previous.namedScoresCount[name];
+        if (metrics.namedScoresCount[name] <= 0) {
+          delete metrics.namedScores[name];
+          delete metrics.namedScoreWeights?.[name];
+          delete metrics.namedScoresCount[name];
+        } else {
+          metrics.namedScores[name] -= score;
+          if (metrics.namedScoreWeights && previous.namedScoreWeights) {
+            metrics.namedScoreWeights[name] -= previous.namedScoreWeights[name];
+          }
+        }
+      }
+    }
     metrics.score += row.score;
     for (const [key, value] of Object.entries(row.namedScores)) {
       accumulateNamedMetric(metrics, {
@@ -4180,6 +4226,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       this.store,
       this.retryErrorResultIds,
     );
+    if (derivedMetrics?.length && this.retryErrorResultIds.size) {
+      await this.collectRetryContributions();
+    }
 
     const concurrencySettings = adjustConcurrencyForSerialFeatures({
       concurrency,
