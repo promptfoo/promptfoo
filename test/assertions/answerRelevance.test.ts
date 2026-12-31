@@ -1,8 +1,8 @@
 import { aroundEach, describe, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions';
+import { createCompletedResponse } from '../factories/literalFixtures';
 import { createMockProvider } from '../factories/provider';
 import { mockHttp } from '../providers/mockHttp';
-import { createMockChatResponse } from '../providers/mockProviderResponses';
 import { withCompletedCache } from '../providers/openai/shared';
 
 import type { ApiProvider, Assertion } from '../../src/types';
@@ -100,9 +100,9 @@ describe('OpenAI cache isolation', () => {
       const sent: string[] = [];
       send.mockImplementation(async (request) => {
         const body = await request.json();
-        if (request.url.endsWith('/chat/completions')) {
-          sent.push(JSON.stringify(body.messages));
-          return Response.json(createMockChatResponse(questions[sent.length - 1]).data);
+        if (request.url.endsWith('/responses')) {
+          sent.push(JSON.stringify(body.input));
+          return Response.json(createCompletedResponse(questions[sent.length - 1]));
         }
         if (request.url.endsWith('/embeddings')) {
           return Response.json({
@@ -203,6 +203,32 @@ it.each([
     tokensUsed: { total },
   });
 });
+
+it.each([
+  { input: [], question: [], total: 17 },
+  { input: [1, 0], question: [NaN, 0], total: 19 },
+  { input: [1, 0], question: [1], total: 19 },
+  { input: [1e200], question: [1e200], total: 19 },
+])(
+  'rejects invalid embeddings $input and $question without inverting errors',
+  async ({ input, question, total }) => {
+    const provider = createMockProvider({
+      response: { output: 'Generated question', tokenUsage: textUsage },
+      callEmbeddingApi: async (text) => ({
+        embedding: text === query ? input : question,
+        tokenUsage: embeddingUsage,
+      }),
+    });
+    const failure = {
+      pass: false,
+      score: 0,
+      metadata: { graderError: true },
+      tokensUsed: { total },
+    };
+    expect(await grade(provider, 0)).toMatchObject(failure);
+    expect(await grade(provider, undefined, true)).toMatchObject(failure);
+  },
+);
 
 it.each([
   { prompt: undefined, output: answer, message: 'must have a prompt' },

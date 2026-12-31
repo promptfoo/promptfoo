@@ -11,13 +11,10 @@ editing `plugins/promptfoo` or adding another plugin bundle.
 - Claude Code, via `.claude-plugin/plugin.json` and the repo-root
   `.claude-plugin/marketplace.json`.
 
-One folder serves both because the manifest sidecar directories are disjoint and
-both platforms auto-discover skills from `skills/`. The Codex-only
-`agents/openai.yaml` files are ignored by Claude Code. Keep both manifests'
-`name` fields equal (`promptfoo`) so the install identity matches across tools.
-Keep both manifests' `version` fields equal, and bump them together whenever the
-published bundle content changes. When a plugin declares an explicit version,
-Claude Code only delivers changed plugin content after that version changes.
+Both platforms discover `skills/`. Claude Code ignores `agents/openai.yaml`.
+Keep both manifests named `promptfoo`. Release Please sets both versions to the
+root npm version. The npm package includes the bundle and both catalogs.
+Claude Code caches by version, so bundle updates ship with the next release.
 
 Keep the public surface to the seven focused skills unless the product decision
 changes:

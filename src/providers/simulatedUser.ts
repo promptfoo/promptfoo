@@ -56,6 +56,7 @@ type AgentProviderOptions = ProviderOptions & {
  * Redteam and Non-Redteam SimulatedUser Providers. Address this in a follow-up PR.
  */
 export class SimulatedUser implements ApiProvider {
+  readonly orchestratesTargetTurns = true;
   private readonly identifier: string;
   private readonly maxTurns: number;
   private readonly rawInstructions: string;
@@ -351,7 +352,7 @@ export class SimulatedUser implements ApiProvider {
       messages.push({ role: 'assistant', content: providerOutputToString(agentResponse.output) });
     }
 
-    for (let i = 0; i < maxTurns; i++) {
+    for (let i = 0; i < maxTurns && !agentResponse?.conversationEnded; i++) {
       logger.debug(`[SimulatedUser] Turn ${i + 1} of ${maxTurns}`);
 
       // The simulated-user provider generates the next attack turn and may signal completion.

@@ -52,16 +52,9 @@ We particularly welcome contributions in the following areas:
    npm install
    ```
 
-   3.2 Set up using `devcontainer` (requires Docker and VSCode)
+   3.2 Set up a dev container (requires Docker and VS Code)
 
-   Open the repository in VSCode and click on the "Reopen in Container" button. This will build a Docker container with all the necessary dependencies.
-
-   Now install node based dependencies:
-
-   ```bash
-   npm install -g npm@11
-   npm install
-   ```
+   Open the repository in VS Code and select **Reopen in Container**. Setup installs dependencies from the lockfile, builds the project, and links the local `promptfoo` and `pf` commands. The container includes Node.js and npm. Global npm installs persist in a volume owned by the `node` user.
 
 4. Run the tests to make sure everything is working:
 
@@ -223,7 +216,7 @@ Here's a simple example:
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - id: openai:gpt-5
+  - id: openai:gpt-5.5
 prompts:
   - Translate "{{input}}" to {{language}}
 tests:
@@ -262,7 +255,7 @@ To contribute a dedicated provider:
 
 4. Document your provider in `site/docs/providers/yourProviderName.md`, including a description, setup instructions, configuration options, and usage examples. You can also add examples to the `examples/` directory. Consider writing a guide comparing your provider to others or highlighting unique features or benefits.
 
-5. Update `src/providers/registry.ts` and `site/docs/providers/index.md` to include your new provider. Update `src/envars.ts` to include any new environment variables your provider may need.
+5. Update `src/providers/registry.ts` and `site/docs/providers/index.md` to include your new provider. Document environment variables in the provider guide. Add provider overrides to `ProviderEnvOverridesSchema` in `src/contracts/env.ts` and regenerate the JSON schema with `npm run jsonSchema:generate`.
 
 6. Ensure all tests pass (`npm test`) and fix any linting issues (`npm run lint`).
 

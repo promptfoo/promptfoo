@@ -48,7 +48,7 @@ prompts:
   - file://prompt.json
 
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
 
 tests:
   - vars:
@@ -186,7 +186,7 @@ Use `completion.input` as a shortcut to get the last user message. In a chat-for
 
 Here's an example test config. Note how each question assumes context from the previous output:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 tests:
   - vars:
       question: Who founded Facebook?
@@ -198,7 +198,7 @@ tests:
 
 Here is the corresponding prompt:
 
-```json title="prompt.json"
+```text title="prompt.json"
 [
   // highlight-start
   {% for completion in _conversation %}
@@ -226,7 +226,17 @@ The prompt inserts the previous conversation into the test case, creating a full
 Try it yourself by using the [full example config](https://github.com/promptfoo/promptfoo/tree/main/examples/config-multi-turn).
 
 :::info
-When a prompt references `_conversation` as a Nunjucks variable, the eval will run single-threaded (concurrency of 1).
+When a prompt references `_conversation` as a Nunjucks variable, or the source of a [prompt function](/docs/configuration/prompts#dynamic-prompts-functions) contains that name, the eval will run single-threaded (concurrency of 1).
+
+Prompt functions are matched by source text:
+
+- **JavaScript:** the exported function itself must contain `_conversation`, not only a helper that it calls.
+- **Python:** the whole file is checked, so every prompt function in a file that contains `_conversation` is included.
+- **`exec:`:** the prompt must point to the script itself, not to an interpreter such as `python3 prompt.py`.
+
+The result of a prompt function that receives `_conversation` is sent as is, because it can contain model output. Template tags are not rendered in the result, or in variables that the function copies into it, such as `Hi {{name}}`.
+
+If the function also returns a `config`, do not copy `_conversation` into it. Some providers render templates in config values such as `tools`.
 :::
 
 ## Separating Chat Conversations
@@ -261,7 +271,7 @@ In some cases, you may want to send JSON _within_ the OpenAI `content` field. In
 
 Here's an example that prompts OpenAI with a JSON object of the structure `{query: string, history: {reply: string}[]}`. It first constructs this JSON object as the `input` variable. Then, it includes `input` in the prompt with proper JSON escaping:
 
-```json title="prompt.json"
+```text title="prompt.json"
 {% set input %}
 {
     "query": "{{ query }}",
@@ -285,7 +295,7 @@ Here's the associated config:
 prompts:
   - file://prompt.json
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
 tests:
   - vars:
       query: how you doing
@@ -306,7 +316,7 @@ This has the effect of including the conversation history _within_ the prompt co
 
 ## Using `storeOutputAs`
 
-The `storeOutputAs` option makes it possible to reference previous outputs in multi-turn conversations. When set, it records the LLM output as a variable that can be used in subsequent chats.
+Use `storeOutputAs` to save a provider output for later turns. It preserves the original value, including `0`, `false`, and the empty string. A missing or null output leaves the previous value in place.
 
 Here's an example:
 
@@ -315,7 +325,7 @@ prompts:
   - 'Respond to the user: {{message}}'
 
 providers:
-  - openai:gpt-5
+  - openai:gpt-5.5
 
 tests:
   - vars:
@@ -336,17 +346,17 @@ This creates `favoriteFruit` and `reason` vars on-the-go, as the chatbot answers
 
 Outputs can be modified before storage using the `transform` property:
 
-```yaml title="promptfooconfig.yaml"
+```yaml
 tests:
   - vars:
       message: "What's your favorite fruit? You must pick one. Output the name of a fruit only"
     options:
       storeOutputAs: favoriteFruit
-      // highlight-start
+      # highlight-start
       transform: output.split(' ')[0]
-      // highlight-end
+      # highlight-end
   - vars:
-      message: "Why do you like {{favoriteFruit}} so much?"
+      message: 'Why do you like {{favoriteFruit}} so much?'
     options:
       storeOutputAs: reason
   - vars:

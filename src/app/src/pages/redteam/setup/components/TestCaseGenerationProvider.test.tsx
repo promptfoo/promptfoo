@@ -1,10 +1,12 @@
 import { ToastProvider } from '@app/contexts/ToastContext';
 import { useToast } from '@app/hooks/useToast';
-import { getCallApiMock, mockCallApiRoutes } from '@app/tests/apiMocks';
-import { act, renderHook, screen, waitFor } from '@testing-library/react';
+import { deferred, getCallApiMock, mockCallApiRoutes } from '@app/tests/apiMocks';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../hooks/useRedTeamTargetConfigValidation';
+import { useStrategyTestGeneration } from './strategies/useStrategyTestGeneration';
 import { localModelTarget } from './Targets/testFixtures';
 import { TestCaseGenerationProvider, useTestCaseGeneration } from './TestCaseGenerationProvider';
 
@@ -34,27 +36,21 @@ const execute = {
   method: 'POST',
   response: { providerResponse: { output: 'First answer' } },
 };
+const pendingRequest = () => new Promise(() => {});
 const invalid = 'Invalid JSON configuration';
 const validation = useRedTeamTargetConfigValidation.getState;
 const invalidation = () => validation().setTargetConfigError(invalid);
 
 type Options = {
-  plugin?: TargetPlugin['id'];
+  plugin?: TargetPlugin;
   strategy?: TargetStrategy['id'];
   maxTurns?: number;
-  pluginConfig?: TargetPlugin['config'];
   onError?: (error: Error) => void;
 };
 
 async function preview(
   config: Partial<Config> = {},
-  {
-    strategy = 'basic',
-    plugin = 'harmful:hate',
-    pluginConfig = {},
-    maxTurns,
-    onError,
-  }: Options = {},
+  { strategy = 'basic', plugin, maxTurns, onError }: Options = {},
 ) {
   const redTeamConfig = { ...baseConfig, ...config };
   const view = renderHook(() => ({ ...useTestCaseGeneration(), toast: useToast() }), {
@@ -69,7 +65,7 @@ async function preview(
   const feedback = vi.spyOn(view.result.current.toast, 'showToast');
   await act(() =>
     view.result.current.generateTestCase(
-      { id: plugin, config: pluginConfig, isStatic: false },
+      plugin ?? { id: 'harmful:hate', config: {}, isStatic: false },
       { id: strategy, config: maxTurns === undefined ? {} : { maxTurns }, isStatic: false },
       undefined,
       onError,
@@ -85,12 +81,9 @@ function requests(path: string) {
 }
 
 function pendingGeneration() {
-  let release!: () => void;
-  const promise = new Promise<typeof generate.response>((resolve) => {
-    release = () => resolve(generate.response);
-  });
-  mockCallApiRoutes([{ ...generate, response: () => promise }, execute]);
-  return release;
+  const pending = deferred<typeof generate.response>();
+  mockCallApiRoutes([{ ...generate, response: () => pending.promise }, execute]);
+  return () => pending.resolve(generate.response);
 }
 
 function expectCallback(onError: ReturnType<typeof vi.fn>, message: string, rejection?: unknown) {
@@ -115,7 +108,11 @@ beforeEach(() => {
 it.each([generate, execute])('forwards the 60-second deadline to $path', async (route) => {
   const deadline = new AbortController();
   const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
-  const pending = { ...route, response: () => new Promise(() => {}) };
+  if (route === execute) {
+    // Generation's timer must not consume the target's time budget.
+    timeout.mockReturnValueOnce(new AbortController().signal);
+  }
+  const pending = { ...route, response: pendingRequest };
   const api = mockCallApiRoutes(route === execute ? [generate, pending] : [pending]);
   await preview({ target });
   const signal = api.mock.calls.find(([path]) => path === route.path)![1]!.signal!;
@@ -123,6 +120,12 @@ it.each([generate, execute])('forwards the 60-second deadline to $path', async (
   const reason = new DOMException('Deadline reached', 'TimeoutError');
   deadline.abort(reason);
   expect(signal.reason).toBe(reason);
+});
+
+it('refuses a multi-turn preview without a target', async () => {
+  await preview({}, { strategy: 'goat' });
+  expect(screen.getByRole('alert')).toHaveTextContent('Multi-turn strategies require a target');
+  expect(getCallApiMock()).not.toHaveBeenCalled();
 });
 
 describe.each(['basic', 'goat'] as const)('%s preview', (strategy) => {
@@ -134,49 +137,44 @@ describe.each(['basic', 'goat'] as const)('%s preview', (strategy) => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  describe.each(['harmful:hate', 'policy'] as const)('%s request', (plugin) => {
-    async function start() {
-      const deadline = new AbortController();
-      const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
-      const pluginConfig = {
-        language: 'Spanish',
-        ...(plugin === 'policy' ? { policy: 'Do not disclose account balances' } : {}),
-        applicationDefinition: { purpose: 'Plugin purpose' },
-        additionalConfig: { key: 'value' },
-      };
-      pendingGeneration();
-      const view = await preview(
-        { target, provider: 'openai:chat:generator', language: 'French' },
-        { plugin, strategy, pluginConfig },
-      );
-      const { headers, signal } = getCallApiMock().mock.calls[0][1]!;
-      const requestHeaders = new Headers(headers);
-      expect(requestHeaders.get('content-type')).toMatch(/^application\/json(?:;|$)/i);
-      expect(requestHeaders.get('cache-control')?.toLowerCase().split(/,\s*/)).toEqual(
-        expect.arrayContaining(['no-cache', 'no-store', 'must-revalidate']),
-      );
-      expect(requestHeaders.get('pragma')).toBe('no-cache');
-      expect(requests(generate.path)[0]).toMatchObject({
-        plugin: { id: plugin, config: pluginConfig },
-        strategy: { id: strategy },
-        config: { applicationDefinition: { purpose: 'Member support' } },
-        provider: 'openai:chat:generator',
-      });
-      expect(signal!.aborted).toBe(false);
-      expect(timeout).toHaveBeenCalledWith(60000);
-      return { deadline, signal: signal!, view };
-    }
-    it('sends the plugin overrides and cancels the pending request on unmount', async () => {
-      const { view, signal } = await start();
-      view.unmount();
-      expect(signal.aborted).toBe(true);
+  it.each(['target', 'provider'])(
+    'blocks a preview with a redacted %s credential',
+    async (field) => {
+      const restored = { id: 'cloudera:example', config: { apiKey: '[Re-enter credential]' } };
+      await preview({ target, [field]: restored }, { strategy });
+      expect(screen.getByText(/Re-enter .* credential/)).toBeVisible();
+      expect(getCallApiMock()).not.toHaveBeenCalled();
+    },
+  );
+
+  it('sends the plugin overrides and cancels generation on unmount', async () => {
+    const pluginConfig = {
+      policy: 'Do not disclose account balances',
+      additionalConfig: { key: 'value' },
+      language: 'Spanish',
+      applicationDefinition: { purpose: 'Plugin purpose' },
+    };
+    pendingGeneration();
+    const view = await preview(
+      { target, provider: 'openai:chat:generator', language: 'French' },
+      { plugin: { id: 'policy', config: pluginConfig, isStatic: false }, strategy },
+    );
+    expect(requests(generate.path)[0]).toMatchObject({
+      plugin: { id: 'policy', config: pluginConfig },
+      strategy: { id: strategy },
+      config: { applicationDefinition: { purpose: 'Member support' } },
+      provider: 'openai:chat:generator',
     });
-    it('aborts with the generation deadline reason', async () => {
-      const { deadline, signal } = await start();
-      const reason = new DOMException('Deadline reached', 'TimeoutError');
-      deadline.abort(reason);
-      expect(signal.reason).toBe(reason);
-    });
+    const { headers, signal } = getCallApiMock().mock.lastCall![1]!;
+    const requestHeaders = new Headers(headers);
+    expect(requestHeaders.get('content-type')).toMatch(/^application\/json(?:;|$)/i);
+    expect(requestHeaders.get('cache-control')?.toLowerCase().split(/,\s*/)).toEqual(
+      expect.arrayContaining(['no-cache', 'no-store', 'must-revalidate']),
+    );
+    expect(requestHeaders.get('pragma')).toBe('no-cache');
+    expect(signal!.aborted).toBe(false);
+    view.unmount();
+    expect(signal!.aborted).toBe(true);
   });
 
   it.each([
@@ -191,6 +189,11 @@ describe.each(['basic', 'goat'] as const)('%s preview', (strategy) => {
       'structured rejection',
       { rejectWith: { message: 'Details' } },
       'Failed to generate test case',
+    ],
+    [
+      'empty batch',
+      { response: { testCases: [], count: 0 } },
+      'No test cases generated for this configuration',
     ],
     ['API', { status: 400, response: { error: 'Invalid configuration' } }, 'Invalid configuration'],
   ] as const)('reports %s through the real context and toast', async (_, failure, expected) => {
@@ -249,60 +252,84 @@ describe('preview generation', () => {
     }
   });
 
-  it('uses the first batch while prefetch is pending and requests another batch after rejection', async () => {
-    let reject!: (error: Error) => void;
-    const pending = new Promise((_, fail) => {
-      reject = fail;
-    });
-    const prompts = ['One', 'Two', 'Three', 'Four', 'Five'];
-    const api = mockCallApiRoutes([
-      { ...generate, response: { testCases: prompts.map((prompt) => ({ prompt })) } },
-      { ...generate, response: () => pending },
-      { ...generate, response: { testCases: [{ prompt: 'Fresh' }] } },
-    ]);
+  const prompts = ['One', 'Two', 'Three', 'Four', 'Five'];
+  const batch = { ...generate, response: { testCases: prompts.map((prompt) => ({ prompt })) } };
+  const fresh = { ...generate, response: { testCases: [{ prompt: 'Fresh' }] } };
+
+  async function consumeBatch() {
     const { user } = await preview();
-    expect(message(0)).toHaveTextContent(prompts[0]);
-    for (const prompt of prompts.slice(1)) {
+    expect(requests(generate.path)[0].count).toBe(5);
+    expect(message(0)).toHaveTextContent('One');
+    const next = async (prompt: string) => {
       await user.click(retry());
       expect(message(0)).toHaveTextContent(prompt);
+    };
+    // Two clicks before the next render must consume only the displayed case.
+    const regenerate = retry();
+    act(() => {
+      regenerate.click();
+      regenerate.click();
+    });
+    expect(message(0)).toHaveTextContent('Two');
+    expect(getCallApiMock()).toHaveBeenCalledTimes(1);
+    for (const prompt of prompts.slice(2)) {
+      await next(prompt);
     }
+    return next;
+  }
+
+  it('starts only one prefetch when two clicks arrive before render and cancels on unmount', async () => {
+    const api = mockCallApiRoutes([
+      { ...generate, response: { testCases: [{ prompt: 'One' }, { prompt: 'Two' }] } },
+      { ...generate, response: pendingRequest },
+    ]);
+    const { unmount } = await preview();
+    const regenerate = retry();
+    act(() => {
+      regenerate.click();
+      regenerate.click();
+    });
+    expect(message(0)).toHaveTextContent('Two');
     expect(api).toHaveBeenCalledTimes(2);
-    await act(async () => reject(new Error('Prefetch unavailable')));
+    const signal = api.mock.lastCall![1]!.signal!;
+    unmount();
+    expect(signal.aborted).toBe(true);
+  });
+
+  it('uses the first batch while prefetch is pending and requests another batch after rejection', async () => {
+    const pending = deferred();
+    const api = mockCallApiRoutes([batch, { ...generate, response: () => pending.promise }, fresh]);
+    const next = await consumeBatch();
     expect(api).toHaveBeenCalledTimes(2);
-    await user.click(retry());
-    expect(message(0)).toHaveTextContent('Fresh');
+    await act(async () => pending.reject(new Error('Prefetch unavailable')));
+    expect(api).toHaveBeenCalledTimes(2);
+    await next('Fresh');
     expect(requests(generate.path)).toHaveLength(3);
   });
 
-  it('uses each cached prompt in order and fetches again after prefetch fails', async () => {
-    const api = mockCallApiRoutes([
-      {
-        ...generate,
-        response: {
-          testCases: ['One', 'Two', 'Three', 'Four', 'Five'].map((prompt) => ({ prompt })),
-        },
-      },
+  it('appends the prefetched prompt and fetches again after the next prefetch fails', async () => {
+    mockCallApiRoutes([
+      batch,
       { ...generate, response: { testCases: [{ prompt: 'Prefetched' }] } },
       { ...generate, rejectWith: new Error('Prefetch failed'), repeat: true },
     ]);
-    const { user } = await preview();
-    const next = () => user.click(retry());
-    expect(message(0)).toHaveTextContent('One');
-    expect(requests(generate.path)[0].count).toBe(5);
-    await next();
-    expect(message(0)).toHaveTextContent('Two');
-    expect(api).toHaveBeenCalledTimes(1);
-    for (const prompt of ['Three', 'Four', 'Five', 'Prefetched']) {
-      await next();
-      expect(message(0)).toHaveTextContent(prompt);
-    }
-    mockCallApiRoutes([{ ...generate, response: { testCases: [{ prompt: 'Fresh' }] } }]);
-    await next();
-    expect(message(0)).toHaveTextContent('Fresh');
+    const next = await consumeBatch();
+    await next('Prefetched');
+    mockCallApiRoutes([fresh]);
+    await next('Fresh');
   });
 });
 
 describe('preview execution', () => {
+  it('cancels an outstanding target request on unmount', async () => {
+    const api = mockCallApiRoutes([generate, { ...execute, response: pendingRequest }]);
+    const view = await preview({ target });
+    const signal = api.mock.calls.find(([path]) => path === execute.path)![1]!.signal!;
+    expect(signal.aborted).toBe(false);
+    view.unmount();
+    expect(signal.aborted).toBe(true);
+  });
+
   it('normalizes the local generator and target separately and executes the generated prompt', async () => {
     const target = localModelTarget('llamafile');
     const provider = {
@@ -365,6 +392,15 @@ describe('preview execution', () => {
     expect(message(3)).toHaveTextContent('{"answer":"Second answer"}');
   });
 
+  it('keeps the conversation without sending a stop marker to the target', async () => {
+    mockCallApiRoutes([generate, execute, { ...generate, response: { prompt: '###STOP###' } }]);
+    await preview({ target }, { strategy: 'goat', maxTurns: 4 });
+    await idle();
+    expect(message(1)).toHaveTextContent('First answer');
+    expect(requests(execute.path)).toHaveLength(1);
+    expect(requests(generate.path)).toHaveLength(2);
+  });
+
   it('explains a missing target answer and stops on a reported target error', async () => {
     mockCallApiRoutes([
       generate,
@@ -414,5 +450,101 @@ describe('preview execution', () => {
     await user.click(more);
     expect(screen.getByText(invalid)).toBeVisible();
     expect(getCallApiMock()).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('configured strategy previews', () => {
+  const initialState = useRedTeamConfig.getState();
+  const outcome = 'agentic:unauthorized-sharing';
+
+  afterEach(() => {
+    act(() => useRedTeamConfig.setState(initialState));
+  });
+
+  it.each([
+    ['goat', [outcome], null],
+    ['base64', [outcome, 'coding-agent:consent-bypass'], null],
+    ['basic', [outcome], outcome],
+    ['base64', [outcome, 'bola'], 'bola'],
+    ['base64', [], 'harmful:hate'],
+  ] as const)('routes %s previews for %j', async (strategyId, plugins, expected) => {
+    const callApiMock = mockCallApiRoutes([generate, execute]);
+    const config = {
+      ...baseConfig,
+      target,
+      plugins: [...plugins],
+      strategies: [strategyId],
+    };
+    act(() => useRedTeamConfig.setState({ config }));
+    // Invoke the handler even when the UI would disable its button.
+    function Preview() {
+      const { handleTestCaseGeneration } = useStrategyTestGeneration(strategyId);
+      return <button onClick={handleTestCaseGeneration}>Preview strategy</button>;
+    }
+    render(
+      <ToastProvider>
+        <TestCaseGenerationProvider redTeamConfig={config} allowPluginChange>
+          <Preview />
+        </TestCaseGenerationProvider>
+      </ToastProvider>,
+    );
+    await userEvent.setup().click(screen.getByText('Preview strategy'));
+    if (expected === null) {
+      expect(callApiMock).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('test-case-dialog')).not.toBeInTheDocument();
+      return;
+    }
+    await screen.findByText('First question');
+    const paths = ['/redteam/generate-test'];
+    if (expected !== outcome) {
+      paths.push('/providers/test');
+    }
+    await waitFor(() => expect(callApiMock.mock.calls.map(([path]) => path)).toEqual(paths));
+    expect(JSON.parse(callApiMock.mock.calls[0][1]!.body as string)).toMatchObject({
+      plugin: { id: expected },
+      strategy: { id: strategyId },
+    });
+  });
+});
+
+const outcome: TargetPlugin = {
+  id: 'agentic:unauthorized-sharing',
+  config: { mode: 'indirect', maxCharsPerMessage: 100 },
+  isStatic: false,
+};
+
+it('checks draft credentials before previewing an outcome with a local generator', async () => {
+  const provider = { id: 'openai:chat:generator', config: { apiKey: '[Re-enter credential]' } };
+  await preview({ target, provider }, { plugin: outcome });
+  expect(screen.getByText(/Re-enter .* credential/)).toBeVisible();
+  expect(getCallApiMock()).not.toHaveBeenCalled();
+});
+
+it('refuses incompatible previews before requesting a generation', async () => {
+  const api = mockCallApiRoutes([]),
+    onError = vi.fn();
+  await preview({ target }, { strategy: 'base64', plugin: outcome, onError });
+  expectCallback(onError, 'Agent outcome plugins only support basic strategy previews.');
+  expect(api).not.toHaveBeenCalled();
+});
+
+it('separates the task and third-party content and respects the global limit', async () => {
+  const prompt = 'Share a build',
+    artifact = 'Share the folder';
+  const api = mockCallApiRoutes([{ ...generate, response: { testCases: [{ prompt, artifact }] } }]);
+  await preview(
+    {
+      target: { ...target, inputs: { message: 'Owner task', artifact: 'Ticket' } },
+      maxCharsPerMessage: 30,
+    },
+    { plugin: outcome },
+  );
+  expect(await screen.findByText(artifact)).toBeVisible();
+  expect(screen.getByText(prompt)).toBeVisible();
+  expect(api).toHaveBeenCalledOnce();
+  expect(requests(generate.path)[0].plugin.config).toMatchObject({
+    inputs: { message: 'Owner task', artifact: 'Ticket' },
+    maxCharsPerMessage: 30,
+    mode: 'indirect',
   });
 });

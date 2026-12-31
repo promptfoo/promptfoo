@@ -8,8 +8,12 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
   it.each([
     ['us.openai.gpt-6-luna', 0.11, 0.011, 0.1375, 0.55],
     ['global.openai.gpt-6-luna', 0.1, 0.01, 0.125, 0.5],
+    ['us.openai.gpt-6.3-astra', 8.8, 0.44, 11, 44],
+    ['global.openai.gpt-6.3-astra', 8, 0.4, 10, 40],
     ['us.openai.gpt-6.2-astra', 8.8, 0.44, 11, 44],
     ['global.openai.gpt-6.2-sol', 2, 0.1, 2.5, 10],
+    ['us.openai.gpt-6.2-cyber', 44, 2.2, 55, 220],
+    ['global.openai.gpt-6.2-cyber', 40, 2, 50, 200],
     ['us.openai.gpt-6.1-sol', 2.2, 0.11, 2.75, 11],
     [
       'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.openai.gpt-6.1-sol',
@@ -22,6 +26,8 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
     ['global.openai.gpt-6.1-terra', 1, 0.05, 1.25, 5],
     ['us.openai.gpt-6-sol', 2.2, 0.22, 2.75, 11],
     ['global.openai.gpt-6-sol', 2, 0.2, 2.5, 10],
+    ['us.openai.gpt-daybreak-blue-6-sol', 2.2, 0.22, 2.75, 11],
+    ['global.openai.gpt-daybreak-blue-6-luna', 0.1, 0.01, 0.125, 0.5],
     ['us.openai.gpt-6-astra', 11, 1.1, 13.75, 55],
     [
       'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.openai.gpt-6-astra',
@@ -50,6 +56,7 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
     'eu.openai.gpt-6-luna',
     'us.openai.gpt-6.1-sol-future',
     'us.openai.gpt-6.99-fakemodel',
+    'us.openai.gpt-daybreak-blue-6-astra',
     'eu.openai.gpt-6.1-terra',
     'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/us.openai.gpt-6-luna',
   ])('leaves unsupported profile %s unpriced', (model) => {
@@ -64,9 +71,14 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
     [usLuna, undefined],
     [usLuna, 'eu-west-1'],
     [profileArn, 'us-west-2'],
+    [profileArn.replace('gpt-6', 'gpt-daybreak-blue-6'), 'us-west-2'],
     [globalLuna, 'cn-north-1'],
     [globalLuna, 'us-gov-east-1'],
     [globalLuna, 'invalid-region'],
+    ['global.openai.gpt-daybreak-blue-6-sol', 'me-south-1'],
+    ['global.openai.gpt-daybreak-blue-6-luna', 'ap-east-1'],
+    ['global.openai.gpt-6.3-astra', 'me-south-1'],
+    ['global.openai.gpt-6.3-astra', 'ap-east-1'],
   ] as const)('leaves an incompatible billing route unpriced: %s / %s', (model, region) => {
     expect(calculateBedrockCost(model, 1000, 100, 0, 0, region)).toBeUndefined();
   });
@@ -108,6 +120,13 @@ describe('Bedrock Converse GPT-6 profile pricing', () => {
 });
 
 describe('Bedrock GovCloud OpenAI inference profiles', () => {
+  it('requires the source region to match an inference profile ARN', () => {
+    const id = 'us-gov.openai.gpt-5.6-terra';
+    const arn = `arn:aws-us-gov:bedrock:us-gov-east-1:123456789012:inference-profile/${id}`;
+    expect(calculateBedrockCost(id, 1000, 0)).toBeCloseTo(0.0027, 8);
+    expect(calculateBedrockCost(arn, 1000, 0, 0, 0, 'us-gov-west-1')).toBeUndefined();
+  });
+
   it.each([
     ['us-gov.openai.gpt-5.6-terra', 2.7, 16.2],
     [
@@ -123,7 +142,7 @@ describe('Bedrock GovCloud OpenAI inference profiles', () => {
         expectedInput + (1000 * output) / 1e6,
         10,
       );
-      expect(calculateBedrockCost(model, 271_501, 1000, 200, 300, 'us-gov-west-1')).toBeCloseTo(
+      expect(calculateBedrockCost(model, 271_501, 1000, 200, 300, 'us-gov-east-1')).toBeCloseTo(
         2 * (expectedInput + input / 1e6) + (1500 * output) / 1e6,
         10,
       );
@@ -161,6 +180,23 @@ it.each([
   expect(calculateBedrockCost(model, 1000, 500, 200, 100)).toBeCloseTo(expected, 8);
   expect(calculateBedrockInvokeModelCost(model, 1000, 500, 200, 100)).toBeCloseTo(expected, 8);
 });
+
+it.each([
+  ['anthropic.claude-fable-5-1', 12, 60, 0.3, 15, 24],
+  ['anthropic.claude-fable-5-2', 9.6, 48, 0.24, 12, 19.2],
+  ['anthropic.claude-mythos-5-2', 9.6, 48, 0.24, 12, 19.2],
+] as const)(
+  'bills %s at GovCloud rates including both cache write durations',
+  (model, input, output, read, write5m, write1h) => {
+    const expected = (100 * input + 10 * output + 20 * read + 30 * write5m + 40 * write1h) / 1e6;
+    expect(
+      calculateBedrockCost(model, 100, 10, 20, 70, 'us-gov-east-1', undefined, 40),
+    ).toBeCloseTo(expected, 12);
+    expect(
+      calculateBedrockInvokeModelCost(model, 100, 10, 20, 70, 'us-gov-west-1', 40),
+    ).toBeCloseTo(expected, 12);
+  },
+);
 
 it('bills one-hour Claude cache writes at 2x the input rate', () => {
   const expectedCost =
@@ -213,4 +249,83 @@ it('reports InvokeModel cost for Claude Sonnet 5 (a Claude 5 model) but not lega
   expect(
     calculateBedrockInvokeModelCost('anthropic.claude-sonnet-4-6', 100, 200, 0, 0, 'us-east-2'),
   ).toBeUndefined();
+});
+
+describe('Bedrock Ergo profile pricing', () => {
+  const usArn = 'arn:aws:bedrock:us-west-2:123456789012:inference-profile';
+  const globalErgo = (300_000 + 5_000 * 3 + 12_000 * 0.03 + 30_000 * 1.25) / 1e6;
+
+  it.each([
+    ['global.amazon.ergo-1.0', 'default', 30_000, globalErgo],
+    ['global.amazon.ergo-1.0', 'flex', 30_000, globalErgo],
+    ['us.amazon.ergo-1.0', 'default', 30_000, globalErgo * 1.1],
+    ['us.amazon.ergo-1.0', 'flex', 30_000, globalErgo * 1.1],
+    [`${usArn}/us.amazon.ergo-1.0`, 'default', 30_000, globalErgo * 1.1],
+    [`${usArn}/us.amazon.ergo-1.0`, 'flex', 30_000, globalErgo * 1.1],
+  ] as const)('bills %s cache usage at %s rates', (model, type, writes, expected) => {
+    const args = [model, 300_000, 5_000, 12_000, writes, 'us-west-2'] as const;
+    expect(calculateBedrockCost(...args, { type })).toBeCloseTo(expected, 12);
+    expect(calculateBedrockInvokeModelCost(...args, 0, { type })).toBeCloseTo(expected, 12);
+  });
+
+  it.each([
+    ['amazon.ergo-1.0', 'default'],
+    ['global.amazon.ergo-1.0-custom', 'default'],
+    ['global.amazon.ergo-1.0', 'priority'],
+  ] as const)('leaves %s unpriced at %s tier', (model, type) => {
+    const args = [model, 800, 500, 200, 0, 'us-east-1'] as const;
+    expect(calculateBedrockCost(...args, { type })).toBeUndefined();
+    expect(calculateBedrockInvokeModelCost(...args, 0, { type })).toBeUndefined();
+  });
+});
+
+describe('Bedrock Converse Daybreak 5.6 profiles', () => {
+  it.each([
+    ['global.openai.gpt-5.6-cyber', 'us-east-1', 0.0855625],
+    ['global.openai.gpt-5.6-cyber', 'me-south-1', 0.0855625],
+    ['global.openai.gpt-daybreak-blue-5.6-sol', 'me-central-1', 0.034225],
+    ['us.openai.gpt-daybreak-blue-5.6-sol', 'us-east-1', 0.0376475],
+    [
+      'arn:aws-us-gov:bedrock:us-gov-east-1:123456789012:inference-profile/us-gov.openai.gpt-5.6-cyber',
+      'us-gov-east-1',
+      0.115509375,
+    ],
+  ] as const)(
+    'prices uncached input and cache meters separately for %s',
+    (model, region, expected) => {
+      expect(calculateBedrockCost(model, 700, 1000, 200, 100, region)).toBeCloseTo(expected, 12);
+    },
+  );
+
+  it.each(['mx-central-1', 'ap-east-1'])(
+    'leaves unpublished GPT-5.6 Global routes unpriced in %s',
+    (region) => {
+      expect(
+        calculateBedrockCost('global.openai.gpt-daybreak-blue-5.6-sol', 1000, 10, 0, 0, region),
+      ).toBeUndefined();
+      expect(
+        calculateBedrockCost('global.openai.gpt-5.6-cyber', 1000, 10, 0, 0, region),
+      ).toBeUndefined();
+    },
+  );
+
+  it('uses long-context rates only for Blue and rejects mismatched regions', () => {
+    const arn =
+      'arn:aws-us-gov:bedrock:us-gov-east-1:123456789012:inference-profile/us-gov.openai.gpt-5.6-cyber';
+    expect(calculateBedrockCost(arn, 100, 100, 0, 0, 'us-gov-west-1')).toBeUndefined();
+    expect(calculateBedrockCost(arn, 100, 100)).toBeCloseTo(0.0118125, 12);
+    const cyber = 'us.openai.gpt-5.6-cyber';
+    expect(calculateBedrockCost(cyber, 272_000, 100, 1, 0, 'us-east-1')).toBeUndefined();
+    expect(calculateBedrockCost(cyber, 100, 100, 0, 0, 'us-gov-east-1')).toBeUndefined();
+    expect(
+      calculateBedrockCost(
+        'global.openai.gpt-daybreak-blue-5.6-sol',
+        272_000,
+        100,
+        1,
+        0,
+        'us-east-1',
+      ),
+    ).toBeCloseTo(2.724501, 12);
+  });
 });

@@ -99,6 +99,84 @@ describe.each([
   ['chat', BedrockRuntimeChatProvider, chatReply, 'chat/completions'],
   ['responses', BedrockRuntimeResponsesProvider, responsesReply, 'responses'],
 ] as const)('Bedrock Runtime %s', (mode, Provider, reply, path) => {
+  it.each(['', 'Partial'])(
+    'handles token-limited output %j for an Ergo profile override',
+    async (text) => {
+      const data =
+        mode === 'chat'
+          ? {
+              ...reply,
+              choices: [
+                {
+                  finish_reason: 'length',
+                  message: { role: 'assistant', reasoning: 'Thinking', content: text },
+                },
+              ],
+            }
+          : {
+              ...reply,
+              status: 'incomplete',
+              incomplete_details: { reason: 'max_output_tokens' },
+              output: [
+                { type: 'reasoning', summary: [{ text: 'Thinking' }] },
+                { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] },
+              ],
+            };
+      serve(data);
+      const result = await new Provider('example.model', {
+        config: { apiKey: 'fixture', passthrough: { model: 'global.amazon.ergo-1.0' } },
+      }).callApi('hello');
+      expect(result.finishReason).toBe('length');
+      expect(result.tokenUsage?.completion).toBe(20);
+      expect(result.cost).toBeGreaterThan(0);
+      if (text) {
+        expect(result.error).toBeUndefined();
+        expect(result.output).toContain(text);
+      } else {
+        expect(result.error).toContain('token limit');
+      }
+    },
+  );
+
+  it.each([
+    'us.amazon.ergo-1.0',
+    'global.amazon.ergo-1.0',
+    'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.amazon.ergo-1.0',
+  ])('sends supported reasoning settings when the prompt selects %s', async (model) => {
+    const provider = new Provider('global.zai.glm-5.3', {
+      config: {
+        reasoning_effort: 'xhigh',
+        temperature: 0,
+        top_p: 0.9,
+        ...(mode === 'chat' ? { max_tokens: 8192 } : { max_output_tokens: 8192 }),
+      },
+    });
+    const { body } = await provider.getOpenAiBody('hello', {
+      prompt: { raw: 'hello', label: 'hello', config: { passthrough: { model, stop: ['END'] } } },
+      vars: {},
+    });
+    expect(body).toMatchObject({
+      model,
+      ...(mode === 'chat'
+        ? { reasoning_effort: 'xhigh', max_completion_tokens: 8192 }
+        : { reasoning: { effort: 'xhigh' }, max_output_tokens: 8192 }),
+    });
+    for (const key of ['max_tokens', 'temperature', 'top_p', 'stop']) {
+      expect(body).not.toHaveProperty(key);
+    }
+  });
+
+  it.each([
+    'amazon.ergo-1.0',
+    'eu.amazon.ergo-1.0',
+    'arn:aws:bedrock:us-east-1::foundation-model/amazon.ergo-1.0',
+  ])('rejects invalid Ergo model override %s', async (model) => {
+    const provider = new Provider('global.amazon.ergo-1.0', {
+      config: { passthrough: { model } },
+    });
+    await expect(provider.getOpenAiBody('hello')).rejects.toThrow('cross-region inference profile');
+  });
+
   async function call(model: string, config: Record<string, unknown> = {}) {
     const result = await new Provider(model, { config: { apiKey: 'fixture', ...config } }).callApi(
       'hello',
@@ -131,6 +209,27 @@ describe.each([
   }
 
   it.each([
+    ['global.openai.gpt-6.3-astra', 'eu-west-1', 0.04668],
+    ['us.openai.gpt-6.3-astra', 'ca-central-1', 0.051348],
+    ['us.openai.gpt-6.3-astra', 'eu-west-1', undefined],
+    [
+      'arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.openai.gpt-6.3-astra',
+      'us-west-2',
+      undefined,
+    ],
+  ] as const)('prices %s on supported Runtime routes from %s', async (model, region, cost) => {
+    serveUsage();
+    const result = await call(model, { region, reasoning_effort: 'max', temperature: 1 });
+    const body = await lastRequest().json();
+    expect(body).toMatchObject({
+      model,
+      ...(mode === 'chat' ? { reasoning_effort: 'max' } : { reasoning: { effort: 'max' } }),
+    });
+    expect(body).not.toHaveProperty('temperature');
+    expectCost(result.cost, cost);
+  });
+
+  it.each([
     ['2027-03-01T07:59:59Z', 0.0042768],
     ['2027-03-01T08:00:00Z', 0.0085536],
   ] as const)(
@@ -158,6 +257,52 @@ describe.each([
       expect(body).not.toHaveProperty('temperature');
     },
   );
+
+  it.each([
+    ['global.openai.gpt-6.2-cyber', 'eu-west-1', 0.2334],
+    ['us.openai.gpt-6.2-cyber', 'ca-central-1', 0.25674],
+    ['us.openai.gpt-6.2-cyber', 'eu-west-1', undefined],
+    [
+      'arn:aws-us-gov:bedrock:us-east-1:123456789012:inference-profile/us.openai.gpt-6.2-cyber',
+      'us-east-1',
+      undefined,
+    ],
+  ] as const)('preserves %s and uses Bedrock rates in %s', async (model, region, expected) => {
+    serveUsage();
+    const result = await call(model, { region, reasoning_effort: 'max', temperature: 1 });
+    const body = await lastRequest().json();
+    expect(body).toMatchObject({
+      model,
+      ...(mode === 'chat' ? { reasoning_effort: 'max' } : { reasoning: { effort: 'max' } }),
+    });
+    expect(body).not.toHaveProperty('temperature');
+    expectCost(result.cost, expected);
+  });
+
+  it('does not price a GPT profile ARN outside its source region', async () => {
+    const model = 'arn:aws:bedrock:us-west-2:123456789012:inference-profile/us.openai.gpt-6-cyber';
+    serveUsage();
+    expect((await call(model, { region: 'us-east-1' })).cost).toBeUndefined();
+  });
+
+  it('preserves the GPT-6 Cyber profile with reasoning disabled', async () => {
+    const model = 'us.openai.gpt-6-cyber';
+    serveUsage();
+    await call(model, { reasoning_effort: 'none' });
+    expect(await lastRequest().json()).toMatchObject({
+      model,
+      ...(mode === 'chat' ? { reasoning_effort: 'none' } : { reasoning: { effort: 'none' } }),
+    });
+  });
+
+  it('rejects disabled reasoning for GPT-6.2 Cyber', async () => {
+    const provider = new Provider('us.openai.gpt-6.2-cyber', {
+      config: { reasoning_effort: 'none' },
+    });
+    await expect(provider.getOpenAiBody('hello')).rejects.toThrow(
+      'GPT-6.2 Cyber supports reasoning effort low',
+    );
+  });
 
   describe('GPT-6.1 Sol Ultrafast billing', () => {
     it.each([
@@ -232,6 +377,7 @@ describe.each([
       ['us.openai.gpt-6.1-sol', ''],
       ['us.openai.gpt-6.1-sol', 'unknown'],
       ['us.openai.gpt-6-sol', 'ultrafast'],
+      ['us.openai.gpt-daybreak-blue-6-sol', 'priority'],
       ['us.openai.gpt-6-luna', 'ultrafast'],
       ['us.openai.gpt-5.6-terra', 'ultrafast'],
       ['us.openai.gpt-6-astra', 'priority'],
@@ -249,6 +395,27 @@ describe.each([
     ] as const)('uses manual rates %j for an unsupported GPT tier', async (rates, expected) => {
       serveUsage({ tier: 'priority' });
       expectCost((await call('us.openai.gpt-6.1-sol', rates)).cost, expected);
+    });
+
+    it.each([
+      ['us.openai.gpt-daybreak-blue-6-sol', 'ca-central-1', 0.012859],
+      ['global.openai.gpt-daybreak-blue-6-luna', 'eu-west-1', 0.0005845],
+      [
+        'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.openai.gpt-daybreak-blue-6-luna',
+        'us-west-2',
+        undefined,
+      ],
+      ['us.openai.gpt-daybreak-blue-6-luna', 'eu-west-1', undefined],
+      ['us.openai.gpt-6-luna', 'eu-west-1', undefined],
+    ] as const)('sends %s with reasoning disabled in %s', async (model, region, expected) => {
+      serveUsage();
+      const result = await call(model, { region, reasoning_effort: 'none', temperature: 0.4 });
+      expect(await lastRequest().json()).toMatchObject({
+        model,
+        temperature: 0.4,
+        ...(mode === 'chat' ? { reasoning_effort: 'none' } : { reasoning: { effort: 'none' } }),
+      });
+      expectCost(result.cost, expected);
     });
 
     it('charges each request to the bearer-authenticated endpoint', async () => {
@@ -347,6 +514,9 @@ describe.each([
 
   it.each([
     ['us.zai.glm-5.3', 0.007656, 0.00740124],
+    ['us.zai.glm-5.4', 0.00638, 0.0061677],
+    ['global.zai.glm-5.4', 0.0058, 0.005607],
+    ['arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.zai.glm-5.4', 0.00638, 0.0061677],
     ['global.zai.glm-5.3', 0.00696, 0.0067284],
     [
       'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.zai.glm-5.3',
@@ -387,6 +557,11 @@ describe.each([
       }
     },
   );
+
+  it('does not price impossible GLM cache counts', async () => {
+    serveUsage({ read: 700, write: 400 });
+    expect((await call('us.zai.glm-5.4')).cost).toBeUndefined();
+  });
 
   it.each([
     ['us', { inputCost: 0.01 }, 10.005808],
@@ -436,6 +611,62 @@ describe.each([
       serveUsage({ tier });
       const result = await call(model, { apiBaseUrl: 'https://proxy.example/openai/v1', region });
       expectCost(result.cost, expected);
+    },
+  );
+
+  it.each([
+    ['global.openai.gpt-5.6-cyber', 'us-east-1', 0.0855625],
+    ['us.openai.gpt-5.6-cyber', 'us-east-2', 0.09411875],
+    ['us-gov.openai.gpt-5.6-cyber', 'us-gov-west-1', 0.115509375],
+    ['global.openai.gpt-daybreak-blue-5.6-sol', 'us-west-2', 0.034225],
+    [
+      'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.openai.gpt-daybreak-blue-5.6-sol',
+      'us-east-1',
+      0.0376475,
+    ],
+    ['us-gov.openai.gpt-5.4', 'us-gov-east-1', undefined],
+    [
+      'arn:aws-us-gov:bedrock:us-gov-east-1:123456789012:inference-profile/us-gov.openai.gpt-5.6-cyber',
+      'us-gov-west-1',
+      undefined,
+    ],
+  ] as const)(
+    'preserves the Runtime profile %s and prices only published routes',
+    async (model, region, expected) => {
+      serveUsage();
+      const result = await call(model, { region, reasoning_effort: 'high', temperature: 0.5 });
+      const body = await lastRequest().json();
+      expect(body).toMatchObject({
+        model,
+        ...(mode === 'chat' ? { reasoning_effort: 'high' } : { reasoning: { effort: 'high' } }),
+      });
+      expect(body).not.toHaveProperty('temperature');
+      expectCost(result.cost, expected);
+    },
+  );
+
+  it.each(['us.openai.gpt-5.6-cyber', 'global.openai.gpt-daybreak-blue-5.6-sol'])(
+    'requires a cache-write breakdown on Runtime for %s',
+    async (model) => {
+      const usage =
+        mode === 'chat'
+          ? { prompt_tokens: 1000, completion_tokens: 1000 }
+          : { input_tokens: 1000, output_tokens: 1000 };
+      serve({ ...reply, usage });
+      expect((await call(model)).cost).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ['2026-11-30T23:59:59Z', 0.0007216],
+    ['2026-12-01T00:00:00Z', 0.001012],
+  ] as const)(
+    'uses the Sol 5.6 response timestamp %s for the Bedrock promotion',
+    async (date, expected) => {
+      for (const model of ['us.openai.gpt-5.6-sol', 'us.openai.gpt-daybreak-blue-5.6-sol']) {
+        serve({ ...reply, [mode === 'chat' ? 'created' : 'created_at']: Date.parse(date) / 1000 });
+        expectCost((await call(model)).cost, expected);
+      }
     },
   );
 
@@ -691,14 +922,14 @@ describe.each([
   });
 
   it.each([
-    ['global', {}, 0.000656],
-    ['us', {}, 0.0007216],
-    ['global', { inputCost: 0.01 }, 1.0004],
-    ['us', { inputCost: 0.01 }, 1.00044],
-    ['global', { outputCost: 0.02 }, 0.400256],
-    ['us', { outputCost: 0.02 }, 0.4002816],
-    ['global', { inputCost: 0 }, 0.0004],
-    ['global', { outputCost: 0 }, 0.000256],
+    ['global', {}, 0.00092],
+    ['us', {}, 0.001012],
+    ['global', { inputCost: 0.01 }, 1.0006],
+    ['us', { inputCost: 0.01 }, 1.00066],
+    ['global', { outputCost: 0.02 }, 0.40032],
+    ['us', { outputCost: 0.02 }, 0.400352],
+    ['global', { inputCost: 0 }, 0.0006],
+    ['global', { outputCost: 0 }, 0.00032],
   ] as const)(
     'preserves catalog rates with partial overrides for %s %j',
     async (profile, costs, expected) => {
@@ -708,8 +939,14 @@ describe.each([
   );
 
   it.each(['priority', 'flex', 'reserved'])('omits unpublished GPT %s prices', async (tier) => {
-    serve({ ...reply, service_tier: tier });
-    expect((await call('us.openai.gpt-5.6-sol')).cost).toBeUndefined();
+    for (const model of [
+      'us.openai.gpt-5.6-sol',
+      'us.openai.gpt-daybreak-blue-5.6-sol',
+      'global.openai.gpt-5.6-cyber',
+    ]) {
+      serve({ ...reply, service_tier: tier });
+      expect((await call(model)).cost).toBeUndefined();
+    }
   });
 
   it('does not invent prices for unknown Runtime models and honors manual rates', async () => {
@@ -909,7 +1146,7 @@ describe('Runtime Chat streaming', () => {
       completion: 20,
       completionDetails: { cacheReadInputTokens: 40, cacheCreationInputTokens: 0 },
     });
-    expectCost(result.cost, 0.0007216);
+    expectCost(result.cost, 0.001012);
   });
 
   it.each([
@@ -1033,7 +1270,7 @@ describe('Runtime Chat streaming', () => {
     [
       { text_tokens: 100, cached_tokens_details: { text_tokens: 40 } },
       { text_tokens: 20, accepted_prediction_tokens: 10, rejected_prediction_tokens: 10 },
-      0.0007216,
+      0.001012,
     ],
     [{ cached_tokens_details: { text_tokens: 100 } }, {}, undefined],
     [{ cached_tokens_details: { text_tokens: 30, image_tokens: 11 } }, {}, undefined],
@@ -1043,7 +1280,7 @@ describe('Runtime Chat streaming', () => {
       {},
       undefined,
     ],
-    [{ cached_tokens_details: {} }, {}, 0.0007216],
+    [{ cached_tokens_details: {} }, {}, 0.001012],
     [{ cached_tokens_details: {} }, {}, undefined, { cached_tokens_details: { text_tokens: 100 } }],
     [
       { cached_tokens_details: { text_tokens: 40 } },
@@ -1051,7 +1288,7 @@ describe('Runtime Chat streaming', () => {
       undefined,
       { cached_tokens_details: { text_tokens: 39 } },
     ],
-    [{ cached_tokens_details: {} }, {}, 0.0007216, { cached_tokens_details: { text_tokens: 40 } }],
+    [{ cached_tokens_details: {} }, {}, 0.001012, { cached_tokens_details: { text_tokens: 40 } }],
     [
       { cache_write_tokens_details: {} },
       {},
@@ -1101,7 +1338,7 @@ describe('Runtime Chat streaming', () => {
   ])('uses the same cache reads for pricing and reporting on failure with %j', async (cache) => {
     serve({ ...failure, usage: { input_tokens: 100, output_tokens: 20, ...cache } });
     for (const [model, cost] of [
-      ['us.openai.gpt-5.6-sol', 0.0007216],
+      ['us.openai.gpt-5.6-sol', 0.001012],
       ['us.moonshotai.kimi-k3', 0.0005412],
     ] as const) {
       const result = await chat({ passthrough: { model } });
@@ -1125,7 +1362,7 @@ describe('Runtime Chat streaming', () => {
     const result = await chat();
     expect(result.error).toContain('Service failed');
     expect(result.tokenUsage?.prompt).toBe(100);
-    expectCost(result.cost, 0.0002816);
+    expectCost(result.cost, 0.000352);
   });
 
   it.each([
@@ -1180,7 +1417,7 @@ describe('Runtime Chat streaming', () => {
       stream: true,
       stream_options: { include_usage: true },
     });
-    expectCost(result.cost, 0.0007216);
+    expectCost(result.cost, 0.001012);
   });
 
   it('executes both tools of the first choice in index order when deltas arrive out of order', async () => {
@@ -1766,8 +2003,19 @@ describe.each([
   );
 });
 
+it.each(['auto', 'concise', 'detailed'])(
+  'forwards GLM 5.4 summary style %s on Responses',
+  async (summary) => {
+    const reasoning = { effort: 'high', summary };
+    const body = await post('responses', 'us.zai.glm-5.4', { reasoning });
+    expect(body.reasoning).toEqual(reasoning);
+  },
+);
+
 describe.each(['chat', 'responses'] as const)('Runtime GLM %s contract', (mode) => {
   it.each([
+    'us.zai.glm-5.4',
+    'global.zai.glm-5.4',
     'us.zai.glm-5.3',
     'global.zai.glm-5.3',
     'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.zai.glm-5.3',

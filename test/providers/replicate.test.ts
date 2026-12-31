@@ -14,7 +14,7 @@ const fetch = vi.fn<typeof globalThis.fetch>();
 const base = 'https://api.replicate.com/v1';
 const model = 'owner/model';
 const path = '/models/owner/model/predictions';
-const options = { config: { apiKey: 'PRIVATE_KEY' } };
+const options = { config: { apiKey: 'PRIVATE_KEY', basePath: 'private-config-directory' } };
 const scopedKey = { REPLICATE_API_TOKEN: 'PRIVATE_KEY' };
 const suite = { REPLICATE_API_KEY: 'suite-key' };
 const callOptions = { abortSignal: new AbortController().signal };
@@ -92,6 +92,57 @@ it('submits chat roles and explicit zeros to a pinned model with scoped credenti
   const input = { prompt: 'why?', system_prompt: 'short', max_length: 36, ...controls };
   expectPost('/predictions', { version: 'release', input }, 'scoped');
 });
+it('preserves chat history and caches each Replicate conversation separately', async () => {
+  const system = { role: 'system', content: 'Answer briefly.' };
+  const turns = [
+    { role: 'user', content: 'Remember 42.' },
+    { role: 'assistant', content: 'OK.' },
+    { role: 'user', content: 'What number?' },
+  ];
+  const first = JSON.stringify([system, ...turns]);
+  const followUp = JSON.stringify([
+    system,
+    ...turns.slice(0, 2),
+    { role: 'user', content: 'Plus one?' },
+  ]);
+  respond(success('42'), success('43'));
+
+  expect((await text.callApi(first)).output).toBe('42');
+  expectPost(path, { input: { system_prompt: system.content, prompt: JSON.stringify(turns) } });
+  expect((await text.callApi(followUp)).output).toBe('43');
+  expect(await text.callApi(first)).toMatchObject({ output: '42', cached: true });
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+it.each([
+  [
+    [
+      { role: 'system', content: 'a' },
+      { role: 'system', content: 'b' },
+      { role: 'user', content: 'hi' },
+    ],
+  ],
+  [
+    [
+      { role: 'developer', content: 'd' },
+      { role: 'user', content: 'hi' },
+    ],
+  ],
+  // Empty YAML list items parse to null.
+  [[null, { role: 'user', content: 'hi' }]],
+  [[{ role: 'system', content: 'a' }, { role: 'user', content: 'hi' }, null]],
+])('sends a lone user message as the prompt whatever surrounds it', async (messages) => {
+  respond(success('ok'));
+  await text.callApi(JSON.stringify(messages));
+  expectPost(path, { input: expect.objectContaining({ prompt: 'hi' }) });
+});
+it.each(['[1.0, 2, 3]', '{ "qty": 2 }', 'null'])(
+  'preserves the literal JSON prompt %s',
+  async (prompt) => {
+    respond(success('ok'));
+    await text.callApi(prompt);
+    expectPost(path, { input: { prompt } });
+  },
+);
 it('wraps a plain prompt and resubmits when a generation default changes', async () => {
   vi.stubEnv('REPLICATE_SYSTEM_PROMPT', 'plain');
   const provider = await loadApiProvider('replicate:owner/model', {

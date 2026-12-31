@@ -6,6 +6,8 @@ import { withCacheEnabled } from '../../../src/cache';
 import { AIStudioChatProvider } from '../../../src/providers/google/ai.studio';
 import {
   calculateGoogleCost,
+  calculateGoogleCostFromUsage,
+  getEffectiveGeminiApiModel,
   getGoogleApiBaseUrl,
   loadGoogleTools,
   mergeParts,
@@ -193,12 +195,12 @@ describe('Gemini chat history', () => {
     },
   );
 
-  it.each(['null', '{"unknown":"format"}'])(
-    'handles non-array JSON %s while processing media variables (#6580)',
+  it.each(['null', ' 9007199254740993 ', '{"unknown":"format"}', '[1,2]'])(
+    'preserves JSON text %s while processing media variables',
     async (prompt) => {
-      expect((await request(prompt, { image: 'iVBORw0KGgo=' })).contents).toEqual(
-        expect.any(Array),
-      );
+      expect((await request(prompt, { image: 'iVBORw0KGgo=' })).contents).toEqual([
+        { role: 'user', parts: [{ text: prompt }] },
+      ]);
     },
   );
 
@@ -307,7 +309,7 @@ describe('Gemini inline media', () => {
   });
 
   it('splits raw images and data URLs at the start, middle and end of text parts', async () => {
-    const url = 'data:image/png;base64,' + png;
+    const url = 'DaTa:image/png;base64,' + png;
     const prompt = JSON.stringify([
       {
         role: 'user',
@@ -458,6 +460,17 @@ describe('Gemini tariff changes', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
+  it('switches Gemini API Omni 1.1 video rates on December 10 without changing Vertex rates', () => {
+    const now = vi.spyOn(Date, 'now');
+    const cost = (vertex: boolean) =>
+      calculateGoogleCost('gemini-omni-1.1-flash', {}, 0, 1000, vertex, 0, 0, 1000);
+    now.mockReturnValue(Date.UTC(2026, 11, 10) - 1);
+    expect(cost(false)).toBeCloseTo(0.0175, 10);
+    now.mockReturnValue(Date.UTC(2026, 11, 10));
+    expect(cost(false)).toBeCloseTo(0.012, 10);
+    expect(cost(true)).toBeCloseTo(0.0175, 10);
+  });
+
   it.each([
     { model: 'gemini-2.5-pro', target: 'gemini-3.8-flash' },
     { model: 'gemini-2.5-flash', target: 'gemini-3.5-flash-lite' },
@@ -473,39 +486,55 @@ describe('Gemini tariff changes', () => {
     expect(cost(model, true)).toBe(originalVertexCost);
   });
 
-  it('switches to standard rates when introductory pricing expires', () => {
-    const now = vi.spyOn(Date, 'now');
-    now.mockReturnValue(Date.UTC(2026, 10, 30, 23, 59, 59, 999));
-
-    expect(calculateGoogleCost('gemini-4-argon', {}, 1000, 500)).toBeCloseTo(0.007, 10);
-
-    now.mockReturnValue(Date.UTC(2026, 11, 1));
-
-    expect(calculateGoogleCost('gemini-4-argon', {}, 1000, 500)).toBeCloseTo(0.014, 10);
+  it('redirects only the Gemini API Argon ID starting December 15', () => {
+    const cutover = Date.UTC(2026, 11, 15);
+    expect(getEffectiveGeminiApiModel('gemini-4-argon', cutover - 1)).toBe('gemini-4-argon');
+    expect(getEffectiveGeminiApiModel('gemini-4-argon', cutover)).toBe('gemini-4-carbon');
+    expect(getEffectiveGeminiApiModel('gemini-4-argon-cyber-permissive', cutover)).toBe(
+      'gemini-4-argon-cyber-permissive',
+    );
   });
 
-  it.each([
-    { period: 'during', now: Date.UTC(2026, 9, 14) },
-    { period: 'after', now: Date.UTC(2026, 11, 1) },
-  ])('prices Cyber Permissive at Vertex standard rates $period the Argon discount', ({ now }) => {
-    vi.spyOn(Date, 'now').mockReturnValue(now);
+  it.each(['gemini-4-carbon', 'gemini-4-argon'])(
+    'switches %s to standard rates when introductory pricing expires',
+    (model) => {
+      const now = vi.spyOn(Date, 'now');
+      now.mockReturnValue(Date.UTC(2026, 11, 1) - 1);
+      expect(calculateGoogleCost(model, {}, 1000, 500)).toBeCloseTo(0.007, 10);
+      expect(calculateGoogleCost(model, { region: 'us' }, 1000, 500, true)).toBeCloseTo(0.0077, 10);
+      now.mockReturnValue(Date.UTC(2026, 11, 1));
+      expect(calculateGoogleCost(model, {}, 1000, 500)).toBeCloseTo(0.014, 10);
+      expect(calculateGoogleCost(model, { region: 'us' }, 1000, 500, true)).toBeCloseTo(0.0154, 10);
+    },
+  );
 
-    expect(
-      calculateGoogleCost('gemini-4-argon-cyber-permissive', { region: 'global' }, 1000, 500, true),
-    ).toBeCloseTo(0.014, 10);
-    expect(
-      calculateGoogleCost('gemini-4-argon-cyber-permissive', { region: 'us' }, 1000, 500, true),
-    ).toBeCloseTo(0.0154, 10);
-    expect(
-      calculateGoogleCost('gemini-4-argon-cyber-permissive', {}, 1000, 500, false),
-    ).toBeUndefined();
+  it.each([
+    ['gemini-4-argon-cyber-permissive', 0.014],
+    ['gemini-4-carbon-cyber-permissive', 0.014],
+    ['gemini-4-neon-cyber-permissive', 0.0105],
+  ] as const)('bills %s at Vertex rates without promotional credits', (model, cost) => {
+    for (const time of [Date.UTC(2026, 10, 26), Date.UTC(2026, 11, 1)]) {
+      vi.spyOn(Date, 'now').mockReturnValue(time);
+      expect(calculateGoogleCost(model, { region: 'global' }, 1000, 500, true)).toBeCloseTo(
+        cost,
+        10,
+      );
+      expect(calculateGoogleCost(model, { region: 'us' }, 1000, 500, true)).toBeCloseTo(
+        cost * 1.1,
+        10,
+      );
+      expect(calculateGoogleCost(model, {}, 1000, 500, false)).toBeUndefined();
+    }
   });
 
   it.each([
     { modelName: 'gemini-3.8-flash', input: 0.75, cacheRead: 0.075, output: 3.75 },
     { modelName: 'gemini-3.7-flash', input: 0.75, cacheRead: 0.075, output: 3.75 },
     { modelName: 'gemini-3.6-flash', input: 0.75, cacheRead: 0.075, output: 3.75 },
+    { modelName: 'gemini-4-carbon', input: 2, cacheRead: 0.1, output: 10 },
+    { modelName: 'gemini-4-neon', input: 3, cacheRead: 0.15, output: 15 },
     { modelName: 'gemini-4-argon', input: 2, cacheRead: 0.1, output: 10 },
+    { modelName: 'gemini-helium', input: 1.5, cacheRead: 0.075, output: 7.5 },
     { modelName: 'gemini-4-hydrogen', input: 1.5, cacheRead: 0.075, output: 7.5 },
   ])(
     'applies cached, priority, and flex pricing for $modelName',
@@ -546,10 +575,16 @@ describe('Gemini tariff changes', () => {
     { modelName: 'gemini-3.5-flash-lite', region: 'eu', expectedCost: 0.001705 },
     { modelName: 'gemini-3.5-flash', region: 'us', expectedCost: 0.0066 },
     { modelName: 'gemini-3.5-flash', region: 'eu', expectedCost: 0.0066 },
+    { modelName: 'gemini-4-carbon', region: 'eu', expectedCost: 0.0077 },
+    { modelName: 'gemini-4-neon', region: 'global', expectedCost: 0.0105 },
+    { modelName: 'gemini-4-neon', region: 'us', expectedCost: 0.01155 },
+    { modelName: 'gemini-4-neon', region: 'eu', expectedCost: 0.01155 },
+    { modelName: 'gemini-4-neon-cyber-permissive', region: 'eu', expectedCost: 0.01155 },
     { modelName: 'gemini-4-argon', region: 'global', expectedCost: 0.007 },
     { modelName: 'gemini-4-argon', region: 'us', expectedCost: 0.0077 },
     { modelName: 'gemini-4-argon', region: 'eu', expectedCost: 0.0077 },
     { modelName: 'gemini-4-hydrogen', region: 'global', expectedCost: 0.00525 },
+    { modelName: 'gemini-helium', region: 'us', expectedCost: 0.005775 },
     { modelName: 'gemini-4-hydrogen', region: 'us', expectedCost: 0.005775 },
     { modelName: 'gemini-4-hydrogen', region: 'eu', expectedCost: 0.005775 },
   ])(
@@ -589,6 +624,7 @@ it.each([
   [{ apiBaseUrl: 'https://proxy.example/google/' }, {}, 'https://proxy.example/google'],
   [{}, { GOOGLE_API_BASE_URL: 'https://proxy.example/google//' }, 'https://proxy.example/google'],
   [{ apiHost: 'proxy.example/google/' }, {}, 'https://proxy.example/google'],
+  [{ apiHost: 'https://proxy.example/google//' }, {}, 'https://proxy.example/google'],
   [{}, { GOOGLE_API_HOST: 'proxy.example/' }, 'https://proxy.example'],
   [{}, {}, 'https://generativelanguage.googleapis.com'],
 ])('resolves %j with env %j to %s without a trailing slash', (config, env, expected) => {
@@ -599,4 +635,43 @@ it('appends streamed parts to the same accumulator without copying earlier chunk
   const accumulator: Part[] = [{ text: 'first' }];
   expect(mergeParts(accumulator, [{ text: 'second' }])).toBe(accumulator);
   expect(accumulator).toEqual([{ text: 'first' }, { text: 'second' }]);
+});
+
+it('prices an unlisted model with explicit rates for each reported modality', () => {
+  const usage = {
+    promptTokensDetails: [{ modality: 'AUDIO', tokenCount: 20 }],
+    cachedContentTokenCount: 50,
+    candidatesTokensDetails: [{ modality: 'VIDEO', tokenCount: 2 }],
+  };
+  const config = {
+    inputCost: 1e-6,
+    audioInputCost: 3e-6,
+    outputCost: 2e-6,
+    videoOutputCost: 5e-6,
+  };
+  expect(calculateGoogleCostFromUsage('future-model', config, 100, 10, false, usage)).toBeCloseTo(
+    (80 + 20 * 3 + 8 * 2 + 2 * 5) / 1e6,
+    12,
+  );
+  expect(
+    calculateGoogleCostFromUsage('future-model', { audioInputCost: 3e-6 }, 100, 0, false, usage),
+  ).toBeUndefined();
+  expect(
+    calculateGoogleCostFromUsage('future-model', { audioInputCost: 3e-6 }, 20, 0, false, usage),
+  ).toBeCloseTo(60e-6, 12);
+});
+
+it('leaves invalid usage or rates unpriced for an unlisted Google model', () => {
+  expect(calculateGoogleCost('future', { cost: 1 }, -1, 2)).toBeUndefined();
+  expect(calculateGoogleCost('future', { cost: 1 }, 1, -2)).toBeUndefined();
+  expect(
+    calculateGoogleCost('future', { cost: 1, audioCost: Infinity }, 1, 2, false, 1),
+  ).toBeUndefined();
+  expect(calculateGoogleCost('future', { cost: 1, audioCost: -1 }, 1, 2, false, 1)).toBeUndefined();
+  // A modality with no tokens is not billed, whatever its rate.
+  expect(calculateGoogleCost('future', { cost: 1, audioCost: Infinity }, 1, 2)).toBe(3);
+  expect(calculateGoogleCost('future', { cost: -1 }, 1, 2)).toBeUndefined();
+  expect(calculateGoogleCost('future', { cost: 1e300 }, 1e9, 1e9)).toBeUndefined();
+  expect(calculateGoogleCost('future', { cost: 1 }, undefined, 2)).toBeUndefined();
+  expect(calculateGoogleCost('future', {}, 0, 0)).toBeUndefined();
 });

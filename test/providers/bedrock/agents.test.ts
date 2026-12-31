@@ -360,7 +360,7 @@ it('keeps credentials selected during asynchronous client construction out of ca
   delete agent.config.accessKeyId;
   delete agent.config.secretAccessKey;
   expect((await agent.callApi(question)).output).toBe('café');
-  expect(send.mock.lastCall![0].headers.authorization).toContain('Credential=explicit/');
+  expect(send.mock.lastCall![0].headers.authorization).toContain('Credential=local-key/');
   expect(load).not.toHaveBeenCalled();
   expect(save).not.toHaveBeenCalled();
 });

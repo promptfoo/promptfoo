@@ -3,11 +3,14 @@ import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 
+import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
+import { S3Client } from '@aws-sdk/client-s3';
 import { NodeHttp2Handler, NodeHttpHandler } from '@smithy/node-http-handler';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { storeBlob } from '../../../src/blobs';
 import { LumaRayVideoProvider } from '../../../src/providers/bedrock/luma-ray';
 import { NovaReelVideoProvider } from '../../../src/providers/bedrock/nova-reel';
+import { runBedrockVideoJob, storeBedrockVideo } from '../../../src/providers/bedrock/videoJob';
 import { createDeferred, mockProcessEnv } from '../../util/utils';
 
 import type { LumaRayVideoOptions, NovaReelVideoOptions } from '../../../src/providers/bedrock';
@@ -50,6 +53,11 @@ function start(...statuses: object[]) {
 
 const requestBody = () => JSON.parse(String(send.mock.calls[0][0].body));
 
+function usePollingClock() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  vi.setTimerTickMode('nextTimerAsync');
+}
+
 let restoreEnv: () => void;
 beforeEach(() => {
   vi.resetAllMocks();
@@ -65,6 +73,8 @@ beforeEach(() => {
   );
   vi.spyOn(NodeHttpHandler.prototype, 'handle').mockImplementation(send);
   vi.spyOn(NodeHttp2Handler.prototype, 'handle').mockImplementation(send);
+  vi.spyOn(BedrockRuntimeClient.prototype, 'destroy');
+  vi.spyOn(S3Client.prototype, 'destroy');
 });
 
 afterEach(() => {
@@ -81,9 +91,15 @@ describe.each([
   const thirdPollMs = 2 * config.pollIntervalMs;
 
   function startPolling() {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-    vi.setTimerTickMode('nextTimerAsync');
-    start({ status: 'InProgress' }, { status: 'InProgress' }, completed);
+    usePollingClock();
+    start(
+      { status: 'InProgress' },
+      { status: 'InProgress' },
+      {
+        status: 'Completed',
+        outputDataConfig: { s3OutputDataConfig: { s3Uri: 's3://video-bucket/requests/job123/' } },
+      },
+    );
   }
 
   it('identifies the default video target or honors the configured ID', () => {
@@ -102,6 +118,7 @@ describe.each([
   });
 
   it('polls the submitted job and stores its video under the correct eval row', async () => {
+    const runtime = vi.spyOn(BedrockRuntimeClient.prototype, 'send');
     startPolling();
     send.mockResolvedValueOnce({
       response: { statusCode: 200, headers: {}, body: Readable.from([bytes]) },
@@ -109,7 +126,12 @@ describe.each([
     vi.mocked(storeBlob).mockResolvedValueOnce({ ref, deduplicated: false });
 
     const provider = new VideoProvider('custom-model', {
-      config: { ...config, maxPollTimeMs: thirdPollMs + 1 },
+      config: {
+        ...config,
+        maxPollTimeMs: thirdPollMs + 1,
+        accessKeyId: 'video-key',
+        secretAccessKey: 'secret',
+      },
     });
     const result = await provider.callApi('Sunset', {
       prompt: { raw: 'Sunset', label: 'sunset' },
@@ -128,6 +150,14 @@ describe.each([
       ['GET', '/requests/job123/output.mp4'],
     ]);
     expect(send.mock.calls[4][0].hostname).toMatch(/^video-bucket\.s3\./);
+    for (const [request] of send.mock.calls) {
+      expect(request.headers.authorization).toContain('Credential=video-key/');
+    }
+    const released = vi.mocked(BedrockRuntimeClient.prototype.destroy).mock.contexts;
+    expect(new Set(runtime.mock.contexts).size).toBe(1);
+    expect(released).toHaveLength(1);
+    expect(released[0]).toBe(runtime.mock.contexts[0]);
+    expect(S3Client.prototype.destroy).toHaveBeenCalledOnce();
     expect(requestBody()).toMatchObject({
       modelId: 'custom-model',
       outputDataConfig: { s3OutputDataConfig: { s3Uri: destination } },
@@ -141,17 +171,71 @@ describe.each([
     });
     expect(result.error).toBeUndefined();
     expect(result.output).toBe('[Video: Sunset](promptfoo://blob/abcd)');
-    expect(result.video).toMatchObject({ blobRef: ref, format: 'mp4', model: 'custom-model' });
+    expect(result.video).toMatchObject({
+      id: invocationArn,
+      blobRef: ref,
+      format: 'mp4',
+      model: 'custom-model',
+    });
+  });
+
+  it('returns downloaded video inline without persisting an in-memory evaluation', async () => {
+    start(completed);
+    send.mockResolvedValueOnce({
+      response: { statusCode: 200, headers: {}, body: Readable.from([bytes]) },
+    });
+    const result = await new VideoProvider(model, { config }).callApi('Sunset', {
+      evaluationId: 'local',
+      evaluationPersisted: false,
+      vars: {},
+      prompt: { raw: 'Sunset', label: 'Sunset' },
+    });
+    expect(storeBlob).not.toHaveBeenCalled();
+    expect(result.output).toBe('[Video: Sunset]');
+    expect(result.video?.url).toBe('data:video/mp4;base64,' + bytes.toString('base64'));
   });
 
   it('uses the completed S3 location without downloading when opted out', async () => {
-    start(completed);
+    start({
+      status: 'Completed',
+      outputDataConfig: { s3OutputDataConfig: { s3Uri: 's3://video-bucket/requests/job123/' } },
+    });
     const provider = new VideoProvider(model, { config: { ...config, downloadFromS3: false } });
     const result = await provider.callApi('Sunset');
     expect(result.error).toBeUndefined();
     expect(result.video?.url).toBe(outputUrl);
     expect(result.video?.blobRef).toBeUndefined();
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes polling and download overrides from the prompt but keeps the provider destination', async () => {
+    usePollingClock();
+    const finalArn = invocationArn.replace('job123', 'completed');
+    start({ status: 'InProgress' }, { ...completed, invocationArn: finalArn });
+    const provider = new VideoProvider(model, { config: { ...config, maxPollTimeMs: 2 } });
+    const prompt = '[Dawn]\r\nSunset';
+    const result = await provider.callApi(prompt, {
+      prompt: {
+        raw: prompt,
+        label: 'scene',
+        config: {
+          s3OutputUri: 's3://untrusted/prompt',
+          pollIntervalMs: 3,
+          maxPollTimeMs: 4,
+          downloadFromS3: false,
+        },
+      },
+      vars: {},
+    });
+
+    expect(requestBody().outputDataConfig.s3OutputDataConfig.s3Uri).toBe(destination);
+    expect(result).toMatchObject({
+      output: `[Video: (Dawn) Sunset](${outputUrl})`,
+      latencyMs: 3,
+      video: { id: finalArn, url: outputUrl },
+      metadata: { invocationArn: finalArn, s3OutputUri: 's3://video-bucket/requests/job123' },
+    });
+    expect(send).toHaveBeenCalledTimes(3);
   });
 
   it('keeps the S3 link available after a denied download', async () => {
@@ -163,12 +247,14 @@ describe.each([
     expect(result.video?.url).toBe(outputUrl);
     expect(result.video?.blobRef).toBeUndefined();
     expect(storeBlob).not.toHaveBeenCalled();
+    expect(S3Client.prototype.destroy).toHaveBeenCalledOnce();
   });
 
   it('returns the service error when submission fails', async () => {
     send.mockResolvedValueOnce(reply({ message: 'Access denied' }, 403));
     const result = await new VideoProvider(model, { config }).callApi('Sunset');
     expect(result.error).toContain('Failed to start video generation: Access denied');
+    expect(BedrockRuntimeClient.prototype.destroy).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -181,7 +267,9 @@ describe.each([
     start(status);
     const result = await new VideoProvider(model, { config }).callApi('Sunset');
     expect(result.error).toContain(message);
+    expect(result.metadata).toEqual({ invocationArn, model, s3OutputUri: destination });
     expect(send).toHaveBeenCalledTimes(2);
+    expect(BedrockRuntimeClient.prototype.destroy).toHaveBeenCalledOnce();
   });
 
   it('cancels a pending credential lookup before starting a video job', async () => {
@@ -197,6 +285,7 @@ describe.each([
     controller.abort(new Error('cancelled credentials'));
     await expect(call).rejects.toThrow('cancelled credentials');
     expect(send).not.toHaveBeenCalled();
+    expect(BedrockRuntimeClient.prototype.destroy).not.toHaveBeenCalled();
   });
 
   it.each(['polling', 'S3 body', 'blob write'])(
@@ -224,9 +313,9 @@ describe.each([
 
       const call = provider.callApi('Sunset', undefined, { abortSignal: controller.signal });
       await pending.promise;
-      expect(send.mock.lastCall?.[1]?.abortSignal).toBe(controller.signal);
       const message = 'cancelled ' + stage;
       controller.abort(new Error(message));
+      expect(send.mock.lastCall?.[1]?.abortSignal?.aborted).toBe(true);
       await expect(call).resolves.toMatchObject({
         error: expect.stringContaining(message),
         metadata: {
@@ -236,6 +325,8 @@ describe.each([
       });
       expect(send).toHaveBeenCalledTimes(stage === 'polling' ? 2 : 3);
       expect(storeBlob).toHaveBeenCalledTimes(stage === 'blob write' ? 1 : 0);
+      expect(BedrockRuntimeClient.prototype.destroy).toHaveBeenCalledOnce();
+      expect(S3Client.prototype.destroy).toHaveBeenCalledTimes(stage === 'polling' ? 0 : 1);
     },
   );
 
@@ -245,12 +336,138 @@ describe.each([
       config: { ...config, maxPollTimeMs: thirdPollMs },
     });
     const result = await provider.callApi('Sunset');
-    expect(result.error).toContain('timed out');
+    expect(result.error).toBe('Video generation timed out after 0.02 seconds');
+    expect(result.metadata?.invocationArn).toBe(invocationArn);
     expect(send).toHaveBeenCalledTimes(3);
+    expect(BedrockRuntimeClient.prototype.destroy).toHaveBeenCalledOnce();
   });
 });
 
 const config = { s3OutputUri: destination, downloadFromS3: false };
+
+describe('shared Bedrock video job', () => {
+  const settings = {
+    label: 'Nova Reel',
+    s3OutputUri: destination,
+    modelInput: { prompt: 'Sunset' },
+    maxPollTimeMs: 250,
+    pollIntervalMs: 1000,
+  };
+  const run = (signal?: AbortSignal) =>
+    runBedrockVideoJob(new NovaReelVideoProvider(), settings, signal);
+
+  it('keeps the submission ID and converts the service timestamps', async () => {
+    start({ ...completed, submitTime: '2026-01-01T00:00:01Z', endTime: '2026-01-01T00:00:03Z' });
+    expect(await run()).toMatchObject({
+      response: {
+        invocationArn,
+        status: 'Completed',
+        submitTime: '2026-01-01T00:00:01.000Z',
+        endTime: '2026-01-01T00:00:03.000Z',
+      },
+    });
+  });
+
+  it('does not poll a submission with no job ID', async () => {
+    send.mockResolvedValueOnce(reply({}));
+    expect(await run()).toEqual({ error: 'Failed to start video generation' });
+    expect(send).toHaveBeenCalledOnce();
+    expect(BedrockRuntimeClient.prototype.destroy).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['Polling error: Access denied', reply({ message: 'Access denied' }, 403)],
+    ['Video generation failed: Unknown failure', reply({ status: 'Failed' })],
+  ] as const)('keeps the submission ID after %s', async (error, failure) => {
+    start();
+    send.mockResolvedValueOnce(failure);
+    expect(await run()).toEqual({ invocationArn, error });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(BedrockRuntimeClient.prototype.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('aborts an in-flight poll when the polling budget expires', async () => {
+    usePollingClock();
+    start();
+    send.mockImplementationOnce(
+      () => new Promise((resolve) => setTimeout(() => resolve(reply(completed)), 1000)),
+    );
+    const before = Date.now();
+    expect(await run()).toEqual({
+      invocationArn,
+      error: 'Video generation timed out after 0.25 seconds',
+    });
+    expect(Date.now() - before).toBe(250);
+    expect(send.mock.lastCall?.[1]?.abortSignal?.aborted).toBe(true);
+  });
+
+  it('caps the last sleep at the remaining polling budget', async () => {
+    usePollingClock();
+    start({ status: 'InProgress' });
+    const before = Date.now();
+    expect(await run()).toEqual({
+      invocationArn,
+      error: 'Video generation timed out after 0.25 seconds',
+    });
+    expect(Date.now() - before).toBe(250);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels between polls without waiting for the deadline or losing the job', async () => {
+    usePollingClock();
+    const controller = new AbortController();
+    start();
+    send.mockImplementationOnce(async () => {
+      setTimeout(() => controller.abort(), 10);
+      return reply({ status: 'InProgress' });
+    });
+    const before = Date.now();
+    expect(await run(controller.signal)).toEqual({
+      invocationArn,
+      error: 'Polling error: cancelled by user',
+    });
+    expect(Date.now() - before).toBe(10);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(BedrockRuntimeClient.prototype.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('skips credential discovery for an already cancelled job', async () => {
+    const credentials = vi.spyOn(NovaReelVideoProvider.prototype, 'getCredentials');
+    await expect(run(AbortSignal.abort(new Error('cancelled')))).rejects.toThrow('cancelled');
+    expect(credentials).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('keeps an accepted job when cancellation arrives in the same turn', async () => {
+    const controller = new AbortController();
+    const submit = vi.spyOn(BedrockRuntimeClient.prototype, 'send').mockImplementationOnce(() => {
+      const accepted = Promise.resolve({ invocationArn });
+      controller.abort(new Error('cancelled after submission'));
+      return accepted;
+    });
+    await expect(run(controller.signal)).resolves.toEqual({
+      invocationArn,
+      error: 'Polling error: cancelled after submission',
+    });
+    expect(submit).toHaveBeenCalledOnce();
+    expect(BedrockRuntimeClient.prototype.destroy).toHaveBeenCalledOnce();
+  });
+
+  it.each(['https://bucket/output', 's3://bucket'])('refuses to download %s', async (uri) => {
+    const result = await storeBedrockVideo(new NovaReelVideoProvider(), 'Nova Reel', uri);
+    expect(result.error).toContain('Invalid S3 URI');
+    expect(send).not.toHaveBeenCalled();
+    expect(storeBlob).not.toHaveBeenCalled();
+  });
+
+  it('releases the download client without storing an absent body', async () => {
+    vi.spyOn(S3Client.prototype, 'send').mockImplementationOnce(() => Promise.resolve({}));
+    const result = await storeBedrockVideo(new NovaReelVideoProvider(), 'Nova Reel', destination);
+    expect(result.error).toBe('Empty response from S3');
+    expect(storeBlob).not.toHaveBeenCalled();
+    expect(S3Client.prototype.destroy).toHaveBeenCalledOnce();
+  });
+});
 
 describe('Luma Ray model input', () => {
   function generate(options: Partial<LumaRayVideoOptions> = {}, prompt = 'Sunset') {
@@ -349,6 +566,7 @@ describe('Luma Ray model input', () => {
     [{ duration: '10s' }, 'Invalid duration'],
     [{ resolution: '1080p' }, 'Invalid resolution'],
     [{ startImage: 'file:///missing-luma-frame.png' }, 'Image file not found'],
+    [{ endImage: 'file:///missing-luma-frame.png' }, 'End image error'],
   ] as const)('rejects %j before submission', async (options, message) => {
     expect((await generate(options as Partial<LumaRayVideoOptions>)).error).toContain(message);
     expect(send).not.toHaveBeenCalled();
@@ -361,9 +579,9 @@ describe('Luma Ray model input', () => {
 });
 
 describe('Nova Reel model input', () => {
-  function generate(options: Partial<NovaReelVideoOptions> = {}) {
+  function generate(options: Partial<NovaReelVideoOptions> = {}, prompt = 'Sunset') {
     return new NovaReelVideoProvider(undefined, { config: { ...config, ...options } }).callApi(
-      'Sunset',
+      prompt,
     );
   }
 
@@ -382,12 +600,28 @@ describe('Nova Reel model input', () => {
     expect(result.metadata?.taskType).toBe('TEXT_VIDEO');
   });
 
-  it('forwards the prompt, duration and zero seed for automated shots', async () => {
+  it.each([
+    ['png', 'iVBORw=='],
+    ['jpeg', '/9j/'],
+  ])('sends an initial %s image', async (format, image) => {
     start(completed);
-    await generate({ taskType: 'MULTI_SHOT_AUTOMATED', durationSeconds: 18, seed: 0 });
+    await generate({ image });
+    expect(requestBody().modelInput.textToVideoParams).toEqual({
+      text: 'Sunset',
+      images: [{ format, source: { bytes: image } }],
+    });
+  });
+
+  it('accepts a 4000-character automated prompt and rejects a longer one before submission', async () => {
+    const options = { taskType: 'MULTI_SHOT_AUTOMATED', durationSeconds: 18, seed: 0 } as const;
+    const prompt = 'x'.repeat(4000);
+    expect((await generate(options, prompt + 'x')).error).toContain('4000 character limit');
+    expect(send).not.toHaveBeenCalled();
+    start(completed);
+    await generate(options, prompt);
     expect(requestBody().modelInput).toMatchObject({
       taskType: 'MULTI_SHOT_AUTOMATED',
-      multiShotAutomatedParams: { text: 'Sunset' },
+      multiShotAutomatedParams: { text: prompt },
       videoGenerationConfig: { durationSeconds: 18, seed: 0 },
     });
   });
@@ -410,6 +644,8 @@ describe('Nova Reel model input', () => {
   });
 
   it.each([
+    [{ image: 'file:///missing-nova-frame.png' }, 'Image file not found'],
+    [{ taskType: 'unknown' as NovaReelVideoOptions['taskType'] }, 'Unknown task type'],
     [{ taskType: 'TEXT_VIDEO', durationSeconds: 12 }, 'only supports durationSeconds: 6'],
     [{ taskType: 'MULTI_SHOT_AUTOMATED', durationSeconds: 126 }, 'between 12-120'],
     [{ taskType: 'MULTI_SHOT_AUTOMATED', durationSeconds: 15 }, 'multiples of 6'],

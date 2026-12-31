@@ -28,7 +28,7 @@ if str(EXAMPLE_DIR) not in sys.path:
 
 from agent import APP_NAME, build_conversational_app, build_workflow_app
 
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_USER_ID = "promptfoo-user"
 DEFAULT_OTLP_ENDPOINT = "http://localhost:4318"
 

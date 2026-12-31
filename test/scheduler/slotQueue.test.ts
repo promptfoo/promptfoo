@@ -36,6 +36,15 @@ describe('SlotQueue', () => {
     await expect(next).resolves.toBe(now + 100);
   });
 
+  it('does not shorten an exhausted request window on a token-only update', async () => {
+    queue.updateRateLimitState({ remainingRequests: 0, resetAt: now + 2000 });
+    queue.updateRateLimitState({ remainingTokens: 0, resetAt: now + 250 });
+    expect(queue.getResetAt()).toBe(now + 2000);
+    const next = queue.acquire('next').then(() => Date.now());
+    await vi.advanceTimersByTimeAsync(2000);
+    await expect(next).resolves.toBe(now + 2000);
+  });
+
   it('clears an elapsed window even when no waiter scheduled a reset timer', async () => {
     queue.markRateLimited();
     expect(queue.getResetAt()).toBe(now + 60_000);

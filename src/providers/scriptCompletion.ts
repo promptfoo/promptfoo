@@ -7,6 +7,7 @@ import { getCache, isCacheEnabled } from '../cache';
 import { getProcessEnv } from '../envars';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
+import { sanitizeScriptContext } from './scriptContext';
 
 import type {
   ApiProvider,
@@ -106,13 +107,18 @@ export class ScriptCompletionProvider implements ApiProvider {
       !unsafeToHash && isCacheEnabled() && Object.keys(this.options?.env ?? {}).length === 0;
     const fileHashes = cacheable ? getFileHashes(scriptParts, this.options?.config?.basePath) : [];
 
+    const { value, usesCustomSerialization } = sanitizeScriptContext(
+      'ScriptCompletionProvider',
+      context,
+      '',
+    );
     const cacheKey =
-      fileHashes.length > 0
+      fileHashes.length > 0 && !usesCustomSerialization
         ? `exec:${EXEC_CACHE_VERSION}:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(this.options)}`
         : undefined;
 
     let cachedResult;
-    if (cacheKey && isCacheEnabled()) {
+    if (cacheKey !== undefined && isCacheEnabled()) {
       const cache = await getCache();
       cachedResult = await cache.get(cacheKey);
 
@@ -124,16 +130,10 @@ export class ScriptCompletionProvider implements ApiProvider {
     return new Promise<ProviderResponse>((resolve, reject) => {
       const command = scriptParts.shift();
       invariant(command, 'No command found in script path');
-      // Remove properties not useful in shell scripts and non-serializable objects
-      // These can contain circular references (e.g., Timeout objects) that break JSON serialization
-      delete context?.getCache;
-      delete context?.logger;
-      delete context?.filters; // NunjucksFilterMap contains functions
-      delete context?.originalProvider; // ApiProvider object with methods
       const scriptArgs = scriptParts.concat([
         prompt,
         safeJsonStringify(this.options || {}) as string,
-        safeJsonStringify(context || {}) as string,
+        safeJsonStringify(value === undefined ? {} : value) as string,
       ]);
       const options = {
         ...(this.options?.config?.basePath && { cwd: this.options.config.basePath }),
@@ -152,7 +152,7 @@ export class ScriptCompletionProvider implements ApiProvider {
           return;
         }
         const result = { output: standardOutput };
-        if (cacheKey && isCacheEnabled()) {
+        if (cacheKey !== undefined && isCacheEnabled()) {
           const cache = await getCache();
           await cache.set(cacheKey, JSON.stringify(result));
         }

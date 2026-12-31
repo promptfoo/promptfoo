@@ -12,6 +12,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const RELEASE_PLEASE_ACTION = 'googleapis/release-please-action';
 
 type WorkflowStep = {
+  id?: string;
   run?: string;
   name?: unknown;
   uses?: unknown;
@@ -19,6 +20,7 @@ type WorkflowStep = {
   env?: Record<string, unknown>;
 };
 type WorkflowJob = {
+  outputs?: Record<string, unknown>;
   if?: unknown;
   needs?: unknown;
   permissions?: Record<string, unknown>;
@@ -114,6 +116,8 @@ describe('release-please automation', () => {
     assert(uploadStep?.with, 'build job must upload the code-scan release payload');
     expect(uploadStep.uses).toMatch(/^actions\/upload-artifact@[0-9a-f]{40}$/);
     expect(uploadStep.with.name).toBe('code-scan-action-release-payload');
+    expect(uploadStep.id).toBe('upload');
+    expect(buildJob.outputs?.['artifact-id']).toBe('${{ steps.upload.outputs.artifact-id }}');
     expect(uploadStep.with['if-no-files-found']).toBe('error');
     expect(uploadStep.with['include-hidden-files']).toBe(true);
     expect(
@@ -145,7 +149,12 @@ describe('release-please automation', () => {
       (step) => step.name === 'Attest build provenance for mirrored artifacts',
     );
     expect(attestDownload?.uses).toMatch(/^actions\/download-artifact@[0-9a-f]{40}$/);
-    expect(attestDownload?.with?.name).toBe('code-scan-action-release-payload');
+    expect(attestDownload?.with?.['artifact-ids']).toBe(
+      "${{ needs.build-code-scan-action-release.outputs.artifact-id || 'missing' }}",
+    );
+    expect(attestJob.outputs?.['artifact-id']).toBe(
+      '${{ needs.build-code-scan-action-release.outputs.artifact-id }}',
+    );
     expect(attestStep?.uses).toMatch(/^actions\/attest-build-provenance@[0-9a-f]{40}$/);
     expect(
       String(attestStep?.with?.['subject-path'])
@@ -173,8 +182,8 @@ describe('release-please automation', () => {
     expect(publishJob.steps?.[publishDownloadIndex]?.uses).toMatch(
       /^actions\/download-artifact@[0-9a-f]{40}$/,
     );
-    expect(publishJob.steps?.[publishDownloadIndex]?.with?.name).toBe(
-      'code-scan-action-release-payload',
+    expect(publishJob.steps?.[publishDownloadIndex]?.with?.['artifact-ids']).toBe(
+      "${{ needs.attest-code-scan-action.outputs.artifact-id || 'missing' }}",
     );
   });
 
