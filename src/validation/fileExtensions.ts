@@ -6,9 +6,17 @@ export function isJavascriptFile(filePath: string): boolean {
   return new RegExp(`\\.(${JAVASCRIPT_EXTENSIONS.join('|')})$`, 'i').test(filePath);
 }
 
-/** Literal files supported by processFileReference can contain colons on POSIX. */
-export function isAssertionDataFile(filePath: string): boolean {
-  return /\.(?:txt|json|ya?ml)$/.test(filePath);
+// Prefer the last path component with a script extension, then keep the
+// entire selector (e.g. grade/safety or MyModule::Nested.check).
+const assertionSelector = new RegExp(
+  String.raw`^((?:.*[\\/])?[^\\/]*?\.(?:${JAVASCRIPT_EXTENSIONS.join('|')}|py|rb))(?::(.*))?$`,
+  'is',
+);
+
+export function splitAssertionReference(reference: string) {
+  // Literal files read by processFileReference can have names like grader.js:expected.txt.
+  const match = /\.(?:txt|json|ya?ml)$/.test(reference) ? null : assertionSelector.exec(reference);
+  return match ? { filePath: match[1], functionName: match[2] } : { filePath: reference };
 }
 
 /** Recognizes a non-exhaustive set of image extensions. */

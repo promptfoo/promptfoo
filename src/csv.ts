@@ -1,7 +1,7 @@
 // Helpers for parsing CSV eval files, shared by frontend and backend. Cannot import native modules.
 import logger from './logger';
 import { BaseAssertionTypesSchema } from './types/index';
-import { isAssertionDataFile, isJavascriptFile } from './util/fileExtensions';
+import { isJavascriptFile, splitAssertionReference } from './util/fileExtensions';
 import invariant from './util/invariant';
 import { parseCommaSeparatedValues } from './validation/parseCommaSeparatedValues';
 
@@ -40,47 +40,17 @@ function parseFiniteNumber(value: string | undefined): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-function isJavascriptFileReference(value: string): boolean {
-  if (!value.startsWith('file://')) {
-    return false;
-  }
-  const fileRef = value.slice('file://'.length);
-  const separatorIndex = fileRef.lastIndexOf(':');
-  return (
-    isJavascriptFile(fileRef) ||
-    (separatorIndex > 0 && isJavascriptFile(fileRef.slice(0, separatorIndex)))
-  );
-}
-
 export function assertionFromString(expected: string): Assertion {
-  if (expected.startsWith('file://') && isAssertionDataFile(expected)) {
-    return { type: 'equals', value: expected };
+  if (expected.startsWith('file://')) {
+    const { filePath } = splitAssertionReference(expected);
+    if (!filePath.endsWith('.py')) {
+      return { type: isJavascriptFile(filePath) ? 'javascript' : 'equals', value: expected };
+    }
   }
 
-  // Legacy options
-  if (
-    expected.startsWith('javascript:') ||
-    expected.startsWith('fn:') ||
-    expected.startsWith('eval:') ||
-    isJavascriptFileReference(expected)
-  ) {
-    // TODO(1.0): delete eval: legacy option
-    let sliceLength = 0;
-    if (expected.startsWith('javascript:')) {
-      sliceLength = 'javascript:'.length;
-    }
-    if (expected.startsWith('fn:')) {
-      sliceLength = 'fn:'.length;
-    }
-    if (expected.startsWith('eval:')) {
-      sliceLength = 'eval:'.length;
-    }
-
-    const functionBody = expected.slice(sliceLength).trim();
-    return {
-      type: 'javascript',
-      value: functionBody,
-    };
+  // Legacy JavaScript aliases. The regular assertion parser handles javascript:.
+  if (expected.startsWith('fn:') || expected.startsWith('eval:')) {
+    return { type: 'javascript', value: expected.slice(expected.indexOf(':') + 1).trim() };
   }
   if (expected.startsWith('grade:') || expected.startsWith('llm-rubric:')) {
     return {

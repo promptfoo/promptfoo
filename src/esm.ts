@@ -232,7 +232,7 @@ export function getDirectory(): string {
 export async function importModule(
   modulePath: string,
   functionName?: string,
-  options?: { cacheCjsFallback?: boolean },
+  options?: { cacheCjsFallback?: boolean; fallbackToNamedExport?: boolean },
 ) {
   const loadPath = await normalizeModuleExtension(modulePath);
   logger.debug(
@@ -256,7 +256,18 @@ export async function importModule(
 
     if (functionName) {
       logger.debug(`Returning named export: ${functionName}`);
-      return mod[functionName];
+      // Default exports can hide named graders (including "length" on a function).
+      // Keep callable and wrapped graders for the assertion resolver to unwrap.
+      const selected = mod[functionName];
+      if (
+        options?.fallbackToNamedExport &&
+        typeof selected !== 'function' &&
+        typeof selected !== 'object' &&
+        typeof importedModule[functionName] === 'function'
+      ) {
+        return importedModule[functionName];
+      }
+      return selected;
     }
     return mod;
   } catch (err) {

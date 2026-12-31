@@ -87,6 +87,36 @@ describe('CSV expectation syntax', () => {
     return testCaseFromCsvRow({ __expected }).assert?.[0];
   }
 
+  it.each(['js', 'cjs', 'mjs', 'ts', 'cts', 'mts'])(
+    'should parse a JavaScript file reference with a named export (%s)',
+    (extension) => {
+      const value = `file://assertions/check.${extension}:checkOutput`;
+      expect(parseExpectation(value)).toEqual({ type: 'javascript', value });
+    },
+  );
+
+  it.each([
+    'file://group:one/checks.mjs:test:grade',
+    'file:///C:/checks.ts:test:grade',
+    'file://C:\\work\\grader.cjs:check',
+    'file://grader.js:grade/safety',
+  ])('keeps the entire JavaScript file reference %s', (value) => {
+    expect(parseExpectation(value)).toEqual({ type: 'javascript', value });
+  });
+
+  it.each([
+    'file://checks.json:checkOutput',
+    'file://fixtures:one/grader.cjs:expected.txt',
+    'file://grader.js:expected.json',
+    'file://grader.ts:expected.yml',
+    'file://grader.py:expected.yaml',
+    'file://checks.js/data.txt:checkOutput',
+    'file://checks.jsx',
+    'checks.js:checkOutput',
+  ])('should keep non-JavaScript file references as equality values: %s', (value) => {
+    expect(parseExpectation(value)).toEqual({ type: 'equals', value });
+  });
+
   it.each([
     ['plain: text', 'equals', 'plain: text'],
     ['not-icontains:  Hello  ', 'not-icontains', 'Hello'],
@@ -109,27 +139,6 @@ describe('CSV expectation syntax', () => {
     ['not-similar:euclidean:answer', 'not-similar:euclidean', 'answer'],
   ] as const)('parses %s', (input, type, value) => {
     expect(parseExpectation(input)).toEqual({ type, value });
-  });
-
-  it.each(['js', 'cjs', 'mjs', 'ts', 'cts', 'mts'])(
-    'should parse a JavaScript file reference with a named export (%s)',
-    (extension) => {
-      const value = `file://assertions/check.${extension}:checkOutput`;
-      expect(parseExpectation(value)).toEqual({ type: 'javascript', value });
-    },
-  );
-
-  it.each([
-    'file://checks.json:checkOutput',
-    'file://fixtures:one/grader.cjs:expected.txt',
-    'file://grader.js:expected.json',
-    'file://grader.ts:expected.yml',
-    'file://grader.py:expected.yaml',
-    'file://checks.js/data.txt:checkOutput',
-    'file://checks.jsx',
-    'checks.js:checkOutput',
-  ])('should keep non-JavaScript file references as equality values: %s', (value) => {
-    expect(parseExpectation(value)).toEqual({ type: 'equals', value });
   });
 
   it('recognizes Python file references with and without an entry point', () => {
