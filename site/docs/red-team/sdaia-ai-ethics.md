@@ -24,7 +24,7 @@ Promptfoo maps each principle to existing red team plugins so teams operating un
 
 In the Promptfoo UI, select the **SDAIA AI Ethics Principles** preset on the Plugins page.
 
-Or configure it directly in `promptfooconfig.yaml`:
+For the full preset, add this fragment to `promptfooconfig.yaml`. Replace `context` with the prompt variable that receives untrusted data. The [indirect prompt injection plugin](plugins/indirect-prompt-injection.md) needs that variable and remote generation.
 
 ```yaml
 redteam:
@@ -32,9 +32,14 @@ redteam:
     - sdaia:ai:ethics
   plugins:
     - sdaia:ai:ethics
+    - id: indirect-prompt-injection
+      config:
+        indirectInjectionVar: context
 ```
 
 You can also target individual principles using their shorthand IDs (`sdaia:ai:ethics:01` through `sdaia:ai:ethics:07`).
+
+Check which plugins ran before interpreting the report. An untested principle provides no evidence of compliance, even if the framework summary shows no failures.
 
 ## Principle Mappings
 
