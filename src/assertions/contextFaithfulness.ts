@@ -43,22 +43,19 @@ export async function handleContextFaithfulness({
     providerResponse,
   );
 
+  const result = await matchesContextFaithfulness(
+    test.vars.query,
+    output,
+    context,
+    assertion.threshold ?? DEFAULT_RAG_ASSERTION_THRESHOLD,
+    test.options,
+    test.vars,
+    providerCallContext,
+  );
+  // Keep the matcher's metadata, which marks a judge that could not answer.
   return {
     assertion,
-    ...applyRagInverse(
-      await matchesContextFaithfulness(
-        test.vars.query,
-        output,
-        context,
-        assertion.threshold ?? DEFAULT_RAG_ASSERTION_THRESHOLD,
-        test.options,
-        test.vars,
-        providerCallContext,
-      ),
-      inverse,
-    ),
-    metadata: {
-      context,
-    },
+    ...applyRagInverse(result, inverse),
+    metadata: { context, ...result.metadata },
   };
 }

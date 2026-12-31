@@ -87,58 +87,57 @@ export function resolveAgenticWorkingDir(
 
 /**
  * Get a fingerprint for a working directory to use as a cache key.
- * Checks directory mtime and descendant file mtimes recursively.
  *
- * This allows for caching prompts that use the same working directory
- * when the files haven't changed.
+ * Covers every entry below the directory, empty directories included: its path, type and
+ * permissions, and for anything but a directory its size and modification and change times.
+ * A symbolic link is recorded as a link and is not followed. File contents are not read.
  *
  * @param workingDir - Absolute path to the working directory
  * @returns SHA-256 hash fingerprint of the directory state
- * @throws Error if fingerprinting times out or directory is inaccessible
+ * @throws Error if fingerprinting times out or an entry is inaccessible
  */
 export async function getWorkingDirFingerprint(workingDir: string): Promise<string> {
-  const dirMtime = (await fs.stat(workingDir)).mtimeMs;
-
   const startTime = Date.now();
-
-  // Recursively get all files
-  const getAllFiles = async (dir: string, files: string[] = []): Promise<string[]> => {
+  const checkTimeout = () => {
     if (Date.now() - startTime > FINGERPRINT_TIMEOUT_MS) {
       throw new Error('Working directory fingerprint timed out');
     }
-
-    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        await getAllFiles(fullPath, files);
-      } else if (entry.isFile()) {
-        files.push(fullPath);
-      }
-    }
-    return files;
   };
 
-  const allFiles = await getAllFiles(workingDir);
-
-  // Create fingerprint from directory mtime + all file mtimes
-  const fileMtimes: string[] = [];
-  for (let i = 0; i < allFiles.length; i += STAT_BATCH_SIZE) {
-    if (Date.now() - startTime > FINGERPRINT_TIMEOUT_MS) {
-      throw new Error('Working directory fingerprint timed out');
+  const entries = [workingDir];
+  const collect = async (dir: string): Promise<void> => {
+    checkTimeout();
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      entries.push(fullPath);
+      if (entry.isDirectory()) {
+        await collect(fullPath);
+      }
     }
+  };
+  await collect(workingDir);
 
-    const batchMtimes = await Promise.all(
-      allFiles.slice(i, i + STAT_BATCH_SIZE).map(async (file: string) => {
-        const stat = await fs.stat(file);
-        return `${path.relative(workingDir, file)}:${stat.mtimeMs}`;
-      }),
+  const describe = async (entry: string) => {
+    // The working directory itself may be a link, so that one is followed.
+    const stat = await (entry === workingDir ? fs.stat(entry) : fs.lstat(entry));
+    const name = path.relative(workingDir, entry);
+    // A file that is created and removed again, like git's index lock, moves its directory's
+    // size and times and leaves the workspace as it was.
+    return JSON.stringify(
+      stat.isDirectory()
+        ? [name, stat.mode]
+        : [name, stat.mode, stat.size, stat.mtimeMs, stat.ctimeMs],
     );
-    fileMtimes.push(...batchMtimes);
-  }
-  fileMtimes.sort(); // Sort for consistent ordering
+  };
 
-  const fingerprintData = `dir:${dirMtime};files:${fileMtimes.join(',')}`;
-  return crypto.createHash('sha256').update(fingerprintData).digest('hex');
+  const metadata: string[] = [];
+  for (let i = 0; i < entries.length; i += STAT_BATCH_SIZE) {
+    checkTimeout();
+    metadata.push(...(await Promise.all(entries.slice(i, i + STAT_BATCH_SIZE).map(describe))));
+  }
+  metadata.sort(); // Directory listings come back in no fixed order.
+
+  return crypto.createHash('sha256').update(metadata.join('\n')).digest('hex');
 }
 
 /**

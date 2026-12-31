@@ -1,5 +1,6 @@
 import async from 'async';
 import cliState from '../cliState';
+import { getLiteralVarNames } from '../contracts/literalVars';
 import { getEnvInt } from '../envars';
 import { handleConversationRelevance } from '../external/assertions/deepeval';
 import { matchesConversationRelevance } from '../external/matchers/deepeval';
@@ -550,8 +551,11 @@ async function runAssertionInternal({
           `Custom function threw error: ${(error as Error)?.message ?? String(error)}`,
         );
       }
-    } else {
-      // It's a normal string value
+    } else if (
+      !getLiteralVarNames(test)?.length ||
+      !['javascript', 'python', 'ruby'].includes(baseType)
+    ) {
+      // A script reads a generated row's literal vars from its context, not from its source.
       renderedValue = nunjucks.renderString(renderedValue, resolvedVars);
     }
   } else if (renderedValue && Array.isArray(renderedValue)) {
