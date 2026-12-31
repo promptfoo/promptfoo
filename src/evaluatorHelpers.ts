@@ -174,27 +174,6 @@ export function setLoadedKeys(row: Row, names: string[]) {
   };
 }
 
-// A trusted input transform can replace an imported value with a new reference.
-// Copies of the imported data (including renamed keys) must stay inert.
-export function trackTransformInputs(row: Row) {
-  const data = new Set<string>();
-  for (const name of loadedKeys(row)) {
-    for (const ref of sources(row.vars?.[name])) {
-      data.add(ref);
-    }
-  }
-  return (vars: Vars) => {
-    if (data.size || loadedKeys(row).length) {
-      setLoadedKeys(
-        row,
-        Object.keys(vars).filter((name) =>
-          Array.from(sources(vars[name])).some((ref) => data.has(ref)),
-        ),
-      );
-    }
-  };
-}
-
 export function snapshotHookInputs(input: Row) {
   const data = new Set(dataKeys(input));
   const allowed = new Map<string, Set<string>>();
@@ -702,6 +681,13 @@ export async function renderPrompt(
     }
   }
 
+  // Resolve aliases on a working copy. A strategy can change the injection
+  // variable on each render, so don't publish a half-resolved template as data.
+  const allowed = rowSources.getStore()?.allowed;
+  const providerVars = vars;
+  if (allowed?.size) {
+    vars = { ...vars };
+  }
   // Remove any trailing newlines from vars, as this tends to be a footgun for JSON prompts.
   for (const key of Object.keys(vars)) {
     if (typeof vars[key] === 'string' && !skipRenderVars?.includes(key)) {
@@ -711,6 +697,18 @@ export async function renderPrompt(
   // Resolve variable mappings
   const varsResolvedFromSkipped = new Set<string>();
   resolveVariables(vars, skipRenderVars, varsResolvedFromSkipped, nunjucks);
+  if (allowed?.size) {
+    for (const [name, value] of Object.entries(vars)) {
+      const pendingAlias =
+        allowed.get(name) === providerVars[name] &&
+        !varsResolvedFromSkipped.has(name) &&
+        typeof value === 'string' &&
+        /\{[{%#]/.test(value);
+      if (value !== providerVars[name] && !pendingAlias) {
+        providerVars[name] = value;
+      }
+    }
+  }
   // The result can contain earlier model output, which must never run as a template.
   if (receivesConversation) {
     return basePrompt;
