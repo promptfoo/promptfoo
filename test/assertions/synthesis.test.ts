@@ -11,6 +11,7 @@ import { HttpProvider } from '../../src/providers/http';
 import { loadApiProvider } from '../../src/providers/index';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { OpenAiResponsesProvider } from '../../src/providers/openai/responses';
+import { TrueFoundryProvider } from '../../src/providers/truefoundry';
 import { createChatCompletion, createCompletedResponse } from '../factories/literalFixtures';
 import { createMockProvider } from '../factories/provider';
 import { mockHttp } from '../providers/mockHttp';
@@ -308,6 +309,24 @@ describe('synthesize', () => {
       const [[generate], [convert]] = http.mock.calls;
       expect(await generate.json()).toMatchObject({ prompt, tool_choice: choice });
       expect(await convert.json()).toMatchObject({ prompt, tool_choice: 'none' });
+    });
+
+    it('omits TrueFoundry MCP servers instead of lifting a named tool restriction', async () => {
+      const mcp_servers = [{ integration_fqn: 'tenant/tools', enable_all_tools: true }];
+      const tool_choice = { type: 'function' as const, function: { name: 'read' } };
+      const provider = new TrueFoundryProvider('openai/gpt-4o', {
+        config: { apiKey: 'test-key', mcp_servers, tool_choice },
+      });
+      vi.mocked(loadApiProvider).mockResolvedValue(provider);
+      http.mockResolvedValueOnce(Response.json(createChatCompletion(questions)));
+      http.mockResolvedValueOnce(Response.json(createChatCompletion('None')));
+
+      await synthesize(options);
+      const [[generate], [convert]] = http.mock.calls;
+      expect(await generate.json()).toMatchObject({ mcp_servers, tool_choice });
+      const body = await convert.json();
+      expect(body).not.toHaveProperty('mcp_servers');
+      expect(body).not.toHaveProperty('tool_choice');
     });
 
     const tools = [{ type: 'function' as const, function: { name: 'lookup' } }];
