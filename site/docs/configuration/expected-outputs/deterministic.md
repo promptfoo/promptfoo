@@ -465,11 +465,8 @@ This checks if the XML is a supported well-formed document and contains the spec
 
 1. The assertion validates that the entire output is one supported well-formed XML document, then parses it with fast-xml-parser.
 2. If validation and parsing succeed, it's considered valid XML for `is-xml`.
-3. If `value` is specified:
-   - It checks for a requiredElements key with an array of required elements.
-   - Each element path (e.g., "root.child") is split by dots.
-   - It traverses the parsed XML object following these paths.
-   - If any required element is not found, the assertion fails.
+3. To require elements, set `value` to a comma-separated string, an array of paths, or an object with a `requiredElements` array. For template variables, use the string or direct array form. Omit `value` to skip element checks.
+4. Every dot-separated path must match. Both `is-xml` and `contains-xml` reject blank paths and blank segments, even when negated. A blank rendered string, a trailing comma, or `root..item` causes a configuration error.
 
 #### Examples
 
@@ -520,8 +517,6 @@ assert:
 ```
 
 This will pass for non-XML content and XML outside Promptfoo's supported `is-xml` subset, and fail for supported well-formed XML content.
-
-For both `is-xml` and `contains-xml`, omit `value` to skip element checks. Each required path must contain nonblank names separated by dots. A blank rendered string, a trailing comma in a comma-separated string, or a path such as `root..item` is a configuration error.
 
 Note: The `is-xml` assertion requires the entire output to be a supported well-formed XML document. For checking XML content within a larger text, use the `contains-xml` assertion.
 
