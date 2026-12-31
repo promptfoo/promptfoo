@@ -111,14 +111,7 @@ async function processPrompt(
     const command = script.parts[0];
     invariant(command, 'No command found in script path');
     const { filePath, labelPath } = parsePathOrGlob(basePath, command, labelBasePath);
-    if (path.sep === '\\' && path.parse(command).root.length === 1) {
-      // A rooted Windows path like \tool.exe needs the configuration's drive.
-      script.parts[0] = path.resolve(basePath, command);
-    } else if (!path.isAbsolute(command)) {
-      // Path normalization can turn ./tool into tool, triggering a PATH lookup.
-      const local = path.basename(command) !== command && path.basename(filePath) === filePath;
-      script.parts[0] = local ? `.${path.sep}${filePath}` : filePath;
-    }
+    script.parts[0] = resolveExecutablePath(command, basePath, filePath);
     const token = reference.slice(0, script.commandEnd);
     const label = labelPath ?? script.parts[0];
     let display = token;
@@ -193,6 +186,19 @@ async function processPrompt(
   }
 
   return processPromptFile(filePath, prompt, extension, functionName, labelPath);
+}
+
+function resolveExecutablePath(command: string, basePath: string, filePath: string): string {
+  // A rooted Windows path like \tool.exe needs the configuration's drive.
+  if (path.sep === '\\' && path.parse(command).root.length === 1) {
+    return path.resolve(basePath, command);
+  }
+  if (path.isAbsolute(command)) {
+    return command;
+  }
+  // Path normalization can turn ./tool into tool, triggering a PATH lookup.
+  const local = path.basename(command) !== command && path.basename(filePath) === filePath;
+  return local ? `.${path.sep}${filePath}` : filePath;
 }
 
 /**
