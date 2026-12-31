@@ -562,7 +562,7 @@ describe('synthesize', () => {
         );
       }
 
-      await synthesize(options);
+      await expect(synthesize(options)).rejects.toThrow('Expected Python code or None');
       expect(publish).not.toHaveBeenCalled();
       expect(await http.mock.calls[1][0].json()).toMatchObject({
         toolConfig: { functionCallingConfig: { mode: 'NONE' } },

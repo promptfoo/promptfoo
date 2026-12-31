@@ -28,6 +28,7 @@ import { resolveCallback } from '../functionCallbackExecutor';
 import { McpClientSession } from '../mcp/session';
 import { transformMCPToolsToGoogle } from '../mcp/transform';
 import { getRequestTimeoutMs } from '../shared';
+import { isAssertionConversion } from '../textConversion';
 import { withGenAIToolSpan } from '../tracing';
 import { GoogleAuthManager } from './auth';
 import { canUseTextInteractions, PREFER_INTERACTIONS_MODELS } from './routing';
@@ -667,7 +668,8 @@ export abstract class GoogleGenericProvider implements ApiProvider {
     config: GoogleProviderConfig,
     toolsDisabled: boolean,
   ): Promise<ProviderResponse['output']> {
-    if (toolsDisabled) {
+    const converting = isAssertionConversion(config);
+    if (toolsDisabled && !converting) {
       return output;
     }
 
@@ -680,21 +682,21 @@ export abstract class GoogleGenericProvider implements ApiProvider {
       }
     }
     const parts = Array.isArray(parsedOutput) ? parsedOutput : [parsedOutput];
+    const hasCallback = (name: unknown): name is string =>
+      typeof name === 'string' &&
+      !!config.functionToolCallbacks &&
+      Object.prototype.hasOwnProperty.call(config.functionToolCallbacks, name);
     // JSON text opts into tool handling only through an explicitly mapped name.
     // A mapped opening fragment can still own later nameless continuations.
     if (
       typeof output === 'string' &&
-      !parts.some(
-        (part) =>
-          typeof part?.functionCall?.name === 'string' &&
-          config.functionToolCallbacks &&
-          Object.prototype.hasOwnProperty.call(
-            config.functionToolCallbacks,
-            part.functionCall.name,
-          ),
-      )
+      !parts.some((part) => hasCallback(part?.functionCall?.name))
     ) {
       return output;
+    }
+    if (converting) {
+      // Keep mapped calls structured so synthesis rejects them before writing Python.
+      return parsedOutput;
     }
     const { toolConfig } = resolveGoogleToolConfig(config);
     const streamsFunctionCallArguments =
@@ -730,10 +732,7 @@ export abstract class GoogleGenericProvider implements ApiProvider {
     const preparedCalls: Array<{ functionName: string; args: string; callId?: string }> = [];
     for (const functionCall of functionCalls) {
       const functionName = functionCall.name;
-      if (
-        typeof functionName !== 'string' ||
-        !Object.prototype.hasOwnProperty.call(config.functionToolCallbacks, functionName)
-      ) {
+      if (!hasCallback(functionName)) {
         return normalizedOutput;
       }
       try {
