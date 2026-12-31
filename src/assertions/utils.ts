@@ -98,7 +98,8 @@ export async function resolveJavaScriptFileFunction(
   });
   if (
     functionName &&
-    (typeof requiredModule !== 'function' || Object.hasOwn(requiredModule, functionName)) &&
+    (typeof requiredModule !== 'function' ||
+      Object.prototype.hasOwnProperty.call(requiredModule, functionName)) &&
     typeof requiredModule?.[functionName] === 'function'
   ) {
     return requiredModule[functionName].bind(requiredModule);

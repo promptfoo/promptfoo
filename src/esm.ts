@@ -259,7 +259,9 @@ export async function importModule(
       if (options?.fallbackToNamedExport && typeof importedModule[functionName] === 'function') {
         // Preserve graders wrapped by the default export. Inherited methods (e.g.
         // toString) and function metadata (e.g. length) must not mask a named grader.
-        const own = Object.hasOwn(mod, functionName) ? mod[functionName] : undefined;
+        const own = Object.prototype.hasOwnProperty.call(mod, functionName)
+          ? mod[functionName]
+          : undefined;
         return typeof own === 'function' || typeof own === 'object'
           ? own
           : importedModule[functionName];
