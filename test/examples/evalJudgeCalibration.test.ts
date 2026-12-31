@@ -54,6 +54,16 @@ describe('judge calibration example', () => {
     expect(none.namedScores).toMatchObject({ miss: 1, caught: 0 });
   });
 
+  it.each(['', 'no-answer', 'unverified'])(
+    'excludes invalid human label "%s" from both rates',
+    async (label) => {
+      const result = await grade(`LABEL: ${label}`, label);
+      expect(result.pass).toBe(false);
+      expect(result.reason).toBe('Missing or unknown human label');
+      expect(result.namedScores ?? {}).toEqual({});
+    },
+  );
+
   it('replays the recorded reply for the prompt version', async () => {
     const RecordedJudge = (await import(path.join(exampleDir, 'recordedJudge.js'))).default;
     const judge = new RecordedJudge({});
@@ -62,8 +72,10 @@ describe('judge calibration example', () => {
     await expect(judge.callApi('', { prompt: { label }, vars })).resolves.toEqual({
       output: 'LABEL: unsupported',
     });
-    await expect(judge.callApi('', { prompt: { label: 'other' }, vars })).resolves.toHaveProperty(
-      'error',
-    );
+    for (const unknown of ['other', 'judge-v5-edited', 'new-judge-v1']) {
+      await expect(judge.callApi('', { prompt: { label: unknown }, vars })).resolves.toHaveProperty(
+        'error',
+      );
+    }
   });
 });

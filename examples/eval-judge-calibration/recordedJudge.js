@@ -11,8 +11,8 @@ class RecordedJudge {
   }
 
   async callApi(_prompt, context) {
-    const version = context.prompt.label.match(/judge-(v\d+)/)?.[1];
-    const reply = context.vars[`recorded_${version}`];
+    const version = context.prompt.label.match(/^judge-(v\d+)(?:$|:)/)?.[1];
+    const reply = version && context.vars[`recorded_${version}`];
     if (typeof reply !== 'string') {
       return { error: `No recorded reply for prompt ${context.prompt.label}` };
     }

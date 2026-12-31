@@ -33,7 +33,7 @@ The derived metrics `recall` (caught / false claims) and `false_flag_rate` (fals
 
 ## Calibrate your own judge
 
-1. Replace the rows in `tests.yaml` with claims and labels from your own domain. Keep both true and false cases.
+1. Replace the rows in `tests.yaml` with claims and labels from your own domain. Keep both true and false cases. A missing or unknown human label fails the case and contributes to neither rate. If you change the label set, update the two lists in the assertion and the prompts together.
 2. Put your judge prompt in `prompts/`. Ask for a last line `LABEL: <label>`, or change the parsing in the assertion.
 3. Replace the recorded provider with a real model, for example:
 
