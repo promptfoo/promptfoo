@@ -45,7 +45,7 @@ providers:
       additionalOption: 123
 ```
 
-Go providers can reuse cached replies across evals and when a test moves. Older cache entries are ignored because they can match a different function or test. Promptfoo checks the module’s Go source files and module manifests for changes before reusing a response. Detected credentials in the arguments or subprocess environment, including an inherited `OPENAI_API_KEY`, bypass the cache.
+Go providers can reuse cached replies across evals and when a test moves. Older cache entries are ignored because they can match a different function or test. Promptfoo checks the module’s Go source files and module manifests for changes before reusing a response. Detected credentials in the arguments or subprocess environment, including an inherited `OPENAI_API_KEY`, bypass the cache. Promptfoo also skips reuse for strings that look like serialized JSON objects, signed tokens or custom header lines, even when they contain no secrets.
 
 Build settings can select a different implementation. Promptfoo bypasses caching for an active user Go environment file, a custom `GOENV` path, or nonempty overrides for `GOFLAGS`, `GOEXPERIMENT`, `GOOS`, `GOARCH`, `GOROOT`, `GOTOOLCHAIN` (including `local`), `GOWORK`, `GOFIPS140`, `GO111MODULE`, architecture settings such as `GOAMD64`, or `CGO_*`. Go can select different files depending on whether a C compiler is installed. Promptfoo skips caching when it detects `cgo` build constraints or a possible `import "C"`. This conservative check can also match ordinary string literals. Modules with assembly or prebuilt object inputs (`.s`, `.sx`, `.syso`) bypass the cache because their build dependencies can extend beyond Go sources.
 

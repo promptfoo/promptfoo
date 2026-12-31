@@ -47,8 +47,12 @@ function hasCredentialName(key: string) {
 // the header because the payload can be detached or unencoded.
 function hasSignedToken(value: string) {
   for (const [, header] of value.matchAll(/(?:^|[^\w-])([\w-]+)(?=\.)/g)) {
-    // Common JSON headers can also follow a prefix in the same segment.
-    if (header.includes('eyJ') || /^\s*\{\s*"/.test(Buffer.from(header, 'base64url').toString())) {
+    // Applications can add a prefix such as "session-" to a signed value.
+    if (
+      header
+        .split(/[-_]/)
+        .some((part) => /^\s*\{\s*"/.test(Buffer.from(part, 'base64url').toString()))
+    ) {
       return true;
     }
   }
@@ -56,9 +60,12 @@ function hasSignedToken(value: string) {
 }
 
 function hasCredentialValue(value: string) {
-  // Apply the same rules to embedded JSON fields, header lines and assignments.
+  // A serialized object can hide credentials under escaped keys or nested headers.
+  if (/\{\s*"/.test(value)) {
+    return true;
+  }
   for (const [, name] of value.matchAll(/(?:^|[^\w-])([\w-]+)["']?\s*[:=]/g)) {
-    if (hasCredentialName(name)) {
+    if (name.includes('-') || hasCredentialName(name)) {
       return true;
     }
   }

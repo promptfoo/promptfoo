@@ -330,6 +330,12 @@ describe('GolangProvider', () => {
       { note: 'X-Session-Id: opaque' },
       { note: JSON.stringify({ authorization: 'opaque' }) },
       { note: `session-${jwt}` },
+      { note: `session-${spaced}..synthetic` },
+      { note: 'Tenant-Access: opaque' },
+      { note: JSON.stringify({ headers: { 'Tenant-Access': 'opaque' } }) },
+      { note: JSON.stringify({ request: JSON.stringify({ authorization: 'opaque' }) }) },
+      { note: '{"authorizati\\u006fn":"opaque"}' },
+      { note: JSON.stringify({ model: 'sk-' + 'test'.repeat(6) }) },
       { note: 'token=synthetic' },
     ]) {
       await provider.callApi('hello', {
