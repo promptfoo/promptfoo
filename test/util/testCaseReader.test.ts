@@ -556,6 +556,27 @@ describe('structured test files', () => {
     ]);
   });
 
+  it('expands imported defaults beside a remote payload but keeps remote arrays intact', async () => {
+    await runDbMigrations();
+    write('languages.json', '["French","German"]');
+    write('vars.yaml', 'language: file://languages.json');
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ language }} | {{ payload }}')],
+      defaultTest: await readTest({ vars: 'vars.yaml' }, base),
+      tests: [
+        {
+          vars: { payload: ['one', 'two'] },
+          metadata: { __promptfoo: { remote: true, importedVars: ['payload'] } },
+        },
+      ],
+    });
+    expect((await record.toEvaluateSummary()).results.map((row) => row.response?.output)).toEqual([
+      'French | one,two',
+      'German | one,two',
+    ]);
+  });
+
   it('keeps a normalized path in imported data literal', async () => {
     await runDbMigrations();
     const marker = 'file://' + write('marker.txt', 'private');

@@ -1322,9 +1322,8 @@ async function resolveDefaultTestProvider(
 // each selected string still carries its literal flag into rendering.
 function getNonExpandingVarNames(test: AtomicTestCase): string[] | undefined {
   const names = getLiteralVarNames(test);
-  const origin = test.metadata?.__promptfoo;
-  const imports = origin?.importedVars;
-  if (origin?.remote || origin?.replayedVars || !Array.isArray(imports)) {
+  const imports = test.metadata?.__promptfoo?.importedVars;
+  if (!Array.isArray(imports)) {
     return names;
   }
   return names?.filter((key) => {
