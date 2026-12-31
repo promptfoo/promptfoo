@@ -170,8 +170,11 @@ async function getScriptCacheKey(
       /\p{Surrogate}/u.test(key) ||
       hasCredentialName(key) ||
       hasCredentialValue(key) ||
-      key.toLowerCase() === 'headers' ||
-      (typeof value === 'string' && hasCredentialValue(value)) ||
+      /headers?$/i.test(key) ||
+      // Header tuples and { name, value } records carry the credential name as data.
+      (typeof value === 'string' &&
+        (hasCredentialValue(value) ||
+          (/^(?:\d+|name)$/i.test(key) && /^[\w-]+$/.test(value) && hasCredentialName(value)))) ||
       // Stringifying a parsed raw -0 would erase the sign Go receives.
       (typeof value === 'number' && (!Number.isFinite(value) || Object.is(value, -0)))
     ) {
@@ -199,7 +202,11 @@ async function getScriptCacheKey(
   }
   const files = entries
     .filter(
-      (entry) => !entry.isDirectory() && /\.go$|^go\.(?:mod|sum|work|work\.sum)$/.test(entry.name),
+      (entry) =>
+        !entry.isDirectory() &&
+        (/\.go$|^go\.(?:mod|sum|work|work\.sum)$/.test(entry.name) ||
+          // Vendored packages get their Go language version from this manifest.
+          (entry.name === 'modules.txt' && path.basename(entry.parentPath) === 'vendor')),
     )
     .map((entry) => path.relative(moduleRoot, path.join(entry.parentPath, entry.name)));
   const sources: [string, string][] = [];

@@ -326,6 +326,9 @@ describe('GolangProvider', () => {
       { assertion: jwt },
       { [jwt]: 'active' },
       { jwt: 'opaque' },
+      { requestHeaders: [['Authorization', 'Token ' + 'q'.repeat(32)]] },
+      { pairs: [['X-Client-Key', 'opaque']] },
+      { options: [{ name: 'Authorization', value: 'opaque' }] },
       { clientKey: 'q'.repeat(32) },
       { config: { OAuthClientKey: 'opaque' } },
       { CLIENTKEY: 'opaque' },
@@ -493,13 +496,21 @@ describe('GolangProvider', () => {
     expect(await provider.callApi('hello')).toEqual({ output: 'answer', cached: true });
   });
 
-  it('invalidates results after a module dependency changes', async () => {
-    const helper = path.join(directory, 'helpers', 'reply.go');
+  it.each([
+    [
+      'helpers',
+      'reply.go',
+      'package helpers\nconst Reply = "A"',
+      'package helpers\nconst Reply = "B"',
+    ],
+    ['vendor', 'modules.txt', '## explicit; go 1.21', '## explicit; go 1.22'],
+  ])('invalidates results after %s/%s changes', async (folder, name, before, after) => {
+    const helper = path.join(directory, folder, name);
     await fs.mkdir(path.dirname(helper));
-    await fs.writeFile(helper, 'package helpers\nconst Reply = "A"');
+    await fs.writeFile(helper, before);
     await provider.callApi('hello');
     expect((await provider.callApi('hello')).cached).toBe(true);
-    await fs.writeFile(helper, 'package helpers\nconst Reply = "B"');
+    await fs.writeFile(helper, after);
     expect((await provider.callApi('hello')).cached).toBeFalsy();
   });
 
