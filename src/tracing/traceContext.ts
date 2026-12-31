@@ -6,7 +6,7 @@ import {
   TraceProviderError,
 } from './providers/types';
 import { sanitizeTraceAttributes } from './sanitizeAttributes';
-import { getTraceStore, type SpanData, type TraceSpanQueryOptions } from './store';
+import { computeDepth, getTraceStore, type SpanData, type TraceSpanQueryOptions } from './store';
 import { getToolNameFromAttributes } from './toolAttributes';
 
 export interface TraceEvent {
@@ -105,10 +105,11 @@ function mapStatusCode(span: SpanData): 'unset' | 'ok' | 'error' {
 
 function createTraceSpans(spans: SpanData[]): TraceSpan[] {
   const spansById = new Map(spans.map((span) => [span.spanId, span]));
-  const depthMap = new Map<string, number | null>();
+  const depthMap = new Map<string, number>();
   return spans.map((span) => {
     const durationMs = Math.max(0, (span.endTime ?? span.startTime) - span.startTime);
 
+    const depth = computeDepth(span, spansById, depthMap);
     return {
       spanId: span.spanId,
       parentSpanId: span.parentSpanId,
@@ -122,7 +123,7 @@ function createTraceSpans(spans: SpanData[]): TraceSpan[] {
         code: mapStatusCode(span),
         message: span.statusMessage,
       },
-      depth: computeSpanDepth(span, spansById, depthMap) ?? 0,
+      depth: depth === Infinity ? 0 : depth,
       events: [],
     };
   });
@@ -186,61 +187,15 @@ export function extractTraceIdFromTraceparent(traceparent: string): string | nul
 }
 
 /**
- * Compute the depth of a span in the span tree, rejecting cyclic parent chains.
- */
-function computeSpanDepth(
-  span: SpanData,
-  spanMap: Map<string, SpanData>,
-  depthCache: Map<string, number | null>,
-): number | null {
-  const ancestors: SpanData[] = [];
-  const visited = new Set<string>();
-  let current: SpanData | undefined = span;
-  let depth = -1;
-
-  while (current) {
-    const cachedDepth = depthCache.get(current.spanId);
-    if (cachedDepth !== undefined) {
-      if (cachedDepth === null) {
-        for (const ancestor of ancestors) {
-          depthCache.set(ancestor.spanId, null);
-        }
-        return null;
-      }
-      depth = cachedDepth;
-      break;
-    }
-
-    if (visited.has(current.spanId)) {
-      for (const ancestor of ancestors) {
-        depthCache.set(ancestor.spanId, null);
-      }
-      return null;
-    }
-
-    visited.add(current.spanId);
-    ancestors.push(current);
-    current = current.parentSpanId ? spanMap.get(current.parentSpanId) : undefined;
-  }
-
-  for (let index = ancestors.length - 1; index >= 0; index--) {
-    depth += 1;
-    depthCache.set(ancestors[index].spanId, depth);
-  }
-
-  return depth;
-}
-
-/**
  * Drop malformed parent cycles before persisting or processing external spans.
  */
 function discardCyclicExternalSpans(spans: SpanData[]): SpanData[] {
   const spanMap = new Map(spans.map((span) => [span.spanId, span]));
-  const depthCache = new Map<string, number | null>();
+  const depthCache = new Map<string, number>();
   const cyclicSpanIds = new Set<string>();
 
   const validSpans = spans.filter((span) => {
-    if (computeSpanDepth(span, spanMap, depthCache) === null) {
+    if (computeDepth(span, spanMap, depthCache) === Infinity) {
       cyclicSpanIds.add(span.spanId);
       return false;
     }
