@@ -160,6 +160,9 @@ class LinkedScope implements ReadonlySet<string> {
   }
 
   rebindMacros(targets: unknown, value: unknown): void {
+    if (isMacroFunctionAdapterValue(value, this)) {
+      throw new TemplateAnalysisLimitError('Macro function adapter alias');
+    }
     const sourceName = getSymbolName(value);
     const callerAlias =
       sourceName === 'caller' ||
@@ -1435,8 +1438,12 @@ function collectSuppliedCallerParamNames(
     for (const invocation of invocations) {
       const invocationCandidates = invocationMacroCandidates?.get(invocation);
       const suppliedInvocationCandidates = new Map<string, ReadonlySet<DeferredMacro>>();
+      const invocationAdapter = callerInvocationAdapter(invocation);
+      const invocationArgs = invocationAdapter
+        ? adaptedCallerArguments(invocation.args, invocationAdapter)
+        : invocation.args;
       const supplied = collectSuppliedMacroParamNames(
-        invocation.args,
+        invocationArgs,
         signature,
         memo,
         boundSymbols instanceof LinkedScope ? boundSymbols : undefined,
@@ -1510,8 +1517,12 @@ function recordCallerInvocationMacroCandidates(
       candidates.set(name, new Set(definitions));
     }
   };
-  if (isNunjucksAstNode(node.args) && Array.isArray(node.args.children)) {
-    for (const child of node.args.children) {
+  const invocationAdapter = callerInvocationAdapter(node);
+  const invocationArgs = invocationAdapter
+    ? adaptedCallerArguments(node.args, invocationAdapter)
+    : node.args;
+  if (isNunjucksAstNode(invocationArgs) && Array.isArray(invocationArgs.children)) {
+    for (const child of invocationArgs.children) {
       if (!isNunjucksAstNode(child)) {
         continue;
       }
@@ -1564,28 +1575,77 @@ function hasAdaptableFunctionReceiver(node: unknown, boundSymbols: LinkedScope):
   return false;
 }
 
+function functionAdapterKind(node: unknown): 'call' | 'apply' | undefined {
+  if (
+    !isNunjucksAstNode(node) ||
+    node.typename !== 'LookupVal' ||
+    !isNunjucksAstNode(node.val) ||
+    node.val.typename !== 'Literal'
+  ) {
+    return undefined;
+  }
+  return node.val.value === 'call' || node.val.value === 'apply' ? node.val.value : undefined;
+}
+
+function isMacroFunctionAdapterValue(value: unknown, boundSymbols: LinkedScope): boolean {
+  if (!isNunjucksAstNode(value) || functionAdapterKind(value) === undefined) {
+    return false;
+  }
+  const baseName = groupedSymbolName(value.target);
+  if (baseName && boundSymbols.findMacros(baseName)?.size) {
+    return true;
+  }
+  return hasAdaptableFunctionReceiver(value.target, boundSymbols);
+}
+
 function macroFunctionAdapter(
   node: NunjucksAstNode,
   boundSymbols: ReadonlySet<string>,
 ): MacroFunctionAdapter | undefined {
-  if (
-    !isNunjucksAstNode(node.name) ||
-    node.name.typename !== 'LookupVal' ||
-    !isNunjucksAstNode(node.name.val) ||
-    node.name.val.typename !== 'Literal' ||
-    (node.name.val.value !== 'call' && node.name.val.value !== 'apply') ||
-    !(boundSymbols instanceof LinkedScope)
-  ) {
+  const kind = functionAdapterKind(node.name);
+  if (!kind || !(boundSymbols instanceof LinkedScope)) {
     return undefined;
   }
-  const kind = node.name.val.value;
-  const baseName = groupedSymbolName(node.name.target);
+  const target = (node.name as NunjucksAstNode).target;
+  const baseName = groupedSymbolName(target);
   if (baseName && boundSymbols.findMacros(baseName)?.size) {
     return { kind, baseName };
   }
   // A lookup through a container can also produce a function value. A plain
   // object property named `call`, however, remains an ordinary macro callee.
-  return hasAdaptableFunctionReceiver(node.name.target, boundSymbols) ? { kind } : undefined;
+  return hasAdaptableFunctionReceiver(target, boundSymbols) ? { kind } : undefined;
+}
+
+function callerInvocationAdapter(node: NunjucksAstNode): MacroFunctionAdapter | undefined {
+  const targetName =
+    isNunjucksAstNode(node.name) && node.name.typename === 'LookupVal'
+      ? node.name.target
+      : undefined;
+  const kind = functionAdapterKind(node.name);
+  if (!kind) {
+    return undefined;
+  }
+  return { kind, baseName: groupedSymbolName(targetName) };
+}
+
+function adaptedCallerArguments(
+  argsNode: unknown,
+  adapter: MacroFunctionAdapter | undefined,
+): unknown {
+  if (!adapter || !isNunjucksAstNode(argsNode) || !Array.isArray(argsNode.children)) {
+    return argsNode;
+  }
+  if (adapter.kind === 'call') {
+    return { typename: 'NodeList', children: argsNode.children.slice(1) };
+  }
+  const applied = argsNode.children[1];
+  if (applied === undefined) {
+    return { typename: 'NodeList', children: [] };
+  }
+  if (isNunjucksAstNode(applied) && applied.typename === 'Array') {
+    return { typename: 'NodeList', children: applied.children ?? [] };
+  }
+  throw new TemplateAnalysisLimitError('Dynamic Function.prototype.apply arguments');
 }
 
 function macroCalleeName(
@@ -2535,7 +2595,10 @@ function filterNodeReferencesVariable(
         replaceInvokesMacroReplacement(node.args, boundSymbols)) ||
       (filterName === 'groupby' &&
         !boundSymbols.hasFilterOverride(filterName) &&
-        groupbyInvokesMacroIterator(node.args, boundSymbols))
+        groupbyInvokesMacroIterator(node.args, boundSymbols)) ||
+      (filterName === 'dump' &&
+        !boundSymbols.hasFilterOverride(filterName) &&
+        filterArgumentsUseMacros(node.args, boundSymbols))
     ) {
       throw new TemplateAnalysisLimitError('Custom filters can invoke macro-valued arguments');
     }

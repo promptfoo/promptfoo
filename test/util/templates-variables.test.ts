@@ -447,6 +447,27 @@ describe('analyzeTemplateReference', () => {
     });
   });
 
+  it('leaves a function-adapter alias indeterminate', () => {
+    const value =
+      "{% macro h(x=_conversation) %}{{x}}{% endmacro %}{{h('warmup')}}{% set invoke=h.call %}{{invoke(0)}}";
+    expect(getNunjucksEngine().renderString(value, { _conversation: 'history' })).toBe(
+      'warmuphistory',
+    );
+    expect(analyzeTemplateReference(value, '_conversation')).toEqual({
+      referenced: true,
+      parsed: false,
+    });
+    expect(extractRequiredVariablesFromTemplate(value)).toBeUndefined();
+  });
+
+  it.each(['{{cb.call(0)}}', '{{cb.apply(0, [])}}'])(
+    'normalizes adapted caller arguments before selecting callback defaults: %s',
+    (invocation) => {
+      const value = `{% macro wrap() %}{% set cb=caller %}${invocation}{% endmacro %}{% call(x=purpose|trim) wrap() %}{{x}}{% endcall %}`;
+      expect(extractRequiredVariablesFromTemplate(value)).toContain('purpose');
+    },
+  );
+
   it('merges caller snapshots when a forwarded site executes twice', () => {
     const value =
       "{% macro a() %}plain{% endmacro %}{% macro h(x=_conversation) %}{{x}}{% endmacro %}{% macro relay(cb,f) %}{{cb(f)}}{% endmacro %}{% macro wrap() %}{{relay(caller,h)}}{{relay(caller,a)}}{% endmacro %}{{h('warmup')}}{% call(g=a) wrap() %}{{g()}}{% endcall %}";
@@ -869,6 +890,19 @@ describe('analyzeTemplateReference', () => {
       'warmup{"1":[{"k":1}]}',
     );
     expect(extractRequiredVariablesFromTemplate(literalAttr)).toEqual([]);
+  });
+
+  it('does not certify a negative when dump serializes a macro-valued toJSON callback', () => {
+    const value =
+      "{% macro h(key,x=_conversation) %}{{x}}{% endmacro %}{{h('','warmup')}}{{ {toJSON:h}|dump }}";
+    const rendered = getNunjucksEngine().renderString(value, { _conversation: 'history' });
+    expect(rendered).toContain('warmup');
+    expect(rendered).toContain('history');
+    expect(analyzeTemplateReference(value, '_conversation')).toEqual({
+      referenced: true,
+      parsed: false,
+    });
+    expect(extractRequiredVariablesFromTemplate(value)).toBeUndefined();
   });
 
   it('keeps literal-target replace analysis deterministic around macro values', () => {
