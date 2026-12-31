@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -7,7 +7,7 @@ import { runEval } from '../../src/evaluator';
 import { renderPrompt } from '../../src/evaluatorHelpers';
 import { runDbMigrations } from '../../src/migrate';
 import { sanitizeConfigForOutput } from '../../src/util/sanitizer';
-import { readTest } from '../../src/util/testCaseReader';
+import { readTest, readTests } from '../../src/util/testCaseReader';
 import { evaluateSuite, toPrompt } from './helpers';
 
 import type { ApiProvider, TestCase, Vars } from '../../src/types/index';
@@ -537,5 +537,44 @@ it('keeps local file defaults and scenario overrides separate from remote data',
     input + '|remote',
     'fixture body|local',
     'fixture body|' + input,
+  ]);
+});
+
+it('reads flat YAML cells once without following paths inside decoded JSON', async () => {
+  writeFileSync(path.join(dir, 'data.json'), JSON.stringify({ path: input, text: '{{secret}}' }));
+  writeFileSync(path.join(dir, 'greeting.txt'), 'Hello {{secret}}');
+  writeFileSync(
+    path.join(dir, 'rows.yaml'),
+    '- doc: file://data.json\n  embedded: { doc: file://data.json }\n  secret: Ada\n  greeting: file://greeting.txt',
+  );
+  const tests = await readTests({ path: 'rows.yaml' }, dir);
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{doc.path}}|{{doc.text}}|{{embedded.doc.path}}|{{greeting}}')],
+    tests,
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results[0].response?.output).toBe([input, '{{secret}}', input, 'Hello Ada'].join('|'));
+});
+
+it('keeps a file containing its own URL literal while rendering scalar alternatives', async () => {
+  const child = path.join(dir, 'child');
+  mkdirSync(child);
+  writeFileSync(path.join(dir, 'self.txt'), 'file://self.txt');
+  writeFileSync(path.join(child, 'self.txt'), 'sibling');
+  writeFileSync(path.join(dir, 'hello.txt'), 'Hello {{name}}');
+  writeFileSync(
+    path.join(child, 'flat.yaml'),
+    '- doc: { path: file://self.txt }\n  greeting: [file://hello.txt, Other]\n  name: Ada',
+  );
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{doc.path}}|{{greeting}}')],
+    tests: await readTests({ path: 'child/flat.yaml' }, dir),
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results.map((r) => r.response?.output).sort()).toEqual([
+    'file://self.txt|Hello Ada',
+    'file://self.txt|Other',
   ]);
 });

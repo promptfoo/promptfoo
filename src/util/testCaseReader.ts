@@ -296,7 +296,18 @@ async function readLocalStandaloneTestsFile(
     });
     const rawContent = loadYaml(await fsPromises.readFile(resolvedVarsPath, 'utf-8'));
     const rows = maybeLoadConfigFromExternalFile(rawContent) as unknown as CsvRow[];
-    return csvRowsToTestCases(rows);
+    const tests = csvRowsToTestCases(rows);
+    // Flat YAML cells have already been decoded here. A structured result can
+    // contain file URLs from the data, which must not trigger a second read.
+    for (const [index, test] of tests.entries()) {
+      const raw = Array.isArray(rawContent) ? rawContent[index] : rawContent;
+      const loaded = Object.entries(rows[index]).flatMap(([key, value]) => {
+        const source = typeof raw === 'string' ? raw : raw?.[key];
+        return isDecodedCell(source, value) ? [key.trim()] : [];
+      });
+      markLoadedVars(test, loaded);
+    }
+    return tests;
   }
 
   return [];
@@ -504,6 +515,36 @@ function parseYamlTestCases(fileContent: string): TestCase[] {
   return testCases.map(withDefaultDescription);
 }
 
+function isDecodedCell(source: unknown, value: unknown): boolean {
+  if (!isFileContainer(value)) {
+    return false;
+  }
+  // Text alternatives retain their regular scalar template behavior.
+  if (
+    Array.isArray(source) &&
+    Array.isArray(value) &&
+    value.every((item) => typeof item === 'string')
+  ) {
+    return false;
+  }
+  // A file can contain its own relative URL. Its source still identifies it as data.
+  function containsFileReference(input: unknown): boolean {
+    return typeof input === 'string'
+      ? input.startsWith('file://')
+      : isFileContainer(input) && Object.values(input).some(containsFileReference);
+  }
+  return containsFileReference(source);
+}
+
+function markLoadedVars(test: TestCase, keys: string[]) {
+  if (keys.length) {
+    test.metadata = {
+      ...test.metadata,
+      __promptfoo: { ...test.metadata?.__promptfoo, varsFileKeys: keys },
+    };
+  }
+}
+
 async function loadTestWithVars(
   testCase: TestCaseWithVarsFile,
   testBasePath: string,
@@ -512,12 +553,7 @@ async function loadTestWithVars(
   if (typeof testCase.vars === 'string' || Array.isArray(testCase.vars)) {
     const keys = new Set<string>();
     ret.vars = await readTestFiles(testCase.vars, testBasePath, keys, getLiteralVarNames(testCase));
-    if (keys.size > 0) {
-      ret.metadata = {
-        ...ret.metadata,
-        __promptfoo: { ...ret.metadata?.__promptfoo, varsFileKeys: [...keys] },
-      };
-    }
+    markLoadedVars(ret, [...keys]);
   } else {
     ret.vars = testCase.vars;
   }
