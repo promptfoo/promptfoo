@@ -50,19 +50,35 @@ export function getCodexSkillRootPrefixes(options: CodexSkillRootPrefixOptions):
   return Array.from(prefixes);
 }
 
+const SPACE_PLACEHOLDER = '\0';
+
+/** Normalize slashes and keep known skill roots that contain spaces in one token. */
+function protectSkillRootSpaces(text: string, skillRootPrefixes: readonly string[]): string {
+  let result = text.replace(/\\/g, '/');
+  for (const prefix of skillRootPrefixes) {
+    const root = `${prefix}/skills/`;
+    const protectedRoot = root.replace(/ /g, SPACE_PLACEHOLDER);
+    // A shell-escaped space ("\ ") reads as "/ " once slashes are normalized.
+    for (const spelling of [root, root.replace(/ /g, '/ ')]) {
+      result = result.split(spelling).join(protectedRoot);
+    }
+  }
+  return result;
+}
+
 export function extractCodexSkillPathCandidates(
   text: string,
   skillRootPrefixes: readonly string[] = [],
 ): CodexSkillPathCandidate[] {
   const matches = new Map<string, CodexSkillPathCandidate>();
 
-  for (const rawToken of text.split(/\s+/)) {
+  for (const rawToken of protectSkillRootSpaces(text, skillRootPrefixes).split(/\s+/)) {
     const token = rawToken.replace(/^[`"'([{<]+|[`"',;:)\]}>]+$/g, '').trim();
     if (!token) {
       continue;
     }
 
-    const normalizedPath = token.replace(/\\/g, '/');
+    const normalizedPath = token.split(SPACE_PLACEHOLDER).join(' ');
     const repoPath = normalizedPath.replace(/^(?:\.\/)+/, '');
     const repoMatch = repoPath.match(/^\.agents\/skills\/([^/\s]+)\/SKILL\.md$/);
     if (repoMatch) {
