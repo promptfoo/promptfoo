@@ -94,7 +94,10 @@ it('uses the bare /v1 route for GPT OSS', async () => {
 });
 
 it('forwards Gemma reasoning on the /openai/v1 route', async () => {
-  await create('google.gemma-4-31b', { config: { reasoning_effort: 'high' } }).callApi('hello');
+  const result = await create('google.gemma-4-31b', {
+    config: { reasoning_effort: 'high' },
+  }).callApi('hello');
+  expect(result.cost).toBeCloseTo(0.00034, 10);
   expectEndpoint(`${east}/openai/v1`);
   expect(body().reasoning_effort).toBe('high');
 });
@@ -160,7 +163,7 @@ function expectReasoning(model: string) {
 
 // 700 ordinary input tokens, 200 cache reads, 100 writes, 500 output.
 it.each([
-  [sol, 0.014718],
+  [sol, 0.0211475],
   [terra, 0.008459],
   [luna, 0.0008459],
 ] as const)('sends reasoning to Mantle and bills AWS rates for %s', async (model, cost) => {

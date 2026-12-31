@@ -3,6 +3,7 @@ import logger from '../../logger';
 import {
   type GenAISpanContext,
   type GenAISpanResult,
+  getSpanTestContext,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
 import { FINISH_REASON_MAP, normalizeFinishReason } from '../../util/finishReason';
@@ -363,11 +364,7 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
       stopSequences: typeof this.config.stop === 'string' ? [this.config.stop] : this.config.stop,
       frequencyPenalty: this.config.frequency_penalty,
       presencePenalty: this.config.presence_penalty,
-      // Promptfoo context from test case if available
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
+      ...getSpanTestContext(context),
     };
 
     // Result extractor to set response attributes on the span
@@ -530,35 +527,34 @@ export class AzureChatCompletionProvider extends AzureGenericProvider {
           flaggedOutput = finishReason === FINISH_REASON_MAP.content_filter;
         }
 
-        if (output == null) {
-          // Handle tool_calls and function_call
-          const toolCalls = message?.tool_calls;
-          const functionCall = message?.function_call;
+        const toolCalls = message?.tool_calls;
+        const functionCall = message?.function_call;
+        const tools: unknown[] = Array.isArray(toolCalls)
+          ? toolCalls
+          : toolCalls
+            ? [toolCalls]
+            : [];
+        const allCalls = functionCall ? [...tools, functionCall] : tools;
 
-          // Process function/tool calls if callbacks are configured or MCP is available
-          if (
-            (config.functionToolCallbacks && (toolCalls || functionCall)) ||
-            (this.mcpClient && (toolCalls || functionCall))
-          ) {
-            // Combine all calls into a single array for processing
-            const allCalls = [];
-            if (toolCalls) {
-              allCalls.push(...(Array.isArray(toolCalls) ? toolCalls : [toolCalls]));
-            }
-            if (functionCall) {
-              allCalls.push(functionCall);
-            }
-
-            output = await this.functionCallbackHandler.processCalls(
-              allCalls.length === 1 ? allCalls[0] : allCalls,
-              config.functionToolCallbacks,
-            );
-          } else {
-            // No callbacks configured, return raw tool/function calls
-            // A confirmed content-filter block is intentionally empty, not a
-            // missing provider response. Preserve any returned tool calls.
-            output = toolCalls ?? functionCall ?? (flaggedOutput ? '' : undefined);
-          }
+        // Some gateways omit the finish reason on tool-only responses.
+        const interrupted =
+          finishReason === FINISH_REASON_MAP.length ||
+          finishReason === FINISH_REASON_MAP.content_filter;
+        if (
+          (config.functionToolCallbacks || this.mcpClient) &&
+          allCalls.length > 0 &&
+          !isRefusal &&
+          !interrupted &&
+          (output == null || finishReason === FINISH_REASON_MAP.tool_calls)
+        ) {
+          output = await this.functionCallbackHandler.processCalls(
+            allCalls.length === 1 ? allCalls[0] : allCalls,
+            config.functionToolCallbacks,
+          );
+        } else if (output == null) {
+          // A confirmed content-filter block is intentionally empty, not a
+          // missing provider response. Preserve any returned tool calls.
+          output = toolCalls ?? functionCall ?? (flaggedOutput ? '' : undefined);
         } else if (
           !isRefusal &&
           (config.response_format?.type === 'json_schema' ||

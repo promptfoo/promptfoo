@@ -21,12 +21,12 @@ import {
   collectThoughtSignatures,
   createAuthCacheDiscriminator,
   formatCandidateContents,
-  geminiFormatAndSystemInstructions,
   getCandidate,
   getEffectiveGeminiApiModel,
   getGoogleApiBaseUrl,
   getGoogleGuardrails,
   getGoogleResponseServiceTier,
+  getGoogleTtsGenerationConfig,
   getLastPromptSafetyRatings,
   hasGoogleSearchTool,
   isNonCandidateStreamChunk,
@@ -34,12 +34,11 @@ import {
   mergeGoogleRequestTools,
   mergeParts,
   normalizeGeminiAudio,
-  normalizeGoogleServiceTier,
   normalizeSafetySettings,
   parseConfigResponseSchema,
   removeDeprecatedGeminiGenerationParams,
   removeGoogleFunctionDeclarations,
-  resolveGoogleToolConfig,
+  splitGenerateContentPassthrough,
 } from './util';
 
 import type { EnvOverrides } from '../../types/env';
@@ -50,10 +49,39 @@ import type {
   ProviderEmbeddingResponse,
   ProviderResponse,
 } from '../../types/index';
-import type { CompletionOptions, GoogleProviderConfig } from './types';
+import type { CompletionOptions } from './types';
 import type { GeminiResponseData } from './util';
 
 const DEFAULT_API_HOST = 'generativelanguage.googleapis.com';
+
+function getAIStudioUsage(data: Pick<GeminiResponseData, 'usageMetadata'>) {
+  const tokenUsage = {
+    prompt:
+      data.usageMetadata?.promptTokenCount === undefined
+        ? undefined
+        : data.usageMetadata.promptTokenCount + (data.usageMetadata?.toolUsePromptTokenCount ?? 0),
+    completion: data.usageMetadata?.candidatesTokenCount,
+    total: data.usageMetadata?.totalTokenCount,
+    numRequests: 1,
+    ...(data.usageMetadata?.cachedContentTokenCount !== undefined && {
+      cached: data.usageMetadata.cachedContentTokenCount,
+    }),
+    ...(data.usageMetadata?.thoughtsTokenCount !== undefined && {
+      completionDetails: {
+        reasoning: data.usageMetadata.thoughtsTokenCount,
+        acceptedPrediction: 0,
+        rejectedPrediction: 0,
+      },
+    }),
+  };
+
+  // Include thinking tokens in output cost - Google bills them as output tokens
+  const completionForCost =
+    data.usageMetadata?.candidatesTokenCount == null
+      ? undefined
+      : data.usageMetadata.candidatesTokenCount + (data.usageMetadata?.thoughtsTokenCount ?? 0);
+  return { tokenUsage, completionForCost };
+}
 
 /**
  * Google AI Studio provider for Gemini models.
@@ -180,7 +208,12 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
       this.config,
       context?.prompt?.config as Partial<CompletionOptions> | undefined,
     );
-    const messages = parseChatPrompt(prompt, [{ content: prompt }]);
+    const messages = parseChatPrompt(
+      prompt,
+      [{ content: prompt }],
+      (value) =>
+        Array.isArray(value) && value.every((message) => typeof message?.content === 'string'),
+    );
     const body = {
       prompt: { messages },
       temperature: config.temperature,
@@ -223,32 +256,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
 
     try {
       const output = data.candidates[0].content;
-      const tokenUsage = {
-        prompt:
-          data.usageMetadata?.promptTokenCount === undefined
-            ? undefined
-            : data.usageMetadata.promptTokenCount +
-              (data.usageMetadata?.toolUsePromptTokenCount ?? 0),
-        completion: data.usageMetadata?.candidatesTokenCount,
-        total: data.usageMetadata?.totalTokenCount,
-        numRequests: 1,
-        ...(data.usageMetadata?.cachedContentTokenCount !== undefined && {
-          cached: data.usageMetadata.cachedContentTokenCount,
-        }),
-        ...(data.usageMetadata?.thoughtsTokenCount !== undefined && {
-          completionDetails: {
-            reasoning: data.usageMetadata.thoughtsTokenCount,
-            acceptedPrediction: 0,
-            rejectedPrediction: 0,
-          },
-        }),
-      };
-
-      // Include thinking tokens in output cost - Google bills them as output tokens
-      const completionForCost =
-        data.usageMetadata?.candidatesTokenCount == null
-          ? undefined
-          : data.usageMetadata.candidatesTokenCount + (data.usageMetadata?.thoughtsTokenCount ?? 0);
+      const { tokenUsage, completionForCost } = getAIStudioUsage(data);
       const cost = calculateGoogleCostFromUsage(
         this.modelName,
         config,
@@ -283,42 +291,13 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
       );
     }
 
-    // Merge configs from the provider and the prompt
-    const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
-    const config = mergeGoogleCompletionOptions(this.config, promptConfig);
-    const promptBasePath = promptConfig?.basePath ?? this.config.basePath;
-
-    const { contents, systemInstruction } = geminiFormatAndSystemInstructions(
-      prompt,
-      context?.vars,
-      config.systemInstruction,
-      {
-        basePath:
-          promptConfig?.systemInstruction === undefined ? this.config.basePath : promptBasePath,
-        useAssistantRole: config.useAssistantRole,
-      },
-    );
-
-    const { toolConfig, toolsDisabled } = resolveGoogleToolConfig(config);
-    // Get all tools (MCP + config tools) using base class method
+    const { config, basePathFor, contents, systemInstruction, toolConfig, toolsDisabled } =
+      this.prepareGenerateContent(prompt, context);
     const allTools = await this.getAllTools(context, {
       skipExecutableToolFiles: toolsDisabled,
     });
     const requestTools = toolsDisabled ? removeGoogleFunctionDeclarations(allTools) : allTools;
-    const {
-      service_tier: passthroughServiceTier,
-      serviceTier: camelCasePassthroughServiceTier,
-      tools: passthroughTools,
-      // resolveGoogleToolConfig already folds these in; keeping them in the raw spread would
-      // let a conflicting passthrough mode overwrite a resolved NONE, so the request would
-      // carry mode ANY with the declarations already stripped.
-      toolConfig: _passthroughToolConfig,
-      tool_config: _passthroughToolConfigSnakeCase,
-      ...passthrough
-    } = config.passthrough || {};
-    const serviceTier = normalizeGoogleServiceTier(
-      passthroughServiceTier ?? camelCasePassthroughServiceTier ?? config.service_tier,
-    );
+    const { serviceTier, passthroughTools, passthrough } = splitGenerateContentPassthrough(config);
     const requestPassthroughTools =
       toolsDisabled && passthroughTools !== undefined
         ? removeGoogleFunctionDeclarations(passthroughTools)
@@ -338,18 +317,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           maxOutputTokens: config.maxOutputTokens,
         }),
         ...config.generationConfig,
-        ...(this.modelName.includes('-tts') && {
-          response_modalities: undefined,
-          responseModalities: config.generationConfig?.responseModalities ??
-            config.generationConfig?.response_modalities?.map((modality) =>
-              modality.toUpperCase(),
-            ) ?? ['AUDIO'],
-          speechConfig: config.generationConfig?.speechConfig ?? {
-            voiceConfig: this.modelName.startsWith('gemini-3.8-')
-              ? { voice: 'Kore' }
-              : { prebuiltVoiceConfig: { voiceName: 'Kore' } },
-          },
-        }),
+        ...getGoogleTtsGenerationConfig(this, config),
       },
       safetySettings: normalizeSafetySettings(config.safetySettings),
       ...(toolConfig ? { toolConfig } : {}),
@@ -374,7 +342,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
       const schema = parseConfigResponseSchema(
         config.responseSchema,
         context?.vars,
-        promptConfig?.responseSchema === undefined ? this.config.basePath : promptBasePath,
+        basePathFor('responseSchema'),
       );
 
       body.generationConfig.response_schema = schema;
@@ -500,33 +468,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         lastData.usageMetadata,
       );
 
-      const tokenUsage = {
-        prompt:
-          lastData.usageMetadata?.promptTokenCount === undefined
-            ? undefined
-            : lastData.usageMetadata.promptTokenCount +
-              (lastData.usageMetadata?.toolUsePromptTokenCount ?? 0),
-        completion: lastData.usageMetadata?.candidatesTokenCount,
-        total: lastData.usageMetadata?.totalTokenCount,
-        numRequests: 1,
-        ...(lastData.usageMetadata?.cachedContentTokenCount !== undefined && {
-          cached: lastData.usageMetadata.cachedContentTokenCount,
-        }),
-        ...(lastData.usageMetadata?.thoughtsTokenCount !== undefined && {
-          completionDetails: {
-            reasoning: lastData.usageMetadata.thoughtsTokenCount,
-            acceptedPrediction: 0,
-            rejectedPrediction: 0,
-          },
-        }),
-      };
-
-      // Include thinking tokens in output cost - Google bills them as output tokens
-      const completionForCost =
-        lastData.usageMetadata?.candidatesTokenCount == null
-          ? undefined
-          : lastData.usageMetadata.candidatesTokenCount +
-            (lastData.usageMetadata?.thoughtsTokenCount ?? 0);
+      const { tokenUsage, completionForCost } = getAIStudioUsage(lastData);
       const cost = calculateGoogleCostFromUsage(
         this.modelName,
         config,
@@ -546,7 +488,8 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           output,
           ...(audio && { audio }),
           tokenUsage,
-          cost,
+          // Lyria 4 bills per song, whatever token counts the response reports.
+          cost: audio && this.modelName === 'lyria-4' ? 0.1 : cost,
           raw: data,
           ...(guardrails && { guardrails }),
           metadata: {
@@ -562,10 +505,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           output,
           {
             ...config,
-            basePath:
-              promptConfig?.functionToolCallbacks === undefined
-                ? this.config.basePath
-                : promptBasePath,
+            basePath: basePathFor('functionToolCallbacks'),
           },
           toolsDisabled,
         );

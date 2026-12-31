@@ -95,6 +95,20 @@ describe('llm-rubric assertions', () => {
     },
   );
 
+  it('keeps fallback prompts local to each use of a shared assertion', async () => {
+    const assertion: Assertion = { type: 'llm-rubric' };
+    const provider = createMockProvider({ response: accepted });
+    for (const rubricPrompt of ['Check color', 'Check size']) {
+      const result = await runAssertion({
+        assertion,
+        test: { options: { provider, rubricPrompt } },
+        providerResponse: { output: 'A robin' },
+      });
+      expect(result.assertion?.value).toBe(rubricPrompt);
+    }
+    expect(provider.callApi.mock.calls[1][1]?.vars?.rubric).toBe('');
+  });
+
   it('keeps the display value absent with no template or criterion', async () => {
     const provider = createMockProvider({ response: accepted });
     const result = await grade({ type: 'llm-rubric' }, provider);

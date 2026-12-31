@@ -62,6 +62,7 @@ it('stores advanced model edits, preserving zero sampling values and removing cl
 
 it.each([
   ['openai', 'openai:gpt-6.2-sol, openai:gpt-6-luna, openai:gpt-6.3-astra'],
+  ['anthropic', 'anthropic:messages:claude-opus-5-6, anthropic:messages:claude-sonnet-5-6'],
   ['azure', 'azure:responses:your-deployment-name'],
   ['openrouter', 'openrouter:openai/gpt-6.2-sol, openrouter:anthropic/claude-opus-5.5'],
   ['google', 'google:gemini-3.8-flash, google:gemini-3.5-flash-lite'],
@@ -70,7 +71,9 @@ it.each([
   renderTarget(type, { id: type + ':private-model', config: {} });
   expect(model()).toHaveAttribute('placeholder', example);
   expect(
-    screen.getByRole('link', { name: /^(OpenAI|Google|Azure|OpenRouter).* documentation$/i }),
+    screen.getByRole('link', {
+      name: /^(Anthropic|OpenAI|Google|Azure|OpenRouter).* documentation$/i,
+    }),
   ).toHaveAttribute('href', 'https://www.promptfoo.dev/docs/providers/' + type);
 });
 
@@ -104,6 +107,7 @@ it.each([
   [native, 'invoke', /InvokeModel API on Bedrock Runtime/],
   ['bedrock:converse:us.xai.grok-4.6', 'converse', /Converse API on Bedrock Runtime/],
   ['bedrock:completion:xai.grok-4.3', 'responses', /Responses API.*defaults to the Bedrock Mantle/],
+  ['bedrock:google.gemma-4-31b', 'responses', /Responses API.*defaults to the Bedrock Mantle/],
   ['bedrock:mantle:zai.glm-4.6', 'chat', /Chat Completions API.*defaults to the Bedrock Mantle/],
   [
     'bedrock:mantle:openai.gpt-6.1-sol',

@@ -4,7 +4,7 @@ prompts:
   - file://realtime-input.json
 
 providers:
-  - id: openai:realtime:gpt-realtime
+  - id: openai:realtime:gpt-realtime-2.1
     config:
       modalities: ['text', 'audio']
       voice: 'cedar'

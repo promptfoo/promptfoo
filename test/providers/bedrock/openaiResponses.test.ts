@@ -66,6 +66,82 @@ beforeEach(() => {
 
 afterEach(() => vi.restoreAllMocks());
 
+describe('Gemma 4 on Mantle', () => {
+  it.each([
+    ['google.gemma-4-31b', undefined, undefined, 0.14, 0.4],
+    ['google.gemma-4-e2b', 'eu-central-1', 'priority', 0.084, 0.168],
+    ['responses:google.gemma-4-26b-a4b', 'us-gov-west-1', 'flex', 0.078, 0.24],
+  ] as const)('routes and prices %s in %s', async (route, region, service_tier, input, output) => {
+    const client = await load(route, { region, service_tier, reasoning_effort: 'high' });
+    const response = await client.callApi('hello');
+    expect(sent().url).toBe(endpoint(region ?? 'us-east-1'));
+    const body = await sentBody();
+    expect(body).toMatchObject({
+      model: route.replace(/^responses:/, ''),
+      reasoning: { effort: 'high' },
+    });
+    expect(body.service_tier).toBe(service_tier);
+    expect(response.output).toBe('Paris');
+    expect(response.cost).toBeCloseTo((10 * input + 5 * output) / 1_000_000, 12);
+  });
+
+  it.each(['completion', 'converse', 'runtime:responses', 'runtime:chat'])(
+    'rejects %s before dispatch',
+    async (api) => {
+      await expect(load(`${api}:google.gemma-4-e2b`)).rejects.toThrow(
+        'Gemma 4 requires Bedrock Mantle',
+      );
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['mantle', 'responses'])('rejects an AWS Runtime URL for Gemma 4 on %s', async (api) => {
+    const client = await load(`${api}:google.gemma-4-e2b`, {
+      apiBaseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1',
+    });
+    await expect(client.callApi('hello')).rejects.toThrow('Gemma 4 requires Bedrock Mantle');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('rejects inference profiles and the bare /v1 path on AWS before dispatch', async () => {
+    await expect(load('runtime:chat:us.google.gemma-4-e2b')).rejects.toThrow('Gemma 4 requires');
+    const client = await load('google.gemma-4-e2b', {
+      apiBaseUrl: 'https://bedrock-mantle.us-east-1.api.aws/v1',
+    });
+    await expect(client.callApi('hello')).rejects.toThrow('requires the /openai/v1');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('uses the wire model, AWS endpoint and returned tier when estimating cost', async () => {
+    const client = await load('google.gemma-4-31b', {
+      apiBaseUrl: 'https://bedrock-mantle.eu-central-1.api.aws/openai/v1',
+      region: 'us-east-1',
+      service_tier: 'priority',
+      passthrough: { model: 'google.gemma-4-e2b' },
+    });
+    reply({ service_tier: 'default' });
+    const result = await client.callApi('hello');
+    expect(result.cost).toBeCloseTo((10 * 0.048 + 5 * 0.096) / 1_000_000, 12);
+  });
+
+  it('rejects overrides outside Gemma 4', async () => {
+    const client = await load('google.gemma-4-e2b');
+    await expect(
+      client.callApi('hello', prompt({ passthrough: { model: 'google.gemma-3-4b-it' } })),
+    ).rejects.toThrow('Configure a separate provider');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('leaves unlisted regions unpriced and respects explicit rates', async () => {
+    const model = 'google.gemma-4-31b';
+    const region = 'ap-south-1';
+    const client = await load(model, { region });
+    expect((await client.callApi('hello')).cost).toBeUndefined();
+    const custom = await load(model, { region, inputCost: 0.001, outputCost: 0.002 });
+    expect((await custom.callApi('hello')).cost).toBeCloseTo(0.02);
+  });
+});
+
 describe('Bedrock Responses routing', () => {
   it.each([
     'us.openai.gpt-5.6-sol',
@@ -73,6 +149,7 @@ describe('Bedrock Responses routing', () => {
     'global.openai.gpt-5.5',
     'openai.gpt-oss-120b-1:0',
     'us.openai.gpt-oss-120b',
+    'google.gemma-4-future',
     'xai.other-model',
     'us.xai.grok-4.6',
     'anthropic.claude-opus-4-8',
@@ -390,7 +467,7 @@ describe('Bedrock Responses billing', () => {
   };
 
   it.each([
-    [sol, 0.014938, 1.991],
+    [sol, 0.0214225, 2.497],
     [terra, 0.008569, 0.9988],
     [luna, 0.0008569, 0.09988],
   ] as const)(
@@ -430,7 +507,7 @@ describe('Bedrock Responses billing', () => {
       usage: { ...usage, input_tokens: 1000, output_tokens: 500 },
     });
     const provider = createProvider(sol, { config: { tools: [{ type: 'web_search_preview' }] } });
-    expect((await provider.callApi('hello')).cost).toBeCloseTo(0.0254, 10);
+    expect((await provider.callApi('hello')).cost).toBeCloseTo(0.032, 10);
   });
 
   it('honors the effective model for capabilities and billing', async () => {
@@ -901,10 +978,10 @@ it('bills separate Safeguard requests at the explicit rates under an enabled cac
 });
 
 describe.each([
-  ['openai.gpt-daybreak-blue-5.6-sol', 'us-east-2', 4.4],
-  ['openai.gpt-daybreak-blue-6-sol', 'us-east-1', 2.2],
-  ['openai.gpt-daybreak-blue-6-luna', 'us-east-1', 0.11],
-] as const)('%s on Mantle', (model, region, input) => {
+  ['openai.gpt-daybreak-blue-5.6-sol', 'us-east-2', 5.5, 33],
+  ['openai.gpt-daybreak-blue-6-sol', 'us-east-1', 2.2, 11],
+  ['openai.gpt-daybreak-blue-6-luna', 'us-east-1', 0.11, 0.55],
+] as const)('%s on Mantle', (model, region, input, output) => {
   it.each([false, true])('preserves the Blue ID and rates (override: %s)', async (override) => {
     const config = { reasoning_effort: 'high', temperature: 0.5 };
     const provider = override
@@ -918,7 +995,7 @@ describe.each([
     expect(body).not.toHaveProperty('temperature');
     expect(body).not.toHaveProperty('access_programs');
     expect(sent().url).toBe(endpoint(region));
-    expect(result.cost).toBeCloseTo(((10 + 5 * 5) * input) / 1e6, 12);
+    expect(result.cost).toBeCloseTo((10 * input + 5 * output) / 1e6, 12);
   });
 });
 
