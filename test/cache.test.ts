@@ -239,6 +239,49 @@ it('scans large curl header blocks for sensitive headers', () => {
   ).toBe(true);
 });
 
+it('rejects curl credential options while keeping benign curl commands cacheable', () => {
+  for (const request of [
+    'curl --user user:password https://example.test',
+    'curl --user=user:password https://example.test',
+    'curl --user "user:password" https://example.test',
+    'curl -u user:password https://example.test',
+    'curl -uuser:password https://example.test',
+    'curl -sS --user user:password https://example.test',
+    'curl --proxy-user user:password https://example.test',
+    "curl --proxy-user='user:password' https://example.test",
+    'curl -U user:password https://example.test',
+    'curl --oauth2-bearer opaque https://example.test',
+    'curl -b session=opaque https://example.test',
+    'curl --pass "private key passphrase" https://example.test',
+    'curl --proxy-pass "proxy key passphrase" https://example.test',
+    'curl --proxy-header "X-Company-Header: opaque" https://example.test',
+    '-u user:password https://example.test',
+    '--user=user:password https://example.test',
+    '--proxy-user user:password https://example.test',
+  ]) {
+    expect(hasSensitiveCacheValue(request)).toBe(true);
+  }
+  for (const request of [
+    'curl --user-agent "cache-test-agent" https://example.test',
+    'curl -A "cache-test-agent" https://example.test',
+    'curl -sS https://example.test',
+    'curl -H "Content-Type: application/json" https://example.test',
+    '--user-agent curl https://example.test',
+    '-based on the documentation',
+    'sort -u names.txt',
+  ]) {
+    expect(hasSensitiveCacheValue(request)).toBe(false);
+  }
+});
+
+it('checks indented HTTP header lines without rescanning leading whitespace', () => {
+  expect(hasSensitiveCacheValue('HTTP/1.1 200 OK\r\n  X-Company-Header: opaque')).toBe(true);
+  expect(hasSensitiveCacheValue('HTTP/1.1 200 OK\r\n  Content-Type: application/json')).toBe(false);
+  const padding = ' '.repeat(64_000);
+  const fragments = 'Content-Type: x '.repeat(4000);
+  expect(hasSensitiveCacheValue(`HTTP/1.1 200 OK\r\n${padding}${fragments}`)).toBe(false);
+});
+
 describe('request identity and replay', () => {
   const call = (options?: FetchOptions, input: RequestInfo = url, cache?: CacheOptions | boolean) =>
     fetchWithCache(input, options, 1000, 'json', cache);

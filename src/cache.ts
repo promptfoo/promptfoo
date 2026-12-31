@@ -82,7 +82,15 @@ function containsCompactJoseToken(text: string): boolean {
 }
 
 const CURL_HEADER_ARG_RE =
-  /(?:^|[\s;|&])(?:--header(?:[ \t]+|=)|-H(?:[ \t]+|=|(?=[^\s=])))(?:"(?:[^"\\]|\\.)*"|'[^']*'|\S+)/g;
+  /(?:^|[\s;|&])(?:--(?:proxy-)?header(?:[ \t]+|=)|-H(?:[ \t]+|=|(?=[^\s=])))(?:"(?:[^"\\]|\\.)*"|'[^']*'|\S+)/g;
+// Curl options that take credentials or passphrases as an argument. Their
+// values must never reach a persistent cache key, even as a hash.
+const CURL_CREDENTIAL_OPTION_RE =
+  /(?:^|[\s;|&(])(?:--(?:proxy-)?user(?:[ \t]+|=)|--(?:oauth2-bearer|cookie|proxy-pass|pass)(?:[ \t]+|=)|-[uUb](?:[ \t]+|=|(?=[^\s=])))/;
+// Exec vars can hold only the argument fragment while the command lives in the
+// provider config, so also recognize a credential option at the start.
+const LEADING_CURL_CREDENTIAL_OPTION_RE =
+  /^[ \t]*(?:--(?:proxy-)?user|--(?:oauth2-bearer|cookie|proxy-pass|pass)|-[uUb])(?:[ \t]+|=)/;
 const HTTP_START_LINE_RE =
   /^(?:[A-Z]+[ \t]+\S+[ \t]+HTTP\/\d(?:\.\d)?|HTTP\/\d(?:\.\d)?[ \t]+\d{3}(?:[ \t][^\r\n]*)?)$/;
 
@@ -103,7 +111,8 @@ function createHeaderAssignmentContextChecker(text: string) {
 
   const firstLineEnd = text.indexOf('\n');
   const hasNewline = firstLineEnd >= 0;
-  let newlineIndexes: number[] | undefined;
+  let lineStarts: number[] | undefined;
+  let lineWhitespaceEnds: number[] | undefined;
   let validHttpStart = false;
   let headerBlockInvalidFrom = Number.POSITIVE_INFINITY;
   if (hasNewline) {
@@ -139,37 +148,56 @@ function createHeaderAssignmentContextChecker(text: string) {
     return false;
   };
 
-  const getLineStart = (index: number) => {
-    if (!newlineIndexes) {
-      newlineIndexes = [];
-      for (let pos = text.indexOf('\n'); pos >= 0; pos = text.indexOf('\n', pos + 1)) {
-        newlineIndexes.push(pos);
+  // Precompute every line's first non-whitespace offset so each candidate
+  // header check is O(1) instead of rescanning the line's leading whitespace.
+  const getLine = (index: number) => {
+    if (!lineStarts || !lineWhitespaceEnds) {
+      lineStarts = [];
+      lineWhitespaceEnds = [];
+      let start = 0;
+      while (true) {
+        const newline = text.indexOf('\n', start);
+        const end = newline < 0 ? text.length : newline;
+        let whitespaceEnd = start;
+        while (whitespaceEnd < end) {
+          const code = text.charCodeAt(whitespaceEnd);
+          if (code !== 32 && code !== 9) {
+            break;
+          }
+          whitespaceEnd++;
+        }
+        lineStarts.push(start);
+        lineWhitespaceEnds.push(whitespaceEnd);
+        if (newline < 0) {
+          break;
+        }
+        start = newline + 1;
       }
     }
     let low = 0;
-    let high = newlineIndexes.length - 1;
-    let lastNewline = -1;
+    let high = lineStarts.length - 1;
+    let lineIndex = 0;
     while (low <= high) {
       const mid = (low + high) >> 1;
-      if (newlineIndexes[mid] < index) {
-        lastNewline = newlineIndexes[mid];
+      if (lineStarts[mid] <= index) {
+        lineIndex = mid;
         low = mid + 1;
       } else {
         high = mid - 1;
       }
     }
-    return lastNewline + 1;
+    return { start: lineStarts[lineIndex], whitespaceEnd: lineWhitespaceEnds[lineIndex] };
   };
 
   const isHttpHeaderLine = (index: number) => {
     if (!hasNewline || !validHttpStart) {
       return false;
     }
-    const lineStart = getLineStart(index);
-    if (lineStart <= firstLineEnd || lineStart >= headerBlockInvalidFrom) {
+    const line = getLine(index);
+    if (line.start <= firstLineEnd || line.start >= headerBlockInvalidFrom) {
       return false;
     }
-    return /^[ \t]*$/.test(text.slice(lineStart, index));
+    return index <= line.whitespaceEnd;
   };
 
   const isStandaloneCustomHeader = (index: number, name: string) =>
@@ -603,6 +631,12 @@ function hasSensitiveCacheText(
     return true;
   }
   if (hasUrlUserinfo(text)) {
+    return true;
+  }
+  if (
+    (text.includes('curl') && CURL_CREDENTIAL_OPTION_RE.test(text)) ||
+    LEADING_CURL_CREDENTIAL_OPTION_RE.test(text)
+  ) {
     return true;
   }
   if (
