@@ -1,5 +1,8 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { SingleBar } from 'cli-progress';
-import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { synthesize } from '../../src/assertions/synthesis';
 import { AzureChatCompletionProvider } from '../../src/providers/azure/chat';
 import { getHandlerForModel } from '../../src/providers/bedrock';
@@ -20,6 +23,7 @@ import { createChatCompletion, createCompletedResponse } from '../factories/lite
 import { createMockProvider } from '../factories/provider';
 import { mockHttp } from '../providers/mockHttp';
 import { withoutCache } from '../providers/openai/shared';
+import { createTempDir, removeTempDir } from '../util/utils';
 
 import type { ApiProvider } from '../../src/types/index';
 
@@ -185,6 +189,8 @@ describe('synthesize', () => {
     { parallel_tool_calls: false },
     { passthrough: { parallel_tool_calls: false } },
     { tools: ['Read'] },
+    { tools: { read: false, function_declarations: false } },
+    { tools: { read: false, functionDeclarations: false } },
     {
       tool_choice: { type: 'none' },
       extra_body: {
@@ -350,6 +356,49 @@ describe('synthesize', () => {
           expect(request.url).toMatch(/\/responses$/);
           expect(await request.json()).toMatchObject(history.passthrough ?? history);
         }
+      },
+    );
+
+    it.each(['Chat', 'Responses'])(
+      'clears deferred %s tool declarations with the selector',
+      async (api) => {
+        const dir = createTempDir();
+        onTestFinished(() => removeTempDir(dir));
+        const file = join(dir, 'tools.json');
+        const funcs = ['lookup', 'publish'].map((name) => ({
+          name,
+          parameters: { type: 'object', properties: {} },
+        }));
+        const chat = api === 'Chat';
+        const definitions = funcs.map((fn) =>
+          chat ? { type: 'function', function: fn } : { type: 'function', ...fn },
+        );
+        writeFileSync(file, JSON.stringify(definitions));
+        const config: Record<string, unknown> = {
+          apiKey: 'test-key',
+          tools: `{{ toolsFile | default('file://${file.replaceAll('\\', '/')}') }}`,
+          tool_choice: chat
+            ? { type: 'function', function: { name: 'lookup' } }
+            : { type: 'function', name: 'lookup' },
+        };
+        const provider = chat
+          ? new OpenAiChatCompletionProvider('gpt-4.1', { config })
+          : new OpenAiResponsesProvider('gpt-4.1', { config });
+        vi.mocked(loadApiProvider).mockResolvedValue(provider);
+        const reply = chat ? createChatCompletion : createCompletedResponse;
+        http.mockResolvedValueOnce(Response.json(reply(questions)));
+        http.mockResolvedValueOnce(Response.json(reply('None')));
+
+        await synthesize(options);
+        const [[generate], [convert]] = http.mock.calls;
+        expect(await generate.json()).toMatchObject({
+          tools: definitions,
+          tool_choice: config.tool_choice,
+        });
+        const body = await convert.json();
+        expect(body).not.toHaveProperty('tools');
+        expect(body).not.toHaveProperty('tool_choice');
+        expect(provider.config.tools).toBe(config.tools);
       },
     );
 

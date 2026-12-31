@@ -1,7 +1,7 @@
 import dedent from 'dedent';
 import cliState from '../cliState';
 import logger from '../logger';
-import { answerOnlyConfig, omitChatTools } from '../providers/assertionGeneration';
+import { answerOnlyConfig, applyConversionOverrides } from '../providers/assertionGeneration';
 import { getDefaultProviders } from '../providers/defaults';
 import { HttpProvider } from '../providers/http';
 import { loadApiProvider } from '../providers/index';
@@ -252,7 +252,11 @@ const OUTPUT_CONFIG_KEYS = new Set([
 function hasToolDeclarations(value: unknown): boolean {
   // Gemini also accepts a single function declaration group in passthrough.
   if (value && typeof value === 'object' && !Array.isArray(value)) {
-    return 'functionDeclarations' in value || 'function_declarations' in value;
+    // OpenCode also allows arbitrary plugin names as boolean permission keys.
+    return (
+      ('functionDeclarations' in value && Array.isArray(value.functionDeclarations)) ||
+      ('function_declarations' in value && Array.isArray(value.function_declarations))
+    );
   }
   const tools = typeof value === 'string' ? [value] : value;
   return (
@@ -665,7 +669,7 @@ async function generateAssertions(
     ...questionConfig,
     maxTokens: 3000,
   };
-  omitChatTools(providerModel, conversionConfig, callsDenied);
+  applyConversionOverrides(providerModel, conversionConfig, callsDenied);
   // Providers like SageMaker read maxTokens from the instance. Only change a locally loaded
   // provider, since the default grading provider is shared and accepts prompt overrides.
   if (provider !== undefined) {

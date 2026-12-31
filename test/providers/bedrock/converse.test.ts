@@ -12,7 +12,17 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { createCache } from 'cache-manager';
-import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
+import { synthesize } from '../../../src/assertions/synthesis';
 import * as cache from '../../../src/cache';
 import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
@@ -667,6 +677,37 @@ describe('Converse messages', () => {
 });
 
 describe('Converse inference parameters', () => {
+  it.each(['stopSequences', 'stop'])(
+    'keeps environment stops out of assertion conversion with %s',
+    async (key) => {
+      mockProcessEnv({ AWS_BEDROCK_STOP: JSON.stringify(['\n']) });
+      const dir = createTempDir();
+      onTestFinished(() => removeTempDir(dir));
+      const file = path.join(dir, 'provider.json');
+      await writeFile(
+        file,
+        JSON.stringify({ id: 'bedrock:converse:' + nova, config: { [key]: ['END'] } }),
+      );
+      const code = 'import json\nreturn json.loads(output)';
+      send
+        .mockResolvedValueOnce(
+          response([{ text: '{"questions":[{"label":"Size","question":"Valid?"}]}' }]),
+        )
+        .mockResolvedValueOnce(response([{ text: code }]));
+
+      const result = await synthesize({
+        prompts: ['Check this'],
+        tests: [],
+        numQuestions: 1,
+        provider: 'file://' + file,
+      });
+      expect(result).toEqual([{ type: 'python', metric: 'Size', value: code }]);
+      const [generate, convert] = send.mock.calls.map(([req]) => JSON.parse(String(req.body)));
+      expect(generate.inferenceConfig.stopSequences).toEqual(['END']);
+      expect(convert.inferenceConfig.stopSequences ?? []).toEqual([]);
+    },
+  );
+
   it('preserves explicit zeros over environment defaults and allows Nova to combine sampling controls', async () => {
     mockProcessEnv({
       AWS_BEDROCK_MAX_TOKENS: '4096',

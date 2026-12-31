@@ -1,4 +1,6 @@
 import { AzureChatCompletionProvider } from './azure/chat';
+import { AzureResponsesProvider } from './azure/responses';
+import { AwsBedrockConverseProvider } from './bedrock/converse';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiResponsesProvider } from './openai/responses';
 
@@ -12,20 +14,40 @@ export function answerOnlyConfig(provider: ApiProvider) {
     : { showThinking: false };
 }
 
-/** Omit tool parameters together for a text-only Chat request. */
-export function omitChatTools(
+/** Keep native defaults and late-bound tools out of text conversion. */
+export function applyConversionOverrides(
   provider: ApiProvider,
   overrides: Record<string, unknown>,
   callsDenied: boolean,
 ) {
+  if (provider instanceof AwsBedrockConverseProvider) {
+    // undefined would restore AWS_BEDROCK_STOP, which can include a newline.
+    overrides.stopSequences = [];
+    return;
+  }
+
+  const isChat =
+    provider instanceof OpenAiChatCompletionProvider ||
+    provider instanceof AzureChatCompletionProvider;
+  // These adapters render tool references at request time. A string can load
+  // multiple functions, even if it does not yet look like a file reference.
+  if (
+    !callsDenied &&
+    overrides.tool_choice !== 'none' &&
+    (isChat ||
+      provider instanceof OpenAiResponsesProvider ||
+      provider instanceof AzureResponsesProvider)
+  ) {
+    overrides.tools = undefined;
+  }
+
   const { mcp, mcp_servers, passthrough } = provider.config ?? {};
   if (
     (mcp?.enabled ||
       mcp_servers?.length ||
       passthrough?.mcp_servers?.length ||
       (!callsDenied && passthrough?.parallel_tool_calls === false)) &&
-    (provider instanceof OpenAiChatCompletionProvider ||
-      provider instanceof AzureChatCompletionProvider)
+    isChat
   ) {
     // TrueFoundry adds gateway servers from its instance after the Chat body is built.
     overrides.mcp_servers = undefined;
