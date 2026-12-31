@@ -813,6 +813,35 @@ function getInvokeTokenUsage(response: any, _promptText: string): TokenUsage {
   };
 }
 
+// Native stop reasons that FINISH_REASON_MAP leaves as they are. That map also decides tool calls and
+// refusals for unrelated endpoints, so these stay here.
+const NATIVE_FINISH_REASONS = new Map([
+  ['complete', 'stop'],
+  ['finish', 'stop'],
+  ['finished', 'stop'],
+  ['stop_criteria_met', 'stop'],
+  ['error_limit', 'length'],
+  ['content_filtered', 'content_filter'],
+  ['error_toxic', 'content_filter'],
+]);
+
+/** Model families report the stop reason in their first result or, without a list, at the top level. */
+function getInvokeFinishFields(response: any): { finishReason?: string } {
+  const result =
+    (response?.choices ?? response?.generations ?? response?.outputs ?? response?.results)?.[0] ??
+    response;
+  const { finishReason } = getFinishFields(
+    result?.finish_reason ??
+      result?.stop_reason ??
+      result?.stopReason ??
+      result?.completionReason ??
+      result?.finishReason,
+  );
+  return finishReason
+    ? { finishReason: NATIVE_FINISH_REASONS.get(finishReason) ?? finishReason }
+    : {};
+}
+
 const BEDROCK_MISTRAL_CHAT_MODEL = {
   params: async (
     config: BedrockMistralGenerationOptions,
@@ -1653,7 +1682,14 @@ export const BEDROCK_MODEL = {
       _modelName?: string,
       vars?: Record<string, VarValue>,
     ) => {
-      const messages = parseChatPrompt(prompt, [{ role: 'user', content: prompt }]);
+      // Command R treats content-only turns as user messages.
+      const messages = parseChatPrompt(
+        prompt,
+        [{ role: 'user', content: prompt }],
+        (value) =>
+          Array.isArray(value) &&
+          value.every((m) => typeof m?.role === 'string' || typeof m?.content === 'string'),
+      );
       const lastMessage = messages[messages.length - 1].content;
       if (!messages.every((m) => typeof m.content === 'string')) {
         throw new Error(`Message content must be a string, but got: ${JSON.stringify(messages)}`);
@@ -2755,9 +2791,9 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         return { error };
       }
       return {
-        ...(ergo && getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)),
-        ...(model === BEDROCK_MODEL.TWELVELABS_PEGASUS &&
-          getFinishFields(output?.stopReason ?? output?.finishReason)),
+        ...(ergo
+          ? getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)
+          : getInvokeFinishFields(output)),
         output: model.output(mergedConfig, output),
         ...(action && { guardrails: { flagged: action === 'INTERVENED' } }),
         ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
