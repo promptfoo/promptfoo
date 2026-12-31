@@ -32,13 +32,13 @@ export function handleRequest(req, res) {
       let parsed;
       try {
         parsed = JSON.parse(body);
+        prompt = String(parsed?.prompt || parsed?.message || parsed?.input || 'no prompt');
       } catch {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'Invalid JSON body' }));
         return;
       }
       console.log('Body:', parsed);
-      prompt = parsed?.prompt || parsed?.message || parsed?.input || 'no prompt';
     }
 
     // Check for client certificate
