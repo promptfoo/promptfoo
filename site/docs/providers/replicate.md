@@ -5,7 +5,7 @@ description: "Deploy and run open-source AI models in the cloud using Replicate'
 
 # Replicate
 
-Replicate is an API for machine learning models. It currently hosts models like [Llama 3](https://replicate.com/meta/meta-llama-3-8b-instruct), [Gemma](https://replicate.com/google-deepmind/gemma-7b-it), and [Mistral/Mixtral](https://replicate.com/mistralai).
+Replicate is an API for machine learning models. It currently hosts models like [Llama 3 8B Instruct](https://replicate.com/meta/meta-llama-3-8b-instruct), [Gemma](https://replicate.com/google-deepmind/gemma-7b-it), and [Mistral/Mixtral](https://replicate.com/mistralai).
 
 :::info
 The Replicate provider in promptfoo uses direct HTTP requests to the Replicate API, so no additional SDK installation is required.
