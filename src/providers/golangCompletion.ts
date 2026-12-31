@@ -39,10 +39,13 @@ function hasCredentialName(key: string) {
   const normalized = key.replace(/\W/g, '_');
   const words = normalized
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2');
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2')
+    .replace(/\d+/g, '_');
   return (
     isSecretEnvVarName(normalized) ||
     (words !== normalized && isSecretEnvVarName(words)) ||
+    // Fused names like CLIENTKEY and tenantCookie have no word separator.
+    /(?:key|cookie)(?:_|$)/i.test(words) ||
     // Custom X- headers can carry opaque credentials under arbitrary names.
     /^x_|jwt|authentication|authorization|signature|signed_?metadata/i.test(normalized)
   );
