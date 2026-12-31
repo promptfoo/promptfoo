@@ -562,19 +562,21 @@ Export eval records or logs.
 
 ### `promptfoo export eval <evalId>`
 
-Export a saved eval. If you omit `--output`, the eval is written as JSON to stdout. When you provide an output path, its file extension selects the format. To export the most recent eval, use `latest`.
+Export a saved eval without rerunning it. The file extension selects the format. Without `--output`, the console can include update notices alongside the JSON. Use a JSON file for imports.
+
+Use `latest` for the most recent eval by creation time, or replace it with a saved eval ID. Choose new filenames to avoid overwriting existing reports.
 
 ```sh
-promptfoo export eval <evalId> --output results.json
-promptfoo export eval <evalId> --output results.csv
-promptfoo export eval <evalId> --output results.html
+promptfoo export eval latest -o results.json
+promptfoo export eval latest -o results.csv
+promptfoo export eval latest -o results.html
 ```
 
 Supported output extensions are `csv`, `html`, `json`, `jsonl`, `txt`, `xml`, `yaml`, `yml`, and `junit.xml`. The `txt`, `yaml`, and `yml` extensions use the same YAML serialization. `xml` is Promptfoo's full XML export; `junit.xml` is a JUnit report.
 
 | Option                    | Description                                             |
 | ------------------------- | ------------------------------------------------------- |
-| `-o, --output <filepath>` | File to write. Writes to stdout by default.             |
+| `-o, --output <filepath>` | Output file. Defaults to the console.                   |
 | `--include-media`         | Embed referenced blob media bytes for portable imports. |
 
 Exports always redact config secrets before writing. Media bytes are opt-in because they can make the export much larger and may contain sensitive user content. Without `--include-media`, blob references remain in the exported results and resolve only when the target Promptfoo data directory already has the referenced blobs.
