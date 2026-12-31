@@ -424,6 +424,20 @@ describe('structured test files', () => {
     ]);
   });
 
+  it('keeps a normalized path in imported data literal', async () => {
+    await runDbMigrations();
+    const marker = 'file://' + write('marker.txt', 'private');
+    write('input.json', JSON.stringify({ path: '  ' + marker + '\n' }));
+    write('vars.yaml', 'doc: file://input.json');
+    const test = await readTest({ vars: 'vars.yaml' }, base);
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ doc.path }}')],
+      tests: [{ ...test, options: { transformVars: '({doc: {path: vars.doc.path.trim()}})' } }],
+    });
+    expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(marker);
+  });
+
   it('lets the last vars file replace loaded data without freezing text templates or lists', async () => {
     write('input.json', '{"path":"file://private.txt"}');
     write('greeting.txt', 'Hi {{ name }}');

@@ -52,6 +52,24 @@ describe('Python extension hooks', () => {
     expect(original.assert?.[0]).toBe(rubric);
   });
 
+  it('keeps file permissions with the original rows when Python reorders a mixed suite', async () => {
+    await runDbMigrations();
+    const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [{ raw: '{{ doc }}', label: 'doc' }],
+      extensions: [hooks + ':reverse_rows'],
+      tests: [
+        { vars: { doc: file, name: 'Lee' } },
+        { vars: { doc: file }, metadata: { __promptfoo: { remote: true } } },
+      ],
+    });
+    expect((await record.toEvaluateSummary()).results.map((row) => row.response?.output)).toEqual([
+      file,
+      'Hello Lee, welcome!',
+    ]);
+  });
+
   it('keeps an edited target, a replacement grader and a deleted scorer', async () => {
     const { test } = await runExtensionHook([hooks + ':edit_test'], 'beforeEach', {
       test: {

@@ -75,10 +75,11 @@ function introducesSource(value: unknown, original: unknown): boolean {
   if (typeof value === 'string') {
     // Directly configured text files can contain templates. Strings found
     // inside their decoded JSON or YAML data are never new instructions.
+    const text = value.trimStart();
     return (
-      value.startsWith('file://') ||
-      value.startsWith('package:') ||
-      (original === undefined && /\{[{%#]/.test(value))
+      text.startsWith('file://') ||
+      text.startsWith('package:') ||
+      (original === undefined && /\{[{%#]/.test(text))
     );
   }
   if (!value || typeof value !== 'object') {
