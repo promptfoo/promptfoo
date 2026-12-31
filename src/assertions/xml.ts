@@ -8,13 +8,9 @@ type XmlTag =
   | { kind: 'closing'; start: number; end: number; name: string }
   | { kind: 'declaration'; start: number; end: number };
 
-type OpenXmlTag = { name: string; start: number };
+type OpenXmlTag = { name: string; start: number; candidateCount: number };
 type XmlCandidate = { start: number; end: number; parentStart?: number };
 type XmlValidationResult = { isValid: boolean; reason: string; isWellFormed: boolean };
-
-function getLastOpenTag(stack: OpenXmlTag[]): OpenXmlTag | undefined {
-  return stack.length > 0 ? stack[stack.length - 1] : undefined;
-}
 
 function getCodePointLength(codePoint: number): number {
   return codePoint > 0xffff ? 2 : 1;
@@ -338,56 +334,6 @@ function readXmlTag(input: string, start: number): XmlTag | undefined {
   };
 }
 
-function orderXmlCandidates(candidates: XmlCandidate[]): XmlCandidate[] {
-  const ordered: XmlCandidate[] = [];
-  const seen = new Set<string>();
-  const byParent = new Map<number | undefined, XmlCandidate[]>();
-  const candidateStarts = new Set(candidates.map((candidate) => candidate.start));
-
-  const addCandidate = (candidate: XmlCandidate) => {
-    const key = `${candidate.start}:${candidate.end}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      ordered.push(candidate);
-    }
-  };
-
-  for (const candidate of candidates) {
-    const siblings = byParent.get(candidate.parentStart);
-    if (siblings) {
-      siblings.push(candidate);
-    } else {
-      byParent.set(candidate.parentStart, [candidate]);
-    }
-  }
-
-  for (const [parentStart, siblings] of byParent.entries()) {
-    if (siblings.length <= 1 || (parentStart !== undefined && candidateStarts.has(parentStart))) {
-      continue;
-    }
-
-    siblings.sort((a, b) => a.start - b.start || a.end - b.end);
-    addCandidate({
-      start: siblings[0].start,
-      end: siblings[siblings.length - 1].end,
-      parentStart,
-    });
-  }
-
-  const maximalCandidates = candidates
-    .filter(
-      (candidate) =>
-        candidate.parentStart === undefined || !candidateStarts.has(candidate.parentStart),
-    )
-    .sort((a, b) => a.start - b.start || b.end - a.end);
-
-  for (const candidate of maximalCandidates) {
-    addCandidate(candidate);
-  }
-
-  return ordered;
-}
-
 function extractXmlCandidates(outputString: string): XmlCandidate[] {
   const stack: OpenXmlTag[] = [];
   const candidates: XmlCandidate[] = [];
@@ -402,34 +348,31 @@ function extractXmlCandidates(outputString: string): XmlCandidate[] {
       continue;
     }
 
-    if (tag.kind === 'opening') {
-      if (tag.selfClosing) {
-        candidates.push({
-          start: tag.start,
-          end: tag.end + 1,
-          parentStart: getLastOpenTag(stack)?.start,
-        });
-      } else {
-        stack.push({ name: tag.name, start: tag.start });
-      }
-    } else if (tag.kind === 'closing') {
-      const openTag = getLastOpenTag(stack);
-      if (openTag?.name === tag.name) {
-        stack.pop();
-        candidates.push({
-          start: openTag.start,
-          end: tag.end + 1,
-          parentStart: getLastOpenTag(stack)?.start,
-        });
-      } else {
-        stack.length = 0;
-      }
+    i = tag.end;
+    if (tag.kind === 'declaration') {
+      continue;
+    }
+    if (tag.kind === 'opening' && !tag.selfClosing) {
+      stack.push({ name: tag.name, start: tag.start, candidateCount: candidates.length });
+      continue;
     }
 
-    i = tag.end;
+    let start = tag.start;
+    if (tag.kind === 'closing') {
+      const openTag = stack.pop();
+      if (openTag?.name !== tag.name) {
+        // A broken wrapper leaves its completed children available as fragments.
+        stack.length = 0;
+        continue;
+      }
+      // A matched parent replaces its descendants, keeping fragments disjoint and ordered.
+      candidates.length = openTag.candidateCount;
+      start = openTag.start;
+    }
+    candidates.push({ start, end: tag.end + 1, parentStart: stack.at(-1)?.start });
   }
 
-  return orderXmlCandidates(candidates);
+  return candidates;
 }
 
 function hasElementPath(value: unknown, path: string[]): boolean {
@@ -559,31 +502,46 @@ export function containsXml(
   outputString: string,
   requiredElements?: string[],
 ): { isValid: boolean; reason: string } {
-  const xmlCandidates = extractXmlCandidates(outputString);
-  const wellFormedContainers: XmlCandidate[] = [];
-
-  if (xmlCandidates.length === 0) {
+  const candidates = extractXmlCandidates(outputString);
+  if (candidates.length === 0) {
     return { isValid: false, reason: 'No XML content found in the output' };
   }
 
-  for (const xmlCandidate of xmlCandidates) {
-    if (
-      wellFormedContainers.some(
-        (container) => xmlCandidate.start >= container.start && xmlCandidate.end <= container.end,
-      )
-    ) {
-      continue;
+  // Top-level siblings share an undefined parent even across malformed wrappers.
+  const lastEndByParent = new Map<number | undefined, number>();
+  for (const { parentStart, end } of candidates) {
+    lastEndByParent.set(parentStart, end);
+  }
+
+  const validate = (start: number, end: number) =>
+    validateXmlCandidate(outputString.slice(start, end), requiredElements);
+  const fallback: XmlCandidate[] = [];
+  let wellFormedUntil = 0;
+  for (const candidate of candidates) {
+    const { start, end, parentStart } = candidate;
+    const groupEnd = lastEndByParent.get(parentStart);
+    lastEndByParent.delete(parentStart);
+    if (groupEnd !== undefined && groupEnd > end && groupEnd > wellFormedUntil) {
+      const { isValid, isWellFormed, reason } = validate(start, groupEnd);
+      if (isValid) {
+        return { isValid, reason };
+      }
+      if (isWellFormed) {
+        wellFormedUntil = groupEnd;
+      }
     }
 
-    const { isValid, isWellFormed, reason } = validateXmlCandidate(
-      outputString.slice(xmlCandidate.start, xmlCandidate.end),
-      requiredElements,
-    );
-    if (isValid) {
-      return { isValid: true, reason };
+    // Later groups start after this fragment, so none can contain it. Even a
+    // parsed group missing required paths keeps its members from matching alone.
+    if (end > wellFormedUntil) {
+      fallback.push(candidate);
     }
-    if (isWellFormed) {
-      wellFormedContainers.push(xmlCandidate);
+  }
+
+  for (const { start, end } of fallback) {
+    const { isValid, reason } = validate(start, end);
+    if (isValid) {
+      return { isValid, reason };
     }
   }
 

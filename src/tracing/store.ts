@@ -6,24 +6,11 @@ import { sanitizeTraceAttributes } from './sanitizeAttributes';
 import { isRelevantSpan, matchesSpanFilter } from './spanFilter';
 import { SPAN_ROLE_ATTRIBUTE } from './spanRoles';
 
-import type { TraceData } from '../types/tracing';
+import type { TraceSpan as SpanData, TraceData } from '../types/tracing';
 
-interface StoreTraceData extends Omit<TraceData, 'spans'> {
-  evaluationId: string;
-  testCaseId: string;
-  metadata?: Record<string, any>;
-}
+export type { SpanData };
 
-export interface SpanData {
-  spanId: string;
-  parentSpanId?: string;
-  name: string;
-  startTime: number;
-  endTime?: number;
-  attributes?: Record<string, any>;
-  statusCode?: number;
-  statusMessage?: string;
-}
+type StoreTraceData = Omit<TraceData, 'spans'>;
 
 export interface ParsedTrace {
   traceId: string;
@@ -94,7 +81,7 @@ function serializeSpan(
   };
 }
 
-function computeDepth(
+export function computeDepth(
   span: SpanData,
   spanMap: Map<string, SpanData>,
   depthCache: Map<string, number>,
