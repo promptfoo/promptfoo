@@ -13,7 +13,8 @@ export class IncompleteResponsesStreamError extends Error {
 type ResponsesStreamEvent = {
   type?: string;
   response?: any;
-  item?: { type?: string };
+  item?: ResponseOutputItem;
+  part?: { type?: string };
   delta?: string;
   output_index?: number;
   content_index?: number;
@@ -105,6 +106,42 @@ function parseSseEvent(
   }
 }
 
+// Without a snapshot the reader can only reconstruct a single text answer.
+// Keep tool calls, refusals and unfinished messages out of that fallback.
+function trackTextDeltas(
+  { type, item, part, output_index = 0 }: ResponsesStreamEvent,
+  pending: Set<number>,
+): boolean {
+  if (type === 'response.output_item.added' || type === 'response.output_item.done') {
+    if (item?.type === 'reasoning') {
+      return true;
+    }
+    if (item?.type !== 'message') {
+      return false;
+    }
+    if (type === 'response.output_item.done') {
+      pending.delete(output_index);
+    } else if (item.status === 'in_progress') {
+      pending.add(output_index);
+    }
+    return (
+      (item.role == null || item.role === 'assistant') &&
+      item.phase !== 'commentary' &&
+      (item.status == null ||
+        item.status === 'completed' ||
+        (type === 'response.output_item.added' && item.status === 'in_progress')) &&
+      (!Array.isArray(item.content) ||
+        item.content.every((block) => block?.type === 'output_text' || block?.type === 'text'))
+    );
+  }
+  if (type === 'response.content_part.added' || type === 'response.content_part.done') {
+    return part?.type === 'output_text' || part?.type === 'text';
+  }
+  return Boolean(
+    type?.startsWith('response.output_text.') || type?.startsWith('response.reasoning'),
+  );
+}
+
 export async function readResponsesStream(
   response: Response,
   providerName: string,
@@ -129,6 +166,7 @@ export async function readResponsesStream(
   let hasTerminalResponse = false;
   let binaryComplete = false;
   let needsSnapshot = false;
+  const pendingMessages = options?.binaryRubric ? new Set<number>() : undefined;
   let outputText = '';
   const textByOutputIndex = new Map<number, Map<number, string>>();
   let pendingError:
@@ -138,21 +176,20 @@ export async function readResponsesStream(
   const processChunk = (chunk: string) => {
     const event = parseSseEvent(chunk, providerName, logger);
     if (event === '[DONE]') {
-      binaryComplete ||= !latestResponse && !needsSnapshot;
+      binaryComplete ||= !latestResponse && !needsSnapshot && pendingMessages?.size === 0;
       return;
     }
     if (!event) {
       return;
     }
 
-    // A message synthesized from text deltas would lose pending tool calls.
-    if (event.type === 'response.output_item.added' || event.type === 'response.output_item.done') {
-      needsSnapshot ||= event.item?.type !== 'message' && event.item?.type !== 'reasoning';
+    if (pendingMessages) {
+      needsSnapshot ||= !trackTextDeltas(event, pendingMessages);
+      binaryComplete =
+        event.type === 'response.completed' &&
+        event.response != null &&
+        event.response.status == null;
     }
-    binaryComplete =
-      event.type === 'response.completed' &&
-      event.response != null &&
-      event.response.status == null;
     if (event.type === 'error') {
       const code = event.error?.code ?? event.code;
       const message = event.error?.message ?? event.message ?? 'unknown stream error';

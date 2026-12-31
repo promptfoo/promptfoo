@@ -913,19 +913,20 @@ function parseBinaryRubricVerdict(
   response: ProviderResponse,
 ): { pass: boolean; reason: string } | undefined {
   const finish = response.finishReason?.trim().toLowerCase();
-  const status = response.metadata?.responseStatus;
+  const { responseStatus, status, terminalReason, completedRootAnswer } = response.metadata ?? {};
   // A callback can return verdict-shaped text without a final assistant answer.
   const items = response.raw?.output;
   if (
     response.isRefusal ||
     response.guardrails?.flagged ||
+    response.guardrails?.flaggedInput ||
+    response.guardrails?.flaggedOutput ||
     (finish && !['stop', 'completed', 'end_turn', 'stop_sequence'].includes(finish)) ||
-    (status && status !== 'completed') ||
-    response.metadata?.status === 'incomplete' ||
+    (responseStatus && responseStatus !== 'completed') ||
+    status === 'incomplete' ||
+    (terminalReason && terminalReason !== 'completed' && terminalReason !== 'conversation_ended') ||
     (Array.isArray(items) &&
-      items.some((item) =>
-        hasOutstandingRubricCall(item, response.metadata?.completedRootAnswer === true),
-      ))
+      items.some((item) => hasOutstandingRubricCall(item, completedRootAnswer === true)))
   ) {
     return undefined;
   }

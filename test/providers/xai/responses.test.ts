@@ -553,20 +553,36 @@ describe('streamed xAI Responses', () => {
     });
   }
 
-  it.each(['added', 'done'])(
-    'requires a snapshot for tool items in binary streams (%s)',
-    async (phase) => {
-      const verdict = '{"pass":false,"reason":"Needs lookup"}';
-      const item = { type: 'function_call', name: 'lookup', call_id: 'call_1', arguments: '{}' };
-      const events = [delta(verdict), { type: 'response.output_item.' + phase, item }];
-      expect((await stream([...events, '[DONE]'], {}, true)).error).toContain(
-        'terminal response event',
-      );
-      expect((await stream([...events, '[DONE]'])).output).toBe(verdict);
-      const final = completed(message(verdict));
-      expect((await stream([...events, final], {}, true)).output).toBe(verdict);
+  const lookup = { type: 'function_call', name: 'lookup', call_id: 'call_1', arguments: '{}' };
+  const started = {
+    type: 'response.output_item.added',
+    item: { type: 'message', status: 'in_progress' },
+  };
+  it.each([
+    started,
+    { type: 'response.function_call_arguments.delta' },
+    { type: 'response.content_part.done', part: { type: 'refusal' } },
+    { type: 'response.output_item.added', item: lookup },
+    { type: 'response.output_item.done', item: lookup },
+    { type: 'response.output_item.done', item: { type: 'message', status: 'incomplete' } },
+    { type: 'response.output_item.done', item: { type: 'message', phase: 'commentary' } },
+    { type: 'response.output_item.done', item: { type: 'message', role: 'user' } },
+    {
+      type: 'response.output_item.done',
+      item: { type: 'message', content: [{ type: 'refusal' }] },
     },
-  );
+    { type: 'response.refusal.delta' },
+    { type: 'response.incomplete' },
+    { type: 'response.failed' },
+  ])('requires a snapshot before grading a non-final stream with %j', async (event) => {
+    const verdict = '{"pass":false,"reason":"Needs lookup"}';
+    const events = [delta(verdict), event];
+    expect((await stream([...events, '[DONE]'], {}, true)).error).toContain(
+      'terminal response event',
+    );
+    expect((await stream([...events, '[DONE]'])).output).toBe(verdict);
+    expect((await stream([...events, completed(message(verdict))], {}, true)).output).toBe(verdict);
+  });
 
   it('requires completion before grading streamed binary verdicts', async () => {
     const verdict = '{"pass":false,"reason":"partial answer"}';
@@ -579,6 +595,14 @@ describe('streamed xAI Responses', () => {
       'terminal response event',
     );
     expect((await stream([delta(verdict), '[DONE]'], {}, true)).output).toBe(verdict);
+    const final = {
+      type: 'response.output_item.done',
+      item: { type: 'message', status: 'completed' },
+    };
+    const text = { type: 'response.content_part.done', part: { type: 'output_text' } };
+    expect(
+      (await stream([started, summary, delta(verdict), text, final, '[DONE]'], {}, true)).output,
+    ).toBe(verdict);
     expect((await stream([completed(message(verdict))], {}, true)).output).toBe(verdict);
     expect((await stream([delta(verdict)])).output).toBe(verdict);
   });

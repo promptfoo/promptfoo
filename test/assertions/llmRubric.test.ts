@@ -253,6 +253,11 @@ describe('llm-rubric assertions', () => {
       { finishReason: 'tool_calls' },
       { isRefusal: true },
       { metadata: { responseStatus: 'incomplete' } },
+      { guardrails: { flaggedInput: true } },
+      { guardrails: { flaggedOutput: true } },
+      { metadata: { terminalReason: 'aborted_streaming' } },
+      { metadata: { terminalReason: 'max_turns' } },
+      { metadata: { terminalReason: 'hook_stopped' } },
       { raw: { output: [{ type: 'function_call', status: 'completed' }] } },
     ])('rejects non-final grader output in both directions for %j', async (fields) => {
       const provider = createMockProvider({
