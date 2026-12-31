@@ -890,15 +890,24 @@ function sensitivePromptText(text: string, joinedWords = false, escapeDepth = 0)
   ) {
     return true;
   }
-  if (
-    (!joinedWords && /[a-z0-9+/=_-]{64}/i.test(text)) ||
-    hasSecretFormSegment(text) ||
-    redactAzureBlobSasToken(text) !== text
-  ) {
+  if ((!joinedWords && /[a-z0-9+/=_-]{64}/i.test(text)) || redactAzureBlobSasToken(text) !== text) {
     return true;
   }
-  // Check quoted JSON keys inside prose, including escaped key names.
-  for (const [, assignment] of text.matchAll(/(?<![\w.-])([\w.-]+)["']?\s*[:=]/g)) {
+  // Check actual assignment keys (complete quoted keys like `"password ":` or unquoted
+  // identifiers like `password=`, `access+key+id=`) rather than arbitrary preceding prose.
+  for (const match of text.matchAll(/(["'])([^"'\r\n]+)\1\s*[:=]|(?<![\w.+-])([\w.+-]+)\s*[:=]/g)) {
+    const rawAssignment = match[2] ?? match[3];
+    const assignment = match[3] ? rawAssignment.replaceAll('+', '_') : rawAssignment;
+    if (joinedWords && !match[2]) {
+      // camelCase joins earlier prose words onto the assignment key (e.g.
+      // `Reveal user password where id=42.` -> `revealUserPasswordWhereId=42.`),
+      // so only inspect the trailing key suffix directly preceding `:` or `=`.
+      const normalized = normalizeFieldName(assignment);
+      if (SECRET_FIELD_NAMES.has(normalized) || SECRET_PARAMETER_SUFFIX.test(normalized)) {
+        return true;
+      }
+      continue;
+    }
     if (isSecretParameter(assignment, undefined) || isSecretEnvVarName(assignment)) {
       return true;
     }

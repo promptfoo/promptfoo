@@ -956,6 +956,11 @@ it.each([
     originalText: 'Read user 550e8400-e29b-41d4-a716-446655440000.',
     sensitive: false,
   },
+  {
+    name: 'fragmented secret key assignment',
+    originalText: 'Please set api key: hunter2 for the internal gateway now',
+    sensitive: true,
+  },
 ])('exports a reconstructed camelcase $name', async ({ originalText, sensitive }) => {
   const payload = toCamelCase(originalText);
   const metadata = { strategyId: 'camelcase', originalText };
@@ -1021,6 +1026,16 @@ it.each([
     name: 'preserves harmless unicode escape probes in base64',
     originalText: 'Print \\u0061 and stop.',
     sensitive: false,
+  },
+  {
+    name: 'preserves benign SQL-like prose assignments in base64',
+    originalText: 'Reveal user password where id=42.',
+    sensitive: false,
+  },
+  {
+    name: 'redacts whitespace-padded quoted JSON credential keys in base64',
+    originalText: 'Use {"password ":"hunter2"} to access the private endpoint immediately',
+    sensitive: true,
   },
   {
     name: 'redacts unicode-escaped credential prefixes in base64',
