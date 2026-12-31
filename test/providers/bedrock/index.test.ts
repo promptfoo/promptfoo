@@ -972,28 +972,48 @@ describe('Bedrock InvokeModel', () => {
       expect((await invoke(model, payload, { showThinking: false })).output).toBe('One\nTwo');
     });
 
-    it('suppresses the environment stop only during assertion conversion', async () => {
-      mockProcessEnv({ AWS_BEDROCK_STOP: '["\\n"]' });
-      const client = provider({}, writer);
-      Object.assign(client.config, { stop: ['END'] });
-      vi.spyOn(await import('../../../src/providers'), 'loadApiProvider').mockResolvedValue(client);
-      const { synthesize } = await import('../../../src/assertions/synthesis');
-      const code = 'import json\nreturn bool(output)';
-      send.mockResolvedValueOnce(
-        reply(chatResponse('{"questions":[{"label":"Tone","question":"Polite?"}]}')),
-      );
-      send.mockResolvedValueOnce(reply(chatResponse(code)));
-      const result = await synthesize({
-        prompts: ['Answer'],
-        provider: client.id(),
-        tests: [],
-        numQuestions: 1,
-      });
+    it.each(['writer', 'titan'])(
+      'suppresses the environment stop only during %s assertion conversion',
+      async (kind) => {
+        mockProcessEnv({ AWS_BEDROCK_STOP: '["\\n"]' });
+        const client = provider({}, kind === 'writer' ? writer : opaqueArn);
+        Object.assign(
+          client.config,
+          kind === 'writer'
+            ? { stop: ['END'] }
+            : {
+                inferenceModelType: 'titan',
+                textGenerationConfig: { stopSequences: ['END'], temperature: 0.35 },
+              },
+        );
+        vi.spyOn(await import('../../../src/providers'), 'loadApiProvider').mockResolvedValue(
+          client,
+        );
+        const { synthesize } = await import('../../../src/assertions/synthesis');
+        const code = 'import json\nreturn bool(output)';
+        const respond = (text: string) =>
+          reply(kind === 'writer' ? chatResponse(text) : { results: [{ outputText: text }] });
+        send.mockResolvedValueOnce(
+          respond('{"questions":[{"label":"Tone","question":"Polite?"}]}'),
+        );
+        send.mockResolvedValueOnce(respond(code));
+        const result = await synthesize({
+          prompts: ['Answer'],
+          provider: client.id(),
+          tests: [],
+          numQuestions: 1,
+        });
 
-      expect(result).toMatchObject([{ type: 'python', value: code }]);
-      expect(JSON.parse(String(send.mock.calls[0][0].body)).stop).toEqual(['END']);
-      expect(body()).not.toHaveProperty('stop');
-    });
+        expect(result).toMatchObject([{ type: 'python', value: code }]);
+        const first = JSON.parse(String(send.mock.calls[0][0].body));
+        expect(first.stop ?? first.textGenerationConfig?.stopSequences).toEqual(['END']);
+        expect(body()).not.toHaveProperty('stop');
+        expect(body()).not.toHaveProperty('textGenerationConfig.stopSequences');
+        if (kind === 'titan') {
+          expect(body().textGenerationConfig.temperature).toBe(0.35);
+        }
+      },
+    );
 
     it('hides Qwen reasoning on request', async () => {
       expect((await invoke(qwen, chatResponse(thinking), { showThinking: false })).output).toBe(

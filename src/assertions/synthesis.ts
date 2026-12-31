@@ -246,7 +246,6 @@ const OUTPUT_CONFIG_KEYS = new Set([
   'extrabody',
   'generationconfig',
   'interfaceconfig',
-  'textgenerationconfig',
   'options',
   'outputconfig',
   'passthrough',

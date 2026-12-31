@@ -2706,6 +2706,7 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
     if (isAssertionConversion(context?.prompt?.config)) {
       delete params.stop;
       delete params.stop_sequences;
+      delete params.textGenerationConfig?.stopSequences;
     }
 
     const ergo = isBedrockErgoModel(this.modelName, mergedConfig.inferenceModelType);
