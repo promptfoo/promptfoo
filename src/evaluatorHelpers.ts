@@ -120,6 +120,7 @@ function referencesUndefinedVariables(template: string, vars: Record<string, Var
 type SourceScope = {
   references: Map<string, Set<string>>;
   registers: ReadonlySet<string>;
+  unusedImports: boolean;
 };
 
 const variableSources = new AsyncLocalStorage<SourceScope>();
@@ -190,7 +191,19 @@ export function preserveLiteralVars(test: VariableCase, inherited?: VariableCase
   // merged into the metadata later.
   if (keys.length || inheritedKeys?.length) {
     const literalVars = [...new Set([...(getLiteralVarNames(test) ?? []), ...keys])];
-    test.metadata = { ...test.metadata, __promptfoo: { ...origin, literalVars } };
+    const inheritedImports = inherited?.metadata?.__promptfoo?.importedVars;
+    const importedVars = Array.isArray(inheritedImports)
+      ? [
+          ...(Array.isArray(origin?.importedVars) ? origin.importedVars : []),
+          ...inheritedImports.filter(
+            (key) => !Object.prototype.hasOwnProperty.call(test.vars ?? {}, key),
+          ),
+        ]
+      : origin?.importedVars;
+    test.metadata = {
+      ...test.metadata,
+      __promptfoo: { ...origin, literalVars, ...(importedVars && { importedVars }) },
+    };
   }
 }
 
@@ -231,7 +244,46 @@ function sourceScope(test: VariableCase, registerNames: string[] = []): SourceSc
       references.set(key, refs);
     }
   }
-  return { references, registers };
+  const origin = test.metadata?.__promptfoo;
+  const imports = origin?.importedVars;
+  const unusedImports =
+    registers.size > 0 &&
+    !registerNames.length &&
+    !origin?.remote &&
+    !origin?.replayedVars &&
+    Array.isArray(imports) &&
+    [...registers].every((key) => imports.includes(key));
+  return { references, registers, unusedImports };
+}
+
+// Prompt functions may use a configured template or dynamic config alongside
+// unused imports. Once the function reads a file's data, treat its output as
+// final. Use ordinary properties so structuredClone and JSON copies still work.
+function watchImportedVars(vars: Record<string, VarValue>, scope: SourceScope) {
+  const restore: Array<() => void> = [];
+  for (const key of scope.registers) {
+    const original = Object.getOwnPropertyDescriptor(vars, key);
+    if (!original?.configurable || !original.writable) {
+      scope.unusedImports = false;
+      continue;
+    }
+    const get = () => {
+      scope.unusedImports = false;
+      return original.value;
+    };
+    Object.defineProperty(vars, key, {
+      get,
+      set(value) {
+        Object.defineProperty(vars, key, { ...original, value });
+      },
+    });
+    restore.push(() => {
+      if (Object.getOwnPropertyDescriptor(vars, key)?.get === get) {
+        Object.defineProperty(vars, key, original);
+      }
+    });
+  }
+  return () => restore.forEach((reset) => reset());
 }
 
 export function withVariableSources<T>(
@@ -299,7 +351,12 @@ function rememberTemplate(key: string, value: VarValue): void {
     !value.startsWith('file://') &&
     !value.startsWith('package:')
   ) {
-    variableSources.getStore()?.references.get(key)?.add(value);
+    const references = variableSources.getStore()?.references;
+    if (references) {
+      const templates = references.get(key) ?? new Set<string>();
+      templates.add(value);
+      references.set(key, templates);
+    }
   }
 }
 
@@ -710,6 +767,7 @@ async function loadVariableSources(
 ): Promise<void> {
   const mimeTypes = setLoadedFileMimeTypes(vars);
   // A script sees the entire row, including entries after its position.
+  const scope = variableSources.getStore();
   const hasOpaqueInputs = skipped.size > 0 || opaqueRuntimeKeys(vars).length > 0;
   // A script can replace or delete a pending source. Never load the stale
   // reference or interpret its replacement as another source.
@@ -723,11 +781,25 @@ async function loadVariableSources(
       continue;
     }
     const load = async (path: string, ref: string) => {
-      const result = await loadVarValue(vars, path, ref, prompt, provider, mimeTypes);
       const script = ref.endsWith('.py') || isJavascriptFile(ref) || isPackagePath(ref);
+      // JS sources can also write templates to otherVars. Remember only
+      // their writes, and never authorize a new file or package reference.
+      const before = script && !hasOpaqueInputs && scope ? { ...vars } : undefined;
+      const result = await loadVarValue(vars, path, ref, prompt, provider, mimeTypes);
+      if (before) {
+        for (const [key, value] of Object.entries(vars)) {
+          if (value !== before[key]) {
+            rememberTemplate(key, value);
+          }
+        }
+      }
       if (script && hasOpaqueInputs) {
-        // A script can synthesize part of a template from opaque input.
+        // A script can synthesize part of a template from opaque input
+        // and copy it to any key before a prompt function runs.
         skipped.add(name);
+        if (scope) {
+          scope.unusedImports = false;
+        }
       } else {
         rememberTemplate(name, result);
       }
@@ -842,7 +914,6 @@ export async function renderPrompt(
     // A second key can reference the very same object or one of its children.
     markRuntimeVar(vars[key]);
   }
-  const literalFunctionResult = options?.literalFunctionResult || Boolean(scope?.registers.size);
   const nunjucks = getNunjucksEngine();
   let inCustomFilter = false;
   for (const [name, filter] of Object.entries(nunjucksFilters ?? {})) {
@@ -867,38 +938,35 @@ export async function renderPrompt(
 
   // Apply prompt functions
   if (prompt.function) {
-    const result = await prompt.function({ vars, provider });
-    if (typeof result === 'string') {
-      basePrompt = result;
-    } else if (typeof result === 'object') {
-      // Check if it's using the structured PromptFunctionResult format
-      if ('prompt' in result) {
-        basePrompt =
-          typeof result.prompt === 'string' ? result.prompt : JSON.stringify(result.prompt);
-
-        // Merge config if provided
-        if (result.config) {
-          if (literalFunctionResult && Object.keys(result.config).length) {
-            throw new Error(
-              'Move dynamic prompt config to static config when using generated literal variables.',
-            );
-          }
-          prompt.config = {
-            ...(prompt.config || {}),
-            ...result.config,
-          };
-        }
-      } else {
-        // Direct object/array format
-        basePrompt = JSON.stringify(result);
+    const restore = scope?.unusedImports ? watchImportedVars(vars, scope) : undefined;
+    try {
+      const result = await prompt.function({ vars, provider });
+      if (typeof result !== 'string' && (!result || typeof result !== 'object')) {
+        throw new Error(`Prompt function must return a string or object, got ${typeof result}`);
       }
-    } else {
-      throw new Error(`Prompt function must return a string or object, got ${typeof result}`);
-    }
-    // The function had access to the raw payload. Rendering its output again could execute
-    // attacker-supplied Nunjucks tags, even inside an otherwise valid JSON prompt.
-    if (literalFunctionResult) {
-      return basePrompt;
+      const structured = typeof result === 'object' && 'prompt' in result ? result : undefined;
+      const body = structured ? structured.prompt : result;
+      basePrompt = typeof body === 'string' ? body : JSON.stringify(body);
+      const config = structured?.config && { ...structured.config };
+
+      // A JSON prompt can contain the vars object itself. Finish serialization
+      // before deciding whether the function consumed any imported data.
+      if (
+        options?.literalFunctionResult ||
+        (scope && scope.registers.size > 0 && !scope.unusedImports)
+      ) {
+        if (config && Object.keys(config).length) {
+          throw new Error(
+            'Move dynamic prompt config to static config when using generated literal variables.',
+          );
+        }
+        return basePrompt;
+      }
+      if (config) {
+        prompt.config = { ...prompt.config, ...config };
+      }
+    } finally {
+      restore?.();
     }
   }
 
