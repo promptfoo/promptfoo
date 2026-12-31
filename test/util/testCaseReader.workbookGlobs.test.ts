@@ -81,6 +81,17 @@ describe('workbook test file globs', () => {
     },
   );
 
+  it('rejects a workbook glob when the sheet name looks like a YAML file', async () => {
+    writeWorkbook('Cases/one.xlsx');
+    const reference = 'file://Cases/*.xlsx#Rows.YAML';
+
+    for (const read of [readTests, readTestConfigs]) {
+      for (const input of [reference, [reference]]) {
+        await expect(read(input, directory)).rejects.toThrow('File not found:');
+      }
+    }
+  });
+
   it.each([
     ['xlsx', '#ordinary'],
     ['XLSX', '#ordinary'],

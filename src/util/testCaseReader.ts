@@ -712,6 +712,10 @@ async function loadTestsFromGlobWithEnv(
 
   const ret: TestCase[] = [];
   if (testFiles.length < 1) {
+    const workbook = getExcelWorkbookPath(loadTestsGlob);
+    if (workbook && workbook !== loadTestsGlob && hasGlobMagic(workbook)) {
+      throw new Error(`File not found: ${path.resolve(basePath, workbook)}`);
+    }
     const message = `No test files found for path: ${resolvedPath}`;
     if (!hasGlobMagic(path.relative(path.resolve(basePath), resolvedPath))) {
       throw new Error(message);
