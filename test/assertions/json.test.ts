@@ -56,6 +56,79 @@ describe.each([
     await expect(grade(valid, { ...named, required: ['other'] })).rejects.toThrow('already exists');
   });
 
+  it('keeps the compiled definition independent of a mutable caller', async () => {
+    const named = { $id: 'https://example.test/input-' + type, required: ['name'] };
+    Object.setPrototypeOf(named, null);
+    expect((await grade(valid, named)).pass).toBe(true);
+    expect((await grade(valid, named)).pass).toBe(true);
+    named.required[0] = 'other';
+    await expect(grade(valid, { ...named })).rejects.toThrow('already exists');
+    expect((await grade(valid, { ...named, required: ['name'] })).pass).toBe(true);
+  });
+
+  it('rejects async validators before registering their ID', async () => {
+    const id = 'https://example.test/async-' + type;
+    await expect(grade(valid, { $id: id, $async: true })).rejects.toThrow('synchronous');
+    expect((await grade(valid, { $id: id, type: 'object' })).pass).toBe(true);
+  });
+
+  it('does not invoke an async meta-schema registered by a parent', async () => {
+    const id = 'https://example.test/async-child-' + type;
+    const child = { $id: id, $async: true, type: 'object', required: ['missing'] };
+    const parent = { $id: id + '-parent', definitions: { child } };
+    expect((await grade(valid, parent)).pass).toBe(true);
+    await expect(grade(valid, { $schema: id, type: 'object' })).rejects.toThrow('synchronous');
+  });
+
+  it('does not reuse a meta-schema under an anonymous parent', async () => {
+    const child = { $id: 'https://example.test/anonymous-' + type, type: 'object' };
+    expect((await grade(valid, { allOf: [child] })).pass).toBe(true);
+    await expect(grade(valid, { $schema: child.$id, type: 'object' })).rejects.toThrow(
+      'anonymous parent',
+    );
+  });
+
+  it('resolves an explicit meta-schema pointer under a named parent', async () => {
+    const id = 'https://example.test/pointer-' + type;
+    const parent = { $id: id, definitions: { meta: { required: ['type'] } } };
+    expect((await grade(valid, parent)).pass).toBe(true);
+    const $schema = id + '#/definitions/meta';
+    expect((await grade(valid, { $schema, type: 'object' })).pass).toBe(true);
+    await expect(grade(valid, { $schema })).rejects.toThrow('schema is invalid');
+  });
+
+  it('checks a self-describing schema even when a parent registered it', async () => {
+    const id = 'https://example.test/embedded-' + type;
+    const child = { $id: id, $schema: id, type: 'object', required: ['name'] };
+    expect((await grade(valid, { $id: id + '-parent', definitions: { child } })).pass).toBe(true);
+    await expect(grade(valid, child)).rejects.toThrow('schema is invalid');
+  });
+
+  it('validates a self-describing schema without retaining rejected definitions', async () => {
+    const id = 'https://example.test/meta-' + type;
+    const self = { $id: id, $schema: id + '#', type: 'object' };
+    const child = { $id: id + '-child', required: ['missing'] };
+    await expect(grade(valid, { ...self, required: ['type', 'type'] })).rejects.toThrow(
+      'schema is invalid',
+    );
+    await expect(grade(valid, { ...self, allOf: [child] })).rejects.toThrow('schema is invalid');
+    expect((await grade(valid, { $id: child.$id, type: 'object' })).pass).toBe(true);
+    expect((await grade(valid, self)).pass).toBe(true);
+    expect((await grade(valid, { ...self })).pass).toBe(true);
+    expect((await grade(valid, { $ref: id })).pass).toBe(true);
+  });
+
+  it('preserves a prior nested schema when a self-describing schema fails', async () => {
+    const id = 'https://example.test/rejected-' + type;
+    const child = { $id: id + '-child', type: 'object', required: ['name'] };
+    expect((await grade(valid, { $id: id + '-prior', allOf: [child] })).pass).toBe(true);
+
+    const rejected = { $id: id, $schema: id, allOf: [{ ...child, required: ['other'] }] };
+    await expect(grade(valid, rejected)).rejects.toThrow('schema is invalid');
+    expect((await grade(valid, { $ref: child.$id })).pass).toBe(true);
+    expect((await grade(invalid, { $ref: child.$id })).pass).toBe(false);
+  });
+
   it('keeps a rejected definition out of the named schema registry', async () => {
     const named = { ...schema, $id: 'https://example.test/invalid-' + type };
     const malformed = { ...named, minProperties: -1 };
