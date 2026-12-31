@@ -249,3 +249,18 @@ it('records successful, malformed and rejected MCP calls in order', async ({ onT
     { id: 'offline', name, input: {}, output: failure, is_error: true },
   ]);
 });
+
+it('sends a call to the server whose tool the model chose', async ({ onTestFinished }) => {
+  lookup.mockResolvedValue({ content: [] });
+  const calls = ['backup_lookup', 'lookup'].map((name) => ({
+    function: { name, arguments: '{}' },
+  }));
+  http.mockResolvedValueOnce(Response.json({ choices: [{ message: { tool_calls: calls } }] }));
+  const target = provider('files', 'backup');
+  onTestFinished(() => target.cleanup());
+  await target.callApi('Read');
+  const [files, backup] = connect.mock.calls.map(([, server]) => server);
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(lookup.mock.calls[0][2]).toBe(backup);
+  expect(lookup.mock.calls[1][2]).toBe(files);
+});
