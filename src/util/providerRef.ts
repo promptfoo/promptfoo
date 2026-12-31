@@ -1,26 +1,12 @@
 import fs from 'fs';
 import path from 'path';
 
+import { isProviderOptionKey } from '../validators/providers';
 import { maybeLoadConfigFromExternalFile } from './file';
 import invariant from './invariant';
 import { loadYaml } from './yamlLoad';
 
 import type { ProviderOptions, ProviderOptionsMap } from '../types/providers';
-
-// Keys belonging to the ProviderOptions interface (src/types/providers.ts).
-// When an object's first key matches one of these, it is NOT treated as a
-// ProviderOptionsMap (where the key would be a provider ID like "openai:responses:gpt-5.4").
-// Keep this set in sync with the ProviderOptions interface.
-const PROVIDER_OPTION_KEYS = new Set<string>([
-  'id',
-  'label',
-  'config',
-  'prompts',
-  'transform',
-  'delay',
-  'env',
-  'inputs',
-]);
 
 interface ProviderRefBase {
   id: string;
@@ -227,7 +213,7 @@ export function normalizeProviderRef(
     }
 
     const keys = Object.keys(provider);
-    if (keys.length === 1 && !PROVIDER_OPTION_KEYS.has(keys[0])) {
+    if (keys.length === 1 && !isProviderOptionKey(keys[0])) {
       const originalId = keys[0];
       const providerObject = (provider as ProviderOptionsMap)[originalId];
       if (

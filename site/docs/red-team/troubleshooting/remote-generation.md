@@ -1,87 +1,59 @@
 ---
 sidebar_label: Remote Generation Errors
-description: Red team remote API connectivity issues by diagnosing network blocks and security policies to ensure secure access for LLM adversarial testing workflows
+description: Diagnose approved remote-generation connectivity, proxy and TLS issues, missing cases, alias expansion, and actual counts without bypassing network policy.
 ---
 
 # Remote Generation Errors
 
-You may encounter connection issues due to corporate firewalls or security policies. Since our service generates potentially harmful outputs for testing purposes, some organizations' security policies may block access to our API endpoints.
+Remote generation contacts the configured generation service, Promptfoo-hosted by default. A connection failure can come from DNS, TLS trust, proxy settings, service availability, or an organization's egress policy.
 
 ## Checking Connectivity
 
-To verify if you can reach our API, try accessing Promptfoo's version endpoint:
+If your policy permits it, check the public version endpoint without including test data or credentials:
 
 ```bash
-curl https://api.promptfoo.app/version
+curl --fail --show-error https://api.promptfoo.app/version
 ```
 
-You should receive a response like:
-
-```json
-{
-  "version": "0.103.3"
-}
-```
-
-If this request fails or times out, it likely means your network is blocking access to our API. You can also try opening `https://api.promptfoo.app/version` in your browser to see if you can reach the page.
+A successful version request establishes connectivity to that endpoint only; it does not validate access to every generation route. A failure does not by itself identify its cause.
 
 ## Common Solutions
 
-1. **Check with IT**: Since promptfoo generates adversarial content for security testing, our API endpoints may be blocked by corporate security policies. Contact your IT department to:
-   - Allowlist `api.promptfoo.app`
-   - Allow HTTPS traffic to our endpoints
-   - Review security logs for blocked requests
+Ask the network or security team to approve the necessary hostname and HTTPS route, inspect relevant status codes, and configure the organization's approved proxy or certificate trust. Do not move testing to a personal network to bypass policy.
 
-2. **Use a Different Network**: Try running promptfoo on:
-   - A personal network
-   - Mobile hotspot
-   - Development environment outside corporate network
+If an approved proxy is required, set its URL through your environment, without putting credentials in shell history:
 
-3. **Configure Proxy**: If you need to use a corporate proxy, you can configure it using environment variables. Promptfoo uses Node.js's [Unidici](https://undici.nodejs.org/#/docs/api/ProxyAgent.md) to handle proxy configuration. It automatically detects and uses standard proxy environment variables. The proxy URL format is: `[protocol://][user:password@]host[:port]`
+```bash
+export HTTPS_PROXY=http://proxy.example.org:8080
+```
 
-   ```bash
-   export HTTPS_PROXY=http://proxy.company.com:8080
-   promptfoo eval
-   ```
+The proxy is another recipient of traffic metadata and, depending on TLS inspection, content. Use synthetic inputs when collecting diagnostics and restrict access to logs; verbose output may contain configuration or case data.
 
 ## Why Are Fewer Tests Generated Than Requested?
 
-When plugins request a specific number of tests but only generate a subset or none at all, the most common causes are:
-
-1. **Model refusals**: The configured redteam provider model is refusing to generate adversarial content. Some models have safety filters that block generation of harmful test cases.
-2. **Rate limiting**: The API you're using has rate limits that throttle or reject requests when exceeded.
-3. **Missing API keys**: Some plugins require external API keys (noted in the setup UI). If these are missing or invalid, generation can fail or return partial results.
-
-To diagnose, run with `--verbose` to see detailed logs of any generation failures or refusals.
+Possible causes include missing plugin configuration, dataset or service errors, refusals, quotas, rate limits, unavailable credentials, and remote-only features being disabled. Compare requested counts with actual generated cases, skips, and errors for each expanded plugin. `--strict` detects plugins reported with zero generated cases; it does not guarantee the complete requested count.
 
 ## Is Test Generation Capped?
 
-No. `numTests` accepts any positive integer — there is no fixed upper bound in the config schema.
+`numTests` is a requested count per plugin, not a global request or cost limit. Framework aliases can expand into many plugins, and adaptive strategies can make extra target, attacker, or grader calls. Concurrency limits simultaneous work rather than the total number of requests.
 
-It is worth understanding what the number means before raising it. Each test case is a _seed_, and strategies expand each seed into many attack attempts: `jailbreak:hydra` branches across conversation paths, and `jailbreak:meta` iterates through attack approaches. A small number of seeds therefore still produces broad coverage, and raising `numTests` multiplies generation cost and scan time.
-
-The [default is 5 per plugin](/docs/red-team/configuration/#configuration-fields), and it can be set globally or per plugin:
+Start with one relevant plugin and a small count:
 
 ```yaml
 redteam:
-  numTests: 5 # applies to every plugin
+  numTests: 1
   plugins:
-    - id: harmful:hate
-      numTests: 10 # override for one plugin
+    - excessive-agency
+  strategies:
+    - basic
 ```
 
-If you are hitting generation failures, lowering the count is a reasonable first step.
+Review the selected feature's own iteration limits, actual generated counts, recipients, and costs before expanding a run.
 
 ## Alternative Options
 
-If you cannot get network access to our remote generation service, you can:
-
-1. Use local generation with a local LLM
-2. Set up your own generation service
-3. Use manual prompt creation
-
-See our [configuration guide](/docs/configuration/guide/) for more details on these options.
+For supported paths, configure a local generator, use an approved self-hosted generation service, or author synthetic cases directly. A locally running CLI can still contact hosted targets or graders, and remote-only plugins may be unavailable. See [Data Handling and Privacy](/docs/red-team/troubleshooting/data-handling/).
 
 ## Getting Help
 
-If you continue experiencing issues, [contact us](/contact/) for enterprise support.
+Share minimal status and version information with [support](/contact/). Remove prompts, outputs, credentials, headers, and private URLs from diagnostics.

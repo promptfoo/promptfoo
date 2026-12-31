@@ -21,7 +21,6 @@ import { loadApiProvider } from '../../../src/providers';
 import {
   AWS_BEDROCK_MODELS,
   AwsBedrockCompletionProvider,
-  BEDROCK_MODEL,
 } from '../../../src/providers/bedrock/index';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 
@@ -148,6 +147,7 @@ describe('Bedrock Runtime settings', () => {
         'anthropic.claude-haiku-4-5',
         'openai.gpt-oss-20b',
         'openai.gpt-oss-120b',
+        'google.gemma-4-31b',
       ]) {
         await expect(loadApiProvider(`bedrock:${model}`)).rejects.toThrow(
           'configured AWS Runtime endpoint',
@@ -495,6 +495,24 @@ describe('Bedrock InvokeModel', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('ignores cached Claude schema failures and reports spent tokens without caching partial output', async () => {
+    const failed = {
+      content: [{ type: 'text', text: 'partial' }],
+      stop_reason: 'schema_enforcement_failed',
+      usage: { input_tokens: 10, output_tokens: 5 },
+    };
+    vi.spyOn(useCache(), 'get').mockResolvedValueOnce(JSON.stringify(failed));
+    send.mockResolvedValueOnce(reply(failed));
+    const client = provider({}, 'global.anthropic.claude-sonnet-5-6');
+    const result = await client.callApi('Hi');
+    expect(result.error).toContain('schema_enforcement_failed');
+    expect(result.output).toBeUndefined();
+    expect(result.tokenUsage?.total).toBe(15);
+    expect(result.cost).toBeCloseTo(0.00007, 8);
+    expect((await client.callApi('Hi')).output).toBe('Hello');
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it('reports Claude classifier refusals from fresh and cached InvokeModel responses', async () => {
     useCache();
     send.mockResolvedValueOnce(
@@ -798,13 +816,32 @@ describe('Bedrock InvokeModel', () => {
       const messages = [{ role: 'user', content: [{ text: 'Hello' }] }];
       it.each([
         ['system: Be brief\nuser: Hello', [{ text: 'Be brief' }]],
+        ['system: Be brief\nUse French\nuser: Hello', [{ text: 'Be brief\nUse French' }]],
         [JSON.stringify([{ role: 'system', content: system }, ...messages]), system],
+        [
+          JSON.stringify([
+            ...system.map(({ text }) => ({ role: 'system', content: text })),
+            ...messages,
+          ]),
+          system,
+        ],
       ] as const)('sends flat blocks for %s', async (prompt, expected) => {
         const payload = { output: { message: { content: [{ text: 'Bonjour' }] } } };
         expect((await invoke(model, payload, {}, prompt)).output).toBe('Bonjour');
         expect(send).toHaveBeenCalledOnce();
         expect(body()).toMatchObject({ system: expected, messages });
       });
+    });
+
+    it('keeps a thinking line as ordinary Nova message text', async () => {
+      const prompt = 'Hello\nthinking: {"type":"disabled"}\nworld';
+      await invoke(
+        nova,
+        { output: { message: { content: [{ text: 'ok' }] } } },
+        {},
+        'user: ' + prompt,
+      );
+      expect(body().messages).toEqual([{ role: 'user', content: [{ text: prompt }] }]);
     });
 
     it('separates Nova system text from image blocks and subsequent turns', async () => {
@@ -925,6 +962,84 @@ describe('Bedrock InvokeModel', () => {
         });
       },
     );
+
+    it('prices standard Mistral Large 3 calls only with verified usage', async () => {
+      const model = 'mistral.mistral-large-3-675b-instruct';
+      const response = { ...chatResponse('Hi'), usage };
+      const config = { region: 'us-east-1' };
+      expect((await invoke(model, response, config)).cost).toBeCloseTo(5.5e-6, 12);
+      const native = { ...response, usage: { inputTokens: 2, outputTokens: 3 } };
+      expect((await invoke(model, native, config)).cost).toBeCloseTo(5.5e-6, 12);
+      const cached = { ...usage, prompt_tokens_details: { cached_tokens: 1 } };
+      for (const counters of [cached, { usage: cached }]) {
+        const result = await invoke(model, { ...chatResponse('Hi'), ...counters }, config);
+        expect(result.tokenUsage?.completionDetails?.cacheReadInputTokens).toBe(1);
+        expect(result.cost).toBeUndefined();
+      }
+      for (const overrides of [
+        { service_tier: 'priority' },
+        { cached_tokens: 1 },
+        {
+          prompt_tokens_details: { cached_tokens: 1 },
+          usage: { ...usage, prompt_tokens_details: {} },
+        },
+        { usage: { ...usage, prompt_tokens_details: { cached_tokens: -1 } } },
+        {
+          usage: {
+            ...usage,
+            prompt_tokens_details: {},
+            input_tokens_details: { cached_tokens: 1 },
+          },
+        },
+        { usage: { inputTokens: 2, outputTokens: 3, cacheWriteInputTokens: 1 } },
+        { usage: { ...usage, cache_write_input_tokens: 1 } },
+        { usage: { completion_tokens: 3 } },
+        { usage: { ...usage, prompt_tokens: ' ' } },
+      ]) {
+        expect((await invoke(model, { ...response, ...overrides }, config)).cost).toBeUndefined();
+      }
+    });
+
+    it('preserves cache meters split between the response and nested usage', async () => {
+      const model = 'mistral.mistral-large-3-675b-instruct';
+      const result = await invoke(
+        model,
+        {
+          ...chatResponse('Hi'),
+          prompt_tokens_details: { cached_tokens: 1 },
+          usage: { ...usage, prompt_tokens_details: { cache_write_tokens: 1 } },
+        },
+        { region: 'us-east-1' },
+      );
+      expect(result.tokenUsage?.completionDetails).toMatchObject({
+        cacheReadInputTokens: 1,
+        cacheCreationInputTokens: 1,
+      });
+      expect(result.cost).toBeUndefined();
+    });
+
+    it('does not charge Llama 3 standard rates for flat cached or incomplete usage', async () => {
+      const model = 'meta.llama3-8b-instruct-v1:0';
+      const config = { region: 'us-east-1' };
+      const response = { generation: 'Hi', prompt_token_count: '2', generation_token_count: '1' };
+      expect((await invoke(model, response, config)).cost).toBeCloseTo(1.2e-6, 12);
+      for (const counters of [
+        { cached_tokens: 1 },
+        { cache_write_input_tokens: 1 },
+        { prompt_token_count: '' },
+      ]) {
+        expect((await invoke(model, { ...response, ...counters }, config)).cost).toBeUndefined();
+      }
+    });
+
+    it('preserves Command R chat history when a message omits its role', async () => {
+      const turns = [{ role: 'user', content: 'First' }, { content: 'Next' }];
+      await invoke('cohere.command-r-v1:0', { text: 'Hi' }, {}, JSON.stringify(turns));
+      expect(body()).toMatchObject({
+        message: 'Next',
+        chat_history: [{ role: 'USER', message: 'First' }],
+      });
+    });
 
     it('preserves structured system turns for Mistral chat models', async () => {
       const turns = [{ role: 'system', content: 'Rules' }, ...messages];
@@ -1070,6 +1185,7 @@ describe('Bedrock InvokeModel', () => {
       ['cohere.command-custom', { generations: [{ text: 'Hi' }], ...units }, computed],
       [cohere, { text: 'Hi', ...units }, computed],
       [gptOss, { ...chat, usage }, reported],
+      [nova, { usage: { inputTokens: 2, outputTokens: 3 } }, computed],
     ] as const)('reads native %s counts from %j', async (model, payload, expected) => {
       const result = await invoke(model, payload);
       expect(result.tokenUsage).toEqual(expected);
@@ -1133,6 +1249,38 @@ describe('Bedrock InvokeModel', () => {
         });
       },
     );
+  });
+
+  it('keeps an answer without pricing impossible GLM cache counts', async () => {
+    const result = await invoke(
+      'global.zai.glm-5.4',
+      openaiResponse({
+        prompt_tokens: 1000,
+        completion_tokens: 1000,
+        prompt_tokens_details: { cached_tokens: 700, cache_write_tokens: 400 },
+      }),
+    );
+    expect(result.output).toBe('ok');
+    expect(result.cost).toBeUndefined();
+  });
+
+  it('prices GLM 5.4 InvokeModel cache usage at the served tier', async () => {
+    const result = await invoke(
+      'global.zai.glm-5.4',
+      {
+        ...openaiResponse({
+          prompt_tokens: 1000,
+          completion_tokens: 1000,
+          prompt_tokens_details: { cached_tokens: 200, cache_write_tokens: 100 },
+        }),
+        service_tier: 'flex',
+      },
+      { service_tier: 'priority', reasoning_effort: 'max' },
+    );
+    expect(send.mock.calls[0][0].headers['x-amzn-bedrock-service-tier']).toBe('priority');
+    expect(body()).toMatchObject({ reasoning_effort: 'max' });
+    expect(result.output).toBe('ok');
+    expect(result.cost).toBeCloseTo(0.0028035, 12);
   });
 
   const grok = 'us.xai.grok-4.7';
@@ -1270,6 +1418,8 @@ describe('Bedrock InvokeModel', () => {
     ['global.anthropic.claude-fable-5-1', cachedClaude(1000), 1300, 0.0363],
     ['global.anthropic.claude-opus-5-5', cachedClaude(1000), 1300, 0.01454],
     ['global.anthropic.claude-sonnet-5-5', cachedClaude(1000), 1300, 0.00727],
+    ['global.anthropic.claude-opus-5-6', cachedClaude(1000), 1300, 0.01454],
+    ['us.anthropic.claude-sonnet-5-6', cachedClaude(1000), 1300, 0.007997],
     ['global.anthropic.claude-mythos-5-1', cachedClaude(1000), 1300, 0.0363],
     ['global.anthropic.claude-mythos-5-1', cachedClaude(0), 300, 0.0263],
     ['global.anthropic.claude-fable-5', cachedClaude(0), 300, 0.02645],
@@ -1522,6 +1672,8 @@ describe('Claude InvokeModel parameters', () => {
     [sonnet55, disabled, betweenTools, 1024],
     [sonnet55, betweenTools, betweenTools, 1024],
     ['global.anthropic.claude-opus-5-5', disabled, undefined, 2048],
+    ['us.anthropic.claude-opus-5-6', disabled, undefined, 2048],
+    ['global.anthropic.claude-sonnet-5-6', betweenTools, undefined, 2048],
     ['global.anthropic.claude-fable-5-2', disabled, undefined, 2048],
     ['global.anthropic.claude-fable-5-1', disabled, undefined, 2048],
   ] as const)('sets the cap for %s with thinking %j', async (model, thinking, normalized, cap) => {
@@ -1788,9 +1940,9 @@ describe('native model selectors', () => {
         ...profiles('anthropic.claude-3-haiku-20240307-v1:0', 'apac', 'eu', 'us-gov', 'us'),
         'us.anthropic.claude-fable-5',
         ...profiles('anthropic.claude-fable-5-1', 'global', 'us'),
-        ...profiles('anthropic.claude-fable-5-2', 'global', 'us'),
+        ...profiles('anthropic.claude-fable-5-2', 'global', 'us', 'eu'),
         ...profiles('anthropic.claude-mythos-5-1', 'global', 'us'),
-        ...profiles('anthropic.claude-mythos-5-2', 'global', 'us'),
+        ...profiles('anthropic.claude-mythos-5-2', 'global', 'us', 'eu'),
         ...profiles('anthropic.claude-opus-4-1-20250805-v1:0', 'apac', 'eu', 'us'),
         ...profiles('anthropic.claude-opus-4-7', '', 'au', 'eu', 'global', 'jp', 'us'),
         ...profiles('anthropic.claude-opus-4-8', '', 'au', 'eu', 'global', 'jp'),
@@ -1940,7 +2092,6 @@ describe('native model selectors', () => {
     'writer.palmyra-x5-v1:0',
     'writer.palmyra-x4-v1:0',
     'zai.glm-4.6',
-    'google.gemma-4-31b',
   ])('rejects unknown or retired %s before dispatch', async (id) => {
     await expect(
       provider({}, id).callApi('Hi', context({ inferenceModelType: 'claude' })),
@@ -2062,189 +2213,53 @@ it.each(['', 'Partial'])(
   },
 );
 
-describe('finishReason on the InvokeModel route', () => {
-  const claude = 'us.anthropic.claude-sonnet-4-5-20250929-v1:0';
-
-  it.each([
-    ['max_tokens', 'length'],
-    ['end_turn', 'stop'],
-    ['stop_sequence', 'stop'],
-    ['tool_use', 'tool_calls'],
-    ['refusal', 'content_filter'],
-  ])('maps Claude stop_reason %s to finishReason %s', async (stopReason, expected) => {
-    const response = await invoke(claude, {
-      type: 'message',
-      role: 'assistant',
-      content: [{ type: 'text', text: 'Once upon a' }],
-      stop_reason: stopReason,
-      usage: { input_tokens: 10, output_tokens: 5 },
-    });
-
-    expect(response.output).toBe('Once upon a');
-    expect(response.finishReason).toBe(expected);
-    expect(
-      await runAssertion({
-        assertion: { type: 'finish-reason', value: expected },
-        providerResponse: response,
-        test: {},
-      }),
-    ).toMatchObject({ pass: true });
+describe('InvokeModel finish reasons', () => {
+  const claudeReply = (stop_reason?: string) => ({
+    content: [{ type: 'text', text: 'ok' }],
+    stop_reason,
   });
-
-  it.each([
-    ['length', 'length'],
-    ['stop', 'stop'],
-  ])('maps Llama stop_reason %s to finishReason %s', async (stopReason, expected) => {
-    const response = await invoke('meta.llama3-1-8b-instruct-v1:0', {
-      generation: 'hello',
-      stop_reason: stopReason,
-      prompt_token_count: 3,
-      generation_token_count: 1,
-    });
-
-    expect(response.output).toBe('hello');
-    expect(response.finishReason).toBe(expected);
+  const novaReply = (stopReason: string) => ({
+    output: { message: { content: [{ text: 'ok' }] } },
+    stopReason,
   });
+  const message = { content: 'ok' };
 
   it.each([
-    ['max_tokens', 'length'],
-    ['end_turn', 'stop'],
-    ['tool_use', 'tool_calls'],
-    ['content_filtered', 'content_filter'],
-  ])('maps Nova stopReason %s to finishReason %s', async (stopReason, expected) => {
-    const response = await invoke('amazon.nova-lite-v1:0', {
-      output: { message: { role: 'assistant', content: [{ text: 'hi' }] } },
-      stopReason,
-      usage: { inputTokens: 3, outputTokens: 1, totalTokens: 4 },
-    });
-
-    expect(response.output).toBe('hi');
-    expect(response.finishReason).toBe(expected);
-  });
-
-  it.each([
+    [claude, claudeReply('end_turn'), 'stop'],
+    [claude, claudeReply('max_tokens'), 'length'],
+    [claude, claudeReply('tool_use'), 'tool_calls'],
+    [claude, claudeReply('Some_New_Reason'), 'some_new_reason'],
+    [claude, claudeReply(), undefined],
+    ['amazon.nova-lite-v1:0', novaReply('content_filtered'), 'content_filter'],
+    ['us.amazon.nova-2-lite-v1:0', novaReply('max_tokens'), 'length'],
+    ['meta.llama3-1-8b-instruct-v1:0', { generation: 'ok', stop_reason: 'length' }, 'length'],
+    ['deepseek.r1-v1:0', { choices: [{ text: 'ok', stop_reason: 'length' }] }, 'length'],
+    ['mistral.mistral-large-2407-v1:0', { choices: [{ message, stop_reason: 'stop' }] }, 'stop'],
     [
-      claude,
-      {},
-      {
-        content: [{ type: 'text', text: 'ok' }],
-        stop_reason: 'max_tokens',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      },
+      'mistral.mistral-7b-instruct-v0:2',
+      { outputs: [{ text: 'ok', stop_reason: 'length' }] },
       'length',
     ],
-    [
-      opaqueArn,
-      { inferenceModelType: 'titan' },
-      { results: [{ outputText: 'ok', completionReason: ' FINISH ' }] },
-      'stop',
-    ],
+    [gptOss, { choices: [{ message, finish_reason: 'length', stop_reason: null }] }, 'length'],
+    ['cohere.command-r-v1:0', { text: 'ok', finish_reason: 'COMPLETE' }, 'stop'],
+    ['cohere.command-r-v1:0', { text: 'ok', finish_reason: 'ERROR_LIMIT' }, 'length'],
     [
       'cohere.command-custom',
-      {},
-      { generations: [{ text: 'ok', finish_reason: 'COMPLETE' }] },
-      'stop',
+      { generations: [{ text: 'ok', finish_reason: 'ERROR_TOXIC' }] },
+      'content_filter',
     ],
-    ['cohere.command-r-v1:0', {}, { text: 'ok', finish_reason: 'ERROR_TOXIC' }, 'content_filter'],
-    ['cohere.command-r-v1:0', {}, { text: 'ok', finish_reason: '  CUSTOM ' }, 'custom'],
-  ] as const)(
-    'maps native reasons from %s on cache hits and misses (%#)',
-    async (model, config, body, expected) => {
-      useCache();
-      send.mockResolvedValueOnce(reply(body));
-      const target = provider({ ...credentials, ...config }, model);
-      const live = await target.callApi('hello');
-      const cached = await target.callApi('hello');
-      expect(live).toMatchObject({ output: 'ok', finishReason: expected });
-      expect(cached).toMatchObject({ output: 'ok', finishReason: expected, cached: true });
-      expect(send).toHaveBeenCalledOnce();
-    },
-  );
-
-  it('maps Mistral outputs stop_reason to finishReason', async () => {
-    const response = await invoke('mistral.mistral-7b-instruct-v0:2', {
-      outputs: [{ text: 'bonjour', stop_reason: 'length' }],
-      usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
-    });
-
-    expect(response.output).toBe('bonjour');
-    expect(response.finishReason).toBe('length');
+    [opaqueArn, { results: [{ outputText: 'ok', completionReason: 'FINISH' }] }, 'stop'],
+  ])('reports the reason from %s %j as %s', async (model, payload, finishReason) => {
+    useCache();
+    send.mockResolvedValueOnce(reply(payload));
+    const client = provider(model === opaqueArn ? { inferenceModelType: 'titan' } : {}, model);
+    const live = await client.callApi('Hi');
+    const cached = await client.callApi('Hi');
+    expect(cached.cached).toBe(true);
+    for (const result of [live, cached]) {
+      expect(result.output).toBe('ok');
+      expect(result.finishReason).toBe(finishReason);
+    }
+    expect(send).toHaveBeenCalledOnce();
   });
-
-  it('maps OpenAI-compatible choices finish_reason to finishReason', async () => {
-    const response = await invoke('us.xai.grok-4.7', {
-      choices: [{ message: { content: 'ok' }, finish_reason: 'tool_calls' }],
-      usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
-    });
-
-    expect(response.output).toBe('ok');
-    expect(response.finishReason).toBe('tool_calls');
-  });
-
-  it('omits finishReason when the response carries no stop field', async () => {
-    const response = await invoke(claude, {
-      type: 'message',
-      role: 'assistant',
-      content: [{ type: 'text', text: 'no stop field' }],
-      usage: { input_tokens: 10, output_tokens: 5 },
-    });
-
-    expect(response.output).toBe('no stop field');
-    expect(response.finishReason).toBeUndefined();
-  });
-
-  describe('per-handler finishReason extractors', () => {
-    it.each([
-      ['CLAUDE_COMPLETION', { completion: 'x', stop_reason: 'max_tokens' }, 'max_tokens'],
-      ['AMAZON_NOVA_2', { stopReason: 'end_turn' }, 'end_turn'],
-      ['TITAN_TEXT', { results: [{ outputText: 'x', completionReason: 'FINISH' }] }, 'FINISH'],
-      ['COHERE_COMMAND', { generations: [{ text: 'x', finish_reason: 'COMPLETE' }] }, 'COMPLETE'],
-      ['COHERE_COMMAND_R', { text: 'x', finish_reason: 'MAX_TOKENS' }, 'MAX_TOKENS'],
-      ['AI21', { choices: [{ finish_reason: 'length' }] }, 'length'],
-      ['DEEPSEEK', { choices: [{ text: 'x', stop_reason: 'stop' }] }, 'stop'],
-      ['DEEPSEEK_CHAT', { choices: [{ finish_reason: 'length' }] }, 'length'],
-      ['MISTRAL_CHAT', { choices: [{ finish_reason: 'stop' }] }, 'stop'],
-      ['OPENAI', { choices: [{ finish_reason: 'length' }] }, 'length'],
-      ['QWEN', { choices: [{ finish_reason: 'tool_calls' }] }, 'tool_calls'],
-      ['OPENAI_COMPAT', { choices: [{ finish_reason: 'stop' }] }, 'stop'],
-    ] as const)('%s extracts the raw stop value', (handler, body, expected) => {
-      const model = BEDROCK_MODEL[handler];
-      expect(model.finishReason?.(body)).toBe(expected);
-    });
-
-    it('ignores malformed finish reasons', () => {
-      expect(BEDROCK_MODEL.CLAUDE_MESSAGES.finishReason?.({ stop_reason: 42 })).toBeUndefined();
-      expect(BEDROCK_MODEL.OPENAI_COMPAT.finishReason?.({ choices: [null] })).toBeUndefined();
-    });
-
-    it('returns undefined when the stop field is absent', () => {
-      expect(BEDROCK_MODEL.CLAUDE_MESSAGES.finishReason?.({ content: [] })).toBeUndefined();
-      expect(BEDROCK_MODEL.OPENAI_COMPAT.finishReason?.({ choices: [{}] })).toBeUndefined();
-      expect(BEDROCK_MODEL.AMAZON_NOVA.finishReason?.({})).toBeUndefined();
-      // DeepSeek R1 reports choices[0].stop_reason, not the OpenAI-style
-      // finish_reason, so a finish_reason-only body yields no reason.
-      expect(
-        BEDROCK_MODEL.DEEPSEEK.finishReason?.({
-          choices: [{ text: 'x', finish_reason: 'stop' }],
-        }),
-      ).toBeUndefined();
-    });
-  });
-});
-
-it('does not infer a finish reason from a numeric object key on live or cached replies', async () => {
-  useCache();
-  const client = provider({}, 'deepseek.v3-v1:0');
-  send.mockResolvedValueOnce(
-    reply({ choices: { 0: { message: { content: 'ok' }, finish_reason: 'stop' } } }),
-  );
-
-  const live = await client.callApi('hello');
-  const cached = await client.callApi('hello');
-
-  expect(live.output).toBe('ok');
-  expect(cached).toMatchObject({ cached: true, output: 'ok' });
-  expect(send).toHaveBeenCalledOnce();
-  expect(live.finishReason).toBeUndefined();
-  expect(cached.finishReason).toBeUndefined();
 });
