@@ -7,7 +7,7 @@ description: Scan code changes for LLM security vulnerabilities using the prompt
 
 # CLI Command
 
-The `promptfoo code-scans` command scans code changes for LLM-related security vulnerabilities, helping you identify prompt injection risks, jailbreaks, PII exposure, and other security issues before they reach production.
+`promptfoo code-scans` sends code changes to a configured scanning service and reports its findings. By default the service is `https://api.promptfoo.app`. The request contains diffs, repository metadata, optional PR context, and custom guidance; unless `--diffs-only` is set, the service can also request files through a repository-rooted filesystem MCP bridge. `--diffs-only` is not an offline mode.
 
 ## Quick Start
 
@@ -17,7 +17,7 @@ Install promptfoo globally:
 npm install -g promptfoo
 ```
 
-Install and run promptfoo with Node.js 24 or later for full-repository scans. On Node.js 22.22 or later, you can scan changed lines with `promptfoo code-scans run --diffs-only`.
+Full-repository scans require Node.js `^24.15.0 || >=26`. Diff-only scans also support Node.js `^22.22.2`. Use `promptfoo code-scans run --diffs-only` to scan changed lines.
 
 During a full scan, the hosted scanner can read eligible text files throughout the selected directory at the Git revision being compared (`--compare`, default `HEAD`). The CLI builds a private snapshot from committed regular files. It excludes working-tree edits, untracked files, symlinks, submodules, generated or oversized files, and recognized credential filenames and content. Each file is limited to 500 KiB. Full scans stop if eligible paths exceed 30,000 files or 256 MiB in total. Full scans send the commit IDs for the comparison and omit commit subjects and author names. These checks cannot identify every secret. Use `--diffs-only` to share only the Git diff.
 
@@ -34,12 +34,12 @@ promptfoo auth login
 Run a scan on your current branch:
 
 ```bash
-promptfoo code-scans run
+promptfoo code-scans run --diffs-only
 ```
 
 ## Running Time
 
-Depending on the size of your PR and codebase, the scan can take anywhere from a minute or two to 20 minutes or more. That said, most PRs take between 3 and 10 minutes.
+Runtime depends on the diff, repository exploration, service load, and configured limits.
 
 ## Command Options
 

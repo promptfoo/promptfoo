@@ -1,13 +1,17 @@
 import { parseDataUrl } from '../../util/dataUrl';
+import { isSafeCost, isSafeTokenCount } from '../../util/numeric';
+import { parseRoleMessages } from '../roleMessages';
 import {
   calculateCost as calculateCostBase,
   type ModelCost,
+  parseChatPrompt,
   parseToolCallArguments,
 } from '../shared';
 import type Anthropic from '@anthropic-ai/sdk';
 
 import type { TokenUsage } from '../../types/index';
 import type {
+  AnthropicMessageOptions,
   AnthropicToolConfig,
   ClaudeEffort,
   WebFetchToolConfig,
@@ -24,8 +28,6 @@ export function formatLegacyCompletionPrompt(prompt: string): string {
 // Model definitions with cost information
 export const ANTHROPIC_MODELS = [
   // Claude 5 models. These are pinned IDs, not `-latest` aliases.
-  // Fast mode on Fable/Mythos 5.2 ($16/$80) is not encoded here; set `inputCost` and
-  // `outputCost` to track it.
   ...modelsWithCost(['claude-fable-5-2', 'claude-mythos-5-2'], {
     input: 8 / 1e6, // $8 / MTok
     output: 40 / 1e6, // $40 / MTok
@@ -44,22 +46,20 @@ export const ANTHROPIC_MODELS = [
     output: 0.5 / 1e6,
     longContext: { threshold: 100_000, input: 0.5 / 1e6, output: 2.5 / 1e6 },
   }),
-  // Claude Opus 5.5 — 1M context billed at a flat rate. Fast mode ($8/$40, Claude API only)
-  // is a separate research-preview rate that is intentionally not encoded here.
-  ...modelsWithCost(['claude-opus-5-5'], {
+  // Claude Opus 5.5 and 5.6 — 1M context billed at a flat rate.
+  ...modelsWithCost(['claude-opus-5-6', 'claude-opus-5-5'], {
     input: 4 / 1e6, // $4 / MTok
     output: 20 / 1e6, // $20 / MTok
   }),
   // Claude Opus 5 — the Opus-tier Claude 5 model. 1M context window (both the default
   // and the maximum) with the full low→max effort ladder, at the same list pricing as
   // Opus 4.8 ($5/$25), so it is a drop-in cost swap. The full 1M context bills at this
-  // flat rate. Fast mode ($10/$50, Claude API only) is a separate research-preview rate
-  // that is intentionally not encoded here; set an explicit `cost` to track it.
+  // flat rate.
   ...modelsWithCost(['claude-opus-5'], {
     input: 5 / 1e6, // $5 / MTok
     output: 25 / 1e6, // $25 / MTok
   }),
-  ...modelsWithCost(['claude-sonnet-5-5'], {
+  ...modelsWithCost(['claude-sonnet-5-6', 'claude-sonnet-5-5'], {
     input: 2 / 1e6, // $2 / MTok
     output: 10 / 1e6, // $10 / MTok
   }),
@@ -203,10 +203,12 @@ const CLAUDE_MYTHOS_PREVIEW_RE = /(^|[^a-z0-9])claude-mythos-preview(?![a-z0-9])
 const CLAUDE_FABLE_MYTHOS_51_PATTERN = /(^|[^a-z0-9])claude-(?:fable|mythos)-5-1(?![a-z0-9])/i;
 const CLAUDE_FABLE_MYTHOS_52_PATTERN = /(^|[^a-z0-9])claude-(?:fable|mythos)-5-2(?![a-z0-9])/i;
 const CLAUDE_HAIKU_55_PATTERN = /(^|[^a-z0-9])claude-haiku-5-5(?![a-z0-9])/i;
+const CLAUDE_OPUS_56_PATTERN = /(^|[^a-z0-9])claude-opus-5-6(?![a-z0-9])/i;
 const CLAUDE_OPUS_55_PATTERN = /(^|[^a-z0-9])claude-opus-5-5(?![a-z0-9])/i;
 // `claude-opus-5-5` must not read as Opus 5: a single-digit `-N` suffix is a point release, not
 // a dated snapshot, so it is excluded while `claude-opus-5-20260801`-style suffixes still match.
 const CLAUDE_OPUS_5_PATTERN = /(^|[^a-z0-9])claude-opus-5(?!-[0-9](?![0-9]))(?![a-z0-9])/i;
+const CLAUDE_SONNET_56_PATTERN = /(^|[^a-z0-9])claude-sonnet-5-6(?![a-z0-9])/i;
 const CLAUDE_SONNET_55_PATTERN = /(^|[^a-z0-9])claude-sonnet-5-5(?![a-z0-9])/i;
 // Like Opus 5: `claude-sonnet-5-5` is a point release, not a Sonnet 5 dated snapshot.
 const CLAUDE_SONNET_5_PATTERN = /(^|[^a-z0-9])claude-sonnet-5(?!-[0-9](?![0-9]))(?![a-z0-9])/i;
@@ -235,7 +237,7 @@ interface ClaudeModelFamily {
   samplingParamsDeprecated?: boolean;
   /** Thinking is always on; `thinking: { type: 'disabled' }` is rejected. */
   alwaysOnAdaptiveThinking?: boolean;
-  /** Rejects forced tool use even with adaptive thinking (Fable/Mythos 5.1 and 5.2). */
+  /** Rejects forced tool use even with adaptive thinking. */
   forcedToolChoiceUnsupported?: boolean;
   /**
    * Omitting `thinking` runs adaptive thinking rather than no thinking, so requests that never
@@ -253,27 +255,43 @@ interface ClaudeModelFamily {
    * `between_tools`, which turns off up-front thinking (Sonnet 5.5).
    */
   betweenToolsReplacesDisabledThinking?: boolean;
+  /** Reports progress between tool calls in thinking blocks. */
+  toolProgress?: boolean;
+  /** Runtime rates are verified for Bedrock InvokeModel. */
+  bedrockInvokePricing?: boolean;
   /** 10% premium on Bedrock regional / Vertex regional+multi-region endpoints vs global. */
   regionalPremium?: boolean;
   /** Cache-read price as a fraction of the input rate, when it differs from the usual 0.1. */
   cacheReadMultiplier?: number;
 }
 
+const CLAUDE_5 = {
+  samplingParamsDeprecated: true,
+  regionalPremium: true,
+  bedrockInvokePricing: true,
+};
+
+const ALWAYS_ADAPTIVE = {
+  ...CLAUDE_5,
+  alwaysOnAdaptiveThinking: true,
+  forcedToolChoiceUnsupported: true,
+};
+const FABLE_MYTHOS_51_52 = { ...ALWAYS_ADAPTIVE, cacheReadMultiplier: 0.025 };
+const ALWAYS_ADAPTIVE_OPUS_SONNET = { ...ALWAYS_ADAPTIVE, cacheReadMultiplier: 0.05 };
+
 /**
  * Single source of truth for Claude model capabilities. Adding a model is a new row here
- * (plus, if a provider branches on it by name, a thin `isClaude<Model>Model` accessor)
  * instead of editing several parallel OR-chains. Regional-premium coverage follows
  * Anthropic's "Claude 4.5 models and beyond" pricing (Sonnet 4.5, Haiku 4.5, Opus 4.5, and
  * every later model); Opus 4.1 and earlier retain base pricing on all endpoints.
  */
 const CLAUDE_MODEL_FAMILIES: readonly ClaudeModelFamily[] = [
   {
+    ...CLAUDE_5,
     match: CLAUDE_HAIKU_55_PATTERN,
     warningName: 'Claude Haiku 5.5',
-    samplingParamsDeprecated: true,
     thinkingOnByDefault: true,
     disabledThinkingEffortCapped: true,
-    regionalPremium: true,
   },
   {
     match: CLAUDE_MYTHOS_PREVIEW_RE,
@@ -286,74 +304,64 @@ const CLAUDE_MODEL_FAMILIES: readonly ClaudeModelFamily[] = [
   // Fable/Mythos 5.2 keep the 5.1 request rules (verified live): thinking can't be disabled,
   // sampling params and forced `tool_choice` return 400, and cache reads cost 0.025x input.
   {
+    ...FABLE_MYTHOS_51_52,
     match: CLAUDE_FABLE_MYTHOS_52_PATTERN,
     warningName: 'Claude Fable 5.2 and Claude Mythos 5.2',
-    samplingParamsDeprecated: true,
-    alwaysOnAdaptiveThinking: true,
-    forcedToolChoiceUnsupported: true,
-    regionalPremium: true,
-    cacheReadMultiplier: 0.025,
   },
   {
+    ...FABLE_MYTHOS_51_52,
     match: CLAUDE_FABLE_MYTHOS_51_PATTERN,
     warningName: 'Claude Fable 5.1 and Claude Mythos 5.1',
-    samplingParamsDeprecated: true,
-    alwaysOnAdaptiveThinking: true,
-    forcedToolChoiceUnsupported: true,
-    regionalPremium: true,
-    cacheReadMultiplier: 0.025,
   },
   {
+    ...CLAUDE_5,
     match: CLAUDE_FABLE_MYTHOS_5_PATTERN,
     warningName: 'Claude Fable 5 and Claude Mythos 5',
-    samplingParamsDeprecated: true,
     alwaysOnAdaptiveThinking: true,
-    regionalPremium: true,
   },
-  // Opus 5.5 always thinks, like Fable/Mythos 5.1: `thinking: { type: 'disabled' }` and manual
-  // budgets are rejected at every effort level, as are forced `tool_choice` values (verified
-  // live). Unlike Opus 5, lowering `effort` is the only way to reduce thinking.
   {
-    match: CLAUDE_OPUS_55_PATTERN,
-    warningName: 'Claude Opus 5.5',
-    samplingParamsDeprecated: true,
-    alwaysOnAdaptiveThinking: true,
-    forcedToolChoiceUnsupported: true,
-    regionalPremium: true,
-    cacheReadMultiplier: 0.05,
+    ...ALWAYS_ADAPTIVE_OPUS_SONNET,
+    match: CLAUDE_OPUS_56_PATTERN,
+    warningName: 'Claude Opus 5.6',
+    toolProgress: true,
   },
+  {
+    ...ALWAYS_ADAPTIVE_OPUS_SONNET,
+    match: CLAUDE_SONNET_56_PATTERN,
+    warningName: 'Claude Sonnet 5.6',
+    toolProgress: true,
+  },
+  { ...ALWAYS_ADAPTIVE_OPUS_SONNET, match: CLAUDE_OPUS_55_PATTERN, warningName: 'Claude Opus 5.5' },
   // Opus 5 thinks by default (omitting `thinking` runs adaptive, unlike Opus 4.7/4.8) and
   // still accepts `disabled`, but only at effort `high` or below.
   {
+    ...CLAUDE_5,
     match: CLAUDE_OPUS_5_PATTERN,
     warningName: 'Claude Opus 5',
-    samplingParamsDeprecated: true,
     thinkingOnByDefault: true,
     disabledThinkingEffortCapped: true,
-    regionalPremium: true,
   },
   // Sonnet 5.5 replaces disabled thinking with between_tools at effort high or below.
   {
+    ...CLAUDE_5,
     match: CLAUDE_SONNET_55_PATTERN,
     warningName: 'Claude Sonnet 5.5',
     cacheReadMultiplier: 0.05,
-    samplingParamsDeprecated: true,
     thinkingOnByDefault: true,
     disabledThinkingEffortCapped: true,
     betweenToolsReplacesDisabledThinking: true,
+    toolProgress: true,
     forcedToolChoiceUnsupported: true,
-    regionalPremium: true,
   },
   // Sonnet 5, like Opus 5, thinks by default: a request that omits `thinking` still returns
   // thinking blocks and bills thinking tokens against `max_tokens` (verified live — an
   // omitted block returned `['thinking', 'text']` with `thinking_tokens: 59`). Opus 4.7/4.8
   // are the models where omitting it means no thinking at all.
   {
+    ...CLAUDE_5,
     match: CLAUDE_SONNET_5_PATTERN,
     warningName: 'Claude Sonnet 5',
-    samplingParamsDeprecated: true,
     thinkingOnByDefault: true,
-    regionalPremium: true,
   },
   // Opus 4.7 and 4.8 share behavior and warning wording.
   {
@@ -388,29 +396,12 @@ export function isClaudeHaiku55Model(modelId: string): boolean {
   return CLAUDE_HAIKU_55_PATTERN.test(modelId);
 }
 
-/** Matches Claude Opus 5.5 model IDs. */
-export function isClaudeOpus55Model(modelId: string): boolean {
-  return CLAUDE_OPUS_55_PATTERN.test(modelId);
+export function reportsClaudeToolProgress(modelId: string): boolean {
+  return hasClaudeCapability(modelId, 'toolProgress');
 }
 
-/** Matches Claude Opus 5 model IDs (not `claude-opus-4-5`, `-5-5`, or `-50`). */
-export function isClaudeOpus5Model(modelId: string): boolean {
-  return CLAUDE_OPUS_5_PATTERN.test(modelId);
-}
-
-/** Matches the Claude 5 Fable and Mythos model IDs, including point releases such as 5.2. */
-export function isClaudeFableOrMythos5Model(modelId: string): boolean {
-  return CLAUDE_FABLE_MYTHOS_5_PATTERN.test(modelId);
-}
-
-/** Matches Claude Sonnet 5.5 model IDs. */
-export function isClaudeSonnet55Model(modelId: string): boolean {
-  return CLAUDE_SONNET_55_PATTERN.test(modelId);
-}
-
-/** Matches Claude Sonnet 5 model IDs (not `claude-sonnet-4-5`, `-5-5`, or `-50`). */
-export function isClaudeSonnet5Model(modelId: string): boolean {
-  return CLAUDE_SONNET_5_PATTERN.test(modelId);
+export function hasClaudeBedrockInvokePricing(modelId: string): boolean {
+  return hasClaudeCapability(modelId, 'bedrockInvokePricing');
 }
 
 export function isForcedToolChoiceUnsupportedClaudeModel(modelId: string): boolean {
@@ -543,15 +534,23 @@ export function normalizeAnthropicModelName(modelName: string): string {
 }
 
 /** Shared gateways may use opaque deployment aliases. Only match complete known model IDs. */
-export function isKnownClaudeModelWithDeprecatedSampling(modelId: string): boolean {
-  const canonical = normalizeAnthropicModelName(modelId)
+export function getGatewayClaudeCapabilities(modelId: string) {
+  // Unity system services identify a native model, including regional and ZDR variants.
+  if (modelId.startsWith('system.ai.claude-')) {
+    const model = modelId.slice('system.ai.'.length);
+    return {
+      samplingParamsDeprecated: isSamplingParamsDeprecatedClaudeModel(model),
+      forcedToolChoiceUnsupported: isForcedToolChoiceUnsupportedClaudeModel(model),
+    };
+  }
+  // Only the fine-tune base identifies the model. Later fields are user-defined.
+  const model = /(?:^|\/)ft:([^:]+)(?::|$)/.exec(modelId)?.[1] ?? modelId;
+  const leaf = model.slice(model.lastIndexOf('/') + 1);
+  const canonical = normalizeAnthropicModelName(leaf)
     .replace(/-v\d+:\d+$/, '') // Bedrock revision
     .replace(/(?:[-@]\d{8}|-latest)$/, '') // dated snapshot or model alias
     .replace(/(\d)\.(\d)/, '$1-$2'); // OpenRouter uses dotted versions
-  return CLAUDE_MODEL_FAMILIES.some(
-    ({ match, samplingParamsDeprecated }) =>
-      samplingParamsDeprecated && match.exec(canonical)?.[0] === canonical,
-  );
+  return CLAUDE_MODEL_FAMILIES.find(({ match }) => match.exec(canonical)?.[0] === canonical);
 }
 
 /**
@@ -580,6 +579,16 @@ export function isSamplingParamsDeprecatedClaudeModel(
 /** Whether a Claude thinking config turns extended thinking on. */
 export function isClaudeThinkingEnabled(thinking: { type?: string } | undefined): boolean {
   return thinking?.type === 'enabled' || thinking?.type === 'adaptive';
+}
+
+/** Within one config scope, native `output_config` fields win over the aliases. */
+export function getOutputSettings(
+  config?: Pick<AnthropicMessageOptions, 'effort' | 'output_config' | 'output_format'>,
+) {
+  return {
+    format: config?.output_config?.format ?? config?.output_format,
+    effort: config?.output_config?.effort ?? config?.effort,
+  };
 }
 
 export interface ClaudeSamplingParams {
@@ -648,8 +657,8 @@ export function resolveClaudeSamplingParams(
 /**
  * Normalize a Claude thinking config for models that deprecate manual
  * budget-based thinking: an `enabled` budget converts to adaptive thinking
- * (preserving `display`), and `disabled` is omitted on always-on adaptive
- * thinking models (Fable 5 / Mythos 5), which reject it. `disabled` is also
+ * (preserving `display`), and `disabled` and `between_tools` are omitted on
+ * models that require adaptive thinking. `disabled` is also
  * omitted on effort-capped models (Opus 5, Sonnet 5.5) when `effort` is high
  * enough that turning thinking off would 400, and otherwise becomes
  * `between_tools` on models that use it in place of `disabled` (Sonnet 5.5).
@@ -676,23 +685,20 @@ export function normalizeClaudeThinkingConfig<
   ) {
     return { type: 'adaptive', ...(thinking.display ? { display: thinking.display } : {}) };
   }
-  if (thinking?.type === 'disabled') {
+  if (thinking?.type === 'disabled' || thinking?.type === 'between_tools') {
+    if (isAlwaysOnAdaptiveThinkingClaudeModel(modelId)) {
+      return undefined;
+    }
+    const betweenTools = isBetweenToolsLowestThinkingClaudeModel(modelId);
     if (
-      isAlwaysOnAdaptiveThinkingClaudeModel(modelId) ||
+      (thinking.type === 'disabled' || betweenTools) &&
       isDisabledThinkingRejectedAtEffort(modelId, effort)
     ) {
       return undefined;
     }
-    if (isBetweenToolsLowestThinkingClaudeModel(modelId)) {
+    if (thinking.type === 'disabled' && betweenTools) {
       return { type: 'between_tools' };
     }
-  }
-  if (
-    thinking?.type === 'between_tools' &&
-    isBetweenToolsLowestThinkingClaudeModel(modelId) &&
-    isDisabledThinkingRejectedAtEffort(modelId, effort)
-  ) {
-    return undefined;
   }
   return thinking;
 }
@@ -701,6 +707,8 @@ export function normalizeClaudeThinkingConfig<
 // the global endpoint (see isClaudeRegionalPremiumModel).
 export const CLAUDE_REGIONAL_ENDPOINT_PREMIUM = 1.1;
 const CLAUDE_US_INFERENCE_GEO_MULTIPLIER = 1.1;
+// Every model that offers fast mode bills it at twice its standard rates.
+const CLAUDE_FAST_MODE_MULTIPLIER = 2;
 const CLAUDE_46_OR_LATER_MODEL_PATTERN =
   /^claude-(?:(?:opus|sonnet)-4-(?:6|7|8)(?:-|$)|(?:fable|mythos|opus|sonnet|haiku)-5(?:-|$))/;
 
@@ -808,11 +816,18 @@ export function parseMessages(messages: string): {
 } {
   let parsed;
   try {
-    parsed = JSON.parse(messages);
+    // Accepts JSON and `- role:` YAML chat prompts, like other chat providers.
+    parsed = parseChatPrompt<unknown>(messages, undefined);
   } catch {
-    // Not JSON, parse as plain text below.
+    // Not JSON or a YAML chat, parse as plain text below.
   }
-  if (Array.isArray(parsed) && parsed.every((msg) => msg != null)) {
+  // Treat a JSON array as a conversation only when every entry is a message (or a thinking
+  // config); any other array is prompt data and is sent verbatim below.
+  if (
+    Array.isArray(parsed) &&
+    parsed.some((msg) => msg?.role) &&
+    parsed.every((msg) => msg?.role || msg?.thinking)
+  ) {
     const extractedMessages: Anthropic.MessageParam[] = [];
     const systemMessages = parsed.filter(
       (msg) => msg.role === 'system' || msg.role === 'developer',
@@ -877,58 +892,19 @@ export function parseMessages(messages: string): {
       thinking: parsed.find((msg) => msg.thinking)?.thinking,
     };
   }
-  const lines = messages
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line);
-  let system: Anthropic.TextBlockParam[] | undefined;
   let thinking: Anthropic.ThinkingConfigParam | undefined;
-  const extractedMessages: Anthropic.MessageParam[] = [];
-  let currentRole: 'user' | 'assistant' | null = null;
-  let currentContent: string[] = [];
-
-  const pushMessage = () => {
-    if (currentRole && currentContent.length > 0) {
-      extractedMessages.push({
-        role: currentRole,
-        content: [{ type: 'text', text: currentContent.join('\n') }],
-      });
-      currentContent = [];
-    }
-  };
-
-  for (const line of lines) {
-    if (line.startsWith('system:')) {
-      system = [{ type: 'text', text: line.slice(7).trim() }];
-    } else if (line.startsWith('thinking:')) {
+  const turns = parseRoleMessages(
+    messages,
+    (text): Anthropic.TextBlockParam => ({ type: 'text', text }),
+    (value) => {
       try {
-        thinking = JSON.parse(line.slice(9).trim());
+        thinking = JSON.parse(value);
       } catch {
-        // Invalid thinking config, ignore
+        // Ignore invalid thinking directives, keeping any earlier valid one.
       }
-    } else if (line.startsWith('user:') || line.startsWith('assistant:')) {
-      pushMessage();
-      currentRole = line.startsWith('user:') ? 'user' : 'assistant';
-      currentContent.push(line.slice(line.indexOf(':') + 1).trim());
-    } else if (currentRole) {
-      currentContent.push(line);
-    } else {
-      // If no role is set, assume it's a user message
-      currentRole = 'user';
-      currentContent.push(line);
-    }
-  }
-
-  pushMessage();
-
-  if (extractedMessages.length === 0 && !system) {
-    extractedMessages.push({
-      role: 'user',
-      content: [{ type: 'text', text: messages.trim() }],
-    });
-  }
-
-  return { system, extractedMessages, thinking };
+    },
+  );
+  return { ...turns, thinking };
 }
 
 /**
@@ -968,8 +944,11 @@ export function calculateAnthropicCost(
   cacheCreationTokens?: number,
   cacheCreation1hTokens?: number,
   reportedInferenceGeo?: string | null,
+  reportedSpeed?: string | null,
 ): number | undefined {
-  const pricingModelName = normalizeAnthropicModelName(modelName);
+  const normalizedModelName = normalizeAnthropicModelName(modelName);
+  // Foundry serves fast mode as separate `-fast` deployments of the same model.
+  const pricingModelName = normalizedModelName.replace(/-fast$/, '');
   const hasExplicitPricing =
     config.cost != null || config.inputCost != null || config.outputCost != null;
   const registeredModel =
@@ -979,33 +958,44 @@ export function calculateAnthropicCost(
       : undefined);
   const totalInputTokens =
     (promptTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheCreationTokens ?? 0);
-  const modelInfo =
-    registeredModel?.cost.longContext &&
-    totalInputTokens > registeredModel.cost.longContext.threshold
-      ? { ...registeredModel, cost: registeredModel.cost.longContext }
-      : registeredModel;
+  const rates = registeredModel?.cost;
+  const tier =
+    rates?.longContext && totalInputTokens > rates.longContext.threshold
+      ? rates.longContext
+      : rates;
   // A model name that normalizeAnthropicModelName rewrote carries a Bedrock
   // prefix. Bare and geo-prefixed Bedrock IDs bill at the regional premium;
   // only the `global.` endpoint bills at base rate.
   const usesRegionalBedrockPricing =
-    pricingModelName !== modelName && !modelName.startsWith('global.');
+    normalizedModelName !== modelName && !modelName.startsWith('global.');
   const effectiveConfig = usesRegionalBedrockPricing
     ? applyClaudeRegionalPremium(modelName, config)
     : config;
   // Apply the regional endpoint premium (if any) as a flat multiplier on the final cost, so it
   // composes with long-context and cache pricing rather than overriding either.
   const regionalPremiumMultiplier: number = effectiveConfig.regionalPremiumMultiplier ?? 1;
-  const inferenceGeo = reportedInferenceGeo ?? effectiveConfig?.extra_body?.inference_geo;
+  // The estimate for a model with no built-in price must itself be a usable cost.
+  const withPricingMultipliers = (cost: number | undefined): number | undefined => {
+    const total = cost == null ? cost : cost * regionalPremiumMultiplier;
+    return rates || isSafeCost(total) ? total : undefined;
+  };
+  // Fast mode and US-only inference scale the model's own rates, so an explicit `inputCost`
+  // or `outputCost` replaces only its own direction.
+  const usesFastMode = reportedSpeed
+    ? reportedSpeed === 'fast'
+    : pricingModelName !== normalizedModelName;
+  const inferenceGeo = reportedInferenceGeo ?? config.extra_body?.inference_geo;
   const usesUsInferenceGeo =
-    pricingModelName === modelName &&
+    normalizedModelName === modelName &&
     inferenceGeo === 'us' &&
-    CLAUDE_46_OR_LATER_MODEL_PATTERN.test(pricingModelName) &&
-    effectiveConfig.cost == null &&
-    effectiveConfig.inputCost == null &&
-    effectiveConfig.outputCost == null;
-  const inferenceGeoMultiplier = usesUsInferenceGeo ? CLAUDE_US_INFERENCE_GEO_MULTIPLIER : 1;
-  const withPricingMultipliers = (cost: number | undefined): number | undefined =>
-    cost == null ? cost : cost * regionalPremiumMultiplier * inferenceGeoMultiplier;
+    CLAUDE_46_OR_LATER_MODEL_PATTERN.test(pricingModelName);
+  const rateMultiplier =
+    (usesFastMode ? CLAUDE_FAST_MODE_MULTIPLIER : 1) *
+    (usesUsInferenceGeo ? CLAUDE_US_INFERENCE_GEO_MULTIPLIER : 1);
+  const modelInfo = tier && {
+    id: pricingModelName,
+    cost: { input: tier.input * rateMultiplier, output: tier.output * rateMultiplier },
+  };
 
   // An explicit flat `cost` (with no separate input/output rates) intentionally overrides
   // tier-specific and cache pricing, so it short-circuits straight to the base calculation.
@@ -1015,7 +1005,17 @@ export function calculateAnthropicCost(
     effectiveConfig.outputCost == null;
   const cacheRead = cacheReadTokens ?? 0;
   const cacheCreation = cacheCreationTokens ?? 0;
-  const cacheCreation1h = cacheCreation1hTokens ?? 0;
+  const inputCost = effectiveConfig.inputCost ?? effectiveConfig.cost ?? modelInfo?.cost.input;
+  const outputCost = effectiveConfig.outputCost ?? effectiveConfig.cost ?? modelInfo?.cost.output;
+
+  // A model with no built-in price is billed only from usable rates and token counts.
+  const counts = [promptTokens, completionTokens, cacheRead, cacheCreation];
+  const usable =
+    [inputCost, outputCost].every(isSafeCost) &&
+    [...counts, cacheCreation1hTokens ?? 0].every(isSafeTokenCount);
+  if (!rates && !usable) {
+    return undefined;
+  }
 
   // Haiku 5.5 tiers are selected above. Explicit input/output rates still take precedence,
   // and cache pricing is applied whenever cache tokens are present.
@@ -1023,15 +1023,14 @@ export function calculateAnthropicCost(
   // rejects `undefined` at runtime but does not narrow the type.
   if (
     !usesFlatCost &&
-    modelInfo &&
+    inputCost != null &&
+    outputCost != null &&
     (cacheRead || cacheCreation) &&
     typeof promptTokens !== 'undefined' &&
     typeof completionTokens !== 'undefined' &&
     Number.isFinite(promptTokens) &&
     Number.isFinite(completionTokens)
   ) {
-    const inputCost = effectiveConfig.inputCost ?? effectiveConfig.cost ?? modelInfo.cost.input;
-    const outputCost = effectiveConfig.outputCost ?? effectiveConfig.cost ?? modelInfo.cost.output;
     return withPricingMultipliers(
       calculateCacheInputCost(
         inputCost,
@@ -1039,7 +1038,7 @@ export function calculateAnthropicCost(
         cacheRead,
         cacheCreation,
         pricingModelName,
-        cacheCreation1h,
+        cacheCreation1hTokens,
       ) +
         completionTokens * outputCost,
     );
@@ -1056,23 +1055,37 @@ export function calculateAnthropicCost(
   );
 }
 
+// The wire API supports this stop reason even on older SDKs.
+export function claudeSchemaError(stopReason: string | null | undefined) {
+  return stopReason === 'schema_enforcement_failed'
+    ? 'Claude could not match the requested schema (schema_enforcement_failed).'
+    : undefined;
+}
+
 /**
- * Extract refusal details from the Anthropic stop_details field.
- * Returns a human-readable string if the response was refused, or undefined otherwise.
+ * Provider response fields for a Claude classifier refusal (`stop_reason: refusal`), or
+ * undefined otherwise. The optional stop_details add the category and explanation.
  */
-export function getRefusalDetails(data: Anthropic.Messages.Message): string | undefined {
-  if (data.stop_reason !== 'refusal' || !data.stop_details) {
+export function getRefusalDetails(data: {
+  stop_reason: string | null;
+  stop_details?: Anthropic.Messages.Message['stop_details'];
+}) {
+  if (data.stop_reason !== 'refusal') {
     return undefined;
   }
   const details = data.stop_details;
   const parts: string[] = ['Content refused by Anthropic safety filters'];
-  if (details.category) {
+  if (details?.category) {
     parts.push(`category: ${details.category}`);
   }
-  if (details.explanation) {
+  if (details?.explanation) {
     parts.push(`explanation: ${details.explanation}`);
   }
-  return parts.join(' — ');
+  return {
+    finishReason: 'content_filter',
+    isRefusal: true,
+    guardrails: { flagged: true, reason: parts.join(' — ') },
+  };
 }
 
 /**

@@ -24,18 +24,18 @@ const TabValue = {
 } as const;
 
 interface HttpAdvancedConfigurationProps {
+  getParentConfig?: () => object;
   selectedTarget: ProviderOptions;
   updateCustomTarget: (field: string, value: unknown) => void;
   defaultRequestTransform?: string;
-  onSessionTested?: (success: boolean) => void;
   isTargetConfigInvalid?: () => boolean;
 }
 
 const HttpAdvancedConfiguration: React.FC<HttpAdvancedConfigurationProps> = ({
+  getParentConfig,
   selectedTarget,
   defaultRequestTransform,
   updateCustomTarget,
-  onSessionTested,
   isTargetConfigInvalid,
 }: HttpAdvancedConfigurationProps) => {
   return (
@@ -57,13 +57,13 @@ const HttpAdvancedConfiguration: React.FC<HttpAdvancedConfigurationProps> = ({
               <SessionsTab
                 selectedTarget={selectedTarget}
                 updateCustomTarget={updateCustomTarget}
-                onTestComplete={onSessionTested}
                 isTargetConfigInvalid={isTargetConfigInvalid}
               />
             </TabsContent>
 
             <TabsContent value={TabValue.Authorization} className="mt-0">
               <AuthorizationTab
+                getParentConfig={getParentConfig}
                 selectedTarget={selectedTarget}
                 updateCustomTarget={updateCustomTarget}
               />

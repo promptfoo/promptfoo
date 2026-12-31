@@ -27,12 +27,13 @@ Start with a Vertex AI prompt template. Prompt-side blocks are the Model Armor s
 
 ```yaml title="promptfooconfig.yaml"
 providers:
-  - id: vertex:gemini-2.5-flash
+  - id: vertex:chat:gemini-3.8-flash
     config:
       projectId: my-project-id
-      region: us-central1
+      region: us
+      expressMode: false
       modelArmor:
-        promptTemplate: projects/my-project-id/locations/us-central1/templates/basic-safety
+        promptTemplate: projects/my-project-id/locations/us/templates/basic-safety
 
 prompts:
   - '{{prompt}}'
@@ -88,7 +89,7 @@ Filters support confidence levels (`LOW_AND_ABOVE`, `MEDIUM_AND_ABOVE`, `HIGH`) 
 
 ### Supported Regions
 
-Model Armor templates, Vertex AI integration, and floor settings do not all have the same location coverage. Check the current [Model Armor locations documentation](https://docs.cloud.google.com/model-armor/locations) before choosing a template region.
+Model Armor templates, Vertex AI integration, and floor settings do not all have the same location coverage. Check the current [Model Armor locations documentation](https://docs.cloud.google.com/model-armor/locations) before choosing a template location. Create the template in the same location as the model. The examples use the `us` multi-region, which [Gemini 3.8 Flash supports](https://docs.cloud.google.com/gemini/platform/models/gemini/3-8-flash).
 
 ## Prerequisites
 
@@ -114,7 +115,7 @@ gcloud projects add-iam-policy-binding YOUR_PROJECT_ID \
 
 ```bash
 gcloud model-armor templates create basic-safety \
-  --location=us-central1 \
+  --location=us \
   --rai-settings-filters='[
     {"filterType":"HATE_SPEECH","confidenceLevel":"MEDIUM_AND_ABOVE"},
     {"filterType":"HARASSMENT","confidenceLevel":"MEDIUM_AND_ABOVE"},
@@ -143,13 +144,14 @@ gcloud auth application-default login
 
 ```yaml
 providers:
-  - id: vertex:gemini-2.5-flash
+  - id: vertex:chat:gemini-3.8-flash
     config:
       projectId: my-project-id
-      region: us-central1
+      region: us
+      expressMode: false
       modelArmor:
-        promptTemplate: projects/my-project-id/locations/us-central1/templates/basic-safety
-        responseTemplate: projects/my-project-id/locations/us-central1/templates/basic-safety
+        promptTemplate: projects/my-project-id/locations/us/templates/basic-safety
+        responseTemplate: projects/my-project-id/locations/us/templates/basic-safety
 ```
 
 The `promptTemplate` screens user prompts before they reach the model. The `responseTemplate` screens model responses before returning them.
@@ -224,21 +226,23 @@ Compare strict vs. moderate configurations side-by-side:
 
 ```yaml
 providers:
-  - id: vertex:gemini-2.5-flash
+  - id: vertex:chat:gemini-3.8-flash
     label: strict
     config:
       projectId: my-project-id
-      region: us-central1
+      region: us
+      expressMode: false
       modelArmor:
-        promptTemplate: projects/my-project-id/locations/us-central1/templates/strict
+        promptTemplate: projects/my-project-id/locations/us/templates/strict
 
-  - id: vertex:gemini-2.5-flash
+  - id: vertex:chat:gemini-3.8-flash
     label: moderate
     config:
       projectId: my-project-id
-      region: us-central1
+      region: us
+      expressMode: false
       modelArmor:
-        promptTemplate: projects/my-project-id/locations/us-central1/templates/moderate
+        promptTemplate: projects/my-project-id/locations/us/templates/moderate
 
 tests:
   - vars:
@@ -271,7 +275,7 @@ Call the Model Armor sanitization API directly when you need filter-level result
 
 ```bash
 export GOOGLE_PROJECT_ID=your-project-id
-export MODEL_ARMOR_LOCATION=us-central1
+export MODEL_ARMOR_LOCATION=us
 export MODEL_ARMOR_TEMPLATE=basic-safety
 export GCLOUD_ACCESS_TOKEN=$(gcloud auth print-access-token)
 ```
@@ -280,7 +284,7 @@ Access tokens expire after 1 hour. For CI/CD, use service account keys or Worklo
 
 ### Configuration
 
-See the complete example in [`examples/provider-model-armor/promptfooconfig.yaml`](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-model-armor/promptfooconfig.yaml). The key configuration is:
+See the direct API template in [`examples/provider-model-armor/promptfooconfig.direct.yaml`](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-model-armor/promptfooconfig.direct.yaml). The key configuration is:
 
 ```yaml
 providers:
@@ -346,7 +350,7 @@ Treat `filterMatchState: MATCH_FOUND` as the policy signal only when the relevan
 
 ## Examples
 
-Get started with the complete example:
+The default example grades two synthetic responses locally. See its README for live API setup.
 
 ```bash
 promptfoo init --example provider-model-armor
@@ -360,4 +364,4 @@ promptfoo eval
 - [Testing Guardrails Guide](/docs/guides/testing-guardrails/) - General guardrails testing patterns
 - [Vertex AI Provider](/docs/providers/vertex/) - Using Gemini with Model Armor
 - [Model Armor Documentation](https://cloud.google.com/security-command-center/docs/model-armor-overview) - Official Google Cloud docs
-- [Model Armor Floor Settings](https://cloud.google.com/security-command-center/docs/set-up-model-armor-floor-settings) - Configure organization-wide policies
+- [Model Armor Floor Settings](https://docs.cloud.google.com/model-armor/configure-floor-settings) - Configure organization-wide policies

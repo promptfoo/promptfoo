@@ -22,7 +22,7 @@ cd integration-crewai
 This example requires the following:
 
 1. **Python 3.10–3.13**
-2. **Node.js >=22.22.0 (Node.js 24 LTS recommended)**
+2. A [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support)
 3. **Provider credentials** - The default model requires a valid OpenAI API key
 
 ## Environment Setup
@@ -86,7 +86,7 @@ environment's Python executable.
 - `agent.py`: Contains the CrewAI agent setup and promptfoo provider interface
 - `promptfooconfig.yaml`: Configures prompts, providers, and tests for evaluation
 
-Set `providers[0].config.model` to a CrewAI model ID such as `openai/gpt-4.1`.
+Set `providers[0].config.model` to a CrewAI model ID such as `openai/gpt-5.4-mini`.
 The provider passes it to `LLM(model=...)` through the agent's `llm` field. CrewAI
 uses a slash between provider and model names.
 CrewAI resolves credentials for the selected provider. If you choose another

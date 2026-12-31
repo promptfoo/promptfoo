@@ -14,52 +14,17 @@ import * as path from 'path';
 import { Server as SocketIOServer } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spoofedNodeVersionEnv } from '../util/utils';
+import {
+  CONFIGS_DIR,
+  checkBuiltCli,
+  ENTRYPOINT_PATH,
+  ROOT_DIR,
+  runCli,
+  setupOutputDir,
+} from './runCli';
 
-// Path to the built CLI binaries
-const CLI_PATH = path.resolve(__dirname, '../../dist/src/main.js');
-const ENTRYPOINT_PATH = path.resolve(__dirname, '../../dist/src/entrypoint.js');
-const ROOT_DIR = path.resolve(__dirname, '../..');
-
-/**
- * Helper to run the CLI and capture output
- */
-function runCli(
-  args: string[],
-  options: { cwd?: string; expectError?: boolean; env?: NodeJS.ProcessEnv } = {},
-): { stdout: string; stderr: string; exitCode: number } {
-  const result = spawnSync('node', [CLI_PATH, ...args], {
-    cwd: options.cwd || ROOT_DIR,
-    encoding: 'utf-8',
-    env: { ...process.env, ...options.env, NO_COLOR: '1' },
-    timeout: 30000,
-  });
-
-  return {
-    stdout: result.stdout || '',
-    stderr: result.stderr || '',
-    exitCode: result.status ?? 1,
-  };
-}
-
-/**
- * Helper to run the CLI via entrypoint.js (the actual bin entry)
- */
-function runEntrypoint(
-  args: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv; nodeExecutable?: string } = {},
-): { stdout: string; stderr: string; exitCode: number } {
-  const result = spawnSync(options.nodeExecutable ?? process.execPath, [ENTRYPOINT_PATH, ...args], {
-    cwd: options.cwd || ROOT_DIR,
-    encoding: 'utf-8',
-    env: { ...process.env, ...options.env, NO_COLOR: '1' },
-    timeout: 30000,
-  });
-
-  return {
-    stdout: result.stdout || '',
-    stderr: result.stderr || '',
-    exitCode: result.status ?? 1,
-  };
+function runEntrypoint(args: string[], options?: Parameters<typeof runCli>[1]) {
+  return runCli(args, { ...options, entrypoint: true });
 }
 
 /**
@@ -69,7 +34,7 @@ function runEntrypoint(
  */
 const CI_NODE_EXECUTABLE_VARS: Record<string, string> = {
   'v20.20.0': 'PROMPTFOO_NODE20_BIN',
-  'v22.22.0': 'PROMPTFOO_MIN_NODE_BIN',
+  'v22.22.2': 'PROMPTFOO_MIN_NODE_BIN',
 };
 
 function runEntrypointWithNodeVersion(version: string) {
@@ -158,9 +123,7 @@ function runGit(args: string[], cwd: string): void {
 describe('CLI Smoke Tests', () => {
   beforeAll(() => {
     // Verify the built binaries exist
-    if (!fs.existsSync(CLI_PATH)) {
-      throw new Error(`Built CLI not found at ${CLI_PATH}. Run 'npm run build' first.`);
-    }
+    checkBuiltCli();
     if (!fs.existsSync(ENTRYPOINT_PATH)) {
       throw new Error(
         `Built entrypoint not found at ${ENTRYPOINT_PATH}. Run 'npm run build' first.`,
@@ -218,20 +181,7 @@ describe('CLI Smoke Tests', () => {
   });
 
   describe('1.2 Init Command', () => {
-    let tempDir: string;
-
-    beforeAll(() => {
-      // Create a temp directory for init tests
-      tempDir = path.join(ROOT_DIR, 'test/smoke/.temp-init-test');
-      fs.mkdirSync(tempDir, { recursive: true });
-    });
-
-    afterAll(() => {
-      // Clean up temp directory
-      if (fs.existsSync(tempDir)) {
-        fs.rmSync(tempDir, { recursive: true, force: true });
-      }
-    });
+    const tempDir = setupOutputDir();
 
     it('1.2.1 - init --no-interactive creates config file', () => {
       const initDir = path.join(tempDir, 'init-test');
@@ -249,10 +199,8 @@ describe('CLI Smoke Tests', () => {
   });
 
   describe('1.3 Validate Command', () => {
-    const fixturesDir = path.join(__dirname, 'fixtures/configs');
-
     it('1.3.1 - validates a correct config file', () => {
-      const { stdout, exitCode } = runCli(['validate', '-c', path.join(fixturesDir, 'basic.yaml')]);
+      const { stdout, exitCode } = runCli(['validate', '-c', path.join(CONFIGS_DIR, 'basic.yaml')]);
 
       expect(exitCode).toBe(0);
       expect(stdout.toLowerCase()).toContain('valid');
@@ -262,7 +210,7 @@ describe('CLI Smoke Tests', () => {
       const { stdout, stderr, exitCode } = runCli([
         'validate',
         '-c',
-        path.join(fixturesDir, 'invalid.yaml'),
+        path.join(CONFIGS_DIR, 'invalid.yaml'),
       ]);
 
       expect(exitCode).toBe(1);
@@ -339,20 +287,20 @@ describe('CLI Smoke Tests', () => {
       expect(entrypointResult.stdout.trim()).toBe(mainResult.stdout.trim());
     });
 
-    it.each(['v20.20.0', 'v22.21.9'])(
+    it.each(['v20.20.0', 'v22.22.1', 'v23.0.0', 'v24.14.9', 'v25.0.0'])(
       '1.7.5 - shipped runtime guard rejects unsupported Node.js %s',
       (version) => {
         const { stderr, exitCode } = runEntrypointWithNodeVersion(version);
 
         expect(exitCode).toBe(1);
         expect(stderr).toContain(`Detected: ${version}`);
-        expect(stderr).toContain('Required: >=22.22.0');
+        expect(stderr).toContain('Required: ^22.22.2 || ^24.15.0 || >=26');
         expect(stderr).toContain('Install a supported Node.js version and try again.');
       },
     );
 
     it('1.7.6 - shipped runtime guard accepts the minimum supported Node.js version', () => {
-      const { stdout, exitCode } = runEntrypointWithNodeVersion('v22.22.0');
+      const { stdout, exitCode } = runEntrypointWithNodeVersion('v22.22.2');
 
       expect(exitCode).toBe(0);
       expect(stdout).toMatch(/\d+\.\d+\.\d+(-[\w.]+)?/);

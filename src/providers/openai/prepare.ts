@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import { maybeLoadFromExternalFile, maybeLoadToolsFromExternalFile } from '../../util/file';
 import { renderVarsInObject } from '../../util/render';
+import { parseResponsesPrompt } from '../responses/input';
 import { waitForPromiseWithAbort } from '../shared';
+import { OpenAiChatOnlyRequestError } from './routing';
 
-import type { VarValue } from '../../types/shared';
+import type { CallApiContextParams, VarValue } from '../../types/index';
 
 // Loaded API fragments stay open for compatible endpoints. Validate the structure
 // consumed locally without stripping vendor fields or imposing the SDK's model list.
@@ -29,6 +31,19 @@ const Tools = z.array(z.looseObject({ type: z.string() }));
 
 export type PreparedOpenAiResponseFormat = z.output<typeof ResponseFormat>;
 
+/** Chat applies these provider settings after passthrough, including explicit store: false. */
+export function getChatRequestAttributes(config: {
+  user?: string;
+  metadata?: Record<string, string>;
+  store?: boolean;
+}) {
+  return {
+    ...(config.user && { user: config.user }),
+    ...(config.metadata && { metadata: config.metadata }),
+    ...(config.store !== undefined && { store: config.store }),
+  };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -36,14 +51,75 @@ function isFileReference(value: unknown): value is string {
   return typeof value === 'string' && value.startsWith('file://');
 }
 
+/** Translate tool history carried in a Chat message into individual Responses input items. */
+function expandChatToolHistory(message: unknown, customCalls: Set<string>): unknown[] {
+  if (!isRecord(message) || (message.type !== undefined && message.type !== 'message')) {
+    return [message];
+  }
+  if (message.role === 'tool' && typeof message.tool_call_id === 'string') {
+    const type = customCalls.has(message.tool_call_id)
+      ? 'custom_tool_call_output'
+      : 'function_call_output';
+    return [{ type, call_id: message.tool_call_id, output: message.content }];
+  }
+  if (
+    message.role === 'function' ||
+    ['function_call', 'name', 'audio', 'refusal'].some((key) => key in message)
+  ) {
+    throw new OpenAiChatOnlyRequestError();
+  }
+  if (message.role !== 'assistant' || !Array.isArray(message.tool_calls)) {
+    return [message];
+  }
+  const { tool_calls, ...rest } = message;
+  const items: unknown[] = message.content ? [rest] : [];
+  for (const call of tool_calls) {
+    if (!isRecord(call) || typeof call.id !== 'string') {
+      throw new Error('Expected a tool call with an id.');
+    }
+    if (call.type === 'custom' && isRecord(call.custom)) {
+      customCalls.add(call.id);
+      items.push({
+        type: 'custom_tool_call',
+        call_id: call.id,
+        name: call.custom.name,
+        input: call.custom.input,
+      });
+    } else if (call.type === 'function' && isRecord(call.function)) {
+      items.push({
+        type: 'function_call',
+        call_id: call.id,
+        name: call.function.name,
+        arguments: call.function.arguments,
+      });
+    } else {
+      throw new OpenAiChatOnlyRequestError();
+    }
+  }
+  return items;
+}
+
+export function prepareOpenAiResponsesInput(prompt: string, preserveChatDefaults: boolean) {
+  const input = parseResponsesPrompt(prompt, preserveChatDefaults);
+  if (!preserveChatDefaults || typeof input === 'string') {
+    return input;
+  }
+  const customCalls = new Set<string>();
+  return input.flatMap((message) => expandChatToolHistory(message, customCalls));
+}
+
+function loadDefinition(reference: string, vars: Record<string, VarValue>) {
+  const loaded: unknown = maybeLoadFromExternalFile(reference, undefined, {
+    skipPathRendering: true,
+  });
+  // A script reference can be returned verbatim. Only fresh definitions get a render pass.
+  return typeof loaded === 'object' ? renderVarsInObject(loaded, vars) : loaded;
+}
+
 /** Render authored values once. Loaded files are new authored input, not rendered output. */
 function loadAndRender(value: unknown, vars: Record<string, VarValue>) {
-  if (isFileReference(value)) {
-    const reference = renderVarsInObject(value, vars);
-    const loaded: unknown = maybeLoadFromExternalFile(reference);
-    return renderVarsInObject(loaded, vars);
-  }
-  return renderVarsInObject(value, vars);
+  const rendered = renderVarsInObject(value, vars);
+  return isFileReference(rendered) ? loadDefinition(rendered, vars) : rendered;
 }
 
 export function prepareOpenAiResponseFormat(value: unknown, vars: Record<string, VarValue> = {}) {
@@ -54,11 +130,8 @@ export function prepareOpenAiResponseFormat(value: unknown, vars: Record<string,
   if (isRecord(loaded) && loaded.type === 'json_schema') {
     const nested = isRecord(loaded.json_schema) ? loaded.json_schema : undefined;
     const schema = loaded.schema ?? nested?.schema;
-    // The format's single pass already rendered the path. Only render the newly
-    // loaded document here; inline schema values must never be rendered twice.
     if (isFileReference(schema)) {
-      const document: unknown = maybeLoadFromExternalFile(schema);
-      const resolved = renderVarsInObject(document, vars);
+      const resolved = loadDefinition(schema, vars);
       return ResponseFormat.parse(
         loaded.schema === undefined
           ? { ...loaded, json_schema: { ...nested, schema: resolved } }
@@ -67,6 +140,23 @@ export function prepareOpenAiResponseFormat(value: unknown, vars: Record<string,
     }
   }
   return ResponseFormat.parse(loaded);
+}
+
+export function getResponsesTextFormat(
+  format: PreparedOpenAiResponseFormat | undefined,
+  fromChat = false,
+) {
+  if (format?.type !== 'json_schema') {
+    return { type: format?.type === 'json_object' ? 'json_object' : 'text' };
+  }
+  const nested = format.json_schema;
+  return {
+    type: 'json_schema',
+    name: nested?.name || format.name || 'response_schema',
+    schema: format.schema || nested?.schema,
+    strict: fromChat && nested ? (nested.strict ?? false) : true,
+    ...(fromChat && nested?.description !== undefined && { description: nested.description }),
+  };
 }
 
 export function prepareOpenAiFunctions(value: unknown, vars: Record<string, VarValue> = {}) {
@@ -82,23 +172,21 @@ async function loadToolDefinitions(
   vars: Record<string, VarValue>,
   abortSignal?: AbortSignal,
 ): Promise<unknown> {
-  if (isFileReference(value)) {
-    const reference = renderVarsInObject(value, vars);
-    // The reference was rendered above. The loader must not render its output;
-    // this pass belongs only to the fresh definitions returned by the file.
-    const loaded: unknown = await waitForPromiseWithAbort(
-      maybeLoadToolsFromExternalFile(reference, undefined, abortSignal),
-      abortSignal,
-    );
-    return renderVarsInObject(loaded, vars);
-  }
   if (Array.isArray(value)) {
     const loaded = await Promise.all(
       value.map((entry) => loadToolDefinitions(entry, vars, abortSignal)),
     );
     return loaded.every(Array.isArray) ? loaded.flat() : loaded;
   }
-  return renderVarsInObject(value, vars);
+  if (!isFileReference(value)) {
+    return value;
+  }
+  // Treat the rendered path as data. Only the fresh file definitions get a render pass.
+  const loaded: unknown = await waitForPromiseWithAbort(
+    maybeLoadToolsFromExternalFile(value, undefined, abortSignal, { skipPathRendering: true }),
+    abortSignal,
+  );
+  return renderVarsInObject(loaded, vars);
 }
 
 export async function prepareOpenAiTools(
@@ -110,8 +198,13 @@ export async function prepareOpenAiTools(
     return undefined;
   }
   abortSignal?.throwIfAborted();
-  const loaded = await loadToolDefinitions(value, vars, abortSignal);
+  const rendered = renderVarsInObject(value, vars);
+  const loaded = await loadToolDefinitions(rendered, vars, abortSignal);
   return loaded == null ? undefined : Tools.parse(loaded);
+}
+
+export function prepareOpenAiReasoningEffort(value: unknown, vars: Record<string, VarValue> = {}) {
+  return renderVarsInObject(value, vars);
 }
 
 export function prepareOpenAiReasoning(value: unknown, vars: Record<string, VarValue> = {}) {
@@ -124,4 +217,26 @@ export function isOpenAiJsonSchemaFormat(value: unknown): boolean {
   return (
     value !== null && typeof value === 'object' && 'type' in value && value.type === 'json_schema'
   );
+}
+
+/** Resolve fallback routing in the request and list the candidate model IDs. */
+export function prepareRouterModels(
+  body: Record<string, unknown>,
+  system: string,
+  config: object,
+  context?: CallApiContextParams,
+): unknown[] {
+  if (system !== 'openrouter' && system !== 'orcarouter') {
+    return [body.model];
+  }
+  const routing = config as { models?: unknown; route?: unknown };
+  // Prompt settings win. OpenRouter favors passthrough over provider routing.
+  const [first, second] = system === 'openrouter' ? [body, routing] : [routing, body];
+  for (const key of ['models', 'route'] as const) {
+    const value = context?.prompt?.config?.[key] ?? first[key] ?? second[key];
+    if (value !== undefined) {
+      body[key] = renderVarsInObject(value, context?.vars);
+    }
+  }
+  return Array.isArray(body.models) ? [body.model, ...body.models] : [body.model];
 }

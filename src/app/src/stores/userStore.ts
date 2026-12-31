@@ -3,6 +3,7 @@ import { create } from 'zustand';
 
 interface UserState {
   email: string | null;
+  telemetryEnabled: boolean;
   userId: string | null;
   isLoading: boolean;
   authVersion: number;
@@ -16,6 +17,7 @@ interface UserState {
 
 export const useUserStore = create<UserState>((set, getState) => ({
   email: null,
+  telemetryEnabled: false,
   userId: null,
   isLoading: true,
   authVersion: 0,
@@ -31,7 +33,11 @@ export const useUserStore = create<UserState>((set, getState) => ({
       const response = await callApi('/user/email', { cache: 'no-store' });
       if (response.ok) {
         const data = await response.json();
-        set({ email: data.email, isLoading: false });
+        // A remote eval API cannot opt the local UI into telemetry.
+        const telemetryEnabled =
+          data.telemetryEnabled === true &&
+          (import.meta.env.DEV || response.url.startsWith(`${window.location.origin}/`));
+        set({ email: data.email, telemetryEnabled, isLoading: false });
       } else {
         throw new Error('Failed to fetch user email');
       }
