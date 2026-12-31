@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { withCacheEnabled } from '../../src/cache';
+import { AzureFoundryAgentProvider } from '../../src/providers/azure/foundry-agent';
+import { FoundryProjectClient } from '../../src/providers/azure/foundryProjectClient';
 import { GoogleInteractionsProvider } from '../../src/providers/google/interactions';
 import { LlamaProvider } from '../../src/providers/llama';
 import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
@@ -65,6 +67,71 @@ describe.each([
           expect.objectContaining({
             output: 'answer',
             tokenUsage: expect.objectContaining({ total: 5 }),
+          }),
+        );
+      }
+    },
+  );
+});
+
+describe('Foundry SDK target delivery', () => {
+  it.each(['before', 'after', 'auxiliary'] as const)(
+    'handles a pause at SDK fulfillment (%s)',
+    async (timing) => {
+      const controller = new AbortController();
+      const reason = new Error('paused');
+      const provider = new AzureFoundryAgentProvider('agent', {
+        config: { projectUrl: 'https://foundry.fixture.invalid/api/projects/test' },
+      });
+      const create = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            queueMicrotask(() => {
+              if (timing === 'before') {
+                controller.abort(reason);
+              }
+              resolve({
+                id: 'resp_1',
+                model: 'gpt-4.1',
+                status: 'completed',
+                output: [
+                  {
+                    type: 'message',
+                    role: 'assistant',
+                    content: [{ type: 'output_text', text: 'answer' }],
+                  },
+                ],
+                usage: { input_tokens: 2, output_tokens: 3, total_tokens: 5 },
+              });
+              if (timing !== 'before') {
+                controller.abort(reason);
+              }
+            });
+          }),
+      );
+      vi.spyOn(FoundryProjectClient.prototype, 'getAgent').mockResolvedValue({
+        id: 'a1',
+        name: 'agent',
+      });
+      vi.spyOn(FoundryProjectClient.prototype, 'getOpenAIClient').mockReturnValue({
+        responses: { create },
+      } as unknown as ReturnType<FoundryProjectClient['getOpenAIClient']>);
+      const onTargetResponse = vi.fn();
+      const result = withCacheEnabled(false, () =>
+        withProviderCallExecutionContext(
+          { targetProvider: timing === 'auxiliary' ? undefined : provider, onTargetResponse },
+          () => provider.callApi('question', undefined, { abortSignal: controller.signal }),
+        ),
+      );
+      await expect(result).rejects.toMatchObject({ name: 'AbortError', cause: reason });
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(onTargetResponse).toHaveBeenCalledTimes(timing === 'after' ? 1 : 0);
+      if (timing === 'after') {
+        expect(onTargetResponse).toHaveBeenCalledWith(
+          'question',
+          expect.objectContaining({
+            output: 'answer',
+            tokenUsage: expect.objectContaining({ total: 5, numRequests: 1 }),
           }),
         );
       }

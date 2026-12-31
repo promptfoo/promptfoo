@@ -122,6 +122,26 @@ async function waitWithAbort<T>(
   }
 }
 
+/** Let an already delivered target finish local accounting before propagating a pause. */
+async function waitForTargetResponse<T>(
+  request: () => PromiseLike<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  throwIfAborted(signal);
+  let onAbort: () => void;
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      // Compare cancellation with the SDK's own fulfillment reaction, before any
+      // promise adoption or post-await abort check can reverse their order.
+      onAbort = () => queueMicrotask(() => reject(createAbortError(signal)));
+      signal.addEventListener('abort', onAbort, { once: true });
+      request().then(resolve, reject);
+    });
+  } finally {
+    signal.removeEventListener('abort', onAbort!);
+  }
+}
+
 function hashFoundryAgentCacheValue(value: unknown): string {
   const serialized = typeof value === 'string' ? value : JSON.stringify(value);
   return createHmac('sha256', 'promptfoo:azure-foundry-agent:cache-key:v2')
@@ -788,6 +808,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
     options: FoundryResponseCreateOptions,
     maxRetries: number | undefined,
     onRetry: () => void,
+    retainDeliveredTarget: boolean,
     signal?: AbortSignal,
   ): Promise<FoundryResponse> {
     const retrySignal = signal ?? new AbortController().signal;
@@ -819,7 +840,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
       );
       let retryDelay: number;
       try {
-        return await waitWithAbort(() => {
+        const request = () => {
           if (attempt > 0) {
             onRetry();
           }
@@ -827,7 +848,13 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
             ...options,
             signal: attemptSignal,
           });
-        }, attemptSignal);
+        };
+        if (retainDeliveredTarget && signal) {
+          const response = await waitForTargetResponse(request, attemptSignal);
+          throwIfAborted(controller.signal);
+          return response;
+        }
+        return await waitWithAbort(request, attemptSignal);
       } catch (error) {
         throwIfAborted(signal);
         if (controller.signal.aborted) {
@@ -1299,6 +1326,7 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
               usageComplete = false;
               costComplete = false;
             },
+            Boolean(onCompletedTarget),
             abortSignal,
           );
           const responseUsage = this.getResponseTokenUsage(response);
