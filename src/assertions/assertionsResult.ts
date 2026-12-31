@@ -211,6 +211,19 @@ function normalizeWeightedScore(totalScore: number, totalWeight: number): number
   return totalWeight > 0 ? totalScore / totalWeight : 0;
 }
 
+// Nested diagnostics supplied by a grader are not flattened again. Mark their
+// parent so replay won't mistake an identical sibling for a legacy child copy.
+function markMeasurementParent(result: GradingResult): GradingResult {
+  if (
+    result?.componentResults?.length &&
+    result.metadata?.measurementOnly === undefined &&
+    (result.assertion?.weight === 0 || result.metadata?.assertionSet?.weight === 0)
+  ) {
+    return { ...result, metadata: { ...result.metadata, measurementOnly: true } };
+  }
+  return result;
+}
+
 export class AssertionsResult {
   static noAssertsResult(): GradingResult {
     return {
@@ -266,8 +279,11 @@ export class AssertionsResult {
     // A JS assertion can return a different assertion's grade. Keep the weight
     // applied here without changing the original assertion or its named metrics.
     this.componentResults[index] =
-      weight === 0
-        ? { ...result, metadata: { ...result.metadata, measurementOnly: true } }
+      weight === 0 ||
+      result.assertion?.weight === 0 ||
+      result.metadata?.measurementOnly === true ||
+      result.metadata?.assertionSet?.weight === 0
+        ? { ...result, metadata: { ...result.metadata, measurementOnly: weight === 0 } }
         : result;
 
     const isRedteamGuardrail =
@@ -348,7 +364,7 @@ export class AssertionsResult {
         return [
           result,
           ...result.componentResults.map((subResult) => ({
-            ...subResult,
+            ...markMeasurementParent(subResult),
             assertion: subResult.assertion || result.assertion,
             ...(result.metadata?.measurementOnly && {
               metadata: { ...subResult.metadata, measurementOnly: true },
@@ -418,6 +434,9 @@ export class AssertionsResult {
         this.result = {
           ...this.result,
           ...scoringResult,
+          ...(scoringResult.componentResults && {
+            componentResults: scoringResult.componentResults.map(markMeasurementParent),
+          }),
           tokensUsed: mergeScoringTokenUsage(this.result.tokensUsed, scoringResult),
           ...((this.result.metadata || scoringResult.metadata) && {
             metadata: mergeScoringMetadata(

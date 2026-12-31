@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { SELECT_BEST_PROMPT } from '../prompts/index';
 import { getDefaultProviders } from '../providers/defaults';
 import invariant from '../util/invariant';
@@ -144,27 +146,39 @@ export async function selectMaxScore(
     let totalWeight = 0;
     let componentCount = 0;
 
-    // Older saved rows only identify the top-level parent. Its flattened copies
-    // are contiguous. Nested diagnostics within a copy do not start a new group.
-    let groupEnd = -1;
-    let legacyMeasurement = false;
+    let lastMeasuredChild = -1;
     componentResults.forEach((component, index) => {
-      const { assertion } = component;
-      if (index > groupEnd) {
-        groupEnd = index + (component.componentResults?.length ?? 0);
-        legacyMeasurement =
-          !component.metadata?.measurementOnly &&
-          (assertion?.weight === 0 || component.metadata?.assertionSet?.weight === 0);
+      if (!component) {
+        return;
+      }
+      const { assertion, metadata, componentResults: children } = component;
+      const measurementOnly =
+        metadata?.measurementOnly ??
+        (assertion?.weight === 0 || metadata?.assertionSet?.weight === 0);
+
+      // Old saved rows lack the effective weight. Only skip verified flattened
+      // copies, as a custom scorer can return a parent without its children.
+      if (
+        measurementOnly &&
+        metadata?.measurementOnly === undefined &&
+        index > lastMeasuredChild &&
+        children?.length &&
+        children.every(
+          (child, offset) =>
+            child &&
+            isDeepStrictEqual(
+              componentResults[index + offset + 1],
+              child.assertion || !assertion ? child : { ...child, assertion },
+            ),
+        )
+      ) {
+        lastMeasuredChild = index + children.length;
       }
       if (!assertion || assertion.type === 'max-score' || assertion.type === 'select-best') {
         return;
       }
       componentCount++;
-      if (
-        legacyMeasurement ||
-        assertion.weight === 0 ||
-        component.metadata?.measurementOnly === true
-      ) {
+      if (measurementOnly || index <= lastMeasuredChild) {
         return;
       }
       const weight = options.weights[assertion.type] ?? 1;

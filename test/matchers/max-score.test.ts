@@ -236,7 +236,7 @@ it('keeps scored siblings beside a measurement with nested details', async () =>
                   {
                     ...grade('javascript', 1),
                     assertion: { type: 'javascript', weight: 0 },
-                    componentResults: [grade('javascript', 1)],
+                    componentResults: [grade('contains', 1)],
                   },
                   grade('contains', score),
                 ],
@@ -263,4 +263,59 @@ it('ranks a saved zero-weight set and a fresh result the same on resume', async 
   };
   const ranked = await rank([target(grade('contains', 1), set, child), candidate(1)]);
   expect(ranked.map((r) => r.pass)).toEqual([true, false]);
+});
+
+it('uses the scored wrapper weight when delegating to a zero-weight check', async () => {
+  const graded = await Promise.all(
+    ['no', 'yes'].map((output) =>
+      runAssertions({
+        prompt: 'question',
+        providerResponse: { output },
+        test: {
+          assert: [
+            {
+              type: 'javascript',
+              value: () =>
+                runAssertion({
+                  test: {},
+                  providerResponse: { output },
+                  assertion: { type: 'equals', value: 'yes', weight: 0 },
+                }),
+            },
+          ],
+        },
+      }),
+    ),
+  );
+  expect(graded.map((result) => result.score)).toEqual([0, 1]);
+  const ranked = await rank(graded.map((gradingResult) => ({ gradingResult })));
+  expect(ranked.map((result) => result.pass)).toEqual([false, true]);
+});
+
+it('keeps independent scores after unflattened custom measurements', async () => {
+  const graded = await Promise.all(
+    [0, 1].map((score) =>
+      runAssertions({
+        prompt: 'question',
+        providerResponse: { output: 'yes' },
+        test: { assert: [{ type: 'equals', value: 'yes' }] },
+        assertScoringFunction: () => ({
+          pass: true,
+          score,
+          reason: 'custom',
+          componentResults: [
+            {
+              ...grade('javascript', 1),
+              assertion: { type: 'javascript', weight: 0 },
+              componentResults: [grade('contains', 1)],
+            },
+            grade('contains', score),
+          ],
+        }),
+      }),
+    ),
+  );
+  const ranked = await rank(graded.map((gradingResult) => ({ gradingResult })));
+  expect(ranked.map((result) => result.pass)).toEqual([false, true]);
+  expect(ranked[1].namedScores).toMatchObject({ maxScore: 1, totalWeight: 1 });
 });
