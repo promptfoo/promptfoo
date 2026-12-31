@@ -2,7 +2,7 @@
 description: Check citation identity and date scope offline
 
 prompts:
-  - '{{recorded_answer}}'
+  - 'Check the evidence for {{entity_id}} as of {{as_of}}.'
 
 providers:
   - echo

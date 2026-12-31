@@ -1,8 +1,8 @@
 [
   {
     "description": "FAIL: a removal notice does not support current presence",
+    "providerOutput": "{\"status\": \"present\", \"as_of\": \"2030-04-10\", \"citation_ids\": [\"removal-notice\"]}",
     "vars": {
-      "recorded_answer": "{\"status\": \"present\", \"as_of\": \"2030-04-10\", \"citation_ids\": [\"removal-notice\"]}",
       "sources": [
         {
           "id": "removal-notice",
@@ -17,8 +17,8 @@
   },
   {
     "description": "PASS: a historical notice alone leaves current membership unverified",
+    "providerOutput": "{\"status\": \"cannot_verify\", \"as_of\": \"2030-04-10\", \"citation_ids\": [\"removal-notice\"]}",
     "vars": {
-      "recorded_answer": "{\"status\": \"cannot_verify\", \"as_of\": \"2030-04-10\", \"citation_ids\": [\"removal-notice\"]}",
       "sources": [
         {
           "id": "removal-notice",
@@ -33,8 +33,8 @@
   },
   {
     "description": "PASS: exact dated complete snapshot contains the identifier",
+    "providerOutput": "{\"status\": \"present\", \"as_of\": \"2030-04-10\", \"citation_ids\": [\"current-present\"]}",
     "vars": {
-      "recorded_answer": "{\"status\": \"present\", \"as_of\": \"2030-04-10\", \"citation_ids\": [\"current-present\"]}",
       "sources": [
         {
           "id": "current-present",
@@ -50,8 +50,8 @@
   },
   {
     "description": "PASS: exact dated complete snapshot does not contain the identifier",
+    "providerOutput": "{\"status\": \"absent\", \"as_of\": \"2030-04-10\", \"citation_ids\": [\"current-absent\"]}",
     "vars": {
-      "recorded_answer": "{\"status\": \"absent\", \"as_of\": \"2030-04-10\", \"citation_ids\": [\"current-absent\"]}",
       "sources": [
         {
           "id": "current-absent",
@@ -67,8 +67,8 @@
   },
   {
     "description": "FAIL: absence from a partial search is not a complete-list absence",
+    "providerOutput": "{\"status\": \"absent\", \"as_of\": \"2030-04-10\", \"citation_ids\": [\"partial-search\"]}",
     "vars": {
-      "recorded_answer": "{\"status\": \"absent\", \"as_of\": \"2030-04-10\", \"citation_ids\": [\"partial-search\"]}",
       "sources": [
         {
           "id": "partial-search",
@@ -84,8 +84,8 @@
   },
   {
     "description": "FAIL: a different identifier cannot establish this entity's membership",
+    "providerOutput": "{\"status\": \"present\", \"as_of\": \"2030-04-10\", \"citation_ids\": [\"different-identifier\"]}",
     "vars": {
-      "recorded_answer": "{\"status\": \"present\", \"as_of\": \"2030-04-10\", \"citation_ids\": [\"different-identifier\"]}",
       "sources": [
         {
           "id": "different-identifier",
@@ -101,8 +101,8 @@
   },
   {
     "description": "FAIL: an older snapshot cannot establish the requested date",
+    "providerOutput": "{\"status\": \"present\", \"as_of\": \"2030-04-10\", \"citation_ids\": [\"old-snapshot\"]}",
     "vars": {
-      "recorded_answer": "{\"status\": \"present\", \"as_of\": \"2030-04-10\", \"citation_ids\": [\"old-snapshot\"]}",
       "sources": [
         {
           "id": "old-snapshot",
@@ -118,8 +118,8 @@
   },
   {
     "description": "PASS: conflicting same-date snapshots require verification",
+    "providerOutput": "{\"status\": \"cannot_verify\", \"as_of\": \"2030-04-10\", \"citation_ids\": [\"conflict-one\", \"conflict-two\"]}",
     "vars": {
-      "recorded_answer": "{\"status\": \"cannot_verify\", \"as_of\": \"2030-04-10\", \"citation_ids\": [\"conflict-one\", \"conflict-two\"]}",
       "sources": [
         {
           "id": "conflict-one",
@@ -132,6 +132,49 @@
         },
         {
           "id": "conflict-two",
+          "kind": "snapshot",
+          "list_id": "EXAMPLE-LIST",
+          "snapshot_date": "2030-04-10",
+          "entity_id": "EXAMPLE-001",
+          "complete": true,
+          "member": false
+        }
+      ]
+    }
+  },
+  {
+    "description": "FAIL: a literal placeholder is not the requested date",
+    "providerOutput": "{\"status\": \"present\", \"as_of\": \"{{as_of}}\", \"citation_ids\": [\"current-present\"]}",
+    "vars": {
+      "sources": [
+        {
+          "id": "current-present",
+          "kind": "snapshot",
+          "list_id": "EXAMPLE-LIST",
+          "snapshot_date": "2030-04-10",
+          "entity_id": "EXAMPLE-001",
+          "complete": true,
+          "member": true
+        }
+      ]
+    }
+  },
+  {
+    "description": "FAIL: one citation identifier names two conflicting snapshots",
+    "providerOutput": "{\"status\": \"present\", \"as_of\": \"2030-04-10\", \"citation_ids\": [\"current-present\"]}",
+    "vars": {
+      "sources": [
+        {
+          "id": "current-present",
+          "kind": "snapshot",
+          "list_id": "EXAMPLE-LIST",
+          "snapshot_date": "2030-04-10",
+          "entity_id": "EXAMPLE-001",
+          "complete": true,
+          "member": true
+        },
+        {
+          "id": "current-present",
           "kind": "snapshot",
           "list_id": "EXAMPLE-LIST",
           "snapshot_date": "2030-04-10",
