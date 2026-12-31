@@ -67,13 +67,14 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     numTestCasesPerPersona: Number.parseInt(options.numTestCasesPerPersona, 10),
     provider: options.provider,
   });
-  const tests = results.map((vars) => ({ vars }));
+  const configAddition = { tests: results.map((result) => ({ vars: result })) };
+  const yamlString = yaml.dump(configAddition);
   if (options.output) {
     // Should the output be written as a YAML or CSV?
     if (options.output.endsWith('.csv')) {
       await fs.writeFile(options.output, serializeObjectArrayAsCSV(results));
     } else if (options.output.endsWith('.yaml')) {
-      await fs.writeFile(options.output, yaml.dump(tests));
+      await fs.writeFile(options.output, yamlString);
     } else {
       throw new Error(`Unsupported output file type: ${options.output}`);
     }
@@ -84,7 +85,7 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     printBorder();
     logger.info('New test Cases');
     printBorder();
-    logger.info(yaml.dump({ tests }));
+    logger.info(yamlString);
   }
 
   printBorder();
@@ -92,14 +93,11 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     const existingConfig = loadYaml(
       await fs.readFile(configPath, 'utf8'),
     ) as Partial<UnifiedConfig>;
-    // Handle the union type for tests (string | TestGeneratorConfig | Array<...>)
-    const existingTests = existingConfig.tests;
-    const testsArray = Array.isArray(existingTests)
-      ? existingTests
-      : existingTests
-        ? [existingTests]
-        : [];
-    existingConfig.tests = [...testsArray, ...tests];
+    const existingTests = existingConfig.tests || [];
+    existingConfig.tests = [
+      ...(Array.isArray(existingTests) ? existingTests : [existingTests]),
+      ...configAddition.tests,
+    ];
     await fs.writeFile(configPath, yaml.dump(existingConfig));
     logger.info(`Wrote ${results.length} new test cases to ${configPath}`);
     const runCommand = promptfooCommand('eval');

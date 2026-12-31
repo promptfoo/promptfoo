@@ -84,11 +84,9 @@ it('appends generated assertions to defaultTest with --write', async () => {
   });
 });
 
-it('writes generated variables as a bare list in a separate YAML file', async () => {
+it('wraps generated variables as tests in a separate YAML file', async () => {
   await run('dataset', '-c', configPath, '-o', outputPath);
-  expect(readYaml(outputPath)).toEqual(tests);
-  const loaded = await readTests(['file://generated.yaml'], directory);
-  expect(loaded.map((test) => test.vars)).toEqual(tests.map((test) => test.vars));
+  expect(readYaml(outputPath)).toEqual({ tests });
   expect(readYaml(configPath)).toEqual(config);
 });
 
@@ -104,6 +102,19 @@ it('writes CSV columns from generated variables', async () => {
 it('appends generated tests to the config with --write', async () => {
   await run('dataset', '-c', configPath, '--write');
   expect(readYaml(configPath)).toEqual({ ...config, tests: [existingTest, ...tests] });
+});
+
+it.each(['file://existing.yaml', ''])('appends a dataset when tests is %j', async (reference) => {
+  writeFileSync(path.join(directory, 'existing.yaml'), dump([existingTest]));
+  writeFileSync(configPath, dump({ ...config, tests: reference }));
+
+  await run('dataset', '-c', configPath, '--write');
+
+  const saved = readYaml(configPath) as { tests: (string | typeof existingTest)[] };
+  expect(saved.tests).toEqual(reference ? [reference, ...tests] : tests);
+  await expect(readTests(saved.tests, directory)).resolves.toEqual(
+    reference ? [existingTest, ...tests] : tests,
+  );
 });
 
 describe.each(['assertions', 'dataset'] as const)('generate %s', (command) => {
