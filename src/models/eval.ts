@@ -1625,7 +1625,15 @@ export default class Eval {
       });
     }
     const repeatStability = calculator.getSummary();
-    const graderCalibration = calibrationCalculator.getSummary();
+    // The calibration summary carries classifier labels, which
+    // can be rendered from stripped test vars. When grading
+    // results are stripped from the export, feeding the raw
+    // grading result to the calculator would re-expose those
+    // labels in labels, per-class rows, and confusion keys, so
+    // the optional summary is suppressed with them.
+    const graderCalibration = stripFlags.shouldStripGradingResult
+      ? undefined
+      : calibrationCalculator.getSummary();
 
     return {
       version: 3,

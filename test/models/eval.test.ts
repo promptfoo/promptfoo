@@ -389,6 +389,57 @@ describe('evaluator', () => {
       expect(await EvalResult.findManyByEvalId(evaluation.id)).toHaveLength(2);
     });
 
+    it('5113216434 suppresses graderCalibration when grading results are stripped', async () => {
+      // The rendered label comes from a stripped test var, so
+      // the optional calibration summary must not carry it in
+      // labels, per-class rows, or confusion keys when the
+      // grading result itself is stripped from the export.
+      const evaluation = new Eval({
+        env: {
+          PROMPTFOO_STRIP_GRADING_RESULT: 'true',
+          PROMPTFOO_STRIP_TEST_VARS: 'true',
+        },
+      });
+      const row = classifierEvaluateResult(0, '{{label}}', {
+        'confidential-label': 0.8,
+        dog: 0.2,
+      });
+      row.gradingResult!.componentResults![0].assertion = {
+        type: 'classifier',
+        value: '{{label}}',
+      };
+      row.gradingResult!.componentResults![0].metadata = {
+        classification: { 'confidential-label': 0.8, dog: 0.2 },
+        renderedAssertionValue: 'confidential-label',
+      };
+      row.vars = { label: 'confidential-label' };
+      await evaluation.addResult(row);
+      evaluation.recordResultPersistenceFailure(
+        classifierEvaluateResult(1, 'confidential-label', {
+          'confidential-label': 0.8,
+          dog: 0.2,
+        }),
+      );
+
+      const summary = (await evaluation.toEvaluateSummary()) as EvaluateSummaryV3;
+      expect(summary.results[0].gradingResult).toBeNull();
+      expect(summary.graderCalibration).toBeUndefined();
+      expect(JSON.stringify(summary)).not.toContain('confidential-label');
+
+      // Non-strip control: the same shape without the strip
+      // flags still exports the calibration summary.
+      const control = new Eval({});
+      await control.addResult(
+        classifierEvaluateResult(0, 'confidential-label', {
+          'confidential-label': 0.8,
+          dog: 0.2,
+        }),
+      );
+      const controlSummary = (await control.toEvaluateSummary()) as EvaluateSummaryV3;
+      expect(controlSummary.graderCalibration).toBeDefined();
+      expect(JSON.stringify(controlSummary)).toContain('confidential-label');
+    });
+
     it('exports recovered rows in the calibration summary on a persisted eval', async () => {
       // One saved correct row plus one row that failed to persist: the
       // accessor merges the recovery map and reports 1 / 2 accurate, so

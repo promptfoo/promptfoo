@@ -3518,7 +3518,16 @@ function snapshotPromotedSelections(
           break;
         }
         contextBeforeCurrent = effectiveContext;
-        effectiveContext = assertionContext(entry, effectiveContext);
+        // A nonterminal promoted aggregate aliases a retained
+        // component and does not define the context below it:
+        // the path keeps the enclosing child context, exactly
+        // as the summary traversal reads the leaf. Only the
+        // terminal segment contributes its own context, which
+        // contextBeforeCurrent already carries into the key.
+        effectiveContext =
+          index === promotedPath.length - 1
+            ? assertionContext(entry, effectiveContext)
+            : childAssertionContext(entry, effectiveContext);
         current = entry;
         list = Array.isArray(entry.componentResults) ? entry.componentResults : undefined;
         index++;
@@ -8423,7 +8432,10 @@ function nestedCopyEntryIndexes(
     // their internal copy roles at each repeat. Fresh lists that
     // merely hold the same entries were never received as a list,
     // so the copy in the second is a genuine repeat.
-    const seenCopies = new Map<GradingResult, { list: GradingResult[]; index: number }>();
+    const seenCopies = new Map<
+      GradingResult,
+      { list: GradingResult[]; index: number; supported?: boolean }
+    >();
     const originSlotCaches: OriginSlotCaches = {
       matchingSlots: new Map(),
       recordedCopySlots: new Map(),
@@ -8493,7 +8505,11 @@ function nestedCopyEntryIndexes(
           // copy summaries may also skip. The one exception is
           // a nested occurrence beside its genuine original,
           // handled where repeats are decided below.
-          seenCopies.set(resolved, { list: scoringComponents, index });
+          seenCopies.set(resolved, {
+            list: scoringComponents,
+            index,
+            supported: rootCopies?.has(index) ?? false,
+          });
         }
         rootSeenCopies.add(resolved);
       }
@@ -8541,7 +8557,7 @@ function nestedCopyEntryIndexes(
           ) {
             const resolved = resolveIdentity(entry);
             if (!seenCopies.has(resolved)) {
-              seenCopies.set(resolved, { list: returnedList, index });
+              seenCopies.set(resolved, { list: returnedList, index, supported: true });
             }
           }
         }
@@ -8728,7 +8744,7 @@ function nestedCopyEntryIndexes(
               // Recorded supported above: taking the allowance
               // here keeps a later occurrence in another list
               // a genuine repeat.
-              seenCopies.set(resolved, { list: components, index });
+              seenCopies.set(resolved, { list: components, index, supported: true });
               for (const candidateAncestor of candidateAncestors ?? []) {
                 taintedCandidatePaths.add(candidateAncestor);
               }
@@ -8756,12 +8772,7 @@ function nestedCopyEntryIndexes(
             // repeat.
             // Keyed once per list: scanning the list for every
             // copy candidate is quadratic on a wide list.
-            if (
-              seen !== undefined &&
-              seen.list === scoringComponents &&
-              components !== scoringComponents &&
-              !genuineSurrogates
-            ) {
+            if (components !== scoringComponents && !genuineSurrogates) {
               genuineSurrogates = new Set();
               for (const entry of components) {
                 if (entry && typeof entry === 'object') {
@@ -8772,12 +8783,23 @@ function nestedCopyEntryIndexes(
                 }
               }
             }
-            const supportedBesideOriginal =
-              seen !== undefined &&
-              seen.list === scoringComponents &&
-              !rootCopies?.has(seen.index) &&
+            const besideOriginal =
               components !== scoringComponents &&
               (genuineSurrogates?.has(entryCanonicalSurrogate(resolved)) ?? false);
+            // An earlier claim only reserves the allowance when
+            // that occurrence was unsupported: an unskipped root
+            // occurrence, or a nested occurrence with no
+            // original beside it in a distinct list. A supported
+            // occurrence beside its original, a multi-supported
+            // recording, and a root occurrence already skipped
+            // beside its retained group each spend it, so a
+            // later supported occurrence is a genuine repeat.
+            const supportedBesideOriginal =
+              seen !== undefined &&
+              seen.list !== components &&
+              seen.supported !== true &&
+              !(seen.list === scoringComponents && rootCopies?.has(seen.index)) &&
+              besideOriginal;
             // Inside a marked whole-list repeat the nested
             // occurrence normally keeps its copy role, but
             // not when the root occurrence was already
@@ -8799,12 +8821,12 @@ function nestedCopyEntryIndexes(
                   ? seen.index !== index
                   : !isWholeListRepeatCached(components)));
             if (!seen) {
-              seenCopies.set(resolved, { list: components, index });
+              seenCopies.set(resolved, { list: components, index, supported: besideOriginal });
             } else if (supportedBesideOriginal && !repeat) {
               // Accepting the supported nested occurrence takes
               // the allowance: a second slot in this list is a
               // genuine repeat, not another supported copy.
-              seenCopies.set(resolved, { list: components, index });
+              seenCopies.set(resolved, { list: components, index, supported: true });
             }
             for (const candidateAncestor of candidateAncestors ?? []) {
               taintedCandidatePaths.add(candidateAncestor);
@@ -10530,7 +10552,9 @@ function stampComponentProvenance(
               }
               seen.add(node);
               if (Array.isArray(node.componentResults)) {
-                stack.push(...node.componentResults);
+                for (const child of node.componentResults) {
+                  stack.push(child);
+                }
               }
             }
             return seen;

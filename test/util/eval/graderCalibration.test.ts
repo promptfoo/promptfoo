@@ -5760,6 +5760,162 @@ describe('calculateGraderCalibration', () => {
       }
     });
 
+    it('5113216438 preserves promoted child context in selection snapshots', async () => {
+      // A promoted cat path crosses a promoted dog aggregate to
+      // an unannotated leaf. The snapshot must record the leaf
+      // under the enclosing cat context, not dog, or a no-op
+      // outer scorer clears the promotion and the root scores
+      // again: three at 2 / 3 instead of two at 1 / 2.
+      const leaf: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'leaf',
+        metadata: { classification: distribution },
+      };
+      const inner: GradingResult = {
+        pass: false,
+        score: 0,
+        reason: 'inner promoted dog',
+        assertion: { type: 'classifier', value: 'dog' },
+        metadata: { classification: distribution, promotedComponentResult: true },
+        componentResults: [leaf],
+      };
+      const promoted: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'outer promoted cat',
+        assertion: { type: 'classifier', value: 'cat' },
+        metadata: {
+          classification: distribution,
+          promotedComponentResult: true,
+          promotedComponentPath: [0, 0],
+        },
+        componentResults: [inner],
+      };
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'cat group',
+        assertion: { type: 'classifier', value: 'cat' },
+        componentResults: [promoted, classifier('dog')],
+      };
+      const result = await aggregate([group], async (_s, context) => ({
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: context!.componentResults,
+      }));
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('5113216443 transfers an unsupported nested copy claim to a supported list', async () => {
+      // The first nested occurrence has no original beside it
+      // and only reserves the allowance; the supported
+      // occurrence beside the original in a distinct nested
+      // list takes it and skips, exactly as the serialized
+      // return reads: three at 2 / 3, not four at 3 / 4. A
+      // supported claim is spent: a second supported list and
+      // a second unsupported list each score their repeat.
+      const shared = classifier('cat');
+      const group = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [shared],
+      });
+      const wrap = (entries: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: entries,
+      });
+      const cases: {
+        returned: (received: GradingResult[]) => GradingResult[];
+        scored: number;
+        accuracy: number;
+      }[] = [
+        { returned: (r) => [wrap([r[3]]), wrap([r[3], shared]), r[4]], scored: 3, accuracy: 2 / 3 },
+        { returned: (r) => [wrap([shared, r[3]]), wrap([r[3]]), r[4]], scored: 3, accuracy: 2 / 3 },
+        {
+          returned: (r) => [wrap([shared, r[3]]), wrap([shared, r[3]]), r[4]],
+          scored: 4,
+          accuracy: 3 / 4,
+        },
+        { returned: (r) => [wrap([r[3]]), wrap([r[3]]), r[4]], scored: 3, accuracy: 2 / 3 },
+        { returned: (r) => [wrap([r[1]]), wrap([shared, r[1]]), r[4]], scored: 3, accuracy: 2 / 3 },
+        {
+          // The second unsupported occurrence is genuine and
+          // spends the allowance, so the later supported
+          // occurrence is genuine too: no double transfer.
+          returned: (r) => [wrap([r[3]]), wrap([r[3]]), wrap([shared, r[3]]), r[4]],
+          scored: 4,
+          accuracy: 3 / 4,
+        },
+      ];
+      for (const serialize of [false, true]) {
+        for (const { returned, scored, accuracy } of cases) {
+          const result = await aggregate(
+            [group(), group(), classifier('dog')],
+            async (_s, context) => {
+              const list = returned(context!.componentResults!);
+              return {
+                pass: true,
+                score: 1,
+                reason: 'custom scoring',
+                componentResults: serialize ? JSON.parse(JSON.stringify(list)) : list,
+              };
+            },
+          );
+          for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+            const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+            expect(summary!.scoredAssertions).toBe(scored);
+            expect(summary!.accuracy).toBeCloseTo(accuracy);
+          }
+        }
+      }
+    });
+
+    it('collects exact-halves subtrees without an argument spread', async () => {
+      // The serialized exact-halves check walks each half's
+      // subtree; spreading a wide child list into one push
+      // call exceeds the engine argument limit at larger
+      // widths. The push-argument counter catches that shape
+      // directly at a fixture width inside the suite timeout.
+      const shared = classifier('cat');
+      const group = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [shared],
+      });
+      const width = 20000;
+      let result!: GradingResult;
+      const largestPush = await maxPushArguments(async () => {
+        result = await aggregate([group(), group(), classifier('dog')], async (_s, context) => {
+          const received = context!.componentResults!;
+          const wide: GradingResult = {
+            pass: true,
+            score: 1,
+            reason: 'wrapper ok',
+            componentResults: Array.from({ length: width }, () => shared),
+          };
+          const list = [wide, received[4], wide, received[4]];
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: JSON.parse(JSON.stringify(list)),
+          };
+        });
+      });
+      expect(result.pass).toBe(true);
+      expect(largestPush).toBeLessThan(width / 2);
+    });
+
     it('5069463930 clears a promoted record when the selected occurrence is removed', async () => {
       // An identical twin remains: the root is the surviving
       // occurrence of the selected evaluation and scores beside
