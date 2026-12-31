@@ -263,7 +263,12 @@ export class AssertionsResult {
   }) {
     this.totalScore += result.score * weight;
     this.totalWeight += weight;
-    this.componentResults[index] = result;
+    // A JS assertion can return a different assertion's grade. Keep the weight
+    // applied here without changing the original assertion or its named metrics.
+    this.componentResults[index] =
+      weight === 0
+        ? { ...result, metadata: { ...result.metadata, measurementOnly: true } }
+        : result;
 
     const isRedteamGuardrail =
       result.assertion?.type === 'guardrails' && result.assertion?.config?.purpose === 'redteam';
@@ -338,11 +343,16 @@ export class AssertionsResult {
     // Flatten nested component results, and copy the assertion into the child results.
     const flattenedComponentResults = this.componentResults.flatMap((result) => {
       if (result.componentResults) {
+        // Mark only the copies we flatten. A custom scorer can reorder these grades,
+        // and nested diagnostic details need not be present in the flattened list.
         return [
           result,
           ...result.componentResults.map((subResult) => ({
             ...subResult,
             assertion: subResult.assertion || result.assertion,
+            ...(result.metadata?.measurementOnly && {
+              metadata: { ...subResult.metadata, measurementOnly: true },
+            }),
           })),
         ];
       } else {

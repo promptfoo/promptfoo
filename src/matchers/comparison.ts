@@ -143,23 +143,28 @@ export async function selectMaxScore(
     let totalWeightedScore = 0;
     let totalWeight = 0;
     let componentCount = 0;
-    let measuredThrough = -1;
 
+    // Older saved rows only identify the top-level parent. Its flattened copies
+    // are contiguous. Nested diagnostics within a copy do not start a new group.
+    let groupEnd = -1;
+    let legacyMeasurement = false;
     componentResults.forEach((component, index) => {
-      // AssertionsResult appends children immediately after their parent. A zero-weight
-      // set or custom assertion excludes the whole group, even children with their own type.
       const { assertion } = component;
-      if (
-        index > measuredThrough &&
-        (assertion?.weight === 0 || component.metadata?.assertionSet?.weight === 0)
-      ) {
-        measuredThrough = index + (component.componentResults?.length ?? 0);
+      if (index > groupEnd) {
+        groupEnd = index + (component.componentResults?.length ?? 0);
+        legacyMeasurement =
+          !component.metadata?.measurementOnly &&
+          (assertion?.weight === 0 || component.metadata?.assertionSet?.weight === 0);
       }
       if (!assertion || assertion.type === 'max-score' || assertion.type === 'select-best') {
         return;
       }
       componentCount++;
-      if (index <= measuredThrough) {
+      if (
+        legacyMeasurement ||
+        assertion.weight === 0 ||
+        component.metadata?.measurementOnly === true
+      ) {
         return;
       }
       const weight = options.weights[assertion.type] ?? 1;
