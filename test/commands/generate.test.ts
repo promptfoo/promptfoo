@@ -88,9 +88,9 @@ it('wraps generated variables as tests in a separate YAML file that loads via fi
   await run('dataset', '-c', configPath, '-o', outputPath);
   expect(readYaml(outputPath)).toEqual({ tests });
   expect(readYaml(configPath)).toEqual(config);
-  await expect(readTests([`file://${path.basename(outputPath)}`], directory)).resolves.toEqual(
-    tests,
-  );
+  const reference = `file://${path.basename(outputPath)}`;
+  await expect(readTests(reference, directory)).resolves.toEqual(tests);
+  await expect(readTests([reference], directory)).resolves.toEqual(tests);
 });
 
 it('writes CSV columns from generated variables', async () => {
