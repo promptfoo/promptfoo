@@ -52,7 +52,7 @@ export function calculateWER(reference: string, hypothesis: string): WERResult {
 /**
  * Normalize text for comparison
  */
-function normalizeText(text: string): string[] {
+export function normalizeText(text: string): string[] {
   return text
     .normalize('NFC')
     .toLowerCase()

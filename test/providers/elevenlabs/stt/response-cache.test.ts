@@ -94,6 +94,30 @@ describe('ElevenLabs transcript cache', () => {
     expect(await transcribe()).toMatchObject({ output: 'replacement', cached: false });
   });
 
+  async function seedTranscript(legacy: object, response: object) {
+    const hash = (input: string) => createHash('sha256').update(input).digest('hex').slice(0, 16);
+    const key =
+      'elevenlabs:stt:' +
+      hash(JSON.stringify(legacy)) +
+      ':' +
+      hash(file + ':' + statSync(file).mtime.getTime());
+    await (await getCache()).set(key, response);
+  }
+
+  it.each([undefined, referenceText])(
+    'reuses unaffected v3 transcripts for %j',
+    async (reference) => {
+      const config = { calculateWER: reference !== undefined, referenceText: reference };
+      const response = { output: text, metadata: reference ? { wer: { wer: 0.5 } } : {} };
+      await seedTranscript(
+        { requestVersion: 3, modelId: 'scribe_v2', diarization: false, ...config },
+        response,
+      );
+      expect(await transcribe(config)).toEqual({ ...response, cached: true });
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     {
       version: 1,
@@ -120,14 +144,11 @@ describe('ElevenLabs transcript cache', () => {
   ])(
     'bypasses stale v$version transcripts and cached zero costs',
     async ({ version, legacy, config }) => {
-      const hash = (input: string) => createHash('sha256').update(input).digest('hex').slice(0, 16);
-      const key =
-        'elevenlabs:stt:' +
-        hash(JSON.stringify(legacy)) +
-        ':' +
-        hash(file + ':' + statSync(file).mtime.getTime());
-      const cache = await getCache();
-      await cache.set(key, { output: 'old transcript', cost: 0, metadata: { wer: { wer: 0 } } });
+      await seedTranscript(legacy, {
+        output: 'old transcript',
+        cost: 0,
+        metadata: { wer: { wer: 0 } },
+      });
       const result = await transcribe(config);
       expect(result).toMatchObject({ output: text, cached: false });
       expect(result).not.toHaveProperty('cost');

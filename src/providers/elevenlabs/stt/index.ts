@@ -16,7 +16,7 @@ import { getCache, isCacheEnabled } from '../../../cache';
 import logger from '../../../logger';
 import { ElevenLabsProvider, getElevenLabsBaseConfig } from '../client';
 import { CostTracker } from '../cost-tracker';
-import { calculateWER } from './wer';
+import { calculateWER, normalizeText } from './wer';
 
 import type {
   ApiProvider,
@@ -261,18 +261,23 @@ export class ElevenLabsSTTProvider
    * Generate cache key for audio file
    */
   private async getCacheKey(audioFilePath: string): Promise<string> {
+    const { calculateWER, referenceText } = this.config;
+    // Only silent references need new scores. Keep paid transcriptions for other inputs.
+    const silentReference =
+      calculateWER &&
+      typeof referenceText === 'string' &&
+      normalizeText(referenceText).length === 0;
     const configHash = crypto
       .createHash('sha256')
       .update(
         JSON.stringify({
-          // Invalidate full responses cached before empty-reference WER scoring.
-          requestVersion: 4,
+          requestVersion: silentReference ? 4 : 3,
           modelId: this.config.modelId,
           language: this.config.language,
           diarization: this.config.diarization,
           maxSpeakers: this.config.maxSpeakers,
-          calculateWER: this.config.calculateWER,
-          referenceText: this.config.referenceText,
+          calculateWER,
+          referenceText,
         }),
       )
       .digest('hex')
