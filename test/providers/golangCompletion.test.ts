@@ -367,6 +367,15 @@ describe('GolangProvider', () => {
     expect(await fs.readdir(root)).toEqual(['module']);
   });
 
+  it('requires the requested entry even when a sibling still defines a Go package', async () => {
+    const script = path.join(directory, 'main.go');
+    await fs.rename(script, path.join(directory, 'other.go'));
+    const read = vi.spyOn(getCache(), 'get');
+    await expect(provider.callApi('hello')).rejects.toMatchObject({ code: 'ENOENT', path: script });
+    expect(read).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('fails before invoking Go if the source module disappears during cache lookup', async () => {
     vi.spyOn(getCache(), 'get').mockImplementationOnce(async () => {
       await fs.rm(directory, { recursive: true });

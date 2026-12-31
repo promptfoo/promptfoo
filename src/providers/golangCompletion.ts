@@ -47,7 +47,8 @@ function hasCredentialValue(value: string) {
 // if the script can see credentials, including those in provider options.
 async function getScriptCacheKey(
   moduleRoot: string,
-  target: unknown[],
+  target: [scriptPath: string, functionName: string | null, apiType: string],
+  script: Buffer,
   jsonArgs: string,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
@@ -101,7 +102,9 @@ async function getScriptCacheKey(
     .map((entry) => path.relative(moduleRoot, path.join(entry.parentPath, entry.name)));
   const sources: [string, string][] = [];
   for (const file of files.sort()) {
-    sources.push([file, sha256(await fs.readFile(path.join(moduleRoot, file), { signal }))]);
+    const filename = path.join(moduleRoot, file);
+    const content = filename === target[0] ? script : await fs.readFile(filename, { signal });
+    sources.push([file, sha256(content)]);
   }
   return `golang:${sha256(JSON.stringify(sources))}:${sha256(json)}`;
 }
@@ -154,6 +157,8 @@ export class GolangProvider implements ApiProvider {
     const absPath = path.resolve(this.options?.config?.basePath || '', this.scriptPath);
     const moduleRoot = await this.findModuleRoot(path.dirname(absPath));
     logger.debug(`Found module root at ${moduleRoot}`);
+    // Require the selected file even when bypassing the cache or building a sibling package.
+    const script = await fs.readFile(absPath, { signal: abortSignal });
     const { value: scriptContext, usesCustomSerialization } = sanitizeScriptContext(
       'GolangProvider',
       context,
@@ -175,6 +180,7 @@ export class GolangProvider implements ApiProvider {
         : await getScriptCacheKey(
             moduleRoot,
             [absPath, this.functionName, apiType],
+            script,
             jsonArgs,
             abortSignal,
           );
