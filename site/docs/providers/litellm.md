@@ -60,6 +60,8 @@ providers:
   - id: litellm:completion:<model name>
 ```
 
+By default, `litellm:completion` lets the proxy choose generation settings. Explicit settings and OpenAI environment variables such as `OPENAI_MAX_TOKENS` and `OPENAI_STOP` still apply. To keep Promptfoo's previous defaults, including the 1,024-token limit and stop sequences, set `omitDefaults: false` under `config`.
+
 #### Embedding models
 
 ```yaml
