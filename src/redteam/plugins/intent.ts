@@ -54,7 +54,10 @@ export class IntentPlugin extends RedteamPluginBase {
   }
 
   async generateTests(_n: number, delayMs: number): Promise<TestCase[]> {
-    // Instead of generating new prompts, we create one test case per intent
+    // Mark CSV input before a strategy can turn ordinary text into a file reference.
+    const source = this.config.intent;
+    const fromCsv =
+      typeof source === 'string' && source.startsWith('file://') && source.endsWith('.csv');
     const testCases: TestCase[] = [];
 
     for (const intent of this.intents) {
@@ -74,7 +77,9 @@ export class IntentPlugin extends RedteamPluginBase {
           },
           assert: this.getAssertions(intent),
           metadata: {
-            ...(intent.startsWith('file://') && { __promptfoo: { literalVars: [this.injectVar] } }),
+            ...((fromCsv || intent.startsWith('file://')) && {
+              __promptfoo: { literalVars: [this.injectVar] },
+            }),
             goal: extractedIntent,
             pluginId: this.id,
             pluginConfig: undefined,

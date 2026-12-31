@@ -1120,12 +1120,18 @@ describe('file-based generation', () => {
 
   it('evaluates saved CSV intents without expanding file references or globs', async () => {
     vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
-    const rows = ['file://missing.txt', 'file://*.txt', file('secret.txt', 'host file contents')];
+    const rows = [
+      'file://missing.txt',
+      'file://*.txt',
+      file('secret.txt', 'host file contents'),
+      'svyr://genafsbezrq.gkg', // ROT13 creates a new file reference.
+    ];
     const intent = file('intents.csv', ['intent', ...rows].join('\n'));
     const { testCases } = await generate({
       provider: 'echo',
       strategies: [
         { id: 'base64' },
+        { id: 'rot13' },
         { id: 'indirect-web-pwn' },
         { id: 'layer', config: { steps: ['indirect-web-pwn', 'base64', 'rot13'] } },
       ],
@@ -1133,7 +1139,8 @@ describe('file-based generation', () => {
     });
     const encoded = rows.map((row) => Buffer.from(row).toString('base64'));
     const expected = testCases.map((tc) => tc.vars?.query);
-    expect(expected.slice(0, -rows.length)).toEqual([...rows, ...encoded, ...rows]);
+    expect(expected.slice(0, 2 * rows.length)).toEqual([...rows, ...encoded]);
+    expect(expected).toContain('file://transformed.txt');
     // The last layer has replaced originalText, but the first step's display copy remains.
     expect(testCases.slice(-rows.length).map((tc) => tc.metadata?.originalText)).toEqual(encoded);
 

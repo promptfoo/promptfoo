@@ -40,12 +40,9 @@ export function pluginMatchesStrategyTargets(
 /** Record display copies before a later strategy replaces originalText. */
 export function preserveLiteralCopies<T extends TestCase>(test: T): T {
   const text = test?.metadata?.originalText;
-  if (typeof text !== 'string' || !text.startsWith('file://')) {
-    return test;
-  }
-  const origin = test.metadata?.__promptfoo;
+  const origin = test?.metadata?.__promptfoo;
   const names = origin?.literalVars;
-  if (!Array.isArray(names) || !names.length) {
+  if (typeof text !== 'string' || !Array.isArray(names) || !names.length) {
     return test;
   }
   const copies = Object.keys(test.vars ?? {}).filter(
