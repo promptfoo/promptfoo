@@ -50,51 +50,41 @@ export function getCodexSkillRootPrefixes(options: CodexSkillRootPrefixOptions):
   return Array.from(prefixes);
 }
 
-const SPACE_PLACEHOLDER = '\0';
-
-/** Normalize slashes and keep known skill roots that contain spaces in one token. */
-function protectSkillRootSpaces(text: string, skillRootPrefixes: readonly string[]): string {
-  let result = text.replace(/\\/g, '/');
-  for (const prefix of skillRootPrefixes) {
-    const root = `${prefix}/skills/`;
-    result = result.split(root).join(root.replace(/ /g, SPACE_PLACEHOLDER));
-  }
-  return result;
-}
-
 export function extractCodexSkillPathCandidates(
   text: string,
   skillRootPrefixes: readonly string[] = [],
 ): CodexSkillPathCandidate[] {
   const matches = new Map<string, CodexSkillPathCandidate>();
 
-  for (const rawToken of protectSkillRootSpaces(text, skillRootPrefixes).split(/\s+/)) {
-    const token = rawToken.replace(/^[`"'([{<]+|[`"',;:)\]}>]+$/g, '').trim();
-    if (!token) {
-      continue;
-    }
-
-    const normalizedPath = token.split(SPACE_PLACEHOLDER).join(' ');
-    const repoPath = normalizedPath.replace(/^(?:\.\/)+/, '');
-    const repoMatch = repoPath.match(/^\.agents\/skills\/([^/\s]+)\/SKILL\.md$/);
-    if (repoMatch) {
-      if (isValidCodexSkillName(repoMatch[1])) {
-        matches.set(repoPath, { name: repoMatch[1], path: repoPath });
+  // A quoted skill path can contain whitespace. Keep scanning inside quoted
+  // shell commands (bash -lc 'cat "..."') and never join separate arguments.
+  const command = text.replace(/\\/g, '/');
+  const words = /\S+/g;
+  for (let match = words.exec(command); match; match = words.exec(command)) {
+    const start = match.index;
+    const quote = command[start];
+    if (
+      (quote === '"' || quote === "'") &&
+      skillRootPrefixes.some((root) => command.startsWith(`${root}/skills/`, start + 1))
+    ) {
+      const end = command.indexOf(quote, start + 1);
+      if (end >= words.lastIndex) {
+        // Include the rest of the word so "SKILL.md".bak cannot match.
+        words.lastIndex = end;
+        words.exec(command);
       }
+    }
+    const token = command.slice(start, words.lastIndex).replace(/^[`"'([{<]+|[`"',;:)\]}>]+$/g, '');
+    const skill = token.match(/^(.*)\/skills\/([A-Za-z0-9._:-]+)\/SKILL\.md$/);
+    if (!skill) {
       continue;
     }
-
-    const matchingRoot = skillRootPrefixes.find((prefix) =>
-      normalizedPath.startsWith(`${prefix}/skills/`),
-    );
-    if (!matchingRoot) {
-      continue;
-    }
-
-    const relativeSkillPath = normalizedPath.slice(matchingRoot.length + 1);
-    const customRootMatch = relativeSkillPath.match(/^skills\/([^/\s]+)\/SKILL\.md$/);
-    if (customRootMatch && isValidCodexSkillName(customRootMatch[1])) {
-      matches.set(normalizedPath, { name: customRootMatch[1], path: normalizedPath });
+    const [, root, name] = skill;
+    if (/^(?:\.\/)*\.agents$/.test(root)) {
+      const path = token.replace(/^(?:\.\/)+/, '');
+      matches.set(path, { name, path });
+    } else if (skillRootPrefixes.includes(root)) {
+      matches.set(token, { name, path: token });
     }
   }
 
@@ -146,8 +136,4 @@ export function buildCodexSkillMetadata(
       attemptedSkillCalls: Array.from(attempted.values()),
     }),
   };
-}
-
-function isValidCodexSkillName(name: string): boolean {
-  return /^[A-Za-z0-9._:-]+$/.test(name);
 }

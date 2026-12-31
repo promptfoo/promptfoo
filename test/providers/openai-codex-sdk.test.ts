@@ -494,6 +494,10 @@ describe('OpenAICodexSDKProvider', () => {
     it('ignores lookalikes of a root that contains spaces', async () => {
       reply.mockReturnValue(
         answer('ok', undefined, [
+          command('unquoted', 'cat /tmp/my codex home/skills/outside/SKILL.md'),
+          command('nested', "/bin/bash -lc 'cat /tmp/my codex home/skills/outside/SKILL.md'"),
+          command('suffix', 'cat "/tmp/my codex home/skills/outside/SKILL.md".bak'),
+          command('unclosed', 'cat "/tmp/my codex home/skills/outside/SKILL.md'),
           command('prefixed', 'cat "/backup/tmp/my codex home/skills/outside/SKILL.md"'),
           command('suffixed', 'cat "/tmp/my codex home-old/skills/outside/SKILL.md"'),
           command('separators', 'cat "/tmp/my/ codex/ home/skills/outside/SKILL.md"'),
