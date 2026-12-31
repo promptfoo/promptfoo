@@ -250,7 +250,9 @@ export async function filterTestsByResults(
       }
       const choices = Object.fromEntries(
         Object.entries(saved).filter(([name, value]) => {
-          const owner = Object.hasOwn(test.vars ?? {}, name) ? test : testSuite.defaultTest;
+          const owner = Object.prototype.hasOwnProperty.call(test.vars ?? {}, name)
+            ? test
+            : testSuite.defaultTest;
           return (
             typeof value === 'string' && typeof owner === 'object' && isChoice(owner, name, value)
           );

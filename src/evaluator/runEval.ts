@@ -10,6 +10,7 @@ import { type BlobContext, extractAndStoreBinaryData } from '../blobs/extractor'
 import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '../cache';
 import cliState from '../cliState';
 import { FILE_METADATA_KEY } from '../constants';
+import { getLiteralVarNames } from '../contracts/literalVars';
 import { getEnvBool, getEnvInt } from '../envars';
 import {
   collectFileMetadata,
@@ -449,8 +450,7 @@ async function renderRunEvalPrompt({
   if (outcome) {
     promptForRender.raw = outcome.raw;
   }
-  const data = dataKeys(test);
-  const skipRenderVars = [...data];
+  const skipRenderVars = dataKeys(test);
   if (shouldSkipRedteamInjectVar(test, testSuite, isRedteam)) {
     const inject = getRedteamInjectVar(test, promptForRender, testSuite);
     // An injection name may refer to an exact key or a nested property.
@@ -463,7 +463,7 @@ async function renderRunEvalPrompt({
     provider,
     skipRenderVars,
     {
-      literalFunctionResult: data.length > 0,
+      literalFunctionResult: Boolean(getLiteralVarNames(test)?.length),
       nestedFileVarNames: new Set(Object.keys(test.vars ?? {})),
     },
   );

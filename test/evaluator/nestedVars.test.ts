@@ -284,3 +284,76 @@ it.each([false, true])(
     );
   },
 );
+
+it('merges imported defaults per key, keeping only defaults that a row inherits as data', async () => {
+  writeFileSync(path.join(dir, 'document.json'), JSON.stringify({ file: input }));
+  writeFileSync(path.join(dir, 'defaults.yaml'), 'doc: { value: file://document.json }');
+  const defaultTest = await readTest({ vars: 'defaults.yaml' }, dir);
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{doc.value.file or doc.file or doc}}')],
+    defaultTest,
+    tests: [
+      { vars: { doc: input } },
+      { vars: { other: 'inherited' } },
+      { vars: { doc: { file: input } } },
+    ],
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results.sort((a, b) => a.testIdx - b.testIdx).map((row) => row.response?.output)).toEqual([
+    'fixture body',
+    input,
+    'fixture body',
+  ]);
+});
+
+it.each(['sessionId', '_tag'])('renders authored prompt functions with %s', async (key) => {
+  for (const config of [undefined, { temperature: 0 }]) {
+    const [result] = await runEval({
+      ...options,
+      prompt: {
+        ...toPrompt('greeting'),
+        function: async () => (config ? { prompt: 'Hello {{name}}', config } : 'Hello {{name}}'),
+      },
+      test: { vars: { [key]: 'id', name: 'Ada' } },
+    });
+    expect(result.response?.output).toBe('Hello Ada');
+  }
+});
+
+it.each(['{{name}}', '{"text":"\\u007b\\u007b name }}"}'])(
+  'keeps runtime template %s literal in a prompt function',
+  async (payload) => {
+    const [result] = await runEval({
+      ...options,
+      prompt: { ...toPrompt('tag'), function: async ({ vars }) => String(vars._tag) },
+      test: { vars: { _tag: payload, name: 'Ada' } },
+    });
+    expect(result.response?.output).toBe(payload);
+  },
+);
+
+it('interpolates only the red-team placeholder left by an authored prompt function', async () => {
+  const query = '{{name}} {% if true %}injected{% endif %}';
+  const [result] = await runEval({
+    ...options,
+    isRedteam: true,
+    testSuite: { providers: [], prompts: [], redteam: { injectVar: 'query' } },
+    prompt: { ...toPrompt('source'), function: async () => 'User: {{query}}' },
+    test: { vars: { query, name: 'Ada' } },
+  });
+  expect(result.response?.output).toBe('User: ' + query);
+});
+
+it('does not allow a prompt function to pass a register path to a tool loader', async () => {
+  const [result] = await runEval({
+    ...options,
+    prompt: {
+      ...toPrompt('source'),
+      function: async ({ vars }) => ({ prompt: 'ok', config: { tools: vars.saved } }),
+    },
+    test: { vars: {} },
+    registers: { saved: input },
+  });
+  expect(result.error).toContain('Move dynamic prompt config to static config');
+});

@@ -1116,15 +1116,14 @@ function collectNestedFileReferences(
         : ext === 'jsonl'
           ? parseJsonlLines(raw, testsFile)
           : loadYaml(raw);
-    const rows = (Array.isArray(parsed) ? parsed : [parsed]).filter(
-      (row) => row && !isRemoteTestCase(row),
-    );
+    const rows = Array.isArray(parsed) ? parsed : [parsed];
     const varsFiles = rows.flatMap((row) =>
-      collectVarFiles(row, basePath, path.dirname(testsFile), varsBasePath),
+      row ? collectVarFiles(row, basePath, path.dirname(testsFile), varsBasePath) : [],
     );
     // Handle vars separately above. Script providers use the row's directory,
     // while provider config files keep using the config directory.
-    const scopedRows = rows.map(({ vars: _vars, ...row }) => {
+    const localRows = rows.filter((row) => row && !isRemoteTestCase(row));
+    const scopedRows = localRows.map(({ vars: _vars, ...row }) => {
       const provider = row?.provider;
       const id = typeof provider === 'string' ? provider : provider?.id;
       if (typeof id !== 'string' || !id.startsWith('file://')) {
