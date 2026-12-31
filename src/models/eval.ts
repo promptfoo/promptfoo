@@ -226,18 +226,19 @@ export function combineFilterConditions(
     return filterConditions[0].condition;
   }
 
-  // SQL binds AND tighter than OR, so flat text such as `a OR b AND c` does not
-  // mean the left-to-right fold this function performs. Group both sides at every
-  // step so the emitted SQL evaluates in the order the UI describes.
-  return filterConditions.reduce((acc, { condition: cond, logicOperator }, idx) => {
-    if (idx === 0) {
-      return cond;
-    }
-    // Filters arrive as unvalidated JSON from the query string, and the UI sends
-    // lowercase 'or'/'and'. Anything that isn't a recognized OR falls back to AND.
+  // Only an AND after OR needs to group the accumulated expression. Nesting
+  // every step overflows SQLite's parser on long runs of the same operator.
+  let combined = sql`(${filterConditions[0].condition})`;
+  let previousOr = false;
+  for (const { condition, logicOperator } of filterConditions.slice(1)) {
     const isOr = typeof logicOperator === 'string' && logicOperator.toUpperCase() === 'OR';
-    return isOr ? sql`(${acc}) OR (${cond})` : sql`(${acc}) AND (${cond})`;
-  }, filterConditions[0].condition);
+    if (previousOr && !isOr) {
+      combined = sql`(${combined})`;
+    }
+    combined = isOr ? sql`${combined} OR (${condition})` : sql`${combined} AND (${condition})`;
+    previousOr = isOr;
+  }
+  return combined;
 }
 
 export class EvalQueries {
