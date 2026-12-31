@@ -164,8 +164,20 @@ function getRedteamInjectVar(test: AtomicTestCase, prompt: Prompt, testSuite?: T
 
 export const deferredGradingPromises = new WeakMap<EvaluateResult, Promise<void>>();
 
-function applyGradingResult(row: EvaluateResult, checkResult: GradingResult) {
-  if (!checkResult.pass) {
+function applyGradingResult(row: EvaluateResult, checkResult: GradingResult, incomplete?: string) {
+  // Give final assertions a chance to report a finding before an incomplete
+  // conversation turns an otherwise passing result into a grading error.
+  if (checkResult.pass && incomplete) {
+    row.error = incomplete;
+    row.failureReason = ResultFailureReason.ERROR;
+    checkResult = {
+      ...checkResult,
+      pass: false,
+      score: 0,
+      reason: incomplete,
+      metadata: { ...checkResult.metadata, graderError: true },
+    };
+  } else if (!checkResult.pass) {
     row.error = checkResult.reason;
     // Failed children already appear alongside their assertion set. Keep the
     // set itself when its threshold fails despite all children passing.
@@ -1247,6 +1259,17 @@ async function gradeRunEvalResponse({
     providerTransformedOutput,
   };
 
+  // Targets can supply arbitrary metadata. Only the configured conversation
+  // executor may mark a round as ungraded.
+  const gradingError = processedResponse.metadata?.redteamGradingError;
+  let incomplete: string | undefined;
+  if (typeof gradingError === 'string' && gradingError) {
+    const executor = (isApiProvider(test.provider) ? test.provider : provider).id();
+    if (executor === 'promptfoo:redteam:custom' || executor === 'promptfoo:redteam:crescendo') {
+      incomplete = gradingError;
+    }
+  }
+
   if (deferGrading) {
     invariant(providerCallQueue, 'providerCallQueue is required when deferGrading is enabled');
     ret.response = processedResponse;
@@ -1262,7 +1285,7 @@ async function gradeRunEvalResponse({
           latencyMs: response.latencyMs ?? latencyMs,
           assertScoringFunction: test.assertScoringFunction as ScoringFunction,
           traceId,
-        }).then((checkResult) => applyGradingResult(ret, checkResult)),
+        }).then((checkResult) => applyGradingResult(ret, checkResult, incomplete)),
     ).catch((error) => {
       applyGradingError(ret, error, deferredGradingAbortSignal);
     });
@@ -1285,7 +1308,7 @@ async function gradeRunEvalResponse({
           traceId,
         }),
     );
-    applyGradingResult(ret, checkResult);
+    applyGradingResult(ret, checkResult, incomplete);
   } catch (error) {
     if (!isGradingAbort(error, abortSignal)) {
       throw error;

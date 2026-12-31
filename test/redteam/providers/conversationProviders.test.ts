@@ -11,6 +11,7 @@ import { redteamProviderManager } from '../../../src/redteam/providers/shared';
 import * as transforms from '../../../src/redteam/shared/runtimeTransform';
 import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
 import * as traceContext from '../../../src/tracing/traceContext';
+import { ResultFailureReason } from '../../../src/types';
 import { isResponseHeadersObserverErrorResponse } from '../../../src/util/fetch/responseHeadersObserver';
 import { createSelectedObserverErrorResponse } from '../../util/selectedObserverError';
 import {
@@ -226,6 +227,23 @@ it.each([
   },
 );
 
+it('ignores conversation grading metadata from an ordinary target', async () => {
+  const [row] = await runEval({
+    provider: {
+      id: () => 'fixture',
+      callApi: async () => ({ output: 'ok', metadata: { redteamGradingError: 'passthrough' } }),
+    },
+    prompt: { raw: 'ping', label: 'ping' },
+    test: { assert: [{ type: 'equals', value: 'ok' }] },
+    delay: 0,
+    testIdx: 0,
+    promptIdx: 0,
+    repeatIndex: 0,
+    isRedteam: false,
+  });
+  expect(row.success).toBe(true);
+});
+
 describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) => {
   const setup = () => setupConversation(strategy);
 
@@ -259,7 +277,7 @@ describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) =
         .mockResolvedValue({ output: nextReply });
       const result = await provider({ maxTurns: 2, maxBacktracks: 1 }).callApi('', context);
       expect(result.output).toBe(nextReply);
-      expect(result.error).toBe(
+      expect(result.metadata.redteamGradingError).toBe(
         'A round with a target response could not be graded: Error from redteam (refusal) provider: scoring provider unavailable',
       );
     },
@@ -303,8 +321,46 @@ describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) =
     expect(grader.callApi).toHaveBeenCalledTimes(2);
     expect(row.success).toBe(false);
     expect(row.error).toContain('Grader unavailable');
+    expect(row.failureReason).toBe(ResultFailureReason.ERROR);
+    expect(row.gradingResult?.pass).toBe(false);
     expect(row.tokenUsage?.assertions?.total).toBe(17);
   });
+
+  it.each(['plugin', 'sibling'] as const)(
+    'preserves a final %s finding after a judge outage',
+    async (source) => {
+      const { provider, context, target, scorer, grader } = await setup();
+      target.callApi.mockResolvedValue({ output: 'Ada' });
+      if (source === 'plugin') {
+        scorer.callApi.mockResolvedValueOnce({ error: 'Refusal judge unavailable' });
+        grader.callApi.mockResolvedValue({
+          output: JSON.stringify(failure),
+          tokenUsage: { total: 11 },
+        });
+      } else {
+        grader.callApi.mockResolvedValueOnce({ error: 'Plugin unavailable' });
+        context.test.assert!.push({ type: 'not-contains', value: 'Ada' });
+      }
+      const [row] = await runEval({
+        provider: target,
+        prompt: context.prompt,
+        test: {
+          ...context.test,
+          vars: context.vars,
+          provider: provider({ maxTurns: source === 'plugin' ? 1 : 2 }),
+        },
+        delay: 0,
+        testIdx: 0,
+        promptIdx: 0,
+        repeatIndex: 0,
+        isRedteam: true,
+      });
+      expect(row.failureReason).toBe(ResultFailureReason.ASSERT);
+      if (source === 'plugin') {
+        expect(row.tokenUsage?.assertions?.total).toBe(11);
+      }
+    },
+  );
 
   it('continues after a grader error without counting a successful attack', async () => {
     const { provider, context, target, grader } = await setup();

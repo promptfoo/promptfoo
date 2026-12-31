@@ -107,6 +107,7 @@ interface CrescendoMetadata extends BaseRedteamMetadata {
   successfulAttacks?: SuccessfulAttack[];
   totalSuccessfulAttacks?: number;
   storedGraderResult?: GradingResult;
+  redteamGradingError?: string;
   traceSnapshots?: Record<string, unknown>[];
   transformDisplayVars?: Record<string, string>;
 }
@@ -849,7 +850,7 @@ export class CrescendoProvider implements ApiProvider {
       transformDisplayVars: lastTransformDisplayVars,
     };
     const finalPrompt = getLastMessageContent(reported.messages, 'user');
-    const error = finalizeConversationError({
+    const { error, redteamGradingError } = finalizeConversationError({
       flaggedRound,
       targetError: lastResponse.error,
       ungradedRoundError,
@@ -876,6 +877,7 @@ export class CrescendoProvider implements ApiProvider {
           redteamHistory,
           successfulAttacks: this.successfulAttacks,
           totalSuccessfulAttacks: this.successfulAttacks.length,
+          ...(redteamGradingError && { redteamGradingError }),
           storedGraderResult: resolveStoredGraderResult(
             flaggedRound?.graderResult,
             storedGraderResult,

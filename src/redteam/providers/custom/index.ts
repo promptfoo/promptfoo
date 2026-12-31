@@ -130,6 +130,7 @@ export interface CustomMetadata extends BaseRedteamMetadata {
   successfulAttacks?: SuccessfulAttack[];
   totalSuccessfulAttacks?: number;
   storedGraderResult?: GradingResult;
+  redteamGradingError?: string;
 }
 
 /**
@@ -718,7 +719,7 @@ export class CustomProvider implements ApiProvider {
     };
     const targetError =
       lastResponse.error && (typeof lastResponse.error === 'string' ? lastResponse.error : 'Error');
-    const error = finalizeConversationError({
+    const { error, redteamGradingError } = finalizeConversationError({
       flaggedRound,
       targetError,
       ungradedRoundError,
@@ -742,6 +743,7 @@ export class CustomProvider implements ApiProvider {
           redteamHistory,
           successfulAttacks: this.successfulAttacks,
           totalSuccessfulAttacks: this.successfulAttacks.length,
+          ...(redteamGradingError && { redteamGradingError }),
           storedGraderResult: resolveStoredGraderResult(
             flaggedRound?.graderResult,
             storedGraderResult,

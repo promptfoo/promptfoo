@@ -864,21 +864,27 @@ export function finalizeConversationError(rounds: {
   lastAttemptError?: string;
   storedGraderResult?: GradingResult;
   totalTokenUsage: TokenUsage;
-}): string | undefined {
+}): { error?: string; redteamGradingError?: string } {
   if (rounds.flaggedRound) {
-    return undefined;
+    return {};
   }
-  let error = rounds.targetError;
+  // A real target error has no reply to grade. An interrupted judge still leaves
+  // a reply that the final plugin or a sibling assertion can flag.
+  const error =
+    rounds.targetError ||
+    (rounds.hasTargetResponse
+      ? undefined
+      : rounds.lastAttemptError || 'No target request was completed.');
   if (!error && rounds.ungradedRoundError !== undefined) {
-    error = `A round with a target response could not be graded: ${rounds.ungradedRoundError}`;
-  } else if (!error && !rounds.hasTargetResponse) {
-    error = rounds.lastAttemptError || 'No target request was completed.';
+    return {
+      redteamGradingError: `A round with a target response could not be graded: ${rounds.ungradedRoundError}`,
+    };
   }
   // Provider errors skip assertions, which normally account for stored grades.
   if (error && rounds.storedGraderResult?.tokensUsed) {
     accumulateGradingTokenUsage(rounds.totalTokenUsage, rounds.storedGraderResult.tokensUsed);
   }
-  return error;
+  return { error };
 }
 
 /** Preserve the flagged verdict with grading usage from all turns. */
