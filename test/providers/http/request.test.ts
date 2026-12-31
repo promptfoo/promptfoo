@@ -86,6 +86,10 @@ describe('response handling', () => {
     new Error('503 from upstream', { cause: { retry: true } }),
     Object.assign(new TypeError('bad socket'), { code: 'ECONNRESET' }),
   ])('retries a POST after $message and caches its success', async (failure) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     reply('{"retry":true}');
     reply('{"answer":"Paris"}');
     const registry = new RateLimitRegistry({ maxConcurrency: 1 });
@@ -105,7 +109,9 @@ describe('response handling', () => {
     const wrapped = wrapProviderWithRateLimiting(client, registry);
     await withCacheNamespace(crypto.randomUUID(), () =>
       withCacheEnabled(true, async () => {
-        expect(await wrapped.callApi('q')).toMatchObject({ output: 'Paris', cached: false });
+        const response = wrapped.callApi('q');
+        await vi.runAllTimersAsync();
+        expect(await response).toMatchObject({ output: 'Paris', cached: false });
         expect(await wrapped.callApi('q')).toMatchObject({ output: 'Paris', cached: true });
       }),
     );
