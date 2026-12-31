@@ -166,6 +166,8 @@ describe('synthesize', () => {
 
   it.each([
     { tools: [] },
+    { parallel_tool_calls: false },
+    { passthrough: { parallel_tool_calls: false } },
     { tools: ['Read'] },
     { tools: [{ type: 'function', function: { name: 'lookup' } }], tool_choice: 'none' },
   ])('keeps tool restrictions while generating assertions', async (config) => {
@@ -195,6 +197,45 @@ describe('synthesize', () => {
     expect(result).toEqual([{ metric: 'metric1', value: 'test question', type: 'pi' }]);
   });
 
+  it.each(['https', 'https://example.com/api'])('keeps tool inputs in %s templates', async (id) => {
+    const config = {
+      body: { tools: '{{tools}}', tool_choice: '{{tool_choice}}' },
+      tools: [{ type: 'function', function: { name: 'lookup' } }],
+      tool_choice: 'auto',
+    };
+    const provider = createMockProvider({ config, id });
+    provider.callApi
+      .mockResolvedValueOnce({ output: { questions: [{ label: 'Tone', question: 'Polite?' }] } })
+      .mockImplementationOnce(async () => {
+        expect(provider.config).toMatchObject(config);
+        return { output: 'None' };
+      });
+    vi.mocked(loadApiProvider).mockResolvedValue(provider);
+    await synthesize({ provider: 'file://generator.yaml', prompts: ['Answer'], tests: [] });
+    const overrides = provider.callApi.mock.calls[1][1]?.prompt?.config;
+    expect(overrides).not.toHaveProperty('tools');
+    expect(overrides).not.toHaveProperty('tool_choice');
+    expect(provider.config).toBe(config);
+  });
+
+  it('does not expand access to service-defined tools during conversion', async () => {
+    const config = {
+      tool_choice: { type: 'file_search' },
+      passthrough: { tool_choice: { type: 'allowed_tools', tools: [{ name: 'lookup' }] } },
+    };
+    const provider = Object.assign(createMockProvider({ config }), { assistantConfig: config });
+    provider.callApi
+      .mockResolvedValueOnce({ output: { questions: [{ label: 'Tone', question: 'Polite?' }] } })
+      .mockResolvedValueOnce({ output: 'None' });
+    vi.mocked(loadApiProvider).mockResolvedValue(provider);
+    await synthesize({ provider: 'mock-provider', prompts: ['Answer'], tests: [] });
+    expect(provider.callApi.mock.calls[1][1]?.prompt?.config).toMatchObject({
+      tool_choice: 'none',
+      passthrough: { tool_choice: 'none' },
+    });
+    expect(provider.config).toBe(config);
+  });
+
   it('rejects Python truncated by the configured token limit', async () => {
     const config = { max_tokens: 64 };
     const callApi = vi
@@ -215,6 +256,7 @@ describe('synthesize', () => {
     const code = "return {'pass': len(output) > 0, 'score': 1.0}";
     const config = {
       body: { input: '{{prompt}}' },
+      responseFormat: { path: 'json.answer' },
       stop: ['\n'],
       max_tokens: 64,
       tools: [{ type: 'function', function: { name: 'questions' } }],
@@ -227,11 +269,19 @@ describe('synthesize', () => {
       format: 'json',
       output_schema: { type: 'object' },
       extra_body: {
+        tool_choice: { type: 'auto' },
         stop_sequences: ['\n'],
         output_config: { format: { type: 'json_schema' }, effort: 'low' },
         top_k: 5,
       },
-      passthrough: { format: 'json', response_format: { type: 'json_object' }, seed: 42 },
+      mcp: { enabled: true },
+      passthrough: {
+        format: 'json',
+        response_format: { type: 'json_object' },
+        options: { stop: ['\n'], seed: 42 },
+        parallel_tool_calls: false,
+        tool_choice: { type: 'allowed_tools' },
+      },
       generationConfig: {
         response_mime_type: 'application/json',
         temperature: 0,
@@ -247,12 +297,19 @@ describe('synthesize', () => {
       .mockImplementationOnce(async (prompt) => {
         expect(mockProvider.config).toEqual({
           body: config.body,
+          responseFormat: config.responseFormat,
           functionToolCallbacks: config.functionToolCallbacks,
           toolConfig: {},
           thinking: config.thinking,
           showThinking: false,
           extra_body: { output_config: { effort: 'low' }, top_k: 5 },
-          passthrough: { seed: 42 },
+          mcp: config.mcp,
+          tool_choice: 'none',
+          passthrough: {
+            options: { seed: 42 },
+            parallel_tool_calls: false,
+            tool_choice: 'none',
+          },
           generationConfig: { temperature: 0 },
           max_tokens: 64,
           maxTokens: 3000,

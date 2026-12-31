@@ -228,7 +228,6 @@ const OUTPUT_CONSTRAINTS = new Set([
   'functions',
   'outputformat',
   'outputschema',
-  'paralleltoolcalls',
   'responseformat',
   'responsejsonschema',
   'responsemimetype',
@@ -240,6 +239,7 @@ const OUTPUT_CONSTRAINTS = new Set([
 const OUTPUT_CONFIG_KEYS = new Set([
   'extrabody',
   'generationconfig',
+  'options',
   'outputconfig',
   'passthrough',
   'text',
@@ -267,16 +267,27 @@ function toolsDisabled(choice: unknown): boolean {
 }
 
 // Allow multiline Python or None while preserving other request settings.
-function plainTextOverrides(config: Record<string, unknown>): Record<string, unknown> {
+function plainTextOverrides(
+  config: Record<string, unknown>,
+  externalTools: boolean,
+): Record<string, unknown> {
   const overrides: Record<string, unknown> = {};
   for (const [key, nested] of Object.entries(config)) {
     if (nested == null) {
       continue;
     }
     const name = key.replaceAll('_', '').toLowerCase();
-    // Preserve explicit denials. An MCP client can inject tools independently of this config.
-    if (
+    // SageMaker uses responseFormat.path to select a field from the reply.
+    if (key === 'responseFormat' && typeof nested === 'object' && 'path' in nested) {
+      continue;
+    }
+    // MCP and service-defined agent tools can survive removal of the local
+    // schema. Dropping a restricted choice would allow new calls.
+    if (externalTools && name === 'toolchoice') {
+      overrides[key] = 'none';
+    } else if (
       OUTPUT_CONSTRAINTS.has(name) ||
+      (name === 'paralleltoolcalls' && nested !== false) ||
       ((name === 'toolchoice' || name === 'functioncallingconfig') && !toolsDisabled(nested)) ||
       (name === 'tools' &&
         hasToolDeclarations(nested) &&
@@ -288,9 +299,15 @@ function plainTextOverrides(config: Record<string, unknown>): Record<string, unk
       typeof nested === 'object' &&
       !Array.isArray(nested)
     ) {
-      const changes = plainTextOverrides(nested as Record<string, unknown>);
+      const changes = plainTextOverrides(nested as Record<string, unknown>, externalTools);
       if (Object.keys(changes).length) {
-        overrides[key] = { ...nested, ...changes };
+        const updated = { ...nested, ...changes };
+        // Anthropic spreads extra_body after translating the top-level
+        // choice. Let the provider supply its native denial object.
+        if (externalTools && name === 'extrabody') {
+          delete updated.tool_choice;
+        }
+        overrides[key] = updated;
       }
     }
   }
@@ -584,8 +601,16 @@ async function generateAssertions(
   }
   // Conversion expects Python or "None", even when question generation requests JSON.
   const originalConfig = providerModel.config;
+  // Assistant providers can refer to tools registered on the service,
+  // including when there are no local tool declarations.
+  const externalTools = originalConfig?.mcp?.enabled === true || 'assistantConfig' in providerModel;
   const conversionConfig = {
-    ...plainTextOverrides(originalConfig ?? {}),
+    // HTTP tools and choices are template variables. Preserve the configured
+    // values so native request bodies (including Bedrock) remain valid.
+    ...(/^https?(?::|$)/i.test(providerModel.id())
+      ? {}
+      : plainTextOverrides(originalConfig ?? {}, externalTools)),
+    ...(externalTools && { tool_choice: 'none' }),
     ...questionConfig,
     maxTokens: 3000,
   };
