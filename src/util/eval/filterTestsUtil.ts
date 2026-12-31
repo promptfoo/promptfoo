@@ -46,9 +46,8 @@ function primitiveVarsKey(vars: Vars | undefined): string {
   return JSON.stringify(fields);
 }
 
-function createCandidateLookup<T>(
+function createCandidateLookup<T extends { vars?: Vars }>(
   items: T[],
-  getVars: (item: T) => Vars | undefined,
   expectedLookups: number,
 ): (vars: Vars | undefined) => T[] {
   if (items.length < 64 || expectedLookups < 64) {
@@ -56,7 +55,7 @@ function createCandidateLookup<T>(
   }
   const buckets = new Map<string, T[]>();
   for (const item of items) {
-    const key = primitiveVarsKey(getVars(item));
+    const key = primitiveVarsKey(item.vars);
     const bucket = buckets.get(key);
     if (bucket) {
       bucket.push(item);
@@ -167,11 +166,7 @@ export async function filterTestsByResults(
   );
 
   const matchedTests: Tests = [];
-  const candidatesForTest = createCandidateLookup(
-    filteredResults,
-    (result) => result.vars,
-    testSuite.tests.length,
-  );
+  const candidatesForTest = createCandidateLookup(filteredResults, testSuite.tests.length);
 
   function findMatchingResult(test: TestCase): EvaluateResult | undefined {
     let firstMatch: EvaluateResult | undefined;
@@ -236,7 +231,6 @@ export async function filterTestsByResults(
   );
   const candidatesForResult = createCandidateLookup(
     matchedTestsWithDefaults,
-    (test) => test.vars,
     filteredResults.length,
   );
   for (const result of filteredResults) {

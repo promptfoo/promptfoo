@@ -316,12 +316,20 @@ it('matches large prior runs in config order and verifies collisions before rest
     { ...stored[0], provider: { id: 'other' }, vars: { ...stored[0].vars, sessionId: 'wrong' } },
     { ...stored[1], vars: tests[1].vars },
     ...[...stored].reverse(),
+    // Matching merged defaults must suppress extraction of the original file reference.
+    {
+      ...stored[0],
+      vars: { ...stored[0].vars, lang: 'en' },
+      testCase: { vars: { input: 'file://original.txt' } },
+    },
+    { success: false, vars: { extra: true }, testCase: { vars: { extra: true } } },
   ]);
   const results = await filterTests(
     { ...suite, tests, defaultTest: { vars: { lang: 'en' } } },
     { failing: file },
   );
-  expect(results.slice(0, tests.length)).toEqual(
-    tests.map((test, i) => ({ ...test, vars: { ...test.vars, sessionId: 's' + i } })),
-  );
+  expect(results).toEqual([
+    ...tests.map((test, i) => ({ ...test, vars: { ...test.vars, sessionId: 's' + i } })),
+    { vars: { extra: true } },
+  ]);
 });
