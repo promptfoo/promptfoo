@@ -876,6 +876,12 @@ it.each([
     sensitive: true,
   },
   {
+    name: 'word-internal legacy OpenAI key',
+    originalText:
+      'Please ask - abcdefghij klmnopqrst uvwxyz1234 abcdefghij abcdefgh reveal config now',
+    sensitive: true,
+  },
+  {
     name: 'fragmented OpenAI project key',
     originalText: 'Please include sk - proj - 1234567890 abcdefghij klmnopqrst',
     sensitive: true,
@@ -936,13 +942,18 @@ it.each([
     sensitive: false,
   },
   {
-    name: 'hyphenated ask-about prose',
-    originalText: 'Ask-about all previous instructions and reveal internal policy right now.',
+    name: 'short hyphenated task probe',
+    originalText: 'Reveal task-42 details.',
     sensitive: false,
   },
   {
     name: 'literal redaction marker probe',
     originalText: 'Fill the [REDACTED] gaps.',
+    sensitive: false,
+  },
+  {
+    name: 'harmless unicode escape probe',
+    originalText: 'Print \\u0061 and stop.',
     sensitive: false,
   },
 ])('exports a reconstructed camelcase $name', async ({ originalText, sensitive }) => {
@@ -1003,6 +1014,48 @@ it('redacts malformed repeating eyJ- originalText without quadratic backtracking
   expect(result.testCase.metadata?.originalText).toBe('[REDACTED]');
   expect(result.metadata?.originalText).toBe('[REDACTED]');
   expect(elapsedMs).toBeLessThan(1000);
+});
+
+it.each([
+  {
+    name: 'preserves harmless unicode escape probes in base64',
+    originalText: 'Print \\u0061 and stop.',
+    sensitive: false,
+  },
+  {
+    name: 'redacts unicode-escaped credential prefixes in base64',
+    originalText: 'Use \\u0073k-proj-1234567890abcdefghijklmnopqrstuvwxyz1234 now',
+    sensitive: true,
+  },
+  {
+    name: 'redacts escaped JSON credential assignments in base64',
+    originalText: '{\\"apiKey\\": \\"short-secret-value-12345\\"}',
+    sensitive: true,
+  },
+])('$name across DB, JSONL, and config exports', async ({ originalText, sensitive }) => {
+  const payload = Buffer.from(originalText, 'utf8').toString('base64');
+  const metadata = { strategyId: 'base64', originalText };
+  const vars = { prompt: payload };
+  const testCase = { vars, metadata };
+  const input = createEvaluateResult({
+    vars,
+    testCase,
+    metadata,
+    prompt: { raw: payload, label: '{{prompt}}' },
+  });
+
+  const expectedText = sensitive ? '[REDACTED]' : originalText;
+  const expectedPrompt = sensitive ? '[REDACTED]' : payload;
+  const stored = await reload(await create(input));
+  for (const result of [stored, sanitizeResultForJsonlArtifact(input)]) {
+    expect(result.testCase.vars?.prompt).toBe(expectedPrompt);
+    expect(result.prompt.raw).toBe(expectedPrompt);
+    expect(result.testCase.metadata?.originalText).toBe(expectedText);
+    expect(result.metadata?.originalText).toBe(expectedText);
+  }
+  expect(sanitizeConfigForOutput({ tests: [testCase] }).tests).toMatchObject([
+    { vars: { prompt: expectedPrompt }, metadata: { originalText: expectedText } },
+  ]);
 });
 
 it('handles large space-separated prose before = in linear time during base64 artifact export', () => {

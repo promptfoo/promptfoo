@@ -57,7 +57,10 @@ function isSecretParameterName(name: string): boolean {
   ) {
     return false;
   }
-  if (isSecretField(name) || name.split(/[-_\s=]+/).some(isSecretField)) {
+  if (
+    isSecretField(name) ||
+    name.split(/[-_\s=]+/).some((word) => SECRET_FIELD_NAMES.has(word.toLowerCase()))
+  ) {
     return true;
   }
 
@@ -73,10 +76,9 @@ function isSecretParameterName(name: string): boolean {
     const lower = word.toLowerCase();
     totalLength += lower.length;
     tail = (tail + lower).slice(-MAX_SECRET_PARAMETER_NAME_LENGTH);
-    return SECRET_PARAMETER_NAMES.some(
-      (secret) =>
-        (totalLength === secret.length && tail === secret) ||
-        (secret.length > 3 && tail.endsWith(secret)),
+    return (
+      (totalLength <= MAX_SECRET_PARAMETER_NAME_LENGTH && SECRET_PARAMETER_EXACT.has(tail)) ||
+      SECRET_PARAMETER_SUFFIX.test(tail)
     );
   });
 }
@@ -117,7 +119,9 @@ function hasSecretFormSegment(text: string): boolean {
       return true;
     }
     const rawKey = segment.slice(0, equalsIndex);
-    const key = decodeFormComponent(rawKey) ?? rawKey;
+    // Bound multi-word prose prefixes before `=` to the trailing parameter-name window.
+    const boundedKey = rawKey.length > 128 && /\s/.test(rawKey) ? rawKey.slice(-128) : rawKey;
+    const key = decodeFormComponent(boundedKey) ?? boundedKey;
     if (isSecretParameter(key, decodedValue)) {
       return true;
     }
@@ -243,6 +247,10 @@ const SECRET_PARAMETER_NAMES = [...SECRET_FIELD_NAMES, 'subscriptionkey'].filter
   (name) => !['auth', 'session', 'cookie', 'setcookie'].includes(name),
 );
 
+const SECRET_PARAMETER_EXACT = new Set(SECRET_PARAMETER_NAMES);
+const SECRET_PARAMETER_SUFFIX = new RegExp(
+  `(?:${SECRET_PARAMETER_NAMES.filter((name) => name.length > 3).join('|')})$`,
+);
 const MAX_SECRET_PARAMETER_NAME_LENGTH = SECRET_PARAMETER_NAMES.reduce(
   (max, name) => Math.max(max, name.length),
   0,
@@ -828,18 +836,11 @@ function hasEmbeddedJwt(text: string): boolean {
   return false;
 }
 
-// Recognizable vendor tokens aligned with `hasCredentialPrefix` and `isShareableContent`
-// (including tokens assembled across spaces in camelCase) without false-positiving on
-// ordinary hyphenated words (e.g. "ask-about", "key-value", "user U-42"). All quantifiers are fixed.
-const EMBEDDED_VENDOR_KEY_ICASE =
-  /(?:glpat|pypi|xai|sk-(?:proj|ant))-[a-zA-Z0-9_-]{12}|github_pat_[a-zA-Z0-9_]{12}|(?:sk|rk)_(?:live|test)_[a-zA-Z0-9]{16}/i;
-
-const EMBEDDED_VENDOR_KEY = new RegExp(
-  [
-    '(?:^|[^a-zA-Z])(?:sk-[a-zA-Z0-9-_]{20}|key-(?=[a-zA-Z0-9]{0,19}\\d)[a-zA-Z0-9]{20}|(?:gh[pousr]|npm|hf|r8|gsk|shpat|whsec|dop_v1|sbp)_[a-zA-Z0-9_-]{12})',
-    '(?:^|[^A-Z])(?:(?:Sk|SK)-[a-zA-Z0-9-_]{20}|(?:Key|KEY)-(?=[a-zA-Z0-9]{0,19}\\d)[a-zA-Z0-9]{20}|(?:Gh[pousr]|GH[POUSR]|Npm|NPM|Hf|HF|R8|Gsk|GSK|Shpat|SHPAT|Whsec|WHSEC|Dop_v1|DOP_V1|Sbp|SBP)_[a-zA-Z0-9_-]{12})',
-  ].join('|'),
-);
+// Recognizable vendor tokens aligned with `hasCredentialPrefix` and `isShareableContent`,
+// including word-internal keys assembled across spaces in camelCase (e.g. `Ask-...`).
+// All quantifiers are fixed to guarantee linear-time matching.
+const EMBEDDED_VENDOR_KEY =
+  /(?:sk-[a-zA-Z0-9-_]{20}|key-[a-zA-Z0-9]{20}|(?:glpat|pypi|xai)-[a-zA-Z0-9_-]{12}|(?:github_pat|gh[pousr]|npm|hf|r8|gsk|shpat|whsec|dop_v1|sbp)_[a-zA-Z0-9_-]{12}|(?:sk|rk)_(?:live|test)_[a-zA-Z0-9]{16})/i;
 
 // Opaque token shapes that do not occur in ordinary camelCase prose (including probes with
 // numbers or hyphenated IDs like "user U-42"), catching space-reassembled secrets.
@@ -856,15 +857,20 @@ function introducedRedaction(text: string): boolean {
   return sanitized !== text && sanitized.split(REDACTED).length > text.split(REDACTED).length;
 }
 
+function decodePromptEscapes(text: string): string {
+  return text
+    .replace(/\\u([\da-f]{4})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
+    .replace(/\\(["'\\])/g, '$1');
+}
+
 // Provenance is user-controlled. Even a deterministic encoding can hide a credential.
 // Check embedded tokens and assignments as well as full values, and reject long
 // ASCII tokens conservatively.
-function sensitivePromptText(text: string, joinedWords = false): boolean {
+function sensitivePromptText(text: string, joinedWords = false, escapeDepth = 0): boolean {
   if (
     hasCredentialPrefix(text.trimStart()) ||
     CLOUD_ACCESS_KEY.test(text) ||
     hasEmbeddedJwt(text) ||
-    EMBEDDED_VENDOR_KEY_ICASE.test(text) ||
     EMBEDDED_VENDOR_KEY.test(text) ||
     /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----|\b(?:bearer|basic)\s+\S{20}|xox[baprs]-[a-z0-9-]{10}/i.test(
       text,
@@ -888,7 +894,13 @@ function sensitivePromptText(text: string, joinedWords = false): boolean {
     }
   }
   if (/\\(?:u[\da-f]{4}|")/i.test(text)) {
-    return true;
+    if (escapeDepth >= 2) {
+      return true;
+    }
+    const decoded = decodePromptEscapes(text);
+    if (decoded !== text && sensitivePromptText(decoded, joinedWords, escapeDepth + 1)) {
+      return true;
+    }
   }
   for (const [url] of text.matchAll(/\b[a-z][\w+.-]{0,31}:\/\/[^\s<>"']+/gi)) {
     if (sanitizeUrlForLogging(url) !== url) {
