@@ -113,15 +113,16 @@ async function getScriptCacheKey(
     delete context.evaluationId;
     delete context.testIdx;
   }
-  let sensitive = false;
+  let cacheable = true;
   const json = JSON.stringify([target, args], (key, value: unknown) => {
     if (
       isSecretEnvVarName(key) ||
       key.toLowerCase() === 'headers' ||
       (typeof value === 'string' && hasCredentialValue(value)) ||
-      (typeof value === 'number' && !Number.isFinite(value))
+      // Stringifying a parsed raw -0 would erase the sign Go receives.
+      (typeof value === 'number' && (!Number.isFinite(value) || Object.is(value, -0)))
     ) {
-      sensitive = true;
+      cacheable = false;
       return undefined;
     }
     if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -131,13 +132,18 @@ async function getScriptCacheKey(
     }
     return value;
   });
-  if (sensitive) {
+  if (!cacheable) {
     return undefined;
   }
 
   // The wrapper imports the provider package, which can depend on other Go
   // sources in this module. Include relative paths as well as file contents.
   const entries = await fs.readdir(moduleRoot, { recursive: true, withFileTypes: true });
+  // Assembly can depend on headers, build constraints and prebuilt objects
+  // outside the Go source fingerprint.
+  if (entries.some((entry) => !entry.isDirectory() && /\.(?:s|sx|syso)$/i.test(entry.name))) {
+    return undefined;
+  }
   const files = entries
     .filter(
       (entry) => !entry.isDirectory() && /\.go$|^go\.(?:mod|sum|work|work\.sum)$/.test(entry.name),

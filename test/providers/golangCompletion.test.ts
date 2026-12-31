@@ -406,6 +406,31 @@ describe('GolangProvider', () => {
     expect((await provider.callApi('hello')).cached).toBeFalsy();
   });
 
+  it('skips modules with assembly inputs that can include external files', async () => {
+    await fs.writeFile(path.join(directory, 'answer_amd64.s'), '#include "value.h"');
+    const read = vi.spyOn(getCache(), 'get');
+    const write = vi.spyOn(getCache(), 'set');
+    await provider.callApi('hello');
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('does not replay a raw negative zero as positive zero', async () => {
+    const call = (number: number | object) =>
+      provider.callApi('hello', {
+        prompt: { raw: 'hello', label: 'test' },
+        vars: { number },
+      });
+    stdout = '{"output":"negative"}';
+    const negative = Reflect.get(JSON, 'rawJSON')('-0');
+    expect((await call(negative)).output).toBe('negative');
+    stdout = '{"output":"positive"}';
+    expect((await call(0)).output).toBe('positive');
+    expect((await call(0)).cached).toBe(true);
+    stdout = '{"output":"negative"}';
+    expect((await call(negative)).output).toBe('negative');
+  });
+
   it('uses the options serialized for Go when sorting the cache inputs', async () => {
     const call = (temperature: number) =>
       new GolangProvider(path.join(directory, 'main.go'), {
