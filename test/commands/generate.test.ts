@@ -132,38 +132,42 @@ it('appends generated tests to the config with --write', async () => {
 });
 
 describe.each(['assertions', 'dataset'] as const)('generate %s', (command) => {
-  it.each([
-    { enabled: undefined, noCache: false, expected: true },
-    { enabled: 'false', noCache: false, expected: false },
-    { enabled: 'true', noCache: true, expected: false },
-  ])(
-    'honors cache settings after loading the environment %j',
-    async ({ enabled, noCache, expected }) => {
-      onTestFinished(mockProcessEnv({ PROMPTFOO_CACHE_ENABLED: enabled }));
-      onTestFinished(cache.isCacheEnabled() ? cache.enableCache : cache.disableCache);
-      await run(command, '-c', configPath, '-o', outputPath, ...(noCache ? ['--no-cache'] : []));
-      expect(cache.isCacheEnabled()).toBe(expected);
-    },
-  );
-
   it.each(['flag', 'config', 'environment', 'default'])(
-    'applies the %s cache policy before reading test sources',
+    'applies the %s cache policy to test sources and providers across module copies',
     async (source) => {
       onTestFinished(
         mockProcessEnv({ PROMPTFOO_CACHE_ENABLED: source === 'environment' ? 'false' : undefined }),
       );
       onTestFinished(cache.isCacheEnabled() ? cache.enableCache : cache.disableCache);
-      cache.enableCache();
+      // A file-based extension can import a separate copy of the public cache.
+      vi.resetModules();
+      const extension = await import('../../src/cache');
+      const expected = source === 'default';
+      for (const instance of [cache, extension]) {
+        if (expected) {
+          instance.disableCache();
+        } else {
+          instance.enableCache();
+        }
+      }
       if (source === 'config') {
         writeFileSync(configPath, dump({ ...config, env: { PROMPTFOO_CACHE_ENABLED: false } }));
       }
-      const states: boolean[] = [];
+
+      const states: boolean[][] = [];
+      const observe = () => states.push([cache.isCacheEnabled(), extension.isCacheEnabled()]);
       const read = testCaseReader.readTestConfigs;
       using _reader = vi.spyOn(testCaseReader, 'readTestConfigs').mockImplementation((...args) => {
-        states.push(cache.isCacheEnabled());
+        observe();
         return read(...args);
       });
-      await run(
+      for (const output of outputs[command]) {
+        model.callApi.mockImplementationOnce(async () => {
+          observe();
+          return { output };
+        });
+      }
+      await parseCommand(
         command,
         '-c',
         configPath,
@@ -171,8 +175,8 @@ describe.each(['assertions', 'dataset'] as const)('generate %s', (command) => {
         outputPath,
         ...(source === 'flag' ? ['--no-cache'] : []),
       );
-      expect(states).toEqual([source === 'default']);
-      expect(cache.isCacheEnabled()).toBe(source === 'default');
+      expect(states).toEqual(Array(3).fill([expected, expected]));
+      expect(extension.isCacheEnabled()).toBe(!expected);
     },
   );
 

@@ -9,7 +9,7 @@ import { globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import { z } from 'zod';
 import { validateAssertions } from '../../assertions/validateAssertions';
-import { withCacheEnabled } from '../../cache';
+import { disableCache, enableCache, withCacheEnabled } from '../../cache';
 import cliState from '../../cliState';
 import { getEnvBool, isCI, isTemplateProcessEnvDisabled } from '../../envars';
 import { clearCjsModuleCache, ensureTypescriptLoader, importModule } from '../../esm';
@@ -923,6 +923,19 @@ async function readAssertions(filePath: string): Promise<Assertion[]> {
   }
 }
 
+// Apply the selected environment before any remote test reads. Keep the
+// command's setting for synthesis and pass it to separately loaded extensions.
+function configureGenerationCache(cache: boolean) {
+  const enabled = cache && getEnvBool('PROMPTFOO_CACHE_ENABLED', true);
+  if (enabled) {
+    enableCache();
+  } else {
+    disableCache();
+    logger.info('Cache is disabled.');
+  }
+  return enabled;
+}
+
 /**
  * @param type - The type of configuration file. Incrementally implemented; currently supports `DatasetGeneration`.
  *  TODO(Optimization): Perform type-specific validation e.g. using Zod schemas for data model variants.
@@ -954,25 +967,23 @@ export async function resolveConfigs(
     // The user has provided a config file, so we do not want to use the default config.
     defaultConfig = {};
   }
-  const load = () =>
-    resolveLoadedConfig(
-      cmdObj,
-      fileConfig,
-      defaultConfig,
-      promptReferenceSources,
-      type,
-      testSources,
-      promptBasePaths,
-    );
   const resolved = await cliState.withBasePath(undefined, () =>
     cliState.withEnv(fileConfig.env || defaultConfig.env || {}, () =>
-      cliState.withConfig({ ...defaultConfig, ...fileConfig }, () => {
-        // Generators can fetch remote tests before the resolved config reaches the command.
-        if (type && (cmdObj.cache === false || !getEnvBool('PROMPTFOO_CACHE_ENABLED', true))) {
-          return withCacheEnabled(false, load);
-        }
-        return load();
-      }),
+      cliState.withConfig({ ...defaultConfig, ...fileConfig }, () =>
+        withCacheEnabled(
+          type && cmdObj.cache !== undefined ? configureGenerationCache(cmdObj.cache) : undefined,
+          () =>
+            resolveLoadedConfig(
+              cmdObj,
+              fileConfig,
+              defaultConfig,
+              promptReferenceSources,
+              type,
+              testSources,
+              promptBasePaths,
+            ),
+        ),
+      ),
     ),
   );
   cliState.basePath = resolved.basePath;

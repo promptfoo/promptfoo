@@ -32,7 +32,10 @@ import type { CacheOptions } from './types/cache';
 import type { FetchRateLimitObservation } from './util/fetch/index';
 import type { FetchOptions } from './util/fetch/types';
 
-let cacheInstance: Cache | undefined;
+type CacheBackend = 'memory' | 'disk';
+type CachePolicy = { enabled: boolean; memoryOnly?: boolean };
+
+const cacheInstances = new Map<CacheBackend, Cache>();
 const namespacedCacheInstances = new Map<string, Cache>();
 let cacheClearGeneration = 0;
 
@@ -42,12 +45,11 @@ let cacheClearGeneration = 0;
 const CACHE_ENABLED_CONTEXT = Symbol.for('promptfoo.cache.enabledContext.v1');
 const CACHE_NAMESPACE_CONTEXT = Symbol.for('promptfoo.cache.namespaceContext.v1');
 const cacheContextGlobal = globalThis as typeof globalThis & {
-  [CACHE_ENABLED_CONTEXT]?: AsyncLocalStorage<{ enabled: boolean }>;
+  [CACHE_ENABLED_CONTEXT]?: AsyncLocalStorage<CachePolicy>;
   [CACHE_NAMESPACE_CONTEXT]?: AsyncLocalStorage<{ namespace: string }>;
 };
-const cacheEnabledStorage = (cacheContextGlobal[CACHE_ENABLED_CONTEXT] ??= new AsyncLocalStorage<{
-  enabled: boolean;
-}>());
+const cacheEnabledStorage = (cacheContextGlobal[CACHE_ENABLED_CONTEXT] ??=
+  new AsyncLocalStorage<CachePolicy>());
 
 const cacheNamespaceStorage = (cacheContextGlobal[CACHE_NAMESPACE_CONTEXT] ??=
   new AsyncLocalStorage<{
@@ -56,13 +58,23 @@ const cacheNamespaceStorage = (cacheContextGlobal[CACHE_NAMESPACE_CONTEXT] ??=
 
 let enabled = getEnvBool('PROMPTFOO_CACHE_ENABLED', true);
 
-// Explicit CLI env files are loaded after import. Choose the backend on first
-// use so responses, billing claims and cleanup all use the same storage.
-let diskCacheEnabled: boolean | undefined;
-function usesDiskCache() {
-  return (diskCacheEnabled ??=
-    (getEnvString('PROMPTFOO_CACHE_TYPE') ||
-      (getEnvString('NODE_ENV') === 'test' ? 'memory' : 'disk')) === 'disk');
+// Explicit CLI env files load after import. A suite may opt out of disk storage
+// but must not opt a memory-only host into persisting responses.
+function hostUsesDiskCache() {
+  const type = process.env.PROMPTFOO_CACHE_TYPE;
+  return type ? type === 'disk' : process.env.NODE_ENV !== 'test';
+}
+
+function memoryOnly() {
+  return (
+    cacheEnabledStorage.getStore()?.memoryOnly ||
+    !hostUsesDiskCache() ||
+    getEnvString('PROMPTFOO_CACHE_TYPE', 'disk') !== 'disk'
+  );
+}
+
+function cacheBackend(): CacheBackend {
+  return getEffectiveCacheEnabled() && !memoryOnly() ? 'disk' : 'memory';
 }
 
 /** Default cache TTL: 14 days in seconds */
@@ -107,12 +119,13 @@ export function getCache() {
   return getCacheInstance();
 }
 
-function getCacheInstance() {
+function getCacheInstance(backend = cacheBackend()) {
+  let cacheInstance = cacheInstances.get(backend);
   if (!cacheInstance) {
     let cachePath = '';
     let diskCache: Cache | undefined;
 
-    if (usesDiskCache() && enabled) {
+    if (backend === 'disk') {
       cachePath = getCacheDirectory();
 
       if (!fs.existsSync(cachePath)) {
@@ -145,17 +158,20 @@ function getCacheInstance() {
       cacheClearGeneration += 1;
       return result;
     };
+    cacheInstances.set(backend, cacheInstance);
   }
   return cacheInstance;
 }
 
 function getNamespacedCache(namespace: string) {
-  const cachedNamespaceInstance = namespacedCacheInstances.get(namespace);
+  const backend = cacheBackend();
+  const namespaceKey = `${backend}:${namespace}`;
+  const cachedNamespaceInstance = namespacedCacheInstances.get(namespaceKey);
   if (cachedNamespaceInstance) {
     return cachedNamespaceInstance;
   }
 
-  const cache = getCacheInstance();
+  const cache = getCacheInstance(backend);
   const namespacedCache = {
     ...cache,
     get: (key: string) => cache.get(getScopedCacheKey(key, namespace)),
@@ -189,7 +205,7 @@ function getNamespacedCache(namespace: string) {
       ),
   } as Cache;
 
-  namespacedCacheInstances.set(namespace, namespacedCache);
+  namespacedCacheInstances.set(namespaceKey, namespacedCache);
   return namespacedCache;
 }
 
@@ -305,7 +321,7 @@ export function withCacheEnabled<T>(enabledOverride: boolean | undefined, fn: ()
     return fn();
   }
 
-  return cacheEnabledStorage.run({ enabled: enabledOverride }, fn);
+  return cacheEnabledStorage.run({ enabled: enabledOverride, memoryOnly: memoryOnly() }, fn);
 }
 
 function getEffectiveCacheEnabled() {
@@ -645,7 +661,7 @@ export function claimCacheKeyOnce(cacheKey: string): boolean {
     return false;
   }
 
-  if (usesDiskCache() && getEffectiveCacheEnabled()) {
+  if (cacheBackend() === 'disk') {
     const cachePath = getCacheDirectory();
     const claimsPath = path.join(cachePath, 'claims');
     try {
@@ -1064,7 +1080,8 @@ export async function fetchWithCache<T = unknown>(
     return result;
   }
 
-  const cache = getCacheInstance();
+  const backend = cacheBackend();
+  const cache = getCacheInstance(backend);
 
   const cachedResponse = await waitForPromiseWithAbort(
     cache.get<SerializedFetchResponse>(cacheKey),
@@ -1097,7 +1114,7 @@ export async function fetchWithCache<T = unknown>(
   }
 
   // Only share an active transport when its deadline works for both callers.
-  const inflightCacheKey = `${timeoutMs}:${getAbortSignalScopedKey(cacheKey, signal)}`;
+  const inflightCacheKey = `${backend}:${timeoutMs}:${getAbortSignalScopedKey(cacheKey, signal)}`;
   let inflightResponse = inflightFetchResponses.get(inflightCacheKey);
   const coalesced = inflightResponse !== undefined;
   if (!inflightResponse) {
@@ -1227,9 +1244,15 @@ export function disableCache() {
 export async function clearCache() {
   inflightFetchResponses.clear();
   namespacedCacheInstances.clear();
-  const result = await getCacheInstance().clear();
+  const current = getCacheInstance();
+  const result = await current.clear();
+  for (const cache of cacheInstances.values()) {
+    if (cache !== current) {
+      await cache.clear();
+    }
+  }
   claimedCacheKeys.clear();
-  if (usesDiskCache()) {
+  if (hostUsesDiskCache()) {
     const cachePath = getCacheDirectory();
     // The active instance may be a memory cache when caching is disabled, so
     // its clear() does not touch persisted responses. Remove the disk file too.

@@ -11,7 +11,7 @@ import { resolveConfigs } from '../../util/config/load';
 import { printBorder, setupEnv } from '../../util/index';
 import { promptfooCommand } from '../../util/promptfooCommand';
 import { loadYaml } from '../../util/yamlLoad';
-import { configureGenerationCache } from './cache';
+import { withGenerationCache } from './cache';
 import type { Command } from 'commander';
 
 interface DatasetGenerateOptions {
@@ -51,10 +51,6 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     );
   }
 
-  if (!configureGenerationCache(options.cache)) {
-    logger.info('Cache is disabled.');
-  }
-
   const startTime = Date.now();
   telemetry.record('command_used', {
     name: 'generate_dataset - started',
@@ -62,12 +58,14 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     numTestsExisting: (testSuite.tests || []).length,
   });
 
-  const results = await synthesizeFromTestSuite(testSuite, {
-    instructions: options.instructions,
-    numPersonas: Number.parseInt(options.numPersonas, 10),
-    numTestCasesPerPersona: Number.parseInt(options.numTestCasesPerPersona, 10),
-    provider: options.provider,
-  });
+  const results = await withGenerationCache(() =>
+    synthesizeFromTestSuite(testSuite, {
+      instructions: options.instructions,
+      numPersonas: Number.parseInt(options.numPersonas, 10),
+      numTestCasesPerPersona: Number.parseInt(options.numTestCasesPerPersona, 10),
+      provider: options.provider,
+    }),
+  );
   const configAddition = { tests: results.map((result) => ({ vars: result })) };
   const yamlString = yaml.dump(configAddition);
   if (options.output) {

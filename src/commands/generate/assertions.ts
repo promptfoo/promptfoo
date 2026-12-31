@@ -11,7 +11,7 @@ import { resolveConfigs } from '../../util/config/load';
 import { printBorder, setupEnv } from '../../util/index';
 import { promptfooCommand } from '../../util/promptfooCommand';
 import { loadYaml } from '../../util/yamlLoad';
-import { configureGenerationCache, withAssertionCache } from './cache';
+import { withGenerationCache } from './cache';
 import type { Command } from 'commander';
 
 interface DatasetGenerateOptions {
@@ -51,11 +51,6 @@ export async function doGenerateAssertions(options: DatasetGenerateOptions): Pro
     );
   }
 
-  const cache = configureGenerationCache(options.cache);
-  if (!cache) {
-    logger.info('Cache is disabled.');
-  }
-
   const startTime = Date.now();
   telemetry.record('command_used', {
     name: 'generate_assertions - started',
@@ -63,15 +58,15 @@ export async function doGenerateAssertions(options: DatasetGenerateOptions): Pro
     numTestsExisting: (testSuite.tests || []).length,
   });
 
-  const defaults =
-    cache && typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest.assert : undefined;
-  const results = await withAssertionCache(defaults, () =>
-    synthesizeFromTestSuite(testSuite, {
-      instructions: options.instructions,
-      numQuestions: Number.parseInt(options.numAssertions || '5', 10),
-      provider: options.provider,
-      type: options.type,
-    }),
+  const results = await withGenerationCache(
+    () =>
+      synthesizeFromTestSuite(testSuite, {
+        instructions: options.instructions,
+        numQuestions: Number.parseInt(options.numAssertions || '5', 10),
+        provider: options.provider,
+        type: options.type,
+      }),
+    typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest.assert : undefined,
   );
   const configAddition = {
     assert: results,
