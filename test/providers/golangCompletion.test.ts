@@ -431,6 +431,26 @@ describe('GolangProvider', () => {
     expect((await call(negative)).output).toBe('negative');
   });
 
+  it('skips ambiguous keys that Go decodes as the same replacement character', async () => {
+    const read = vi.spyOn(getCache(), 'get');
+    const write = vi.spyOn(getCache(), 'set');
+    await provider.callApi('hello', {
+      prompt: { raw: 'hello', label: 'test' },
+      vars: { [String.fromCharCode(0xd800)]: 'first', '\ufffd': 'last' },
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('preserves the sign of zero in cached Go replies', async () => {
+    stdout = '{"output":{"value":-0}}\n';
+    const fresh = await provider.callApi('hello');
+    expect(fresh.output).toEqual({ value: -0 });
+    const replay = await provider.callApi('hello');
+    expect(replay.cached).toBe(true);
+    expect(replay.output).toEqual({ value: -0 });
+  });
+
   it('uses the options serialized for Go when sorting the cache inputs', async () => {
     const call = (temperature: number) =>
       new GolangProvider(path.join(directory, 'main.go'), {

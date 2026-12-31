@@ -116,6 +116,8 @@ async function getScriptCacheKey(
   let cacheable = true;
   const json = JSON.stringify([target, args], (key, value: unknown) => {
     if (
+      // Go replaces lone surrogates with U+FFFD, so key order can affect decoding.
+      /\p{Surrogate}/u.test(key) ||
       isSecretEnvVarName(key) ||
       key.toLowerCase() === 'headers' ||
       (typeof value === 'string' && hasCredentialValue(value)) ||
@@ -158,7 +160,7 @@ async function getScriptCacheKey(
     }
     sources.push([file, sha256(content)]);
   }
-  return `golang:${sha256(JSON.stringify(sources))}:${sha256(json)}`;
+  return `golang:v2:${sha256(JSON.stringify(sources))}:${sha256(json)}`;
 }
 
 export class GolangProvider implements ApiProvider {
@@ -354,7 +356,8 @@ export class GolangProvider implements ApiProvider {
         const result = JSON.parse(stdout);
 
         if (cacheKey !== undefined && !('error' in result)) {
-          await cache.set(cacheKey, JSON.stringify(result));
+          // Re-encoding would turn a Go response containing -0 into 0.
+          await cache.set(cacheKey, stdout);
         }
         return result;
       } catch (error) {
