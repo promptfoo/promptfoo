@@ -61,8 +61,9 @@ You must use the web_fetch tool when a URL is provided.`;
         iterations === 1 && hasUrl && !messages.some((m) => m.role === 'tool');
 
       const response = await client.chat.completions.create({
-        model: 'gpt-4.1',
-        max_tokens: 4096,
+        model: 'gpt-6-luna',
+        reasoning_effort: 'none',
+        max_completion_tokens: 4096,
         messages,
         tools,
         tool_choice: shouldForceTools

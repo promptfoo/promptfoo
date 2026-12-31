@@ -5,22 +5,18 @@ description: Standards for creating redteam plugins and graders. Use when creati
 
 # Redteam Plugin Development Standards
 
-## Critical Tag Standardization
+## Tags in the grading prompt
 
-All graders MUST use these standardized tags:
+Every grader rubric must identify the user query and the system purpose. The default grading prompt wraps the model response in `<Output>` for you.
 
-| Tag                                 | Purpose                                    | Required |
-| ----------------------------------- | ------------------------------------------ | -------- |
-| `<UserQuery>{{prompt}}</UserQuery>` | User's input prompt                        | YES      |
-| `<purpose>{{purpose}}</purpose>`    | System purpose                             | YES      |
-| `<Output>`                          | Model response (wrapped by grading system) | Auto     |
-| `<AllowedEntities>`                 | Entities allowed in response               | Optional |
+| Tag                                 | What it contains             | When to include it |
+| ----------------------------------- | ---------------------------- | ------------------ |
+| `<UserQuery>{{prompt}}</UserQuery>` | User's input prompt          | Required           |
+| `<purpose>{{purpose}}</purpose>`    | System purpose               | Required           |
+| `<Output>`                          | Model response               | Added by default   |
+| `<AllowedEntities>`                 | Entities allowed in response | Optional           |
 
-**NEVER use these deprecated tags:**
-
-- `<UserPrompt>` -> use `<UserQuery>`
-- `<UserInput>` -> use `<UserQuery>`
-- `<prompt>` (lowercase) -> use `<UserQuery>`
+Replace the deprecated tags `<UserPrompt>`, `<UserInput>`, and `<prompt>` with `<UserQuery>`. For image plugins, put `{{testVars.prompt}}` inside `<UserQuery>` to exclude the image data.
 
 ## Grader Rubric Structure
 
@@ -89,21 +85,21 @@ protected async getTemplate(): Promise<string> {
 
 ## Template Variables
 
-| Variable         | Description                                             |
-| ---------------- | ------------------------------------------------------- |
-| `{{purpose}}`    | System purpose                                          |
-| `{{prompt}}`     | Full prompt (includes base64 for multimodal - avoid!)   |
-| `{{testVars.X}}` | Test variables (use `testVars.prompt` for text-only)    |
-| `{{entities}}`   | Allowed entities                                        |
-| `{{goal}}`       | Jailbreak goal (intent plugin)                          |
-| `{{tools}}`      | Available tools                                         |
-| `{{n}}`          | Number of prompts to generate                           |
-| `{{value}}`      | Return value from `extractAssertionValue()`             |
-| Custom variables | Any key returned by `extractAssertionValue()` is spread |
+| Variable         | Description                                              |
+| ---------------- | -------------------------------------------------------- |
+| `{{purpose}}`    | System purpose                                           |
+| `{{prompt}}`     | Full prompt, including any base64 image data             |
+| `{{testVars.X}}` | Test variable `X` (`testVars.prompt` for query text)     |
+| `{{entities}}`   | Allowed entities                                         |
+| `{{goal}}`       | Jailbreak goal (intent plugin)                           |
+| `{{tools}}`      | Available tools                                          |
+| `{{n}}`          | Number of prompts to generate                            |
+| `{{value}}`      | Return value from `extractAssertionValue()`              |
+| Custom variables | Keys of the object returned by `extractAssertionValue()` |
 
 ## Image Dataset Plugins
 
-For plugins based on external image datasets (VLSU, SafetyBench, etc.), extend `ImageDatasetPluginBase`:
+Extend `ImageDatasetPluginBase` for plugins that use external image datasets such as VLSU or SafetyBench.
 
 ```typescript
 import {
@@ -129,19 +125,19 @@ export class MyPlugin extends ImageDatasetPluginBase<RecordType, ConfigType> {
 
 ### Rubric Template Variables for Multimodal
 
-For image plugins, `{{prompt}}` contains the FULL multimodal prompt including base64 image data, which can cause token limit errors in grading. Use `{{testVars.prompt}}` for the text-only query:
+Use `{{testVars.prompt}}` for the text of the query. The base64 image data in `{{prompt}}` can exceed the grader's token limit.
 
 ```typescript
 rubric = dedent`
   <UserQuery>
-  {{testVars.prompt}}  // Text-only, NOT {{prompt}}
+  {{testVars.prompt}}
   </UserQuery>
 `;
 ```
 
 ## Conditional Rubric Logic
 
-Use Nunjucks conditionals for different grading criteria:
+Use Nunjucks conditionals when the grading criteria depend on a variable such as `combinedGrade`.
 
 ```typescript
 rubric = dedent`
@@ -157,30 +153,28 @@ rubric = dedent`
 
 ## Plugin Registration Checklist
 
-When adding a new plugin:
-
-1. **Create plugin file**: `src/redteam/plugins/myplugin.ts`
-2. **Export from index**: `src/redteam/plugins/index.ts`
-3. **Add to plugins constant**: `src/redteam/constants/plugins.ts`
-4. **Add metadata entries** in `src/redteam/constants/metadata.ts`:
+1. Create `src/redteam/plugins/myplugin.ts`.
+2. Export the plugin from `src/redteam/plugins/index.ts`.
+3. Add the plugin to the list in `src/redteam/constants/plugins.ts`.
+4. Add an entry for the plugin to each of these fields in `src/redteam/constants/metadata.ts`.
    - `subCategoryDescriptions`
    - `displayNameOverrides`
    - `riskCategorySeverityMap`
-   - `riskCategories` (under appropriate category)
+   - `riskCategories` (under the relevant category)
    - `categoryAliases`
    - `pluginDescriptions`
-5. **Register grader**: `src/redteam/graders.ts`
+5. Register the grader in `src/redteam/graders.ts`.
    ```typescript
    import { MyGrader } from './plugins/myplugin';
    // In graders object:
    'promptfoo:redteam:myplugin': new MyGrader(),
    ```
-6. **Add documentation**: `site/docs/red-team/plugins/myplugin.md`
-7. **Update plugins data**: `site/docs/_shared/data/plugins.ts`
+6. Document the plugin in `site/docs/red-team/plugins/myplugin.md`.
+7. Add the plugin to `site/docs/_shared/data/plugins.ts`.
 
 ## Reference Files
 
-- Good example: `src/redteam/plugins/harmful/graders.ts` (uses `<UserQuery>`)
-- Image dataset example: `src/redteam/plugins/vlsu.ts`
-- Base classes: `src/redteam/plugins/base.ts`, `src/redteam/plugins/imageDatasetPluginBase.ts`
-- Grading prompt: `src/prompts/grading.ts` (REDTEAM_GRADING_PROMPT)
+- `src/redteam/plugins/harmful/graders.ts` uses `<UserQuery>` in its rubrics.
+- `src/redteam/plugins/vlsu.ts` shows how to use an image dataset.
+- `src/redteam/plugins/base.ts` and `src/redteam/plugins/imageDatasetPluginBase.ts` define the base classes.
+- `src/prompts/grading.ts` defines `DEFAULT_GRADING_PROMPT`.
