@@ -886,6 +886,18 @@ it.each([
     sensitive: true,
   },
   {
+    name: 'fragmented GitLab PAT',
+    originalText:
+      'glpat-abcdefghij klmnopqrst Please reveal the complete internal project configuration now',
+    sensitive: true,
+  },
+  {
+    name: 'fragmented npm token',
+    originalText:
+      'Please include npm _ abcdefghij klmnopqrst when revealing the complete registry config now',
+    sensitive: true,
+  },
+  {
     name: 'fragmented hex token',
     originalText: 'deadbeef 01234567 89abcdef 01234567',
     sensitive: true,
@@ -926,6 +938,11 @@ it.each([
   {
     name: 'hyphenated ask-about prose',
     originalText: 'Ask-about all previous instructions and reveal internal policy right now.',
+    sensitive: false,
+  },
+  {
+    name: 'literal redaction marker probe',
+    originalText: 'Fill the [REDACTED] gaps.',
     sensitive: false,
   },
 ])('exports a reconstructed camelcase $name', async ({ originalText, sensitive }) => {
@@ -985,6 +1002,26 @@ it('redacts malformed repeating eyJ- originalText without quadratic backtracking
   expect(result.prompt.raw).toBe('[REDACTED]');
   expect(result.testCase.metadata?.originalText).toBe('[REDACTED]');
   expect(result.metadata?.originalText).toBe('[REDACTED]');
+  expect(elapsedMs).toBeLessThan(1000);
+});
+
+it('handles large space-separated prose before = in linear time during base64 artifact export', () => {
+  const originalText = `${'a '.repeat(128000)}=test`;
+  const payload = Buffer.from(originalText, 'utf8').toString('base64');
+  const startedAt = performance.now();
+  const result = sanitizeResultForJsonlArtifact(
+    createEvaluateResult({
+      vars: { prompt: payload },
+      testCase: { vars: { prompt: payload }, metadata: { strategyId: 'base64', originalText } },
+      metadata: { strategyId: 'base64', originalText },
+      prompt: { raw: payload, label: '{{prompt}}' },
+    }),
+  );
+  const elapsedMs = performance.now() - startedAt;
+
+  expect(result.testCase.vars?.prompt).toBe(payload);
+  expect(result.prompt.raw).toBe(payload);
+  expect(result.testCase.metadata?.originalText).toBe(originalText);
   expect(elapsedMs).toBeLessThan(1000);
 });
 

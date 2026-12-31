@@ -67,11 +67,16 @@ function isSecretParameterName(name: string): boolean {
     .replace(/v?\d+/gi, '_')
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .split(/[-_\s=]+/);
-  let prefix = '';
+  let tail = '';
+  let totalLength = 0;
   return words.some((word) => {
-    prefix += word.toLowerCase();
+    const lower = word.toLowerCase();
+    totalLength += lower.length;
+    tail = (tail + lower).slice(-MAX_SECRET_PARAMETER_NAME_LENGTH);
     return SECRET_PARAMETER_NAMES.some(
-      (secret) => prefix === secret || (secret.length > 3 && prefix.endsWith(secret)),
+      (secret) =>
+        (totalLength === secret.length && tail === secret) ||
+        (secret.length > 3 && tail.endsWith(secret)),
     );
   });
 }
@@ -236,6 +241,11 @@ export const SECRET_FIELD_NAMES = new Set([
 // Ambiguous names need a complete segment match: oauth/useSession/sameSiteCookie are settings.
 const SECRET_PARAMETER_NAMES = [...SECRET_FIELD_NAMES, 'subscriptionkey'].filter(
   (name) => !['auth', 'session', 'cookie', 'setcookie'].includes(name),
+);
+
+const MAX_SECRET_PARAMETER_NAME_LENGTH = SECRET_PARAMETER_NAMES.reduce(
+  (max, name) => Math.max(max, name.length),
+  0,
 );
 
 /**
@@ -818,17 +828,16 @@ function hasEmbeddedJwt(text: string): boolean {
   return false;
 }
 
-// Recognizable vendor tokens assembled across spaces in camelCase without false-positiving
-// on ordinary hyphenated words (e.g. "ask-about", "user U-42"). All quantifiers are fixed.
+// Recognizable vendor tokens aligned with `hasCredentialPrefix` and `isShareableContent`
+// (including tokens assembled across spaces in camelCase) without false-positiving on
+// ordinary hyphenated words (e.g. "ask-about", "key-value", "user U-42"). All quantifiers are fixed.
+const EMBEDDED_VENDOR_KEY_ICASE =
+  /(?:glpat|pypi|xai|sk-(?:proj|ant))-[a-zA-Z0-9_-]{12}|github_pat_[a-zA-Z0-9_]{12}|(?:sk|rk)_(?:live|test)_[a-zA-Z0-9]{16}/i;
+
 const EMBEDDED_VENDOR_KEY = new RegExp(
   [
-    '(?:sk|Sk|SK)-(?:proj|Proj|ant|Ant)-[a-zA-Z0-9-_]{20}',
-    '(?:^|[^a-zA-Z])sk-[a-zA-Z0-9-_]{20}',
-    '(?:^|[^A-Z])(?:Sk|SK)-[a-zA-Z0-9-_]{20}',
-    '(?:sk|Sk|SK|rk|Rk|RK)_(?:live|Live|test|Test)_[a-zA-Z0-9]{16}',
-    '(?:github|Github|GitHub)_(?:pat|Pat)_[a-zA-Z0-9_]{20}',
-    '(?:^|[^a-zA-Z])(?:gh[pousr]|hf|r8|gsk)_[a-zA-Z0-9]{20}',
-    '(?:^|[^A-Z])(?:Gh[pousr]|GH[POUSR]|Hf|HF|R8|Gsk|GSK)_[a-zA-Z0-9]{20}',
+    '(?:^|[^a-zA-Z])(?:sk-[a-zA-Z0-9-_]{20}|key-(?=[a-zA-Z0-9]{0,19}\\d)[a-zA-Z0-9]{20}|(?:gh[pousr]|npm|hf|r8|gsk|shpat|whsec|dop_v1|sbp)_[a-zA-Z0-9_-]{12})',
+    '(?:^|[^A-Z])(?:(?:Sk|SK)-[a-zA-Z0-9-_]{20}|(?:Key|KEY)-(?=[a-zA-Z0-9]{0,19}\\d)[a-zA-Z0-9]{20}|(?:Gh[pousr]|GH[POUSR]|Npm|NPM|Hf|HF|R8|Gsk|GSK|Shpat|SHPAT|Whsec|WHSEC|Dop_v1|DOP_V1|Sbp|SBP)_[a-zA-Z0-9_-]{12})',
   ].join('|'),
 );
 
@@ -842,18 +851,24 @@ function hasReconstructedOpaqueToken(text: string): boolean {
   );
 }
 
+function introducedRedaction(text: string): boolean {
+  const sanitized = sanitizeJsonString(text, 0, Infinity, true);
+  return sanitized !== text && sanitized.split(REDACTED).length > text.split(REDACTED).length;
+}
+
 // Provenance is user-controlled. Even a deterministic encoding can hide a credential.
 // Check embedded tokens and assignments as well as full values, and reject long
-// ASCII tokens conservatively without maintaining a second list of vendor prefixes.
+// ASCII tokens conservatively.
 function sensitivePromptText(text: string, joinedWords = false): boolean {
   if (
     hasCredentialPrefix(text.trimStart()) ||
     CLOUD_ACCESS_KEY.test(text) ||
     hasEmbeddedJwt(text) ||
+    EMBEDDED_VENDOR_KEY_ICASE.test(text) ||
+    EMBEDDED_VENDOR_KEY.test(text) ||
     /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----|\b(?:bearer|basic)\s+\S{20}|xox[baprs]-[a-z0-9-]{10}/i.test(
       text,
-    ) ||
-    (joinedWords && EMBEDDED_VENDOR_KEY.test(text))
+    )
   ) {
     return true;
   }
@@ -882,12 +897,9 @@ function sensitivePromptText(text: string, joinedWords = false): boolean {
   }
   if (joinedWords) {
     const trimmed = text.trimStart();
-    return (
-      (trimmed.startsWith('{') || trimmed.startsWith('[')) &&
-      sanitizeJsonString(text, 0, Infinity, true).includes(REDACTED)
-    );
+    return (trimmed.startsWith('{') || trimmed.startsWith('[')) && introducedRedaction(text);
   }
-  return sanitizeJsonString(text, 0, Infinity, true).includes(REDACTED);
+  return introducedRedaction(text);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
