@@ -821,7 +821,7 @@ describe('local and persisted grades', () => {
       </ToastProvider>,
     );
     await userEvent.click(button('DPO JSON'));
-    expect(pages().at(-1)?.getAll('comparisonEvalIds')).toEqual(['other', 'other']);
+    expect(pages()[0].getAll('comparisonEvalIds')).toEqual(['other', 'other']);
     expect(JSON.parse(await files[0].blob!.text())[0]).toMatchObject({
       chosen: ['First answer', 'Comparison'],
       rejected: ['Comparison'],
