@@ -25,6 +25,7 @@ import { getEnvString } from '../envars';
 import { importModule } from '../esm';
 import logger from '../logger';
 import { createDecompressionInterceptor } from '../util/fetch/decompress';
+import { isTransientConnectionCode } from '../util/fetch/errors';
 import { waitForPromiseWithAbort } from '../util/fetch/requestSignal';
 import { markResponseProcessingError } from '../util/fetch/responseHeadersObserver';
 import {
@@ -1590,10 +1591,14 @@ function isLocalResponseFailure(error: unknown): boolean {
   // Inline transforms wrap the original exception with the HTTP status. A failed lookup
   // or JSON parse can quote response data, while a custom Error can signal an upstream retry.
   const cause = error instanceof HttpResponseError ? error.cause : error;
+  if (cause instanceof Error && 'code' in cause && isTransientConnectionCode(cause.code)) {
+    return false;
+  }
   return (
     !(cause instanceof Error) ||
     cause instanceof TypeError ||
     cause instanceof SyntaxError ||
+    cause instanceof RangeError ||
     cause instanceof ReferenceError
   );
 }

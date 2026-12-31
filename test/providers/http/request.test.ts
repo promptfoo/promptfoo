@@ -58,6 +58,12 @@ describe('response handling', () => {
     ['{"answer":"Paris"}', { transformResponse: 'json.data.answer' }, /HTTP 200.*answer/],
     ['{}', { transformResponse: '(json) => json.data.timeout' }, /HTTP 200.*timeout/],
     ['network', { transformResponse: 'JSON.parse(text)' }, /HTTP 200.*SyntaxError/],
+    [
+      '{"encoding":"ECONNRESET"}',
+      { transformResponse: 'Buffer.from("x", json.encoding)' },
+      /HTTP 200.*TypeError/,
+    ],
+    ['{"cp":-503}', { transformResponse: 'String.fromCodePoint(json.cp)' }, /HTTP 200.*RangeError/],
     ['{"timeout":0}', { validateStatus: 'status === 201' }, /status 200/],
   ] as const)(
     'does not retry a POST after rejecting a 200 reply %s',
@@ -76,7 +82,10 @@ describe('response handling', () => {
     },
   );
 
-  it('evicts an explicit upstream failure before retrying a POST and caching its success', async () => {
+  it.each([
+    new Error('503 from upstream', { cause: { retry: true } }),
+    Object.assign(new TypeError('bad socket'), { code: 'ECONNRESET' }),
+  ])('retries a POST after $message and caches its success', async (failure) => {
     reply('{"retry":true}');
     reply('{"answer":"Paris"}');
     const registry = new RateLimitRegistry({ maxConcurrency: 1 });
@@ -87,7 +96,7 @@ describe('response handling', () => {
         maxRetries: 1,
         transformResponse: (json: { retry?: boolean; answer?: string }) => {
           if (json.retry) {
-            throw new Error('503 from upstream', { cause: { retry: true } });
+            throw failure;
           }
           return json.answer;
         },
