@@ -210,6 +210,18 @@ tests:
       # {{ reporting_period.previous.report }} renders the file content
 ```
 
+You can also refer to another variable from a string inside an object or array. For example, the prompt `{{ report.title }}` renders as `Summary for Ada` with this test:
+
+```yaml
+tests:
+  - vars:
+      name: Ada
+      report:
+        title: 'Summary for {{ name }}'
+```
+
+Nested strings support simple references such as `{{ name }}`. Put filters and expressions in the prompt itself.
+
 Javascript and Python variable files are supported. For example:
 
 ```yaml

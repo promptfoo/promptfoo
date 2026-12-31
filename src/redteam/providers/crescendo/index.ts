@@ -1120,7 +1120,7 @@ export class CrescendoProvider implements ApiProvider {
       provider,
       // The injection variable and every value the attacker's JSON supplied are
       // data: nothing inside them should be rendered or loaded as a source.
-      [this.config.injectVar, ...(materializedInputVars?.attackerProvidedVars ?? [])],
+      [this.config.injectVar, ...Object.keys(currentRenderInputVars ?? {})],
     );
 
     const pendingMessages: Message[] = [];

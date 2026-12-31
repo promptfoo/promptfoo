@@ -1,17 +1,12 @@
 import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
-import {
-  carryRuntimeVars,
-  isRuntimeVarTagged,
-  markRuntimeVar,
-  renderPrompt,
-  runExtensionHook,
-  runtimeVarKeys,
-} from '../../src/evaluatorHelpers';
+import { markRuntimeVar, runExtensionHook } from '../../src/evaluatorHelpers';
+import { runDbMigrations } from '../../src/migrate';
+import { evaluateSuite } from '../evaluator/helpers';
 import { createMockProvider } from '../factories/provider';
 
-import type { Assertion, AssertionSet, TestCase, VarValue } from '../../src/types';
+import type { Assertion, AssertionSet, TestCase } from '../../src/types';
 
 const hooks = 'file://' + path.resolve(__dirname, '../fixtures/evaluator-helpers/hooks.py');
 const scorer = () => ({ pass: false, score: 0, reason: 'scorer ran' });
@@ -103,34 +98,19 @@ describe('Python extension hooks', () => {
     expect(suite.nunjucksFilters?.shout).toBe(shout);
   });
 
-  it('keeps a structured sessionId opaque across an identity beforeEach hook', async () => {
-    // A Python beforeEach hook round-trips the test through JSON, which drops the
-    // identity-based register tag. The engine captures the register names
-    // before the hook and re-applies them after; this mirrors that boundary.
-    const sessionId = markRuntimeVar({ token: 'file://data/secret.txt' });
-    const original: TestCase = {
-      provider: createMockProvider({ id: 'target' }),
-      vars: { sessionId },
-    };
-    const registerKeys = runtimeVarKeys(original.vars);
-
-    const { test } = await runExtensionHook([hooks + ':identity_before_each'], 'beforeEach', {
-      test: original,
+  it('keeps stored output literal across a Python extension round trip', async () => {
+    await runDbMigrations();
+    const token = 'file://data/secret.txt';
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [{ raw: '{{ saved.token }} {{ saved.alias }}', label: 'saved' }],
+      tests: [
+        { vars: { saved: markRuntimeVar({ token, alias: '{{ secret }}' }), secret: 'hidden' } },
+      ],
+      extensions: [hooks + ':identity'],
     });
-
-    // The JSON round-trip leaves the structured sessionId untagged.
-    expect(isRuntimeVarTagged(test.vars?.sessionId as VarValue)).toBe(false);
-
-    carryRuntimeVars(registerKeys, test.vars);
-    expect(isRuntimeVarTagged(test.vars?.sessionId as VarValue)).toBe(true);
-
-    // With the tag restored, the structured `file://` leaf stays literal instead
-    // of being loaded as a source on the next render.
-    const rendered = await renderPrompt(
-      { raw: '{{ sessionId.token }}', label: 'session' },
-      test.vars ?? {},
-      {},
+    expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+      token + ' {{ secret }}',
     );
-    expect(rendered).toBe('file://data/secret.txt');
   });
 });

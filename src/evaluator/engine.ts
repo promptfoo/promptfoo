@@ -17,10 +17,11 @@ import { getLiteralVarNames } from '../contracts/literalVars';
 import { InputsSchema } from '../contracts/shared';
 import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars';
 import {
-  allowExpandedFiles,
-  carryRuntimeVars,
+  prepareVariableSources,
+  preserveLiteralVars,
   runExtensionHook,
   runtimeVarKeys,
+  withFreshVariableSources,
   withReplaySources,
 } from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
@@ -351,7 +352,6 @@ export function generateVarCombinations(
           windowsPathsNoEscape: true,
         }) || [];
 
-      allowExpandedFiles(key, vars[key], filePaths);
       values = filePaths.map((path: string) => `file://${path}`);
       if (values.length === 0) {
         throw new Error(
@@ -558,41 +558,9 @@ async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> 
     testSuite = { ...testSuite, providerPromptMap: map };
   }
 
-  // A Python `beforeAll` round-trips the suite through JSON, which drops the
-  // identity-based register tag on copied test variables. Read the register
-  // names beforehand and re-apply them after the hook returns, mirroring the
-  // `beforeEach` path: a restored structured `sessionId` carrying a `file://`
-  // leaf must stay opaque across the suite-level hook boundary.
-  const snapshotTestRegisterKeys = (testCase: AtomicTestCase | undefined): string[] =>
-    testCase?.vars ? runtimeVarKeys(testCase.vars) : [];
-  const testKeyMarker = '__promptfooTestKey';
-  const beforeAllRegisterKeys = (testSuite.tests ?? []).map((testCase, index) => {
-    // Tag each original test with a stable marker that survives the JSON
-    // round-trip. The hook may reorder the tests (e.g. reverse them), so the
-    // restored tests cannot be paired back by array index; the marker matches
-    // the test to its own captured register keys instead.
-    (testCase as Record<string, unknown>)[testKeyMarker] = index;
-    return snapshotTestRegisterKeys(testCase);
-  });
-  const beforeAllDefaultRegisterKeys = snapshotTestRegisterKeys(
-    getDefaultTest(testSuite) as AtomicTestCase | undefined,
+  const { suite } = await withReplaySources({ suite: testSuite }, () =>
+    runExtensionHook(testSuite.extensions, 'beforeAll', { suite: testSuite }),
   );
-
-  const { suite } = await runExtensionHook(testSuite.extensions, 'beforeAll', { suite: testSuite });
-  for (const restored of suite.tests ?? []) {
-    if (!restored || typeof restored !== 'object') {
-      continue;
-    }
-    const markerIndex = (restored as Record<string, unknown>)[testKeyMarker];
-    const keys = typeof markerIndex === 'number' ? beforeAllRegisterKeys[markerIndex] : undefined;
-    if (keys) {
-      carryRuntimeVars(keys, restored.vars);
-    }
-    delete (restored as Record<string, unknown>)[testKeyMarker];
-  }
-  if (suite.defaultTest && typeof suite.defaultTest === 'object' && suite.defaultTest.vars) {
-    carryRuntimeVars(beforeAllDefaultRegisterKeys, suite.defaultTest.vars);
-  }
   if (seededMap) {
     // Hooks may mutate legacy map arrays. Only changed entries override instance filters;
     // untouched seeds must not merge duplicate providers or exclude newly added prompts.
@@ -1107,6 +1075,16 @@ function mergeScenarioTest(
     ...data.metadata,
     ...test.metadata,
   };
+  const literalVars = [
+    ...(getLiteralVarNames(defaultTest ?? {}) ?? []).filter(
+      (key) => !Object.hasOwn(data.vars ?? {}, key) && !Object.hasOwn(test.vars ?? {}, key),
+    ),
+    ...(getLiteralVarNames(data) ?? []).filter((key) => !Object.hasOwn(test.vars ?? {}, key)),
+    ...(getLiteralVarNames(test) ?? []),
+  ];
+  if (literalVars.length || mergedMetadata.__promptfoo?.literalVars) {
+    mergedMetadata.__promptfoo = { ...mergedMetadata.__promptfoo, literalVars };
+  }
   mergedMetadata.conversationId ??= `__scenario_${scenarioIndex}__`;
 
   return {
@@ -1136,6 +1114,7 @@ async function prepareTestVariables(
   const inputTransformDefault = getDefaultTest(testSuite)?.options?.transformVars;
 
   for (const testCase of tests) {
+    preserveLiteralVars(testCase, getDefaultTest(testSuite) ?? {});
     testCase.vars = {
       ...(getDefaultTest(testSuite)?.vars || {}),
       ...testCase?.vars,
@@ -1162,7 +1141,6 @@ async function applyInputTransform(
     return;
   }
 
-  const registerKeys = runtimeVarKeys(testCase.vars);
   const literalVars = getLiteralVarNames(testCase);
   // A transform can mutate its input, including nested objects shared with the assigned trial.
   // Keep the originals for comparison and leave the assignment intact.
@@ -1210,7 +1188,6 @@ async function applyInputTransform(
     };
   }
   testCase.vars = vars;
-  carryRuntimeVars(registerKeys, vars);
 }
 
 function hasConfigRef(value: unknown, seen = new WeakSet<object>()): boolean {
@@ -2602,18 +2579,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite: TestSuite;
     },
   ) {
-    // The hook serializes the test context through the extension runtime (a
-    // Python hook round-trips JSON), so the identity-based register tag is lost
-    // on the returned test. Read the register names before the hook and re-apply
-    // them afterwards, the same way applyInputTransform does: a restored
-    // structured sessionId carrying a `file://` leaf must stay opaque across
-    // the hook boundary, or the next render loads it as a source.
-    const registerKeys = runtimeVarKeys(evalStep.test.vars);
-    const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
-      test: evalStep.test,
-    });
-    evalStep.test = beforeEachOut.test;
-    carryRuntimeVars(registerKeys, evalStep.test.vars);
+    if (testSuite.extensions?.length) {
+      const { test } = await withReplaySources({ test: evalStep.test }, () =>
+        runExtensionHook(testSuite.extensions, 'beforeEach', { test: evalStep.test }),
+      );
+      evalStep.test = test;
+    }
     // Resolve graders after the hook: Python hooks get the test as JSON, which strips
     // provider instances down to plain objects.
     resolveRuntimeGradingProviderReferences(
@@ -4126,6 +4097,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       ? MetaTicketRevisions.operatorArms(testSuite.redteam)
       : undefined;
     const originalProviders = testSuite.providers;
+    // Keep inherited defaults out of the original external row on repeat runs.
+    if (testSuite.tests) {
+      testSuite = { ...testSuite, tests: testSuite.tests.map((test) => ({ ...test })) };
+    }
+    prepareVariableSources(testSuite);
     testSuite = await runBeforeAllExtensions(testSuite);
     if (cliState.retryMode) {
       const retryError = ticketRevisionRetryError(this.store.config.redteam, testSuite.redteam);
@@ -4635,7 +4611,7 @@ export function evaluate<
           // Capture this entry point's policy for providers and graders loaded
           // through another package copy, including extension-hook imports.
           return withCacheEnabled(options.cache === false ? false : isCacheEnabled(), () =>
-            withReplaySources(runtimeTestSuite, () => ev.evaluate()),
+            withFreshVariableSources(() => ev.evaluate()),
           );
         },
         testSuite.providers.map((provider) => ({ id: provider.id(), config: provider.config })),
