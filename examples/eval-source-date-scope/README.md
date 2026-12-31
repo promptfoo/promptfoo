@@ -39,6 +39,6 @@ Each answer has a status, an as-of date, and citation identifiers. Each test sup
 
 ## Boundaries
 
-The assertion trusts the fixture metadata and checks only the cited evidence. It does not parse natural-language entailment, verify that a source is authentic or complete, judge every available source, resolve legal restrictions, or perform sanctions screening. A real evaluator needs separately validated evidence and a documented labeling policy. These ten cases demonstrate assertion behavior; their pass rate is not a model-performance estimate.
+Give every source in a case a unique, nonempty ID, including sources the answer never cites. The assertion trusts the fixture metadata and uses only cited sources to decide membership. It does not parse natural-language entailment, verify that a source is authentic or complete, judge every available source, resolve legal restrictions, or perform sanctions screening. A real evaluator needs separately validated evidence and a documented labeling policy. These ten cases demonstrate assertion behavior; their pass rate is not a model-performance estimate.
 
 To adapt the pattern, replace the invented cases with reviewed evidence and logged structured answers. Keep the expected date, identity, list and completeness decisions in the test context, rather than letting the model choose them. For live responses, remove `providerOutput` and replace Echo with your provider. Model calls and charges may apply.
