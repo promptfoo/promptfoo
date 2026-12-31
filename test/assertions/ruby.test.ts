@@ -132,4 +132,19 @@ end
       expect(result).toMatchObject({ pass: true, score: 1, reason: 'operator selector' });
     });
   });
+
+  it('runs the expression as written in a test with literal vars', async () => {
+    const result = await runAssertion({
+      assertion: {
+        type: 'ruby',
+        value: 'context["vars"]["secret"] == output && "{{secret}}" == "{" + "{secret}}"',
+      },
+      test: {
+        vars: { secret: 'private-marker' },
+        metadata: { __promptfoo: { literalVars: ['secret'] } },
+      },
+      providerResponse: { output: 'private-marker' },
+    });
+    expect(result).toMatchObject({ pass: true, score: 1 });
+  });
 });

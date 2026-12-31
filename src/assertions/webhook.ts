@@ -66,6 +66,7 @@ export async function handleWebhook({
       score: 0,
       reason: `Webhook error: ${(err as Error).message}`,
       assertion,
+      metadata: { graderError: true },
     };
   }
 }
