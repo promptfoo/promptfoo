@@ -4,6 +4,7 @@
  * Retrieves and manages past agent conversation data
  */
 
+import { z } from 'zod';
 import logger from '../../../logger';
 import {
   ElevenLabsProvider,
@@ -13,6 +14,8 @@ import {
 
 import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../../types';
 import type { ConversationHistoryConfig, ConversationHistoryResponse } from './types';
+
+const isoDate = z.iso.date();
 
 interface ConversationListItem extends Omit<ConversationHistoryResponse, 'status' | 'created_at'> {
   status: string;
@@ -139,18 +142,23 @@ export class ElevenLabsHistoryProvider
 
     try {
       const params = new URLSearchParams({ agent_id: String(agentId) });
+      const filterValue = (value: unknown) => String(value ?? '').trim();
       for (const [variable, parameter] of [
         ['startDate', 'call_start_after_unix'],
         ['endDate', 'call_start_before_unix'],
       ]) {
         const raw = context?.vars?.[variable];
-        const value = String(raw ?? '').trim();
+        const value = filterValue(raw);
         if (!value) {
           continue;
         }
         const numeric = typeof raw === 'number' || /^[+-]?\d+(?:\.\d+)?$/.test(value);
         const seconds = numeric ? Number(value) : Date.parse(value) / 1000;
-        if (!Number.isFinite(seconds)) {
+        // Date.parse accepts valid offset forms but rolls impossible dates into the next month.
+        if (
+          !Number.isFinite(seconds) ||
+          (!numeric && !isoDate.safeParse(value.split(/[Tt]/, 1)[0]).success)
+        ) {
           throw new Error(`Invalid ${variable}: expected an ISO date or Unix timestamp in seconds`);
         }
         params.set(parameter, String(Math.floor(seconds)));
@@ -159,7 +167,7 @@ export class ElevenLabsHistoryProvider
         ['limit', 'page_size'],
         ['cursor', 'cursor'],
       ]) {
-        const value = String(context?.vars?.[variable] ?? '').trim();
+        const value = filterValue(context?.vars?.[variable]);
         if (value) {
           params.set(parameter, value);
         }
@@ -173,7 +181,7 @@ export class ElevenLabsHistoryProvider
       }>(url);
 
       // The list API has no positive status filter. Apply it to this page locally.
-      const status = context?.vars?.status;
+      const status = filterValue(context?.vars?.status);
       const nativeStatus =
         status === 'completed' ? 'done' : status === 'in_progress' ? 'in-progress' : status;
       const conversations = response.conversations.filter(

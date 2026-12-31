@@ -123,15 +123,15 @@ describe('conversation history', () => {
   });
 
   it.each([
-    { limit: ' ', cursor: '\t', startDate: '', endDate: ' ' },
-    { limit: '', cursor: '', startDate: ' ', endDate: '\t' },
+    { status: ' ', limit: ' ', cursor: '\t', startDate: '', endDate: ' ' },
+    { status: '', limit: '', cursor: '', startDate: ' ', endDate: '\t' },
   ])('omits empty optional filters from CSV rows with $limit', async (vars) => {
-    http.mockResolvedValueOnce(Response.json({ conversations: [] }));
+    http.mockResolvedValueOnce(Response.json({ conversations: [conversation] }));
     const result = await provider('desk').callApi(
       'list',
       context({ ...vars, conversationId: '*' }),
     );
-    expect(result.error).toBeUndefined();
+    expect(result.metadata?.conversationCount).toBe(1);
     expect(http.mock.calls[0][0].url).toBe(
       'https://api.elevenlabs.io/v1/convai/conversations?agent_id=desk',
     );
@@ -152,21 +152,33 @@ describe('conversation history', () => {
     });
   });
 
+  it.each(['2024-02-29T22:45Z', '2024-03-01T00:15+01:30', '2024-03-01T00:15:00+0130'])(
+    'preserves a valid leap-day instant expressed as %s',
+    async (startDate) => {
+      http.mockResolvedValueOnce(Response.json({ conversations: [] }));
+      const result = await provider('desk').callApi('*', context({ startDate }));
+      expect(result.error).toBeUndefined();
+      const params = new URL(http.mock.calls[0][0].url).searchParams;
+      expect(params.get('call_start_after_unix')).toBe('1709246700');
+    },
+  );
+
   it('does not fall back to an OpenAI credential', () => {
     mockProcessEnv({ OPENAI_API_KEY: 'fake-openai' });
     expect(() => new ElevenLabsHistoryProvider(id)).toThrow('ELEVENLABS_API_KEY');
     expect(http).not.toHaveBeenCalled();
   });
 
-  it.each(['startDate', 'endDate'])(
-    'rejects an invalid %s without sending a request',
-    async (field) => {
-      expect(
-        (await provider('desk').callApi('*', context({ [field]: 'invalid-date' }))).error,
-      ).toContain(field);
-      expect(http).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    ['startDate', 'invalid-date'],
+    ['endDate', 'invalid-date'],
+    ['startDate', '2026-02-29'],
+    ['endDate', '2026-02-30T00:00:00Z'],
+  ])('rejects an invalid %s of %s without sending a request', async (field, value) => {
+    const result = await provider('desk').callApi('*', context({ [field]: value }));
+    expect(result.error).toContain(field);
+    expect(http).not.toHaveBeenCalled();
+  });
 
   it('requires an agent to list conversations', async () => {
     expect((await provider().callApi('*')).error).toContain('Agent ID');
