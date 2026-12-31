@@ -211,3 +211,29 @@ it.each(['', '"'])('keeps a checkout-independent label with %j quotes and argume
   const [prompt] = await load([`exec:${q}${executable}${q} "two words"`]);
   expect(prompt.label).toBe(`${q}task.cjs${q} "two words"`);
 });
+
+it('relativizes a joined executable path without rewriting matching arguments', async () => {
+  const file = path.join(directory, 'task.cjs');
+  const [prompt] = await load([`exec:"${directory}"${path.sep}task.cjs "${file}"`]);
+  expect(prompt.label).toBe(`task.cjs "${file}"`);
+});
+
+it('preserves quoted URLs and path segments in arguments to a relative command', async () => {
+  write('args.cjs', 'console.log(JSON.stringify(process.argv.slice(2, -1)))');
+  const [prompt] = await readPrompts([
+    { id: 'exec:node args.cjs "https://example.com" "a/../b"', config: { basePath: directory } },
+  ]);
+  expect(JSON.parse(await prompt.function!(context))).toEqual(['https://example.com', 'a/../b']);
+});
+
+it('serializes prompt variables once per invocation', async () => {
+  write('project.cjs', 'console.log(JSON.parse(process.argv.at(-1)).vars.n)');
+  const [prompt] = await readPrompts([
+    `exec:"${process.execPath}" "${path.join(directory, 'project.cjs')}"`,
+  ]);
+  const toJSON = vi.fn(() => 42);
+  await cacheModule.withCacheEnabled(true, async () => {
+    expect(await prompt.function!({ provider, vars: { n: { toJSON } } })).toBe('42');
+  });
+  expect(toJSON).toHaveBeenCalledTimes(1);
+});

@@ -66,6 +66,7 @@ it('loads exec: and sends quoted arguments, prompt, provider config and row data
 });
 
 it('uses scoped environment values without mutating the host', async () => {
+  const cache = enableCache();
   write('console.log(process.env.PROMPTFOO_REVIEW_ENV_PROBE)');
   const restore = mockProcessEnv({ PROMPTFOO_REVIEW_ENV_PROBE: 'host' });
   try {
@@ -78,6 +79,7 @@ it('uses scoped environment values without mutating the host', async () => {
       { output: 'one' },
       { output: 'two' },
     ]);
+    expect(cache.size).toBe(0);
     expect(process.env.PROMPTFOO_REVIEW_ENV_PROBE).toBe('host');
   } finally {
     restore();
@@ -185,6 +187,14 @@ it.each([
       }),
   ],
   [
+    'a separate credential argument',
+    () => new ScriptCompletionProvider(`${script} --api-key "synthetic-fixture"`),
+  ],
+  [
+    'a credential in provider options',
+    () => new ScriptCompletionProvider(script, { config: { apiKey: 'synthetic-fixture' } }),
+  ],
+  [
     'a joined quoted file argument',
     () => new ScriptCompletionProvider(`${script} "${path.join(dir, 'credential')}".txt`),
   ],
@@ -195,6 +205,15 @@ it.each([
   expect(await create().callApi(prompt)).toEqual({ output: 'ok' });
   expect(cache.size).toBe(0);
   expect(getCache).not.toHaveBeenCalled();
+});
+
+it('respects cache bypass for both reads and writes', async () => {
+  const cache = enableCache();
+  write('console.log("fresh")');
+  const target = new ScriptCompletionProvider(script);
+  await target.callApi(prompt, { vars: {}, prompt: { label: '', raw: '' }, bustCache: true });
+  expect(getCache).not.toHaveBeenCalled();
+  expect(cache.size).toBe(0);
 });
 
 it('does not reuse output cached under the unversioned key', async () => {
@@ -288,3 +307,19 @@ it('does not replay a cached result instead of a custom context projection', asy
   }
   expect(cache.size).toBe(0);
 });
+
+it.runIf(process.platform !== 'win32')(
+  'avoids caching a literal trailing quote in a filename',
+  async () => {
+    const cache = enableCache();
+    const quoted = path.join(dir, "script.cjs'");
+    fs.writeFileSync(quoted, 'console.log(JSON.parse(process.argv.at(-1)).vars.row)');
+    const target = new ScriptCompletionProvider(`node "${quoted}"`);
+    for (const row of ['one', 'two']) {
+      expect(
+        await target.callApi(prompt, { prompt: { raw: '', label: '' }, vars: { row } }),
+      ).toEqual({ output: row });
+    }
+    expect(cache.size).toBe(0);
+  },
+);

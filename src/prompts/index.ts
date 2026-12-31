@@ -3,12 +3,13 @@ import path from 'path';
 
 import { globSync } from 'glob/raw';
 import logger from '../logger';
+import { parseScriptCommand } from '../providers/scriptCompletion';
 import { isJavascriptFile } from '../util/fileExtensions';
 import { parsePathOrGlob, relativeFilePath } from '../util/index';
 import invariant from '../util/invariant';
 import { PromptSchema } from '../validators/prompts';
 import { processCsvPrompts } from './processors/csv';
-import { getPromptExecutable, processExecutableFile } from './processors/executable';
+import { processExecutableFile } from './processors/executable';
 import { processJsFile } from './processors/javascript';
 import { processJsonFile } from './processors/json';
 import { processJsonlFile } from './processors/jsonl';
@@ -102,31 +103,40 @@ async function processPrompt(
     return [prompt as Prompt];
   }
 
-  const executable = prompt.raw.startsWith('exec:');
-  if (!executable && !maybeFilePath(prompt.raw)) {
+  if (prompt.raw.startsWith('exec:')) {
+    // Resolve just the executable. Resolving the entire command rewrites URLs
+    // and path segments in arguments, even inside quotes.
+    const reference = prompt.raw.slice('exec:'.length).trimStart();
+    const script = parseScriptCommand(reference);
+    const command = script.parts[0];
+    invariant(command, 'No command found in script path');
+    const { filePath, labelPath } = parsePathOrGlob(basePath, command, labelBasePath);
+    if (!path.isAbsolute(command)) {
+      script.parts[0] = filePath;
+    }
+    const token = reference.slice(0, script.commandEnd);
+    const label = labelPath ?? script.parts[0];
+    const display = token.includes(command) ? token.replace(command, () => label) : label;
+    return processExecutableFile(
+      filePath,
+      prompt,
+      undefined,
+      display + reference.slice(script.commandEnd),
+      script,
+    );
+  }
+
+  if (!maybeFilePath(prompt.raw)) {
     return processString(prompt);
   }
 
-  const reference = executable ? prompt.raw.slice('exec:'.length) : prompt.raw;
-  // Resolving the entire command line as a path can prefix a quoted absolute executable
-  // with the base directory. Validate the executable alone and keep its arguments intact.
-  const command = executable ? getPromptExecutable(reference) : undefined;
-  const absoluteCommand = command && command !== reference && path.isAbsolute(command);
   const {
     extension,
     functionName,
     isPathPattern,
     filePath,
     labelPath = filePath,
-  } = parsePathOrGlob(basePath, absoluteCommand ? command : reference, labelBasePath);
-  if (executable) {
-    if (absoluteCommand) {
-      const display =
-        labelBasePath === undefined ? reference : reference.replace(command, () => labelPath);
-      return processExecutableFile(reference, prompt, functionName, display);
-    }
-    return processExecutableFile(filePath, prompt, functionName, labelPath);
-  }
+  } = parsePathOrGlob(basePath, prompt.raw, labelBasePath);
 
   if (isPathPattern && maxRecursionDepth > 0) {
     const globbedPath = globSync(filePath.replace(/\\/g, '/'), {

@@ -7,7 +7,6 @@ import {
   EXEC_CACHE_VERSION,
   getFileHashes,
   parseScriptCommand,
-  parseScriptParts,
   stripText,
 } from '../../providers/scriptCompletion';
 import invariant from '../../util/invariant';
@@ -16,33 +15,30 @@ import { type ScriptPromptInput, toScriptContext } from '../utils';
 
 import type { Prompt } from '../../types/index';
 
-export function getPromptExecutable(scriptPath: string): string | undefined {
-  return parseScriptParts(scriptPath)[0];
-}
-
 /**
  * Executable prompt function. Executes any script/binary and returns its output as the prompt.
  * The script receives context as JSON in its arguments.
- * @param scriptPath - Path to the executable script.
+ * @param script - Command or parsed executable and arguments.
  * @param context - Context for the prompt.
  * @returns The prompt output from the script.
  */
 export const executablePromptFunction = async (
-  scriptPath: string,
+  script: string | ReturnType<typeof parseScriptCommand>,
   context: ScriptPromptInput<{ basePath?: string; timeout?: number }>,
 ): Promise<string> => {
-  const transformedContext = toScriptContext(context);
+  const contextJson = safeJsonStringify(toScriptContext(context)) as string;
 
-  const { parts: scriptParts, unsafeToHash } = parseScriptCommand(scriptPath);
+  const { parts: scriptParts, unsafeToHash } =
+    typeof script === 'string' ? parseScriptCommand(script) : script;
   const fileHashes =
     !unsafeToHash && isCacheEnabled() ? getFileHashes(scriptParts, context.config?.basePath) : [];
 
-  const cacheKey = `exec-prompt:${EXEC_CACHE_VERSION}:${scriptPath}:${fileHashes.join(':')}:${safeJsonStringify(transformedContext)}`;
+  const cacheKey = fileHashes.length
+    ? `exec-prompt:${EXEC_CACHE_VERSION}:${JSON.stringify(scriptParts)}:${fileHashes.join(':')}:${contextJson}`
+    : undefined;
 
-  let cachedResult;
-  if (fileHashes.length > 0 && isCacheEnabled()) {
-    const cache = getCache();
-    cachedResult = await cache.get(cacheKey);
+  if (cacheKey) {
+    const cachedResult = await getCache().get(cacheKey);
 
     if (cachedResult) {
       return cachedResult as string;
@@ -50,11 +46,11 @@ export const executablePromptFunction = async (
   }
 
   return new Promise<string>((resolve, reject) => {
-    const command = scriptParts.shift();
+    const [command, ...scriptArgs] = scriptParts;
     invariant(command, 'No command found in script path');
 
     // Pass context as JSON argument to the script
-    const scriptArgs = scriptParts.concat([safeJsonStringify(transformedContext) as string]);
+    scriptArgs.push(contextJson);
 
     const options = {
       cwd: context.config?.basePath,
@@ -76,7 +72,7 @@ export const executablePromptFunction = async (
         return;
       }
 
-      if (fileHashes.length > 0 && isCacheEnabled()) {
+      if (cacheKey && isCacheEnabled()) {
         const cache = getCache();
         await cache.set(cacheKey, standardOutput);
       }
@@ -102,10 +98,11 @@ export async function processExecutableFile(
   prompt: Partial<Prompt>,
   _functionName?: string,
   displayPath: string = filePath,
+  script = parseScriptCommand(filePath),
 ): Promise<Prompt[]> {
   // For display purposes, try to read the file if it exists and is a text file
   let rawContent = displayPath;
-  const firstPart = getPromptExecutable(filePath);
+  const firstPart = script.parts[0];
 
   if (firstPart) {
     try {
@@ -130,7 +127,7 @@ export async function processExecutableFile(
       raw: rawContent,
       label,
       function: (context) =>
-        executablePromptFunction(filePath, { ...context, config: prompt.config }),
+        executablePromptFunction(script, { ...context, config: prompt.config }),
       config: prompt.config,
     },
   ];

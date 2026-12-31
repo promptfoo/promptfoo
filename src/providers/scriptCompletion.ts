@@ -4,10 +4,12 @@ import fs from 'fs';
 import path from 'path';
 
 import { getCache, isCacheEnabled } from '../cache';
-import { getProcessEnv } from '../envars';
+import { getEnvOverrides, getProcessEnv } from '../envars';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
+import { isSecretField } from '../util/sanitizer';
 import { sanitizeScriptContext } from './scriptContext';
+import { shouldBustProviderCache } from './shared';
 
 import type {
   ApiProvider,
@@ -28,40 +30,26 @@ export function stripText(text: string) {
 // Adjacent quoted and unquoted segments form one argument. Backslashes and
 // unmatched quotes are literal, so Windows paths need no extra escaping.
 export function parseScriptCommand(scriptPath: string) {
-  let unsafeToHash = false;
   const parts: string[] = [];
-  let current = '';
-  let inToken = false;
-
-  for (let i = 0; i < scriptPath.length; i++) {
-    const char = scriptPath[i];
-    if (char === '"' || char === "'") {
-      const end = scriptPath.indexOf(char, i + 1);
-      if (end !== -1) {
-        unsafeToHash ||=
-          inToken || (end + 1 < scriptPath.length && !/\s/.test(scriptPath[end + 1]));
-        current += scriptPath.slice(i + 1, end);
-        inToken = true;
-        i = end;
-        continue;
-      }
-      unsafeToHash = true;
-    } else if (/\s/.test(char)) {
-      if (inToken) {
-        parts.push(current);
-        current = '';
-        inToken = false;
-      }
-      continue;
+  let end = -1;
+  let commandEnd = 0;
+  let unsafeToHash = false;
+  for (const match of scriptPath.matchAll(/[^\s"']+|"([^"]*)"|'([^']*)'|["']/g)) {
+    const [raw, doubleQuoted, singleQuoted] = match;
+    const segment = doubleQuoted ?? singleQuoted ?? raw;
+    const joined = match.index === end;
+    if (joined) {
+      parts[parts.length - 1] += segment;
+    } else {
+      parts.push(segment);
     }
-    current += char;
-    inToken = true;
+    unsafeToHash ||= joined || raw === '"' || raw === "'";
+    end = match.index + raw.length;
+    if (parts.length === 1) {
+      commandEnd = end;
+    }
   }
-
-  if (inToken) {
-    parts.push(current);
-  }
-  return { parts, unsafeToHash };
+  return { parts, commandEnd, unsafeToHash };
 }
 
 export function parseScriptParts(scriptPath: string): string[] {
@@ -69,8 +57,14 @@ export function parseScriptParts(scriptPath: string): string[] {
 }
 
 export function getFileHashes(scriptParts: string[], cwd = process.cwd()): string[] {
-  // Attached values may name credential files. Avoid probing or hashing them.
-  if (scriptParts.some((part) => part.includes('=') || /^-[^-]./s.test(part))) {
+  // Never probe attached credentials or newly recognized quote-delimited filenames.
+  if (
+    Object.keys(getEnvOverrides('file') ?? {}).length ||
+    scriptParts.some(
+      (part) =>
+        /=|^-[^-].|^['"]|['"]$/s.test(part) || (part.startsWith('-') && isSecretField(part)),
+    )
+  ) {
     return [];
   }
   if (path.resolve(cwd) !== process.cwd() && scriptParts.some((part) => !path.isAbsolute(part))) {
@@ -102,26 +96,27 @@ export class ScriptCompletionProvider implements ApiProvider {
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
     const { parts: scriptParts, unsafeToHash } = parseScriptCommand(this.scriptPath);
-    // Joined segments can reveal a new file path. Provider env can contain secrets.
-    const cacheable =
-      !unsafeToHash && isCacheEnabled() && Object.keys(this.options?.env ?? {}).length === 0;
-    const fileHashes = cacheable ? getFileHashes(scriptParts, this.options?.config?.basePath) : [];
-
     const { value, usesCustomSerialization } = sanitizeScriptContext(
       'ScriptCompletionProvider',
       context,
       '',
     );
-    const cacheKey =
-      fileHashes.length > 0 && !usesCustomSerialization
-        ? `exec:${EXEC_CACHE_VERSION}:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(this.options)}`
-        : undefined;
+    const optionsJson = safeJsonStringify(this.options ?? {}) as string;
+    const cacheable =
+      isCacheEnabled() &&
+      !unsafeToHash &&
+      !usesCustomSerialization &&
+      !shouldBustProviderCache(context) &&
+      !Object.keys(this.options?.env ?? {}).length &&
+      !Object.keys(this.options?.config ?? {}).some(isSecretField);
+    const fileHashes = cacheable ? getFileHashes(scriptParts, this.options?.config?.basePath) : [];
+    const cacheKey = fileHashes.length
+      ? `exec:${EXEC_CACHE_VERSION}:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${optionsJson}`
+      : undefined;
 
-    let cachedResult;
-    if (cacheKey !== undefined && isCacheEnabled()) {
+    if (cacheKey) {
       const cache = await getCache();
-      cachedResult = await cache.get(cacheKey);
-
+      const cachedResult = await cache.get(cacheKey);
       if (cachedResult) {
         return { ...JSON.parse(cachedResult as string), cached: true };
       }
@@ -132,7 +127,7 @@ export class ScriptCompletionProvider implements ApiProvider {
       invariant(command, 'No command found in script path');
       const scriptArgs = scriptParts.concat([
         prompt,
-        safeJsonStringify(this.options || {}) as string,
+        optionsJson,
         safeJsonStringify(value === undefined ? {} : value) as string,
       ]);
       const options = {
