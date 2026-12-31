@@ -9,6 +9,8 @@ keywords: [azure, openai, gpt-4, vision, reasoning models, assistants, azure ai 
 
 The `azure` provider enables you to use Azure OpenAI Service models with Promptfoo. It shares configuration settings with the [OpenAI provider](/docs/providers/openai).
 
+Use `azure:responses:<deployment>` for an Azure OpenAI deployment that supports the Responses API. Replace `<deployment>` with the name you assigned in Azure. If the deployment has a custom name, set `config.modelName` to its underlying model so Promptfoo can apply model-specific request settings. For deployments or features that require Chat Completions, use `azure:chat:<deployment>`. The prefix selects the API explicitly. [Supported Responses models](#supported-responses-models) · [Azure Responses API guide](https://learn.microsoft.com/azure/foundry/openai/how-to/responses).
+
 For TypeScript or API authoring, `promptfoo/contracts` exports `AzureProviderOptionsInputSchema` and `AzureProviderOptionsInput` for explicit Chat Completions, Responses, Completions, and embedding routes under both `azure:` and `azureopenai:`. Each config schema also exports a matching `*InputJsonSchema`. These portable contracts check serializable input without resolving credentials, loading files, or applying execution defaults; runtime and YAML editor validation remain unchanged. Chat and Completions require deployment names in the provider ID. Responses accepts an explicit deployment or uses the runtime default when omitted (`azure:responses` or `azureopenai:responses`, with or without a trailing colon); embedding routes also retain their legacy default deployment.
 
 ## Setup
@@ -21,9 +23,12 @@ Set the `AZURE_API_KEY` environment variable and configure your deployment:
 
 ```yaml
 providers:
-  - id: azure:chat:deploymentNameHere
+  - id: azure:responses:deploymentNameHere
     config:
       apiHost: 'xxxxxxxx.openai.azure.com'
+      apiVersion: v1
+      omitDefaults: true
+      store: false
 ```
 
 ### Option 2: Client Credentials (Service Principal) Authentication {#service-principal}
@@ -61,9 +66,12 @@ Then configure your deployment:
 
 ```yaml
 providers:
-  - id: azure:chat:deploymentNameHere
+  - id: azure:responses:deploymentNameHere
     config:
       apiHost: 'xxxxxxxx.openai.azure.com'
+      apiVersion: v1
+      omitDefaults: true
+      store: false
 ```
 
 :::tip
@@ -84,17 +92,20 @@ Then configure your deployment:
 
 ```yaml
 providers:
-  - id: azure:chat:deploymentNameHere
+  - id: azure:responses:deploymentNameHere
     config:
       apiHost: 'xxxxxxxx.openai.azure.com'
+      apiVersion: v1
+      omitDefaults: true
+      store: false
 ```
 
 ## Provider Types
 
-- `azure:chat:<deployment name>` - For chat endpoints (e.g., gpt-6-sol, gpt-6-luna, gpt-5.6-terra, gpt-5.4, gpt-4o)
+- `azure:responses:<deployment name>` - Recommended for Responses-capable OpenAI deployments (e.g., gpt-6-astra, gpt-6-sol, gpt-6-luna, gpt-5.6-terra, gpt-4.1)
+- `azure:chat:<deployment name>` - For Chat Completions, including deployments using Azure On Your Data
 - `azure:completion:<deployment name>` - For completion endpoints (e.g., gpt-35-turbo-instruct)
 - `azure:embedding:<deployment name>` - For embedding models (e.g., text-embedding-3-small, text-embedding-3-large)
-- `azure:responses:<deployment name>` - For the Responses API (e.g., gpt-6-astra, gpt-6-sol, gpt-6-luna, gpt-5.6-terra, gpt-4.1)
 - `azure:realtime:<deployment name>` - For GA Realtime API deployments (e.g., gpt-realtime-1.5-2026-02-23)
 - `azure:assistant:<assistant id>` - Legacy Azure OpenAI Assistants (retired August 26, 2026)
 - `azure:foundry-agent:<agent name or id>` - For Azure AI Foundry Agents (using Azure AI Projects SDK)
@@ -102,7 +113,7 @@ providers:
 - `azure:image:<deployment name>` - For Microsoft MAI image generation (e.g., MAI-Image-2.6) — see [Using Microsoft MAI Models](#using-microsoft-mai-models)
 - `azure:transcription:<model name>` - For Microsoft MAI speech-to-text on Azure Speech (e.g., MAI-Transcribe-2.5) — see [Speech transcription](#speech-transcription-azuretranscription)
 
-Vision-capable GPT-6, GPT-5, GPT-4o, and GPT-4.1 deployments use the standard `azure:chat:` provider type.
+Vision-capable GPT-6, GPT-5, GPT-4o, and GPT-4.1 deployments accept image prompts through Responses. [Vision configuration](#using-vision-models)
 
 Azure deployment availability changes frequently and varies by region. Check the
 [Azure OpenAI model availability page](https://learn.microsoft.com/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure)
@@ -114,41 +125,17 @@ Azure provides access to OpenAI models as well as third-party models through Azu
 
 ### OpenAI Models
 
-| Category             | Models                                                                                                                                                                                                            |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **GPT-6 Series**     | `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`                                                                                                                                          |
-| **GPT-5 Series**     | `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5`, `gpt-5.4`, `gpt-5.4-pro`, `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5`, `gpt-5-pro`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5.1`, `gpt-5.1-chat`, `gpt-5.1-codex` |
-| **GPT-4.1 Series**   | `gpt-4.1`, `gpt-4.1-mini`, `gpt-4.1-nano`                                                                                                                                                                         |
-| **GPT-4o Series**    | `gpt-4o`, `gpt-4o-mini`, `gpt-4o-realtime`                                                                                                                                                                        |
-| **Reasoning Models** | `o1`, `o1-mini`, `o1-pro`, `o3`, `o3-mini`, `o3-pro`, `o4-mini`                                                                                                                                                   |
-| **Specialized**      | `computer-use-preview`, `gpt-image-1`, `codex-mini-latest`                                                                                                                                                        |
-| **Deep Research**    | `o3-deep-research`, `o4-mini-deep-research`                                                                                                                                                                       |
-| **Embeddings**       | `text-embedding-3-small`, `text-embedding-3-large`, `text-embedding-ada-002`                                                                                                                                      |
+Check [Azure's version and retirement schedule](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule) for your region and deployment type. Azure and OpenAI can retire the same model on different dates.
+
+Use `azure:responses:<deployment>` with [`gpt-6.3-astra`](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#gpt-63) (version `2026-12-11`) for function tools. Azure also accepts text and image inputs on Chat Completions. For a deployment named `production`, set the provider ID to `azure:responses:production` and `config.modelName` to `gpt-6.3-astra`.
 
 ### Third-Party Models (Azure AI Foundry)
 
-Azure AI Foundry provides access to models from multiple providers:
-
-| Provider             | Models                                                                                                                                                                                                                                                                                      |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Anthropic Claude** | Opus, Sonnet, Haiku, Fable, and Mythos — see [Using Claude Models](#using-claude-models) for model IDs and deployment details                                                                                                                                                               |
-| **Meta Llama**       | `Llama-4-Scout-17B-16E-Instruct`, `Llama-4-Maverick-17B-128E-Instruct-FP8`, `Llama-3.3-70B-Instruct`, `Meta-Llama-3.1-405B-Instruct`, `Meta-Llama-3.1-70B-Instruct`, `Meta-Llama-3.1-8B-Instruct`                                                                                           |
-| **DeepSeek**         | `DeepSeek-R1` (reasoning), `DeepSeek-V3`, `DeepSeek-R1-Distill-Llama-70B`, `DeepSeek-R1-Distill-Qwen-32B`                                                                                                                                                                                   |
-| **Mistral**          | `Mistral-Large-2411`, `Pixtral-Large-2411`, `Ministral-3B-2410`, `Mistral-Nemo-2407`                                                                                                                                                                                                        |
-| **Cohere**           | `Cohere-command-a-03-2025`, `command-r-plus-08-2024`, `command-r-08-2024`                                                                                                                                                                                                                   |
-| **Microsoft MAI**    | Image (Preview) via `azure:image`: `MAI-Image-2.6`, `MAI-Image-2.6-Flash`, `MAI-Image-2.5`, `MAI-Image-2.5-Flash`. Chat via `azure:chat`: `MAI-DS-R1` (deprecated), `MAI-Thinking-1` / `MAI-Code-1-Flash` (private preview) — see [Using Microsoft MAI Models](#using-microsoft-mai-models) |
-| **Microsoft Phi**    | `Phi-4`, `Phi-4-mini-instruct`, `Phi-4-reasoning`, `Phi-4-mini-reasoning`                                                                                                                                                                                                                   |
-| **xAI Grok**         | `grok-3`, `grok-3-mini`, `grok-3-reasoning`, `grok-3-mini-reasoning`, `grok-2-vision-1212`                                                                                                                                                                                                  |
-| **AI21**             | `AI21-Jamba-1.5-Large`, `AI21-Jamba-1.5-Mini`                                                                                                                                                                                                                                               |
-| **Core42**           | `JAIS-70b-chat`, `Falcon3-7B-Instruct`                                                                                                                                                                                                                                                      |
-
-Microsoft's `MAI-Transcribe-2.5` and `MAI-Transcribe-2` speech-to-text models run on Azure Speech rather than as Foundry deployments. Use them through [`azure:transcription`](#speech-transcription-azuretranscription).
-
-For the complete list of models with pricing, see the [Microsoft Foundry model catalog](https://azure.microsoft.com/en-us/products/ai-foundry).
+Choose a model from the [Microsoft Foundry catalog](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure). For a Chat Completions deployment, use `azure:chat:<deployment>`. Check endpoint support separately for [Microsoft MAI](#using-microsoft-mai-models) and Claude deployments.
 
 ### GPT-6.2 on Azure
 
-Azure offers `gpt-6.2-astra` and `gpt-6.2-sol`, both version `2026-11-17`, through Chat Completions and Responses. Use `azure:chat:<deployment>` for text or image prompts and `azure:responses:<deployment>` for tools, including parallel function calls. Both models support structured output, verbosity, and reasoning effort. Use Responses for `max` effort. [Azure model capabilities](https://learn.microsoft.com/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#gpt-62) · [Azure reasoning features](https://learn.microsoft.com/azure/foundry/openai/how-to/reasoning#api-and-feature-support).
+Azure offers `gpt-6.2-astra` and `gpt-6.2-sol`, both version `2026-11-17`, through Responses and Chat Completions. Use `azure:responses:<deployment>` for text, images, and tools, including parallel function calls. Both models support structured output, verbosity, and reasoning effort. Use Responses for `max` effort. [Azure model capabilities](https://learn.microsoft.com/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#gpt-62) · [Azure reasoning features](https://learn.microsoft.com/azure/foundry/openai/how-to/reasoning#api-and-feature-support).
 
 Use your deployment name in the provider ID. If it differs from the model ID, set `config.modelName` so Promptfoo applies the model's request rules.
 
@@ -170,19 +157,11 @@ Azure pricing varies by deployment type. To estimate token costs for GPT-6.2, se
 
 ### GPT-6 on Azure
 
-Azure supports `gpt-6-astra`, `gpt-6-sol`, and `gpt-6-luna` through Chat Completions and Responses. Use your deployment name with `azure:chat:` or `azure:responses:`. Check the [Azure model catalog](https://learn.microsoft.com/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#gpt-6) for availability.
+Azure supports `gpt-6-astra`, `gpt-6-sol`, and `gpt-6-luna` through Responses and Chat Completions. Use your deployment name with `azure:responses:` or `azure:chat:`. Check the [Azure model catalog](https://learn.microsoft.com/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure#gpt-6) for availability.
 
 For a deployment name that does not identify its underlying model, set `config.modelName` to `gpt-6-astra`, `gpt-6-sol`, or `gpt-6-luna` so Promptfoo applies the model's request rules. Sol and Luna require `reasoning_effort: none` for Chat function tools; use Responses for tools with reasoning enabled or with Astra.
 
-Microsoft publishes these [Global Standard rates](https://azure.microsoft.com/en-us/blog/gpt-6-astra-sol-and-luna-for-production-agents-in-microsoft-foundry/) in USD per million tokens. Each cell shows short-context / long-context pricing:
-
-| Model       | Input         | Cached input  | Cache writes   | Output        |
-| ----------- | ------------- | ------------- | -------------- | ------------- |
-| GPT-6 Astra | $10 / $20     | $1 / $2       | $12.50 / $25   | $50 / $75     |
-| GPT-6 Sol   | $2 / $4       | $0.20 / $0.40 | $2.50 / $5     | $10 / $15     |
-| GPT-6 Luna  | $0.10 / $0.20 | $0.01 / $0.02 | $0.125 / $0.25 | $0.50 / $0.75 |
-
-Promptfoo's Azure providers do not yet estimate GPT-6 costs. Check Azure billing for your deployment; Data Zone, priority, and provisioned rates differ.
+Check [Azure pricing](https://azure.microsoft.com/en-us/pricing/details/azure-openai/) for your deployment. Promptfoo's Azure providers do not yet estimate GPT-6 costs.
 
 [Azure's model lifecycle schedule](https://learn.microsoft.com/azure/foundry/openai/concepts/model-retirement-schedule)
 lists `grok-3`, `grok-3-mini`, `grok-4-fast-reasoning`, and
@@ -228,7 +207,7 @@ The Azure pricing table also recognizes `gpt-audio` and `gpt-realtime` aliases (
 
 ### Azure Realtime API
 
-Use `azure:realtime:<deployment name>` for current GA Realtime deployments. Promptfoo connects to the Azure GA WebSocket endpoint (`/openai/v1/realtime?model=<deployment name>`), forwards API-key or Microsoft Entra authentication, isolates persistent sessions by `conversationId`, and reports separate text, audio, image, and cached-input token costs. Explicit HTTP proxy base URLs are also supported.
+Use `azure:realtime:<deployment name>` for current GA Realtime deployments. Promptfoo connects to the Azure GA WebSocket endpoint (`/openai/v1/realtime?model=<deployment name>`), forwards API-key or Microsoft Entra authentication, isolates persistent sessions by `conversationId`, and reports separate text, audio, image, and cached-input token costs. Explicit HTTP proxy base URLs are also supported. A prompt-level `apiBaseUrl` or `apiHost` must come with its own `apiKey` or `apiKeyEnvar`. Set any required custom headers in the prompt config as well. The endpoint does not inherit the provider's headers or authentication.
 
 ```yaml
 providers:
@@ -249,20 +228,20 @@ Incomplete responses preserve partial text and expose `metadata.responseStatus` 
 
 ### Using the Responses API
 
-To use the Azure Responses API with promptfoo, use the `azure:responses` provider type:
+For a stateless eval, set `apiVersion: v1` for the Azure v1 endpoint and `store: false` to disable storage of the response object. If `apiBaseUrl` or `AZURE_OPENAI_BASE_URL` ends in `/openai/v1`, Promptfoo infers `apiVersion: v1` for Responses and Chat Completions. An explicit `apiVersion` takes precedence. The CLI and red team setup also set `omitDefaults: true` so new deployments use their own sampling and token limits unless configured. Use `max_output_tokens` to set a limit explicitly.
 
 ```yaml
 providers:
-  # Using the azure:responses alias (recommended)
-  # Note: deployment name must match your Azure deployment, not the model name
   - id: azure:responses:my-gpt-4-1-deployment
     config:
+      apiHost: your-resource.openai.azure.com
+      apiVersion: v1
+      modelName: gpt-4.1
       temperature: 0.7
       instructions: 'You are a helpful assistant.'
       response_format: file://./response-schema.json
-      # For newer v1 API, use 'preview' (default)
-      # For legacy API, use specific version like '2025-04-01-preview'
-      apiVersion: 'preview'
+      max_output_tokens: 1024
+      store: false
 ```
 
 Use `azure:responses` for Azure deployments. It builds the Azure `/openai/v1/responses` URL and
@@ -271,16 +250,7 @@ does not select the Azure URL or its API-key authentication.
 
 ### Supported Responses Models
 
-The Responses API supports Azure deployments backed by current Azure OpenAI responses-capable models. Common examples include:
-
-- **GPT-6 Series**: `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`
-- **GPT-5 Series**: `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5`, `gpt-5.4`, `gpt-5.4-pro`, `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5.1`
-- **GPT-4 Series**: `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, `gpt-4.1-mini`, `gpt-4.1-nano`
-- **Reasoning Models**: `o1`, `o1-mini`, `o1-pro`, `o3`, `o3-mini`, `o3-pro`, `o4-mini`
-- **Specialized Models**: `computer-use-preview`, `gpt-image-1`, `gpt-image-1-mini`, `gpt-image-1.5`, `gpt-image-2`, `codex-mini-latest`
-- **Deep Research Models**: `o3-deep-research`, `o4-mini-deep-research`
-
-Use your Azure deployment name in promptfoo, even if it differs from the underlying model ID.
+Use the deployment name in the provider ID. Check [Azure's supported models](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses#supported-models) for the model version behind your deployment.
 
 ### Reasoning Effort, Tokens, and Summaries
 
@@ -553,7 +523,7 @@ forwarded via `passthrough`:
 ```yaml
 config:
   passthrough:
-    webhook_url: 'https://your-webhook.com/callback'
+    webhook_url: 'https://webhook.example.invalid/callback'
 ```
 
 ### Responses API Limitations
@@ -574,6 +544,7 @@ The Azure OpenAI provider supports the following environment variables:
 | `AZURE_API_BASE_URL`           | `apiBaseUrl`         | API base URL                                                                            | No       |
 | `AZURE_DEPLOYMENT_NAME`        | -                    | Opt-in flag that, with `AZURE_OPENAI_DEPLOYMENT_NAME`, makes Azure the default provider | No†      |
 | `AZURE_OPENAI_DEPLOYMENT_NAME` | -                    | Deployment used when Azure is the default provider                                      | No†      |
+| `AZURE_OPENAI_DEFAULT_API`     | -                    | API for the default Azure text provider (`responses` or `chat`)                         | No       |
 | `AZURE_CLIENT_ID`              | `azureClientId`      | Azure AD application client ID                                                          | No\*     |
 | `AZURE_CLIENT_SECRET`          | `azureClientSecret`  | Azure AD application client secret                                                      | No\*     |
 | `AZURE_TENANT_ID`              | `azureTenantId`      | Azure AD tenant ID                                                                      | No\*     |
@@ -596,38 +567,26 @@ Azure OpenAI becomes the default provider (used for grading, dataset generation,
 
 The default deployment is taken from `AZURE_OPENAI_DEPLOYMENT_NAME` (`AZURE_DEPLOYMENT_NAME` acts as the opt-in flag). If `AZURE_DEPLOYMENT_NAME` is set but `AZURE_OPENAI_DEPLOYMENT_NAME` is not, Azure is not selected as the default.
 
-For example, if you have these environment variables set:
+On public `<resource>.openai.azure.com` and `<resource>.services.ai.azure.com` endpoints, Promptfoo prefers Responses for these tasks when the deployment name exactly matches a recognized text model ID or dated version, such as `gpt-6.3-astra` or `gpt-6.3-astra-2026-12-11`. It sends requests to `/openai/v1/responses` with `store: false`. Promptfoo chooses by name, so check that the underlying model version and resource region support the API. [Azure Responses availability](https://learn.microsoft.com/azure/foundry/openai/how-to/responses#supported-regions)
+
+For these built-in providers, set `max_output_tokens` to control the Responses output limit. Promptfoo also accepts the Chat spellings `max_completion_tokens` and `max_tokens`. A limit in the prompt configuration takes precedence over the provider limit across these spellings.
+
+Custom names such as `production`, gateways, and sovereign cloud endpoints default to Chat Completions. Set `AZURE_OPENAI_DEFAULT_API=responses` to use Responses for a compatible deployment with a custom name, or `AZURE_OPENAI_DEFAULT_API=chat` to pin Chat Completions. This setting controls the default text provider. Explicit provider IDs such as `azure:responses:production` and `azure:chat:production` select their own endpoint.
+
+For a Responses-compatible deployment named `production`, use these settings in your shell. Supply `AZURE_OPENAI_API_KEY` or the client credentials `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` and `AZURE_TENANT_ID` through your environment.
 
 ```bash
-AZURE_DEPLOYMENT_NAME=gpt-4o
-AZURE_OPENAI_DEPLOYMENT_NAME=gpt-4o
-AZURE_API_KEY=your-api-key
-AZURE_API_HOST=your-host.openai.azure.com
+export AZURE_API_HOST=my-resource.openai.azure.com
+export AZURE_DEPLOYMENT_NAME=production
+export AZURE_OPENAI_DEPLOYMENT_NAME=production
+export AZURE_OPENAI_DEFAULT_API=responses
 ```
-
-Or these client credential environment variables:
-
-```bash
-AZURE_DEPLOYMENT_NAME=gpt-4o
-AZURE_OPENAI_DEPLOYMENT_NAME=gpt-4o
-AZURE_CLIENT_ID=your-client-id
-AZURE_CLIENT_SECRET=your-client-secret
-AZURE_TENANT_ID=your-tenant-id
-AZURE_API_HOST=your-host.openai.azure.com
-```
-
-Then Azure OpenAI will be used as the default provider for all operations including:
-
-- Dataset generation
-- Grading
-- Suggestions
-- Synthesis
 
 ### Embedding Models
 
 Because embedding models are distinct from text generation models, to set a default embedding provider you must specify `AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME`.
 
-When Azure is selected for chat and this variable is absent, promptfoo uses configured Gemini API, Mistral, or Voyage embedding credentials, then Google Application Default Credentials. It keeps Azure for chat and never sends embedding requests to the chat deployment. Without another embedding credential, the existing OpenAI embedding fallback requires its own API key. An explicit embedding provider override takes precedence; keep that override when comparing against an existing vector index.
+When Azure is selected for text and this variable is absent, Promptfoo uses configured Gemini API, Mistral, or Voyage embedding credentials, then Google Application Default Credentials. Without another embedding credential, the existing OpenAI embedding fallback requires its own API key. An explicit embedding provider override takes precedence. Keep that override when comparing against an existing vector index.
 
 Set this environment variable to the deployment name of your embedding model:
 
@@ -657,9 +616,11 @@ The YAML configuration can override environment variables and set additional par
 
 ```yaml
 providers:
-  - id: azure:chat:deploymentNameHere
+  - id: azure:responses:deploymentNameHere
     config:
       apiHost: 'xxxxxxxx.openai.azure.com'
+      apiVersion: v1
+      omitDefaults: true
       # Authentication (Option 1: API Key)
       apiKey: 'your-api-key'
 
@@ -672,7 +633,8 @@ providers:
 
       # OpenAI parameters
       temperature: 0.5
-      max_tokens: 1024
+      max_output_tokens: 1024
+      store: false
 ```
 
 :::tip
@@ -710,18 +672,22 @@ export AZURE_TENANT_ID="00000000-0000-0000-0000-000000000000"   # Directory (ten
 
 ```yaml
 providers:
-  - id: azure:chat:my-gpt-4o-deployment
+  - id: azure:responses:my-gpt-4o-deployment
     config:
       apiHost: 'your-resource.openai.azure.com'
+      apiVersion: v1
+      store: false
 ```
 
 **Using inline config** (useful for local testing):
 
 ```yaml
 providers:
-  - id: azure:chat:my-gpt-4o-deployment
+  - id: azure:responses:my-gpt-4o-deployment
     config:
       apiHost: 'your-resource.openai.azure.com'
+      apiVersion: v1
+      store: false
       azureClientId: '00000000-0000-0000-0000-000000000000'
       azureClientSecret: 'your-client-secret-value'
       azureTenantId: '00000000-0000-0000-0000-000000000000'
@@ -749,9 +715,11 @@ The easiest way to do this for _all_ your test cases is to add the [`defaultTest
 defaultTest:
   options:
     provider:
-      id: azure:chat:gpt-4o-deployment
+      id: azure:responses:gpt-4o-deployment
       config:
         apiHost: 'xxxxxxx.openai.azure.com'
+        apiVersion: v1
+        store: false
 ```
 
 However, you can also do this for individual assertions:
@@ -762,9 +730,11 @@ assert:
   - type: llm-rubric
     value: Do not mention that you are an AI or chat assistant
     provider:
-      id: azure:chat:xxxx
+      id: azure:responses:gpt-4o-deployment
       config:
         apiHost: 'xxxxxxx.openai.azure.com'
+        apiVersion: v1
+        store: false
 ```
 
 Or individual tests:
@@ -776,9 +746,11 @@ tests:
       # ...
     options:
       provider:
-        id: azure:chat:xxxx
+        id: azure:responses:gpt-4o-deployment
         config:
           apiHost: 'xxxxxxx.openai.azure.com'
+          apiVersion: v1
+          store: false
     assert:
       - type: llm-rubric
         value: Do not mention that you are an AI or chat assistant
@@ -794,9 +766,11 @@ defaultTest:
     provider:
       # Text provider for llm-rubric, answer-relevance, factuality, etc.
       text:
-        id: azure:chat:o4-mini-deployment
+        id: azure:responses:o4-mini-deployment
         config:
           apiHost: 'text-models.openai.azure.com'
+          apiVersion: v1
+          store: false
 
       # Embedding provider for similarity assertions
       embedding:
@@ -804,6 +778,16 @@ defaultTest:
         config:
           apiHost: 'embedding-models.openai.azure.com'
 ```
+
+If both resources belong to the same tenant, set `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, and `AZURE_TENANT_ID` once to share a [service principal](#service-principal). Give it the `Cognitive Services OpenAI User` role on both resources, since `answer-relevance` uses both deployments. Remove any Azure API keys available to the graders, since keys take precedence.
+
+If Azure reports a token tenant mismatch, run this command for each grader resource's subscription, even if your target provider succeeded. Compare the subscription's home tenant with the grader's `azureTenantId`, or with `AZURE_TENANT_ID` if the grader doesn't set it.
+
+```sh
+az account show --subscription '<resource-subscription-id>' --query homeTenantId --output tsv
+```
+
+If `homeTenantId` is empty, check the subscription's directory in the Azure portal. For cross-tenant access, the CLI's `tenantId` can refer to the tenant used to access the subscription.
 
 ### Similarity
 
@@ -841,6 +825,8 @@ providers:
               key: ''
 ```
 
+If you supply an Azure AI Search API key here, it is included in the request to the Azure model service so that service can access the configured Search endpoint. Verify the endpoint and index, and use a narrowly scoped read credential. The empty sample key does not authenticate a request.
+
 :::note
 
 For legacy Azure OpenAI API versions before 2024-02-15-preview, you can also specify `deployment_id` and `dataSources`, used to integrate with the [Azure AI Search API](https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/use-your-data#conversation-history-for-better-results).
@@ -867,12 +853,12 @@ These properties can be set under the provider `config` key:
 
 ### General Configuration
 
-| Name       | Description                                               |
-| ---------- | --------------------------------------------------------- |
-| apiHost    | API host (e.g., `yourresource.openai.azure.com`)          |
-| apiBaseUrl | Base URL of the API (used instead of host)                |
-| apiKey     | API key for authentication                                |
-| apiVersion | API version. Use `2024-10-21` or newer for vision support |
+| Name       | Description                                                                                                                                                                                                                           |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| apiHost    | API host (e.g., `yourresource.openai.azure.com`)                                                                                                                                                                                      |
+| apiBaseUrl | Base URL of the API (used instead of host)                                                                                                                                                                                            |
+| apiKey     | API key for authentication                                                                                                                                                                                                            |
+| apiVersion | Set `v1` for the GA Responses endpoint. Explicit `azure:responses` IDs infer `v1` from an `/openai/v1` base URL and default to `preview` for a resource root. For dated Chat Completions vision endpoints, use `2024-10-21` or newer. |
 
 ### Azure-Specific Configuration
 
@@ -1001,15 +987,16 @@ Azure OpenAI supports vision-capable models like GPT-5.1, GPT-4o, and GPT-4.1 fo
 
 ```yaml
 providers:
-  - id: azure:chat:gpt-4o
+  - id: azure:responses:gpt-4o
     config:
       apiHost: 'your-resource-name.openai.azure.com'
-      apiVersion: '2024-10-21' # or newer for vision support
+      apiVersion: v1
+      store: false
 ```
 
 ### Image Input
 
-Vision models require a specific message format. Images can be provided as:
+Responses accepts `input_text` and `input_image` parts. For a Chat Completions deployment, use `azure:chat:<deployment>` with `text` and `image_url` parts. Images can be provided as:
 
 - **URLs**: Direct image links
 - **Local files**: Using `file://` paths (automatically converted to base64)
@@ -1023,14 +1010,12 @@ prompts:
         "role": "user",
         "content": [
           {
-            "type": "text",
+            "type": "input_text",
             "text": "What do you see in this image?"
           },
           {
-            "type": "image_url",
-            "image_url": {
-              "url": "{{image_url}}"
-            }
+            "type": "input_image",
+            "image_url": "{{image_url}}"
           }
         ]
       }
@@ -1061,14 +1046,17 @@ effort controls, and automatic handling of unsupported sampling parameters. Set
 
 ```yaml
 providers:
-  - id: anthropic:messages:claude-opus-5
+  - id: anthropic:messages:claude-sonnet-5-6
     config:
       apiBaseUrl: 'https://<resource>.services.ai.azure.com/anthropic'
-      apiKey: '{{env.AZURE_FOUNDRY_API_KEY}}'
-      max_tokens: 1024
+      apiKeyEnvar: AZURE_FOUNDRY_API_KEY
+      max_tokens: 4096
+      effort: low
 ```
 
-Promptfoo appends `/v1/messages` to the base URL automatically, so set `apiBaseUrl` to the `https://…/anthropic` prefix shown above.
+Promptfoo appends `/v1/messages` to the base URL automatically, so set `apiBaseUrl` to the verified Foundry resource's `https://…/anthropic` prefix. The named selector prevents a missing Foundry key from falling back to an ambient Anthropic Console key.
+
+Set `AZURE_FOUNDRY_API_KEY` to your resource key. Use the default deployment name (`claude-sonnet-5-6` or `claude-opus-5-6`) so promptfoo can recognize the model and omit unsupported sampling parameters. `claude-opus-5-6` needs the [Hosted on Anthropic](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry#hosting-options) option and 30-day data retention.
 
 :::warning
 `claude-mythos-5` is a gated research Preview and Azure documents Microsoft Entra ID as its only
@@ -1089,9 +1077,7 @@ providers:
       max_tokens: 4096
 ```
 
-For Claude 5 and Opus 4.7/4.8 deployments with recognizable model names, promptfoo
-omits unsupported `temperature`, `top_p`, and `top_k` values. Fable/Mythos 5.1 and 5.2,
-Opus 5.5, and Sonnet 5.5 also omit forced `tool_choice` values; use `auto` or `none` instead.
+For recognized Claude models, Promptfoo omits sampling controls and forced tool choices when the model rejects them.
 
 If your Azure deployment uses a custom alias, set `modelName` to the underlying Claude model ID. Promptfoo uses it for request compatibility and cost estimates while continuing to send the deployment name to Azure:
 
@@ -1109,28 +1095,7 @@ providers:
 The `azure:chat:` provider only applies to Azure Claude deployments that expose the OpenAI-compatible chat-completions API. Some Azure AI Foundry models-as-a-service Claude deployments only support the Anthropic Messages API and return `api_not_supported` for chat completions; those deployments are not reachable via `azure:chat:`. Use Option 1 (the Anthropic Messages API endpoint) for them. The existing `isClaudeOpus47OrLater: true` option remains available for sampling compatibility only.
 :::
 
-Available Claude deployments on Azure AI Foundry:
-
-| Model                        | Description                                    |
-| ---------------------------- | ---------------------------------------------- |
-| `claude-fable-5-2`           | Claude Fable 5.2 (hosted on Anthropic)         |
-| `claude-mythos-5-2`          | Claude Mythos 5.2 (provider approval required) |
-| `claude-fable-5-1`           | Claude Fable 5.1                               |
-| `claude-mythos-5-1`          | Claude Mythos 5.1 (provider approval required) |
-| `claude-fable-5`             | Claude Fable 5                                 |
-| `claude-opus-5-5`            | Claude Opus 5.5                                |
-| `claude-sonnet-5-5`          | Claude Sonnet 5.5                              |
-| `claude-opus-5`              | Claude Opus 5                                  |
-| `claude-opus-4-8`            | Claude Opus 4.8                                |
-| `claude-opus-4-7`            | Claude Opus 4.7                                |
-| `claude-opus-4-6-20260205`   | Claude Opus 4.6                                |
-| `claude-sonnet-5`            | Claude Sonnet 5                                |
-| `claude-sonnet-4-6`          | Claude Sonnet 4.6                              |
-| `claude-opus-4-5-20251101`   | Claude Opus 4.5                                |
-| `claude-sonnet-4-5-20250929` | Claude Sonnet 4.5                              |
-| `claude-haiku-4-5-20251001`  | Claude Haiku 4.5                               |
-| `claude-3-5-sonnet-20241022` | Claude 3.5 Sonnet                              |
-| `claude-3-5-haiku-20241022`  | Claude 3.5 Haiku                               |
+See the [Foundry model catalog](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-from-partners) for availability by region and deployment type. Check [Microsoft’s retirement schedule](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule#anthropic) for your deployment version. Microsoft recommends `claude-sonnet-5-5` for deployments migrating from Sonnet 4.5.
 
 :::note
 Anthropic deployments on Azure require `modelProviderData` (`industry`,
@@ -1148,11 +1113,10 @@ command has no flag for it yet, so create the deployment via the REST API
 description: Azure Claude evaluation
 
 providers:
-  - id: anthropic:messages:claude-opus-5
-    label: claude-opus-5
+  - id: anthropic:messages:claude-opus-5-6
     config:
       apiBaseUrl: 'https://<resource>.services.ai.azure.com/anthropic'
-      apiKey: '{{env.AZURE_FOUNDRY_API_KEY}}'
+      apiKeyEnvar: AZURE_FOUNDRY_API_KEY
       max_tokens: 4096
       effort: medium
 
@@ -1229,9 +1193,9 @@ historical pricing metadata for those IDs so saved evaluation results can still 
 
 Microsoft's first-party **MAI** model family splits across three promptfoo provider types. Availability varies, so check the per-model notes below before relying on a model.
 
-- **Image generation** models (`MAI-Image-2.6`, `MAI-Image-2.6-Flash`, `MAI-Image-2.5`, `MAI-Image-2.5-Flash` — all currently **Preview**) are [Foundry Models sold by Azure](https://learn.microsoft.com/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure), served from a Microsoft-managed `/mai/v1/images/generations` route, and use the dedicated **`azure:image`** provider. The provider supports text-to-image generation with explicit width and height. For MAI-Image-2.6 and MAI-Image-2.6-Flash, use `config.passthrough` to send the documented [`auto_aspect_ratio` and `web_grounding` boolean options](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/use-foundry-models-mai-image#request-parameters). Image editing uses a separate multipart `/mai/v1/images/edits` request and requires additional provider support.
+- **Image generation** models (`MAI-Image-2.6`, `MAI-Image-2.6-Flash`) are [Foundry Models sold by Azure](https://learn.microsoft.com/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure), served from a Microsoft-managed `/mai/v1/images/generations` route, and use the dedicated **`azure:image`** provider. The provider supports text-to-image generation with explicit width and height. For MAI-Image-2.6 and MAI-Image-2.6-Flash, use `config.passthrough` to send the documented [`auto_aspect_ratio` and `web_grounding` boolean options](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/use-foundry-models-mai-image#request-parameters). Image editing uses a separate multipart `/mai/v1/images/edits` request and requires additional provider support.
 - **Speech-to-text** models (`MAI-Transcribe-2.5`, `MAI-Transcribe-2`) are served by the Azure Speech transcription API and use **`azure:transcription`**. See [Speech transcription](#speech-transcription-azuretranscription).
-- **Text / reasoning / coding** models (`MAI-DS-R1`, `MAI-Thinking-1`, `MAI-Code-1-Flash`) speak the standard chat-completions API and use **`azure:chat`**. promptfoo recognizes them for cost and reasoning detection, but their Azure availability is limited today — see [Reasoning chat](#reasoning-chat-azurechat).
+- **Text / reasoning / coding** models (such as `MAI-Thinking-1`) speak the standard chat-completions API and use **`azure:chat`**. For model-specific defaults, see [Reasoning chat](#reasoning-chat-azurechat).
 
 Deploy a model to a Microsoft Foundry (AIServices) resource, then point promptfoo at the resource's `*.services.ai.azure.com` endpoint. This example uses the [documented MAI-Image-2.6 version `2026-07-31`](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/use-foundry-models-mai-image#mai-image-models-at-a-glance); confirm regional availability before deploying:
 
@@ -1248,7 +1212,7 @@ export AZURE_API_KEY=<key>   # or authenticate with `az login` (Entra ID)
 
 ### Image generation (`azure:image`)
 
-[Azure retired `MAI-Image-2` and `MAI-Image-2e` on August 15, 2026](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule). The 2.5 variants retire on October 1, 2026. For new deployments, review the preview [MAI-Image-2.6 and MAI-Image-2.6-Flash models](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/use-foundry-models-mai-image) and confirm regional availability. Historical cost metadata remains available.
+Check [Azure’s retirement schedule](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule) before provisioning.
 
 ```yaml title="promptfooconfig.yaml"
 prompts:
@@ -1276,7 +1240,7 @@ tests:
 
 The provider returns the generated image as a base64 PNG data URL (rendered inline in the web viewer) and reports token usage from the API's token counts. Cost estimates require a matching built-in model price; uncached `MAI-Image-2.6` and `MAI-Image-2.6-Flash` responses omit cost because these models have no price entries. The MAI image API has shipped two response shapes — a `usage` object (`num_output_tokens` plus `num_input_text_tokens`/`num_input_image_tokens`) and a legacy top-level `num_output_tokens` — and the provider reads both. The model's `revised_prompt` is surfaced in `metadata.revisedPrompt`.
 
-To grade generated images with a vision LLM, use an `llm-rubric` assertion with a vision-capable grader and a custom `rubricPrompt` that passes the image as an `image_url` block, and run with `PROMPTFOO_INLINE_MEDIA=true` so `{{output}}` is an inline data URL the grader can read. The [`azure-mai` example](https://github.com/promptfoo/promptfoo/tree/main/examples/azure-mai) illustrates this grading pattern with a legacy 2.5 deployment; update its deployment and model settings for the 2.6 configuration above.
+Choose a vision-capable grader for `llm-rubric` and run with `PROMPTFOO_INLINE_MEDIA=true`. The default rubric sends the generated image to the grader. See the [MAI vision grading example](https://github.com/promptfoo/promptfoo/blob/main/examples/azure-mai/promptfooconfig.vision-judge.yaml).
 
 ### Speech transcription (`azure:transcription`)
 
@@ -1303,11 +1267,11 @@ tests:
         value: promptfoo
 ```
 
-Use `passthrough` to send other [transcription definition](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe?pivots=programming-language-rest) fields. Microsoft Entra ID authentication needs a role with the Speech transcription data action, such as Cognitive Services User. `metadata` includes the audio `durationMs` and the service's `phrases`. Cost is estimated per second of audio at Microsoft's promotional $0.10 per hour through December 31, 2026, and the $0.54 Azure list price afterward.
+Use `passthrough` to send other [transcription definition](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe?pivots=programming-language-rest) fields. Microsoft Entra ID authentication needs a role with the Speech transcription data action, such as Cognitive Services User. `metadata` includes the audio `durationMs` and the service's `phrases`. promptfoo estimates cost per started second using the [promotional rate](https://azure.microsoft.com/en-us/pricing/details/speech/) of $0.10 per hour through December 31, 2026, then $0.54 per hour. Check your region's price before running the eval.
 
 ### Reasoning chat (`azure:chat`)
 
-MAI text models run through the standard `azure:chat` provider. **Availability is limited:** `MAI-DS-R1` is marked **Deprecated** in the Azure model catalog, and `MAI-Thinking-1` / `MAI-Code-1-Flash` are in **private preview** and may not appear in the public CLI catalog. promptfoo already recognizes these names for cost and reasoning detection, so they work through `azure:chat` once your subscription can deploy them — confirm availability with `az cognitiveservices model list`.
+For a Chat Completions deployment, use the `azure:chat` provider. `MAI-DS-R1` is retired.
 
 promptfoo auto-detects `MAI-Thinking-1` and `MAI-DS-R1` as reasoning models by name: it sends `max_completion_tokens` (instead of `max_tokens`) and drops `temperature`. It still sends default `top_p`/`presence_penalty`/`frequency_penalty` unless you set `omitDefaults: true` — do that if a deployment rejects those sampling parameters. `MAI-Code-1-Flash` is treated as a standard chat model.
 
@@ -1322,7 +1286,7 @@ providers:
 ```
 
 :::note
-The MAI image models are in **Preview**, and the MAI text models roll out region-by-region (`MAI-DS-R1` deprecated; `MAI-Thinking-1` / `MAI-Code-1-Flash` private preview). Run `az cognitiveservices model list --location <region>` to see what your subscription can actually deploy.
+Check [model availability](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure) for your subscription and region.
 :::
 
 ## Assistants
@@ -1450,8 +1414,7 @@ Use `azure:foundry-agent:<agent-name>` to eval an existing Foundry agent through
 
 Standard npm installs include the Azure packages for your Promptfoo version. If you omitted optional dependencies, check which client package the error names and install it alongside `@azure/identity` in the project that contains Promptfoo. Add `-g` for a global npm installation.
 
-- If discovery loads `@azure/ai-projects`, as in Promptfoo 0.125.1, run `npm install @azure/ai-projects @azure/identity`.
-- If discovery loads `@azure-rest/core-client`, run `npm install @azure-rest/core-client @azure/identity`.
+- Run `npm install @azure-rest/core-client @azure/identity` if those optional packages are missing.
 
 For local development with Azure CLI credentials, sign in with `az login`.
 
@@ -1460,7 +1423,7 @@ The provider uses `DefaultAzureCredential`, which also supports service principa
 Copy the project endpoint from your Foundry project overview:
 
 ```bash
-export AZURE_AI_PROJECT_URL="https://your-resource.services.ai.azure.com/api/projects/your-project"
+export AZURE_AI_PROJECT_URL="<verified project endpoint from Foundry>"
 ```
 
 ### Basic Configuration
@@ -1652,7 +1615,7 @@ providers:
     config:
       apiBaseUrl: https://your-resource.cognitiveservices.azure.com
       # Authentication (choose one):
-      apiKey: ${AZURE_API_KEY} # Or use AZURE_API_KEY env var
+      # Set AZURE_API_KEY in the environment; do not use shell ${...} syntax in YAML.
       # Or use Entra ID (DefaultAzureCredential)
 
       # Video parameters

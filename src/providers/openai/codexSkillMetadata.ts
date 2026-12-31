@@ -7,16 +7,6 @@ export interface CodexSkillPathCandidate {
   path: string;
 }
 
-export interface CodexCommandSkillItemAdapter {
-  getCommand: (item: unknown) => string | undefined;
-  isSuccessfulCommand: (item: unknown) => boolean;
-}
-
-export interface CodexSkillMetadata {
-  attemptedSkillCalls: SkillCallEntry[];
-  skillCalls: SkillCallEntry[];
-}
-
 export interface CodexSkillRootPrefixOptions {
   codexHome?: string;
   gitRepositoryRoot?: string;
@@ -73,10 +63,11 @@ export function extractCodexSkillPathCandidates(
     }
 
     const normalizedPath = token.replace(/\\/g, '/');
-    const repoMatch = normalizedPath.match(/^\.agents\/skills\/([^/\s]+)\/SKILL\.md$/);
+    const repoPath = normalizedPath.replace(/^(?:\.\/)+/, '');
+    const repoMatch = repoPath.match(/^\.agents\/skills\/([^/\s]+)\/SKILL\.md$/);
     if (repoMatch) {
       if (isValidCodexSkillName(repoMatch[1])) {
-        matches.set(normalizedPath, { name: repoMatch[1], path: normalizedPath });
+        matches.set(repoPath, { name: repoMatch[1], path: repoPath });
       }
       continue;
     }
@@ -98,75 +89,51 @@ export function extractCodexSkillPathCandidates(
   return Array.from(matches.values());
 }
 
+// The SDK and app-server use different field names for the same completion rule.
+export function isSuccessfulCodexCommand(item: Record<string, unknown>): boolean {
+  if (typeof item.status === 'string' && item.status !== 'completed') {
+    return false;
+  }
+  const exitCode = item.type === 'command_execution' ? item.exit_code : item.exitCode;
+  return typeof exitCode !== 'number' || exitCode === 0;
+}
+
 export function buildCodexSkillMetadata(
   items: unknown,
   skillRootPrefixes: readonly string[],
-  itemAdapter: CodexCommandSkillItemAdapter,
-): CodexSkillMetadata | undefined {
+  commandType: 'command_execution' | 'commandExecution',
+) {
   if (!Array.isArray(items) || items.length === 0) {
     return undefined;
   }
 
-  const attemptedSkillCalls = extractCodexSkillCallsFromItems(
-    items,
-    skillRootPrefixes,
-    itemAdapter,
-  );
-  const skillCalls = extractCodexSkillCallsFromItems(items, skillRootPrefixes, itemAdapter, {
-    requireSuccessfulCommand: true,
-  });
+  // A retry may succeed after another skill, so each list has its own first-seen order.
+  const attempted = new Map<string, SkillCallEntry>();
+  const successful = new Map<string, SkillCallEntry>();
+  for (const item of items) {
+    if (item?.type !== commandType || typeof item.command !== 'string' || !item.command.trim()) {
+      continue;
+    }
 
-  if (skillCalls.length === 0 && attemptedSkillCalls.length === 0) {
+    const completed = isSuccessfulCodexCommand(item);
+    for (const skill of extractCodexSkillPathCandidates(item.command, skillRootPrefixes)) {
+      const entry: SkillCallEntry = { ...skill, source: 'heuristic' };
+      attempted.set(skill.path, entry);
+      if (completed) {
+        successful.set(skill.path, { ...entry });
+      }
+    }
+  }
+
+  if (attempted.size === 0) {
     return undefined;
   }
-
-  return { attemptedSkillCalls, skillCalls };
-}
-
-export function getCodexSkillMetadataFields(skillMetadata: CodexSkillMetadata | undefined): {
-  attemptedSkillCalls?: SkillCallEntry[];
-  skillCalls?: SkillCallEntry[];
-} {
-  if (!skillMetadata) {
-    return {};
-  }
-
   return {
-    ...(skillMetadata.skillCalls.length > 0 ? { skillCalls: skillMetadata.skillCalls } : {}),
-    ...(skillMetadata.attemptedSkillCalls.length > skillMetadata.skillCalls.length
-      ? { attemptedSkillCalls: skillMetadata.attemptedSkillCalls }
-      : {}),
+    ...(successful.size > 0 && { skillCalls: Array.from(successful.values()) }),
+    ...(attempted.size > successful.size && {
+      attemptedSkillCalls: Array.from(attempted.values()),
+    }),
   };
-}
-
-function extractCodexSkillCallsFromItems(
-  items: readonly unknown[],
-  skillRootPrefixes: readonly string[],
-  itemAdapter: CodexCommandSkillItemAdapter,
-  options: { requireSuccessfulCommand?: boolean } = {},
-): SkillCallEntry[] {
-  const skillCalls = new Map<string, CodexSkillPathCandidate>();
-
-  for (const item of items) {
-    if (options.requireSuccessfulCommand && !itemAdapter.isSuccessfulCommand(item)) {
-      continue;
-    }
-
-    const command = itemAdapter.getCommand(item);
-    if (!command) {
-      continue;
-    }
-
-    for (const skillPath of extractCodexSkillPathCandidates(command, skillRootPrefixes)) {
-      skillCalls.set(skillPath.path, skillPath);
-    }
-  }
-
-  return Array.from(skillCalls.values()).map((skillCall) => ({
-    name: skillCall.name,
-    path: skillCall.path,
-    source: 'heuristic',
-  }));
 }
 
 function isValidCodexSkillName(name: string): boolean {

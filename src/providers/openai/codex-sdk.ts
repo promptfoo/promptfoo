@@ -1,17 +1,14 @@
 import crypto from 'crypto';
-import fs from 'fs';
 import path from 'path';
 
 import { type Attributes, type Span, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import dedent from 'dedent';
 import semverSatisfies from 'semver/functions/satisfies.js';
 import { z } from 'zod';
-import { getProcessEnv } from '../../envars';
 import {
   addActiveSpanRoleAttribute,
   closeTurnSpan,
   GenAIAttributes,
-  type GenAISpanContext,
   type GenAISpanResult,
   getTraceparent,
   openTurnSpan,
@@ -32,6 +29,7 @@ import { resolveAgenticWorkingDir } from '../agentic-utils';
 import { AgenticRunQueue, createAbortError } from '../agenticRunQueue';
 import { assertIsolatedWorkingDir, clearRepositoryEnv } from '../agentWorkspace';
 import { resolveProviderApiKey } from '../credentials';
+import { isCodexSearchEnabled } from '../nativeSearch';
 import { providerRegistry } from '../providerRegistry';
 import { calculateOpenAIUsageCostFromTokenUsage } from './billing';
 import {
@@ -43,26 +41,25 @@ import {
   resolvePackageEntryPoint,
 } from './codex-runtime';
 import {
+  buildCodexSpanContext,
   getCodexTraceEndpoint,
   getCodexTraceProtocol,
   withCodexTraceExporter,
 } from './codex-tracing';
-import {
-  applyApiKeyToCliEnv,
-  shouldInjectApiKey,
-  usesCustomModelProvider,
-} from './codexApiKeyGating';
+import { shouldInjectApiKey, usesCustomModelProvider } from './codexApiKeyGating';
 import { CodexCliCompatibilityError, checkCodexCliCompatibility } from './codexCliCompatibility';
 import {
-  COMMON_OPTIONAL_PROCESS_ENV_KEYS,
+  assertCodexWorkingDirectory,
+  buildCodexCliEnv,
   findGitRepositoryRoot,
-  getMinimalProcessEnv,
+  getIgnoredProviderEnvKeys,
+  getOmittedOptionalProcessEnvKeys,
 } from './codexProcess';
 import {
   buildCodexSkillMetadata,
   extractCodexSkillPathCandidates,
-  getCodexSkillMetadataFields,
   getCodexSkillRootPrefixes,
+  isSuccessfulCodexCommand,
 } from './codexSkillMetadata';
 
 import type {
@@ -151,7 +148,6 @@ export type ApprovalPolicy = 'never' | 'on-request' | 'on-failure' | 'untrusted'
  * - gpt-5.5-pro: 'medium', 'high', 'xhigh'
  * - gpt-5.4-pro: 'medium', 'high', 'xhigh'
  * - gpt-5.3-codex: 'low', 'medium', 'high', 'xhigh'
- * - gpt-5.3-codex-spark: 'low', 'medium', 'high'
  * - gpt-5.2: 'low', 'medium', 'high', 'xhigh'
  *
  * Values:
@@ -190,8 +186,15 @@ type CodexPromptInputItem =
 
 type CodexPromptInput = string | CodexPromptInputItem[];
 
+interface CodexInstanceHandle {
+  instance: any;
+  instanceKey: string;
+  ownedByTurn: boolean;
+}
+
 interface CodexStreamingState {
   items: any[];
+  finalResponse: string;
   usage: any;
   turnCompleted: boolean;
   lastStreamError?: string;
@@ -605,7 +608,7 @@ function buildCodexRateLimitResponse(
   };
 }
 
-export const CODEX_SDK_VERSION_RANGE = '>=0.156.1 <0.173.0';
+export const CODEX_SDK_VERSION_RANGE = '>=0.156.1 <0.180.0';
 
 export function resolveCodexSdkPackage(): string | null {
   const basePaths = [
@@ -672,9 +675,14 @@ async function loadCodexSDK(): Promise<{ entryPoint: string; module: any }> {
 }
 
 export class OpenAICodexSDKProvider implements ApiProvider {
+  hasWebSearchCapability(): boolean {
+    return isCodexSearchEnabled(this.config);
+  }
+
   private cleanupGeneration = 0;
 
   static OPENAI_MODELS = [
+    'gpt-6.3-astra',
     'gpt-6.2-astra',
     'gpt-6.2-sol',
     'gpt-6-astra',
@@ -695,7 +703,6 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     'gpt-5.4-mini',
     // GPT-5.3 Codex models
     'gpt-5.3-codex',
-    'gpt-5.3-codex-spark',
     // GPT-5.2 models
     // Note: gpt-5.2-pro is not currently supported via Codex SDK.
     'gpt-5.2',
@@ -806,22 +813,8 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     traceparent?: string,
     apiKey: string | undefined = this.getApiKey(config),
   ): Record<string, string> {
-    const inheritProcessEnv = config.inherit_process_env === true;
-    const cliEnv = Object.fromEntries(
-      Object.entries(config.cli_env ?? {}).map(([key, value]) => [key, String(value)]),
-    );
-    const env: Record<string, string> = {
-      ...(inheritProcessEnv ? (getProcessEnv() as Record<string, string>) : getMinimalProcessEnv()),
-      ...cliEnv,
-    };
-
-    const ignoredProviderEnvKeys = Object.keys(this.env ?? {})
-      .filter(
-        (key) =>
-          key !== 'OPENAI_API_KEY' && key !== 'CODEX_API_KEY' && !(key in (config.cli_env ?? {})),
-      )
-      .sort();
-
+    const sortedEnv = buildCodexCliEnv(config, apiKey);
+    const ignoredProviderEnvKeys = getIgnoredProviderEnvKeys(this.env, config.cli_env);
     if (ignoredProviderEnvKeys.length > 0 && !this.ignoredProviderEnvWarningShown) {
       logger.warn(
         '[CodexSDK] Ignoring promptfoo-level env overrides for the Codex CLI process. ' +
@@ -831,8 +824,13 @@ export class OpenAICodexSDKProvider implements ApiProvider {
       this.ignoredProviderEnvWarningShown = true;
     }
 
-    if (!inheritProcessEnv && !this.omittedProcessEnvWarningShown) {
-      const omittedProcessEnvKeys = this.getOmittedOptionalProcessEnvKeys(config, env);
+    if (config.inherit_process_env !== true && !this.omittedProcessEnvWarningShown) {
+      const omittedProcessEnvKeys = getOmittedOptionalProcessEnvKeys(
+        sortedEnv,
+        config.network_access_enabled === true ||
+          config.web_search_enabled === true ||
+          config.web_search_mode === 'live',
+      );
 
       if (omittedProcessEnvKeys.length > 0) {
         logger.warn(
@@ -844,22 +842,16 @@ export class OpenAICodexSDKProvider implements ApiProvider {
       }
     }
 
-    // Sort keys for stable cache key generation
-    const sortedEnv: Record<string, string> = {};
-    for (const key of Object.keys(env).sort()) {
-      if (env[key] !== undefined) {
-        sortedEnv[key] = env[key];
-      }
-    }
-
-    applyApiKeyToCliEnv(sortedEnv, config, apiKey);
-
     // Inject OpenTelemetry configuration for deep tracing
     // This allows the Codex CLI to export its internal traces to our OTLP receiver
     // Without deep_tracing, we still capture spans at the provider level but don't
     // inject OTEL vars into CLI (which would cause export errors if no collector)
     if (config.deep_tracing) {
-      // Standard OTEL environment variables - use defaults only if not already set
+      const userConfigured = {
+        endpoint: !!sortedEnv.OTEL_EXPORTER_OTLP_ENDPOINT,
+        protocol: !!sortedEnv.OTEL_EXPORTER_OTLP_PROTOCOL,
+        serviceName: !!sortedEnv.OTEL_SERVICE_NAME,
+      };
       if (!sortedEnv.OTEL_EXPORTER_OTLP_ENDPOINT) {
         sortedEnv.OTEL_EXPORTER_OTLP_ENDPOINT = getCodexTraceEndpoint();
       }
@@ -887,11 +879,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
       logger.debug('[CodexSDK] Injecting OTEL config for deep tracing', {
         traceparent: traceparent || '(none - CLI will start own trace)',
         endpoint: sortedEnv.OTEL_EXPORTER_OTLP_ENDPOINT,
-        userConfigured: {
-          endpoint: !!env.OTEL_EXPORTER_OTLP_ENDPOINT,
-          protocol: !!env.OTEL_EXPORTER_OTLP_PROTOCOL,
-          serviceName: !!env.OTEL_SERVICE_NAME,
-        },
+        userConfigured,
       });
     } else {
       // When deep_tracing is disabled, remove any inherited TRACEPARENT
@@ -900,23 +888,6 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     }
 
     return sortedEnv;
-  }
-
-  private getOmittedOptionalProcessEnvKeys(
-    config: OpenAICodexSDKConfig,
-    env: Record<string, string>,
-  ): string[] {
-    const shouldWarnForSshEnv =
-      config.network_access_enabled === true ||
-      config.web_search_enabled === true ||
-      config.web_search_mode === 'live';
-
-    return COMMON_OPTIONAL_PROCESS_ENV_KEYS.filter(
-      (key) =>
-        typeof process.env[key] === 'string' &&
-        !(key in env) &&
-        (shouldWarnForSshEnv || (key !== 'SSH_AUTH_SOCK' && key !== 'GIT_SSH_COMMAND')),
-    );
   }
 
   private getResolvedCliConfig(
@@ -950,73 +921,23 @@ export class OpenAICodexSDKProvider implements ApiProvider {
 
     return getCodexSkillRootPrefixes({
       codexHome: env.CODEX_HOME,
-      gitRepositoryRoot: resolvedWorkingDir
-        ? this.findGitRepositoryRoot(resolvedWorkingDir)
-        : undefined,
+      gitRepositoryRoot: resolvedWorkingDir ? findGitRepositoryRoot(resolvedWorkingDir) : undefined,
       homeDir: env.HOME || env.USERPROFILE || process.env.HOME || process.env.USERPROFILE,
       workingDir: resolvedWorkingDir,
     });
   }
 
-  private buildSkillMetadata(items: any[], skillRootPrefixes: readonly string[] = []) {
-    return buildCodexSkillMetadata(items, skillRootPrefixes, {
-      getCommand: (item: any) =>
-        item?.type === 'command_execution' &&
-        typeof item.command === 'string' &&
-        item.command.trim()
-          ? item.command
-          : undefined,
-      isSuccessfulCommand: (item: any) => this.isSuccessfulCommandExecution(item),
-    });
-  }
-
-  private isSuccessfulCommandExecution(item: any): boolean {
-    if (item?.type !== 'command_execution') {
-      return false;
-    }
-
-    if (typeof item.status === 'string' && item.status !== 'completed') {
-      return false;
-    }
-
-    if (typeof item.exit_code === 'number' && item.exit_code !== 0) {
-      return false;
-    }
-
-    return true;
-  }
-
   private validateWorkingDirectory(workingDir: string, skipGitCheck: boolean = false): void {
-    let stats: fs.Stats;
-    try {
-      stats = fs.statSync(workingDir);
-    } catch (err: any) {
+    assertCodexWorkingDirectory(workingDir);
+    if (!skipGitCheck && findGitRepositoryRoot(workingDir) === undefined) {
       throw new Error(
-        `Working directory ${workingDir} does not exist or isn't accessible: ${err.message}`,
+        [
+          `Working directory ${workingDir} is not inside a Git repository.`,
+          'Codex requires a Git repository by default to prevent unrecoverable errors.',
+          'To bypass this check, set skip_git_repo_check: true in your provider config.',
+        ].join('\n\n'),
       );
     }
-
-    if (!stats.isDirectory()) {
-      throw new Error(`Working directory ${workingDir} is not a directory`);
-    }
-
-    if (!skipGitCheck && !this.isInsideGitRepository(workingDir)) {
-      throw new Error(
-        dedent`Working directory ${workingDir} is not inside a Git repository.
-
-        Codex requires a Git repository by default to prevent unrecoverable errors.
-
-        To bypass this check, set skip_git_repo_check: true in your provider config.`,
-      );
-    }
-  }
-
-  private isInsideGitRepository(workingDir: string): boolean {
-    return this.findGitRepositoryRoot(workingDir) !== undefined;
-  }
-
-  private findGitRepositoryRoot(workingDir: string): string | undefined {
-    return findGitRepositoryRoot(workingDir);
   }
 
   /**
@@ -1069,8 +990,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
   private async getOrCreateThread(
     config: OpenAICodexSDKConfig,
     cacheKey: string | undefined,
-    instanceKey: string,
-    instance: any,
+    { instance, instanceKey }: CodexInstanceHandle,
   ): Promise<any> {
     const threadOptions = this.buildThreadOptions(config);
 
@@ -1170,6 +1090,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
   private createCodexStreamingState(prompt: CodexPromptInput): CodexStreamingState {
     return {
       items: [],
+      finalResponse: '',
       usage: undefined,
       turnCompleted: false,
       lastStreamError: undefined,
@@ -1207,7 +1128,27 @@ export class OpenAICodexSDKProvider implements ApiProvider {
         this.handleStreamingItemUpdated(event, state, skillRootPrefixes);
         return;
       case 'turn.completed':
-        state.usage = event.usage;
+        // SDK 0.178 can complete multiple descendant turns in one run. Aggregate
+        // their usage while keeping each turn span's own usage below.
+        if (event.usage) {
+          if (state.usage) {
+            for (const field of [
+              'input_tokens',
+              'cached_input_tokens',
+              'cache_write_input_tokens',
+              'output_tokens',
+              'reasoning_output_tokens',
+            ]) {
+              const tokens = event.usage[field];
+              if (typeof tokens === 'number') {
+                state.usage[field] =
+                  (typeof state.usage[field] === 'number' ? state.usage[field] : 0) + tokens;
+              }
+            }
+          } else {
+            state.usage = { ...event.usage };
+          }
+        }
         state.turnCompleted = true;
         if (!state.activeTurnSpan) {
           // Some Codex SDK streams emit `turn.completed` without a prior
@@ -1243,6 +1184,11 @@ export class OpenAICodexSDKProvider implements ApiProvider {
       case 'thread.started':
         return;
       case 'turn.started':
+        // Match Thread.run(): a descendant turn replaces the previous final
+        // response, including when it completes without an agent message.
+        state.finalResponse = '';
+        state.turnCompleted = false;
+        state.lastStreamError = undefined;
         this.startTurnSpan(state, tracer, eventTime);
         return;
       default:
@@ -1425,6 +1371,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     }
 
     if (item.type === 'agent_message' && typeof item.text === 'string') {
+      state.finalResponse = item.text;
       state.conversationMessages.push({
         role: 'assistant',
         content: this.sanitizeTraceText(item.text, 'Codex agent message trace event') ?? '',
@@ -1496,8 +1443,9 @@ export class OpenAICodexSDKProvider implements ApiProvider {
   private isStreamingItemError(item: any): boolean {
     return (
       item.status === 'failed' ||
-      item.type === 'error' ||
-      item.error !== undefined ||
+      (item.type === 'error' && item.severity !== 'warning') ||
+      // The SDK sends `error: null` on successful items.
+      item.error != null ||
       (item.type === 'command_execution' &&
         typeof item.exit_code === 'number' &&
         item.exit_code !== 0)
@@ -1536,12 +1484,8 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     reasoningTexts: string[];
     conversationMessages: Array<{ role: string; content: string }>;
   } {
-    const agentMessages = state.items.filter((item) => item.type === 'agent_message');
-    const finalAgentMessage = [...agentMessages]
-      .reverse()
-      .find((item) => typeof item.text === 'string');
     return {
-      finalResponse: finalAgentMessage?.text ?? '',
+      finalResponse: state.finalResponse,
       items: state.items,
       usage: state.usage,
       reasoningTexts: state.reasoningTexts,
@@ -1656,36 +1600,18 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     }
   }
 
-  /**
-   * Get attributes for a Codex item at start
-   */
   private getSkillTraceAttributes(
-    item: any,
-    skillRootPrefixes: readonly string[] = [],
-    options: { requireSuccessfulCommand?: boolean } = {},
+    item: Record<string, unknown>,
+    skillRootPrefixes: readonly string[],
   ): Record<string, string | number | boolean> {
-    if (item?.type !== 'command_execution') {
+    if (!isSuccessfulCodexCommand(item) || typeof item.command !== 'string') {
       return {};
     }
-    if (options.requireSuccessfulCommand && !this.isSuccessfulCommandExecution(item)) {
-      return {};
-    }
-
-    const command =
-      typeof item.command === 'string' && item.command.trim() ? item.command : undefined;
-    const skillCandidates = new Map<string, { name: string; path: string }>();
-
-    if (command) {
-      for (const skill of extractCodexSkillPathCandidates(command, skillRootPrefixes)) {
-        skillCandidates.set(skill.path, skill);
-      }
-    }
-
-    if (skillCandidates.size === 0) {
+    const skills = extractCodexSkillPathCandidates(item.command, skillRootPrefixes);
+    if (skills.length === 0) {
       return {};
     }
 
-    const skills = Array.from(skillCandidates.values());
     const attrs: Record<string, string | number | boolean> = {
       'promptfoo.skill.count': skills.length,
       'promptfoo.skill.names': skills.map((skill) => skill.name).join(','),
@@ -1863,12 +1789,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
               'Codex command output trace attribute',
             ) ?? '';
         }
-        Object.assign(
-          attrs,
-          this.getSkillTraceAttributes(item, skillRootPrefixes, {
-            requireSuccessfulCommand: true,
-          }),
-        );
+        Object.assign(attrs, this.getSkillTraceAttributes(item, skillRootPrefixes));
         break;
       case 'file_change':
         if (typeof item.status === 'string') {
@@ -2018,7 +1939,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     // Wrap the API call in a GenAI span
     // withGenAISpan handles both exceptions and { error: ... } responses
     return withGenAISpan(
-      this.buildCodexSpanContext(prompt, context, requestedModel),
+      buildCodexSpanContext('Codex', this.id(), prompt, context, requestedModel),
       () =>
         this.callApiInternal(
           prompt,
@@ -2030,28 +1951,6 @@ export class OpenAICodexSDKProvider implements ApiProvider {
         ),
       (response) => this.extractCodexSpanResult(response, requestedModel),
     );
-  }
-
-  private buildCodexSpanContext(
-    prompt: string,
-    context: CallApiContextParams | undefined,
-    requestedModel: string | undefined,
-  ): GenAISpanContext {
-    return {
-      system: 'openai',
-      operationName: 'invoke_agent',
-      model: requestedModel ?? 'Codex',
-      agentName: 'Codex',
-      providerId: this.id(),
-      evalId: context?.evaluationId || context?.test?.metadata?.evaluationId,
-      testIndex:
-        typeof context?.test?.vars?.__testIdx === 'number'
-          ? context.test.vars.__testIdx
-          : undefined,
-      promptLabel: context?.prompt?.label,
-      traceparent: context?.traceparent,
-      requestBody: prompt,
-    };
   }
 
   private extractCodexSpanResult(
@@ -2196,9 +2095,8 @@ export class OpenAICodexSDKProvider implements ApiProvider {
       return { error: 'OpenAI Codex SDK call aborted before it started' };
     }
 
-    let localInstance: any = undefined;
-    let useLocalInstance = false;
-    let cacheKey: string | undefined = undefined;
+    let handle: CodexInstanceHandle | undefined;
+    let cacheKey: string | undefined;
 
     // Execute turn
     try {
@@ -2207,24 +2105,20 @@ export class OpenAICodexSDKProvider implements ApiProvider {
         resolvedConfig.skip_git_repo_check,
       );
 
-      const codexInstance = await this.getCodexInstanceForTurn(
+      handle = await this.getCodexInstanceForTurn(
         env,
         resolvedConfig,
         apiKey,
         cleanupGeneration,
         callOptions?.abortSignal,
       );
-      const activeInstance = codexInstance.activeInstance;
-      localInstance = codexInstance.localInstance;
-      useLocalInstance = codexInstance.useLocalInstance;
 
       // Persist threads by prompt template (when available) rather than rendered prompt values
       // so test vars can drive a multi-turn conversation on the same thread.
       const promptCacheBasis = context?.prompt?.raw ?? prompt;
-      cacheKey = this.generateCacheKey(resolvedConfig, promptCacheBasis, codexInstance.instanceKey);
+      cacheKey = this.generateCacheKey(resolvedConfig, promptCacheBasis, handle.instanceKey);
       const { turn, sessionId } = await this.executeCodexTurn(
-        activeInstance,
-        codexInstance.instanceKey,
+        handle,
         cacheKey,
         promptInput,
         resolvedConfig,
@@ -2257,7 +2151,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
         }
       );
     } finally {
-      await this.cleanupCodexTurn(resolvedConfig, cacheKey, useLocalInstance, localInstance);
+      await this.cleanupCodexTurn(resolvedConfig, cacheKey, handle);
     }
   }
 
@@ -2277,12 +2171,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     apiKey: string | undefined,
     cleanupGeneration: number,
     abortSignal?: AbortSignal,
-  ): Promise<{
-    activeInstance: any;
-    instanceKey: string;
-    localInstance: any;
-    useLocalInstance: boolean;
-  }> {
+  ): Promise<CodexInstanceHandle> {
     if (!this.codexSdk) {
       this.codexSdk = await loadCodexSDK();
     }
@@ -2303,31 +2192,19 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     const instanceKey = this.generateInstanceKey(stableEnv, resolvedConfig);
     if (resolvedConfig.deep_tracing) {
       this.warnOnceForDeepTracingThreadOptions(resolvedConfig);
-      const localInstance = new codexSdk.module.Codex(
+      const instance = new codexSdk.module.Codex(
         this.buildCodexOptions(env, resolvedConfig, apiKey),
       );
-      return {
-        activeInstance: localInstance,
-        instanceKey,
-        localInstance,
-        useLocalInstance: true,
-      };
+      return { instance, instanceKey, ownedByTurn: true };
     }
 
-    let activeInstance = this.codexInstances.get(instanceKey);
-    if (!activeInstance) {
-      activeInstance = new codexSdk.module.Codex(
-        this.buildCodexOptions(env, resolvedConfig, apiKey),
-      );
-      this.codexInstances.set(instanceKey, activeInstance);
+    let instance = this.codexInstances.get(instanceKey);
+    if (!instance) {
+      instance = new codexSdk.module.Codex(this.buildCodexOptions(env, resolvedConfig, apiKey));
+      this.codexInstances.set(instanceKey, instance);
     }
 
-    return {
-      activeInstance,
-      instanceKey,
-      localInstance: undefined,
-      useLocalInstance: false,
-    };
+    return { instance, instanceKey, ownedByTurn: false };
   }
 
   private async ensureCodexCompatibility(
@@ -2403,8 +2280,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
   }
 
   private async executeCodexTurn(
-    activeInstance: any,
-    instanceKey: string,
+    handle: CodexInstanceHandle,
     cacheKey: string,
     promptInput: CodexPromptInput,
     resolvedConfig: OpenAICodexSDKConfig,
@@ -2419,12 +2295,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
       if (cleanupGeneration !== this.cleanupGeneration) {
         throw new Error('Codex SDK call was interrupted by cleanup');
       }
-      const thread = await this.getOrCreateThread(
-        resolvedConfig,
-        cacheKey,
-        instanceKey,
-        activeInstance,
-      );
+      const thread = await this.getOrCreateThread(resolvedConfig, cacheKey, handle);
       if (cleanupGeneration !== this.cleanupGeneration) {
         throw new Error('Codex SDK call was interrupted by cleanup');
       }
@@ -2457,22 +2328,10 @@ export class OpenAICodexSDKProvider implements ApiProvider {
         this.getCodexBillingModelName(resolvedConfig),
         Boolean(resolvedConfig.codex_path_override),
       ),
-      metadata: this.buildCodexResponseMetadata(turn.items, skillRootPrefixes),
+      metadata: buildCodexSkillMetadata(turn.items, skillRootPrefixes, 'command_execution'),
       raw: JSON.stringify(turn),
       sessionId,
     };
-  }
-
-  private buildCodexResponseMetadata(
-    items: any[],
-    skillRootPrefixes: readonly string[],
-  ): ProviderResponse['metadata'] {
-    const skillMetadata = this.buildSkillMetadata(items, skillRootPrefixes);
-    if (!skillMetadata) {
-      return undefined;
-    }
-
-    return getCodexSkillMetadataFields(skillMetadata);
   }
 
   private buildCodexTokenUsage(turnUsage: any): ProviderResponse['tokenUsage'] {
@@ -2546,8 +2405,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
   private async cleanupCodexTurn(
     resolvedConfig: OpenAICodexSDKConfig,
     cacheKey: string | undefined,
-    useLocalInstance: boolean,
-    localInstance: any,
+    handle: CodexInstanceHandle | undefined,
   ): Promise<void> {
     if (
       !resolvedConfig.deep_tracing &&
@@ -2558,12 +2416,12 @@ export class OpenAICodexSDKProvider implements ApiProvider {
       this.threads.delete(cacheKey);
     }
 
-    if (!useLocalInstance || !localInstance) {
+    if (!handle?.ownedByTurn) {
       return;
     }
 
     try {
-      await this.destroyInstance(localInstance);
+      await this.destroyInstance(handle.instance);
     } catch (cleanupError) {
       logger.debug('[CodexSDK] Error cleaning up local instance', { error: cleanupError });
     }

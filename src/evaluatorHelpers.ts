@@ -15,6 +15,7 @@ import {
   type ApiProvider,
   type CompletedPrompt,
   type EvaluateResult,
+  isApiProvider,
   type NunjucksFilterMap,
   type Prompt,
   type TestCase,
@@ -23,9 +24,11 @@ import {
   type VarValue,
 } from './types/index';
 import { isAudioFile, isImageFile, isJavascriptFile, isVideoFile } from './util/fileExtensions';
+import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './util/gradingProvider';
 import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
+import { loadOptionalPackage } from './util/optionalPackage';
 import { extractVariablesFromTemplate, getNunjucksEngine } from './util/templates';
 import { transform } from './util/transform';
 import { loadYaml } from './util/yamlLoad';
@@ -35,16 +38,14 @@ type FileMetadata = Record<string, { path: string; type: string; format?: string
 export async function extractTextFromPDF(pdfPath: string): Promise<string> {
   logger.debug(`Extracting text from PDF: ${pdfPath}`);
   try {
-    const { PDFParse } = await import('pdf-parse');
-    const dataBuffer = await fs.readFile(pdfPath);
-    const parser = new PDFParse({ data: dataBuffer });
-    const result = await parser.getText();
-    await parser.destroy();
-    return result.text.trim();
-  } catch (error) {
-    if (error instanceof Error && error.message.includes("Cannot find module 'pdf-parse'")) {
-      throw new Error('pdf-parse is not installed. Please install it with: npm install pdf-parse');
+    const { PDFParse } = loadOptionalPackage<typeof import('pdf-parse')>('pdf-parse', '^2.4.5');
+    const parser = new PDFParse({ data: await fs.readFile(pdfPath) });
+    try {
+      return (await parser.getText()).text.trim();
+    } finally {
+      await parser.destroy();
     }
+  } catch (error) {
     throw new Error(
       `Failed to extract text from PDF ${pdfPath}: ${error instanceof Error ? error.message : String(error)}`,
     );
@@ -119,11 +120,18 @@ function referencesUndefinedVariables(template: string, vars: Record<string, Var
  * @param vars The variables object containing potential file references
  * @returns An object mapping variable names to their file metadata
  */
-export function collectFileMetadata(vars: Record<string, VarValue>): FileMetadata {
+export function collectFileMetadata(
+  vars: Record<string, VarValue>,
+  literalVars?: string[],
+): FileMetadata {
   const fileMetadata: FileMetadata = {};
 
   for (const [varName, value] of Object.entries(vars)) {
-    if (typeof value === 'string' && value.startsWith('file://')) {
+    if (
+      !literalVars?.includes(varName) &&
+      typeof value === 'string' &&
+      value.startsWith('file://')
+    ) {
       const filePath = path.resolve(cliState.basePath || '', value.slice('file://'.length));
       const fileExtension = filePath.split('.').pop() || '';
 
@@ -226,6 +234,22 @@ function detectMimeFromBase64(base64Data: string): string | null {
   return null;
 }
 
+// Matches the whole name, so `pre_conversation_context` does not count.
+const CONVERSATION_IDENTIFIER = /(?<![\p{ID_Continue}$])_conversation(?![\p{ID_Continue}$])/u;
+
+/**
+ * Whether the source of a prompt function contains `_conversation`. Source code cannot be parsed
+ * as a template. Prompts loaded from files keep it in `raw`. Inline prompt objects may have it
+ * only in `function`.
+ */
+export function promptFunctionUsesConversation(prompt: Pick<Prompt, 'raw' | 'function'>): boolean {
+  return (
+    Boolean(prompt.function) &&
+    (CONVERSATION_IDENTIFIER.test(prompt.raw) ||
+      CONVERSATION_IDENTIFIER.test(String(prompt.function)))
+  );
+}
+
 /**
  * Renders a prompt template with variable substitution using Nunjucks.
  *
@@ -237,6 +261,8 @@ function detectMimeFromBase64(base64Data: string): string | null {
  *                         rendering for. This is critical for red team testing where injection
  *                         variables contain attack payloads (e.g., SSTI, XSS) that should NOT be
  *                         evaluated by Promptfoo before reaching the target.
+ * @param options.literalFunctionResult Treat prompt function output as final when it can contain
+ *                                      generated literal variables.
  * @returns The rendered prompt string
  */
 export async function renderPrompt(
@@ -245,11 +271,29 @@ export async function renderPrompt(
   nunjucksFilters?: NunjucksFilterMap,
   provider?: ApiProvider,
   skipRenderVars?: string[],
+  options?: { literalFunctionResult?: boolean },
 ): Promise<string> {
-  const nunjucks = getNunjucksEngine(nunjucksFilters);
+  const nunjucks = getNunjucksEngine();
+  let inCustomFilter = false;
+  for (const [name, filter] of Object.entries(nunjucksFilters ?? {})) {
+    nunjucks.addFilter(name, function (this: unknown, ...args: unknown[]) {
+      // Nunjucks drops the error cause. Restore the caller's state only on success,
+      // so an outer filter can still handle a nested filter's error.
+      const wasInFilter = inCustomFilter;
+      inCustomFilter = true;
+      const result = Reflect.apply(filter, this, args);
+      inCustomFilter = wasInFilter;
+      return result;
+    });
+  }
   const loadedMimeTypes = setLoadedFileMimeTypes(vars);
 
   let basePrompt = prompt.raw;
+  // Check now, because a script variable or the prompt function can remove it from `vars`.
+  const receivesConversation =
+    prompt.function &&
+    (Array.isArray(vars._conversation) ||
+      (vars._conversation !== undefined && promptFunctionUsesConversation(prompt)));
 
   // Load files
   for (const [varName, value] of Object.entries(vars)) {
@@ -407,6 +451,11 @@ export async function renderPrompt(
 
         // Merge config if provided
         if (result.config) {
+          if (options?.literalFunctionResult && Object.keys(result.config).length) {
+            throw new Error(
+              'Move dynamic prompt config to static config when using generated literal variables.',
+            );
+          }
           prompt.config = {
             ...(prompt.config || {}),
             ...result.config,
@@ -419,6 +468,11 @@ export async function renderPrompt(
     } else {
       throw new Error(`Prompt function must return a string or object, got ${typeof result}`);
     }
+    // The function had access to the raw payload. Rendering its output again could execute
+    // attacker-supplied Nunjucks tags, even inside an otherwise valid JSON prompt.
+    if (options?.literalFunctionResult) {
+      return basePrompt;
+    }
   }
 
   // Remove any trailing newlines from vars, as this tends to be a footgun for JSON prompts.
@@ -430,6 +484,10 @@ export async function renderPrompt(
   // Resolve variable mappings
   const varsResolvedFromSkipped = new Set<string>();
   resolveVariables(vars, skipRenderVars, varsResolvedFromSkipped);
+  // The result can contain earlier model output, which must never run as a template.
+  if (receivesConversation) {
+    return basePrompt;
+  }
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {
     const portKeyResult = await getPortkeyPrompt(prompt.raw.slice('portkey://'.length), vars);
@@ -516,7 +574,11 @@ export async function renderPrompt(
     // The _raw_ prompt is valid JSON. That means that the user likely wants to substitute vars _within_ the JSON itself.
     // Recursively walk the JSON structure. If we find a string, render it with nunjucks.
     return JSON.stringify(renderVarsInObject(parsed, vars, nunjucks), null, 2);
-  } catch {
+  } catch (error) {
+    // Retrying with the whole prompt would run the failed custom filter again.
+    if (inCustomFilter) {
+      throw error;
+    }
     // Vars values can be template strings, so we need to render them first:
     const renderedVars = Object.fromEntries(
       Object.entries(vars).map(([key, value]) => {
@@ -749,6 +811,136 @@ function restorePromptFunctions(returnedPrompts: Prompt[], originalPrompts: Prom
   return restored;
 }
 
+type LiveValueMapper = (value: unknown) => unknown;
+
+function mapGraderProviders(provider: unknown, map: LiveValueMapper): unknown {
+  if (!isProviderTypeMap(provider)) {
+    return map(provider);
+  }
+  const mapped: Record<string, unknown> = { ...provider };
+  for (const key of GRADING_PROVIDER_TYPE_KEYS) {
+    if (mapped[key] !== undefined) {
+      mapped[key] = map(mapped[key]);
+    }
+  }
+  return mapped;
+}
+
+function mapAssertionProviders(assertion: unknown, map: LiveValueMapper): unknown {
+  if (!assertion || typeof assertion !== 'object') {
+    return assertion;
+  }
+  const { type, assert, provider } = assertion as Record<string, unknown>;
+  if (type === 'assert-set' && Array.isArray(assert)) {
+    return { ...assertion, assert: assert.map((child) => mapAssertionProviders(child, map)) };
+  }
+  return provider === undefined
+    ? assertion
+    : { ...assertion, provider: mapGraderProviders(provider, map) };
+}
+
+/** Copies a test case, passing its providers, graders and scoring function through `map`. */
+function mapTestLiveValues<T>(test: T, map: LiveValueMapper): T {
+  if (!test || typeof test !== 'object' || Array.isArray(test)) {
+    return test;
+  }
+  const { provider, options, assert, assertScoringFunction } = test as TestCase;
+  return {
+    ...test,
+    ...(provider !== undefined && { provider: map(provider) }),
+    ...(options?.provider !== undefined && {
+      options: { ...options, provider: mapGraderProviders(options.provider, map) },
+    }),
+    ...(Array.isArray(assert) && {
+      assert: assert.map((assertion) => mapAssertionProviders(assertion, map)),
+    }),
+    ...(assertScoringFunction !== undefined && {
+      assertScoringFunction: map(assertScoringFunction),
+    }),
+  };
+}
+
+type BeforeHookContext = Partial<BeforeEachExtensionHookContext & BeforeAllExtensionHookContext>;
+
+/**
+ * Passes the live values a before-hook context carries through `map`: each test case's
+ * providers, graders and scorer (in tests, defaultTest and scenarios) and nunjucks filters.
+ */
+function mapHookLiveValues<C>(hookName: string, context: C, map: LiveValueMapper): C {
+  const { test, suite } = (context ?? {}) as BeforeHookContext;
+  const mapTest = <T>(value: T) => mapTestLiveValues(value, map);
+  const mapTests = <T>(values: T) => (Array.isArray(values) ? values.map(mapTest) : values);
+  if (hookName === 'beforeEach' && test) {
+    return { ...context, test: mapTest(test) };
+  }
+  if (hookName !== 'beforeAll' || !suite) {
+    return context;
+  }
+  const { defaultTest, tests, scenarios, nunjucksFilters } = suite;
+  return {
+    ...context,
+    suite: {
+      ...suite,
+      defaultTest: mapTest(defaultTest),
+      tests: mapTests(tests),
+      ...(Array.isArray(scenarios) && {
+        scenarios: scenarios.map((scenario) =>
+          scenario && typeof scenario === 'object'
+            ? { ...scenario, config: mapTests(scenario.config), tests: mapTests(scenario.tests) }
+            : scenario,
+        ),
+      }),
+      ...(nunjucksFilters &&
+        typeof nunjucksFilters === 'object' && {
+          nunjucksFilters: Object.fromEntries(
+            Object.entries(nunjucksFilters).map(([name, filter]) => [name, map(filter)]),
+          ),
+        }),
+    },
+  };
+}
+
+const LIVE_VALUE_REF = '__promptfoo_ref';
+
+/**
+ * Python hooks receive their context as JSON, which flattens live provider instances into
+ * plain objects that can neither run nor be resolved, and drops functions such as a loaded
+ * scorer or nunjucks filter. Send each one as a stand-in tagged with a reference (providers
+ * keep their id and label) and put the live value back wherever its stand-in returns with the
+ * same id, so hooks can still add, remove or reorder tests and assertions. A stand-in the hook
+ * re-pointed loses its tag, so a later hook cannot match it to an unrelated value.
+ */
+function prepareSerializedHookContext<C>(hookName: string, context: C) {
+  const live: { value: unknown; id?: string }[] = [];
+  const toStandIn = (value: unknown) => {
+    if (isApiProvider(value)) {
+      const id = value.id();
+      live.push({ value, id });
+      return { id, label: value.label, [LIVE_VALUE_REF]: live.length - 1 };
+    }
+    if (typeof value === 'function') {
+      live.push({ value });
+      return { [LIVE_VALUE_REF]: live.length - 1 };
+    }
+    return value;
+  };
+  const fromStandIn = (value: unknown) => {
+    if (!value || typeof value !== 'object' || !(LIVE_VALUE_REF in value)) {
+      return value;
+    }
+    const { [LIVE_VALUE_REF]: ref, ...rest } = value as Record<string, unknown>;
+    const entry = Number.isInteger(ref) ? live[ref as number] : undefined;
+    if (entry && rest.id === entry.id) {
+      return entry.value;
+    }
+    return Object.keys(rest).length > 0 ? rest : undefined;
+  };
+  return {
+    input: mapHookLiveValues(hookName, context, toStandIn),
+    restore: <R>(returned: R): R => mapHookLiveValues(hookName, returned, fromStandIn),
+  };
+}
+
 export async function runExtensionHook<HookName extends keyof ExtensionHookContextMap>(
   extensions: string[] | null | undefined,
   hookName: HookName,
@@ -802,15 +994,22 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
       `Running extension ${extension} for hook ${hookName} (${useNewCallingConvention ? 'new' : 'legacy'} convention)`,
     );
 
+    const extensionPath = extensionHookName
+      ? extension.slice(0, -extensionHookName.length - 1)
+      : extension;
+
     let extensionReturnValue;
     try {
+      const { input, restore } = extensionPath.endsWith('.py')
+        ? prepareSerializedHookContext(hookName, updatedContext)
+        : { input: updatedContext, restore: <R>(returned: R): R => returned };
       if (useNewCallingConvention) {
         // NEW convention: fn(context, { hookName })
         // Use updatedContext so each extension sees changes from previous extensions
-        extensionReturnValue = await transform(extension, updatedContext, { hookName }, false);
+        extensionReturnValue = restore(await transform(extension, input, { hookName }, false));
       } else {
         // LEGACY convention: fn(hookName, context) - backwards compatible with pre-v0.102 hooks
-        extensionReturnValue = await transform(extension, hookName, updatedContext, false);
+        extensionReturnValue = restore(await transform(extension, hookName, input, false));
       }
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);

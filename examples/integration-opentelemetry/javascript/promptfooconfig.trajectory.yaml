@@ -1,8 +1,7 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: Trajectory assertions with OpenTelemetry traces
 
-# Promptfoo accepts generic tool span attributes like tool.name/tool.arguments
-# and Vercel AI SDK telemetry attributes like ai.toolCall.name/ai.toolCall.args.
+sharing: false
 
 prompts:
   - 'Explain how {{topic}} works in simple terms'
@@ -17,6 +16,12 @@ tests:
       tracingEnabled: true
       testCaseId: 'trajectory-test-case-1'
     assert:
+      - type: icontains
+        value: '{{ topic }}'
+
+      - type: trace-span-count
+        value: { pattern: rag_agent_workflow, min: 1, max: 1 }
+
       - type: trajectory:tool-used
         value:
           pattern: 'search_*'
@@ -25,12 +30,6 @@ tests:
 
       - type: trajectory:tool-used
         value: compose_answer
-
-      - type: trajectory:tool-args-match
-        value:
-          name: search_corpus
-          args:
-            query: quantum computing classical computing
 
       - type: trajectory:tool-sequence
         value:
@@ -47,17 +46,27 @@ tests:
           min: 4
           max: 4
 
-      - type: trajectory:step-count
+      - type: trace-span-count
         value:
           pattern: 'retrieve_document_*'
           min: 3
           max: 3
 
+      - type: trace-span-duration
+        value: { pattern: retrieve_document_*, max: 350, percentile: 95 }
+
+      - type: trace-error-spans
+        value: { max_count: 0 }
+
+      - type: not-trajectory:tool-used
+        value: issue_refund
+
 tracing:
   enabled: true
+  failOnReceiverStartFailure: true
   otlp:
     http:
       enabled: true
       port: 4318
-      host: '0.0.0.0'
+      host: '127.0.0.1'
       acceptFormats: ['json']

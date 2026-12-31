@@ -154,8 +154,7 @@ export async function downloadFile(url: string, filePath: string): Promise<void>
   if (!response.ok) {
     throw new Error(`Failed to download file: ${response.statusText}`);
   }
-  const content = await response.text();
-  await fs.writeFile(filePath, content);
+  await fs.writeFile(filePath, new Uint8Array(await response.arrayBuffer()));
 }
 
 export async function downloadDirectory(
@@ -280,7 +279,12 @@ async function logExampleInstructions(
   const cdCommand = `cd ${examplePath}`;
   const isRunnableFromRoot = await hasRootPromptfooConfig(examplePath);
 
-  if (exampleName.includes('redteam') || !isRunnableFromRoot) {
+  const requiresPeer = [
+    'config-pdf-variables',
+    'eval-sql-validation',
+    'integration-vercel/ai-gateway',
+  ].includes(exampleName.replaceAll('\\', '/'));
+  if (requiresPeer || exampleName.includes('redteam') || !isRunnableFromRoot) {
     if (readmeExists) {
       logger.info(`View the README file at ${chalk.bold(readmePath)} to get started!`);
     } else {

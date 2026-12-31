@@ -45,12 +45,31 @@ interface SpeechTranscription {
   phrases?: SpeechPhrase[];
 }
 
+function isPhraseList(value: unknown): value is SpeechPhrase[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (phrase) =>
+        phrase !== null &&
+        typeof phrase === 'object' &&
+        !Array.isArray(phrase) &&
+        (phrase.text === undefined || typeof phrase.text === 'string') &&
+        (phrase.speaker === undefined || Number.isFinite(phrase.speaker)),
+    )
+  );
+}
+
 export function calculateMaiTranscribeCost(
   model: string,
   durationMs: number | undefined,
   now = Date.now(),
 ): number | undefined {
-  if (!PRICED_MODELS.has(model.toLowerCase()) || typeof durationMs !== 'number') {
+  if (
+    !PRICED_MODELS.has(model.toLowerCase()) ||
+    typeof durationMs !== 'number' ||
+    !Number.isFinite(durationMs) ||
+    durationMs < 0
+  ) {
     return undefined;
   }
   const perHour = now < PROMO_END ? PROMO_PRICE_PER_HOUR : LIST_PRICE_PER_HOUR;
@@ -89,6 +108,11 @@ export class AzureTranscriptionProvider extends AzureGenericProvider<AzureTransc
     context?: CallApiContextParams,
     callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
+    const abortSignal = callApiOptions?.abortSignal;
+    if (abortSignal?.aborted) {
+      throw getAbortError(abortSignal);
+    }
+
     const config: AzureTranscriptionOptions = { ...this.config, ...context?.prompt?.config };
     // The prompt names a local file to upload, so rows loaded from remote test data
     // must not choose it.
@@ -101,8 +125,11 @@ export class AzureTranscriptionProvider extends AzureGenericProvider<AzureTransc
     const audioPath = prompt.trim();
     let audio: Buffer<ArrayBuffer>;
     try {
-      audio = await fs.readFile(audioPath);
+      audio = await fs.readFile(audioPath, { signal: abortSignal });
     } catch (err) {
+      if (abortSignal?.aborted) {
+        throw getAbortError(abortSignal);
+      }
       return { error: `Failed to read audio file ${audioPath}: ${String(err)}` };
     }
 
@@ -122,7 +149,6 @@ export class AzureTranscriptionProvider extends AzureGenericProvider<AzureTransc
     // Azure Speech accepts resource keys only as `Ocp-Apim-Subscription-Key`, not `api-key`.
     const { 'api-key': apiKey, ...authHeaders } = this.authHeaders;
 
-    const abortSignal = callApiOptions?.abortSignal;
     let data: string;
     let status: number;
     let statusText: string;
@@ -160,7 +186,10 @@ export class AzureTranscriptionProvider extends AzureGenericProvider<AzureTransc
     try {
       result = JSON.parse(data);
     } catch {}
-    if (!Array.isArray(result?.combinedPhrases)) {
+    if (
+      !isPhraseList(result?.combinedPhrases) ||
+      (result.phrases !== undefined && !isPhraseList(result.phrases))
+    ) {
       return { error: `Invalid transcription response: ${data}` };
     }
 

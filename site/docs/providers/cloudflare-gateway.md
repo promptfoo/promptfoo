@@ -6,15 +6,7 @@ description: Route AI requests through Cloudflare AI Gateway for caching, rate l
 
 # Cloudflare AI Gateway
 
-[Cloudflare AI Gateway](https://developers.cloudflare.com/ai-gateway/) is a proxy service that routes requests to AI providers through Cloudflare's infrastructure. It provides:
-
-- **Caching** - Reduce costs by caching identical requests
-- **Rate limiting** - Control request rates to avoid quota issues
-- **Analytics** - Track usage and costs across providers
-- **Logging** - Monitor requests and responses
-- **Fallback** - Configure fallback providers for reliability
-
-The `cloudflare-gateway` provider routes promptfoo evals through Cloudflare AI Gateway using the chat protocols listed below. Cloudflare also offers an OpenAI-compatible account API for supported models.
+[Cloudflare AI Gateway](https://developers.cloudflare.com/ai-gateway/) receives the prompts, credentials, and responses routed through it, then forwards authorized requests to the selected upstream provider. Its caching, logging, rate limits, and fallback behavior depend on gateway configuration; none is a Promptfoo guarantee.
 
 ## Provider Format
 
@@ -39,7 +31,7 @@ export CLOUDFLARE_GATEWAY_ID=your_gateway_id_here
 
 ### Provider API Keys
 
-You need API keys for the providers you're routing through:
+To pass a provider key through the gateway, set the variable for your route. For keys stored in Cloudflare, see [Using BYOK](#using-byok-bring-your-own-keys).
 
 ```sh
 # For OpenAI
@@ -54,29 +46,29 @@ export GROQ_API_KEY=your_groq_key
 
 ### Using BYOK (Bring Your Own Keys)
 
-If you've configured [BYOK in Cloudflare](https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/), you can omit provider API keys entirely. Cloudflare will use the keys stored in your gateway configuration.
+If you store [provider keys in Cloudflare](https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/), authenticate your gateway with `CF_AIG_TOKEN`. For routes such as `openai` and `groq`, use both settings below to permit a missing provider key and skip the route's default key variable:
 
 ```yaml
 providers:
-  # No OPENAI_API_KEY needed - Cloudflare uses stored key
   - id: cloudflare-gateway:openai:gpt-5.2
     config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
-      cfAigToken: '{{env.CF_AIG_TOKEN}}'
+      apiKeyRequired: false
+      useDefaultApiKey: false
 ```
 
-:::note
-BYOK works best with OpenAI-compatible providers. Anthropic requires an API key because the SDK mandates it.
-:::
+Leave `apiKey` and `apiKeyEnvar` unset so Cloudflare uses the stored key. The `anthropic` and `azure-openai` routes still require upstream credentials.
 
 ### Authenticated Gateways
 
-If your gateway has [Authenticated Gateway](https://developers.cloudflare.com/ai-gateway/configuration/authentication/) enabled, you must provide the `cfAigToken`:
+For an [authenticated gateway](https://developers.cloudflare.com/ai-gateway/configuration/authentication/), supply the token through `CF_AIG_TOKEN` rather than interpolating it into configuration:
 
 ```sh
 export CF_AIG_TOKEN=your_gateway_token_here
 ```
+
+:::warning Credential retention
+The current provider constructs a `cf-aig-authorization` header in memory. Direct provider serialization can include that header even when the token came from the shell; the Azure wrapper also constructs an `api-key` header. Do not serialize, export, or share an authenticated provider descriptor. For a sensitive test, use `--no-write --no-share --no-cache`, avoid `-o`, and keep debug logs disabled. These flags address distinct local/Cloud surfaces and do not control Cloudflare or upstream retention.
+:::
 
 ## Basic Usage
 
@@ -86,15 +78,15 @@ prompts:
   - 'Answer this question: {{question}}'
 
 providers:
-  - id: cloudflare-gateway:openai:gpt-5.2
-    config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
-      temperature: 0.7
+  - cloudflare-gateway:openai:gpt-5.2
 
 tests:
   - vars:
       question: What is the capital of France?
+```
+
+```sh
+promptfoo eval --no-write --no-share --no-cache
 ```
 
 ## Supported Providers
@@ -132,7 +124,7 @@ AWS Bedrock request signing is not implemented by the `cloudflare-gateway` adapt
 
 ### Azure OpenAI Configuration
 
-Azure OpenAI requires additional configuration:
+Set `AZURE_OPENAI_API_KEY`, or name another variable with `apiKeyEnvar`. Promptfoo sends the key only in Azure's `api-key` header. Set the resource and deployment for the Azure route.
 
 | Option           | Type   | Description                                       |
 | ---------------- | ------ | ------------------------------------------------- |
@@ -144,8 +136,6 @@ Azure OpenAI requires additional configuration:
 providers:
   - id: cloudflare-gateway:azure-openai:gpt-4
     config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
       resourceName: my-azure-resource
       deploymentName: my-gpt4-deployment
       apiVersion: 2024-12-01-preview
@@ -163,6 +153,7 @@ providers:
       apiKeyEnvar: CLOUDFLARE_API_TOKEN
       headers:
         cf-aig-gateway-id: '{{env.CLOUDFLARE_GATEWAY_ID}}'
+        OpenAI-Organization: '' # Skip OPENAI_ORGANIZATION on this custom openai:chat endpoint
 ```
 
 This account API uses a Cloudflare API token with **Account → Workers AI → Read** permission as the bearer credential; a gateway-only token is insufficient. Set `CLOUDFLARE_API_TOKEN` to that token. The `cfAigToken` option above belongs to the provider-specific gateway routes and is not used in this configuration. See [Cloudflare REST authentication](https://developers.cloudflare.com/ai-gateway/usage/rest-api/#authentication).
@@ -171,17 +162,24 @@ For third-party models on the same account API, choose a supported model from Cl
 
 ### Provider-Specific Options
 
-All options from the underlying provider are supported. For example, when using `cloudflare-gateway:openai:gpt-5.2`, you can use any [OpenAI provider options](/docs/providers/openai).
+The `openai` gateway route accepts [OpenAI chat options](/docs/providers/openai/) supported by the model.
 
 ```yaml
 providers:
   - id: cloudflare-gateway:openai:gpt-5.2
     config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
-      temperature: 0.8
-      max_tokens: 1000
-      top_p: 0.9
+      reasoning_effort: low
+      max_completion_tokens: 1000
+```
+
+The `anthropic` route sends the same Messages request as the [Anthropic provider](/docs/providers/anthropic), so Claude options such as `tools`, `thinking`, `effort`, `stop_sequences`, and `output_format` work unchanged:
+
+```yaml
+providers:
+  - id: cloudflare-gateway:anthropic:claude-sonnet-5
+    config:
+      thinking: { type: adaptive }
+      effort: low
 ```
 
 ## Examples
@@ -196,20 +194,9 @@ prompts:
   - 'Explain {{topic}} in simple terms.'
 
 providers:
-  - id: cloudflare-gateway:openai:gpt-5.2
-    config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
-
-  - id: cloudflare-gateway:anthropic:claude-sonnet-5
-    config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
-
-  - id: cloudflare-gateway:groq:openai/gpt-oss-120b
-    config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
+  - cloudflare-gateway:openai:gpt-5.2
+  - cloudflare-gateway:anthropic:claude-sonnet-5
+  - cloudflare-gateway:groq:openai/gpt-oss-120b
 
 tests:
   - vars:
@@ -218,16 +205,7 @@ tests:
 
 ### Authenticated Gateway
 
-If your AI Gateway requires authentication:
-
-```yaml
-providers:
-  - id: cloudflare-gateway:openai:gpt-5.2
-    config:
-      accountId: '{{env.CLOUDFLARE_ACCOUNT_ID}}'
-      gatewayId: '{{env.CLOUDFLARE_GATEWAY_ID}}'
-      cfAigToken: '{{env.CF_AIG_TOKEN}}'
-```
+For all three routes, set [`CF_AIG_TOKEN`](#authenticated-gateways) to authenticate with the gateway.
 
 ### Custom Environment Variables
 
@@ -260,7 +238,7 @@ https://gateway.ai.cloudflare.com/v1/abc123/my-gateway/openai
 
 ### Cost Reduction Through Caching
 
-AI Gateway can cache identical requests, reducing costs when you run the same prompts multiple times (common during development and testing).
+Cloudflare can cache eligible requests when gateway caching is configured. Confirm the cache rules and billing behavior for your route.
 
 ### Unified Analytics
 
@@ -268,11 +246,11 @@ View usage across all your AI providers in a single Cloudflare dashboard, making
 
 ### Rate Limit Protection
 
-AI Gateway can help manage rate limits by queuing requests, preventing your evals from failing due to provider rate limits.
+Gateway rate limiting returns HTTP 429 for excess requests; it does not queue them or prevent upstream provider failures.
 
 ### Logging and Debugging
 
-All requests and responses are logged in Cloudflare, making it easier to debug issues and audit AI usage.
+By default, Gateway logs can store prompt and response bodies. Configure logging, payload collection, Logpush, and retention before sending private eval data. Cloudflare receives gateway traffic and forwards authorized requests to the selected upstream provider.
 
 ## See Also
 

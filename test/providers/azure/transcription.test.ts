@@ -95,6 +95,13 @@ describe('calculateMaiTranscribeCost', () => {
     );
   });
 
+  it.each([-8300, Number.NaN, Number.POSITIVE_INFINITY])(
+    'omits estimates for invalid duration %s',
+    (duration) => {
+      expect(calculateMaiTranscribeCost('MAI-Transcribe-2.5', duration)).toBeUndefined();
+    },
+  );
+
   it('returns undefined for unpriced models and missing durations', () => {
     expect(calculateMaiTranscribeCost('MAI-Transcribe-1.5', 1000)).toBeUndefined();
     expect(calculateMaiTranscribeCost('MAI-Transcribe-2.5', undefined)).toBeUndefined();
@@ -257,6 +264,33 @@ describe('AzureTranscriptionProvider', () => {
     const result = await makeProvider().callApi(wavPath);
 
     expect(result.error).toBe('Invalid transcription response: <html>gateway</html>');
+  });
+
+  it.each([
+    { combinedPhrases: [], phrases: {} },
+    { combinedPhrases: [null] },
+    { combinedPhrases: [], phrases: [null] },
+    { combinedPhrases: [{ text: 5 }] },
+    { combinedPhrases: [], phrases: [{ speaker: {} }, { speaker: 2 }] },
+  ])('rejects malformed phrase data: %j', async (data) => {
+    mockResponse(data);
+
+    expect(await makeProvider().callApi(wavPath)).toEqual({
+      error: `Invalid transcription response: ${JSON.stringify(data)}`,
+    });
+  });
+
+  it('honors cancellation before reading audio', async () => {
+    const read = vi.spyOn(fs.promises, 'readFile');
+    try {
+      await expect(
+        makeProvider().callApi(wavPath, undefined, { abortSignal: AbortSignal.abort() }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(read.mock.calls.map(([file]) => file)).not.toContain(wavPath);
+      expect(fetchWithCache).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it('reports network errors and rethrows aborts', async () => {

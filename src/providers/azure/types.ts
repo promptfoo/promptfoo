@@ -154,9 +154,11 @@ export interface AzureChatResponsesOptions extends AzureCompletionOptions {
  * Options specific to the Azure Responses provider.
  */
 export interface AzureResponsesOptions
-  extends Omit<AzureChatResponsesOptions, 'response_format' | 'prompt_cache_options'> {
-  prompt_cache_options?: AzureResponsesConfigInput['prompt_cache_options'];
-  reasoning?: AzureResponsesConfigInput['reasoning'];
+  extends Omit<AzureChatResponsesOptions, 'response_format' | 'prompt_cache_options'>,
+    Pick<
+      AzureResponsesConfigInput,
+      'max_output_tokens' | 'prompt_cache_options' | 'reasoning' | 'store'
+    > {
   response_format?:
     | AzureResponsesConfigInput['response_format']
     | AzureCompletionOptions['response_format']
@@ -325,12 +327,7 @@ export interface AzureTranscriptionOptions extends AzureCompletionOptions {
  * Valid Azure Sora video dimensions as width x height strings
  */
 export type AzureVideoSize =
-  | '480x480'
-  | '854x480'
-  | '720x720'
-  | '1280x720'
-  | '1080x1080'
-  | '1920x1080';
+  '480x480' | '854x480' | '720x720' | '1280x720' | '1080x1080' | '1920x1080';
 
 /**
  * Valid Azure Sora video durations in seconds
@@ -341,13 +338,7 @@ export type AzureVideoDuration = 5 | 10 | 15 | 20;
  * Azure video job status values
  */
 export type AzureVideoStatus =
-  | 'queued'
-  | 'preprocessing'
-  | 'running'
-  | 'processing'
-  | 'succeeded'
-  | 'failed'
-  | 'cancelled';
+  'queued' | 'preprocessing' | 'running' | 'processing' | 'succeeded' | 'failed' | 'cancelled';
 
 /**
  * Azure video inpainting item for image-to-video

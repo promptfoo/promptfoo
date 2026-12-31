@@ -1,9 +1,15 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
+    "lib": ["ES2022", "DOM"],
     "paths": {
       "@actions/github": ["./node_modules/@actions/github/lib/github.d.ts"]
     }
   },
-  "include": ["src/**/*", "../test/code-scan-action/**/*", "../test/util/utils.ts"]
+  "include": [
+    "src/**/*",
+    "../src/types/optional-deps.d.ts",
+    "../test/code-scan-action/**/*",
+    "../test/util/utils.ts"
+  ]
 }

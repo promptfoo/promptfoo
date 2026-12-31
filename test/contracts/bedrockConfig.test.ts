@@ -16,6 +16,10 @@ describe('portable Bedrock Converse configuration', () => {
     'bedrock:converse:anthropic.claude-sonnet-4-5',
     'bedrock:converse:us.anthropic.claude-sonnet-4-5',
     'bedrock:converse:amazon.nova-pro-v1:0',
+    'bedrock:converse:us.amazon.ergo-1.0',
+    'bedrock:converse:global.amazon.ergo-1.0',
+    'bedrock:converse:arn:aws:bedrock:us-east-1:123:inference-profile/global.amazon.ergo-1.0',
+    'bedrock:converse:arn:aws:bedrock:us-east-1:123:application-inference-profile/amazon.ergo-1.0',
     'bedrock:converse:us.xai.grok-4.6',
     'bedrock:converse:global.xai.grok-4.6',
     'bedrock:converse:us.xai.grok-4.7',
@@ -25,6 +29,21 @@ describe('portable Bedrock Converse configuration', () => {
     'bedrock:converse:arn:aws:bedrock:us-east-1:123:application-inference-profile/test',
   ];
   const cases: [unknown, boolean][] = [
+    [{ id: 'bedrock:converse:amazon.ergo-1.0' }, false],
+    [{ id: 'bedrock:converse:eu.amazon.ergo-1.0' }, false],
+    [{ id: 'bedrock:converse:arn:aws:bedrock:us-east-1::foundation-model/amazon.ergo-1.0' }, false],
+    [
+      { id: 'bedrock:converse:arn:aws:bedrock:us-east-1:123:inference-profile/eu.amazon.ergo-1.0' },
+      false,
+    ],
+    [
+      {
+        id: 'bedrock:converse:arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/test',
+        config: { inferenceModelType: 'ergo', reasoning_effort: 'xhigh' },
+      },
+      true,
+    ],
+    [{ id: 'bedrock:converse:us.amazon.ergo-1.0', config: { reasoning_effort: 'none' } }, false],
     ...[
       { tools: [{ name: 'lookup', parameters: { type: 'object' } }] },
       { tools: [{ name: 'empty', parameters: {} }, { name: 'omitted' }] },
@@ -90,6 +109,11 @@ describe('portable Bedrock Converse configuration', () => {
       false,
     ],
     ...validIds.map((id): [unknown, boolean] => [{ id }, true]),
+    // Bedrock accepts a null display as "use the default display".
+    ...[
+      { type: 'enabled', budget_tokens: 1024, display: null },
+      { type: 'adaptive', display: null },
+    ].map((thinking): [unknown, boolean] => [{ id: validIds[0], config: { thinking } }, true]),
     [
       {
         id: validIds[0],
@@ -177,6 +201,8 @@ describe('portable Bedrock Converse configuration', () => {
       { tools: [{ type: 'function', function: { name: 'lookup', strict: 'true' } }] },
       { streaming: true },
       { thinking: { type: 'enabled' } },
+      { thinking: { type: 'enabled', budget_tokens: 1024, display: 'unknown' } },
+      { thinking: { type: 'adaptive', display: false } },
       { toolChoice: 'required' },
       { serviceTier: { type: 'unknown' } },
       { additionalModelRequestFields: [] },

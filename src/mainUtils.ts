@@ -124,7 +124,7 @@ export function shouldSkipDefaultConfigLoading(argv: string[] = process.argv.sli
       continue;
     }
 
-    return arg === 'code-scans';
+    return arg === 'code-scans' || arg === 'online';
   }
 
   return false;
@@ -174,7 +174,7 @@ export function addCommonOptionsRecursively(command: Command) {
     command.option(
       '--env-file, --env-path <path>',
       'Path(s) to .env file(s). Repeat the flag or use comma-separated values for multiple files.',
-      (value: string, previous: string[]) => [...previous, value],
+      (value: string, previous: string[]) => previous.concat(normalizeEnvPaths(value) ?? []),
       [],
     );
   }

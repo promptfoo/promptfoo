@@ -14,14 +14,12 @@ export interface ElevenLabsTTSConfig extends ElevenLabsBaseConfig {
   audioOutputPath?: string;
   label?: string;
 
-  // Future: Streaming support
   streaming?: boolean;
 
-  // Future: Pronunciation dictionaries
   pronunciationDictionaryId?: string;
+  pronunciationDictionaryVersionId?: string;
   pronunciationRules?: PronunciationRule[];
 
-  // Future: Voice design & remixing
   voiceDesign?: VoiceDesignConfig;
   voiceRemix?: VoiceRemixConfig;
 }
@@ -76,9 +74,9 @@ export interface TTSResponse {
  */
 export interface PronunciationRule {
   word: string;
-  phoneme?: string;
+  phoneme?: string; // IPA or CMU phoneme representation
   alphabet?: 'ipa' | 'cmu';
-  pronunciation?: string;
+  pronunciation?: string; // Alternative spelling-based pronunciation
 }
 
 /**
