@@ -214,7 +214,7 @@ export class MCPProvider implements ApiProvider {
   }
 
   getToolListCacheMetadata(): Record<string, MCPToolListCacheMetadata> {
-    return (this.mcpClient ?? this.mcpSession.client)?.getToolListCacheMetadata() ?? {};
+    return this.mcpSession.client?.getToolListCacheMetadata() ?? {};
   }
 
   private async transformToolResult(

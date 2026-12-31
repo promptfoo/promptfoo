@@ -2,6 +2,7 @@ import logger from '../../logger';
 import { MCPProvider } from '../../providers/mcp/index';
 import { getProviderPath } from './providerPath';
 
+import type { MCPTool } from '../../providers/mcp/types';
 import type { ApiProvider } from '../../types/index';
 
 /**
@@ -9,6 +10,12 @@ import type { ApiProvider } from '../../types/index';
  */
 function isMcpProviderPath(providerPath: string): boolean {
   return providerPath === 'mcp' || providerPath.startsWith('mcp:');
+}
+
+// Discovery also exposes opaque server metadata and cache keys (possibly URLs).
+// Only send the fields needed to construct tool calls to generation providers.
+export function getMcpToolInputs(tools: MCPTool[]) {
+  return tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
 }
 
 /**
@@ -33,18 +40,10 @@ export async function extractMcpToolsInfo(providers: ApiProvider[]): Promise<str
 
   for (const mcpProvider of mcpProviders) {
     try {
-      // Wait a moment for MCP provider initialization to complete
-      // The MCPProvider initializes automatically in the constructor
-      await mcpProvider;
-
-      const tools = await mcpProvider.getAvailableTools();
-      const cacheMetadata = mcpProvider.getToolListCacheMetadata?.() ?? {};
+      const tools = getMcpToolInputs(await mcpProvider.getAvailableTools());
 
       if (tools.length > 0) {
         toolsInfo.push('\nAvailable MCP tools:');
-        if (Object.keys(cacheMetadata).length > 0) {
-          toolsInfo.push(`MCP tool list cache metadata: ${JSON.stringify(cacheMetadata)}`);
-        }
 
         for (const tool of tools) {
           toolsInfo.push(JSON.stringify(tool));

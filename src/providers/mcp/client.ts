@@ -30,7 +30,6 @@ import type {
   MCPOAuthPasswordAuth,
   MCPServerConfig,
   MCPTool,
-  MCPToolAnnotations,
   MCPToolListCacheMetadata,
   MCPToolResult,
 } from './types';
@@ -45,14 +44,15 @@ function buildMcpToolResult(result: unknown, parsedContent: string): MCPToolResu
   const inputRequests = isPlainRecord(raw.inputRequests) ? raw.inputRequests : undefined;
   const requestState = typeof raw.requestState === 'string' ? raw.requestState : undefined;
   const emptyContent = !parsedContent || (Array.isArray(raw.content) && raw.content.length === 0);
-  const content =
-    emptyContent && (resultType === 'input_required' || inputRequests !== undefined)
-      ? JSON.stringify({
-          resultType: resultType ?? 'input_required',
-          ...(inputRequests ? { inputRequests } : {}),
-          ...(requestState === undefined ? {} : { requestState }),
-        })
-      : parsedContent;
+  let content = parsedContent;
+  if (emptyContent) {
+    if (resultType === 'input_required' || inputRequests !== undefined) {
+      // requestState is opaque retry data. Keep it out of graded output and tool spans.
+      content = JSON.stringify({ resultType: resultType ?? 'input_required', inputRequests });
+    } else if (isPlainRecord(raw.structuredContent)) {
+      content = JSON.stringify(raw.structuredContent);
+    }
+  }
   return {
     content,
     ...(raw.isError ? { isError: true } : {}),
@@ -399,19 +399,14 @@ export class MCPClient {
           ? rawList.cacheScope
           : undefined;
       const serverTools: MCPTool[] =
-        toolsResult?.tools?.map((tool) => {
-          const raw: Record<string, unknown> = isPlainRecord(tool) ? tool : {};
-          return {
-            name: tool.name,
-            description: tool.description || '',
-            inputSchema: tool.inputSchema,
-            ...(isPlainRecord(raw.outputSchema) ? { outputSchema: raw.outputSchema } : {}),
-            ...(isPlainRecord(raw.annotations)
-              ? { annotations: raw.annotations as MCPToolAnnotations }
-              : {}),
-            ...(isPlainRecord(raw._meta) ? { _meta: raw._meta } : {}),
-          };
-        }) || [];
+        toolsResult?.tools?.map((tool) => ({
+          name: tool.name,
+          description: tool.description || '',
+          inputSchema: tool.inputSchema,
+          ...(tool.outputSchema && { outputSchema: tool.outputSchema }),
+          ...(tool.annotations && { annotations: tool.annotations }),
+          ...(tool._meta && { _meta: tool._meta }),
+        })) || [];
 
       // Filter tools if specified
       let filteredTools = serverTools;

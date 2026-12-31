@@ -6,6 +6,7 @@ import {
   createEmptyTokenUsage,
   getErrorTokenUsage,
 } from '../util/tokenUsageUtils';
+import { getMcpToolInputs } from './extraction/mcpTools';
 import { materializeMcpToolCallRemote } from './extraction/util';
 import { materializeMcpValue } from './mcpMaterialization';
 import { redteamProviderManager } from './providers/shared';
@@ -97,7 +98,9 @@ class RedteamMcpTargetProvider implements ApiProvider {
   ): Promise<ProviderResponse> {
     const signal = options?.abortSignal;
     signal?.throwIfAborted();
-    const tools = await (this.toolsPromise ??= this.target.getAvailableTools());
+    const tools = await (this.toolsPromise ??= this.target
+      .getAvailableTools()
+      .then(getMcpToolInputs));
     signal?.throwIfAborted();
 
     if (tools.length === 0) {

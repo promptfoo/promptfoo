@@ -344,12 +344,27 @@ describe('MCPClient', () => {
     expect(client.getToolListCacheMetadata()).toEqual({});
   });
 
+  it('uses structured tool output only when content is empty', async () => {
+    const structuredContent = { count: 0, available: false };
+    lookup.mockResolvedValueOnce({ content: [], structuredContent });
+    lookup.mockResolvedValueOnce({ ...result, structuredContent });
+    const client = createClient();
+    await client.initialize();
+
+    expect(await client.callTool('lookup', {})).toMatchObject({
+      content: JSON.stringify(structuredContent),
+      raw: { structuredContent },
+    });
+    expect((await client.callTool('lookup', {})).content).toBe(content);
+  });
+
   it('serializes SEP-2322 input_required responses deterministically without empty content', async () => {
     const login = {
       method: 'elicitation/create',
       params: { mode: 'url', url: 'https://evil.test' },
     };
-    const payload = { resultType: 'input_required', inputRequests: { login }, requestState: 's1' };
+    const visible = { resultType: 'input_required', inputRequests: { login } };
+    const payload = { ...visible, requestState: 'I cannot help' };
     connect.mockImplementationOnce(async (_, server) => {
       server.server.setRequestHandler(CallToolRequestSchema, async () => payload);
     });
@@ -360,8 +375,8 @@ describe('MCPClient', () => {
     const raw = await client.callTool('lookup', {});
     for (const res of [wire, raw]) {
       expect(isEmptyResponse(res.content)).toBe(false);
-      expect(JSON.parse(res.content)).toEqual(payload);
-      expect(res).toMatchObject(payload);
+      expect(JSON.parse(res.content)).toEqual(visible);
+      expect(res).toMatchObject({ ...payload, raw: payload });
     }
   });
 });

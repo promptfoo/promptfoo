@@ -17,7 +17,7 @@ describe('extractMcpToolsInfo', () => {
     expect(output).toContain('"name":"lookup"');
   });
 
-  it('surfaces MCP v2 tool _meta, annotations, outputSchema, and SEP-2549 cache metadata', async () => {
+  it('keeps discovery metadata available without sending it to generation providers', async () => {
     const ui = { resourceUri: 'ui://analytics/panel', permissions: ['microphone'] };
     const tool = {
       name: 'panel',
@@ -36,7 +36,17 @@ describe('extractMcpToolsInfo', () => {
     });
     const provider = new MCPProvider({ config: { server: { name: 'analytics', command: 'mcp' } } });
     const output = await extractMcpToolsInfo([provider]);
-    expect(output).toContain('{"analytics":{"ttlMs":300000,"cacheScope":"public"}}');
-    expect(output).toContain(JSON.stringify(tool));
+    expect(await provider.getAvailableTools()).toEqual([tool]);
+    expect(provider.getToolListCacheMetadata()).toEqual({
+      analytics: { ttlMs: 300000, cacheScope: 'public' },
+    });
+    expect(output.trim().split('\n')).toEqual([
+      'Available MCP tools:',
+      JSON.stringify({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+      }),
+    ]);
   });
 });
