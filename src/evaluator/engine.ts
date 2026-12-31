@@ -1318,6 +1318,25 @@ async function resolveDefaultTestProvider(
   return defaultProvider;
 }
 
+// A local vars file can supply matrix choices. Expand the list only here:
+// each selected string still carries its literal flag into rendering.
+function getNonExpandingVarNames(test: AtomicTestCase): string[] | undefined {
+  const names = getLiteralVarNames(test);
+  const origin = test.metadata?.__promptfoo;
+  const imports = origin?.importedVars;
+  if (origin?.remote || origin?.replayedVars || !Array.isArray(imports)) {
+    return names;
+  }
+  return names?.filter((key) => {
+    const value = test.vars?.[key];
+    return (
+      !imports.includes(key) ||
+      !Array.isArray(value) ||
+      !value.every((item) => typeof item === 'string')
+    );
+  });
+}
+
 function appendRunEvalOptionsForTestCase({
   concurrency,
   conversations,
@@ -1352,7 +1371,7 @@ function appendRunEvalOptionsForTestCase({
   const varCombinations =
     getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
       ? [testCase.vars]
-      : generateVarCombinations(testCase.vars || {}, getLiteralVarNames(testCase));
+      : generateVarCombinations(testCase.vars || {}, getNonExpandingVarNames(testCase));
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
   const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);
@@ -2576,6 +2595,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     },
   ) {
     if (testSuite.extensions?.length) {
+      // Columns and repeats share matrix values, including nested defaults.
+      // Hook writes and the literal names they introduce belong to this dispatch.
+      evalStep.test.vars = structuredClone(evalStep.test.vars);
       const { test } = await withReplaySources({ test: evalStep.test }, (context) =>
         runExtensionHook(testSuite.extensions, 'beforeEach', context),
       );
