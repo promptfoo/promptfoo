@@ -73,13 +73,15 @@ async function processPromptFile(
       return await processExecutableFile(filePath, prompt, functionName, labelPath);
     }
   } catch (error) {
-    // The path heuristic also matches decimal text such as "Score 1.20".
+    // A decimal suffix can look like a file extension. Explicit paths and
+    // absolute paths from glob expansion still refer to files.
     if (
       error instanceof Error &&
       'code' in error &&
       (error.code === 'ENOENT' || error.code === 'ENAMETOOLONG') &&
       prompt.raw &&
-      !prompt.raw.startsWith('file://') &&
+      !path.isAbsolute(prompt.raw) &&
+      !/^(?:file:\/\/|\.\.?[\\/])/.test(prompt.raw) &&
       /\d\.\d+$/.test(prompt.raw)
     ) {
       return processString(prompt);

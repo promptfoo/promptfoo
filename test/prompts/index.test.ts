@@ -70,6 +70,8 @@ describe('prompt files', () => {
   it('preserves explicit file errors and strict lookup for decimal suffixes', async () => {
     await expect(load('file://missing.txt')).rejects.toThrow(/ENOENT/);
     await expect(load('file://v1.20')).rejects.toThrow(/no prompts/i);
+    await expect(load(path.join(directory, 'v1.20'))).rejects.toThrow(/no prompts/i);
+    await expect(load('./v1.20')).rejects.toThrow(/no prompts/i);
     write('v1.20', 'unsupported');
     await expect(load('v1.20')).rejects.toThrow(/no prompts/i);
     await expect(load('missing.txt')).rejects.toThrow(/ENOENT/);
@@ -77,6 +79,15 @@ describe('prompt files', () => {
       await expect(load('Summarize changes in 1.20')).rejects.toThrow(/ENOENT/);
     });
   });
+
+  it.runIf(process.platform !== 'win32')(
+    'keeps missing glob targets out of prompt text',
+    async () => {
+      write('draft1.md', 'Hello');
+      fs.symlinkSync('absent', path.join(directory, 'draft2.20'));
+      expect((await load('file://draft*')).map((p) => p.raw)).toEqual(['Hello']);
+    },
+  );
 
   it('reads literal prompt paths even when the filename or directory looks like a glob', async () => {
     const literal = 'draft-{1..100}';
