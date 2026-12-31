@@ -14,26 +14,22 @@ function getContributingAssertionCount(
   testVars: Vars,
   nunjucksFilters?: NunjucksFilterMap,
 ): number {
-  const components = gradingResult?.componentResults ?? [];
-  let count = 0;
-  for (let index = 0; index < components.length; index++) {
-    const component = components[index];
-    // Custom scoring can leave gaps in the component array.
-    if (!component) {
-      continue;
-    }
-    const set = component.metadata?.assertionSet;
-    const metric = component.assertion?.metric ?? set?.metric;
-    if (renderMetricName(metric, testVars, nunjucksFilters) !== metricName) {
-      continue;
-    }
-    count++;
-    // A set contributes its own score instead of any child with the same metric.
-    // AssertionsResult appends the flattened children immediately after the parent.
-    if (set) {
-      index += component.componentResults?.length ?? 0;
-    }
+  const counts = gradingResult?.metadata?.namedMetricCounts;
+  if (
+    counts &&
+    Object.hasOwn(counts, metricName) &&
+    Number.isSafeInteger(counts[metricName]) &&
+    counts[metricName] > 0
+  ) {
+    return counts[metricName];
   }
+
+  // Older saved rows only have the individual assertions. A sparse entry
+  // left by custom scoring becomes null after a JSON round trip.
+  const count = gradingResult?.componentResults?.reduce((total, component) => {
+    const metric = renderMetricName(component?.assertion?.metric, testVars, nunjucksFilters);
+    return total + Number(metric === metricName);
+  }, 0);
   return count || 1;
 }
 

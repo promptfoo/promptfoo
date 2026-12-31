@@ -9,6 +9,7 @@ import * as evaluatorHelpers from '../../src/evaluatorHelpers';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { EvalEvaluationStore } from '../../src/node/evaluationStore';
+import { recalculatePromptMetrics } from '../../src/node/retry';
 import { ResultFailureReason, type TestSuite } from '../../src/types/index';
 import { createMockProvider } from '../factories/provider';
 import { createDeferred } from '../util/utils';
@@ -98,7 +99,18 @@ describe('evaluator metrics and scoring', () => {
       providers: [createMockProvider({ response: { output: 'ok' } })],
       prompts: [toPrompt('prompt')],
       nunjucksFilters: { shout: (name: string) => name.toUpperCase() },
-      tests: [{ vars: { name: 'hi' }, assert: [group, group, direct] }],
+      tests: [
+        {
+          vars: { name: 'hi' },
+          assert: [group, group, direct],
+          assertScoringFunction: (_scores, context) => ({
+            pass: true,
+            score: 1,
+            reason: 'custom',
+            componentResults: context?.componentResults?.slice().reverse(),
+          }),
+        },
+      ],
     });
     const totals = { HI: 3 };
     expect((await Eval.findById(record.id))!.prompts[0].metrics).toMatchObject({
@@ -128,6 +140,9 @@ describe('evaluator metrics and scoring', () => {
       ],
     });
     expect(record.prompts[0].metrics?.namedScoresCount).toEqual({ HI: 2 });
+    await recalculatePromptMetrics(record, { shout: (label: string) => label.toUpperCase() });
+    expect(record.prompts[0].metrics?.namedScoresCount).toEqual({ HI: 2 });
+    expect(record.prompts[0].metrics).toMatchObject({ assertPassCount: 2, assertFailCount: 0 });
   });
 
   it('aggregates weighted scores and counts each assertion under its rendered metric name', async () => {

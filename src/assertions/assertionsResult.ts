@@ -230,6 +230,8 @@ export class AssertionsResult {
   private totalWeight: number = 0;
   private failedReason: string | undefined;
   private componentResults: GradingResult[] = [];
+  private metricCounts: Record<string, number> = Object.create(null);
+  private hasNamedSet = false;
   private namedScores: Record<string, number> = Object.create(null);
   private namedScoreWeights: Record<string, number> = Object.create(null);
   private result: GradingResult | null = null;
@@ -275,6 +277,8 @@ export class AssertionsResult {
     // Zero-weight assertions collect measurements without affecting the aggregate score.
     const metricWeight = weight === 0 ? 1 : weight;
     if (metric) {
+      this.hasNamedSet ||= Boolean(result.metadata?.assertionSet);
+      this.metricCounts[metric] = (this.metricCounts[metric] ?? 0) + 1;
       this.namedScores[metric] = (this.namedScores[metric] ?? 0) + result.score * metricWeight;
       this.namedScoreWeights[metric] = (this.namedScoreWeights[metric] ?? 0) + metricWeight;
     }
@@ -282,6 +286,9 @@ export class AssertionsResult {
     if (result.namedScores) {
       Object.entries(result.namedScores).forEach(([metricName, score]) => {
         if (metricName !== metric) {
+          const counts = result.metadata?.assertionSet && result.metadata.namedMetricCounts;
+          const count = counts && Object.hasOwn(counts, metricName) ? counts[metricName] : 1;
+          this.metricCounts[metricName] = (this.metricCounts[metricName] ?? 0) + count;
           const incomingWeight =
             result.namedScoreWeights &&
             Object.prototype.hasOwnProperty.call(result.namedScoreWeights, metricName)
@@ -382,8 +389,14 @@ export class AssertionsResult {
       ...(hasNamedScoreWeights && { namedScoreWeights: { ...this.namedScoreWeights } }),
       tokensUsed: this.tokensUsed,
       componentResults: flattenedComponentResults,
-      ...((this._parentAssertionSet || cachedResponse) && {
+      ...((this._parentAssertionSet || this.hasNamedSet || cachedResponse) && {
         metadata: {
+          // Set scores replace matching child metrics. Preserve actual contributions
+          // before custom scoring can reorder or omit the flattened grades.
+          ...((this._parentAssertionSet || this.hasNamedSet) &&
+            hasNamedScoreWeights && {
+              namedMetricCounts: this.metricCounts,
+            }),
           ...(this._parentAssertionSet && {
             assertionSet: buildAssertionSetMetadata(this._parentAssertionSet.assertionSet),
           }),
