@@ -3696,56 +3696,72 @@ describe('calculateGraderCalibration', () => {
     // shared deep branch: every flattened leaf copy is redundant
     // through its direct genuine reference, so the ancestor search
     // must not retraverse the branch's whole chain per leaf. That
-    // retraversal was quadratic (seconds at this scale); stopping
-    // at the genuine root keeps aggregation near-linear, well
-    // inside the generous bound below.
-    const leafCount = 20000;
-    const wrapperCount = 2000;
-    const leaves: GradingResult[] = [];
-    const parent = new AssertionsResult({});
-    for (let index = 0; index < leafCount; index++) {
-      const leaf: GradingResult = {
-        pass: true,
-        score: 1,
-        reason: `leaf ${index}`,
-        assertion: { type: 'classifier', value: `label ${index}` },
-        metadata: { classification: { [`label ${index}`]: 1 } },
-      };
-      leaves.push(leaf);
-      parent.addResult({
-        index,
-        result: { pass: true, score: 1, reason: `group ${index}`, componentResults: [leaf] },
-      });
-    }
-    const started = Date.now();
-    const parentResult = await parent.testResult(async (_scores, context) => {
-      const components = context!.componentResults!;
-      let branch: GradingResult = {
-        pass: true,
-        score: 1,
-        reason: 'branch base',
-        componentResults: leaves,
-      };
-      for (let index = 0; index < wrapperCount; index++) {
-        branch = {
+    // retraversal was quadratic in leaf count times wrapper
+    // depth; stopping at the genuine root keeps aggregation
+    // near-linear. The check is a growth ratio between two
+    // scales rather than an absolute bound: quadrupling both
+    // counts multiplies near-linear work by about four (measured
+    // locally at roughly 0.46 s for 5,000 leaves under 500
+    // wrappers and 1.9-2.3 s for 20,000 under 2,000), while the
+    // quadratic retraversal multiplies by about sixteen. An
+    // absolute bound at the large scale flaked on a slow macOS
+    // runner (5,667 ms against a 5,000 ms bound) even though the
+    // growth stayed near-linear; the ratio bound below sits
+    // between the two growth rates and does not depend on
+    // runner speed. Each scale runs twice and keeps the faster
+    // run, so a single scheduling pause does not decide it.
+    const run = async (leafCount: number, wrapperCount: number): Promise<number> => {
+      const leaves: GradingResult[] = [];
+      const parent = new AssertionsResult({});
+      for (let index = 0; index < leafCount; index++) {
+        const leaf: GradingResult = {
           pass: true,
           score: 1,
-          reason: `wrapper ${index}`,
-          componentResults: [branch],
+          reason: `leaf ${index}`,
+          assertion: { type: 'classifier', value: `label ${index}` },
+          metadata: { classification: { [`label ${index}`]: 1 } },
         };
+        leaves.push(leaf);
+        parent.addResult({
+          index,
+          result: { pass: true, score: 1, reason: `group ${index}`, componentResults: [leaf] },
+        });
       }
-      const copies = components.filter((_component, index) => index % 2 === 1);
-      return {
-        pass: true,
-        score: 1,
-        reason: 'custom scoring',
-        componentResults: [...leaves, branch, ...copies],
-      };
-    });
-    expect(Date.now() - started).toBeLessThan(5000);
-    expect(parentResult.pass).toBe(true);
-    expect(parentResult.metadata?.componentResultsCopyEntries).toHaveLength(leafCount);
-  }, 30000);
+      const started = performance.now();
+      const parentResult = await parent.testResult(async (_scores, context) => {
+        const components = context!.componentResults!;
+        let branch: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'branch base',
+          componentResults: leaves,
+        };
+        for (let index = 0; index < wrapperCount; index++) {
+          branch = {
+            pass: true,
+            score: 1,
+            reason: `wrapper ${index}`,
+            componentResults: [branch],
+          };
+        }
+        const copies = components.filter((_component, index) => index % 2 === 1);
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [...leaves, branch, ...copies],
+        };
+      });
+      const elapsed = performance.now() - started;
+      expect(parentResult.pass).toBe(true);
+      expect(parentResult.metadata?.componentResultsCopyEntries).toHaveLength(leafCount);
+      return elapsed;
+    };
+    await run(1000, 100);
+    const small = Math.min(await run(5000, 500), await run(5000, 500));
+    const large = Math.min(await run(20000, 2000), await run(20000, 2000));
+    expect(large / Math.max(small, 1)).toBeLessThan(8);
+  }, 60000);
 
   it('counts repeated copies across component list boundaries', async () => {
     // A scorer returns two fresh wrappers, one holding the original
@@ -4284,42 +4300,55 @@ describe('calculateGraderCalibration', () => {
     // Each alias occurrence under the retained grader records the
     // same support for the whole candidate group, so recording it
     // per alias rescans the group every time: the quadratic version
-    // takes seconds at this width.
-    const child: GradingResult = { pass: true, score: 1, reason: 'child ok' };
-    const parent = new AssertionsResult({});
-    parent.addResult({
-      index: 0,
-      result: {
-        pass: true,
-        score: 1,
-        reason: 'grader ok',
-        componentResults: Array(20_000).fill(child),
-      },
-    });
-    const started = Date.now();
-    const parentResult = await parent.testResult(async (_scores, context) => {
-      const components = context!.componentResults!;
-      return {
-        pass: true,
-        score: 1,
-        reason: 'custom scoring',
-        componentResults: [
-          components[0],
-          ...components.slice(1).map((copy) => ({
-            pass: true,
-            score: 1,
-            reason: 'wrapper ok',
-            componentResults: [copy],
-          })),
-        ],
-      };
-    });
-    expect(Date.now() - started).toBeLessThan(5000);
-    const nested = parentResult.metadata?.componentResultsNestedCopyEntries ?? {};
-    expect(Object.keys(nested)).toHaveLength(20_000);
-    expect(nested['1']).toEqual([0]);
-    expect(nested['20000']).toEqual([0]);
-  }, 30000);
+    // takes seconds at this width. The check is a growth ratio
+    // rather than an absolute bound, which depends on runner
+    // speed: quadrupling the width multiplies near-linear work by
+    // about four (measured locally at roughly 0.50 s for 5,000
+    // aliases and 1.49 s for 20,000) and the quadratic rescan by
+    // about sixteen, so the bound sits between the two. Each
+    // scale runs twice and keeps the faster run.
+    const run = async (width: number): Promise<number> => {
+      const child: GradingResult = { pass: true, score: 1, reason: 'child ok' };
+      const parent = new AssertionsResult({});
+      parent.addResult({
+        index: 0,
+        result: {
+          pass: true,
+          score: 1,
+          reason: 'grader ok',
+          componentResults: Array(width).fill(child),
+        },
+      });
+      const started = performance.now();
+      const parentResult = await parent.testResult(async (_scores, context) => {
+        const components = context!.componentResults!;
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [
+            components[0],
+            ...components.slice(1).map((copy) => ({
+              pass: true,
+              score: 1,
+              reason: 'wrapper ok',
+              componentResults: [copy],
+            })),
+          ],
+        };
+      });
+      const elapsed = performance.now() - started;
+      const nested = parentResult.metadata?.componentResultsNestedCopyEntries ?? {};
+      expect(Object.keys(nested)).toHaveLength(width);
+      expect(nested['1']).toEqual([0]);
+      expect(nested[String(width)]).toEqual([0]);
+      return elapsed;
+    };
+    await run(1000);
+    const small = Math.min(await run(5000), await run(5000));
+    const large = Math.min(await run(20_000), await run(20_000));
+    expect(large / Math.max(small, 1)).toBeLessThan(8);
+  }, 60000);
   it('refreshes saved nested-map roles after a list reorder', async () => {
     // An aggregate recording a nested copy map for its first entry
     // keeps that map when an outer scorer reverses its list. The
@@ -4828,8 +4857,9 @@ describe('calculateGraderCalibration', () => {
     // deep chain of saved aggregates must be indexed once, not
     // rewalked per saved target. The scorer pass over 4000
     // reversed copies and over a 400 level chain each stay well
-    // under two seconds; bucket rescanning took over nine
-    // seconds on the reversed shape.
+    // under the five second bounds below on a slow runner;
+    // bucket rescanning took over nine seconds on the reversed
+    // shape, so the bounds still separate the two.
     const count = 4000;
     const groups: GradingResult[] = [];
     const copies: GradingResult[] = [];
@@ -4878,7 +4908,7 @@ describe('calculateGraderCalibration', () => {
       });
       return { pass: true, score: 1, reason: 'custom scoring' };
     });
-    expect(performance.now() - start).toBeLessThan(2000);
+    expect(performance.now() - start).toBeLessThan(5000);
     expect(parentResult.metadata?.componentResultsNestedCopyEntries?.['0.0']).toHaveLength(count);
     let node: GradingResult = {
       pass: true,
@@ -4923,7 +4953,7 @@ describe('calculateGraderCalibration', () => {
       });
       return { pass: true, score: 1, reason: 'custom scoring' };
     });
-    expect(performance.now() - deepStart).toBeLessThan(2000);
+    expect(performance.now() - deepStart).toBeLessThan(5000);
   }, 30000);
   it('scores reloaded multi-level aggregates once per genuine evaluation', async () => {
     // Wrapping an aggregate in another aggregate emits copies of
@@ -5457,25 +5487,40 @@ describe('calculateGraderCalibration', () => {
       // Many embedded aggregates with promoted selections whose
       // selected child an outer scorer removes: refreshing each
       // selection must not rebuild and search the whole final
-      // tree per owner, which made this shape quadratic.
-      const inners: GradingResult[] = [];
-      for (let index = 0; index < 2000; index++) {
-        inners.push(await promotedAggregate([classifier('cat'), classifier('dog')]));
-      }
-      const started = Date.now();
-      const result = await aggregate(inners, async (_scores, context) => {
-        for (const entry of context!.componentResults!) {
-          if (entry.metadata?.promotedComponentResult === true) {
-            entry.componentResults!.splice(0, 1);
-          }
+      // tree per owner, which made this shape quadratic. The
+      // check is a growth ratio rather than an absolute bound,
+      // which depends on runner speed: quadrupling the owner
+      // count multiplies near-linear work by about four
+      // (measured locally at roughly 0.23 s for 1,000 owners and
+      // 0.68 s for 4,000) and the quadratic rescan by about
+      // sixteen, so the bound sits between the two. Each scale
+      // runs twice and keeps the faster run; building the
+      // embedded aggregates stays outside the timed region.
+      const run = async (count: number): Promise<number> => {
+        const inners: GradingResult[] = [];
+        for (let index = 0; index < count; index++) {
+          inners.push(await promotedAggregate([classifier('cat'), classifier('dog')]));
         }
-        return { pass: true, score: 1, reason: 'custom scoring' };
-      });
-      expect(Date.now() - started).toBeLessThan(2000);
-      const summary = calculateGraderCalibration([{ gradingResult: result }]);
-      expect(summary!.scoredAssertions).toBe(4000);
-      expect(summary!.accuracy).toBeCloseTo(0.5);
-    }, 30000);
+        const started = performance.now();
+        const result = await aggregate(inners, async (_scores, context) => {
+          for (const entry of context!.componentResults!) {
+            if (entry.metadata?.promotedComponentResult === true) {
+              entry.componentResults!.splice(0, 1);
+            }
+          }
+          return { pass: true, score: 1, reason: 'custom scoring' };
+        });
+        const elapsed = performance.now() - started;
+        const summary = calculateGraderCalibration([{ gradingResult: result }]);
+        expect(summary!.scoredAssertions).toBe(2 * count);
+        expect(summary!.accuracy).toBeCloseTo(0.5);
+        return elapsed;
+      };
+      await run(200);
+      const small = Math.min(await run(1000), await run(1000));
+      const large = Math.min(await run(4000), await run(4000));
+      expect(large / Math.max(small, 1)).toBeLessThan(8);
+    }, 60000);
 
     it('5070290983 preserves explicit null metadata while stamping provenance', async () => {
       // A grader result with explicit metadata null is a sentinel
@@ -10869,7 +10914,9 @@ describe('calculateGraderCalibration', () => {
       // the genuine occurrence behind it: expanding every
       // alias takes seconds, while an exhausted subtree
       // revisited under the same assertion and skipped copy
-      // context holds nothing new. The copy still records
+      // context holds nothing new and finishes in milliseconds
+      // locally, so the one second bound below separates the
+      // two with room for a slow runner. The copy still records
       // against the classifier inside the group behind the
       // tree.
       const group: GradingResult = {
@@ -10897,7 +10944,7 @@ describe('calculateGraderCalibration', () => {
           componentResults: [branch, ...received],
         };
       });
-      expect(performance.now() - started).toBeLessThan(250);
+      expect(performance.now() - started).toBeLessThan(1000);
       expect(result.metadata?.componentResultsCopyEntries).toEqual([2]);
       expect(result.metadata?.componentResultCopyProvenance).toEqual([
         { copyPath: [2], originalPath: [1, 0] },
@@ -11207,6 +11254,86 @@ describe('calculateGraderCalibration', () => {
             expect(summary!.scoredAssertions).toBe(5);
             expect(summary!.accuracy).toBeCloseTo(4 / 5);
           }
+        }
+      }
+    });
+
+    it('5109121135 refreshes sibling origins after same-length recorded-entry replacement', async () => {
+      // Two groups share one correct classifier beside an
+      // incorrect sibling in an inner aggregate, and using that
+      // aggregate once caches its recorded copies' sibling
+      // origins. Replacing both group/copy pairs in place with
+      // new groups sharing a different correct classifier keeps
+      // the list length and recorded indexes, so a cache keyed
+      // by that shape alone serves the old groups' origins for
+      // the new copies. An outer scorer retaining the first new
+      // group, wrapping the second group's leaf copy, and
+      // keeping the incorrect sibling then reads two
+      // observations at 1 / 2 instead of the three at 2 / 3 a
+      // JSON reload of the replaced aggregate reads: the
+      // wrapped copy is the second group's surviving
+      // occurrence.
+      const shared = classifier('cat');
+      const group = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [shared],
+      });
+      const inner = await aggregate([group(), group(), classifier('dog')]);
+      // Inner order: first group, its leaf copy, second group,
+      // its leaf copy, incorrect classifier.
+      expect(inner.metadata?.componentResultsCopyEntries).toEqual([1, 3]);
+      await aggregate([inner]);
+      const replacementShared: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'pass',
+        assertion: { type: 'classifier', value: 'cat' },
+        metadata: { classification: { cat: 0.9, dog: 0.1 } },
+      };
+      const replacementGroup = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [replacementShared],
+      });
+      const replacement = await aggregate([
+        replacementGroup(),
+        replacementGroup(),
+        classifier('dog'),
+      ]);
+      inner.componentResults!.splice(0, 4, ...replacement.componentResults!.slice(0, 4));
+      for (const reloadInner of [false, true]) {
+        const outer = await aggregate(
+          [reloadInner ? (JSON.parse(JSON.stringify(inner)) as GradingResult) : inner],
+          async (_scores, context) => {
+            const received = context!.componentResults!;
+            // Received order: inner aggregate, first group,
+            // its leaf copy, second group, its leaf copy,
+            // incorrect classifier.
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [
+                received[1],
+                {
+                  pass: true,
+                  score: 1,
+                  reason: 'wrapper ok',
+                  componentResults: [received[4]],
+                },
+                received[5],
+              ],
+            };
+          },
+        );
+        for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary).toBeDefined();
+          expect(summary!.scoredAssertions).toBe(3);
+          expect(summary!.accuracy).toBeCloseTo(2 / 3);
         }
       }
     });

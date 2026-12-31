@@ -389,17 +389,85 @@ const flattenedCopyOriginParents = new WeakMap<GradingResult, FlattenedCopyOrigi
 // Originating groups named by one parent list's recorded
 // copies, by canonical identity and assertion, built once
 // per recorded list shape and shared by the copies emitted
-// beside those slots.
+// beside those slots. The shape alone does not identify
+// the recorded entries: a scorer can replace the recorded
+// group/copy pairs in a reused aggregate with new entries
+// at the same indexes in a list of the same length, and a
+// cache keyed by length and indexes alone then serves the
+// replaced entries' sibling origins for the new copies.
+// Each cached map therefore snapshots what it was built
+// from, per recorded slot: the entry itself (weakly, so a
+// discarded entry is not retained), its canonical
+// identity, its assertion key, and its origin record with
+// the originating group's canonical identity and parent
+// reference. A later reading reuses the map only when
+// every recorded slot still holds that entry under that
+// identity, assertion, and origin; any replacement,
+// in-place assertion change, or origin restamp rebuilds.
+interface RecordedSiblingOriginSnapshot {
+  entry: WeakRef<GradingResult> | undefined;
+  canonical: GradingResult | undefined;
+  assertionKey: string | undefined;
+  origin: FlattenedCopyOrigin | undefined;
+  originCanonical: GradingResult | undefined;
+  originParent: WeakRef<GradingResult> | undefined;
+}
+
 const recordedSiblingOriginsCache = new WeakMap<
   GradingResult,
   {
     signature: string;
+    snapshot: RecordedSiblingOriginSnapshot[];
     byCanonical: Map<
       GradingResult,
       Map<string, { parent: WeakRef<GradingResult>; canonical: GradingResult }[]>
     >;
   }
 >();
+
+function recordedSiblingOriginSnapshot(
+  slotEntry: GradingResult | undefined,
+): RecordedSiblingOriginSnapshot {
+  if (!slotEntry || typeof slotEntry !== 'object') {
+    return {
+      entry: undefined,
+      canonical: undefined,
+      assertionKey: undefined,
+      origin: undefined,
+      originCanonical: undefined,
+      originParent: undefined,
+    };
+  }
+  const origin = flattenedCopyOriginParents.get(slotEntry);
+  return {
+    entry: new WeakRef(slotEntry),
+    canonical: entryCanonicalSurrogate(slotEntry),
+    assertionKey: occurrenceAssertionKey(slotEntry, undefined),
+    origin,
+    originCanonical: origin?.canonical,
+    originParent: origin?.parent,
+  };
+}
+
+function recordedSiblingOriginSnapshotMatches(
+  snapshot: RecordedSiblingOriginSnapshot,
+  slotEntry: GradingResult | undefined,
+): boolean {
+  if (!slotEntry || typeof slotEntry !== 'object') {
+    return snapshot.entry === undefined;
+  }
+  if (snapshot.entry?.deref() !== slotEntry) {
+    return false;
+  }
+  const origin = flattenedCopyOriginParents.get(slotEntry);
+  return (
+    snapshot.canonical === entryCanonicalSurrogate(slotEntry) &&
+    snapshot.assertionKey === occurrenceAssertionKey(slotEntry, undefined) &&
+    snapshot.origin === origin &&
+    snapshot.originCanonical === origin?.canonical &&
+    snapshot.originParent === origin?.parent
+  );
+}
 
 function recordedSiblingOriginsByCanonical(
   parent: GradingResult,
@@ -412,17 +480,25 @@ function recordedSiblingOriginsByCanonical(
   }
   const signature = `${parent.componentResults.length}:${recorded.join(',')}`;
   let cached = recordedSiblingOriginsCache.get(parent);
-  if (!cached || cached.signature !== signature) {
+  if (
+    !cached ||
+    cached.signature !== signature ||
+    !recorded.every((slot, index) =>
+      recordedSiblingOriginSnapshotMatches(cached!.snapshot[index], parent.componentResults![slot]),
+    )
+  ) {
     const byCanonical = new Map<
       GradingResult,
       Map<string, { parent: WeakRef<GradingResult>; canonical: GradingResult }[]>
     >();
+    const snapshot: RecordedSiblingOriginSnapshot[] = [];
     // Keyed group membership beside each list: scanning the
     // list per recorded copy is quadratic when many copies
     // of one identity name many originating groups.
     const seenByCanonical = new Map<GradingResult, Map<string, Set<GradingResult>>>();
     for (const slot of recorded) {
       const slotEntry = parent.componentResults[slot];
+      snapshot.push(recordedSiblingOriginSnapshot(slotEntry));
       if (!slotEntry || typeof slotEntry !== 'object') {
         continue;
       }
@@ -461,7 +537,7 @@ function recordedSiblingOriginsByCanonical(
         groups.push({ parent: origin.parent, canonical: origin.canonical });
       }
     }
-    cached = { signature, byCanonical };
+    cached = { signature, snapshot, byCanonical };
     recordedSiblingOriginsCache.set(parent, cached);
   }
   return cached.byCanonical;
