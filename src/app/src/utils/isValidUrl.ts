@@ -1,8 +1,12 @@
-export const isValidUrl = (str: string): boolean => {
+export function parseUrl(value: string): URL | null {
   try {
-    new URL(str);
-    return true;
+    return new URL(value);
   } catch {
-    return false;
+    return null;
   }
-};
+}
+
+export const isValidUrl = (value: string): boolean => parseUrl(value) !== null;
+
+export const isHttpUrl = (url: URL): boolean =>
+  url.protocol === 'http:' || url.protocol === 'https:';

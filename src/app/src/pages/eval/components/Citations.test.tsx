@@ -27,6 +27,8 @@ it('hides empty results and counts individual references in a Bedrock citation',
     />,
   );
   expect(screen.getByRole('heading', { name: /Citations\s*\(2\)/ })).toBeVisible();
+  expect(screen.getByText('reports')).toBeVisible();
+  expect(screen.getByRole('link')).toHaveAttribute('href', 's3://reports/first.pdf');
   expect(container).toHaveTextContent(/s3:\/\/reports\/first.pdf\s*Forecast/);
   expect(container).toHaveTextContent(/CONFLUENCE\s*Source type: confluence\s*Bulletin/);
 });
@@ -48,8 +50,57 @@ it.each([
       }}
     />,
   );
-  expect(screen.getByRole('link', { name: url })).toHaveAttribute('href', url);
+  const link = screen.getByRole('link', { name: url });
+  expect(link).toHaveAttribute('href', url);
+  expect(link).toHaveAttribute('target', '_blank');
+  expect(link).toHaveAttribute('rel', 'noopener noreferrer');
   expect(screen.queryByText(/Source type:/)).toBeNull();
+});
+
+it('opens the parsed destination for a shorthand web URL and preserves the source text', () => {
+  const url = 'http:docs.example.com/guide';
+  render(
+    <Citations
+      citations={{
+        retrievedReferences: [{ location: { s3Location: { uri: ' ' }, webLocation: { url } } }],
+      }}
+    />,
+  );
+  expect(screen.getByRole('link', { name: url })).toHaveProperty(
+    'href',
+    'http://docs.example.com/guide',
+  );
+});
+
+it('keeps unsafe and malformed citation links as text', () => {
+  const sources = [
+    'java\tscript:alert(1)',
+    'data:text/html,hello',
+    'file:///tmp/report',
+    'vscode://open',
+    '//docs.example.com',
+    'https://',
+    's3:opaque',
+  ];
+  render(
+    <Citations
+      citations={[
+        { retrievedReferences: sources.map((url) => ({ location: { webLocation: { url } } })) },
+        { source: 'mailto:user@example.com' },
+      ]}
+    />,
+  );
+  expect(screen.queryByRole('link')).toBeNull();
+  for (const source of sources) {
+    expect(screen.getByText(source, { normalizer: (text) => text })).toBeVisible();
+  }
+});
+
+it('falls back to the source type for a malformed Bedrock URL', () => {
+  const location = JSON.parse('{"type":"WEB","webLocation":{"url":{}}}');
+  render(<Citations citations={{ retrievedReferences: [{ location }] }} />);
+  expect(screen.getByText('Source type: WEB')).toBeVisible();
+  expect(screen.queryByRole('link')).toBeNull();
 });
 
 it('labels mixed citation sources, preserving the entire link destination and text fallbacks', () => {
