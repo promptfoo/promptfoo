@@ -155,39 +155,41 @@ describe('local tabular test files', () => {
     ]);
   });
 
-  it('unwraps a top-level tests key from generated YAML and JSON test files', async () => {
-    write(
-      'generated.yaml',
-      'tests:\n  - vars:\n      city: Lyon\n  - vars:\n      city: Bordeaux\n',
-    );
-    write('generated.json', JSON.stringify({ tests: [{ vars: { city: 'Nice' } }] }));
-    write('empty-tests.yaml', 'tests: []\n');
+  it.each(['yaml', 'json'])(
+    'reads wrapped %s tests as a list or a single reference',
+    async (ext) => {
+      const tests = [{ vars: { city: 'Lyon' } }, { vars: { city: 'Bordeaux' } }];
+      const ref = `file://generated.${ext}`;
+      write(`generated.${ext}`, JSON.stringify({ tests }));
+      await expect(readTests([ref], base)).resolves.toEqual(tests);
+      await expect(readTests(ref, base)).resolves.toMatchObject(tests);
+    },
+  );
 
-    await expect(readTests(['file://generated.yaml'], base)).resolves.toEqual([
-      { vars: { city: 'Lyon' } },
-      { vars: { city: 'Bordeaux' } },
-    ]);
-    await expect(readTests('file://generated.yaml', base)).resolves.toEqual([
-      { vars: { city: 'Lyon' } },
-      { vars: { city: 'Bordeaux' } },
-    ]);
-    await expect(readTests(['file://generated.json'], base)).resolves.toEqual([
-      { vars: { city: 'Nice' } },
-    ]);
-    await expect(readTests(['file://empty-tests.yaml'], base)).resolves.toEqual([]);
+  it('distinguishes an empty dataset from a single test with extra fields', async () => {
+    write('empty.yaml', 'tests: []');
+    await expect(readTests(['empty.yaml'], base)).resolves.toEqual([]);
+    const row = { tests: [], vars: { city: 'Nice' } };
+    write('one.yaml', JSON.stringify(row));
+    await expect(readTests('one.yaml', base)).resolves.toEqual([row]);
+  });
 
+  it('loads and watches files relative to the wrapped tests file', async () => {
     write('rows/vars.yaml', 'city: Marseille\n');
-    write('rows/provider.py', 'def call_api(p, o, c):\n    return {"output": p}\n');
+    const provider = write(
+      'rows/provider.py',
+      'def call_api(p, o, c):\n    return {"output": p}\n',
+    );
     const wrappedFile = write(
       'rows/wrapped.yaml',
-      'tests:\n  - vars: vars.yaml\n    provider: file://provider.py\n',
+      'tests:\n  - vars: vars.yaml\n    provider: file://provider.py:call_api\n',
     );
-    expect(resolveTestsWatchPaths(['file://rows/wrapped.yaml'], base)).toEqual(
-      expect.arrayContaining([
-        wrappedFile,
-        path.join(base, 'rows', 'vars.yaml'),
-        path.join(base, 'rows', 'provider.py'),
-      ]),
+    const source = ['file://rows/wrapped.yaml'];
+    await expect(readTestConfigs(source, base)).resolves.toMatchObject([
+      { vars: { city: 'Marseille' }, provider: `file://${provider}:call_api` },
+    ]);
+    expect(resolveTestsWatchPaths(source, base)).toEqual(
+      expect.arrayContaining([wrappedFile, path.join(base, 'rows', 'vars.yaml'), provider]),
     );
   });
 
@@ -676,9 +678,20 @@ describe('remote tests', () => {
     await expect(result).rejects.not.toThrow('SECRETSIG');
   });
 
-  it.each(['not a test dataset', ''])('rejects scalar or empty Azure blob YAML %j', async (raw) => {
-    const uri = 'az://account/container/tests.yaml';
-    vi.mocked(readAzureBlobText).mockResolvedValue(raw);
-    await expect(readTests(uri)).rejects.toThrow();
+  it.each(['json', 'yaml'])('keeps Azure provenance on wrapped %s rows', async (ext) => {
+    const row = { vars: { q: 'file://missing.txt' } };
+    vi.mocked(readAzureBlobText).mockResolvedValue(JSON.stringify({ tests: [row] }));
+    await expect(readTests(`az://account/container/tests.${ext}`)).resolves.toEqual([
+      { ...row, description: 'Row #1', metadata },
+    ]);
   });
+
+  it.each(['not a test dataset', '', 'true', 'tests: [false]', 'tests: [[]]'])(
+    'rejects malformed Azure blob YAML %j',
+    async (raw) => {
+      const uri = 'az://account/container/tests.yaml';
+      vi.mocked(readAzureBlobText).mockResolvedValue(raw);
+      await expect(readTests(uri)).rejects.toThrow();
+    },
+  );
 });

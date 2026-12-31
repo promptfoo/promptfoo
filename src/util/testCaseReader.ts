@@ -180,7 +180,7 @@ async function readAzureBlobStandaloneTestsFile(varsPath: string): Promise<TestC
   telemetry.record('feature_used', {
     feature: 'yaml tests file - azure blob',
   });
-  return parseYamlTestCases(fileContent);
+  return testCaseRows(loadYaml(fileContent)).map(withDefaultDescription);
 }
 
 function getAzureBlobTestFileExtension(varsPath: string): AzureBlobTestFileExtension | undefined {
@@ -419,7 +419,7 @@ function withDefaultDescription(testCase: TestCase, index: number): TestCase {
 }
 
 function parseJsonTestCases(fileContent: string, filePath: string): TestCase[] {
-  let jsonData: any;
+  let jsonData: unknown;
   try {
     jsonData = loadYaml(fileContent);
   } catch (err) {
@@ -427,8 +427,7 @@ function parseJsonTestCases(fileContent: string, filePath: string): TestCase[] {
       `Failed to parse JSON test file ${filePath}: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  const testCases: TestCase[] = Array.isArray(jsonData) ? jsonData : [jsonData];
-  return testCases.map(withDefaultDescription);
+  return testCaseRows(jsonData).map(withDefaultDescription);
 }
 
 async function readJsonlTestCases(resolvedVarsPath: string): Promise<TestCase[]> {
@@ -472,26 +471,20 @@ function parseJsonlTestCases(fileContent: string, filePath: string): TestCase[] 
   return parseJsonlLines(fileContent, filePath).map(withDefaultDescription);
 }
 
-function unwrapTestsContainer(rawContent: unknown): TestCase[] {
-  if (Array.isArray(rawContent)) {
-    return rawContent as TestCase[];
+function testCaseRows(value: unknown): TestCase[] {
+  if (Array.isArray(value)) {
+    return value;
   }
-  if (rawContent && typeof rawContent === 'object') {
-    const keys = Object.keys(rawContent);
-    if (
-      keys.length === 1 &&
-      keys[0] === 'tests' &&
-      Array.isArray((rawContent as { tests?: unknown }).tests)
-    ) {
-      return (rawContent as { tests: TestCase[] }).tests;
-    }
+  if (!value || typeof value !== 'object') {
+    throw new Error('Expected a test case or a list of test cases');
   }
-  return [rawContent as TestCase];
-}
-
-function parseYamlTestCases(fileContent: string): TestCase[] {
-  const rawContent = loadYaml(fileContent);
-  return unwrapTestsContainer(rawContent).map(withDefaultDescription);
+  // Only unwrap a generated dataset, never a config or a test with extra fields.
+  if ('tests' in value && Object.keys(value).length === 1 && Array.isArray(value.tests)) {
+    // Reject invalid rows before default descriptions can turn them into valid tests.
+    value.tests.forEach(validateTestCase);
+    return value.tests;
+  }
+  return [value as TestCase];
 }
 
 async function loadTestWithVars(
@@ -764,7 +757,7 @@ async function loadTestsFromGlobWithEnv(
     }
 
     if (testCases) {
-      for (const testCase of unwrapTestsContainer(testCases)) {
+      for (const testCase of testCaseRows(testCases)) {
         ret.push(
           await readTestWithEnv(
             testCase,
@@ -1014,7 +1007,7 @@ function collectNestedFileReferences(
         : ext === 'jsonl'
           ? parseJsonlLines(raw, testsFile)
           : loadYaml(raw);
-    const rows = unwrapTestsContainer(parsed);
+    const rows = testCaseRows(parsed);
     const varsFiles = rows.flatMap((row) =>
       row && (typeof row.vars === 'string' || Array.isArray(row.vars))
         ? resolveTestsWatchPaths([{ vars: row.vars }], varsBasePath)
