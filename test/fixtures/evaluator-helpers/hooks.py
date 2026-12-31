@@ -43,5 +43,7 @@ def get_var(name, prompt, variables):
 
 def reverse_rows(hook_name, context):
     if hook_name == "beforeAll":
-        context["suite"]["tests"].reverse()
+        rows = context["suite"]["tests"]
+        rows.reverse()
+        rows[0]["vars"]["doc"] = rows[0]["vars"]["payload"]
     return context

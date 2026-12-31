@@ -61,7 +61,7 @@ describe('Python extension hooks', () => {
       extensions: [hooks + ':reverse_rows'],
       tests: [
         { vars: { doc: file, name: 'Lee' } },
-        { vars: { doc: file }, metadata: { __promptfoo: { remote: true } } },
+        { vars: { payload: file }, metadata: { __promptfoo: { remote: true } } },
       ],
     });
     expect((await record.toEvaluateSummary()).results.map((row) => row.response?.output)).toEqual([
