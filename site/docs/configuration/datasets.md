@@ -87,9 +87,9 @@ promptfoo generate dataset --write
 
 ### Loading from output files
 
-Reference the generated file in your [tests](/docs/configuration/test-cases) block. For YAML, use `tests: file://tests.yaml` or add `- file://tests.yaml` to an existing list. If an older version rejects the top-level `tests` key, copy the list under that key into your config.
+For YAML, copy the entries under `tests` in the generated file into the [tests](/docs/configuration/test-cases) list in your config.
 
-This example combines a CSV file with inline tests.
+For CSV, reference the generated file directly. This example combines a CSV file with inline tests.
 
 ```yaml
 prompts:
