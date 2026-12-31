@@ -140,6 +140,29 @@ it.each(['beforeAll', 'beforeEach'])(
   },
 );
 
+it.each([{ remote: true }, { replayedVars: true }])(
+  'protects an external row added by beforeAll to a local suite (%o)',
+  async (origin) => {
+    const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
+    vi.spyOn(esm, 'importModule').mockResolvedValue({
+      beforeAll: ({ suite }: { suite: { tests: unknown[] } }) => {
+        suite.tests.push({ metadata: { __promptfoo: origin }, vars: { doc: { path: file } } });
+        return { suite };
+      },
+    });
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [{ raw: '{{ doc.path }}', label: 'echo' }],
+      extensions: ['file://extension.js:beforeAll'],
+      tests: [{ vars: { doc: { path: 'local' } } }],
+    });
+    expect((await record.toEvaluateSummary()).results.map((row) => row.response?.output)).toEqual([
+      'local',
+      file,
+    ]);
+  },
+);
+
 it('preserves distinct source permissions when a JS hook copies and reorders tests', async () => {
   const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
   vi.spyOn(esm, 'importModule').mockResolvedValue({

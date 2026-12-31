@@ -66,6 +66,24 @@ function isRemoteTestCase(test: TestCaseWithVarsFile): boolean {
   return test.metadata?.__promptfoo?.remote === true;
 }
 
+function ownField(value: unknown, key: string): unknown {
+  return value && typeof value === 'object'
+    ? Object.getOwnPropertyDescriptor(value, key)?.value
+    : undefined;
+}
+
+function markImportedVars(test: TestCase, names: Set<string>): void {
+  if (names.size) {
+    test.metadata = {
+      ...test.metadata,
+      __promptfoo: {
+        ...test.metadata?.__promptfoo,
+        literalVars: [...(getLiteralVarNames(test) ?? []), ...names],
+      },
+    };
+  }
+}
+
 // A variable imported from a file is data. Only new directives introduced by
 // decoding need protection. Keep authored templates and normal lists usable.
 function introducesSource(value: unknown, original: unknown): boolean {
@@ -85,9 +103,9 @@ function introducesSource(value: unknown, original: unknown): boolean {
   if (!value || typeof value !== 'object') {
     return false;
   }
-  const before =
-    original && typeof original === 'object' ? (original as Record<string, unknown>) : {};
-  return Object.entries(value).some(([key, child]) => introducesSource(child, before[key]));
+  return Object.entries(value).some(([key, child]) =>
+    introducesSource(child, ownField(original, key)),
+  );
 }
 
 export async function readTestFiles(
@@ -313,17 +331,30 @@ async function readLocalStandaloneTestsFile(
     telemetry.record('feature_used', {
       feature: 'yaml tests file',
     });
-    const rawContent = loadYaml(await fsPromises.readFile(resolvedVarsPath, 'utf-8'));
-    const rows = maybeLoadConfigFromExternalFile(rawContent) as unknown as CsvRow[];
-    return csvRowsToTestCases(rows);
+    const raw = loadYaml(await fsPromises.readFile(resolvedVarsPath, 'utf-8')) as CsvRow[];
+    return csvRowsToTestCases(maybeLoadConfigFromExternalFile(raw), raw);
   }
 
   return [];
 }
 
-function csvRowsToTestCases(rows: CsvRow[]): TestCase[] {
+function csvRowsToTestCases(rows: CsvRow[], originals?: CsvRow[]): TestCase[] {
   return rows.map((row, idx) => {
     const test = testCaseFromCsvRow(row);
+    // Flat YAML rows decode file references before their columns become vars.
+    if (originals) {
+      const imported = new Set<string>();
+      for (const [key, value] of Object.entries(row)) {
+        const name = key.trim();
+        if (
+          Object.prototype.hasOwnProperty.call(test.vars, name) &&
+          introducesSource(value, ownField(originals[idx], key))
+        ) {
+          imported.add(name);
+        }
+      }
+      markImportedVars(test, imported);
+    }
     test.description ||= `Row #${idx + 1}`;
     return test;
   });
@@ -532,15 +563,7 @@ async function loadTestWithVars(
     const imported = new Set<string>();
     const literal = getLiteralVarNames(testCase);
     ret.vars = await readTestFiles(testCase.vars, testBasePath, imported, literal);
-    if (imported.size) {
-      ret.metadata = {
-        ...ret.metadata,
-        __promptfoo: {
-          ...ret.metadata?.__promptfoo,
-          literalVars: [...(literal ?? []), ...imported],
-        },
-      };
-    }
+    markImportedVars(ret, imported);
   } else {
     ret.vars = testCase.vars;
   }
