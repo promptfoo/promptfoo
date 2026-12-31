@@ -2524,20 +2524,26 @@ describe('calculateGraderCalibration', () => {
     // A custom grader can return a wide but valid component list.
     // Snapshotting it before the scoring function runs must not spread
     // the children into a call, which exceeds the argument limit and
-    // rejects the aggregation before the scorer ever runs. The
-    // width stays past the spread limit, so the explicit timeout
-    // below only gives a slow runner room for the linear
-    // provenance work over that many children: a spread still
-    // rejects at once, long before any timeout.
-    const children: GradingResult[] = Array.from({ length: 150_000 }, () => ({
-      pass: true,
-      score: 1,
-      reason: 'child ok',
-    }));
+    // rejects the aggregation before the scorer ever runs. The wide
+    // list sits one level down, under an outer group, and holds
+    // aliases of one child: the snapshot still walks a list past
+    // the spread limit, where a spread rejects at once, but the
+    // flattened root list stays two entries, so the fixture does
+    // not also pay flattening and provenance work over that many
+    // distinct children and stays within the suite timeout.
+    const child: GradingResult = { pass: true, score: 1, reason: 'child ok' };
+    const children: GradingResult[] = Array.from({ length: 150_000 }, () => child);
     const parent = new AssertionsResult({});
     parent.addResult({
       index: 0,
-      result: { pass: true, score: 1, reason: 'group ok', componentResults: children },
+      result: {
+        pass: true,
+        score: 1,
+        reason: 'outer ok',
+        componentResults: [
+          { pass: true, score: 1, reason: 'group ok', componentResults: children },
+        ],
+      },
     });
     const parentResult = await parent.testResult(async () => ({
       pass: true,
@@ -2546,7 +2552,8 @@ describe('calculateGraderCalibration', () => {
     }));
     expect(parentResult.pass).toBe(true);
     expect(parentResult.reason).toBe('custom scoring');
-  }, 60000);
+    expect(parentResult.componentResults).toHaveLength(2);
+  });
 
   it('reuses occurrence roots for aliases of the same grading result', async () => {
     // A custom grader can reuse one child object throughout its
@@ -9987,6 +9994,80 @@ describe('calculateGraderCalibration', () => {
         const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
         expect(summary!.scoredAssertions).toBe(3);
         expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+    });
+
+    it('8258017403 keeps a surviving orphan genuine when lifted to the root', async () => {
+      // Two groups share one correct classifier. The inner scorer
+      // retains a wrapper holding that classifier, the flattened
+      // copy emitted for the second group, and an incorrect
+      // classifier; with no group retained, the copy is the
+      // surviving occurrence of the second group evaluation and
+      // the inner list records no copies, so three observations
+      // score at 2 / 3. The next scorer lifts that orphan into
+      // the root list beside a wrapper holding the inner
+      // aggregate. The lifted entry keeps the genuine role the
+      // inner list recorded instead of resolving as a root copy
+      // against the classifier inside the wrapper: four
+      // observations at 3 / 4, the same reading reloading the
+      // inner aggregate first gives, before and after a JSON
+      // round trip.
+      const buildInner = () => {
+        const shared = classifier('cat');
+        return aggregate(
+          [
+            { pass: true, score: 1, reason: 'first group ok', componentResults: [shared] },
+            { pass: true, score: 1, reason: 'second group ok', componentResults: [shared] },
+            classifier('dog'),
+          ],
+          async (_scores, context) => {
+            const received = context!.componentResults!;
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [
+                {
+                  pass: true,
+                  score: 1,
+                  reason: 'wrapper ok',
+                  componentResults: [shared],
+                },
+                received[3],
+                received[4],
+              ],
+            };
+          },
+        );
+      };
+      for (const mode of ['live', 'reload'] as const) {
+        const built = await buildInner();
+        expect(built.metadata?.componentResultsCopyEntries).toEqual([]);
+        const inner = mode === 'reload' ? JSON.parse(JSON.stringify(built)) : built;
+        const outer = await aggregate([inner], async (_scores, context) => {
+          const innerEntry = context!.componentResults![0];
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [
+              innerEntry.componentResults![1],
+              {
+                pass: true,
+                score: 1,
+                reason: 'wrapper ok',
+                componentResults: [innerEntry],
+              },
+            ],
+          };
+        });
+        expect(outer.metadata?.componentResultsCopyEntries).toEqual([]);
+        for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(4);
+          expect(summary!.excludedAssertions).toBe(0);
+          expect(summary!.accuracy).toBeCloseTo(3 / 4);
+        }
       }
     });
 

@@ -8015,23 +8015,22 @@ function originSlotInfoFor(
   };
 }
 
-function nestedCopyEntryIndexes(
+interface NestedMapRoles {
+  addressed: Set<GradingResult>;
+  staleAddressed: Set<GradingResult>;
+  recordedIndexes: Map<GradingResult, number[]>;
+}
+
+// The saved nested copy maps in the returned tree, resolved to
+// the entries their index paths address. The root resolver reads
+// the recorded indexes too, so a received genuine role recorded
+// only in an ancestor's nested map still protects an entry a
+// scorer lifts to the root list.
+function nestedMapRoles(
   scoringComponents: GradingResult[],
-  rootCopyEntryIndexes: number[] | undefined,
   changedListOwners: Set<GradingResult>,
   resolveIdentity: ResolveIdentity,
-  savedCopyOriginals: Map<GradingResult, GradingResult> = new Map(),
-  receivedOwners: Set<GradingResult> = new Set(),
-  receivedLists?: Map<GradingResult, GradingResult[] | undefined>,
-  emittedCopyOrigins?: EmittedCopyOrigins,
-  resolveLineage: ResolveIdentity = identityResolve,
-): Record<string, number[]> {
-  const subtreeChanged = changedSubtreeOwners(
-    scoringComponents,
-    changedListOwners,
-    resolveIdentity,
-  );
-
+): NestedMapRoles {
   // Entries whose component list an ancestor aggregate's saved
   // nested copy map addresses, by the index path that map records
   // relative to the aggregate holding it. Those lists carry saved
@@ -8039,8 +8038,8 @@ function nestedCopyEntryIndexes(
   // hold no copy record of its own, as when a scorer wrapped its
   // supplied flattened list and the aggregate recorded only the
   // nested map for the wrapper.
-  const nestedMapAddressed = new Set<GradingResult>();
-  const nestedMapRecordedIndexes = new Map<GradingResult, number[]>();
+  const addressed = new Set<GradingResult>();
+  const recordedIndexes = new Map<GradingResult, number[]>();
   // Addressed entries whose saved path may no longer point at the
   // entry it was recorded for, because a list on that path
   // changed: reordering the aggregate's list moves another entry
@@ -8050,7 +8049,7 @@ function nestedCopyEntryIndexes(
   // needs recording even though its own list never changed. A
   // change elsewhere in the aggregate leaves the saved path and
   // the addressed list as they were, so the saved roles stand.
-  const nestedMapStaleAddressed = new Set<GradingResult>();
+  const staleAddressed = new Set<GradingResult>();
   const addressedStack = [...scoringComponents];
   const addressedSeen = new Set<GradingResult>();
   while (addressedStack.length > 0) {
@@ -8081,13 +8080,13 @@ function nestedCopyEntryIndexes(
           }
         }
         if (target && typeof target === 'object') {
-          nestedMapAddressed.add(target);
+          addressed.add(target);
           const indexes = savedCopyIndexes(savedIndexes);
           if (indexes) {
-            nestedMapRecordedIndexes.set(target, indexes);
+            recordedIndexes.set(target, indexes);
           }
           if (pathChanged) {
-            nestedMapStaleAddressed.add(target);
+            staleAddressed.add(target);
           }
         }
       }
@@ -8098,6 +8097,31 @@ function nestedCopyEntryIndexes(
       }
     }
   }
+  return { addressed, staleAddressed, recordedIndexes };
+}
+
+function nestedCopyEntryIndexes(
+  scoringComponents: GradingResult[],
+  rootCopyEntryIndexes: number[] | undefined,
+  changedListOwners: Set<GradingResult>,
+  resolveIdentity: ResolveIdentity,
+  savedCopyOriginals: Map<GradingResult, GradingResult> = new Map(),
+  receivedOwners: Set<GradingResult> = new Set(),
+  receivedLists?: Map<GradingResult, GradingResult[] | undefined>,
+  emittedCopyOrigins?: EmittedCopyOrigins,
+  resolveLineage: ResolveIdentity = identityResolve,
+  precomputedNestedMap?: NestedMapRoles,
+): Record<string, number[]> {
+  const subtreeChanged = changedSubtreeOwners(
+    scoringComponents,
+    changedListOwners,
+    resolveIdentity,
+  );
+  const {
+    addressed: nestedMapAddressed,
+    staleAddressed: nestedMapStaleAddressed,
+    recordedIndexes: nestedMapRecordedIndexes,
+  } = precomputedNestedMap ?? nestedMapRoles(scoringComponents, changedListOwners, resolveIdentity);
 
   const isWholeListRepeatCached = wholeListRepeatValidator();
   const rootCopies = rootCopyEntryIndexes ? new Set(rootCopyEntryIndexes) : undefined;
@@ -8950,6 +8974,27 @@ function resolveCopyRoles(
   // Without this, two wrappers around the received list plus the
   // flattened copy at the root skip all three occurrences.
   const isWholeListRepeatCached = wholeListRepeatValidator();
+  // An entry a received list recorded as genuine keeps that role
+  // when a scorer lifts it into the root list, the same
+  // protection the nested resolver gives a reparented entry:
+  // the orphan a scorer retained beside a wrapper holding its
+  // original settled genuine in that list, and recognizing it
+  // as a root copy against the original suppressed it a second
+  // time, where reloading the aggregate first counted it. A
+  // fresh emitted copy of the orphan is a different entry with
+  // its own recorded role and stays a root candidate, and an
+  // entry any received list recorded as skipped is already
+  // excluded from the genuine set. The nested map roles are
+  // resolved once here and shared with every nested recording
+  // below, which reads the same returned tree.
+  const nestedMap = nestedMapRoles(scoringComponents, changedListOwners, resolveIdentity);
+  const receivedGenuine = receivedGenuineCopyEntries(
+    receivedLists,
+    nestedMap.recordedIndexes,
+    resolveIdentity,
+  );
+  const isRootCopyCandidate = (entry: GradingResult): boolean =>
+    isRootCopyEntry(entry) && !receivedGenuine.has(entry);
   // The entry holding the list a nested index path names,
   // or undefined when a segment is not a valid index or
   // the path no longer resolves.
@@ -8997,7 +9042,7 @@ function resolveCopyRoles(
   };
   let copyEntryIndexes = retainedCopyEntryIndexes(
     scoringComponents,
-    isRootCopyEntry,
+    isRootCopyCandidate,
     resolveIdentity,
     new Set(),
     savedCopyOriginals,
@@ -9013,6 +9058,7 @@ function resolveCopyRoles(
     receivedLists,
     emittedCopyOrigins,
     resolveLineage,
+    nestedMap,
   );
   const reconciled = reconcileRootClaims(copyEntryIndexes, nestedCopyEntries);
   if (reconciled.length !== copyEntryIndexes.length) {
@@ -9027,6 +9073,7 @@ function resolveCopyRoles(
       receivedLists,
       emittedCopyOrigins,
       resolveLineage,
+      nestedMap,
     );
   }
   // One ordinary round: the root roles revised against the
@@ -9062,7 +9109,7 @@ function resolveCopyRoles(
     return reconcileRootClaims(
       retainedCopyEntryIndexes(
         scoringComponents,
-        isRootCopyEntry,
+        isRootCopyCandidate,
         resolveIdentity,
         excludedEntries,
         savedCopyOriginals,
@@ -9082,7 +9129,7 @@ function resolveCopyRoles(
   // only nested candidates to settle.
   const hasRootCandidates = scoringComponents.some(
     (component) =>
-      component && typeof component === 'object' && isRootCopyEntry(resolveIdentity(component)),
+      component && typeof component === 'object' && isRootCopyCandidate(resolveIdentity(component)),
   );
   // Settle root and nested decisions through the shared
   // dependency queue where the tree is plain enough for it,
@@ -9093,7 +9140,7 @@ function resolveCopyRoles(
   if (hasRootCandidates && nestedHasSkipped(nestedCopyEntries)) {
     const predicted = queuedRootCopyPrediction(
       scoringComponents,
-      isRootCopyEntry,
+      isRootCopyCandidate,
       resolveIdentity,
       savedCopyOriginals,
       emittedCopyOrigins,
@@ -9110,6 +9157,7 @@ function resolveCopyRoles(
         receivedLists,
         emittedCopyOrigins,
         resolveLineage,
+        nestedMap,
       );
       const revised = reviseRootIndexes(predicted, predictedNested);
       if (
@@ -9161,6 +9209,7 @@ function resolveCopyRoles(
         receivedLists,
         emittedCopyOrigins,
         resolveLineage,
+        nestedMap,
       );
       break;
     }
@@ -9176,6 +9225,7 @@ function resolveCopyRoles(
       receivedLists,
       emittedCopyOrigins,
       resolveLineage,
+      nestedMap,
     );
   }
   stampRecordedOriginLineage(scoringComponents, copyEntryIndexes, resolveIdentity);
