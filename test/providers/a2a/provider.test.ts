@@ -296,7 +296,7 @@ describe('A2A agent cards', () => {
     const agent = provider({ protocolVersion: '0.3.0' });
     const bare = { ...legacyReply, contextId: 'reply-session', messageId: 'reply-1' };
     const structured = { ...bare, content: [{ data: { data: { count: 2 } } }] };
-    json(bare, structured);
+    json(bare, structured, { ...bare, parts: [] });
 
     expect(await agent.callApi('hello')).toMatchObject({
       output: 'answer',
@@ -305,10 +305,12 @@ describe('A2A agent cards', () => {
     const result = await agent.callApi('count');
     expect(JSON.parse(result.output)).toEqual(structured);
     expect(result.sessionId).toBe('reply-session');
+    expect((await agent.callApi('hello')).output).toBe('answer');
   });
 
   it.each([
     { message: { ...legacyReply, content: [{ text: 42 }] } },
+    { message: { ...legacyReply, parts: [{ text: 'extension' }], content: [{ text: 42 }] } },
     { ...legacyReply, content: [{ text: 'partial answer' }, 42] },
   ])('returns a provider error for malformed 0.3 content: %j', async (payload) => {
     json(payload);

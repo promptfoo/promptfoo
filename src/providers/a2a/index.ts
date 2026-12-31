@@ -168,10 +168,9 @@ function textFromPart(part: unknown): string[] {
 
 function textFromMessage(message: A2AMessage | undefined, legacyRest: boolean): string[] {
   const parts =
-    message?.parts ??
-    (legacyRest && message?.content !== undefined
+    legacyRest && message?.content !== undefined
       ? A2AMessagePartsSchema.parse(message.content)
-      : []);
+      : (message?.parts ?? []);
   return parts.flatMap(textFromPart);
 }
 
@@ -410,25 +409,20 @@ function providerError(error: unknown): ProviderResponse {
 }
 
 function parseSendPayload(payload: unknown, legacyRest: boolean): A2AFinalResponse {
-  const final: A2AFinalResponse = { events: [], raw: payload };
-  if (!payload || typeof payload !== 'object') {
-    return final;
-  }
-  if ('task' in payload && payload.task) {
-    final.task = A2ATaskSchema.parse(payload.task);
-  } else if ('id' in payload && payload.id && 'status' in payload && payload.status) {
-    final.task = A2ATaskSchema.parse(payload);
-  }
-  if ('message' in payload && payload.message) {
-    final.message = A2AMessageSchema.parse(payload.message);
-  } else if (
-    'role' in payload &&
-    payload.role &&
-    (('parts' in payload && payload.parts) || (legacyRest && 'content' in payload))
-  ) {
-    final.message = A2AMessageSchema.parse(payload);
-  }
-  return final;
+  const raw = payload;
+  const maybeEnvelope =
+    payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
+  const task = maybeEnvelope.task
+    ? A2ATaskSchema.parse(maybeEnvelope.task)
+    : maybeEnvelope.id && maybeEnvelope.status
+      ? A2ATaskSchema.parse(payload)
+      : undefined;
+  const message = maybeEnvelope.message
+    ? A2AMessageSchema.parse(maybeEnvelope.message)
+    : maybeEnvelope.role && (maybeEnvelope.parts || (legacyRest && 'content' in maybeEnvelope))
+      ? A2AMessageSchema.parse(payload)
+      : undefined;
+  return { events: [], message, raw, task };
 }
 
 function mergeArtifactParts(
