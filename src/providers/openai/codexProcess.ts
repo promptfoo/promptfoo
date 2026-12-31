@@ -21,6 +21,8 @@ const MINIMAL_CLI_ENV_KEYS = [
   'LANG',
   'LC_ALL',
   'TERM',
+  // Tells `promptfoo online capture` hooks in the user's Codex settings to ignore a judge's turns.
+  'PROMPTFOO_ONLINE_GRADING',
 ] as const;
 
 const COMMON_OPTIONAL_PROCESS_ENV_KEYS = [

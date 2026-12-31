@@ -1605,7 +1605,14 @@ export const BEDROCK_MODEL = {
       _modelName?: string,
       vars?: Record<string, VarValue>,
     ) => {
-      const messages = parseChatPrompt(prompt, [{ role: 'user', content: prompt }]);
+      // Command R treats content-only turns as user messages.
+      const messages = parseChatPrompt(
+        prompt,
+        [{ role: 'user', content: prompt }],
+        (value) =>
+          Array.isArray(value) &&
+          value.every((m) => typeof m?.role === 'string' || typeof m?.content === 'string'),
+      );
       const lastMessage = messages[messages.length - 1].content;
       if (!messages.every((m) => typeof m.content === 'string')) {
         throw new Error(`Message content must be a string, but got: ${JSON.stringify(messages)}`);
