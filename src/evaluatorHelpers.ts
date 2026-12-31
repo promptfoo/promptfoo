@@ -158,6 +158,17 @@ function* variableReferences(value: unknown): Generator<string> {
 
 type VariableCase = Pick<TestCase, 'vars' | 'metadata'>;
 
+// A plain session ID or label alone need not freeze a configured prompt or
+// variable script. Explicit literal names are handled separately.
+function opaqueRuntimeKeys(vars: Record<string, VarValue>): string[] {
+  return runtimeVarKeys(vars).filter((key) => {
+    const value = vars[key];
+    return (
+      !isRuntimeVar(key) || isRuntimeVarTagged(value) || !variableReferences(value).next().done
+    );
+  });
+}
+
 // Names survive JSON extension hooks, unlike object identity. Reuse the same literal
 // handling as generated inputs so globs, transforms and rendering agree on ownership.
 export function preserveLiteralVars(test: VariableCase, inherited?: VariableCase): void {
@@ -166,16 +177,7 @@ export function preserveLiteralVars(test: VariableCase, inherited?: VariableCase
   const keys =
     !inherited && (origin?.remote || origin?.replayedVars)
       ? Object.keys(vars)
-      : runtimeVarKeys(vars).filter((key) => {
-          // A plain session ID or label alone does not turn an operator's prompt
-          // function into a generated prompt. Explicit literal names still win.
-          const value = vars[key];
-          return (
-            !isRuntimeVar(key) ||
-            isRuntimeVarTagged(value) ||
-            !variableReferences(value).next().done
-          );
-        });
+      : opaqueRuntimeKeys(vars);
   const inheritedKeys = inherited && getLiteralVarNames(inherited);
   if (inheritedKeys) {
     for (const key of inheritedKeys) {
@@ -699,6 +701,8 @@ async function loadVariableSources(
   skipped: Set<string>,
 ): Promise<void> {
   const mimeTypes = setLoadedFileMimeTypes(vars);
+  // A script sees the entire row, including entries after its position.
+  const hasOpaqueInputs = skipped.size > 0 || opaqueRuntimeKeys(vars).length > 0;
   for (const [name, value] of Object.entries(vars)) {
     if (skipped.has(name)) {
       continue;
@@ -710,11 +714,12 @@ async function loadVariableSources(
     }
     const load = async (context: Record<string, VarValue>, path: string, ref: string) => {
       const result = await loadVarValue(context, path, ref, prompt, provider, mimeTypes);
-      if (ref.startsWith('file://') && !isJavascriptFile(ref) && !ref.endsWith('.py')) {
-        rememberTemplate(name, result);
-      } else if (variableSources.getStore()?.registers.size || skipped.size) {
+      const script = isPackagePath(ref) || isJavascriptFile(ref) || ref.endsWith('.py');
+      if (script && hasOpaqueInputs) {
         // A script can synthesize part of a template from opaque input.
         skipped.add(name);
+      } else {
+        rememberTemplate(name, result);
       }
       return result;
     };

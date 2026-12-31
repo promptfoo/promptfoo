@@ -55,6 +55,34 @@ describe('evaluatorHelpers', () => {
         PROMPTFOO_DISABLE_JSON_AUTOESCAPE: undefined,
       });
     });
+    it('renders templates from configured variable scripts without opaque inputs', async () => {
+      const vars = {
+        sessionId: 'ordinary',
+        greeting: 'file:///vars/greet.js',
+        reply: 'file:///vars/reply.py',
+        person: { name: 'Ada' },
+      };
+      mockDynamicModule('/vars/greet.js', () => ({ output: 'Hello {{ person.name }}' }));
+      vi.mocked(runPython).mockResolvedValue({ output: 'Bye {{ person.name }}' });
+      await withVariableSources({ vars }, [], async () => {
+        const prompt = toPrompt('{{ greeting }} | {{ reply }}');
+        expect(await renderPrompt(prompt, vars)).toBe('Hello Ada | Bye Ada');
+        expect(await renderPrompt(prompt, vars)).toBe('Hello Ada | Bye Ada');
+      });
+    });
+
+    it('keeps scripts reading a later conversation literal', async () => {
+      const vars = {
+        greeting: 'file:///vars/greet.js',
+        _conversation: markRuntimeVar([{ output: '{{ secret }}' }]),
+        secret: 'hidden',
+      };
+      mockDynamicModule('/vars/greet.js', () => vars._conversation[0]);
+      const prompt = toPrompt('{{ greeting }}');
+      const result = await withVariableSources({ vars }, [], () => renderPrompt(prompt, vars));
+      expect(result).toBe('{{ secret }}');
+    });
+
     it('keeps model templates copied by a variable script literal', async () => {
       const vars = {
         setup: 'file:///vars/copy.js',
