@@ -137,6 +137,7 @@ it('looks for a match past a value that cannot be compared', async () => {
     expect(dot).toMatchObject({ ...undecided, score: 0 });
     // A match decides, wherever it is in the list.
     for (const type of ['similar', 'not-similar'] as const) {
+      expect(await grade(type, ['broken'])).toMatchObject({ ...undecided, score: 0 });
       const matched = await grade(type, [...refs, 'large']);
       const pass = type === 'similar';
       expect(matched).toMatchObject({ pass, score: Number(pass), tokensUsed: { total: 40 } });
