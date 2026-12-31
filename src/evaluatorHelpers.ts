@@ -428,27 +428,35 @@ function suiteCases(suite: TestSuite): VariableCase[] {
   return cases;
 }
 
-// Only serialized hook copies need a link to their original row.
-const hookOrigins = new WeakMap<VariableCase, VariableCase>();
-
 // A hook can copy literal data into another variable or round-trip rows through
 // JSON. Restrict only this hook, leaving unrelated transforms in their own row.
 export async function withReplaySources<
   T extends BeforeEachExtensionHookContext | BeforeAllExtensionHookContext,
->(input: T, run: () => Promise<T>): Promise<T> {
+>(input: T, run: (context: T) => Promise<T>): Promise<T> {
   const cases = (value: T) => ('suite' in value ? suiteCases(value.suite) : [value.test]);
   const before = cases(input);
   if (!before.some((test) => getLiteralVarNames(test)?.length)) {
-    return run();
+    return run(input);
   }
-  // A beforeAll hook can reorder, add or remove rows. Never borrow the
-  // permissions of whichever test previously occupied a returned position.
-  const scopes = new Map(before.map((test) => [test, sourceScope(test)]));
-  const result = await run();
+  // A JS spread or Python round trip replaces identities. Mark only the
+  // temporary beforeAll copies and never grant access by returned position.
+  const scopes = before.map((test) => sourceScope(test));
+  // Use a per-hook key so ordinary fields copied onto a row cannot supply its ID.
+  const marker = 'suite' in input ? `__promptfoo_source_${crypto.randomUUID()}` : undefined;
+  const context = marker ? mapHookLiveValues('beforeAll', input, (value) => value) : input;
+  if (marker) {
+    for (const [index, test] of cases(context).entries()) {
+      Reflect.set(test, marker, index);
+    }
+  }
+  const result = await run(context);
   for (const test of cases(result)) {
-    const original = 'test' in input ? input.test : (hookOrigins.get(test) ?? test);
-    const scope = scopes.get(original) ?? sourceScope({});
-    variableSources.run(scope, () => preserveLiteralVars(test, {}));
+    const index = marker ? Reflect.get(test, marker) : 0;
+    if (marker) {
+      Reflect.deleteProperty(test, marker);
+    }
+    const scope = Number.isInteger(index) ? scopes[index] : undefined;
+    variableSources.run(scope ?? sourceScope({}), () => preserveLiteralVars(test, {}));
   }
   return result;
 }
@@ -882,18 +890,19 @@ async function loadVariableSources(
   const mimeTypes = setLoadedFileMimeTypes(vars);
   // A script sees the entire row, including entries after its position.
   const hasOpaqueInputs = skipped.size > 0 || opaqueRuntimeKeys(vars).length > 0;
+  // A script can replace or delete a pending source. Never load the stale
+  // reference or interpret its replacement as another source.
   for (const [name, value] of Object.entries(vars)) {
-    if (skipped.has(name) || isSettled(vars, name, value)) {
-      skipped.add(name);
+    if (skipped.has(name) || vars[name] !== value) {
       continue;
     }
     // A prior script may have copied model output into a later variable.
-    if (isRuntimeVarTagged(value) || isRuntimeSource(name, value)) {
+    if (isSettled(vars, name, value) || isRuntimeVarTagged(value) || isRuntimeSource(name, value)) {
       skipped.add(name);
       continue;
     }
-    const load = async (context: Record<string, VarValue>, path: string, ref: string) => {
-      const result = await loadVarValue(context, path, ref, prompt, provider, mimeTypes);
+    const load = async (path: string, ref: string) => {
+      const result = await loadVarValue(vars, path, ref, prompt, provider, mimeTypes);
       const script = ref.endsWith('.py') || isJavascriptFile(ref) || isPackagePath(ref);
       if (script && hasOpaqueInputs) {
         // A script can synthesize part of a template from opaque input.
@@ -905,7 +914,7 @@ async function loadVariableSources(
     };
     if (typeof value === 'string') {
       if (value.startsWith('file://') || isPackagePath(value)) {
-        vars[name] = await load(vars, name, value);
+        vars[name] = await load(name, value);
       }
       continue;
     }
@@ -917,10 +926,9 @@ async function loadVariableSources(
     }
     const resolved = new Map<object, VarValue>();
     const active = new Set<object>();
-    const scriptVars = kind === 'script' ? { ...vars } : vars;
 
-    // Each script sees the original siblings plus results already loaded. Publish
-    // a shallow copy before descending, without mutating the input graph.
+    // Keep the top-level script context live. Copy nested containers before
+    // descending so scripts see siblings and results already loaded.
     const visit = async (
       source: object,
       path: string,
@@ -949,7 +957,11 @@ async function loadVariableSources(
       copyOwnLeaves(source, copy);
       parent[key] = copy;
       for (const [childKey, child] of Object.entries(copy)) {
-        if (childKey === '_conversation' || isSettled(source, childKey, child)) {
+        if (
+          childKey === '_conversation' ||
+          copy[childKey] !== child ||
+          isSettled(source, childKey, child)
+        ) {
           continue;
         }
         const childPath = Array.isArray(source) ? `${path}[${childKey}]` : `${path}.${childKey}`;
@@ -960,7 +972,7 @@ async function loadVariableSources(
           child.startsWith('file://') &&
           !isRuntimeSource(name, child)
         ) {
-          copy[childKey] = await load(scriptVars, childPath, child);
+          copy[childKey] = await load(childPath, child);
         }
       }
       active.delete(source);
@@ -968,8 +980,7 @@ async function loadVariableSources(
         resolved.set(source, copy);
       }
     };
-    await visit(value, name, scriptVars, name);
-    vars[name] = scriptVars[name];
+    await visit(value, name, vars, name);
   }
   if (mimeTypes.size) {
     setLoadedFileMimeTypes(vars, mimeTypes);
@@ -1546,36 +1557,9 @@ function prepareSerializedHookContext<C>(hookName: string, context: C) {
     }
     return Object.keys(rest).length > 0 ? rest : undefined;
   };
-  const input = mapHookLiveValues(hookName, context, toStandIn);
-  const suite = hookName === 'beforeAll' && (context as BeforeHookContext).suite;
-  const originals = suite ? suiteCases(suite) : [];
-  // Send an index on the Python transport copies only. Consume it before the
-  // next hook and follow the original row through multiple serializations.
-  const marker = '__promptfoo_source_ref';
-  const copied = (input as BeforeHookContext).suite;
-  const trackRows = originals.some((test) => getLiteralVarNames(test)?.length);
-  if (copied && trackRows) {
-    for (const [index, row] of suiteCases(copied).entries()) {
-      Reflect.set(row, marker, index);
-    }
-  }
   return {
-    input,
-    restore: <R>(returned: R): R => {
-      const result = mapHookLiveValues(hookName, returned, fromStandIn);
-      const restored = (result as BeforeHookContext | undefined)?.suite;
-      if (restored && trackRows) {
-        for (const row of suiteCases(restored)) {
-          const index = Reflect.get(row, marker);
-          Reflect.deleteProperty(row, marker);
-          if (Number.isInteger(index) && originals[index]) {
-            const original = originals[index];
-            hookOrigins.set(row, hookOrigins.get(original) ?? original);
-          }
-        }
-      }
-      return result;
-    },
+    input: mapHookLiveValues(hookName, context, toStandIn),
+    restore: <R>(returned: R): R => mapHookLiveValues(hookName, returned, fromStandIn),
   };
 }
 

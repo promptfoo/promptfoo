@@ -140,13 +140,14 @@ it.each(['beforeAll', 'beforeEach'])(
   },
 );
 
-it('does not borrow another row’s file permission after a beforeAll hook', async () => {
+it('preserves distinct source permissions when a JS hook copies and reorders tests', async () => {
   const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
   vi.spyOn(esm, 'importModule').mockResolvedValue({
     beforeAll: (context: { suite: { tests: { vars: Record<string, string> }[] } }) => {
       const { vars } = context.suite.tests[0];
       vars.copy = vars.payload;
-      return context;
+      const tests = context.suite.tests.map((test) => ({ ...test })).reverse();
+      return { suite: { ...context.suite, tests } };
     },
   });
   const record = await evaluateSuite({
@@ -159,8 +160,8 @@ it('does not borrow another row’s file permission after a beforeAll hook', asy
     ],
   });
   expect((await record.toEvaluateSummary()).results.map((row) => row.response?.output)).toEqual([
-    file,
     'Hello Lee, welcome!',
+    file,
   ]);
 });
 
