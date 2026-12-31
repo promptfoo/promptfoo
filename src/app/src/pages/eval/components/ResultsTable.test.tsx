@@ -828,6 +828,62 @@ describe('local and persisted grades', () => {
     });
   });
 
+  it.each([200, 500])(
+    'exports the latest rating while the first save is pending (HTTP %s)',
+    async (status) => {
+      if (status === 500) {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+      }
+      const view = renderGrade(high);
+      const first = deferred<Response>();
+      request.mockReturnValueOnce(first.promise);
+      await userEvent.click(button(good));
+      await userEvent.click(button(bad));
+      expect(button(bad)).toHaveAttribute('aria-pressed', 'true');
+      const pending = writes();
+      view.unmount();
+
+      const files = captureDownloads();
+      const download = deferred<Response>();
+      request.mockReturnValueOnce(download.promise);
+      renderWithProviders(
+        <ToastProvider>
+          <DownloadDialog open onClose={() => {}} />
+        </ToastProvider>,
+      );
+      await userEvent.click(button('DPO JSON'));
+      // The full table was read before the second verdict reached the server.
+      await act(async () => first.resolve(new Response(null, { status })));
+      await act(async () => download.resolve(Response.json(table)));
+      await waitFor(() => expect(files).toHaveLength(1));
+      expect(JSON.parse(await files[0].blob!.text())[0]).toMatchObject({
+        chosen: [],
+        rejected: ['First answer'],
+      });
+      expect(pending).toHaveLength(1);
+      expect(writes().map(({ body }) => body.pass)).toEqual([true, false]);
+    },
+  );
+
+  it.each([3, 4])('keeps queued ratings on the original server for v%s', async (version) => {
+    store.setState({ version });
+    const view = renderGrade(high);
+    const first = deferred<Response>();
+    request.mockReturnValueOnce(first.promise);
+    await userEvent.click(button(good));
+    await userEvent.click(button(bad));
+    view.unmount();
+    expect(writes()).toHaveLength(1);
+
+    vi.spyOn(useApiConfig, 'getState').mockReturnValue({
+      ...useApiConfig.getState(),
+      apiBaseUrl: '/another-server',
+    });
+    await act(async () => first.resolve(Response.json({})));
+    const [original, queued] = writes();
+    expect(queued.path).toBe(original.path);
+  });
+
   it.each(['comparison', 'pending', 'failed'])(
     'exports the visible %s rating across pages',
     async (mode) => {

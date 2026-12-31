@@ -15,7 +15,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tool
 import { EVAL_ROUTES, ROUTES } from '@app/constants/routes';
 import { useToast } from '@app/hooks/useToast';
 import { cn } from '@app/lib/utils';
-import { callApi } from '@app/utils/api';
+import { callApi, getApiBaseUrl } from '@app/utils/api';
 import { formatDuration } from '@app/utils/date';
 import {
   isMediaRef,
@@ -986,6 +986,8 @@ function buildRatingTableUpdate({
   };
 }
 
+const pendingRatingSaves = new Map<string, Promise<void>>();
+
 async function saveManualRating({
   evalId,
   resultId,
@@ -1001,25 +1003,37 @@ async function saveManualRating({
 }): Promise<void> {
   invariant(evalId, 'Cannot save manual rating without an evaluation ID');
 
-  const response =
-    version && version >= 4
-      ? await callApi(EVAL_ROUTES.RESULT_RATING(evalId, resultId), {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ ...gradingResult }),
-        })
-      : await callApi(EVAL_ROUTES.DETAIL(evalId), {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ table }),
-        });
+  // A result POST updates one cell, but a legacy PATCH replaces the whole table.
+  // Write each resource in click order, even if an earlier save fails.
+  const perResult = version != null && version >= 4;
+  const path = perResult ? EVAL_ROUTES.RESULT_RATING(evalId, resultId) : EVAL_ROUTES.DETAIL(evalId);
+  // Capture the API before queueing. The user can switch servers while a save is pending.
+  const apiBaseUrl = getApiBaseUrl();
+  const resource = apiBaseUrl + path;
+  const save = async () => {
+    const response = await callApi(
+      path,
+      {
+        method: perResult ? 'POST' : 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(perResult ? gradingResult : { table }),
+      },
+      apiBaseUrl,
+    );
+    if (!response.ok) {
+      throw new Error('Network response was not ok');
+    }
+  };
 
-  if (!response.ok) {
-    throw new Error('Network response was not ok');
+  const previous = pendingRatingSaves.get(resource);
+  const current = previous ? previous.then(save, save) : save();
+  pendingRatingSaves.set(resource, current);
+  try {
+    await current;
+  } finally {
+    if (pendingRatingSaves.get(resource) === current) {
+      pendingRatingSaves.delete(resource);
+    }
   }
 }
 
