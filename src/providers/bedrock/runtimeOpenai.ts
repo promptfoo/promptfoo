@@ -14,6 +14,7 @@ import { getResponsesTokenUsage } from '../responses/processor';
 import { BedrockChatStreamError, collectBedrockChatStream } from './chatStream';
 import { resolveBedrockMantleRegion } from './mantle';
 import { BedrockMantleChatProvider } from './mantleChat';
+import { getBedrockCapabilityModelName } from './openaiModels';
 import { BedrockOpenAiResponsesProvider } from './openaiResponses';
 import {
   calculateBedrockCost,
@@ -57,13 +58,15 @@ function runtimeOptions<Config extends { apiBaseUrl?: string }>(options: Runtime
 }
 
 function capabilityName(model: string): string {
-  return model
-    .replace(/^arn:[^:]+:bedrock:[^:]+:[^:]*:(?:foundation-model|inference-profile)\//, '')
-    .replace(/^(?:us-gov|us|eu|apac|global|jp|au|in|ca)\./, '')
-    .replace(/^(?:openai|xai)\./, '');
+  return getBedrockCapabilityModelName(
+    model
+      .replace(/^arn:[^:]+:bedrock:[^:]+:[^:]*:(?:foundation-model|inference-profile)\//, '')
+      .replace(/^(?:us-gov|us|eu|apac|global|jp|au|in|ca)\./, ''),
+  );
 }
 
 const REASONING_PROFILES_WITH_LEGACY_TOKEN_CAP = new Set([
+  'zai.glm-5.4',
   'amazon.ergo-1.0',
   'zai.glm-5.3',
   'moonshotai.kimi-k3',
@@ -113,7 +116,7 @@ function runtimeCost(
     }
   }
   const region = getBedrockRuntimeBillingRegion(configuredRegion, apiUrl);
-  const gptProfile = getBedrockGptInferenceProfile(modelName);
+  const gptProfile = getBedrockGptInferenceProfile(modelName, region);
   if (gptProfile) {
     return calculateOpenAIUsageCost(gptProfile.model, config, usage, {
       cachedResponse: cached,
@@ -133,8 +136,7 @@ function runtimeCost(
   const cacheRead =
     usage?.input_tokens_details?.cached_tokens ?? usage?.prompt_tokens_details?.cached_tokens ?? 0;
   const cacheWrite = getOpenAICacheWriteInputTokens(usage) ?? 0;
-  const uncachedInput =
-    typeof input === 'number' ? Math.max(0, input - cacheRead - cacheWrite) : undefined;
+  const uncachedInput = typeof input === 'number' ? input - cacheRead - cacheWrite : undefined;
   const model = capabilityName(modelName);
   // GPT OSS has no verified cache rates in the Bedrock catalog.
   if (

@@ -1,4 +1,4 @@
-from agent import run_research_agent
+from agent import DEFAULT_MODEL, run_research_agent
 
 
 # Main API function that external tools or systems will call
@@ -19,7 +19,7 @@ def call_api(prompt, options, context):
         config = options.get("config", {})
         result = run_research_agent(
             prompt,
-            model=config.get("model", "gpt-4o"),
+            model=config.get("model", DEFAULT_MODEL),
             base_url=config.get("apiBaseUrl"),
         )
         # Wrap and return the result inside a dictionary

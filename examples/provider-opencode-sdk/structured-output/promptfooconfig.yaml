@@ -9,7 +9,7 @@ providers:
     config:
       apiKey: '{{env.OPENAI_API_KEY}}'
       provider_id: openai
-      model: gpt-4o-mini
+      model: gpt-6-luna
       format:
         type: json_schema
         schema:
