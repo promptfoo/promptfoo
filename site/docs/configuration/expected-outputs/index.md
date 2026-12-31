@@ -610,7 +610,7 @@ export default {
 
 After a retry, Promptfoo rebuilds ordinary named scores from the remaining rows and evaluates string formulas in order with the rebuilt scores and `__count`. A failed formula keeps its last available value or defaults to zero.
 
-Saved configurations lose JavaScript functions. Use `promptfoo retry <evalId> -c <original-config>` to restore them. A missing definition stops the retry before any rows are replaced. Cleanup reuses function results from evaluation. Metrics omitted by `-c` and functions returning a nonnumeric or non-finite value keep their previous scores when available.
+Saved configurations lose JavaScript functions. Use `promptfoo retry <evalId> -c <original-config>` to restore them. A missing definition stops the retry before any rows are replaced. Cleanup reuses function results from evaluation. If `-c` omits a metric defined in the saved configuration, cleanup keeps its previous score when available. A function returning a nonnumeric or non-finite value also keeps its previous score. A retry override does not change the saved definitions. To keep a metric introduced only by an override, include it again on each retry.
 
 ### Example: F1 score
 
