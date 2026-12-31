@@ -27,21 +27,17 @@ Split your configuration into multiple files based on functionality:
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: Main evaluation configuration
-prompts: file://configs/prompts.yaml
+prompts: file://configs/prompts/*.txt
 providers: file://configs/providers.yaml
-tests: file://configs/tests/
+tests: file://configs/tests/*.yaml
 defaultTest: file://configs/default-test.yaml
 ```
 
-```yaml title="configs/prompts.yaml"
-# Prompts configuration
-- file://prompts/system-message.txt
-- file://prompts/user-prompt.txt
-- id: custom-prompt
-  label: Custom Prompt
-  raw: |
-    You are a helpful assistant. Please answer the following question:
-    {{question}}
+Use a glob to load the files in a directory. Promptfoo does not expand a bare directory path such as `file://prompts/`.
+
+```txt title="configs/prompts/custom-prompt.txt"
+You are a helpful assistant. Please answer the following question:
+{{question}}
 ```
 
 ```yaml title="configs/providers.yaml"
@@ -73,13 +69,13 @@ Organize test cases by domain or functionality:
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: Multi-domain evaluation
-prompts: file://prompts/
+prompts: file://prompts/**/*.txt
 providers: file://providers.yaml
 tests:
-  - file://tests/accuracy/
-  - file://tests/safety/
-  - file://tests/performance/
-  - file://tests/edge-cases/
+  - file://tests/accuracy/*.yaml
+  - file://tests/safety/*.yaml
+  - file://tests/performance/*.yaml
+  - file://tests/edge-cases/*.yaml
 ```
 
 ```yaml title="tests/accuracy/math-problems.yaml"
@@ -108,10 +104,13 @@ Create environment-specific configurations:
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: Production evaluation
-prompts: file://prompts/
+prompts: file://prompts/**/*.txt
 providers: file://configs/providers-prod.yaml
-tests: file://tests/
-env: file://configs/env-prod.yaml
+tests: file://tests/**/*.yaml
+env:
+  OPENAI_API_KEY: '{{ env.OPENAI_API_KEY_PROD }}'
+  ANTHROPIC_API_KEY: '{{ env.ANTHROPIC_API_KEY_PROD }}'
+  LOG_LEVEL: info
 ```
 
 ```yaml title="configs/providers-prod.yaml"
@@ -129,13 +128,6 @@ env: file://configs/env-prod.yaml
     requestsPerMinute: 50
 ```
 
-```yaml title="configs/env-prod.yaml"
-# Production environment variables
-OPENAI_API_KEY: '{{ env.OPENAI_API_KEY_PROD }}'
-ANTHROPIC_API_KEY: '{{ env.ANTHROPIC_API_KEY_PROD }}'
-LOG_LEVEL: info
-```
-
 ## YAML References and Templates
 
 Use YAML references to avoid repetition:
@@ -143,7 +135,7 @@ Use YAML references to avoid repetition:
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 description: Evaluation with reusable components
-prompts: file://prompts/
+prompts: file://prompts/**/*.txt
 providers: file://providers.yaml
 
 # Define reusable assertion templates
@@ -329,7 +321,7 @@ const isComprehensive = process.env.TEST_MODE === 'comprehensive';
 
 const baseConfig = {
   description: 'Test mode adaptive configuration',
-  prompts: ['file://prompts/'],
+  prompts: ['file://prompts/**/*.txt'],
 };
 
 // Quick test configuration
@@ -339,7 +331,7 @@ if (isQuickTest) {
     providers: [
       'openai:gpt-5.4-mini', // Faster, cheaper for quick testing
     ],
-    tests: 'file://tests/quick/', // Smaller test suite
+    tests: 'file://tests/quick/*.yaml', // Smaller test suite
     env: {
       LOG_LEVEL: 'debug',
     },
@@ -351,7 +343,7 @@ if (isComprehensive) {
   module.exports = {
     ...baseConfig,
     providers: ['openai:gpt-5.2', 'anthropic:claude-sonnet-5', 'google:gemini-3.5-flash-lite'],
-    tests: 'file://tests/comprehensive/', // Full test suite
+    tests: 'file://tests/comprehensive/*.yaml', // Full test suite
     env: {
       LOG_LEVEL: 'info',
     },
