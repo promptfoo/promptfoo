@@ -39,6 +39,8 @@ import { getNunjucksEngine } from './templates';
 import type Eval from '../models/eval';
 import type { EvaluateResult, EvaluateTableOutput } from '../types';
 
+export { SUPPORTED_OUTPUT_FILE_FORMATS };
+
 export interface OutputOptions {
   includeMedia?: boolean;
 }

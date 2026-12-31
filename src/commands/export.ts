@@ -8,8 +8,7 @@ import logger from '../logger';
 import Eval from '../models/eval';
 import telemetry from '../telemetry';
 import { getLogDirectory, getLogFiles } from '../util/logs';
-import { createOutputData, writeOutput } from '../util/output';
-import { SUPPORTED_OUTPUT_FILE_FORMATS } from '../util/outputFormats';
+import { createOutputData, SUPPORTED_OUTPUT_FILE_FORMATS, writeOutput } from '../util/output';
 import type { Command } from 'commander';
 
 /**
