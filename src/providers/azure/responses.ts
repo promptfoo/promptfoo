@@ -68,7 +68,7 @@ function formatAzureResult(
     return result;
   }
   if (result.metadata?.responseStatus === 'completed') {
-    result.finishReason = 'stop';
+    result.finishReason ??= 'stop';
   }
   if (
     !flagged &&

@@ -12,7 +12,9 @@ import {
   onTestFinished,
   vi,
 } from 'vitest';
+import { runAssertion } from '../../../src/assertions';
 import { AzureResponsesProvider } from '../../../src/providers/azure/responses';
+import { createAzureDefaultTextProvider } from '../../../src/providers/azure/textDefaults';
 import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
 import { createDeferred, createTempDir, removeTempDir } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
@@ -74,6 +76,36 @@ describe('Azure Responses', () => {
       'Reasoning: Computed answer\nMCP Tool Result (lookup): four\n4',
     );
   });
+
+  it.each([
+    ['completed', [], true],
+    ['incomplete', [], false],
+    ['completed', [{ type: 'mcp_call', name: 'lookup' }], false],
+  ] as const)(
+    'only inverts a final default Azure grade (%s with %j)',
+    async (status, tools, final) => {
+      const judge = createAzureDefaultTextProvider('grader', {
+        AZURE_OPENAI_DEFAULT_API: 'responses',
+        AZURE_OPENAI_API_BASE_URL: 'https://models.example',
+        AZURE_OPENAI_API_KEY: 'key',
+      });
+      const message = {
+        ...answer.output[0],
+        status,
+        content: [{ type: 'output_text', text: '{"pass":false,"reason":"missing"}' }],
+      };
+      http.mockResolvedValueOnce(
+        Response.json({ status: 'completed', output: [...tools, message] }),
+      );
+      const result = await runAssertion({
+        assertion: { type: 'not-llm-rubric', gradingMode: 'binary', value: 'Names a bird' },
+        test: { options: { provider: judge } },
+        providerResponse: { output: 'fish' },
+      });
+      expect(result.pass).toBe(final);
+      expect(Boolean(result.metadata?.graderError)).toBe(!final);
+    },
+  );
 
   it('should type only Azure-supported request service tiers', () => {
     expectTypeOf<AzureResponsesOptions['service_tier']>().toEqualTypeOf<
