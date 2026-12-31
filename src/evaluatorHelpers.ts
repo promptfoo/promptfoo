@@ -162,13 +162,23 @@ type VariableCase = Pick<TestCase, 'vars' | 'metadata'>;
 // handling as generated inputs so globs, transforms and rendering agree on ownership.
 export function preserveLiteralVars(test: VariableCase, inherited?: VariableCase): void {
   const origin = test.metadata?.__promptfoo;
+  const vars = test.vars as Record<string, VarValue> | undefined;
   const keys =
     !inherited && (origin?.remote || origin?.replayedVars)
-      ? Object.keys(test.vars ?? {})
-      : runtimeVarKeys(test.vars as Record<string, VarValue> | undefined);
+      ? Object.keys(vars ?? {})
+      : runtimeVarKeys(vars).filter((key) => {
+          // A plain session ID or label alone does not turn an operator's prompt
+          // function into a generated prompt. Explicit literal names still win.
+          const value = vars?.[key];
+          return (
+            !isRuntimeVar(key) ||
+            typeof value !== 'string' ||
+            !variableReferences(value).next().done
+          );
+        });
   if (inherited) {
     for (const key of getLiteralVarNames(inherited) ?? []) {
-      if (!Object.hasOwn(test.vars ?? {}, key)) {
+      if (!Object.prototype.hasOwnProperty.call(test.vars ?? {}, key)) {
         keys.push(key);
       }
     }
