@@ -1,6 +1,7 @@
 import { SingleBar } from 'cli-progress';
 import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest';
 import { synthesize } from '../../src/assertions/synthesis';
+import { AzureChatCompletionProvider } from '../../src/providers/azure/chat';
 import { getDefaultProviders } from '../../src/providers/defaults';
 import {
   mergeGoogleCompletionOptions,
@@ -310,8 +311,41 @@ describe('synthesize', () => {
     });
 
     const tools = [{ type: 'function' as const, function: { name: 'lookup' } }];
+    it.each(['OpenAI', 'Azure'])(
+      'omits %s Chat tool options for text-only conversion',
+      async (host) => {
+        for (const settings of [
+          { mcp: { enabled: true, servers: [] }, passthrough: { store: false } },
+          { tools, passthrough: { store: false, parallel_tool_calls: false } },
+        ]) {
+          const config = { apiKey: 'test-key', reasoning_effort: 'none' as const, ...settings };
+          const provider =
+            host === 'OpenAI'
+              ? new OpenAiChatCompletionProvider('gpt-6-sol', { config })
+              : new AzureChatCompletionProvider('writer', {
+                  config: { ...config, apiHost: 'models.example', modelName: 'gpt-6-sol' },
+                });
+          vi.mocked(loadApiProvider).mockResolvedValue(provider);
+          http.mockResolvedValueOnce(Response.json(createChatCompletion(questions)));
+          http.mockResolvedValueOnce(Response.json(createChatCompletion('None')));
+
+          await synthesize(options);
+          const [[generate], [convert]] = http.mock.calls.slice(-2);
+          expect(await generate.json()).toMatchObject(settings.passthrough);
+          const body = await convert.json();
+          expect(body).toMatchObject({ store: false });
+          expect(body).not.toHaveProperty('tools');
+          expect(body).not.toHaveProperty('tool_choice');
+          expect(body).not.toHaveProperty('parallel_tool_calls');
+        }
+      },
+    );
+
     it.each([
-      { first: 'none', config: { tools, passthrough: { tool_choice: 'none' } } },
+      {
+        first: 'none',
+        config: { tools, passthrough: { tool_choice: 'none', parallel_tool_calls: false } },
+      },
       {
         first: 'auto',
         config: { tool_choice: 'none' as const, passthrough: { tools, tool_choice: 'auto' } },
@@ -327,7 +361,11 @@ describe('synthesize', () => {
       await synthesize(options);
       const [[generate], [convert]] = http.mock.calls;
       expect(await generate.json()).toMatchObject({ tools, tool_choice: first });
-      expect(await convert.json()).toMatchObject({ tools, tool_choice: 'none' });
+      const body = await convert.json();
+      expect(body).toMatchObject({ tools, tool_choice: 'none' });
+      if (first === 'none') {
+        expect(body).toHaveProperty('parallel_tool_calls', false);
+      }
     });
   });
 

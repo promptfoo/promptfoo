@@ -4,6 +4,7 @@ import logger from '../logger';
 import { getDefaultProviders } from '../providers/defaults';
 import { HttpProvider } from '../providers/http';
 import { loadApiProvider } from '../providers/index';
+import { omitChatTools } from '../providers/mcp/chat';
 import { sampleArray, withGenerationProgress } from '../util/generation';
 import invariant from '../util/invariant';
 import { extractJsonObjects } from '../util/json';
@@ -636,7 +637,7 @@ async function generateAssertions(
     toolsDisabled(originalConfig?.passthrough?.tool_choice);
   // HTTP tools and choices are template variables. Preserve the configured
   // values so native request bodies (including Bedrock) remain valid.
-  const conversionConfig = {
+  const conversionConfig: Record<string, unknown> = {
     ...(providerModel instanceof HttpProvider
       ? {}
       : {
@@ -649,6 +650,7 @@ async function generateAssertions(
     ...questionConfig,
     maxTokens: 3000,
   };
+  omitChatTools(providerModel, conversionConfig, callsDenied);
   // Providers like SageMaker read maxTokens from the instance. Only change a locally loaded
   // provider, since the default grading provider is shared and accepts prompt overrides.
   if (provider !== undefined) {
