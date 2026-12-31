@@ -2628,8 +2628,16 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         } else if (reason === 'CONTENT_FILTERED') {
           reason = 'content_filter';
         }
-      } else if (model === BEDROCK_MODEL.COHERE_COMMAND_R && reason === 'COMPLETE') {
-        reason = 'stop';
+      } else if (
+        model === BEDROCK_MODEL.COHERE_COMMAND ||
+        model === BEDROCK_MODEL.COHERE_COMMAND_R
+      ) {
+        if (model === BEDROCK_MODEL.COHERE_COMMAND) {
+          reason = output.generations?.[0]?.finish_reason ?? reason;
+        }
+        if (reason === 'COMPLETE') {
+          reason = 'stop';
+        }
       }
       return {
         ...(ergo

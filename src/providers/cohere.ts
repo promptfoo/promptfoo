@@ -771,19 +771,26 @@ export class CohereChatCompletionProvider implements ApiProvider {
         numRequests: 1,
       };
 
+      const searchQueries = this.config.showSearchQueries
+        ? data.search_queries?.map((query) => query.text)
+        : undefined;
+      const documents = this.config.showDocuments ? data.documents : undefined;
       let output = data.text;
-      if (!binaryRubric && this.config.showSearchQueries && data.search_queries) {
-        output +=
-          '\n\nSearch Queries:\n' + data.search_queries.map((query) => query.text).join('\n');
+      if (!binaryRubric && searchQueries) {
+        output += '\n\nSearch Queries:\n' + searchQueries.join('\n');
       }
-      if (!binaryRubric && this.config.showDocuments && data.documents) {
-        output += '\n\nDocuments:\n' + data.documents.map((doc) => JSON.stringify(doc)).join('\n');
+      if (!binaryRubric && documents) {
+        output += '\n\nDocuments:\n' + documents.map((doc) => JSON.stringify(doc)).join('\n');
       }
       const finishReason = getChatFinishReason(data.finish_reason);
       return {
         cached,
         output,
         tokenUsage,
+        ...(binaryRubric &&
+          (searchQueries || documents) && {
+            metadata: { cohere: { searchQueries, documents } },
+          }),
         ...(finishReason && { finishReason }),
       };
     } catch (error) {

@@ -126,13 +126,36 @@ describe('Cohere chat', () => {
           providerResponse: { output: 'robin' },
         });
         if (finish_reason === 'COMPLETE') {
-          expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason: 'partial' });
+          expect(result).toMatchObject({
+            pass: type === 'not-llm-rubric',
+            reason: 'partial',
+            metadata: {
+              cohere: { documents: [{ title: 'Birds' }], searchQueries: ['robin'] },
+            },
+          });
         } else {
           expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
         }
       }
     },
   );
+
+  it('keeps unrequested v1 grounding out of binary grading metadata', async () => {
+    fetch.mockResolvedValueOnce(
+      Response.json({
+        ...v1,
+        documents: [{ title: 'private' }],
+        search_queries: [{ text: 'bird' }],
+      }),
+    );
+    const result = await chat({ showSearchQueries: true }, command).callApi('Search', {
+      prompt: { raw: 'Search', label: 'rubric' },
+      vars: {},
+      binaryRubric: true,
+    });
+    expect(result.metadata?.cohere).toEqual({ searchQueries: ['bird'] });
+    expect(result.output).toBe(v1.text);
+  });
 
   const diagnostic = 'private response fixture';
   async function callWithFinishReason(raw: unknown, model = commandPlus, withText = true) {

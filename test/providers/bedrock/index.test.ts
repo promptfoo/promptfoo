@@ -530,16 +530,10 @@ describe('Bedrock InvokeModel', () => {
   });
 
   it.each([
-    ['COMPLETE', 'stop'],
-    ['MAX_TOKENS', 'length'],
-  ])('normalizes Command R %s', async (finish_reason, finishReason) => {
-    expect(await invoke('cohere.command-r-v1:0', { text: 'Hi', finish_reason })).toMatchObject({
-      output: 'Hi',
-      finishReason,
-    });
-  });
-
-  it.each([
+    ['Command', 'COMPLETE', 'stop'],
+    ['Command', 'MAX_TOKENS', 'length'],
+    ['CommandR', 'COMPLETE', 'stop'],
+    ['CommandR', 'MAX_TOKENS', 'length'],
     ['Titan', 'LENGTH', 'length'],
     ['Titan', 'FINISHED', 'stop'],
     ['Titan', 'STOP_CRITERIA_MET', 'stop'],
@@ -553,6 +547,14 @@ describe('Bedrock InvokeModel', () => {
       useCache();
       const text = '{"pass":false,"reason":"partial"}';
       const models = {
+        Command: {
+          id: 'cohere.command-custom',
+          body: { generations: [{ text, finish_reason: reason }] },
+        },
+        CommandR: {
+          id: 'cohere.command-r-v1:0',
+          body: { text, finish_reason: reason },
+        },
         Titan: {
           id: opaqueArn,
           body: { results: [{ outputText: text, completionReason: reason }] },
