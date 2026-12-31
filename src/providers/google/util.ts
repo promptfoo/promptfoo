@@ -2501,7 +2501,7 @@ const JSON_SCHEMA_TYPE_MAP: Record<string, string> = {
 function resolveLocalSchemaRef(
   ref: string,
   root: Record<string, any>,
-): Record<string, any> | undefined {
+): Record<string, any> | boolean | undefined {
   if (!ref.startsWith('#/')) {
     return undefined;
   }
@@ -2520,7 +2520,61 @@ function resolveLocalSchemaRef(
     current = current[segment];
   }
 
+  if (typeof current === 'boolean') {
+    return current;
+  }
   return current && typeof current === 'object' && !Array.isArray(current) ? current : undefined;
+}
+
+function resolveRefOrThrow(
+  ref: string,
+  root: Record<string, any>,
+): Record<string, any> | true | undefined {
+  const resolved = resolveLocalSchemaRef(ref, root);
+  if (resolved === false) {
+    throw new Error(`Unsatisfiable schema: ${ref} resolves to false, which Gemini cannot express`);
+  }
+  return resolved;
+}
+
+function intersectSchemaTypes(resolvedValue: any, siblingValue: any): string | string[] {
+  const normalize = (value: any): string[] =>
+    (Array.isArray(value) ? value : [value])
+      .filter((type): type is string => typeof type === 'string')
+      .map((type) => type.toLowerCase());
+  const resolvedTypes = normalize(resolvedValue);
+  const siblingTypes = normalize(siblingValue);
+  if (resolvedTypes.length === 0 || siblingTypes.length === 0) {
+    return siblingValue;
+  }
+  const intersection = resolvedTypes.filter(
+    (type) =>
+      siblingTypes.includes(type) ||
+      (type === 'integer' && siblingTypes.includes('number')) ||
+      (type === 'number' && siblingTypes.includes('integer')),
+  );
+  const narrowed = intersection.map((type) =>
+    type === 'number' && (resolvedTypes.includes('integer') || siblingTypes.includes('integer'))
+      ? 'integer'
+      : type,
+  );
+  const unique = [...new Set(narrowed)];
+  if (unique.length === 0) {
+    throw new Error(
+      `Unsatisfiable schema: type ${resolvedTypes.join('|')} does not intersect ${siblingTypes.join('|')}`,
+    );
+  }
+  return unique.length === 1 ? unique[0] : unique;
+}
+
+function convertSchemaType(value: any): any {
+  if (typeof value === 'string') {
+    return JSON_SCHEMA_TYPE_MAP[value.toLowerCase()] || value.toUpperCase();
+  }
+  if (Array.isArray(value)) {
+    return value.map((type) => (typeof type === 'string' ? convertSchemaType(type) : type));
+  }
+  return value;
 }
 
 /**
@@ -2560,6 +2614,8 @@ function mergeSchemaKeyword(
   activeRefs: ReadonlySet<string>,
 ): any {
   switch (key) {
+    case 'type':
+      return intersectSchemaTypes(resolvedValue, siblingValue);
     case 'required':
     case 'propertyOrdering':
       return Array.isArray(resolvedValue) && Array.isArray(siblingValue)
@@ -2605,7 +2661,11 @@ function expandSchemaRef(
   activeRefs: ReadonlySet<string>,
 ): Record<string, any> {
   if (typeof schema.$ref === 'string' && !activeRefs.has(schema.$ref)) {
-    const resolved = resolveLocalSchemaRef(schema.$ref, root);
+    const resolved = resolveRefOrThrow(schema.$ref, root);
+    if (resolved === true) {
+      const { $ref: _ref, ...siblings } = schema;
+      return siblings;
+    }
     if (resolved) {
       const { $ref: _ref, ...siblings } = schema;
       return mergeReferencedSchema(resolved, siblings, root, new Set([...activeRefs, schema.$ref]));
@@ -2649,7 +2709,11 @@ function sanitizeSchemaForGeminiInternal(
   // through like an unresolvable reference: the $ref is dropped but any
   // supported sibling keywords (e.g. description) are kept.
   if (typeof schema.$ref === 'string' && !activeRefs.has(schema.$ref)) {
-    const resolved = resolveLocalSchemaRef(schema.$ref, root);
+    const resolved = resolveRefOrThrow(schema.$ref, root);
+    if (resolved === true) {
+      const { $ref: _ref, ...siblings } = schema;
+      return sanitizeSchemaForGeminiInternal(siblings, root, activeRefs);
+    }
     if (resolved) {
       const { $ref: _ref, ...siblings } = schema;
       const expandedRefs = new Set([...activeRefs, schema.$ref]);
@@ -2672,13 +2736,7 @@ function sanitizeSchemaForGeminiInternal(
     }
 
     if (key === 'type') {
-      // Convert type to uppercase for Gemini
-      if (typeof value === 'string') {
-        const lowerType = value.toLowerCase();
-        result[key] = JSON_SCHEMA_TYPE_MAP[lowerType] || value.toUpperCase();
-      } else {
-        result[key] = value;
-      }
+      result[key] = convertSchemaType(value);
     } else if (key === 'properties' && typeof value === 'object' && value !== null) {
       // Recursively sanitize each property schema
       result[key] = {};

@@ -879,6 +879,59 @@ describe('sanitizeSchemaForGemini local $ref handling', () => {
     });
   });
 
+  it('intersects integer and number types to integer', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: { count: { $ref: '#/$defs/Count', type: 'number' } },
+        $defs: { Count: { type: 'integer' } },
+      }),
+    ).toEqual({ type: 'OBJECT', properties: { count: { type: 'INTEGER' } } });
+  });
+
+  it('intersects type arrays', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: { value: { $ref: '#/$defs/Value', type: ['string', 'integer'] } },
+        $defs: { Value: { type: ['string', 'number'] } },
+      }),
+    ).toEqual({
+      type: 'OBJECT',
+      properties: { value: { type: ['STRING', 'INTEGER'] } },
+    });
+  });
+
+  it('throws on an empty type intersection', () => {
+    expect(() =>
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: { value: { $ref: '#/$defs/Value', type: 'string' } },
+        $defs: { Value: { type: 'integer' } },
+      }),
+    ).toThrow(/Unsatisfiable schema/);
+  });
+
+  it('throws when a reference resolves to false', () => {
+    expect(() =>
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: { value: { $ref: '#/$defs/Never' } },
+        $defs: { Never: false },
+      }),
+    ).toThrow(/resolves to false/);
+  });
+
+  it('keeps siblings when a reference resolves to true', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: { value: { $ref: '#/$defs/Anything', type: 'string' } },
+        $defs: { Anything: true },
+      }),
+    ).toEqual({ type: 'OBJECT', properties: { value: { type: 'STRING' } } });
+  });
+
   it('keeps supported siblings for unresolvable and external references', () => {
     expect(
       sanitizeSchemaForGemini({
