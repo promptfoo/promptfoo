@@ -163,3 +163,21 @@ it('does not borrow another row’s file permission after a beforeAll hook', asy
     'Hello Lee, welcome!',
   ]);
 });
+
+it.each([
+  ['sessionId', 'id'],
+  ['_tag', 'x'],
+])('allows dynamic prompt config with an ordinary %s', async (key, value) => {
+  const record = await evaluateSuite({
+    providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+    prompts: [
+      {
+        raw: 'source',
+        label: 'greet',
+        function: async () => ({ prompt: 'Hello {{name}}', config: { temperature: 0 } }),
+      },
+    ],
+    tests: [{ vars: { name: 'Ada', [key]: value } }],
+  });
+  expect((await record.toEvaluateSummary()).results[0].response?.output).toBe('Hello Ada');
+});
