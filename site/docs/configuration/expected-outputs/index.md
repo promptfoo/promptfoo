@@ -131,7 +131,7 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [icontains-any](/docs/configuration/expected-outputs/deterministic/#contains-any)                                  | output contains any of the listed substrings, case insensitive                  |
 | [icontains-all](/docs/configuration/expected-outputs/deterministic/#contains-all)                                  | output contains all list of substrings, case insensitive                        |
 | [is-json](/docs/configuration/expected-outputs/deterministic/#is-json)                                             | output is valid json (optional JSON schema, including boolean schemas)          |
-| [contains-json](/docs/configuration/expected-outputs/deterministic/#contains-json)                                 | output contains valid json (optional JSON schema, including boolean schemas)    |
+| [contains-json](/docs/configuration/expected-outputs/deterministic/#contains-json)                                 | JSON object in text or a whole array, with optional JSON schema validation      |
 | [contains-html](/docs/configuration/expected-outputs/deterministic/#contains-html)                                 | output has at least two HTML indicators, such as a common tag                   |
 | [is-html](/docs/configuration/expected-outputs/deterministic/#is-html)                                             | output is valid HTML                                                            |
 | [is-sql](/docs/configuration/expected-outputs/deterministic/#is-sql)                                               | output is a non-empty valid SQL statement (requires `node-sql-parser`)          |

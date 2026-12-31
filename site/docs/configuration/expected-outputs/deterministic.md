@@ -175,7 +175,11 @@ assert:
 
 ### Contains-JSON
 
-The `contains-json` assertion checks if the LLM output contains a valid JSON structure. Text in braces that isn't valid JSON, such as a `{name}` placeholder, a code block or an object with unquoted keys, doesn't count.
+The `contains-json` assertion checks if the LLM output contains a valid JSON structure. A JSON array counts when it fills the output or a single plain or `json` code fence. Arrays embedded in prose are ignored.
+
+Use `type: array` to validate the whole array or `type: object` to match an object inside it. The `required` keyword alone applies only to objects, so it allows an array even when no item has the required property.
+
+Text in braces that isn't valid JSON, such as a `{name}` placeholder, a code block or an object with unquoted keys, doesn't count.
 
 Example:
 
@@ -230,9 +234,9 @@ assert:
     value: file://./path/to/schema.json
 ```
 
-With a boolean schema, `value: true` matches any JSON object found in the output.
-For example, `[{"id": 1}]` contains a matching object, while `[1, 2]` and `null` do not.
-The schema `value: false` rejects every object.
+With a boolean schema, `value: true` matches any JSON object or whole array described above.
+For example, `[{"id": 1}]` and `[1, 2]` both match, while `null` does not.
+The schema `value: false` rejects both objects and arrays.
 
 See also: [`is-json`](#is-json)
 
