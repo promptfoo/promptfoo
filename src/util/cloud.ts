@@ -9,6 +9,7 @@ import { ProviderOptionsSchema } from '../validators/providers';
 import { fetchWithProxy } from './fetch/index';
 import invariant from './invariant';
 import { normalizeProviderRef } from './providerRef';
+import { looksLikeSecret } from './sanitizer';
 import { checkServerFeatureSupport } from './server';
 import { isUuid } from './uuid';
 
@@ -95,6 +96,9 @@ export async function getProviderFromCloud(
     throw new Error(
       `Could not fetch Provider ${id} from cloud. Cloud config is not enabled. Please run \`promptfoo auth login\` to login.`,
     );
+  }
+  if (cloudConfig.hasHostedLogin()) {
+    requireHostedId(id);
   }
   try {
     const response = await makeRequest(`providers/${id}`, 'GET');
@@ -681,6 +685,63 @@ function convertErrorsToReadableMessage(
   return errors.map((error) => `${error.type} ${error.id}: ${error.message}`).join(', ');
 }
 
+function requireHostedId(id: unknown) {
+  if (typeof id !== 'string' || !/^[\w-]+$/.test(id) || looksLikeSecret(id)) {
+    throw new ConfigPermissionError('Use a valid hosted provider, config or project ID.');
+  }
+}
+
+// The permission service looks up exact identifiers. Redacting or hashing a
+// command/URL would check a different target. Ask for a plain label instead.
+function hostedTargetName(name: string, explicitLabel = false) {
+  if (!explicitLabel && isCloudProvider(name)) {
+    requireHostedId(getCloudDatabaseId(name));
+    return name;
+  }
+  const plain = explicitLabel ? /^[\p{L}\p{N}_.: ()-]+$/u : /^[\w.:-]+$/;
+  if (
+    !plain.test(name) ||
+    /^(?:exec|file|env|python|golang|ruby):/i.test(name) ||
+    name.includes(' --') ||
+    looksLikeSecret(name) ||
+    name.split(/[: ]/).some(looksLikeSecret)
+  ) {
+    throw new ConfigPermissionError(
+      'Set a plain, non-sensitive provider label for hosted permission checks, or run promptfoo auth logout to work locally.',
+    );
+  }
+  return name;
+}
+
+// Sign-in also enables permission checks on unshared evals. Exclude all
+// execution settings and preserve the server's linked target / label / ID order.
+function hostedPermissionConfig({ providers, metadata, redteam }: Partial<UnifiedConfig>) {
+  for (const id of [metadata?.teamId, metadata?.configId]) {
+    if (id != null) {
+      requireHostedId(id);
+    }
+  }
+  return {
+    providers: (Array.isArray(providers) ? providers : [providers]).map((entry) => {
+      const ref = normalizeProviderRef(entry);
+      const id = 'loadProviderPath' in ref ? ref.loadProviderPath : ref.id;
+      const linked = 'loadOptions' in ref && ref.loadOptions.config?.linkedTargetId;
+      if (typeof linked === 'string' && linked) {
+        return {
+          id: isCloudProvider(id) ? hostedTargetName(id) : 'local',
+          config: { linkedTargetId: hostedTargetName(linked) },
+        };
+      }
+      return ref.label && !isCloudProvider(id)
+        ? { id: 'local', label: hostedTargetName(ref.label, true) }
+        : hostedTargetName(id);
+    }),
+    prompts: [], // Required by the server's UnifiedConfig schema.
+    metadata: metadata && { configId: metadata.configId, teamId: metadata.teamId },
+    redteam: redteam ? {} : undefined,
+  };
+}
+
 /**
  * Validates that the current user has necessary permissions for the given configuration.
  * Checks with PromptFoo Cloud to ensure providers and other resources can be accessed.
@@ -718,7 +779,7 @@ export async function checkCloudPermissions(config: Partial<UnifiedConfig>): Pro
     }
 
     const response = await makeRequest('permissions/check', 'POST', {
-      config: minimalConfig,
+      config: cloudConfig.hasHostedLogin() ? hostedPermissionConfig(config) : minimalConfig,
     });
 
     if (!response.ok) {

@@ -37,15 +37,7 @@ Provider config values take precedence over environment variables.
 
 ## Models
 
-| Model ID                     | Input               | Context window   |
-| ---------------------------- | ------------------- | ---------------- |
-| `abliterated-model-large-v2` | Text                | 1,000,000 tokens |
-| `abliterated-model-large`    | Text                | 1,000,000 tokens |
-| `abliterated-model`          | Text, images, video | 262,144 tokens   |
-
-Large V2 is based on GLM-5.3. Context windows include input and output tokens.
-See Abliteration's [model reference](https://docs.abliteration.ai/models)
-for current limits and capabilities.
+Check [Abliteration's model reference](https://docs.abliteration.ai/models) for supported inputs and limits. Use the exact ID returned for your API key by `GET /v1/models`. For example, `abliterated-model-large-v2` accepts text, and `abliterated-model-large-flash-v2` also accepts images. Check the Global region for Flash models.
 
 ## Basic Configuration
 
@@ -84,7 +76,7 @@ uses the API's default, `max`. Set `max_tokens` explicitly for reasoning
 workloads, as in the example above.
 
 Large V2 always reasons. `none` selects low effort and hides the trace.
-On `abliterated-model` and `abliterated-model-large`, `none` disables
+On `abliterated-model-large-flash-v2`, `none` disables
 reasoning. See the
 [reasoning guide](https://docs.abliteration.ai/capabilities/thinking) for the
 other accepted effort aliases and their model-specific behavior.
@@ -110,8 +102,7 @@ configuration as the [OpenAI provider](/docs/providers/openai/).
 
 ## Multimodal Example
 
-Use `abliterated-model` for images and video. Both large models accept text
-only. This image example disables reasoning with `none`.
+Use `abliterated-model-large-flash-v2` for image inputs when listed for your account. This image example disables reasoning with `none`.
 
 ```json title="prompt.json"
 [
@@ -136,7 +127,7 @@ prompts:
   - file://prompt.json
 
 providers:
-  - id: abliteration:abliterated-model
+  - id: abliteration:abliterated-model-large-flash-v2
     config:
       reasoning_effort: none
       temperature: 0.2
