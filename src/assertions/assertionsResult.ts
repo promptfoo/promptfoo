@@ -5012,7 +5012,7 @@ function retainedCopyEntryIndexes(
   const genuineSupportSlots = (
     identity: OccurrenceIdentity,
     cap: number,
-  ): { total: number; byOrigin: Map<GradingResult, number> } => {
+  ): { total: number; byOrigin: Map<GradingResult, number>; standalone: number } => {
     const { genuineContexts } = genuineAncestorsFor(identity);
     if (!childrenByContext) {
       childrenByContext = new Map();
@@ -5137,6 +5137,55 @@ function retainedCopyEntryIndexes(
         }
       }
     }
+    // Standalone support: genuine original entries standing
+    // in this list itself, as a detached original does when a
+    // scorer drops every originating group and keeps the
+    // original beside a flattened copy, and genuine original
+    // entries standing in a retained recorded aggregate list
+    // in this list, as that detached original does when the
+    // aggregate is re-aggregated and copies of both the
+    // original and its skipped copy are emitted beside it.
+    // An occurrence nested beneath a fresh wrapper is that
+    // wrapper's occurrence, not standalone support, and
+    // another copy is its own originating occurrence, so
+    // neither counts here: rootSlots is zero for both,
+    // because neither stands as a root entry of this list
+    // or of a retained recorded aggregate in it. The two
+    // terms cannot overlap: rootSlots(occurrence) counts
+    // root entries that are the occurrence itself, while
+    // the parent term counts root entries that are the
+    // aggregate holding it, and an original appearing in
+    // both places is two surviving observations.
+    let standalone = 0;
+    for (const occurrence of identityOccurrences) {
+      if (
+        genuineContexts.has(occurrence) &&
+        isGenuineIdentityOccurrence(occurrence) &&
+        !isCopyEntry(occurrence.resolved)
+      ) {
+        standalone += rootSlots(occurrence);
+        // Populate the recorded-owner index for this
+        // occurrence's parents before reading it below.
+        recordedGenuineOccurrence(occurrence);
+        for (const [parent, multiplicity] of parents.get(occurrence) ?? []) {
+          if (!genuineContexts.has(parent) || rootSlots(parent) === 0) {
+            continue;
+          }
+          const owner = recordedOwnerIndexes.get(parent.node);
+          if (!owner) {
+            continue;
+          }
+          const index = owner.positions.get(occurrence.node);
+          if (index !== undefined && !owner.recorded.has(index)) {
+            standalone += rootSlots(parent) * multiplicity;
+          }
+        }
+        if (standalone >= cap) {
+          standalone = cap;
+          break;
+        }
+      }
+    }
     const byOrigin = new Map<GradingResult, number>();
     for (const context of genuineContexts) {
       const slots = countUp(context) * countDown(context);
@@ -5152,7 +5201,7 @@ function retainedCopyEntryIndexes(
         byOrigin.set(origin, Math.min(cap, (byOrigin.get(origin) ?? 0) + slots));
       }
     }
-    return { total, byOrigin };
+    return { total, byOrigin, standalone };
   };
   // Copies settled redundant by genuine support when several
   // retained copies share one identity: each originating parent
@@ -5185,14 +5234,19 @@ function retainedCopyEntryIndexes(
       list.push(candidate);
     }
     let allocated = 0;
+    let externalAbsorbedByOrigin = 0;
     for (const [originParent, candidates] of byOrigin) {
+      const grossOriginSlots = Math.max(
+        slots.byOrigin.get(originParent) ?? 0,
+        ancestors.has(originParent) ? 1 : 0,
+      );
+      externalAbsorbedByOrigin += Math.min(
+        externalConsumedFor(identity, originParent),
+        grossOriginSlots,
+      );
       const originSlots = Math.min(
         candidates.length,
-        Math.max(
-          0,
-          Math.max(slots.byOrigin.get(originParent) ?? 0, ancestors.has(originParent) ? 1 : 0) -
-            externalConsumedFor(identity, originParent),
-        ),
+        Math.max(0, grossOriginSlots - externalConsumedFor(identity, originParent)),
       );
       candidates.sort(
         (a, b) =>
@@ -5202,6 +5256,32 @@ function retainedCopyEntryIndexes(
       );
       for (let rank = 0; rank < originSlots; rank++) {
         allocatedSkipped.add(candidates[rank].index);
+        allocated++;
+      }
+    }
+    // Standalone genuine support, such as a detached original
+    // the scorer kept after dropping every originating group,
+    // settles retained copies the origin-specific support did
+    // not: the detached original is one surviving observation,
+    // so one of the copies beside it is redundant. External
+    // settled copies that no origin-specific slot absorbed
+    // spend standalone support first.
+    const standaloneSlots = Math.max(
+      0,
+      slots.standalone - Math.max(0, externalConsumed - externalAbsorbedByOrigin),
+    );
+    if (standaloneSlots > 0) {
+      const remaining = [...byOrigin.values()]
+        .flat()
+        .filter((candidate) => !allocatedSkipped.has(candidate.index))
+        .sort(
+          (a, b) =>
+            b.originRank - a.originRank ||
+            b.originChildIndex - a.originChildIndex ||
+            b.index - a.index,
+        );
+      for (let rank = 0; rank < Math.min(standaloneSlots, remaining.length); rank++) {
+        allocatedSkipped.add(remaining[rank].index);
         allocated++;
       }
     }
@@ -5292,13 +5372,45 @@ function retainedCopyEntryIndexes(
           ? (() => {
               const support = genuineAncestorsFor(identity);
               const externalConsumed = externalConsumedFor(identity, originParent);
-              const genuineSlots = Math.max(
-                genuineSupportSlots(identity, externalConsumed + 1).byOrigin.get(originParent) ?? 0,
+              const slots = genuineSupportSlots(
+                identity,
+                externalConsumedFor(identity) + externalConsumed + 1,
+              );
+              // Support beneath the originating parent, plus
+              // standalone support such as a detached original
+              // kept after both originating groups were dropped.
+              // Support beneath a foreign originating group is
+              // that group's observation and counts for neither.
+              // Standalone support net of external settled
+              // copies no origin-specific slot absorbed, the
+              // same netting the multi-candidate allocation
+              // applies: a foreign origin's settled copy can
+              // spend the detached original, and it must not
+              // settle this copy a second time.
+              let externalAbsorbedByOrigin = 0;
+              for (const [origin, originSlots] of slots.byOrigin) {
+                externalAbsorbedByOrigin += Math.min(
+                  externalConsumedFor(identity, origin),
+                  originSlots,
+                );
+              }
+              const standaloneNet = Math.max(
+                0,
+                slots.standalone -
+                  Math.max(0, externalConsumedFor(identity) - externalAbsorbedByOrigin),
+              );
+              const originSlots = Math.max(
+                slots.byOrigin.get(originParent) ?? 0,
                 support.ancestors.has(originParent) ? 1 : 0,
               );
+              const genuineSlots = originSlots + standaloneNet;
               return {
                 candidateRoots: support.candidateRoots,
-                hasGenuineRoot: genuineSlots > externalConsumed,
+                // standaloneNet already charges external
+                // consumption no origin slot absorbed, so
+                // only the part this origin's slots absorbed
+                // is charged again here.
+                hasGenuineRoot: genuineSlots > Math.min(externalConsumed, originSlots),
               };
             })()
           : (() => {
