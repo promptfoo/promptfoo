@@ -1,4 +1,5 @@
 // Keep .js specifiers so Node can resolve the emitted ESM declarations and runtime imports.
+export * from './agentOutcomes.js';
 export * from './api/common.js';
 export * from './api/user.js';
 export * from './blobs.js';
@@ -45,6 +46,9 @@ export {
   AzureSharedConfigInputJsonSchema,
   AzureSharedConfigInputSchema,
 } from './providerConfig/azure.js';
+export * from './providerConfig/bedrock.js';
+export * from './providerConfig/customCode.js';
+export * from './providerConfig/google.js';
 export {
   type HttpProviderConfigInput,
   HttpProviderConfigInputJsonSchema,
@@ -55,6 +59,21 @@ export {
   HttpAuthInputJsonSchema,
   HttpAuthInputSchema,
 } from './providerConfig/httpAuth.js';
+export { getHttpSignatureType } from './providerConfig/httpSignature.js';
+export {
+  type LiteLLMChatConfigInput,
+  LiteLLMChatConfigInputJsonSchema,
+  LiteLLMChatConfigInputSchema,
+  type LiteLLMCompletionConfigInput,
+  LiteLLMCompletionConfigInputJsonSchema,
+  LiteLLMCompletionConfigInputSchema,
+  type LiteLLMEmbeddingConfigInput,
+  LiteLLMEmbeddingConfigInputJsonSchema,
+  LiteLLMEmbeddingConfigInputSchema,
+  type LiteLLMProviderOptionsInput,
+  LiteLLMProviderOptionsInputJsonSchema,
+  LiteLLMProviderOptionsInputSchema,
+} from './providerConfig/litellm.js';
 export {
   type McpClientConfigInput,
   McpClientConfigInputJsonSchema,
@@ -90,6 +109,19 @@ export {
   OpenAiSharedConfigInputJsonSchema,
   OpenAiSharedConfigInputSchema,
 } from './providerConfig/openai.js';
+export {
+  type VertexResponsesConfigInput,
+  VertexResponsesConfigInputJsonSchema,
+  VertexResponsesConfigInputSchema,
+  type VertexResponsesProviderOptionsInput,
+  VertexResponsesProviderOptionsInputJsonSchema,
+  VertexResponsesProviderOptionsInputSchema,
+} from './providerConfig/vertexResponses.js';
+export {
+  getVertexResponsesModel,
+  vertexResponsesModelError,
+} from './providerConfig/vertexResponsesModel.js';
+export * from './providerConfig/websocket.js';
 export * from './providers.js';
 export * from './shared.js';
 export * from './transform.js';

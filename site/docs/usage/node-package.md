@@ -16,8 +16,7 @@ npm install promptfoo
 
 :::note
 
-promptfoo requires Node.js `22.22.0` or newer. Node.js 24 LTS is recommended. See the
-[runtime support guide](/docs/installation#nodejs-runtime-support).
+Use a [supported Node.js version](/docs/installation#nodejs-runtime-support). We recommend the latest Node.js 24 LTS release.
 
 :::
 
@@ -56,13 +55,16 @@ You can load providers using the `loadApiProvider` function:
 import { loadApiProvider } from 'promptfoo';
 
 // Load a provider with default options
-const provider = await loadApiProvider('openai:o3-mini');
+const provider = await loadApiProvider('openai:gpt-5.4-mini');
 
-// Load a provider with custom options
-const providerWithOptions = await loadApiProvider('azure:chat:test', {
+// Set AZURE_OPENAI_API_KEY and use your Azure resource and deployment names.
+const providerWithOptions = await loadApiProvider('azure:responses:my-deployment', {
   options: {
-    apiHost: 'test-host',
-    apiKey: 'test-key',
+    config: {
+      apiBaseUrl: 'https://my-resource.openai.azure.com/openai/v1',
+      store: false,
+      omitDefaults: true,
+    },
   },
 });
 ```
@@ -153,7 +155,7 @@ import promptfoo from 'promptfoo';
 
 const evalRecord = await promptfoo.evaluate({
   prompts: ['What tools did you use to answer: {{question}}'],
-  providers: ['openai:gpt-5-mini'],
+  providers: ['openai:gpt-5.4-mini'],
   tests: [
     {
       vars: { question: 'What is 2+2?' },
@@ -203,7 +205,7 @@ import promptfoo from 'promptfoo';
 const evalRecord = await promptfoo.evaluate(
   {
     prompts: ['Rephrase this in French: {{body}}', 'Rephrase this like a pirate: {{body}}'],
-    providers: ['openai:gpt-5-mini'],
+    providers: ['openai:gpt-5.4-mini'],
     tests: [
       {
         vars: {
@@ -243,7 +245,7 @@ import promptfoo from 'promptfoo';
       },
     ],
     providers: [
-      'openai:gpt-5-mini',
+      'openai:gpt-5.4-mini',
       (prompt, context) => {
         // Call LLM here...
         console.log(`Prompt: ${prompt}, vars: ${JSON.stringify(context.vars)}`);
@@ -339,7 +341,7 @@ To get a shareable URL, set `sharing: true` along with `writeLatestResults: true
 ```js
 const evalRecord = await promptfoo.evaluate({
   prompts: ['Your prompt here'],
-  providers: ['openai:gpt-5-mini'],
+  providers: ['openai:gpt-5.4-mini'],
   tests: [{ vars: { input: 'test' } }],
   writeLatestResults: true,
   sharing: true,

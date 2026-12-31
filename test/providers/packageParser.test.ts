@@ -1,213 +1,97 @@
-import path from 'path';
+import { mkdir, mkdtemp, realpath, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { importModule, resolvePackageEntryPoint } from '../../src/esm';
-import {
-  isPackagePath,
-  loadFromPackage,
-  parsePackageProvider,
-} from '../../src/providers/packageParser';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { loadApiProvider } from '../../src/providers';
+import { isPackagePath, loadFromPackage } from '../../src/providers/packageParser';
+import { removeTempDir } from '../util/utils';
 
-import type { ProviderOptions } from '../../src/types/providers';
+let basePath: string;
+let entry: string;
 
-vi.mock('../../src/esm', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-    importModule: vi.fn(async (_modulePath: string, functionName?: string) => {
-      const mockModule = {
-        default: vi.fn((data) => data.defaultField),
-        parseResponse: vi.fn((data) => data.specificField),
-      };
-      if (functionName) {
-        return mockModule[functionName as keyof typeof mockModule];
-      }
-      return mockModule;
+beforeAll(async () => {
+  basePath = await mkdtemp(path.join(await realpath(tmpdir()), 'promptfoo-package-provider-'));
+  const directory = path.join(basePath, 'node_modules', '@fixture', 'providers');
+  entry = path.join(directory, 'providers.mjs');
+  await mkdir(directory, { recursive: true });
+  await writeFile(
+    path.join(directory, 'package.json'),
+    JSON.stringify({
+      name: '@fixture/providers',
+      main: './broken.mjs',
+      exports: {
+        '.': { import: './providers.mjs' },
+        './dual': { import: './providers.mjs', require: './broken.mjs' },
+        './require-only': { require: './providers.mjs' },
+        './broken': { default: './broken.mjs' },
+      },
     }),
-    resolvePackageEntryPoint: vi.fn(),
-  };
+  );
+  await writeFile(
+    entry,
+    `
+    class Provider {
+      constructor({ config }) { this.prefix = config.prefix; }
+      id() { return 'fixture'; }
+      async callApi(text) { return { output: this.prefix + text }; }
+    }
+    export const nested = { Provider };
+  `,
+  );
+  await writeFile(path.join(directory, 'broken.mjs'), 'throw new Error("bad initialization");');
+  const flags = path.join(basePath, 'node_modules', 'legacy-flags');
+  await mkdir(flags);
+  await writeFile(path.join(flags, 'package.json'), '{"main":"./flags.cjs"}');
+  await writeFile(path.join(flags, 'flags.cjs'), 'exports.enabled = false;');
 });
 
-describe('isPackagePath', () => {
-  it('should return true for package paths', () => {
-    expect(isPackagePath('package:packageName:exportedClassOrFunction')).toBe(true);
-  });
+afterAll(() => removeTempDir(basePath));
 
-  it.each([
-    'notAPackagePath',
-    'output === "Expected output"',
-    'output.length * 10',
-    'output.length < 1',
-  ])('should return false for non-package path %s', (value) => {
-    expect(isPackagePath(value)).toBe(false);
-  });
+it('recognizes a package reference at the start of a string', () => {
+  expect(isPackagePath('package:@fixture/providers:enabled')).toBe(true);
+  expect(isPackagePath('output === "package:name:field"')).toBe(false);
+  expect(isPackagePath(null)).toBe(false);
 });
 
-describe('loadFromPackage', () => {
-  const mockBasePath = '/mock/base/path';
-  const mockPackageName = 'testpackage';
-  const mockFunctionName = 'getVariable';
-  const mockProviderPath = `package:${mockPackageName}:${mockFunctionName}`;
+it.each(['', '/dual', '/require-only'])(
+  'runs a nested constructor from @fixture/providers%s under the suite base path',
+  async (subpath) => {
+    const provider = await loadApiProvider(`package:@fixture/providers${subpath}:nested.Provider`, {
+      basePath,
+      options: { config: { prefix: 'configured ' } },
+    });
+    await expect(provider.callApi('input')).resolves.toMatchObject({ output: 'configured input' });
+  },
+);
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('should successfully parse a valid package', async () => {
-    const mockFunction = vi.fn();
-
-    const mockPackagePath = path.join(mockBasePath, 'node_modules', mockPackageName, 'index.js');
-    vi.mocked(resolvePackageEntryPoint).mockReturnValue(mockPackagePath);
-    vi.mocked(importModule).mockResolvedValue({ getVariable: mockFunction });
-
-    const result = await loadFromPackage(mockProviderPath, mockBasePath);
-
-    expect(result).toBe(mockFunction);
-    result('test');
-    expect(mockFunction).toHaveBeenCalledWith('test');
-    expect(importModule).toHaveBeenCalledWith(mockPackagePath);
-  });
-
-  it('should distinguish missing exports from falsy exported values', async () => {
-    const mockPackagePath = path.join(mockBasePath, 'node_modules', mockPackageName, 'index.js');
-    vi.mocked(resolvePackageEntryPoint).mockReturnValue(mockPackagePath);
-    vi.mocked(importModule).mockResolvedValue({ getVariable: false });
-
-    await expect(loadFromPackage(mockProviderPath, mockBasePath)).resolves.toBe(false);
-  });
-
-  it('should throw an error for invalid provider format', async () => {
-    await expect(loadFromPackage('invalid:format', mockBasePath)).rejects.toThrow(
-      'Invalid package format: invalid:format. Expected format: package:packageName:exportedClassOrFunction',
-    );
-  });
-
-  it('should throw an error if package is not found', async () => {
-    vi.mocked(resolvePackageEntryPoint).mockReturnValue(null);
-
-    await expect(loadFromPackage(mockProviderPath, mockBasePath)).rejects.toThrow(
-      `Package not found: ${mockPackageName}. Make sure it's installed in ${mockBasePath}`,
-    );
-  });
-
-  it('should handle nested provider names', async () => {
-    const mockModule = {
-      nested: {
-        getVariable: vi.fn(),
-      },
-    };
-
-    const mockPackagePath = path.join(mockBasePath, 'node_modules', mockPackageName, 'index.js');
-    vi.mocked(resolvePackageEntryPoint).mockReturnValue(mockPackagePath);
-    vi.mocked(importModule).mockResolvedValue(mockModule);
-
-    const result = await loadFromPackage(
-      `package:${mockPackageName}:nested.getVariable`,
-      mockBasePath,
-    );
-
-    expect(result).toBe(mockModule.nested.getVariable);
-    result('test input');
-    expect(mockModule.nested.getVariable).toHaveBeenCalledWith('test input');
-  });
-
-  it('should throw an error if entity is not found in module', async () => {
-    const mockPackagePath = path.join(mockBasePath, 'node_modules', mockPackageName, 'index.js');
-    vi.mocked(resolvePackageEntryPoint).mockReturnValue(mockPackagePath);
-    vi.mocked(importModule).mockResolvedValue({ someOtherExport: vi.fn() });
-
-    await expect(loadFromPackage(mockProviderPath, mockBasePath)).rejects.toThrow(
-      `Could not find entity: ${mockFunctionName} in module: ${mockPackagePath}`,
-    );
-  });
+it('loads a false export via CommonJS main and diagnoses it when requested as a provider', async () => {
+  const ref = 'package:legacy-flags:enabled';
+  await expect(loadFromPackage(ref, basePath)).resolves.toBe(false);
+  await expect(loadApiProvider(ref, { basePath })).rejects.toThrow(
+    ref + ' must export a provider constructor. Received: boolean',
+  );
 });
 
-describe('parsePackageProvider', () => {
-  const mockBasePath = '/mock/base/path';
-  const mockPackageName = 'testpackage';
-  const mockProviderName = 'Provider';
-  const mockProviderPath = `package:${mockPackageName}:${mockProviderName}`;
-  const mockOptions: ProviderOptions = { config: {} };
+it.each([
+  [
+    'package:@fixture/providers',
+    /Invalid package format: package:@fixture\/providers.*Expected format/,
+  ],
+  ['package::Provider', /Invalid package format: package::Provider/],
+  [
+    'package:@fixture/providers/broken:Provider',
+    /Failed to import module: @fixture\/providers\/broken.*bad initialization/,
+  ],
+])('diagnoses %s', async (ref, error) => {
+  await expect(loadApiProvider(String(ref), { basePath })).rejects.toThrow(error);
+});
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('should successfully parse a valid package provider', async () => {
-    const mockProvider = class {
-      options: any;
-      constructor(options: any) {
-        this.options = options;
-      }
-    };
-
-    const mockPackagePath = path.join(mockBasePath, 'node_modules', mockPackageName, 'index.js');
-    vi.mocked(resolvePackageEntryPoint).mockReturnValue(mockPackagePath);
-    vi.mocked(importModule).mockResolvedValue({ Provider: mockProvider });
-
-    const result = await parsePackageProvider(mockProviderPath, mockBasePath, mockOptions);
-
-    expect(result).toBeInstanceOf(mockProvider);
-    expect(importModule).toHaveBeenCalledWith(mockPackagePath);
-  });
-
-  it('should throw an error for invalid provider format', async () => {
-    await expect(parsePackageProvider('invalid:format', mockBasePath, mockOptions)).rejects.toThrow(
-      'Invalid package format: invalid:format. Expected format: package:packageName:exportedClassOrFunction',
-    );
-  });
-
-  it('should throw an error if package is not found', async () => {
-    vi.mocked(resolvePackageEntryPoint).mockReturnValue(null);
-
-    await expect(parsePackageProvider(mockProviderPath, mockBasePath, mockOptions)).rejects.toThrow(
-      `Package not found: ${mockPackageName}. Make sure it's installed in ${mockBasePath}`,
-    );
-  });
-
-  it('should throw a clear error if provider export is not constructable', async () => {
-    const mockPackagePath = path.join(mockBasePath, 'node_modules', mockPackageName, 'index.js');
-    vi.mocked(resolvePackageEntryPoint).mockReturnValue(mockPackagePath);
-    vi.mocked(importModule).mockResolvedValue({ Provider: false });
-
-    await expect(parsePackageProvider(mockProviderPath, mockBasePath, mockOptions)).rejects.toThrow(
-      `Provider malformed: ${mockProviderPath} must export a provider constructor. Received: boolean`,
-    );
-  });
-
-  it('should handle nested provider names', async () => {
-    const mockModule = {
-      nested: {
-        Provider: class {
-          options: ProviderOptions;
-          constructor(options: any) {
-            this.options = options;
-          }
-        },
-      },
-    };
-
-    const mockPackagePath = path.join(mockBasePath, 'node_modules', mockPackageName, 'index.js');
-    vi.mocked(resolvePackageEntryPoint).mockReturnValue(mockPackagePath);
-    vi.mocked(importModule).mockResolvedValue(mockModule);
-
-    const result = await parsePackageProvider(
-      `package:${mockPackageName}:nested.Provider`,
-      mockBasePath,
-      mockOptions,
-    );
-
-    expect(result).toBeInstanceOf(mockModule.nested.Provider);
-  });
-
-  it('should pass options to the provider constructor', async () => {
-    const MockProvider = vi.fn();
-
-    const mockPackagePath = path.join(mockBasePath, 'node_modules', mockPackageName, 'index.js');
-    vi.mocked(resolvePackageEntryPoint).mockReturnValue(mockPackagePath);
-    vi.mocked(importModule).mockResolvedValue({ Provider: MockProvider });
-
-    await parsePackageProvider(mockProviderPath, mockBasePath, mockOptions);
-
-    expect(MockProvider).toHaveBeenCalledWith(mockOptions);
-  });
+it('identifies the missing installation or the missing export in an installed package', async () => {
+  await expect(loadApiProvider('package:@fixture/missing:Provider', { basePath })).rejects.toThrow(
+    "Package not found: @fixture/missing. Make sure it's installed in " + basePath,
+  );
+  await expect(
+    loadApiProvider('package:@fixture/providers:nested.Missing', { basePath }),
+  ).rejects.toThrow('Could not find entity: nested.Missing in module: ' + entry);
 });

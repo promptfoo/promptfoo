@@ -1,12 +1,12 @@
 ---
 sidebar_position: 51
 sidebar_label: Python
-description: Write Python assertions to grade LLM outputs using custom logic, external APIs, or Python libraries. Return pass/fail results and scores from eval scripts.
+description: Write trusted inline or file-based Python assertions that return a verdict, numeric score, or structured grading result, and understand the execution boundary.
 ---
 
 # Python assertions
 
-The `python` assertion allows you to provide a custom Python function to validate the LLM output.
+Use `python` to grade an output with trusted Python code. Assertions run with the local Python process's privileges and can read files, use credentials, or make network requests. `--safe-mode` does not sandbox Python assertions.
 
 :::tip Python Overview
 
@@ -14,7 +14,7 @@ For an overview of all Python integrations (providers, assertions, test generato
 
 :::
 
-A variable named `output` is injected into the context. The function should return `true` if the output passes the assertion, and `false` otherwise. If the function returns a number, it will be treated as a score.
+Inline code receives `output` and `context`. Return a Python `True` or `False` verdict, a numeric score, or a structured grading result. A numeric score passes when it meets `threshold`; without a threshold, any positive number passes.
 
 Example:
 
@@ -24,17 +24,18 @@ assert:
     value: output[5:10] == 'Hello'
 ```
 
-You may also return a number, which will be treated as a score:
+Set a threshold when returning a numeric score:
 
 ```yaml
 assert:
   - type: python
-    value: math.log10(len(output)) * 10
+    value: min(len(output) / 100, 1)
+    threshold: 0.8
 ```
 
 ## Multiline functions
 
-Python assertions support multiline strings:
+Use a YAML block scalar for a single expression or a function body. A trailing newline after a single expression is fine. When the body contains several statements, use `return` to provide the verdict.
 
 ```yaml
 assert:
@@ -146,14 +147,11 @@ from typing import Any, Dict, TypedDict, Union
 
 # Default function name
 def get_assert(output: str, context) -> Union[bool, float, Dict[str, Any]]:
-    print('Prompt:', context['prompt'])
-    print('Vars', context['vars']['topic'])
-
-    # This return is an example GradingResult dict
+    # Return only the information needed to explain the grade.
     return {
-      'pass': True,
-      'score': 0.6,
-      'reason': 'Looks good to me',
+      'pass': len(output) > 10,
+      'score': float(len(output) > 10),
+      'reason': 'Checked output length',
     }
 
 # Custom function name
@@ -225,20 +223,21 @@ Python snake_case fields are automatically mapped to camelCase:
 
 ## Using trace data
 
-When [tracing is enabled](/docs/tracing/), OpenTelemetry trace data is available in the `context.trace` object. This allows you to write assertions based on the execution flow:
+When [tracing is enabled](/docs/tracing/), OpenTelemetry trace data is available in the optional `context["trace"]` dictionary. This allows you to write assertions based on the execution flow:
 
 ```py
-def get_assert(output: str, context) -> Union[bool, float, Dict[str, Any]]:
+def get_assert(output, context):
     # Check if trace data is available
-    if not hasattr(context, 'trace') or context.trace is None:
+    trace = context.get('trace')
+    if trace is None:
         # Tracing not enabled, skip trace-based checks
         return True
 
     # Access trace spans
-    spans = context.trace['spans']
+    spans = trace['spans']
 
-    # Example: Check for errors in any span
-    error_spans = [s for s in spans if s.get('statusCode', 0) >= 400]
+    # OpenTelemetry span status: 0 = UNSET, 1 = OK, 2 = ERROR
+    error_spans = [s for s in spans if s.get('statusCode') == 2]
     if error_spans:
         return {
             'pass': False,
@@ -247,8 +246,9 @@ def get_assert(output: str, context) -> Union[bool, float, Dict[str, Any]]:
         }
 
     # Example: Calculate total trace duration
-    if spans:
-        duration = max(s.get('endTime', 0) for s in spans) - min(s['startTime'] for s in spans)
+    end_times = [s['endTime'] for s in spans if s.get('endTime') is not None]
+    if end_times:
+        duration = max(end_times) - min(s['startTime'] for s in spans)
         if duration > 5000:  # 5 seconds
             return {
                 'pass': False,
@@ -278,14 +278,17 @@ tests:
       - type: python
         value: |
           # Ensure retrieval happened before response generation
-          if context.trace:
-              spans = context.trace['spans']
-              retrieval_span = next((s for s in spans if 'retrieval' in s['name']), None)
-              generation_span = next((s for s in spans if 'generation' in s['name']), None)
-              
-              if retrieval_span and generation_span:
-                  return retrieval_span['startTime'] < generation_span['startTime']
-          return True
+          trace = context.get('trace')
+          if trace is None:
+              return True
+
+          spans = trace['spans']
+          retrieval_span = next((s for s in spans if 'retrieval' in s['name']), None)
+          generation_span = next((s for s in spans if 'generation' in s['name']), None)
+
+          if retrieval_span is None or generation_span is None:
+              return False
+          return retrieval_span['startTime'] < generation_span['startTime']
 ```
 
 ## Overriding the Python binary
@@ -298,7 +301,7 @@ To override the Python binary, set the `PROMPTFOO_PYTHON` environment variable. 
 
 ## Negation
 
-Use `not-python` to invert the final pass/fail result while preserving the returned score. Numeric scores are still compared against `threshold` before the result is inverted:
+Use `not-python` to invert the final pass/fail result while preserving the returned score. Numeric scores are still compared against `threshold` before the result is inverted. If the script returns a `{pass, score, reason}` object, a custom `reason` is kept when inversion turns a pass into a fail (empty reasons and the default `Assertion passed` text fall back to `Python code returned true`).
 
 ```yaml
 assert:

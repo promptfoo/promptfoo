@@ -13,7 +13,8 @@ import {
   cosineSimilarity,
   dotProduct,
   euclideanDistance,
-  fail,
+  graderFail,
+  isValidEmbedding,
   normalizeMatcherTokenUsage,
 } from './shared';
 
@@ -44,7 +45,7 @@ function calculateSimilarityScore(
       // apply distance semantics when building the final grading result.
       return euclideanDistance(expectedEmbedding, outputEmbedding);
     default:
-      return fail(`Unsupported metric: ${metric}`, tokensUsed);
+      return graderFail(`Unsupported metric: ${metric}`, tokensUsed);
   }
 }
 
@@ -56,53 +57,26 @@ function buildSimilarityResult(
   tokensUsed: TokenUsage,
 ): Omit<GradingResult, 'assertion'> {
   if (!Number.isFinite(similarity)) {
-    return fail(`Invalid similarity score: ${similarity}`, tokensUsed);
+    return graderFail(`Invalid similarity score: ${similarity}`, tokensUsed);
   }
 
-  if (metric === 'euclidean') {
-    // For distance metrics: lower is better, threshold is maximum distance
-    const distance = similarity;
-    const pass = inverse
-      ? distance >= threshold - Number.EPSILON
-      : distance <= threshold + Number.EPSILON;
-    // Convert distance to a 0-1 score: score = 1 / (1 + distance)
-    const normalizedScore = 1 / (1 + distance);
-    const score = inverse ? 1 - normalizedScore : normalizedScore;
-    const belowThresholdReason = `Distance ${distance.toFixed(2)} is less than or equal to threshold ${threshold}`;
-    const aboveThresholdReason = `Distance ${distance.toFixed(2)} is greater than threshold ${threshold}`;
-
-    return {
-      pass,
-      score,
-      reason: pass
-        ? inverse
-          ? aboveThresholdReason
-          : belowThresholdReason
-        : inverse
-          ? belowThresholdReason
-          : aboveThresholdReason,
-      tokensUsed,
-    };
-  }
-
-  // For similarity metrics: higher is better, threshold is minimum similarity
-  const pass = inverse
+  const isDistance = metric === 'euclidean';
+  const matched = isDistance
     ? similarity <= threshold + Number.EPSILON
     : similarity >= threshold - Number.EPSILON;
-  const score = inverse ? 1 - similarity : similarity;
-  const greaterThanReason = `Similarity ${similarity.toFixed(2)} is greater than or equal to threshold ${threshold}`;
-  const lessThanReason = `Similarity ${similarity.toFixed(2)} is less than threshold ${threshold}`;
+  const score = isDistance ? 1 / (1 + similarity) : similarity;
+  const comparison = isDistance
+    ? matched
+      ? 'less than or equal to'
+      : 'greater than'
+    : matched
+      ? 'greater than or equal to'
+      : 'less than';
 
   return {
-    pass,
-    score,
-    reason: pass
-      ? inverse
-        ? lessThanReason
-        : greaterThanReason
-      : inverse
-        ? greaterThanReason
-        : lessThanReason,
+    pass: matched !== inverse,
+    score: inverse ? 1 - score : score,
+    reason: `${isDistance ? 'Distance' : 'Similarity'} ${similarity.toFixed(2)} is ${comparison} threshold ${threshold}`,
     tokensUsed,
   };
 }
@@ -124,13 +98,13 @@ async function calculateProviderSimilarity(
     );
     accumulateTokenUsage(tokensUsed, similarityResp.tokenUsage);
     if (similarityResp.error) {
-      return fail(similarityResp.error, tokensUsed);
+      return graderFail(similarityResp.error, tokensUsed);
     }
     if (similarityResp.similarity == null) {
-      return fail('Unknown error fetching similarity', tokensUsed);
+      return graderFail('Unknown error fetching similarity', tokensUsed);
     }
     if (!Number.isFinite(similarityResp.similarity)) {
-      return fail(`Invalid similarity score: ${similarityResp.similarity}`, tokensUsed);
+      return graderFail(`Invalid similarity score: ${similarityResp.similarity}`, tokensUsed);
     }
     return similarityResp.similarity;
   }
@@ -139,7 +113,7 @@ async function calculateProviderSimilarity(
     'callEmbeddingApi' in finalProvider ? finalProvider.callEmbeddingApi : undefined;
   if (typeof callEmbeddingApi !== 'function') {
     if ('callSimilarityApi' in finalProvider) {
-      return fail(
+      return graderFail(
         `Provider ${finalProvider.id()} only supports cosine similarity via callSimilarityApi`,
         tokensUsed,
       );
@@ -162,20 +136,28 @@ async function calculateProviderSimilarity(
     ),
   ]);
 
-  const mergedUsage = normalizeMatcherTokenUsage(undefined);
-  accumulateTokenUsage(mergedUsage, expectedEmbedding.tokenUsage);
-  accumulateTokenUsage(mergedUsage, outputEmbedding.tokenUsage);
-  accumulateTokenUsage(tokensUsed, mergedUsage);
+  accumulateTokenUsage(tokensUsed, expectedEmbedding.tokenUsage);
+  accumulateTokenUsage(tokensUsed, outputEmbedding.tokenUsage);
 
   if (expectedEmbedding.error || outputEmbedding.error) {
-    return fail(
+    return graderFail(
       expectedEmbedding.error || outputEmbedding.error || 'Unknown error fetching embeddings',
       tokensUsed,
     );
   }
 
   if (!expectedEmbedding.embedding || !outputEmbedding.embedding) {
-    return fail('Embedding not found', tokensUsed);
+    return graderFail('Embedding not found', tokensUsed);
+  }
+
+  if (
+    !isValidEmbedding(expectedEmbedding.embedding) ||
+    !isValidEmbedding(outputEmbedding.embedding, expectedEmbedding.embedding.length)
+  ) {
+    return graderFail(
+      'Invalid embedding: expected a non-empty vector of finite numbers',
+      tokensUsed,
+    );
   }
 
   return calculateSimilarityScore(
@@ -210,11 +192,11 @@ export async function matchesSimilarity(
         ...getRemoteGradingContext(),
       });
     } catch (error) {
-      return fail(`Could not perform remote grading: ${error}`);
+      return graderFail(`Could not perform remote grading: ${error}`);
     }
   }
 
-  const defaults = await getDefaultProviders();
+  const defaults = await getDefaultProviders(undefined, { needsEmbeddings: true });
   const finalProvider = (await getAndCheckProvider(
     'embedding',
     grading?.provider,
