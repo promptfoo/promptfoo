@@ -390,15 +390,24 @@ function appendMediaToContent(
   content: unknown,
   mediaParts: MultimodalPromptPart[],
   format: MultimodalPromptFormat,
-): MultimodalPromptPart[] {
+  binary = false,
+): unknown[] {
   if (Array.isArray(content)) {
-    const normalizedContent =
-      format === 'responses'
-        ? content.map(toResponsesContentPart)
-        : format === 'google'
-          ? content.map(toGoogleContentPart)
-          : content;
-    return [...normalizedContent, ...mediaParts] as MultimodalPromptPart[];
+    const normalizedContent = content.map((part) => {
+      if (format === 'responses') {
+        return binary && (part?.type === 'input_file' || part?.type === 'input_image')
+          ? part
+          : toResponsesContentPart(part);
+      }
+      if (format === 'google') {
+        return binary &&
+          (part?.fileData || part?.file_data || (typeof part?.text === 'string' && !part.type))
+          ? part
+          : toGoogleContentPart(part);
+      }
+      return part;
+    });
+    return [...normalizedContent, ...mediaParts];
   }
 
   if (typeof content === 'string') {
@@ -670,27 +679,32 @@ function parseStructuredPrompt(renderedPrompt: string): unknown {
   return undefined;
 }
 
+function lastUserMessage(messages: ChatMessageLike[]): ChatMessageLike | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user') {
+      return messages[i];
+    }
+  }
+}
+
 function appendMediaToChatPrompt(
   renderedPrompt: string,
   mediaParts: MultimodalPromptPart[],
   format: MultimodalPromptFormat,
+  binary: boolean,
 ): string {
   const parsed = parseStructuredPrompt(renderedPrompt);
   if (isChatMessageArray(parsed)) {
-    const messages = parsed.map((message) => ({ ...message }));
-    const userMessageIndex = messages.map((message) => message.role).lastIndexOf('user');
-
-    if (userMessageIndex >= 0) {
-      const userMessage = messages[userMessageIndex];
-      messages[userMessageIndex] = {
-        ...userMessage,
-        content: appendMediaToContent(userMessage.content, mediaParts, format),
-      };
+    const user = lastUserMessage(parsed);
+    if (!user) {
+      parsed.push({ role: 'user', content: mediaParts });
+    } else if (binary && format === 'google' && user.content == null && Array.isArray(user.parts)) {
+      // Native Gemini messages use parts instead of content and untyped text blocks.
+      user.parts.push(...mediaParts.map((part) => ('text' in part ? { text: part.text } : part)));
     } else {
-      messages.push({ role: 'user', content: mediaParts });
+      user.content = appendMediaToContent(user.content, mediaParts, format, binary);
     }
-
-    return JSON.stringify(messages);
+    return JSON.stringify(parsed);
   }
 
   return JSON.stringify([
@@ -734,6 +748,7 @@ async function buildGradingProviderPrompt(
   images?: ImageOutput[],
   provider?: ApiProvider,
   audio?: ProviderResponse['audio'],
+  binary = false,
 ): Promise<{ prompt: string; imageCount: number; audioAttached: boolean }> {
   const { imageData } = materializeImageOutputsForGrading(images);
   const audioPart = audio && provider ? buildAudioGradingPart(audio, provider) : undefined;
@@ -755,7 +770,7 @@ async function buildGradingProviderPrompt(
   }
   return {
     prompt: mediaParts.length
-      ? appendMediaToChatPrompt(renderedPrompt, mediaParts, promptFormat)
+      ? appendMediaToChatPrompt(renderedPrompt, mediaParts, promptFormat, binary)
       : renderedPrompt,
     imageCount: imageData.length,
     audioAttached: Boolean(audioPart),
@@ -957,8 +972,7 @@ function addBinaryRubricInstructions(prompt: string, provider: ApiProvider): str
   const append = (text: string) => `${text}\n\n${BINARY_RUBRIC_INSTRUCTIONS}`;
   const parsed = parseStructuredPrompt(prompt);
   if (isChatMessageArray(parsed)) {
-    const index = parsed.map((message) => message.role).lastIndexOf('user');
-    const user = parsed[index];
+    const user = lastUserMessage(parsed);
     const format = getMultimodalPromptFormat(provider);
     if (format === 'google' && user?.content == null && Array.isArray(user?.parts)) {
       user.parts = [...user.parts, { text: BINARY_RUBRIC_INSTRUCTIONS }];
@@ -1102,7 +1116,7 @@ export async function runJsonGradingPrompt({
     prompt: providerPrompt,
     imageCount,
     audioAttached,
-  } = await buildGradingProviderPrompt(renderedPrompt, images, finalProvider, audio);
+  } = await buildGradingProviderPrompt(renderedPrompt, images, finalProvider, audio, binary);
   const resp = await callProviderWithContext(
     finalProvider,
     providerPrompt,

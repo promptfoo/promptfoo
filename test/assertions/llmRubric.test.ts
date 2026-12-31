@@ -411,6 +411,52 @@ describe('llm-rubric assertions', () => {
     });
 
     it.each([
+      {
+        id: 'openai:responses:gpt-4.1',
+        key: 'content',
+        attachment: { type: 'input_file', file_id: 'file-example' },
+        image: { type: 'input_image', image_url: 'data:image/png;base64,YWJj' },
+      },
+      {
+        id: 'openai:responses:gpt-4.1',
+        key: 'content',
+        attachment: { type: 'input_image', file_id: 'file-example', detail: 'high' },
+        image: { type: 'input_image', image_url: 'data:image/png;base64,YWJj' },
+      },
+      {
+        id: 'vertex:gemini-pro',
+        key: 'content',
+        attachment: { fileData: { mimeType: 'application/pdf', fileUri: 'gs://test/doc' } },
+        image: { inlineData: { mimeType: 'image/png', data: 'YWJj' } },
+      },
+      {
+        id: 'google:gemini-pro',
+        key: 'parts',
+        attachment: { fileData: { mimeType: 'application/pdf', fileUri: 'gs://test/doc' } },
+        image: { inlineData: { mimeType: 'image/png', data: 'YWJj' } },
+      },
+    ])(
+      'keeps the $id rubric attachment $attachment alongside an evaluated image',
+      async ({ id, key, attachment, image }) => {
+        const provider = createMockProvider({ id, response: accepted });
+        const rubricPrompt = JSON.stringify([{ role: 'user', [key]: [attachment] }]);
+        await grade({ ...direct, rubricPrompt }, provider, { output: 'A robin', images });
+        const [message] = JSON.parse(provider.callApi.mock.calls[0][0]);
+        expect(message).toEqual({
+          role: 'user',
+          [key]: [
+            attachment,
+            expect.objectContaining({
+              text: expect.stringContaining('Return exactly one JSON object'),
+            }),
+            expect.objectContaining({ text: expect.stringContaining('image') }),
+            image,
+          ],
+        });
+      },
+    );
+
+    it.each([
       { id: 'google:gemini-pro', content: [{ text: 'Check the answer' }] },
       { id: 'vertex:gemini-pro', content: { inlineData: { mimeType: 'image/png', data: 'AQ==' } } },
       { id: 'bedrock:amazon.nova-pro-v1:0', content: [{ text: 'Check the answer' }] },
