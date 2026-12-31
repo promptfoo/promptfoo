@@ -12,7 +12,7 @@ import { getDefaultProviders } from '../providers/defaults';
 import { doRemoteGrading } from '../remoteGrading';
 import { doRemoteScoringWithPi } from '../remoteScoring';
 import invariant from '../util/invariant';
-import { extractFirstJsonObject, extractJsonObjects } from '../util/json';
+import { extractFirstJsonObject, safeJsonStringify } from '../util/json';
 import { accumulateTokenUsage } from '../util/tokenUsageUtils';
 import {
   callProviderWithContext,
@@ -451,6 +451,59 @@ export async function matchesClosedQa(
 export const isGraderFailure = (resp: Omit<GradingResult, 'assertion'>): boolean =>
   resp.metadata?.graderError === true;
 
+// An incomplete example in one Markdown block must not hide the actual grade in the next.
+function getGEvalCandidates(text: string) {
+  return text
+    .split(/^[ \t]*(?:```|~~~)(?:json)?[ \t]*\r?$/im)
+    .flatMap(readGEvalObjects)
+    .reverse();
+}
+
+// Only parse complete outer objects. A nested example in a broken response
+// can otherwise turn a grader error into a passing inverse assertion.
+function readGEvalObjects(text: string): Record<string, unknown>[] {
+  const candidates: Record<string, unknown>[] = [];
+  // Recognize likely JSON starts in prose and skip arrays as a unit.
+  const starts = /\{|\[(?=\s*(?:[{"\[\d-]|true|false|null))/g;
+  for (let match = starts.exec(text); match; match = starts.exec(text)) {
+    const start = match.index;
+    const open = text[start];
+    const close = open === '{' ? '}' : ']';
+    let depth = 1;
+    let quoted = false;
+    let end = start + 1;
+    while (end < text.length && depth > 0) {
+      const char = text[end++];
+      if (quoted && char === '\\') {
+        end++;
+      } else if (char === '"') {
+        quoted = !quoted;
+      } else if (!quoted && char === open) {
+        depth++;
+      } else if (!quoted && open === '[' && char === ')') {
+        // Half-open intervals such as [0, 7) are commentary.
+        break;
+      } else if (!quoted && char === close) {
+        depth--;
+      }
+    }
+    starts.lastIndex = end;
+    if (depth !== 0 || open !== '{' || end - start > 100_000) {
+      continue;
+    }
+    try {
+      candidates.push(JSON.parse(text.slice(start, end)));
+    } catch {
+      // A malformed block can still be followed by a valid grade.
+    }
+  }
+  return candidates;
+}
+
+function describeGEvalValue(value: unknown): string {
+  return value === undefined ? 'undefined' : (safeJsonStringify(value) ?? '[unserializable]');
+}
+
 export async function matchesGEval(
   criteria: string,
   input: string,
@@ -507,9 +560,7 @@ export async function matchesGEval(
   let steps;
 
   try {
-    const candidates = extractJsonObjects(respSteps.output, { strict: true }).reverse() as {
-      steps?: unknown;
-    }[];
+    const candidates = getGEvalCandidates(respSteps.output);
     const candidate =
       candidates.find(
         ({ steps }) =>
@@ -526,7 +577,7 @@ export async function matchesGEval(
 
     if (!Array.isArray(steps)) {
       return failWithTokens(
-        `G-Eval steps response has invalid or missing steps: ${JSON.stringify(steps)}`,
+        `G-Eval steps response has invalid or missing steps: ${describeGEvalValue(steps)}`,
       );
     }
     if (steps.length === 0) {
@@ -534,7 +585,7 @@ export async function matchesGEval(
     }
     if (!steps.every((step) => typeof step === 'string' && step.trim() !== '')) {
       return failWithTokens(
-        `G-Eval steps response contains invalid steps: ${JSON.stringify(steps)}`,
+        `G-Eval steps response contains invalid steps: ${describeGEvalValue(steps)}`,
       );
     }
   } catch (err) {
@@ -584,10 +635,7 @@ export async function matchesGEval(
 
   let result: { score?: unknown; reason?: unknown };
   try {
-    const candidates = extractJsonObjects(resp.output, { strict: true }).reverse() as {
-      score?: unknown;
-      reason?: unknown;
-    }[];
+    const candidates = getGEvalCandidates(resp.output);
     const candidate =
       candidates.find(({ score, reason }) => {
         const parsedScore = parseScore(score);
@@ -614,7 +662,7 @@ export async function matchesGEval(
   const rawScore = parseScore(result.score);
   if (!Number.isFinite(rawScore)) {
     return failWithTokens(
-      `G-Eval result has invalid or missing score: ${JSON.stringify(result.score)}`,
+      `G-Eval result has invalid or missing score: ${describeGEvalValue(result.score)}`,
     );
   }
   if (rawScore < 0 || rawScore > maxScore) {
@@ -624,7 +672,7 @@ export async function matchesGEval(
   }
   if (typeof result.reason !== 'string' || result.reason.trim() === '') {
     return failWithTokens(
-      `G-Eval result has invalid or missing reason: ${JSON.stringify(result.reason)}`,
+      `G-Eval result has invalid or missing reason: ${describeGEvalValue(result.reason)}`,
     );
   }
 

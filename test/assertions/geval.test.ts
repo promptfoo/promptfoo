@@ -95,6 +95,63 @@ it.each([
   },
 );
 
+it.each(['g-eval', 'not-g-eval'] as const)(
+  '%s never grades an example inside a truncated response',
+  async (type) => {
+    const sample = '{"sample":{"score":0,"reason":"sample"}';
+    const invalid = judge(steps, { output: sample });
+    expect(await invalid.grade({ type })).toMatchObject({ ...errorGrade, tokensUsed: both });
+
+    const valid = judge(steps, { output: evaluation(9, 'real } {').output + '\n' + sample });
+    expect(await valid.grade({ type })).toMatchObject({
+      pass: type === 'g-eval',
+      reason: 'real } {',
+      tokensUsed: both,
+    });
+  },
+);
+
+it.each([
+  '{sample:',
+  "{'sample':",
+  '{',
+  '{"x":, "sample":',
+  '{"x":"' + 'x'.repeat(200_000) + '","sample":',
+  '[',
+])('does not invert a nested example into a pass (case %#)', async (prefix) => {
+  const output = prefix + '{"score":0,"reason":"sample"}';
+  expect(await judge(steps, { output }).grade({ type: 'not-g-eval' })).toMatchObject(errorGrade);
+});
+
+it('keeps an unfinished example in its own Markdown fence', async () => {
+  const output = [
+    '{"score":0,"reason":"example"}',
+    '```json',
+    '{"score":4,',
+    '```',
+    '```json',
+    evaluation(9).output,
+    '```',
+  ].join('\n');
+  expect(await judge(steps, { output }).grade()).toMatchObject({ pass: true, score: 0.9 });
+});
+
+it('does not replace a judgment with a sample from a mixed array', async () => {
+  const output = evaluation(9).output + '\n[0,{"score":0,"reason":"sample"}]';
+  expect(await judge(steps, { output }).grade()).toMatchObject({ pass: true, score: 0.9 });
+});
+
+it('keeps a grade after an interval in the commentary', async () => {
+  const output =
+    '{"score":0,"reason":"example"}\nFailure band [0, 7). Verdict:\n' + evaluation(7).output;
+  expect(await judge(steps, { output }).grade()).toMatchObject({ pass: true, score: 0.7 });
+});
+
+it('treats deeply nested invalid scores as grader errors', async () => {
+  const output = '{"score":' + '['.repeat(12_000) + '0' + ']'.repeat(12_000) + '}';
+  expect(await judge(steps, { output }).grade({ type: 'not-g-eval' })).toMatchObject(errorGrade);
+});
+
 it('renders the criterion and generated steps in their respective custom prompts', async () => {
   const { grade, calls } = judge(steps, evaluation(8));
   const rubricPrompt = {
@@ -214,6 +271,7 @@ it.each([
   ['{"steps":["ok",42]}', 'invalid steps: ["ok",42]'],
   ['{"steps":["ok","   "]}', 'invalid steps: ["ok","   "]'],
   ['{"steps":["Check clarity"]', 'steps are not in JSON format'],
+  ['{"sample":{"steps":["example"]}', 'steps are not in JSON format'],
   ['{"steps":[]}', 'does not propose any evaluation step'],
 ])('rejects plan %j before evaluation under negation', async (output, reason) => {
   const { grade, calls } = judge({ output });
