@@ -630,7 +630,7 @@ This legacy name checks OpenAI function-call schema compatibility. Prefer `is-va
 
 This assertion checks each Chat-style `tool_calls` entry or call in an output array against the provider's `tools` schemas. It accepts nested Chat Completions and flat Responses function definitions. For native Responses `function_call` items, inspect `context.providerResponse.raw.output` in a JavaScript assertion. [OpenAI tool calling](/docs/providers/openai/#tool-calling)
 
-Repeated calls to the same tool can reuse a parameter schema with a `$id`, including across test cases. If a template changes the schema between cases, give each distinct schema a different `$id` or omit it. Reusing one `$id` for different schemas is a configuration error.
+Repeated calls to the same tool can reuse a parameter schema with a `$id`, including across test cases. If a template changes the schema between cases, give each distinct schema a different `$id` or omit it. Reusing one `$id` for different schemas is a configuration error. To reuse a nested schema as a tool parameter schema, give its parent a unique `$id` too.
 
 For MCP output, the assertion currently recognizes the text markers `MCP Tool Result` and `MCP Tool Error`. Model text can imitate these markers, so a passing result does not prove that a server ran a tool. Check the typed raw Responses API event when execution evidence matters.
 
