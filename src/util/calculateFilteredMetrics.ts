@@ -101,12 +101,7 @@ function jsonUsageCached(column: SQL, usagePath: string, cachedResponsePath?: st
 type TokenUsageField = 'total' | 'prompt' | 'completion' | 'cached' | 'numRequests';
 
 type TokenUsagePrefix =
-  | ''
-  | 'attacker_'
-  | 'grading_'
-  | 'incurred_'
-  | 'incurred_attacker_'
-  | 'incurred_grading_';
+  '' | 'attacker_' | 'grading_' | 'incurred_' | 'incurred_attacker_' | 'incurred_grading_';
 
 type FilteredBasicMetricsRow = {
   prompt_idx: number;

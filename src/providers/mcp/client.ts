@@ -5,6 +5,7 @@ import cliState from '../../cliState';
 import { type McpConfigParsed, McpConfigSchema } from '../../contracts/providerConfig/mcp';
 import { getEnvBool, getEnvInt, getProcessEnv } from '../../envars';
 import logger from '../../logger';
+import { sha256 } from '../../util/createHash';
 import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import { isMissingPackageImportError } from '../../util/packageImportErrors';
 import { waitForPromiseWithAbort } from '../shared';
@@ -34,6 +35,9 @@ import type {
 } from './types';
 
 const oauthRequestSignal = new AsyncLocalStorage<AbortSignal>();
+
+/** Bedrock Converse has the lowest limit of the supported APIs. */
+const MAX_GENERATED_NAME_LENGTH = 64;
 
 /**
  * Refresh tokens per request without reconnecting and aborting other tool calls.
@@ -173,7 +177,11 @@ export class MCPClient {
     return this.config.verbose ?? getEnvBool('MCP_VERBOSE') ?? false;
   }
 
-  constructor(config: unknown) {
+  /** `validToolName` is the model API's rule for tool names. Omit it for an API that takes any name. */
+  constructor(
+    config: unknown,
+    private readonly validToolName?: RegExp,
+  ) {
     this.config = McpConfigSchema.parse(config);
   }
 
@@ -201,6 +209,15 @@ export class MCPClient {
       usedKeys.add(serverKey);
       logger.info(`connecting to server ${serverKey}`);
       await this.connectToServer(server, serverKey, signal);
+    }
+    if (this.isVerboseEnabled) {
+      const named = [...this.getNamedTools()];
+      for (const serverKey of this.tools.keys()) {
+        console.log(
+          `Connected to MCP server ${serverKey} with tools:`,
+          named.filter(([, target]) => target.serverKey === serverKey).map(([name]) => name),
+        );
+      }
     }
   }
 
@@ -365,28 +382,10 @@ export class MCPClient {
           inputSchema: tool.inputSchema,
         })) || [];
 
-      // Filter tools if specified
-      let filteredTools = serverTools;
-      if (this.config.tools) {
-        filteredTools = serverTools.filter((tool) => this.config.tools?.includes(tool.name));
-      }
-      if (this.config.exclude_tools) {
-        filteredTools = filteredTools.filter(
-          (tool) => !this.config.exclude_tools?.includes(tool.name),
-        );
-      }
-
       signal.throwIfAborted();
       this.transports.set(serverKey, transport);
       this.clients.set(serverKey, client);
-      this.tools.set(serverKey, filteredTools);
-
-      if (this.isVerboseEnabled) {
-        console.log(
-          `Connected to MCP server ${serverKey} with tools:`,
-          filteredTools.map((tool) => tool.name),
-        );
-      }
+      this.tools.set(serverKey, serverTools);
     } catch (error) {
       // OAuth, connect, ping, and listTools can fail before these resources are
       // published. They still belong to this connection attempt.
@@ -424,8 +423,49 @@ export class MCPClient {
     }
   }
 
+  /**
+   * The permitted tools under the names a model calls them by. A tool keeps its own name unless an
+   * earlier server has a tool with that name or the model's API would refuse it.
+   */
+  private getNamedTools(): Map<string, { serverKey: string; tool: MCPTool }> {
+    const named = new Map<string, { serverKey: string; tool: MCPTool }>();
+    const taken = new Set([...this.tools.values()].flat().map((tool) => tool.name));
+    const seen = new Set<string>();
+    for (const [index, [serverKey, tools]] of [...this.tools].entries()) {
+      // The key is no substitute for a missing name: it can be a URL that holds a credential.
+      const prefix = this.config.servers?.[index]?.name || `server${index + 1}`;
+      for (const tool of tools) {
+        let name = tool.name;
+        if (seen.has(name) || this.validToolName?.test(name) === false) {
+          let label = seen.has(name) ? `${prefix}_${name}` : name;
+          name = label.replace(/[^\w-]/g, '_');
+          while (name.length > MAX_GENERATED_NAME_LENGTH || taken.has(name)) {
+            // Unlike a counter, a hash does not depend on the order in which a server lists its tools.
+            label = sha256(label);
+            name = `${name.slice(0, MAX_GENERATED_NAME_LENGTH - 9)}_${label.slice(0, 8)}`;
+          }
+          taken.add(name);
+        }
+        seen.add(tool.name);
+        if (this.isPermitted(tool.name, name)) {
+          named.set(name, { serverKey, tool });
+        }
+      }
+    }
+    return named;
+  }
+
+  /** The filters match a tool's own name, on every server, or the name a model calls it by. */
+  private isPermitted(...names: string[]): boolean {
+    const { tools, exclude_tools: excluded = [] } = this.config;
+    return (
+      (!tools || names.some((name) => tools.includes(name))) &&
+      !names.some((name) => excluded.includes(name))
+    );
+  }
+
   getAllTools(): MCPTool[] {
-    return Array.from(this.tools.values()).flat();
+    return [...this.getNamedTools()].map(([name, { tool }]) => ({ ...tool, name }));
   }
 
   async callTool(
@@ -447,89 +487,71 @@ export class MCPClient {
   ): Promise<MCPToolResult> {
     const timeoutOptions = getEffectiveRequestOptions(this.config);
     const requestOptions = signal ? { ...timeoutOptions, signal } : timeoutOptions;
-    const disconnectedServers: string[] = [];
-
-    // Find which server has this tool
-    for (const [serverKey, serverTools] of this.tools.entries()) {
-      signal?.throwIfAborted();
-      if (!serverTools.some((tool) => tool.name === name)) {
-        continue;
-      }
-      const client = this.clients.get(serverKey);
-      if (!client) {
-        disconnectedServers.push(serverKey);
-        continue;
-      }
+    const target = this.getNamedTools().get(name);
+    const client = target && this.clients.get(target.serverKey);
+    if (!client) {
+      throw new Error(`Tool ${name} not found in any connected MCP server`);
+    }
+    try {
+      const finished = new AbortController();
+      const requestSignal = signal ? AbortSignal.any([signal, finished.signal]) : finished.signal;
+      let result;
       try {
-        const finished = new AbortController();
-        const requestSignal = signal ? AbortSignal.any([signal, finished.signal]) : finished.signal;
-        let result;
-        try {
-          result = await waitForPromiseWithAbort(
-            oauthRequestSignal.run(requestSignal, () =>
-              client.callTool(
-                { name, arguments: args },
-                undefined, // use default result schema
-                requestOptions,
-              ),
+        result = await waitForPromiseWithAbort(
+          oauthRequestSignal.run(requestSignal, () =>
+            client.callTool(
+              { name: target.tool.name, arguments: args },
+              undefined, // use default result schema
+              requestOptions,
             ),
-            signal,
-          );
-        } finally {
-          // A timeout can reject the SDK request while a shared token refresh is still pending.
-          // Stop that request's eventual send without cancelling other callers' refreshes.
-          finished.abort();
-        }
-        if (!result.isError) {
-          signal?.throwIfAborted();
-        }
-
-        // Handle different content types appropriately
-        let content = '';
-        if (result?.content) {
-          if (typeof result.content === 'string') {
-            // Try to parse JSON first, fall back to raw string
-            try {
-              const parsed = JSON.parse(result.content);
-              content = typeof parsed === 'string' ? parsed : JSON.stringify(parsed);
-            } catch {
-              content = result.content;
-            }
-          } else if (Buffer.isBuffer(result.content)) {
-            content = result.content.toString();
-          } else {
-            content = JSON.stringify(result.content);
-          }
-        }
-
-        return {
-          content,
-          ...(result.isError ? { isError: true } : {}),
-          raw: result,
-        };
-      } catch (error) {
-        if (isCallerAbortError(error, signal, { requireReasonMatch: true })) {
-          throw signal!.reason;
-        }
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        if (this.isDebugEnabled) {
-          logger.error(`Error calling tool ${name}: ${errorMessage}`);
-        }
-        return {
-          content: '',
-          error: errorMessage,
-        };
+          ),
+          signal,
+        );
+      } finally {
+        // A timeout can reject the SDK request while a shared token refresh is still pending.
+        // Stop that request's eventual send without cancelling other callers' refreshes.
+        finished.abort();
       }
-    }
+      if (!result.isError) {
+        signal?.throwIfAborted();
+      }
 
-    if (disconnectedServers.length > 0) {
-      const plural = disconnectedServers.length > 1 ? 's are' : ' is';
-      throw new Error(
-        `Tool ${name} is known but MCP server${plural} disconnected: ${disconnectedServers.join(', ')}`,
-      );
-    }
+      // Handle different content types appropriately
+      let content = '';
+      if (result?.content) {
+        if (typeof result.content === 'string') {
+          // Try to parse JSON first, fall back to raw string
+          try {
+            const parsed = JSON.parse(result.content);
+            content = typeof parsed === 'string' ? parsed : JSON.stringify(parsed);
+          } catch {
+            content = result.content;
+          }
+        } else if (Buffer.isBuffer(result.content)) {
+          content = result.content.toString();
+        } else {
+          content = JSON.stringify(result.content);
+        }
+      }
 
-    throw new Error(`Tool ${name} not found in any connected MCP server`);
+      return {
+        content,
+        ...(result.isError ? { isError: true } : {}),
+        raw: result,
+      };
+    } catch (error) {
+      if (isCallerAbortError(error, signal, { requireReasonMatch: true })) {
+        throw signal!.reason;
+      }
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      if (this.isDebugEnabled) {
+        logger.error(`Error calling tool ${name}: ${errorMessage}`);
+      }
+      return {
+        content: '',
+        error: errorMessage,
+      };
+    }
   }
 
   async cleanup(): Promise<void> {

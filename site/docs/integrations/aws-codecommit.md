@@ -7,12 +7,12 @@ description: Run promptfoo from AWS CodeCommit-backed CodeBuild pipelines, store
 
 # AWS CodeCommit Integration
 
-This guide shows how to run promptfoo in AWS CodeBuild for repositories hosted in AWS CodeCommit.
+Run a Promptfoo eval in CodeBuild against a trusted CodeCommit checkout. The build can retain selected reports as artifacts; the optional hosted code scan is a separate operation with its own credentials and repository access.
 
 Use this setup when you want to:
 
 - Run `promptfoo eval` on every push or pull request
-- Fail a build when the test pass rate falls below the configured threshold
+- Fail a build when assertions fail
 - Persist JSON/HTML eval reports as CodeBuild artifacts
 - Run `promptfoo code-scans run` against CodeCommit pull requests and post a summary comment back to the pull request
 
@@ -46,9 +46,8 @@ phases:
   build:
     commands:
       - |
-        promptfoo eval \
+        promptfoo eval --no-share \
           -c promptfooconfig.yaml \
-          --share \
           -o promptfoo-results.json \
           -o promptfoo-report.html
 
@@ -66,13 +65,13 @@ cache:
 
 - Loads `OPENAI_API_KEY` from Parameter Store
 - Runs the eval suite defined in `promptfooconfig.yaml`
-- Fails the build when the eval misses the default 100% test pass rate
+- Fails the CodeBuild build if any assertions fail
 - Saves JSON and HTML reports as build artifacts
 - Caches promptfoo responses between builds
 
 ## Add a quality gate
 
-Set `PROMPTFOO_PASS_RATE_THRESHOLD` to apply a custom pass-rate threshold while writing the JSON report:
+The CLI exits nonzero below its pass-rate threshold, which defaults to 100%. Set `PROMPTFOO_PASS_RATE_THRESHOLD` for a different gate:
 
 ```yaml
 phases:
@@ -83,7 +82,7 @@ phases:
       - npm install -g promptfoo
   build:
     commands:
-      - PROMPTFOO_PASS_RATE_THRESHOLD=95 promptfoo eval -c promptfooconfig.yaml --share -o promptfoo-results.json
+      - PROMPTFOO_PASS_RATE_THRESHOLD=95 promptfoo eval --no-share -c promptfooconfig.yaml -o promptfoo-results.json
 ```
 
 ## Run promptfoo code scans on CodeCommit pull requests
