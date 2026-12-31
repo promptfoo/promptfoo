@@ -434,7 +434,12 @@ export class MCPClient {
     for (const [index, [serverKey, tools]] of [...this.tools].entries()) {
       // The key is no substitute for a missing name: it can be a URL that holds a credential.
       const prefix = this.config.servers?.[index]?.name || `server${index + 1}`;
-      for (const tool of tools) {
+      const aliases = new Map<MCPTool, string>();
+      // Allocate colliding names consistently even when the server changes its listing order.
+      const sortedTools = [...tools].sort((a, b) =>
+        a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+      );
+      for (const tool of sortedTools) {
         let name = tool.name;
         if (seen.has(name) || this.validToolName?.test(name) === false) {
           let label = seen.has(name) ? `${prefix}_${name}` : name;
@@ -447,6 +452,11 @@ export class MCPClient {
           taken.add(name);
         }
         seen.add(tool.name);
+        aliases.set(tool, name);
+      }
+      // Keep the server's advertised order while applying filters to the stable aliases.
+      for (const tool of tools) {
+        const name = aliases.get(tool)!;
         if (this.isPermitted(tool.name, name)) {
           named.set(name, { serverKey, tool });
         }

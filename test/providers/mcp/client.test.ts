@@ -413,6 +413,22 @@ describe('MCP tool names', () => {
   });
 
   it.each([
+    { filters: undefined, expected: ['0: read.user_info', '0: read_user.info'] },
+    { filters: { tools: ['read_user_info'] }, expected: ['0: read.user_info'] },
+    { filters: { exclude_tools: ['read_user_info'] }, expected: ['0: read_user.info'] },
+  ])(
+    'keeps colliding aliases routed to the same tools with $filters',
+    async ({ filters, expected }) => {
+      const tools = ['read.user_info', 'read_user.info'];
+      const listed = await routes([{ tools }], rule, filters);
+      expect(listed.map(([, route]) => route)).toEqual(expected);
+      expect(await routes([{ tools: [...tools].reverse() }], rule, filters)).toEqual(
+        [...listed].reverse(),
+      );
+    },
+  );
+
+  it.each([
     [{ tools: ['search'] }, ['search', 'ops_search']],
     [{ tools: ['ops_search'] }, ['ops_search']],
     [{ exclude_tools: ['search'] }, ['restart']],
