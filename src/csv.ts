@@ -155,6 +155,26 @@ export function assertionFromString(expected: string): Assertion {
 
 const uniqueErrorMessages = new Set<string>();
 
+const testCaseColumns = [
+  '__prefix',
+  '__suffix',
+  '__description',
+  '__providerOutput',
+  '__metric',
+  '__threshold',
+  '__metadata',
+];
+const specialKeys = [...testCaseColumns, '__expected', '__config'].map((key) => key.slice(1));
+
+function isTestCaseColumn(key: string) {
+  return (
+    testCaseColumns.includes(key) ||
+    key.startsWith('__expected') ||
+    key.startsWith('__metadata:') ||
+    key.startsWith('__config:')
+  );
+}
+
 export function testCaseFromCsvRow(row: CsvRow): TestCase {
   const vars: Record<string, string> = {};
   const asserts: Assertion[] = [];
@@ -166,18 +186,6 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
   let description: string | undefined;
   let metric: string | undefined;
   let threshold: number | undefined;
-
-  const specialKeys = [
-    'expected',
-    'prefix',
-    'suffix',
-    'description',
-    'providerOutput',
-    'metric',
-    'threshold',
-    'metadata',
-    'config',
-  ].map((k) => `_${k}`);
 
   // Remove leading and trailing whitespace from keys, as leading/trailing whitespace interferes with
   // meta key parsing.
@@ -348,8 +356,24 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
 export function serializeObjectArrayAsCSV(vars: object[]): string {
   invariant(vars.length > 0, 'No variables to serialize');
   const columns = [...new Set(vars.flatMap((result) => Object.keys(result)))];
+  invariant(
+    columns.length > 0,
+    'No generated CSV columns. Use YAML output to preserve empty rows.',
+  );
+  // UTF-8 writes replace lone surrogates and the reader trims headers.
+  // Either can silently turn two distinct variable names into one column.
+  const headers = columns.map((name) => name.replace(/\p{Surrogate}/gu, '\uFFFD').trim());
+  invariant(
+    new Set(headers).size === columns.length,
+    'Generated CSV columns collide on import. Use YAML output to preserve them.',
+  );
+  // Generated variables must not turn into assertions or other test settings on import.
+  invariant(
+    !headers.some(isTestCaseColumn),
+    'Generated variables contain a reserved CSV column. Use YAML output to preserve them.',
+  );
   const columnNames = columns
-    .map((name) => (/^\uFEFF|[",\r\n]/.test(name) ? `"${name.replace(/"/g, '""')}"` : name))
+    .map((name) => (/^$|^\uFEFF|[",\r\n]/.test(name) ? `"${name.replace(/"/g, '""')}"` : name))
     .join(',');
   // This generated test-case dataset is intentionally not formula-escaped because
   // prefixing a cell would corrupt vars on round-trip. Formula escaping is applied

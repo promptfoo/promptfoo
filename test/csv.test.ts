@@ -229,3 +229,43 @@ it('aligns reordered and missing keys and includes columns first seen in later r
     ['', '', ''],
   ]);
 });
+
+it.each([' __expected2 ', '__providerOutput', '__config:__expected:threshold', '__metadata:tag'])(
+  'rejects generated variable %s that would change the test on CSV import',
+  (key) => {
+    const vars = [{ topic: 'weather' }, { topic: 'sports', [key]: 'value' }];
+    expect(() => serializeObjectArrayAsCSV(vars)).toThrow('reserved CSV column');
+  },
+);
+
+it.each([
+  ['topic', ' topic '],
+  ['topic', '\uFEFFtopic'],
+  ['\uD800', '\uFFFD'],
+])('rejects CSV headers %j and %j that become the same key', (first, key) => {
+  expect(() => serializeObjectArrayAsCSV([{ [first]: 'first' }, { [key]: 'next' }])).toThrow(
+    'collide on import',
+  );
+});
+
+it('preserves ordinary generated variables with double underscores', () => {
+  const vars = [{ __provider: 'a', ['__proto__']: 'b' }];
+  expect(parseCsv(serializeObjectArrayAsCSV(vars), { columns: true })).toEqual(vars);
+});
+
+it('keeps the first data row when the only generated key is empty', () => {
+  const csv = serializeObjectArrayAsCSV([
+    { '': '__expected' },
+    { '': 'equals:never' },
+    { '': null },
+  ]);
+  expect(parseCsv(csv, { columns: true, bom: true, skip_empty_lines: true })).toEqual([
+    { '': '__expected' },
+    { '': 'equals:never' },
+    { '': '' },
+  ]);
+});
+
+it('rejects a dataset without any CSV columns', () => {
+  expect(() => serializeObjectArrayAsCSV([{}, {}])).toThrow('No generated CSV columns');
+});
