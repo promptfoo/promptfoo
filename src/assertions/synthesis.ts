@@ -301,7 +301,8 @@ function plainTextOverrides(
       OUTPUT_CONSTRAINTS.has(name) ||
       (name === 'paralleltoolcalls' && nested !== false) ||
       (name === 'toolchoice' && !toolsDisabled(nested)) ||
-      (name === 'tools' &&
+      // MCP toolsets refer to their servers by name. Preserve or omit them together.
+      ((name === 'tools' || key === 'mcp_servers') &&
         !tools.keepDeclarations &&
         hasToolDeclarations(nested) &&
         !toolsDisabled(config.tool_choice ?? config.toolChoice))
@@ -562,10 +563,11 @@ async function generateAssertions(
   // These parsers need the final answer, even when the provider uses extended thinking.
   const questionConfig = { showThinking: false };
   async function requestAnswer(prompt: string, label: string, config: Record<string, unknown>) {
-    const { output, finishReason } = await providerModel.callApi(prompt, {
+    const { output, finishReason, isRefusal } = await providerModel.callApi(prompt, {
       prompt: { raw: prompt, label, config },
       vars: {},
     });
+    invariant(!isRefusal, 'The provider refused the assertion synthesis request.');
     invariant(
       finishReason !== 'length',
       "Assertion synthesis received a truncated response. Increase the provider's output token limit or shorten the prompt.",

@@ -181,6 +181,13 @@ describe('synthesize', () => {
     { parallel_tool_calls: false },
     { passthrough: { parallel_tool_calls: false } },
     { tools: ['Read'] },
+    {
+      tool_choice: { type: 'none' },
+      extra_body: {
+        mcp_servers: [{ type: 'url', name: 'lookup', url: 'https://example.org/mcp' }],
+        tools: [{ type: 'mcp_toolset', mcp_server_name: 'lookup' }],
+      },
+    },
     { tools: [{ type: 'function', function: { name: 'lookup' } }], tool_choice: 'none' },
   ])('keeps tool restrictions while generating assertions', async (config) => {
     // Full-text providers echo the prompt, including its sample questions.
@@ -311,23 +318,33 @@ describe('synthesize', () => {
       expect(await convert.json()).toMatchObject({ prompt, tool_choice: 'none' });
     });
 
-    it('omits TrueFoundry MCP servers instead of lifting a named tool restriction', async () => {
-      const mcp_servers = [{ integration_fqn: 'tenant/tools', enable_all_tools: true }];
-      const tool_choice = { type: 'function' as const, function: { name: 'read' } };
-      const provider = new TrueFoundryProvider('openai/gpt-4o', {
-        config: { apiKey: 'test-key', mcp_servers, tool_choice },
-      });
-      vi.mocked(loadApiProvider).mockResolvedValue(provider);
-      http.mockResolvedValueOnce(Response.json(createChatCompletion(questions)));
-      http.mockResolvedValueOnce(Response.json(createChatCompletion('None')));
+    it.each(['explicit', 'default'])(
+      'omits MCP servers for the %s TrueFoundry generator',
+      async (kind) => {
+        const mcp_servers = [{ integration_fqn: 'tenant/tools', enable_all_tools: true }];
+        const tool_choice = { type: 'function' as const, function: { name: 'read' } };
+        const provider = new TrueFoundryProvider('openai/gpt-4o', {
+          config: { apiKey: 'test-key', mcp_servers, tool_choice },
+        });
+        vi.mocked(loadApiProvider).mockResolvedValue(provider);
+        vi.mocked(getDefaultProviders, { partial: true }).mockResolvedValue({
+          synthesizeProvider: provider,
+        });
+        http.mockResolvedValueOnce(Response.json(createChatCompletion(questions)));
+        http.mockResolvedValueOnce(Response.json(createChatCompletion('None')));
 
-      await synthesize(options);
-      const [[generate], [convert]] = http.mock.calls;
-      expect(await generate.json()).toMatchObject({ mcp_servers, tool_choice });
-      const body = await convert.json();
-      expect(body).not.toHaveProperty('mcp_servers');
-      expect(body).not.toHaveProperty('tool_choice');
-    });
+        await synthesize({
+          ...options,
+          provider: kind === 'explicit' ? options.provider : undefined,
+        });
+        expect(provider.config).toMatchObject({ mcp_servers, tool_choice });
+        const [[generate], [convert]] = http.mock.calls;
+        expect(await generate.json()).toMatchObject({ mcp_servers, tool_choice });
+        const body = await convert.json();
+        expect(body).not.toHaveProperty('mcp_servers');
+        expect(body).not.toHaveProperty('tool_choice');
+      },
+    );
 
     const tools = [{ type: 'function' as const, function: { name: 'lookup' } }];
     it.each(['OpenAI', 'Azure'])(
@@ -432,19 +449,25 @@ describe('synthesize', () => {
     expect(provider.config).toBe(config);
   });
 
-  it('rejects Python truncated by the configured token limit', async () => {
+  it.each([
+    {
+      response: { output: 'return len(', finishReason: 'length' },
+      error: /Increase the provider's output token limit/,
+    },
+    { response: { output: 'Cannot help', isRefusal: true }, error: /refused/ },
+  ])('rejects an invalid Python conversion: $response', async ({ response, error }) => {
     const config = { max_tokens: 64 };
     const callApi = vi
       .fn<ApiProvider['callApi']>()
       .mockResolvedValueOnce({
         output: { questions: [{ label: 'Size', question: 'Is it short?' }] },
       })
-      .mockResolvedValueOnce({ output: 'return len(', finishReason: 'length' });
+      .mockResolvedValueOnce(response);
     const provider = createMockProvider({ config, callApi });
     vi.mocked(loadApiProvider).mockResolvedValue(provider);
     await expect(
       synthesize({ provider: 'mock-provider', prompts: ['Answer'], tests: [] }),
-    ).rejects.toThrow(/Increase the provider's output token limit/);
+    ).rejects.toThrow(error);
     expect(provider.config).toBe(config);
   });
 
@@ -465,6 +488,7 @@ describe('synthesize', () => {
       format: 'json',
       output_schema: { type: 'object' },
       extra_body: {
+        mcp_servers: [{ type: 'url', name: 'lookup', url: 'https://example.org/mcp' }],
         tool_choice: { type: 'auto' },
         stop_sequences: ['\n'],
         output_config: { format: { type: 'json_schema' }, effort: 'low' },

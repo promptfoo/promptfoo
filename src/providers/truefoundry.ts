@@ -293,8 +293,10 @@ export class TrueFoundryProvider extends OpenAiChatCompletionProvider {
       delete tfBody.metadata;
     }
 
+    // A prompt may omit gateway tools, but cannot substitute different servers.
     if (tfConfig.mcp_servers) {
-      tfBody.mcp_servers = tfConfig.mcp_servers;
+      tfBody.mcp_servers =
+        'mcp_servers' in config && config.mcp_servers ? tfConfig.mcp_servers : undefined;
     }
 
     if (tfConfig.iteration_limit !== undefined) {
