@@ -61,9 +61,11 @@ export function extractCodexSkillPathCandidates(
   // Keep only complete, quoted paths together. Matching a whole shell command
   // as one quoted string would miss paths nested inside bash -lc 'cat "..."'.
   const spacedRoots = skillRootPrefixes.filter((root) => /\s/.test(root)).map(escapeRegExp);
+  // An adjacent quoted suffix is still part of the filename. Only allow
+  // another closing quote at the end of a surrounding command.
   const words = spacedRoots.length
     ? new RegExp(
-        String.raw`(["'])(?:${spacedRoots.join('|')})/skills/[^/\s"']+/SKILL\.md\1\S*|\S+`,
+        String.raw`(["'])(?:${spacedRoots.join('|')})/skills/[^/\s"']+/SKILL\.md\1(?=[\s;|&)]|["']?$)|\S+`,
         'g',
       )
     : /\S+/g;

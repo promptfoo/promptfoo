@@ -501,6 +501,8 @@ describe('OpenAICodexSDKProvider', () => {
           command('nested', "/bin/bash -lc 'cat /tmp/my codex home/skills/outside/SKILL.md'"),
           command('punctuation', 'cat "/tmp/my codex home/skills/outside/SKILL.md;"'),
           command('suffix', 'cat "/tmp/my codex home/skills/outside/SKILL.md".bak'),
+          command('joined', `cat "/tmp/my codex home/skills/outside/SKILL.md"' backup'`),
+          command('joined-same-quote', 'cat "/tmp/my codex home/skills/outside/SKILL.md"" backup"'),
           command('unclosed', 'cat "/tmp/my codex home/skills/outside/SKILL.md'),
           command('prefixed', 'cat "/backup/tmp/my codex home/skills/outside/SKILL.md"'),
           command('suffixed', 'cat "/tmp/my codex home-old/skills/outside/SKILL.md"'),
