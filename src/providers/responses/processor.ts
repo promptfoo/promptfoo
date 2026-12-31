@@ -91,6 +91,42 @@ export function getResponsesTokenUsage(data: any, cached: boolean): Partial<Toke
   return {};
 }
 
+// Only a successful hosted result separates an untagged preamble from a verdict.
+// MCP can omit status. A call without a result may still need approval.
+function hostedToolStatus(
+  item: ResponseOutputItem | undefined,
+  responseComplete: boolean,
+): 'completed' | 'pending' | undefined {
+  if (!item || item.error != null || item.status === 'failed') {
+    return;
+  }
+  switch (item.type) {
+    case 'mcp_call':
+      if (item.status == null) {
+        return responseComplete && typeof item.output === 'string' ? 'completed' : 'pending';
+      }
+      break;
+    case 'mcp_list_tools':
+      return responseComplete && Array.isArray(item.tools) ? 'completed' : undefined;
+    case 'tool_search_call':
+    case 'tool_search_output':
+      if (item.execution !== 'server') {
+        return;
+      }
+      break;
+    case 'web_search_call':
+    case 'file_search_call':
+    case 'code_interpreter_call':
+    case 'image_generation_call':
+      break;
+    default:
+      return;
+  }
+  if (item.status != null) {
+    return item.status === 'completed' ? 'completed' : 'pending';
+  }
+}
+
 function hasCompletedRootAnswer(items: ResponseOutputItem[]): boolean {
   const answers = items.filter(isRootFinalAnswer);
   return answers.length === 1 && (answers[0].status == null || answers[0].status === 'completed');
@@ -251,21 +287,14 @@ export class ResponsesProcessor {
     let isRefusal = false;
     const annotations: any[] = [];
 
-    // Responses may omit phase on preambles before hosted tools.
     let lastHostedTool = -1;
     if (context.binaryRubric && !context.multiAgent) {
       for (const [index, item] of output.entries()) {
-        if (
-          item?.status === 'completed' &&
-          [
-            'web_search_call',
-            'file_search_call',
-            'code_interpreter_call',
-            'mcp_call',
-            'image_generation_call',
-          ].includes(item.type)
-        ) {
+        const status = hostedToolStatus(item, context.data.status === 'completed');
+        if (status === 'completed') {
           lastHostedTool = index;
+        } else if (status === 'pending') {
+          incompleteAnswer = true;
         }
       }
     }
