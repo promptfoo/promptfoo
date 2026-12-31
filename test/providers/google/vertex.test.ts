@@ -1462,6 +1462,21 @@ describe('Vertex Gemini', () => {
   });
 });
 
+describe('Vertex PaLM', () => {
+  it.each([
+    ['false', [{ messages: [{ author: 'user', content: 'false' }] }]],
+    [
+      '[{"messages":[{"author":"bot","content":"hi"}]}]',
+      [{ messages: [{ author: 'bot', content: 'hi' }] }],
+    ],
+  ])('sends %s in the PaLM instances format', async (prompt, instances) => {
+    reply({ predictions: [{ candidates: [{ content: 'legacy' }] }] });
+    const provider = new VertexChatProvider('chat-bison', { config: { region: 'us-central1' } });
+    await provider.callApi(prompt);
+    expect((await sentBody()).instances).toEqual(instances);
+  });
+});
+
 describe('Vertex Llama', () => {
   it.each(['stop', 'length'])(
     'returns an empty Llama completion (finish_reason %s) as valid output',
@@ -1533,6 +1548,87 @@ describe('Vertex Llama', () => {
     },
   );
 
+  it.each([
+    {
+      name: 'top-level prompt overrides over provider generationConfig, including zero',
+      promptConfig: { maxOutputTokens: 0, temperature: 0 },
+      expected: { max_tokens: 0, temperature: 0, top_p: 0.9, top_k: 40 },
+    },
+    {
+      name: 'nested prompt generationConfig over prompt top-level aliases',
+      promptConfig: {
+        maxOutputTokens: 500,
+        temperature: 0.8,
+        generationConfig: { maxOutputTokens: 128, topP: 0.5, topK: 10 },
+      },
+      expected: { max_tokens: 128, temperature: 0.8, top_p: 0.5, top_k: 10 },
+    },
+  ])('honors prompt-level Llama sampling options ($name)', async ({ promptConfig, expected }) => {
+    const spans = installTracerSpy();
+    const client = new VertexChatProvider(scout, {
+      config: {
+        region: 'us-east5',
+        generationConfig: { maxOutputTokens: 250, temperature: 0.7, topP: 0.9, topK: 40 },
+      },
+    });
+    reply(llamaReply('ok'));
+
+    const response = await client.callApi('hi', {
+      prompt: { raw: 'hi', label: 'test', config: promptConfig },
+      vars: {},
+    });
+
+    expect(response.output).toBe('ok');
+    expect(await sentBody()).toMatchObject(expected);
+    expect(spans.at(-1)?.attributes).toMatchObject({
+      'gen_ai.request.max_tokens': expected.max_tokens,
+      'gen_ai.request.temperature': expected.temperature,
+      'gen_ai.request.top_p': expected.top_p,
+      'gen_ai.request.top_k': expected.top_k,
+    });
+  });
+
+  it('honors prompt-level llamaConfig overrides and validates them on Llama 4', async () => {
+    const legacyProvider = new VertexChatProvider(legacy, {
+      config: {
+        region: 'us-central1',
+        llamaConfig: {
+          safetySettings: { enabled: false, llama_guard_settings: { mode: 'strict' } },
+        },
+      },
+    });
+    reply(llamaReply('legacy-ok'));
+    const legacyResponse = await legacyProvider.callApi('question', {
+      prompt: {
+        raw: 'question',
+        label: 'partial-override',
+        config: {
+          llamaConfig: { safetySettings: { llama_guard_settings: { mode: 'custom' } } },
+        },
+      },
+      vars: {},
+    });
+    expect(legacyResponse.output).toBe('legacy-ok');
+    expect((await sentBody()).extra_body).toEqual({
+      google: {
+        model_safety_settings: { enabled: false, llama_guard_settings: { mode: 'custom' } },
+      },
+    });
+
+    send.mockClear();
+    const scoutProvider = new VertexChatProvider(scout, { config: { region: 'us-east5' } });
+    const scoutResponse = await scoutProvider.callApi('question', {
+      prompt: {
+        raw: 'question',
+        label: 'invalid-guard',
+        config: { llamaConfig: { safetySettings: { enabled: true } } },
+      },
+      vars: {},
+    });
+    expect(scoutResponse.error).toMatch(/does not support Llama Guard/i);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   const legacy = 'llama-3.3-70b-instruct-maas';
   const scout = 'llama-4-scout-17b-16e-instruct-maas';
   const maverick = 'llama-4-maverick-17b-128e-instruct-maas';
@@ -1590,6 +1686,54 @@ describe('Vertex Llama', () => {
         } as GoogleProviderConfig,
       });
       expect((await provider.callApi('question')).error).toMatch(error);
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it('inherits the provider guard when a prompt only enables safety', async () => {
+    const client = new VertexChatProvider(legacy, {
+      config: {
+        region: 'us-central1',
+        llamaConfig: {
+          safetySettings: { enabled: false, llama_guard_settings: { mode: 'strict' } },
+        },
+      },
+    });
+    reply(llamaReply('ok'));
+    const result = await client.callApi('hi', {
+      prompt: {
+        raw: 'hi',
+        label: 'override',
+        config: { llamaConfig: { safetySettings: { enabled: true } } },
+      },
+      vars: {},
+    });
+    expect(result.output).toBe('ok');
+    expect((await sentBody()).extra_body).toEqual({
+      google: {
+        model_safety_settings: { enabled: true, llama_guard_settings: { mode: 'strict' } },
+      },
+    });
+  });
+
+  it.each([{ guard: null }, { guard: [] }])(
+    'rejects invalid prompt guard $guard instead of replacing the provider guard',
+    async ({ guard }) => {
+      const client = new VertexChatProvider(legacy, {
+        config: {
+          region: 'us-central1',
+          llamaConfig: { safetySettings: { llama_guard_settings: { mode: 'strict' } } },
+        },
+      });
+      const result = await client.callApi('hi', {
+        prompt: {
+          raw: 'hi',
+          label: 'invalid',
+          config: { llamaConfig: { safetySettings: { llama_guard_settings: guard } } },
+        },
+        vars: {},
+      });
+      expect(result.error).toMatch(/llama_guard_settings: must be an object/);
       expect(send).not.toHaveBeenCalled();
     },
   );
@@ -1718,6 +1862,21 @@ describe('Vertex Claude', () => {
       cached: true,
     });
     expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('reports billed schema failures without caching invalid answers', async () => {
+    reply({
+      ...claudeText(),
+      stop_reason: 'schema_enforcement_failed',
+      usage: { input_tokens: 10, output_tokens: 5 },
+    });
+    provider = new VertexChatProvider('claude-sonnet-5-6', { config: { region: 'global' } });
+    const response = await provider.callApi('Hello');
+    expect(response.error).toContain('schema_enforcement_failed');
+    expect(response.cost).toBeGreaterThan(0);
+    reply(claudeText());
+    expect((await provider.callApi('Hello')).error).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   it('rejects a Claude response without a content array', async () => {
@@ -2104,6 +2263,9 @@ describe('Vertex Claude', () => {
     ['claude-opus-5', { max_tokens: 32, thinking: disabled, effort: 'high' }, disabled, 32],
     ['claude-opus-5', { max_tokens: 32, thinking: disabled, effort: 'xhigh' }, undefined, 32],
     ['claude-opus-5', { max_tokens: 32, effort: 'low' }, undefined, 32],
+    ['claude-opus-5-6', { thinking: manual }, adaptive, 2048],
+    ['claude-sonnet-5-6', { thinking: disabled }, undefined, 2048],
+    ['claude-sonnet-5-6', { thinking: between }, undefined, 2048],
     ['claude-opus-5-5', { thinking: disabled, effort: 'low' }, undefined, 2048],
     ['claude-opus-5-5', { thinking: disabled }, undefined, 2048],
     ['claude-opus-5-5', { thinking: manual, effort: 'high' }, adaptive, 2048],
@@ -2236,6 +2398,8 @@ describe('Vertex Claude', () => {
   );
 
   it.each([
+    ['claude-opus-5-6', 'global', 0.00004],
+    ['claude-sonnet-5-6', 'us', 0.000022],
     ['claude-fable-5', 'us-central1', 0.00011],
     ['claude-fable-5-1', 'us-central1', 0.00011],
     ['claude-fable-5-2', 'us-central1', 0.000088],

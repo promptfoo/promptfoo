@@ -1,3 +1,6 @@
+import { createDeferred } from '../util/deferred';
+import { waitForPromiseWithAbort } from '../util/fetch/requestSignal';
+
 export function createAbortError(message: string): Error {
   const error = new Error(message);
   error.name = 'AbortError';
@@ -5,7 +8,7 @@ export function createAbortError(message: string): Error {
 }
 
 // Native Map storage preserves provider serialization fallback output.
-export class AgenticRunQueue extends Map<string, Promise<void>> {
+export class AgenticRunQueue<Key extends string | object = string> extends Map<Key, Promise<void>> {
   readonly #abortMessage: string;
 
   constructor(abortMessage: string) {
@@ -14,7 +17,7 @@ export class AgenticRunQueue extends Map<string, Promise<void>> {
   }
 
   async run<T>(
-    queueKey: string | undefined,
+    queueKey: Key | undefined,
     abortSignal: AbortSignal | undefined,
     executeTurn: () => Promise<T>,
   ): Promise<T> {
@@ -26,10 +29,7 @@ export class AgenticRunQueue extends Map<string, Promise<void>> {
     }
 
     const previousRun = this.get(queueKey) ?? Promise.resolve();
-    let releaseCurrentRun: () => void = () => {};
-    const currentRun = new Promise<void>((resolve) => {
-      releaseCurrentRun = resolve;
-    });
+    const { promise: currentRun, resolve: releaseCurrentRun } = createDeferred<void>();
     const queuedRun = previousRun.catch(() => undefined).then(() => currentRun);
     this.set(queueKey, queuedRun);
     void queuedRun.finally(() => {
@@ -52,29 +52,14 @@ export class AgenticRunQueue extends Map<string, Promise<void>> {
   }
 
   async wait(previousRun: Promise<void>, abortSignal: AbortSignal | undefined): Promise<void> {
-    const previousRunDone = previousRun.catch(() => undefined);
-
-    if (!abortSignal) {
-      await previousRunDone;
-      return;
-    }
-
-    if (abortSignal.aborted) {
-      throw createAbortError(this.#abortMessage);
-    }
-
-    let onAbort: (() => void) | undefined;
-    const abortPromise = new Promise<void>((_, reject) => {
-      onAbort = () => reject(createAbortError(this.#abortMessage));
-      abortSignal.addEventListener('abort', onAbort, { once: true });
-    });
-
+    // A failed predecessor releases its slot. Cancellation only stops this waiter.
     try {
-      await Promise.race([previousRunDone, abortPromise]);
-    } finally {
-      if (onAbort) {
-        abortSignal.removeEventListener('abort', onAbort);
-      }
+      await waitForPromiseWithAbort(
+        previousRun.catch(() => undefined),
+        abortSignal,
+      );
+    } catch (error) {
+      throw abortSignal?.aborted ? createAbortError(this.#abortMessage) : error;
     }
   }
 }

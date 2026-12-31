@@ -20,9 +20,9 @@ concurrency:
 env:
   VITE_TELEMETRY_DISABLED: 1
   NPM_CONFIG_AUDIT: 'false'
-  # Keep required check names stable. Packed builds exercise each supported
-  # major's minimum while unit tests also cover the latest Node 24 and 26.
-  NODE_FLOORS: '{"22.22":"22.22.2","24.x":"24.15.0","26.x":"26.0.0"}'
+  # Keep required check names stable. Packed builds use the CI minimum
+  # for each major. Unit tests also cover the latest Node 24 and 26.
+  NODE_FLOORS: '{"22.22":"22.22.2","24.x":"24.15.0","26.x":"26.15.1"}'
 jobs:
   ci-config:
     name: CI Config
@@ -96,8 +96,9 @@ jobs:
       - name: Use Node ${{ matrix.node }}
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: &test-node-version ${{ matrix.node == '22.22' && fromJSON(env.NODE_FLOORS)[matrix.node] || matrix.node }}
-          check-latest: ${{ matrix.node == '24.x' }}
+          # Exclude older cached versions while testing the latest Node 24 and 26.
+          node-version: &test-node-version ${{ matrix.node == '22.22' && fromJSON(env.NODE_FLOORS)[matrix.node] || format('^{0}', fromJSON(env.NODE_FLOORS)[matrix.node]) }}
+          check-latest: ${{ matrix.node != '22.22' }}
           # Windows already caches node_modules below; compressing npm's download cache
           # again can stall post-job cleanup long after the tests finish.
           cache: ${{ runner.os != 'Windows' && 'npm' || '' }}
@@ -141,16 +142,16 @@ jobs:
           ${{ matrix.node == '26.x' && 'npm rebuild better-sqlite3' || '' }}
 
       - name: Test
-        run: npm run test${{ matrix.shard && format(' -- --shard={0}/3', matrix.shard) || '' }}${{ runner.os == 'Linux' && matrix.node == '22.22' && !matrix.shard && ' -- --coverage' || '' }}${{ startsWith(matrix.os, 'windows-') && ' --exclude=test/release-artifact.test.ts --exclude=test/examples/integrationCrewai.test.ts --exclude=test/examples/integrationInspectOsworldProvider.test.ts --exclude=test/python/python-subprocess-cancellation.test.ts --exclude=test/python/worker.lifecycle.test.ts' || '' }}
+        run: npm run test${{ matrix.shard && format(' -- --shard={0}/3', matrix.shard) || '' }}${{ runner.os == 'Linux' && matrix.node == '22.22' && !matrix.shard && ' -- --coverage' || '' }}${{ startsWith(matrix.os, 'windows-') && ' --exclude=test/evaluator/explicitRuntime.test.ts --exclude=test/release-artifact.test.ts --exclude=test/examples/integrationCrewai.test.ts --exclude=test/examples/integrationInspectOsworldProvider.test.ts --exclude=test/python/python-subprocess-cancellation.test.ts --exclude=test/python/worker.lifecycle.test.ts --exclude=test/scripts/migrationDiagnostics.test.ts' || '' }}
         # Preserve npm's -- separator on Windows so Vitest receives shards and exclusions.
         shell: bash
 
       - name: Test process fixtures without parallel workers
         shell: bash
-        # Cold npm and Python processes can miss deadlines when competing
+        # Cold Node, npm, Python, and PowerShell processes can miss deadlines when competing
         # with test forks. Run these unchanged suites once per Windows Node version.
         if: startsWith(matrix.os, 'windows-') && matrix.shard == 1
-        run: npm run test -- test/release-artifact.test.ts test/examples/integrationCrewai.test.ts test/examples/integrationInspectOsworldProvider.test.ts test/python/python-subprocess-cancellation.test.ts test/python/worker.lifecycle.test.ts --maxWorkers=1
+        run: npm run test -- test/evaluator/explicitRuntime.test.ts test/release-artifact.test.ts test/examples/integrationCrewai.test.ts test/examples/integrationInspectOsworldProvider.test.ts test/python/python-subprocess-cancellation.test.ts test/python/worker.lifecycle.test.ts test/scripts/migrationDiagnostics.test.ts --maxWorkers=1
 
       - name: Test real filesystem MCP integration
         shell: bash
