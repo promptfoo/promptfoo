@@ -796,14 +796,27 @@ describe('linked target validation', () => {
     await expect(result).rejects.toThrow('linkedTargetId not found');
     await expect(result).rejects.toThrow(providerUrl);
     await expect(result).rejects.toThrow('promptfoo auth whoami');
+    await expect(result).rejects.toThrow('https://reports.example/prefix/redteam/targets');
   });
 });
 
 it.each([
-  ['https://api.promptfoo.app', 'https://app.example.test'],
+  ['https://api.promptfoo.app', 'https://www.promptfoo.app'],
+  ['https://API.promptfoo.app:443/', 'https://www.promptfoo.app'],
   ['https://on-prem.example.test/api', 'https://on-prem.example.test'],
+  ['https://api', 'https://api'],
+  ['invalid-host', '<cloud dashboard>'],
+  ['https://api:3201/prefix/api/', 'https://api:3201/prefix'],
 ])('links to the dashboard for %s', async (api, app) => {
-  vi.spyOn(cloudConfig, 'getApiHost').mockReturnValue(api);
-  vi.spyOn(cloudConfig, 'getAppUrl').mockReturnValue('https://app.example.test');
+  cloudConfig.delete();
+  vi.stubEnv('PROMPTFOO_CLOUD_API_URL', api);
   await expect(validateLinkedTargetId('invalid')).rejects.toThrow(app + '/redteam/targets');
+});
+
+it('uses a separate app URL saved with a self-hosted API', async () => {
+  cloudConfig.setApiHost('https://example.org:3201');
+  cloudConfig.setAppUrl('https://example.org/view/');
+  await expect(validateLinkedTargetId('invalid')).rejects.toThrow(
+    'https://example.org/view/redteam/targets',
+  );
 });

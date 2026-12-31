@@ -3,9 +3,11 @@ import { readGlobalConfig, writeGlobalConfigPartial } from './globalConfig';
 
 export const CLOUD_API_HOST = 'https://api.promptfoo.app';
 
+const DEFAULT_APP_URL = 'https://www.promptfoo.app';
+
 const CLOUD_HOSTNAMES = new Set([
   new URL(CLOUD_API_HOST).hostname,
-  new URL('https://www.promptfoo.app').hostname,
+  new URL(DEFAULT_APP_URL).hostname,
   new URL('https://promptfoo.app').hostname,
 ]);
 
@@ -112,7 +114,7 @@ export class CloudConfig {
   private readConfig(): CloudConfigState {
     const savedConfig = readGlobalConfig()?.cloud || {};
     return {
-      appUrl: savedConfig.appUrl || 'https://www.promptfoo.app',
+      appUrl: savedConfig.appUrl || DEFAULT_APP_URL,
       apiHost: savedConfig.apiHost,
       apiKey: savedConfig.apiKey,
       authHeaderName: savedConfig.authHeaderName,
@@ -197,6 +199,12 @@ export class CloudConfig {
 
   getApiHost(): string {
     return this.resolveApiHost();
+  }
+
+  // The public default can be persisted even when only a private API was set.
+  getCustomAppUrl(): string | undefined {
+    const app = this.getAppUrl();
+    return this.config.apiHost && app !== DEFAULT_APP_URL ? app : undefined;
   }
 
   setAuthHeaderName(authHeaderName: string): void {

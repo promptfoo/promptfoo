@@ -868,17 +868,18 @@ export async function getPoliciesFromCloud(ids: string[], teamId: string): Promi
   }
 }
 
-/**
- * Returns the Cloud dashboard URL for links in error messages. The hosted API
- * maps to the app URL saved at login; a self-hosted API is served from the
- * app's origin under `/api`.
- */
 function getCloudAppUrl(): string {
-  const apiHost = cloudConfig.getApiHost();
-  if (apiHost === CLOUD_API_HOST) {
-    return cloudConfig.getAppUrl();
+  // Environment-only self-hosted setups have no saved dashboard URL.
+  const api = URL.parse(cloudConfig.getApiHost());
+  const hosted = api?.origin === CLOUD_API_HOST && api.pathname === '/';
+  const app = hosted ? cloudConfig.getAppUrl() : cloudConfig.getCustomAppUrl();
+  const url = app ? URL.parse(app) : api;
+  if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:')) {
+    return '<cloud dashboard>';
   }
-  return apiHost.replace(/\/api$/, '');
+  // Keep the hostname and port intact, even when the hostname itself is "api".
+  const path = url.pathname.replace(/\/+$/, '');
+  return url.origin + (app ? path : path.replace(/\/api$/, ''));
 }
 
 /**
