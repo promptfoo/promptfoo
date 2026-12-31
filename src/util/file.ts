@@ -6,7 +6,7 @@ import { parse as csvParse } from 'csv-parse/sync';
 import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
 import nunjucks from 'nunjucks';
 import cliState from '../cliState';
-import { processConfigField } from '../contracts/literalVars';
+import { getLiteralVarNames, processConfigField } from '../contracts/literalVars';
 import {
   getEnvBool,
   getEnvOverrides,
@@ -22,9 +22,52 @@ import { relativeFilePath, safeJoin, safeResolve } from './pathUtils';
 import { renderVarsInObject } from './render';
 import { loadYaml } from './yamlLoad';
 
-import type { NunjucksFilterMap, OutputFile, VarValue } from '../types';
+import type { NunjucksFilterMap, OutputFile, TestCase, VarValue } from '../types';
 
 export { localFilePath };
+
+export function fileVariableChoices(pattern: string, basePath = cliState.basePath): string[] {
+  return globSync(pattern, { cwd: basePath || process.cwd(), windowsPathsNoEscape: true }).map(
+    (file) => 'file://' + file,
+  );
+}
+
+// Validate a concrete saved choice against a configured list or glob. Only
+// configured patterns reach the filesystem, and each pattern is expanded once.
+export function configuredVariableChoices(basePath = cliState.basePath) {
+  const disabled = getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION');
+  const files = new Map<string, Set<string>>();
+  return (test: TestCase, key: string, choice: string) => {
+    const origin = test.metadata?.__promptfoo;
+    if (
+      disabled ||
+      origin?.remote ||
+      origin?.replayedVars ||
+      getLiteralVarNames(test)?.includes(key)
+    ) {
+      return false;
+    }
+    const value = test.vars?.[key];
+    if (Array.isArray(value)) {
+      return typeof value[0] === 'string' && value.includes(choice);
+    }
+    if (
+      typeof value !== 'string' ||
+      !value.startsWith('file://') ||
+      !choice.startsWith('file://')
+    ) {
+      return false;
+    }
+    const pattern = value.slice('file://'.length);
+    if (!hasMagic(pattern, { magicalBraces: true, windowsPathsNoEscape: true })) {
+      return false;
+    }
+    if (!files.has(pattern)) {
+      files.set(pattern, new Set(fileVariableChoices(pattern, basePath)));
+    }
+    return files.get(pattern)?.has(choice);
+  };
+}
 
 const loadedFileMimeTypes = Symbol('loadedFileMimeTypes');
 type VarsWithFileMimeTypes = Record<string, unknown> & {
