@@ -109,7 +109,7 @@ ElevenLabs [deprecated the `simulate-conversation` endpoint](https://api.elevenl
 
 Additional audio processing capabilities:
 
-- `elevenlabs:history` - Retrieve TTS generation history
+- `elevenlabs:history` - Retrieve agent conversation history
 - `elevenlabs:isolation` - Remove background noise from audio
 - `elevenlabs:alignment` - Generate time-aligned subtitles
 
