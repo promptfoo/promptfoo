@@ -38,16 +38,17 @@ function hasCredentialName(key: string) {
   const normalized = key.replace(/[-\s]/g, '_');
   return (
     isSecretEnvVarName(normalized) ||
-    /jwt|authorization|signature|signed_?metadata/i.test(normalized) ||
+    // Custom X- headers can carry opaque credentials under arbitrary names.
+    /^x_|jwt|authorization|signature|signed_?metadata/i.test(normalized) ||
     hasCredentialValue(key)
   );
 }
 
-// Compact signed tokens have a base64url JSON header. Its whitespace can
-// vary, and the middle field can be empty for a detached payload.
+// A compact signature starts with a base64url JSON header. Only look at
+// the header because the payload can be detached or unencoded.
 function hasSignedToken(value: string) {
-  for (const [, header] of value.matchAll(/(?:^|[^\w-])([\w-]+)\.(?=[\w-]*\.[\w-])/g)) {
-    if (/^\s*\{/.test(Buffer.from(header, 'base64url').toString())) {
+  for (const [, header] of value.matchAll(/(?:^|[^\w-])([\w-]+)(?=\.)/g)) {
+    if (/^\s*\{\s*"/.test(Buffer.from(header, 'base64url').toString())) {
       return true;
     }
   }
@@ -59,7 +60,7 @@ function hasCredentialValue(value: string) {
   const url = value.startsWith('//') ? 'https:' + value : value;
   return (
     hasSignedToken(value) ||
-    /\b(?:Bearer|Basic)\s+\S+|(?:authorization|token|api[-_]?key|signature)\s*:\s*\S+/i.test(
+    /\b(?:Bearer|Basic)\s+\S+|(?:authorization|token|api[-_]?key|signature)\s*[:=]\s*\S+/i.test(
       value,
     ) ||
     (!path.isAbsolute(value) && looksLikeSecret(value)) ||

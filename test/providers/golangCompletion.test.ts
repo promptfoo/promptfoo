@@ -302,8 +302,14 @@ describe('GolangProvider', () => {
   });
 
   it('bypasses signed metadata and inline credentials without changing the Go input', async () => {
+    const ordinary = () => provider.callApi('https://example.com');
+    await ordinary();
+    expect((await ordinary()).cached).toBe(true);
     const header = Buffer.from('{"alg":"HS256"}').toString('base64url');
     const jwt = `${header}.e30.synthetic`;
+    const unencoded = Buffer.from('{"alg":"HS256","b64":false,"crit":["b64"]}').toString(
+      'base64url',
+    );
     const spaced = Buffer.from(' {"alg":"HS256"}').toString('base64url');
     const read = vi.spyOn(getCache(), 'get');
     const write = vi.spyOn(getCache(), 'set');
@@ -317,6 +323,11 @@ describe('GolangProvider', () => {
       { 'X-Tenant-Token': 'opaque' },
       { assertion: `${spaced}.e30.synthetic` },
       { assertion: `${header}..synthetic` },
+      { assertion: `v1.${jwt}` },
+      { assertion: `${unencoded}.hello world.synthetic` },
+      { 'X-Auth-Header': 'opaque' },
+      { 'X-Session-Id': 'opaque' },
+      { note: 'token=synthetic' },
     ]) {
       await provider.callApi('hello', {
         prompt: { raw: 'hello', label: 'test' },
