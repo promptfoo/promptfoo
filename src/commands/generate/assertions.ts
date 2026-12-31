@@ -30,10 +30,6 @@ interface DatasetGenerateOptions {
 
 export async function doGenerateAssertions(options: DatasetGenerateOptions): Promise<void> {
   setupEnv(options.envFile);
-  const cache = configureGenerationCache(options.cache);
-  if (!cache) {
-    logger.info('Cache is disabled.');
-  }
 
   let testSuite: TestSuite;
   const configPath = options.config || options.defaultConfigPath;
@@ -52,6 +48,11 @@ export async function doGenerateAssertions(options: DatasetGenerateOptions): Pro
         'init',
       )}" to create one.`,
     );
+  }
+
+  const cache = configureGenerationCache(options.cache);
+  if (!cache) {
+    logger.info('Cache is disabled.');
   }
 
   const startTime = Date.now();

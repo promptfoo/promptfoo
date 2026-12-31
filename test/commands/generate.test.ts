@@ -145,6 +145,14 @@ describe.each(['assertions', 'dataset'] as const)('generate %s', (command) => {
     },
   );
 
+  it('honors the cache opt-out in the selected config', async () => {
+    onTestFinished(mockProcessEnv({ PROMPTFOO_CACHE_ENABLED: undefined }));
+    onTestFinished(cache.isCacheEnabled() ? cache.enableCache : cache.disableCache);
+    writeFileSync(configPath, dump({ ...config, env: { PROMPTFOO_CACHE_ENABLED: false } }));
+    await run(command, '-c', configPath, '-o', outputPath);
+    expect(cache.isCacheEnabled()).toBe(false);
+  });
+
   it('reports a missing config', async () => {
     await expect(run(command)).rejects.toThrow('Could not find a config file');
   });

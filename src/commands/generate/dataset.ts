@@ -30,9 +30,6 @@ interface DatasetGenerateOptions {
 
 export async function doGenerateDataset(options: DatasetGenerateOptions): Promise<void> {
   setupEnv(options.envFile);
-  if (!configureGenerationCache(options.cache)) {
-    logger.info('Cache is disabled.');
-  }
 
   let testSuite: TestSuite;
   const configPath = options.config || options.defaultConfigPath;
@@ -51,6 +48,10 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
         'init',
       )}" to create one.`,
     );
+  }
+
+  if (!configureGenerationCache(options.cache)) {
+    logger.info('Cache is disabled.');
   }
 
   const startTime = Date.now();
