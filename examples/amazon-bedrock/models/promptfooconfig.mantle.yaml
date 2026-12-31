@@ -8,8 +8,8 @@ prompts:
   - 'Answer in one short sentence: {{question}}'
 
 providers:
-  - id: bedrock:mantle:zai.glm-5
-    label: GLM 5 (mantle)
+  - id: bedrock:mantle:google.gemma-4-31b
+    label: Gemma 4 31B (mantle)
     config:
       region: us-west-2
       max_tokens: 1024

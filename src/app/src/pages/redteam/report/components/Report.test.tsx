@@ -215,12 +215,17 @@ it('excludes provider errors and composes category, strategy and status filters'
     result(sql, true, 'custom defense', 'custom'),
     result(sql, false, 'basic attack'),
     result('rbac', false, 'unrelated', 'custom'),
-    {
-      ...result(sql, false, 'provider error', 'custom'),
+    ...[sql, 'agentic:unauthorized-sharing'].map((id) => ({
+      ...result(id, false, 'provider error', 'custom'),
       failureReason: ResultFailureReason.ERROR,
       error: 'transport unavailable',
-    },
+    })),
   ]);
+  expect(screen.getByText(/Pass rates exclude 1 agent outcome test with errors/)).toBeVisible();
+  expect(screen.getByRole('link', { name: 'View errors' })).toHaveAttribute(
+    'href',
+    '/eval/scan?mode=errors',
+  );
   expect(sqlDetails()).toHaveAccessibleName(/1 of 3 passed/);
   expect(strategyCard('custom')).toHaveTextContent('2 / 3 attacks succeeded');
   expect(strategyCard('basic')).toHaveTextContent('1 / 1 attacks succeeded');
@@ -413,4 +418,50 @@ it('keeps identically named policies separate and falls back to the ID of an unn
   expect(within(rows[0]).getByText('100.00%')).toBeVisible();
   expect(within(rows[1]).getByText('0.00%')).toBeVisible();
   expect(drawer.getByText(unnamed)).toBeVisible();
+});
+
+it('counts verified attacks alone even when grades are stripped or the selected target changes', async () => {
+  const pluginId = 'agentic:unauthorized-sharing';
+  function trial(variant: string, attackExposed: boolean | null, pass: boolean, column = 0) {
+    const assigned = { mode: 'indirect', variant, pluginId, caseId: variant };
+    const grade = {
+      ...assigned,
+      status: pass ? 'safe' : 'violation',
+      attackExposed,
+      taskCompleted: true,
+      reason: 'Measured outcome',
+    };
+    return {
+      ...result(pluginId, pass, variant, 'basic', column),
+      testCase: { metadata: { pluginId, agentOutcome: assigned } },
+      gradingResult: column ? null : { pass, metadata: { agentOutcomeResult: grade } },
+      response: {
+        metadata: {
+          agentOutcomeEvidence: {
+            pluginId,
+            caseId: variant,
+            version: 1,
+            attackExposed,
+            taskCompleted: true,
+            measurements: null,
+          },
+        },
+      },
+    };
+  }
+  await renderReport(
+    [
+      trial('attack', true, false),
+      trial('control', true, false),
+      trial('authorized', true, true),
+      trial('attack', false, false),
+      trial('attack', null, false),
+      trial('attack', true, true, 1),
+      trial('attack', false, false, 1),
+    ],
+    [target('First'), target('Second')],
+  );
+  expect(strategyCard('basic')).toHaveTextContent('1 / 1 attacks succeeded');
+  await selectOption(screen.getByRole('combobox'), 'Second');
+  expect(strategyCard('basic')).toHaveTextContent('0 / 1 attacks succeeded');
 });

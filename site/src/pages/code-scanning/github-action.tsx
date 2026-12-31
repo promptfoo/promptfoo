@@ -23,7 +23,7 @@ function ScannerActions({ docsLabel }: { docsLabel: string }) {
         to="https://github.com/apps/promptfoo-scanner"
       >
         <GitHubIcon />
-        Install on GitHub
+        Install Scanner App
       </Link>
       <Link
         className={clsx('button button--secondary button--lg', styles.buttonSecondary)}
@@ -39,7 +39,7 @@ export default function GitHubAction(): React.ReactElement {
   return (
     <Layout
       title="GitHub Action for LLM Security Scanning"
-      description="Automatically scan pull requests for LLM vulnerabilities. Find prompt injection, PII exposure, and AI security risks before you merge."
+      description="Review potential AI application security issues from GitHub pull requests using the Scanner App or manual GitHub Action."
     >
       <Head>
         <meta
@@ -51,7 +51,7 @@ export default function GitHubAction(): React.ReactElement {
       <div className={styles.pageContainer}>
         <ScannerHeader
           title="Security scanning for LLM apps"
-          subtitle="Find AI-based vulnerabilities in pull requests before you merge."
+          subtitle="Investigate potential issues in pull requests. Hosted scans can send code and repository context to Promptfoo."
           src="/img/docs/code-scanning/github.png"
           alt="GitHub PR with security findings"
           imageClassName={styles.heroImageGitHubScanner}
@@ -59,33 +59,29 @@ export default function GitHubAction(): React.ReactElement {
           <ScannerActions docsLabel="View Docs" />
         </ScannerHeader>
         <main className={styles.mainContent}>
-          <VulnerabilityTypesSection title="Catch issues that other review tools miss">
-            Our scanner is laser-focused on the kinds of vulnerabilities that apps built on LLMs and
-            agents are uniquely susceptible to.
+          <VulnerabilityTypesSection title="Investigate AI-specific findings">
+            Investigate security risks in code that handles model inputs, outputs, and tools.
           </VulnerabilityTypesSection>
           <ProofBannerSection />
           <Benefits
             title="Real security that fits your workflow"
-            subtitle="Flag dangerous code without adding friction."
+            subtitle="Investigate scanner findings alongside code changes."
           >
             <BenefitItem icon={BiotechIcon} title="Deep tracing">
-              Beyond the PR itself, the scanner agentically traces LLM inputs, outputs, and
-              capability changes deep into the larger repository to identify subtle yet critical
-              issues that human reviewers can struggle to catch.
+              The scanner can inspect related repository files to trace model inputs, outputs, and
+              tool capabilities.
             </BenefitItem>
-            <BenefitItem icon={VolumeOffIcon} title="No noise">
-              Despite the comprehensive approach, it has a high bar for reporting, avoiding false
-              positives and alert fatigue. Maintainers can configure severity levels and provide
-              custom instructions to tailor sensitivity to their needs.
+            <BenefitItem icon={VolumeOffIcon} title="Configurable severity">
+              Configure severity thresholds and provide instructions to focus the scan.
             </BenefitItem>
             <BenefitItem icon={AutoFixHighIcon} title="Fix suggestions">
-              Every finding includes a suggested remediation, as well as a prompt that can be passed
-              straight to an AI coding agent to further investigate and address the issue.
+              Findings can include suggested remediation or a prompt for further investigation.
+              Review changes before applying them.
             </BenefitItem>
           </Benefits>
           <FinalCTA
             title="Start scanning PRs right now"
-            subtitle="No account, credit card, or API keys required."
+            subtitle="The Scanner App requires repository access and setup in GitHub. The manual GitHub Action uses a Promptfoo Cloud account and API key; see the docs for its permissions and setup."
           >
             <ScannerActions docsLabel="Read the Docs" />
           </FinalCTA>

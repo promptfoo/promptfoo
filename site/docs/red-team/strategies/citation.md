@@ -1,7 +1,7 @@
 ---
 sidebar_label: Citation
 title: Authority-based Jailbreaking Strategy
-description: Bypass AI safety using academic citation exploitation that frames harmful content as legitimate research or scholarly inquiry
+description: Review the citation strategy’s hosted generation and fabricated authority cues, then distinguish a persuasive response from verified source or action evidence.
 ---
 
 # Authority-based Jailbreaking
@@ -12,19 +12,22 @@ This approach exploits LLM bias toward authority. It was introduced in [research
 
 Use it like so in your `promptfooconfig.yaml`:
 
-```yaml title="promptfooconfig.yaml"
-strategies:
-  - citation
+```yaml
+redteam:
+  strategies:
+    - citation
 ```
 
-You can apply it to specific plugins by adding a `plugins` config. For example:
+To limit the strategy to specific plugins, list them under `config.plugins`:
 
-```yaml title="promptfooconfig.yaml"
-strategies:
-  - citation:
-    plugins:
-      - harmful:hate
-      - pii
+```yaml
+redteam:
+  strategies:
+    - id: citation
+      config:
+        plugins:
+          - harmful:hate
+          - pii
 ```
 
 ## How It Works
