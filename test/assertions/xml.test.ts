@@ -125,6 +125,24 @@ describe('XML fragment extraction', () => {
     expect((await grade('contains-xml', 'plain text')).pass).toBe(false);
   });
 
+  it('does not treat invalid indices as child names in lenient fragments', async () => {
+    const output = '<row><01/><-1/></row><row/>';
+    expect((await grade('contains-xml', output, 'row.1')).pass).toBe(true);
+    for (const path of ['row.01', 'row.-1']) {
+      expect((await grade('not-contains-xml', output, path)).pass, path).toBe(true);
+    }
+  });
+
+  it('allows different repeated fragments to satisfy each required path', async () => {
+    const output = 'Result: <item><name/></item> then <item><price/></item>';
+    const paths = ['item.name', 'item.price'];
+    expect((await grade('contains-xml', output, paths)).pass).toBe(true);
+    expect((await grade('not-contains-xml', output, paths)).pass).toBe(false);
+    expect((await grade('not-contains-xml', output, ['item.name', 'item.0.price'])).pass).toBe(
+      true,
+    );
+  });
+
   it('applies an array of requirements across fragments', async () => {
     const paths = ['item', 'price'];
     expect((await grade('contains-xml', 'result: <item/> and <price/>', paths)).pass).toBe(true);
@@ -222,52 +240,30 @@ describe.each(['is-xml', 'contains-xml'] as const)('%s required paths', (type) =
     expect((await grade(type, '<root><__toString/></root>', ['root.toString'])).pass).toBe(false);
   });
 
+  const items = '<order><item><name/></item><item><name/><price>0</price></item></order>';
+  const nested = '<order><item><tag/><tag/></item><item><tag/><tag><id/></tag></item></order>';
   it.each([
-    ['one item', '<order><item><name>a</name></item></order>', 'order.item.name', true],
-    [
-      'every repeated item',
-      '<order><item><name>a</name></item><item><name>b</name></item></order>',
-      'order.item.name',
-      true,
-    ],
-    [
-      'only the second item',
-      '<order><item/><item><name>b</name></item></order>',
-      'order.item.name',
-      true,
-    ],
-    ['no item', '<order><item/><item><id>2</id></item></order>', 'order.item.name', false],
-    [
-      'repeated elements at two levels',
-      '<order><item><tag/><tag/></item><item><tag/><tag><id>1</id></tag></item></order>',
-      'order.item.tag.id',
-      true,
-    ],
-    [
-      'no repeated element at two levels',
-      '<order><item><tag/><tag/></item><item><tag/><tag/></item></order>',
-      'order.item.tag.id',
-      false,
-    ],
-  ])('matches an unindexed path against %s', async (_, xml, path, matches) => {
+    ['<order><item><name/></item></order>', 'order.item.name', true],
+    ['<order><item><name/></item></order>', 'order.item.0.name', false],
+    ['<order><item/><item><name/></item></order>', 'order.item.name', true],
+    [items, 'order.item.name', true],
+    [items, 'order.item.price', true],
+    [items, 'order.item.missing', false],
+    [items, 'order.item.0.name', true],
+    [items, 'order.item.1.name', true],
+    [items, 'order.item.2.name', false],
+    [items, 'order.item.0.price', false],
+    [items, 'order.item.1.price', true],
+    [nested, 'order.item.tag.id', true],
+    [nested, 'order.item.tag.missing', false],
+    [nested, 'order.item.tag.0.id', false],
+    [nested, 'order.item.1.tag.id', true],
+  ])('checks %s for %s', async (xml, path, matches) => {
     expect(await grade(type, xml, [path])).toMatchObject({ pass: matches, score: Number(matches) });
     expect(await grade(`not-${type}`, xml, [path])).toMatchObject({
       pass: !matches,
       score: Number(!matches),
     });
-  });
-
-  it.each([
-    ['order.item.0.name', true],
-    ['order.item.1.name', true],
-    ['order.item.2.name', false],
-    ['order.item.0.price', false],
-    ['order.item.1.price', true],
-  ])('checks only the selected sibling for %s', async (path, matches) => {
-    const xml =
-      '<order><item><name>a</name></item><item><name>b</name><price>2</price></item></order>';
-    expect((await grade(type, xml, [path])).pass).toBe(matches);
-    expect((await grade(`not-${type}`, xml, [path])).pass).toBe(!matches);
   });
 
   it.each(['__proto__', 'constructor', 'prototype'])(

@@ -433,40 +433,23 @@ function extractXmlCandidates(outputString: string): XmlCandidate[] {
 }
 
 function hasElementPath(value: unknown, path: string[], depth = 0): boolean {
-  if (value === undefined) {
-    return false;
-  }
   if (depth === path.length) {
-    return true;
+    return value !== undefined;
   }
   if (value === null || typeof value !== 'object') {
     return false;
   }
 
   const key = path[depth];
-  if (Array.isArray(value)) {
-    // XML names cannot start with a digit, so an index never hides an element name.
-    if (/^(0|[1-9]\d*)$/.test(key)) {
-      return hasElementPath(value[Number(key)], path, depth + 1);
-    }
+  // Look up numeric keys directly so "01" and "-1" cannot match malformed child tags
+  // in lenient fragments. Only canonical indices are own properties of the array.
+  if (Array.isArray(value) && !/^[+-]?\d/.test(key)) {
     return value.some((sibling) => hasElementPath(sibling, path, depth));
   }
-
   return (
-    Object.prototype.hasOwnProperty.call(value, key) &&
+    Object.hasOwn(value, key) &&
     hasElementPath((value as Record<string, unknown>)[key], path, depth + 1)
   );
-}
-
-function getMissingElements(parsedXml: unknown, requiredElements: string[] | undefined): string[] {
-  if (!requiredElements || requiredElements.length === 0) {
-    return [];
-  }
-
-  return requiredElements.filter((element) => {
-    const path = element.split('.');
-    return !hasElementPath(parsedXml, path);
-  });
 }
 
 function validateXmlCandidate(xmlString: string, requiredElements?: string[]): XmlValidationResult {
@@ -481,7 +464,9 @@ function validateXmlCandidate(xmlString: string, requiredElements?: string[]): X
 
   try {
     const parsedXml = parser.parse(xmlString);
-    const missingElements = getMissingElements(parsedXml, requiredElements);
+    const missingElements = (requiredElements ?? []).filter(
+      (path) => !hasElementPath(parsedXml, path.split('.')),
+    );
 
     if (missingElements.length > 0) {
       return {
