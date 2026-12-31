@@ -147,8 +147,9 @@ function getInlineTransformFunction(code: string, inputType: TransformInputType)
       'Inline JavaScript execution is disabled in safe mode. Please use a file reference instead (e.g. "file://path/to/transform.js").',
     );
   }
-  const trimmed = code.trim();
-  const isFunctionBody = code.includes('\n') || /^(return|throw)\b/.test(trimmed);
+  // A word boundary would also match identifiers such as return$ and throwπ.
+  const isFunctionBody =
+    code.includes('\n') || /^\s*(?:return|throw)(?![$\p{ID_Continue}\u200c\u200d\\])/u.test(code);
   return new Function(inputType, 'context', 'process', isFunctionBody ? code : `return ${code}`);
 }
 

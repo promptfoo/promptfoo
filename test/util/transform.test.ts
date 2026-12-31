@@ -26,6 +26,16 @@ it('binds output for expressions and vars for statement bodies', async () => {
   ).toEqual({ name: 'Bo', count: 3 });
 });
 
+it('accepts explicit single-line returns and preserves thrown errors', async () => {
+  expect(await transform('  return output.toUpperCase()', 'hello', context)).toBe('HELLO');
+  await expect(transform('throw new Error("invalid")', '', context)).rejects.toThrow('invalid');
+});
+
+it.each(['return$', 'throwπ'])('keeps %s as an expression identifier', async (name) => {
+  const code = `${name}(output); function ${name}(value) { return value.toUpperCase() }`;
+  expect(await transform(code, 'hello', context)).toBe('HELLO');
+});
+
 it('provides the legacy require shim alongside process properties in inline code', async () => {
   const code = 'process.mainModule.require("node:path").basename(output) + process.platform';
   expect(await transform(code, 'a/file', context)).toBe('file' + process.platform);
@@ -152,9 +162,4 @@ describe('file transforms', () => {
     expect(await transform(ref, 'Hello ', context)).toBe('Hello Ada');
     expect(await transform(ref + ':count', { count: 4 }, context)).toBe(7);
   });
-});
-
-it('accepts explicit single-line returns and preserves thrown errors', async () => {
-  expect(await transform('  return output.toUpperCase()', 'hello', context)).toBe('HELLO');
-  await expect(transform('throw new Error("invalid")', '', context)).rejects.toThrow('invalid');
 });
