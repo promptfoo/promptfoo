@@ -27,6 +27,19 @@ export function getLiteralVarNames(
     : undefined;
 }
 
+// Remote vars are entirely data. Other exports mark individual names.
+export function getConfigLiteralKeys(parent: object, key: string): true | string[] | undefined {
+  if (key !== 'vars' && key !== 'inputVars') {
+    return;
+  }
+  if (key === 'vars' && (parent as { metadata?: Metadata }).metadata?.__promptfoo?.remote) {
+    return true;
+  }
+  const imported = getLiteralVarNames(parent, key, 'varsFileKeys');
+  const literal = getLiteralVarNames(parent, key);
+  return imported ? [...(literal ?? []), ...imported] : literal;
+}
+
 /** Apply config processing to operator fields while preserving a generated row's literal values. */
 export function processConfigField(
   parent: object,
@@ -34,12 +47,10 @@ export function processConfigField(
   value: unknown,
   processValue: (child: unknown) => unknown,
 ): unknown {
-  if (key === 'vars' && (parent as { metadata?: Metadata }).metadata?.__promptfoo?.remote) {
+  const keys = getConfigLiteralKeys(parent, key);
+  if (keys === true) {
     return value;
   }
-  const imported = getLiteralVarNames(parent, key, 'varsFileKeys');
-  const literal = getLiteralVarNames(parent, key);
-  const keys = imported ? [...(literal ?? []), ...imported] : literal;
   if (!keys || !value || typeof value !== 'object' || Array.isArray(value)) {
     return processValue(value);
   }

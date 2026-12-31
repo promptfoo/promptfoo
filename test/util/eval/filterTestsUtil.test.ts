@@ -378,3 +378,65 @@ it('keeps different configured files whose rendered text happens to match', asyn
   );
   expect(await filterTests({ ...suite, tests }, { failing })).toEqual(tests);
 });
+
+it('reuses the configured nested file when the saved vars contain the loaded text', async () => {
+  const current = { vars: { doc: { file: 'file://report.txt' } } };
+  const failing = resultsFile([
+    { success: false, vars: { doc: { file: 'body' } }, testCase: current },
+    {
+      success: false,
+      vars: { doc: { file: 'other' } },
+      testCase: { vars: { doc: { file: 'file://foreign.txt' } } },
+    },
+  ]);
+  const [matched, foreign] = await filterTests({ ...suite, tests: [current] }, { failing });
+  expect(matched).toEqual(current);
+  expect(foreign.metadata?.__promptfoo?.literalVars).toEqual(['doc']);
+});
+
+it.each([false, true])(
+  'uses the failed row’s assertions for a shared list (strategies=%s)',
+  async (strategies) => {
+    const vars = { input: 'a' };
+    const tests = ['first', 'second'].map((id) => ({
+      vars: { input: ['a', 'b'] },
+      assert: [{ type: 'equals' as const, value: strategies ? 'same' : id }],
+      metadata: strategies ? { strategyId: id } : {},
+    }));
+    const defaultTest = { assert: [{ type: 'contains' as const, value: 'default' }] };
+    const row = tests[1];
+    const failing = resultsFile([
+      {
+        success: false,
+        vars,
+        testCase: { ...row, vars, assert: [...defaultTest.assert, ...row.assert] },
+      },
+    ]);
+    expect(await filterTests({ ...suite, tests, defaultTest }, { failing })).toEqual([
+      { ...row, vars, options: { disableVarExpansion: true } },
+    ]);
+  },
+);
+
+it('keeps distinct strategies when the first result has no configured source', async () => {
+  const vars = { input: 'a' };
+  const failing = resultsFile(
+    ['old', 'second'].map((strategyId) => ({
+      success: false,
+      vars,
+      testCase: { vars, metadata: { strategyId } },
+    })),
+  );
+  const current = { vars: { input: ['a', 'b'] }, metadata: { strategyId: 'second' } };
+  const tests = await filterTests({ ...suite, tests: [current] }, { failing });
+  expect(tests.map((test) => test.metadata?.strategyId).sort()).toEqual(['old', 'second']);
+});
+
+it('retains an identical configured row selected from overlapping file lists', async () => {
+  const vars = { doc: 'file://same.txt' };
+  const tests = ['a', 'b'].map((name) => ({ vars: { doc: [vars.doc, name] } }));
+  const failing = resultsFile([{ success: false, vars, testCase: { vars } }]);
+  expect(await filterTests({ ...suite, tests }, { failing })).toEqual([
+    { vars, options: { disableVarExpansion: true } },
+  ]);
+});
