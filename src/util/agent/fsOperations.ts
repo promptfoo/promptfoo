@@ -143,7 +143,7 @@ export async function grepFiles(
   const { root, resolved } = await resolveAndValidate(options?.path ?? '.', rootDir);
 
   // Build grep command
-  const args = ['-rnH', '--binary-files=without-match'];
+  const args = ['-rnH', '--null', '--binary-files=without-match'];
   if (options?.include) {
     args.push(`--include=${options.include}`);
   }
@@ -158,23 +158,20 @@ export async function grepFiles(
       timeout: 30_000,
     });
 
-    const lines = output.trim().split('\n').filter(Boolean);
-
-    const allMatches = lines.map((line) => {
-      // grep -n format: file:line:content
-      const firstColon = line.indexOf(':', root.length);
-      const secondColon = line.indexOf(':', firstColon + 1);
-      const file = path.relative(root, line.slice(0, firstColon));
-      const lineNum = parseInt(line.slice(firstColon + 1, secondColon), 10);
-      const content = line.slice(secondColon + 1).slice(0, 200); // cap line length
-      return { file, line: lineNum, content };
-    });
-
-    // Enforce global cap — grep -m only limits per-file
-    const truncated = allMatches.length >= MAX_GREP_MATCHES;
-    const matches = allMatches.slice(0, MAX_GREP_MATCHES);
-
-    return { matches, truncated };
+    // GNU and BSD grep --null separate filenames (which may contain
+    // colons or newlines) from the line number with a NUL byte.
+    const matches = [];
+    for (const [, file, line, content] of output.matchAll(/([^\0]+)\0(\d+):([^\n]*)\n?/gy)) {
+      matches.push({
+        file: path.relative(root, file),
+        line: Number(line),
+        content: content.slice(0, 200),
+      });
+      if (matches.length === MAX_GREP_MATCHES) {
+        return { matches, truncated: true };
+      }
+    }
+    return { matches, truncated: false };
   } catch (error) {
     // grep exits 1 when no matches found — that's not an error
     if (error && typeof error === 'object' && 'status' in error && error.status === 1) {

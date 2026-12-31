@@ -135,6 +135,25 @@ describe('agent fsOperations', () => {
     },
   );
 
+  it.runIf(process.platform !== 'win32')(
+    'parses grep results through a directory alias containing a colon',
+    async () => {
+      const dir = path.join(rootDir, 'checks:local');
+      await fs.mkdir(dir);
+      await fs.symlink(dir, path.join(rootDir, 'checks'), 'dir');
+      const file = 'checks:local/script.js';
+      await fs.writeFile(path.join(rootDir, file), 'first\ntest:a\ntest:b');
+
+      await expect(grepFiles('test', rootDir, { path: 'checks' })).resolves.toEqual({
+        matches: [
+          { file, line: 2, content: 'test:a' },
+          { file, line: 3, content: 'test:b' },
+        ],
+        truncated: false,
+      });
+    },
+  );
+
   it('rejects malformed requests before truncating an existing script', async () => {
     const script = path.join(rootDir, 'script.js');
     await fs.writeFile(script, 'original');
