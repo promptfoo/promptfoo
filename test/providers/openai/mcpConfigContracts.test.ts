@@ -1,3 +1,4 @@
+import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, aroundEach, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
@@ -60,6 +61,32 @@ it('Chat advertises the local MCP tool and sends it the model arguments', async 
       },
     },
   ]);
+});
+
+it.each(['$defs', 'definitions'])('Chat keeps MCP %s references intact', async (key) => {
+  const address = { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] };
+  const ref = { $ref: `#/${key}/Address` };
+  const parameters = {
+    type: 'object' as const,
+    properties: { from: ref, to: ref },
+    required: ['from', 'to'],
+    additionalProperties: false,
+    [key]: { Address: address },
+  };
+  configure.mockImplementationOnce((server) => {
+    server.server.setRequestHandler(ListToolsRequestSchema, () => ({
+      tools: [{ name: 'route', inputSchema: structuredClone(parameters) }],
+    }));
+  });
+  const config = OpenAiChatConfigInputSchema.parse({ apiKey: 'key', mcp: local });
+  const chat = new OpenAiChatCompletionProvider('gpt-4.1', { config });
+  http.mockResolvedValueOnce(
+    Response.json({ choices: [{ message: { role: 'assistant', content: 'OK' } }] }),
+  );
+
+  expect((await chat.callApi('Find a route')).output).toBe('OK');
+  const body = await http.mock.calls[0][0].json();
+  expect(body.tools[0].function.parameters).toEqual(parameters);
 });
 
 it('sends portable defaults to the tool and replaces them with in-process options', async () => {
