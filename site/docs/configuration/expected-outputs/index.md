@@ -137,7 +137,7 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [is-sql](/docs/configuration/expected-outputs/deterministic/#is-sql)                                               | non-empty valid SQL, including backticks in strings and comments                |
 | [contains-sql](/docs/configuration/expected-outputs/deterministic/#contains-sql)                                   | output is valid SQL or contains a valid SQL code block                          |
 | [is-xml](/docs/configuration/expected-outputs/deterministic/#is-xml)                                               | output is a supported well-formed XML document containing any required elements |
-| [contains-xml](/docs/configuration/expected-outputs/deterministic/#contains-xml)                                   | output contains valid xml fragment(s)                                           |
+| [contains-xml](/docs/configuration/expected-outputs/deterministic/#contains-xml)                                   | XML fragment with optional nonblank, dot-separated element paths                |
 | [is-refusal](/docs/configuration/expected-outputs/deterministic/#is-refusal)                                       | provider-reported or textual refusal, including common Chinese responses        |
 | [finish-reason](/docs/configuration/expected-outputs/deterministic/#finish-reason)                                 | model stopped generating for the expected reason                                |
 | [word-count](/docs/configuration/expected-outputs/deterministic/#word-count)                                       | output has an exact word count or meets finite numeric range bounds             |

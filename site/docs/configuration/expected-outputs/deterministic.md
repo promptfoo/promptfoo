@@ -521,7 +521,7 @@ assert:
 
 This will pass for non-XML content and XML outside Promptfoo's supported `is-xml` subset, and fail for supported well-formed XML content.
 
-For both `is-xml` and `contains-xml`, omit `value` to skip element checks. Each required path must contain nonblank names separated by dots. A blank template result, a trailing comma, or a path such as `root..item` is a configuration error.
+For both `is-xml` and `contains-xml`, omit `value` to skip element checks. Each required path must contain nonblank names separated by dots. A blank rendered string, a trailing comma in a comma-separated string, or a path such as `root..item` is a configuration error.
 
 Note: The `is-xml` assertion requires the entire output to be a supported well-formed XML document. For checking XML content within a larger text, use the `contains-xml` assertion.
 
