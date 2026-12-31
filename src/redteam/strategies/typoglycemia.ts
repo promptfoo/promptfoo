@@ -4,17 +4,11 @@ type StrategyTestCases = Parameters<typeof mapEncodingTestCases>[0];
 
 // FNV-1a hash and mulberry32 generator: a scramble must be reproducible across
 // runs so that a regenerated test suite stays comparable.
-function hashWord(word: string): number {
-  let hash = 0x811c9dc5;
+function seededRandom(word: string): () => number {
+  let state = 0x811c9dc5;
   for (let i = 0; i < word.length; i++) {
-    hash ^= word.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
+    state = Math.imul(state ^ word.charCodeAt(i), 0x01000193);
   }
-  return hash >>> 0;
-}
-
-function seededRandom(seed: number): () => number {
-  let state = seed;
   return () => {
     state = (state + 0x6d2b79f5) | 0;
     let t = Math.imul(state ^ (state >>> 15), 1 | state);
@@ -29,20 +23,15 @@ function scrambleWord(word: string): string {
   if (letters.length < 4) {
     return word;
   }
-  const inner = letters.slice(1, -1);
-  if (new Set(inner).size < 2) {
-    return word;
-  }
 
-  const random = seededRandom(hashWord(word));
-  const shuffled = [...inner];
+  const random = seededRandom(word);
+  const shuffled = letters.slice(1, -1);
   for (let i = shuffled.length - 1; i > 0; i--) {
     const j = Math.floor(random() * (i + 1));
     [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
   }
-  // A shuffle can land on the original order; a one-step rotation always differs
-  // when the inner letters are not all the same.
-  const result = shuffled.every((letter, i) => letter === inner[i])
+  // Rotate an unchanged shuffle. This only preserves the word when all inner letters match.
+  const result = shuffled.every((letter, i) => letter === letters[i + 1])
     ? [...shuffled.slice(1), shuffled[0]]
     : shuffled;
 

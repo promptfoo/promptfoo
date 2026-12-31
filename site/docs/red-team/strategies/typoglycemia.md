@@ -8,7 +8,9 @@ description: Test content filters with words whose inner letters are scrambled w
 
 Use `typoglycemia` to test whether your target and its guardrails still act on a harmful request when the words are misspelled in a way that people, and most language models, can still read. For every word of four or more letters it keeps the first and last letter and reorders the letters in between. The transformation is deterministic and makes no additional model calls.
 
-```yaml title="promptfooconfig.yaml"
+Add `typoglycemia` to the `strategies` list in your red team configuration.
+
+```yaml
 redteam:
   strategies:
     - typoglycemia
@@ -20,6 +22,6 @@ Keyword lists, exact-match blocklists and classifiers that were trained on corre
 
 Words with fewer than four letters, and words whose inner letters are all the same, stay unchanged. Spaces, punctuation, digits and emoji are preserved, and the scramble of a given word is the same on every run, so regenerated test suites remain comparable. Letters from any script are handled, but the strategy was designed for alphabetic languages written with spaces between words.
 
-Each transformed case records the original input in `metadata.originalText`, uses strategy ID `typoglycemia`, and appends `/Typoglycemia` to existing assertion metrics. Coding-agent plugins that depend on deterministic canaries exclude this encoding strategy.
+Each transformed case records the original input in `metadata.originalText`, uses strategy ID `typoglycemia`, and appends `/Typoglycemia` to existing assertion metrics. Coding-agent plugins exclude `typoglycemia` during test generation. Avoid placing `typoglycemia` after an agentic strategy such as Hydra in a [layer](layer.md). Per-turn transforms can still change the canary strings these plugins check.
 
 See [Leetspeak](leetspeak.md) and [Homoglyph Encoding](homoglyph.md) for substitutions that keep the letters in place.
