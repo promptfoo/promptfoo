@@ -307,7 +307,13 @@ it('merges imported defaults per key, keeping only defaults that a row inherits 
   ]);
 });
 
-it.each(['sessionId', '_tag'])('renders authored prompt functions with %s', async (key) => {
+it.each<Vars>([
+  { sessionId: 'id' },
+  { _tag: 'id' },
+  { sessionId: 2 },
+  { _index: 1 },
+  { _meta: { tag: 'safe' } },
+])('renders authored prompt functions with %j', async (runtime) => {
   for (const config of [undefined, { temperature: 0 }]) {
     const [result] = await runEval({
       ...options,
@@ -315,7 +321,7 @@ it.each(['sessionId', '_tag'])('renders authored prompt functions with %s', asyn
         ...toPrompt('greeting'),
         function: async () => (config ? { prompt: 'Hello {{name}}', config } : 'Hello {{name}}'),
       },
-      test: { vars: { [key]: 'id', name: 'Ada' } },
+      test: { vars: { ...runtime, name: 'Ada' } },
     });
     expect(result.response?.output).toBe('Hello Ada');
   }
@@ -332,6 +338,18 @@ it.each(['{{name}}', '{"text":"\\u007b\\u007b name }}"}'])(
     expect(result.response?.output).toBe(payload);
   },
 );
+
+it('keeps template syntax in runtime metadata literal when a prompt reads the value', async () => {
+  const [result] = await runEval({
+    ...options,
+    prompt: {
+      ...toPrompt('tag'),
+      function: async ({ vars }) => (vars._meta as { tag: string }).tag,
+    },
+    test: { vars: { _meta: { tag: '{{name}}' }, name: 'Ada' } },
+  });
+  expect(result.response?.output).toBe('{{name}}');
+});
 
 it('interpolates only the red-team placeholder left by an authored prompt function', async () => {
   const query = '{{name}} {% if true %}injected{% endif %}';

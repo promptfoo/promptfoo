@@ -252,6 +252,28 @@ export function withVariableSources<T>(test: Row, registers: EvalRegisters = {},
   );
 }
 
+// Plain IDs and metadata do not turn an authored prompt function into a data
+// source. Check keys as well as values before a function can serialize them.
+function isSimpleRuntimeValue(value: unknown, seen = new WeakSet<object>()): boolean {
+  if (value == null || typeof value === 'number' || typeof value === 'boolean') {
+    return true;
+  }
+  if (typeof value === 'string') {
+    return /^[\w. -]*$/.test(value);
+  }
+  if (typeof value !== 'object' || seen.has(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && proto !== null && proto !== Object.prototype) {
+    return false;
+  }
+  seen.add(value);
+  return Object.entries(value).every(
+    ([key, child]) => isSimpleRuntimeValue(key, seen) && isSimpleRuntimeValue(child, seen),
+  );
+}
+
 function runtimeVarKeys(vars: Vars): string[] {
   const row = rowSources.getStore();
   return Object.keys(vars).filter(
@@ -484,15 +506,10 @@ export async function renderPrompt(
   // Preserve the original exclusions when a strategy renders again without options.
   if (options?.nestedFileVarNames) {
     for (const name of skipRenderVars ?? []) {
-      // Runtime IDs stay out of the source loader independently of whether
-      // the prompt function's own template can be rendered.
-      const value = vars[name];
-      const plainId =
-        isRuntimeVar(name) &&
-        (typeof value === 'number' ||
-          typeof value === 'boolean' ||
-          (typeof value === 'string' && /^[\w.-]*$/.test(value)));
-      if (!plainId && Object.prototype.hasOwnProperty.call(vars, name)) {
+      if (isRuntimeVar(name) && name !== '_conversation' && isSimpleRuntimeValue(vars[name])) {
+        continue;
+      }
+      if (Object.prototype.hasOwnProperty.call(vars, name)) {
         rowSources.getStore()?.protectedKeys.add(name);
       }
     }
