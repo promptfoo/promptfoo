@@ -84,7 +84,10 @@ export function compileJsonSchema(
     );
     // A parent may have registered this definition without validating it against itself.
     if (selfDescribing) {
-      ajv.validateSchema(schema, true);
+      invariant(
+        ajv.validateSchema(schema, true) === true,
+        'Expected a synchronous JSON meta-schema',
+      );
     }
     return existing;
   }
@@ -98,7 +101,7 @@ export function compileJsonSchema(
     ajv.removeSchema(snapshot);
     if (priorRefs) {
       for (const key of Object.keys(ajv.refs)) {
-        if (!Object.hasOwn(priorRefs, key)) {
+        if (!Object.prototype.hasOwnProperty.call(priorRefs, key)) {
           ajv.removeSchema(key);
         }
       }
