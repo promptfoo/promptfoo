@@ -82,15 +82,23 @@ describe('structured requests', () => {
     });
   });
 
-  it('sends a GET query without synthesizing a body or content type', async () => {
-    await call(
-      provider({ method: 'GET', queryParams: { q: '{{prompt}}' }, body: 'unused' }),
-      'hello world',
-    );
-    expect(sent()).toMatchObject({ method: 'GET', url: endpoint + '?q=hello+world' });
-    expect(sent().headers.has('content-type')).toBe(false);
-    expect(sent().body).toBeUndefined();
-  });
+  it.each(['GET', 'HEAD'])(
+    'sends a rendered %s query without a body or content type',
+    async (method) => {
+      await call(
+        provider({
+          method: '{{method}}',
+          queryParams: { q: '{{prompt}}' },
+          body: { unused: true },
+        }),
+        'hello world',
+        { ...debug, vars: { method } },
+      );
+      expect(sent()).toMatchObject({ method, url: endpoint + '?q=hello+world' });
+      expect(sent().headers.has('content-type')).toBe(false);
+      expect(sent().body).toBeUndefined();
+    },
+  );
 
   it('defaults a string body to form data', async () => {
     await call(post('query={{prompt}}'));
@@ -198,8 +206,17 @@ describe('raw requests', () => {
   it('sends the rendered API key alongside the original raw query parameters', async () => {
     vi.mocked(fetch).mockRestore();
     const { host, origin, requests } = await receiveHttp();
-    const request = 'GET /search?first=1&second=2 HTTP/1.1\nHost: ' + host;
-    await call(provider({ request, auth: queryAuth }), 'test', { ...debug, vars: queryVars });
+    const request =
+      'GET /search?first=1&second=2 HTTP/1.1\nHost: ' + host + '\nContent-Length: 100';
+    const traceparent = '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01';
+    const { metadata } = await call(provider({ request, auth: queryAuth }), 'test', {
+      ...debug,
+      vars: queryVars,
+      traceparent,
+    });
+    expect(requests[0].headers.traceparent).toBe(traceparent);
+    expect(requests[0].headers['content-length']).toBeUndefined();
+    expect(metadata?.transformedRequest).not.toContain('X-Acme=');
     const url = new URL(requests[0].url, origin);
     expect(url.pathname).toBe('/search');
     expect(Object.fromEntries(url.searchParams)).toEqual({
@@ -334,7 +351,7 @@ describe('credentials in diagnostics', () => {
 
   it('sends the configured credentials while redacting URL, headers and nested body in diagnostics', async () => {
     const log = vi.spyOn(logger, 'debug');
-    const url = endpoint + '?api_key=query-secret&format=json';
+    const url = endpoint + '/auth/opaquegateway7294/v1?api_key=query-secret&format=json';
     const headers = {
       Authorization: 'Bearer auth-secret',
       'X-API-Key': 'header-secret',
@@ -363,10 +380,14 @@ describe('credentials in diagnostics', () => {
       http: { requestHeaders: safeHeaders },
     });
     expect(log).toHaveBeenCalledWith(
-      expect.stringContaining('api_key=' + encoded + '&format=json'),
+      expect.stringContaining('/auth/' + encoded + '/v1?api_key=' + encoded + '&format=json'),
       expect.objectContaining({
         config: expect.objectContaining({ headers: expect.objectContaining(safeHeaders) }),
       }),
+    );
+    expectNoSecrets(
+      log.mock.calls.filter(([message]) => String(message).includes('[HTTP Provider]: Calling')),
+      'opaquegateway7294',
     );
     expectNoSecrets(
       [metadata, log.mock.calls],
