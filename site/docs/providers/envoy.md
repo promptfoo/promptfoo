@@ -28,20 +28,20 @@ The Envoy provider uses this format:
 providers:
   - id: envoy:my-model
     config:
-      apiBaseUrl: 'https://your-envoy-gateway.com/v1'
+      apiBaseUrl: 'https://envoy.example.invalid/v1'
       apiKeyEnvar: ENVOY_API_KEY
 ```
 
 By default, the provider requires a bearer key and reads `OPENAI_API_KEY`. The example uses
 `ENVOY_API_KEY` instead. You can also set `apiKey` directly. For a gateway with no bearer key,
-set `apiKeyRequired: false`; see [Authenticating via header](#authenticating-via-header).
+set both `apiKeyRequired: false` and `useDefaultApiKey: false`; see [Authenticating via header](#authenticating-via-header).
 
 ### With Environment Variable
 
 Set your gateway URL as an environment variable:
 
 ```bash
-export ENVOY_API_BASE_URL="https://your-envoy-gateway.com"
+export ENVOY_API_BASE_URL="https://envoy.example.invalid"
 export ENVOY_API_KEY="your-api-key"
 ```
 
@@ -60,21 +60,24 @@ Set a provider-specific URL in `env`:
 providers:
   - id: envoy:my-model
     env:
-      ENVOY_API_BASE_URL: 'https://your-envoy-gateway.com'
+      ENVOY_API_BASE_URL: 'https://envoy.example.invalid'
+    config:
+      apiKeyEnvar: ENVOY_API_KEY
 ```
 
 Provider environment values override suite and process values. An empty gateway value masks those fallbacks and requires `config.apiBaseUrl`. Omit `config.apiBaseUrl` to use an environment URL; promptfoo adds `/v1` when needed. An empty `config.apiBaseUrl` is invalid. Explicit URLs keep the API path you supply, so include `/v1` or your gateway's custom path.
 
 ### Authenticating via header
 
-If your gateway expects an `x-api-key` header, set `apiKeyRequired: false` and supply the header:
+Replace the reserved placeholder with a gateway you control before setting its dedicated key. For an `x-api-key` gateway, disable ambient OpenAI bearer-key fallback as well as the bearer-key requirement:
 
 ```yaml
 providers:
   - id: envoy:my-model
     config:
-      apiBaseUrl: 'https://your-envoy-gateway.com/v1'
+      apiBaseUrl: 'https://envoy.example.invalid/v1'
       apiKeyRequired: false
+      useDefaultApiKey: false
       headers:
         x-api-key: '{{ env.ENVOY_API_KEY }}'
 ```

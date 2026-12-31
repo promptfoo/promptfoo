@@ -105,7 +105,7 @@ export function setupEnvFilesFromArgv(argv: string[] = process.argv.slice(2)): v
 
 export function shouldSkipDefaultConfigLoading(argv: string[] = process.argv.slice(2)): boolean {
   const command = getRequestedCommand(argv);
-  return command === 'code-scans' || command === 'update';
+  return command === 'code-scans' || command === 'online' || command === 'update';
 }
 
 export function isUpdateCommandRequested(argv: string[] = process.argv.slice(2)): boolean {
@@ -156,7 +156,7 @@ export function addCommonOptionsRecursively(command: Command) {
     command.option(
       '--env-file, --env-path <path>',
       'Path(s) to .env file(s). Repeat the flag or use comma-separated values for multiple files.',
-      (value: string, previous: string[]) => [...previous, value],
+      (value: string, previous: string[]) => previous.concat(normalizeEnvPaths(value) ?? []),
       [],
     );
   }

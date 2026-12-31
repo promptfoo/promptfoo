@@ -180,11 +180,17 @@ export function evalCommand(
     .option('--description <description>', 'Description of the eval run')
     .option('--no-progress-bar', 'Do not show progress bar')
     .action(async (opts: EvalCommandOptions, command: Command) => {
+      const ordinaryEval = !program.parent;
       let validatedOpts: z.infer<typeof EvalCommandSchema>;
       try {
         const optsWithAliases = normalizeTagOption(
           opts as EvalCommandOptions & { tag?: Record<string, string> },
         );
+        // Commander can consume --env-file on a parent command. Retain its
+        // provenance so config.commandLineOptions.envPath cannot override it.
+        if (ordinaryEval || command.getOptionValueSourceWithGlobals('envPath') === 'cli') {
+          optsWithAliases.envPath = command.optsWithGlobals().envPath;
+        }
         // Commander defaults a lone `--no-cache` to `true`. Only an explicit flag should
         // override the loaded config's `commandLineOptions.cache` / `evaluateOptions.cache`.
         if (command.getOptionValueSource('cache') !== 'cli') {
@@ -199,6 +205,10 @@ export function evalCommand(
           delete optsWithAliases.write;
         }
         validatedOpts = EvalCommandSchema.parse(optsWithAliases);
+        // The shared schema supplies zero, so recover omission for config and env fallback.
+        if (ordinaryEval && opts.delay === undefined) {
+          delete validatedOpts.delay;
+        }
       } catch (err) {
         logger.error(dedent`
         Invalid command options:
@@ -252,6 +262,7 @@ export function evalCommand(
         defaultConfig,
         defaultConfigPath,
         { ...evaluateOptions, eventSource: 'cli' },
+        ordinaryEval,
       );
     });
 

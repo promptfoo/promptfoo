@@ -71,8 +71,8 @@ See the complete example at [examples/huggingface/hle](https://github.com/prompt
 
 Set these API keys before running:
 
-- `OPENAI_API_KEY` - for o4-mini and GPT models
-- `ANTHROPIC_API_KEY` - for Claude 4 with thinking mode
+- `OPENAI_API_KEY` - for GPT-5.4 mini and other OpenAI models
+- `ANTHROPIC_API_KEY` - for Claude Sonnet 5 with adaptive thinking
 - `HF_TOKEN` - get yours from [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens)
 
 Promptfoo handles dataset loading, parallel execution, cost tracking, and results analysis automatically.
@@ -95,7 +95,7 @@ Promptfoo generates a summary report showing token usage, costs, success rates, 
 
 ![HLE Evaluation Results](/img/hle-token-usage-summary.png)
 
-We tested Claude 4 and o4-mini on 50 HLE questions using promptfoo with optimized configurations to demonstrate real-world performance. Note that our results differ from official benchmarks due to different prompting strategies, token budgets, and question sampling.
+These results come from an earlier run with Claude 4 and o4-mini on 50 HLE questions. The current example uses Claude Sonnet 5 and GPT-5.4 mini. Note that our results differ from official benchmarks due to different prompting strategies, token budgets, and question sampling.
 
 ![Model Comparison on Bioinformatics Question](/img/hle-model-comparison-detail.png)
 
@@ -190,8 +190,8 @@ This automated approach scales well for large evaluations while maintaining accu
 
 **Key settings:**
 
-- **3K thinking tokens (Claude)**: The linked example uses a 3,000-token thinking budget on Claude Sonnet 4.6
-- **4K max tokens**: The example's output budget, including Claude's thinking tokens
+- **Claude Sonnet 5** uses adaptive thinking with high effort and a 16,000-token limit.
+- **GPT-5.4 mini** has a 4,000-token limit including reasoning tokens.
 - **50 questions**: Sample size chosen for this demonstration - scale up for production evals
 - **Custom prompts**: Can be further optimized for specific models and question types
 
@@ -207,7 +207,7 @@ tests:
 ```yaml
 providers:
   - anthropic:claude-sonnet-5
-  - openai:o4-mini
+  - openai:gpt-5.4-mini
   - id: deepseek:deepseek-flash
     config:
       max_tokens: 8192

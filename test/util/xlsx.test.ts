@@ -29,6 +29,21 @@ it('maps headers and stringifies cells, using empty strings for missing values',
   ]);
 });
 
+it('preserves prototype-named headers as ordinary cells', async () => {
+  read.mockResolvedValueOnce([
+    {
+      sheet: 'Input',
+      data: [
+        ['__proto__', 'constructor'],
+        ['value', 'other'],
+      ],
+    },
+  ]);
+  expect(await parseXlsxFile('book.xlsx')).toEqual([
+    { ['__proto__']: 'value', constructor: 'other' },
+  ]);
+});
+
 it.each([
   ['', 'Summary'],
   ['#', 'Summary'],

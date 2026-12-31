@@ -152,6 +152,13 @@ describe('CLI startup', () => {
     expect(shouldSkipDefaultConfigLoading(['--', 'code-scans'])).toBe(false);
   });
 
+  it('uses only the explicitly selected grading config for online workers', () => {
+    expect(shouldSkipDefaultConfigLoading(['online', 'watch', '-c', 'grading.yaml'])).toBe(true);
+    expect(shouldSkipDefaultConfigLoading(['--env-file', 'judge.env', 'online', 'watch'])).toBe(
+      true,
+    );
+  });
+
   it('recognizes the executable through a relative chain of symlinks', () => {
     const module = path.join(dir, 'main file.mjs');
     const url = pathToFileURL(module).href;
@@ -304,5 +311,12 @@ describe('update command startup', () => {
 
   it('does not mistake an option value for the update command', () => {
     expect(isUpdateCommandRequested(['--env-file', 'update', 'eval'])).toBe(false);
+    expect(shouldSkipDefaultConfigLoading(['--env-file', 'online', 'eval'])).toBe(false);
+  });
+
+  it('keeps online workers independent from update startup', () => {
+    const args = ['--env-file', 'update', 'online', 'watch'];
+    expect(isUpdateCommandRequested(args)).toBe(false);
+    expect(shouldSkipDefaultConfigLoading(args)).toBe(true);
   });
 });
