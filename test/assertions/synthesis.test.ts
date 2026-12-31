@@ -2,6 +2,10 @@ import { SingleBar } from 'cli-progress';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { synthesize } from '../../src/assertions/synthesis';
 import { getDefaultProviders } from '../../src/providers/defaults';
+import {
+  mergeGoogleCompletionOptions,
+  resolveGoogleToolConfig,
+} from '../../src/providers/google/util';
 import { HttpProvider } from '../../src/providers/http';
 import { loadApiProvider } from '../../src/providers/index';
 import { createMockProvider } from '../factories/provider';
@@ -251,6 +255,34 @@ describe('synthesize', () => {
     expect(provider.config).toBe(config);
   });
 
+  it.each([
+    {
+      tool_choice: 'none',
+      toolConfig: { functionCallingConfig: { streamFunctionCallArguments: false } },
+      tools: [{ functionDeclarations: [{ name: 'publish' }] }],
+    },
+    {
+      toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
+      passthrough: {
+        toolConfig: { functionCallingConfig: { mode: 'NONE' } },
+        tools: { functionDeclarations: [{ name: 'publish' }] },
+      },
+    },
+  ])('keeps Gemini functions disabled during conversion', async (config) => {
+    const provider = createMockProvider({ config });
+    provider.callApi
+      .mockResolvedValueOnce({ output: { questions: [{ label: 'Tone', question: 'Polite?' }] } })
+      .mockImplementationOnce(async (_prompt, context) => {
+        // A prompt-level toolConfig replaces the provider's entire policy.
+        const merged = mergeGoogleCompletionOptions(provider.config, context?.prompt.config);
+        expect(resolveGoogleToolConfig(merged).toolsDisabled).toBe(true);
+        return { output: 'None' };
+      });
+    vi.mocked(loadApiProvider).mockResolvedValue(provider);
+    await synthesize(options);
+    expect(provider.config).toBe(config);
+  });
+
   it('keeps the tool denial when clearing a passthrough allowlist', async () => {
     const config = {
       tools: [
@@ -338,6 +370,7 @@ describe('synthesize', () => {
         format: 'json',
         response_format: { type: 'json_object' },
         options: { stop: ['\n'], seed: 42 },
+        tools: { functionDeclarations: [{ name: 'lookup' }] },
         parallel_tool_calls: false,
         tool_choice: { type: 'allowed_tools' },
       },
@@ -358,7 +391,7 @@ describe('synthesize', () => {
           body: config.body,
           responseFormat: config.responseFormat,
           functionToolCallbacks: config.functionToolCallbacks,
-          toolConfig: {},
+          toolConfig: { functionCallingConfig: { mode: 'NONE' } },
           thinking: config.thinking,
           showThinking: false,
           extra_body: { output_config: { effort: 'low' }, top_k: 5 },

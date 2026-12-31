@@ -249,6 +249,10 @@ const OUTPUT_CONFIG_KEYS = new Set([
 
 // Agent providers also use `tools` for permission lists and presets.
 function hasToolDeclarations(value: unknown): boolean {
+  // Gemini also accepts a single function declaration group in passthrough.
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return 'functionDeclarations' in value || 'function_declarations' in value;
+  }
   const tools = typeof value === 'string' ? [value] : value;
   return (
     Array.isArray(tools) &&
@@ -284,12 +288,15 @@ function plainTextOverrides(
     }
     // MCP and service-defined agent tools can survive removal of the local
     // schema. Dropping a restricted choice would allow new calls.
-    if (tools.disableCalls && name === 'toolchoice') {
+    if (name === 'functioncallingconfig') {
+      // Gemini replaces the entire provider policy when a prompt sets toolConfig.
+      overrides[key] = { mode: 'NONE' };
+    } else if (tools.disableCalls && name === 'toolchoice') {
       overrides[key] = 'none';
     } else if (
       OUTPUT_CONSTRAINTS.has(name) ||
       (name === 'paralleltoolcalls' && nested !== false) ||
-      ((name === 'toolchoice' || name === 'functioncallingconfig') && !toolsDisabled(nested)) ||
+      (name === 'toolchoice' && !toolsDisabled(nested)) ||
       (name === 'tools' &&
         !tools.keepDeclarations &&
         hasToolDeclarations(nested) &&
