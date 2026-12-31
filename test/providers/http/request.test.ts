@@ -375,7 +375,7 @@ describe('usage accounting', () => {
       completion: 200,
       total: 300,
       cached: 40,
-      completionDetails: { cacheReadInputTokens: 40, cacheCreationInputTokens: 15 },
+      completionDetails: { cacheReadInputTokens: 31, cacheCreationInputTokens: 15 },
     },
   ])('keeps transformed usage %j over reported and estimated usage', async (tokenUsage) => {
     reply(JSON.stringify({ tokenUsage: reported }));
