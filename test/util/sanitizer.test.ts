@@ -1094,3 +1094,13 @@ it('preserves literal variables for replay when stripping test metadata', () => 
   });
   expect(stripped.tests).toEqual([{}]);
 });
+
+it('redacts whitespace-padded credential parameters in malformed URLs', () => {
+  const paddedMalformedUrl = `not-a-url?password${' '.repeat(129)}=private-pass`;
+  expect(sanitizeUrlForLogging(paddedMalformedUrl)).toBe('[REDACTED]');
+
+  const output = sanitizeConfigForOutput({
+    tests: [{ vars: { url: paddedMalformedUrl } }],
+  });
+  expect(output.tests).toEqual([{ vars: { url: '[REDACTED]' } }]);
+});

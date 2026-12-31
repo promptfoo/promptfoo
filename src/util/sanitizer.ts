@@ -70,6 +70,10 @@ function isSecretParameterName(name: string): boolean {
     .replace(/v?\d+/gi, '_')
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .split(/[-_\s=]+/);
+  const joined = words.join('').toLowerCase();
+  if (!SHORT_SECRET_PREFIX.test(joined) && !SECRET_PARAMETER_CONTAINS.test(joined)) {
+    return false;
+  }
   let tail = '';
   let totalLength = 0;
   return words.some((word) => {
@@ -119,9 +123,7 @@ function hasSecretFormSegment(text: string): boolean {
       return true;
     }
     const rawKey = segment.slice(0, equalsIndex);
-    // Bound multi-word prose prefixes before `=` to the trailing parameter-name window.
-    const boundedKey = rawKey.length > 128 && /\s/.test(rawKey) ? rawKey.slice(-128) : rawKey;
-    const key = decodeFormComponent(boundedKey) ?? boundedKey;
+    const key = decodeFormComponent(rawKey) ?? rawKey;
     if (isSecretParameter(key, decodedValue)) {
       return true;
     }
@@ -248,8 +250,13 @@ const SECRET_PARAMETER_NAMES = [...SECRET_FIELD_NAMES, 'subscriptionkey'].filter
 );
 
 const SECRET_PARAMETER_EXACT = new Set(SECRET_PARAMETER_NAMES);
-const SECRET_PARAMETER_SUFFIX = new RegExp(
-  `(?:${SECRET_PARAMETER_NAMES.filter((name) => name.length > 3).join('|')})$`,
+const SECRET_PARAMETER_SUFFIX_PATTERN = SECRET_PARAMETER_NAMES.filter(
+  (name) => name.length > 3,
+).join('|');
+const SECRET_PARAMETER_SUFFIX = new RegExp(`(?:${SECRET_PARAMETER_SUFFIX_PATTERN})$`);
+const SECRET_PARAMETER_CONTAINS = new RegExp(SECRET_PARAMETER_SUFFIX_PATTERN);
+const SHORT_SECRET_PREFIX = new RegExp(
+  `^(?:${SECRET_PARAMETER_NAMES.filter((name) => name.length <= 3).join('|')})`,
 );
 const MAX_SECRET_PARAMETER_NAME_LENGTH = SECRET_PARAMETER_NAMES.reduce(
   (max, name) => Math.max(max, name.length),
