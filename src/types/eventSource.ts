@@ -8,7 +8,7 @@ import { z } from 'zod';
  * Lives in its own module to avoid a `src/types/index.ts` ↔ `src/redteam/types.ts`
  * import cycle.
  */
-export const EVENT_SOURCES = ['cli', 'library', 'web', 'mcp', 'default'] as const;
+export const EVENT_SOURCES = ['cli', 'library', 'web', 'mcp', 'online', 'default'] as const;
 export type EventSource = (typeof EVENT_SOURCES)[number];
 export const EventSourceSchema = z.enum(EVENT_SOURCES);
 

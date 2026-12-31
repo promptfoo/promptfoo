@@ -1,11 +1,10 @@
 import React from 'react';
 
-import Head from '@docusaurus/Head';
 import Link from '@docusaurus/Link';
-import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 import CheckIcon from '@mui/icons-material/Check';
 import Layout from '@theme/Layout';
 import clsx from 'clsx';
+import PageMetadata from '../components/PageMetadata';
 import styles from './pricing.module.css';
 
 function PricingHeader() {
@@ -21,12 +20,12 @@ function PricingTable() {
   const plans = [
     {
       name: 'Community',
-      price: 'Free Forever',
-      description: 'Our open-source tool, perfect for individual developers and small teams.',
+      price: 'Free',
+      description: 'Open-source evaluations and red-team tooling.',
       features: [
-        'All LLM evaluation features',
-        'All model providers and integrations',
-        'Red teaming (10k probes/month)',
+        'Core LLM evaluation features',
+        'Supported model providers and integrations',
+        'Red teaming with a monthly probe limit when signed out',
         'Custom integration with your own app',
         //'Data visualizations',
         //'Dataset generation',
@@ -50,8 +49,8 @@ function PricingTable() {
         'All Community features',
         'Custom red teaming limits',
         'Team sharing & collaboration',
-        'Continuous monitoring',
-        'Centralized security/compliance dashboard',
+        'Recorded run history and result comparison',
+        'Centralized findings dashboard',
         'Customizable attack profiles and target settings',
         'SSO and granular permission profiles',
         'Promptfoo API access',
@@ -70,7 +69,7 @@ function PricingTable() {
       features: [
         'All Enterprise features',
         'Deployment on your own infrastructure',
-        'Complete data isolation',
+        'Self-managed infrastructure; review external provider and service destinations',
         'Dedicated runner',
         'Assigned deployment engineer',
       ],
@@ -118,148 +117,61 @@ function PricingTable() {
 }
 
 function FeatureComparisonTable() {
+  const allPlans = { community: true, enterprise: true, enterpriseOnPrem: true };
+  const bothEnterprisePlans = { community: false, enterprise: true, enterpriseOnPrem: true };
+  const cloudOnly = { community: false, enterprise: true, enterpriseOnPrem: false };
+  const onPremOnly = { community: false, enterprise: false, enterpriseOnPrem: true };
+
   const features = [
     {
       category: 'Security & Testing',
       items: [
-        {
-          name: 'LLM evaluation capabilities',
-          community: true,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Basic vulnerability scanning',
-          community: true,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Advanced vulnerability detection',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Remediation recommendations',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Centralized guardrail dashboard',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Customized red teaming plugins',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Organization-specific attack profiles',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Saved target configurations',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Searchable scan history',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
+        { name: 'LLM evaluation capabilities', ...allPlans },
+        { name: 'Basic vulnerability scanning', ...allPlans },
+        { name: 'Advanced vulnerability detection', ...bothEnterprisePlans },
+        { name: 'Remediation recommendations', ...bothEnterprisePlans },
+        { name: 'Centralized guardrail dashboard', ...bothEnterprisePlans },
+        { name: 'Organization-managed plugin collections', ...bothEnterprisePlans },
+        { name: 'Organization-specific attack profiles', ...bothEnterprisePlans },
+        { name: 'Saved target configurations', ...bothEnterprisePlans },
+        { name: 'Searchable scan history', ...bothEnterprisePlans },
       ],
     },
     {
       category: 'Team & Collaboration',
       items: [
-        {
-          name: 'Teams-based access control and SSO',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Team sharing & collaboration',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Custom roles & permissions',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Centralized dashboard',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
+        { name: 'Teams-based access control and SSO', ...bothEnterprisePlans },
+        { name: 'Team sharing & collaboration', ...bothEnterprisePlans },
+        { name: 'Custom roles & permissions', ...bothEnterprisePlans },
+        { name: 'Centralized dashboard', ...bothEnterprisePlans },
       ],
     },
     {
       category: 'Integrations',
       items: [
-        { name: 'CI/CD integration', community: true, enterprise: true, enterpriseOnPrem: true },
-        {
-          name: 'Promptfoo API integration',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        { name: 'Webhooks', community: false, enterprise: true, enterpriseOnPrem: true },
+        { name: 'CI/CD integration', ...allPlans },
+        { name: 'Promptfoo Cloud API access', ...bothEnterprisePlans },
+        { name: 'Webhooks', ...bothEnterprisePlans },
       ],
     },
     {
       category: 'Infrastructure',
       items: [
-        { name: 'Cloud deployment', community: false, enterprise: true, enterpriseOnPrem: false },
+        { name: 'Cloud deployment', ...cloudOnly },
+        { name: 'On-premise deployment', ...onPremOnly },
         {
-          name: 'On-premise deployment',
-          community: false,
-          enterprise: false,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Complete data isolation',
-          community: false,
-          enterprise: false,
-          enterpriseOnPrem: true,
+          name: 'Self-managed infrastructure; review external provider and service destinations',
+          ...onPremOnly,
         },
       ],
     },
     {
       category: 'Support & Services',
       items: [
-        { name: 'Community support', community: true, enterprise: true, enterpriseOnPrem: true },
-        {
-          name: 'Priority support & SLA guarantees',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Dedicated support team',
-          community: false,
-          enterprise: true,
-          enterpriseOnPrem: true,
-        },
-        {
-          name: 'Dedicated deployment engineer',
-          community: false,
-          enterprise: false,
-          enterpriseOnPrem: true,
-        },
+        { name: 'Community support', ...allPlans },
+        { name: 'Priority support & SLA guarantees', ...bothEnterprisePlans },
+        { name: 'Dedicated support team', ...bothEnterprisePlans },
+        { name: 'Dedicated deployment engineer', ...onPremOnly },
       ],
     },
   ];
@@ -309,9 +221,9 @@ function FeatureComparisonTable() {
 function EnterpriseFeatures() {
   const features = [
     {
-      title: 'Reports & Continuous Monitoring',
+      title: 'Reports and run history',
       description:
-        'Understand your LLM security status across all projects with real-time alerts and automated evaluations.',
+        'Review recorded results for configured projects and compare evaluations over time.',
       image: '/img/continuous-monitoring-framed.png',
     },
     {
@@ -320,8 +232,9 @@ function EnterpriseFeatures() {
       image: '/img/vulnerability-list-framed.png',
     },
     {
-      title: 'Comprehensive Scanning & Compliance',
-      description: 'Verify compliance with industry frameworks and standards.',
+      title: 'Framework mappings',
+      description:
+        'Map selected findings to supported framework categories. A report does not verify legal compliance or certification.',
       image: '/img/compliance-frameworks.png',
     },
     {
@@ -360,21 +273,22 @@ function FAQSection() {
   const faqs = [
     {
       question: `What's included in the Community version?`,
-      answer: `The Community version includes all core features for local testing, evaluation, and vulnerability scanning.`,
+      answer: `The open-source CLI supports configured evaluations and red-team testing. Local orchestration does not make hosted targets, generators, or graders local.`,
     },
     {
       question: 'What is a probe?',
-      answer: 'A probe is a single request made to your target system during red team testing.',
+      answer:
+        'A probe is a request to your target during a red team eval. A multi-turn attack can make several requests. If the target does not report request counts, the CLI counts one probe per result row.',
     },
     {
-      question: 'Why are there usage limits on red teaming?',
+      question: 'Which red team usage limits apply?',
       answer:
-        'Certain red teaming plugins require inference for dynamic test generation and grading. The open-source Community version includes up to 10k probes per month at no charge. Enterprise customers can purchase additional probes for larger scale testing.',
+        'When you are signed out, the CLI stops generating new cases once it records 100,000 probes in a calendar month. Signing in removes that local limit. Hosted services and model providers set their own limits and charges.',
     },
     {
       question: 'Who needs the Enterprise version?',
       answer:
-        'Larger teams and organizations that want to continuously monitor risk in development and production.',
+        'Teams that need shared configurations, access controls, collaboration, or managed deployment options.',
     },
     {
       question: 'How does Enterprise pricing work?',
@@ -418,40 +332,16 @@ function DemoCTA() {
 }
 
 export default function Pricing(): React.ReactElement {
-  const { siteConfig } = useDocusaurusContext();
-  const siteUrl = siteConfig.url;
+  const description =
+    'Choose the right solution for your team. Compare our Community (free, open-source) and Enterprise offerings.';
 
   return (
-    <Layout
-      title="Pricing"
-      description="Choose the right solution for your team. Compare our Community (free, open-source) and Enterprise offerings."
-    >
-      <Head>
-        <meta
-          property="og:title"
-          content="Pricing - LLM Security and Testing for Teams of All Sizes"
-        />
-        <meta
-          property="og:description"
-          content="Choose the right solution for your team. Compare our Community (free, open-source) and Enterprise offerings."
-        />
-        <meta property="og:image" content={`${siteUrl}/img/og/pricing-og.png`} />
-        <meta property="og:image:width" content="1200" />
-        <meta property="og:image:height" content="630" />
-        <meta property="og:type" content="website" />
-        <meta property="og:url" content={`${siteUrl}/pricing`} />
-        <meta name="twitter:card" content="summary_large_image" />
-        <meta
-          name="twitter:title"
-          content="Pricing - LLM Security and Testing for Teams of All Sizes"
-        />
-        <meta
-          name="twitter:description"
-          content="Choose the right solution for your team. Compare our Community (free, open-source) and Enterprise offerings."
-        />
-        <meta name="twitter:image" content={`${siteUrl}/img/og/pricing-og.png`} />
-        <link rel="canonical" href={`${siteUrl}/pricing`} />
-      </Head>
+    <Layout title="Pricing" description={description}>
+      <PageMetadata
+        slug="pricing"
+        title="Pricing - LLM Security and Testing for Teams of All Sizes"
+        description={description}
+      />
       <main className={styles.pricingPage}>
         <PricingHeader />
         <PricingTable />

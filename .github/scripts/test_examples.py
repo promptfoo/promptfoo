@@ -255,6 +255,7 @@ class GitSelectionTests(unittest.TestCase):
 
 
 QUOTA = "toomanyrequests: Data limit exceeded"
+ECR_QUOTA = "Error response from daemon: error from registry: Data limit exceeded"
 TIMEOUT = "context deadline exceeded"
 PRIMARY = "public.ecr.aws/docker/library/python"
 FALLBACK = "docker.io/library/python"
@@ -445,6 +446,7 @@ class LaunchTests(unittest.TestCase):
             ([], [], PRIMARY),
             ([QUOTA, QUOTA], [10, 30], PRIMARY),
             ([QUOTA] * 4, [10, 30, 60], FALLBACK),
+            ([ECR_QUOTA] * 4, [10, 30, 60], FALLBACK),
             ([QUOTA, QUOTA, TIMEOUT], [10, 30], FALLBACK),
         ):
             with self.subTest(errors=errors):
