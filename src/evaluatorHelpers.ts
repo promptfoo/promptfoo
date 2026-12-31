@@ -314,21 +314,6 @@ export function promptFunctionUsesConversation(prompt: Pick<Prompt, 'raw' | 'fun
   );
 }
 
-/**
- * Renders a prompt template with variable substitution using Nunjucks.
- *
- * @param prompt - The prompt template to render
- * @param vars - Variables to substitute into the template
- * @param nunjucksFilters - Optional custom Nunjucks filters
- * @param provider - Optional API provider for context
- * @param skipRenderVars - Optional array of variable names to skip special loading and template
- *                         rendering for. This is critical for red team testing where injection
- *                         variables contain attack payloads (e.g., SSTI, XSS) that should NOT be
- *                         evaluated by Promptfoo before reaching the target.
- * @param options.literalFunctionResult Treat prompt function output as final when it can contain
- *                                      generated literal variables.
- * @returns The rendered prompt string
- */
 // Cached templates keep the environment, and its filter wrappers, from the render that compiled them.
 // The wrappers therefore report into whichever render is active. Rendering is synchronous, so one slot is enough.
 let activeFilterState = { inCustomFilter: false };
@@ -347,6 +332,21 @@ function trackFilterErrors(filter: NunjucksFilterMap[string]) {
   };
 }
 
+/**
+ * Renders a prompt template with variable substitution using Nunjucks.
+ *
+ * @param prompt - The prompt template to render
+ * @param vars - Variables to substitute into the template
+ * @param nunjucksFilters - Optional custom Nunjucks filters
+ * @param provider - Optional API provider for context
+ * @param skipRenderVars - Optional array of variable names to skip special loading and template
+ *                         rendering for. This is critical for red team testing where injection
+ *                         variables contain attack payloads (e.g., SSTI, XSS) that should NOT be
+ *                         evaluated by Promptfoo before reaching the target.
+ * @param options.literalFunctionResult Treat prompt function output as final when it can contain
+ *                                      generated literal variables.
+ * @returns The rendered prompt string
+ */
 export async function renderPrompt(
   prompt: Prompt,
   vars: Record<string, VarValue>,
