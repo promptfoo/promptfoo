@@ -65,7 +65,9 @@ assert:
 
 If you set an assertion `transform`, the grader evaluates the transformed output. To include a separate reference image in the grading prompt, use `rubricPrompt`. [Reference image example](./index.md#image-based-rubric-prompts)
 
-Multimodal grading enforces image limits: at most 4 images per grading request (`PROMPTFOO_GRADING_MAX_IMAGES`), 20 MB per image (`PROMPTFOO_GRADING_IMAGE_MAX_BYTES`), and 20 MB across all images (`PROMPTFOO_GRADING_IMAGE_MAX_TOTAL_BYTES`). Requests over the image count fail with an error. Each limit can be adjusted through its environment variable; `PROMPTFOO_GRADING_IMAGE_MAX_RAW_CHARS` and `PROMPTFOO_GRADING_IMAGE_MAX_TOTAL_RAW_CHARS` bound the corresponding base64-encoded length.
+By default, grading accepts up to 4 output images (`PROMPTFOO_GRADING_MAX_IMAGES`), with a limit of 20 MiB per image (`PROMPTFOO_GRADING_IMAGE_MAX_BYTES`) and 20 MiB total (`PROMPTFOO_GRADING_IMAGE_MAX_TOTAL_BYTES`) after decoding.
+
+`PROMPTFOO_GRADING_IMAGE_MAX_RAW_CHARS` and `PROMPTFOO_GRADING_IMAGE_MAX_TOTAL_RAW_CHARS` limit characters per image and across all images. Each image counts as the longer of its input string and its normalized data URI, including the prefix. Grading fails if any limit is exceeded.
 
 ## Audio output
 
