@@ -181,16 +181,25 @@ it.each<CallApiContextParams['vars']>([
       Buffer.from(`\n${JSON.stringify({ alg: 'dir', enc: 'A256GCM' })}`).toString('base64url') +
       '..AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBB.CCCCCCCCCCCCCCCC for this request',
   },
+  {
+    message:
+      'Use ' +
+      Buffer.from(`\r${JSON.stringify({ alg: 'HS256', typ: 'JWT' })}`).toString('base64url') +
+      '.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl for this request',
+  },
   { request: 'GET / HTTP/1.1\r\nHost: example.test\r\nX-Company-Header: opaque' },
   { request: 'curl -H "X-Company-Header: opaque" https://example.test' },
   { request: 'curl -HX-Honeycomb-Team:opaque https://example.test' },
   { request: 'curl --user user:password https://example.test' },
   { request: 'curl -u user:password https://example.test' },
+  { request: 'curl -sSuuser:password https://example.test' },
   { request: 'curl --proxy-user user:password https://example.test' },
   { request: 'curl --proxy-header "X-Company-Header: opaque" https://example.test' },
   { request: '-u user:password https://example.test' },
   { request: '--proxy-user=user:password https://example.test' },
   { request: ['curl', '--user', 'user:password', 'https://example.test'] },
+  { request: ['curl', 'https://example.test/?a=1&b=2', '--user', 'user:password'] },
+  { request: ['curl', '-sSuuser:password', 'https://example.test'] },
   { request: ['--proxy-user', 'user:password'] },
   { request: 'Send {"\\u0061piKey":"opaque"} as the request body' },
   { request: 'X-Company-Header: opaque' },
@@ -309,9 +318,12 @@ it.each<CallApiContextParams['vars']>([
       'curl -H "Content-Type: application/json" -H "Accept: application/json" https://example.test',
   },
   { request: 'curl --user-agent "cache-test-agent" https://example.test' },
+  { request: 'curl -sSXPOST https://example.test' },
   { request: 'curl -sS https://example.test' },
   { request: 'curl https://example.test | cut -b 1-10' },
   { request: ['curl', 'https://example.test'] },
+  { request: ['curl', 'https://example.test/?a=1&b=2'] },
+  { request: ['curl', 'https://example.test', '|', 'cut', '-b', '1-10'] },
   { request: 'Send {"\\u0074emperature":1.0} as the request body' },
   { request: 'HTTP/1.1 200 OK\r\n\r\nresponse_format: JSON' },
   { request: 'Request: https://example.test/docs' },

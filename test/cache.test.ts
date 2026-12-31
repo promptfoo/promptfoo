@@ -170,6 +170,12 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
       `Use ${newlinePrefixedJweHeader}..AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBB.CCCCCCCCCCCCCCCC`,
     ),
   ).toBe(true);
+  const crPrefixedJwtHeader = Buffer.from(
+    `\r${JSON.stringify({ alg: 'HS256', typ: 'JWT' })}`,
+  ).toString('base64url');
+  expect(
+    hasSensitiveCacheValue(`Use ${crPrefixedJwtHeader}.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl`),
+  ).toBe(true);
   expect(hasSensitiveCacheValue({ customerId: '01941e3d-e000-7000-8000-000000000001' })).toBe(
     false,
   );
@@ -246,6 +252,9 @@ it('rejects curl credential options while keeping benign curl commands cacheable
     'curl --user "user:password" https://example.test',
     'curl -u user:password https://example.test',
     'curl -uuser:password https://example.test',
+    'curl -sSuuser:password https://example.test',
+    'curl -sUuser:password https://example.test',
+    'curl -sb session=opaque https://example.test',
     'curl -sS --user user:password https://example.test',
     'curl --proxy-user user:password https://example.test',
     "curl --proxy-user='user:password' https://example.test",
@@ -263,12 +272,16 @@ it('rejects curl credential options while keeping benign curl commands cacheable
     'Send {"\\u0061piKey":"opaque"} as the request body',
     ['curl', '--user', 'user:password', 'https://example.test'],
     ['--proxy-user', 'user:password'],
+    ['curl', 'https://example.test/?a=1&b=2', '--user', 'user:password'],
+    ['curl', '-sSuuser:password', 'https://example.test'],
   ]) {
     expect(hasSensitiveCacheValue(request)).toBe(true);
   }
   for (const request of [
     'curl --user-agent "cache-test-agent" https://example.test',
     'curl -A "cache-test-agent" https://example.test',
+    'curl -Auser-agent https://example.test',
+    'curl -sSXPOST https://example.test',
     'curl -sS https://example.test',
     'curl -H "Content-Type: application/json" https://example.test',
     'curl https://example.test | cut -b 1-10',
@@ -278,6 +291,8 @@ it('rejects curl credential options while keeping benign curl commands cacheable
     'sort -u names.txt',
     'Send {"\\u0074emperature":1.0} as the request body',
     ['curl', 'https://example.test'],
+    ['curl', 'https://example.test/?a=1&b=2'],
+    ['curl', 'https://example.test', '|', 'cut', '-b', '1-10'],
   ]) {
     expect(hasSensitiveCacheValue(request)).toBe(false);
   }

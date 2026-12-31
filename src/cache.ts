@@ -45,10 +45,10 @@ const UUID_SHAPE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 // Compact JWT (three segments) and JWE (five segments, including an empty
 // encrypted-key segment for direct encryption) serializations. The base64url
 // header of a JSON object begins with `e`, while a header with leading JSON
-// whitespace begins with `I` (space) or `C` (tab/CR/LF); decode and parse
-// candidates instead of matching `eyJ` only.
+// whitespace begins with `I` (space), `C` (tab/LF), or `D` (CR); decode and
+// parse candidates instead of matching `eyJ` only.
 const JOSE_CANDIDATE_RE =
-  /(?<![A-Za-z0-9_-])[eIC][A-Za-z0-9_-]{3,}(?:\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)(?![A-Za-z0-9_-])/g;
+  /(?<![A-Za-z0-9_-])[eICD][A-Za-z0-9_-]{3,}(?:\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)(?![A-Za-z0-9_-])/g;
 const MAX_JOSE_HEADER_B64_LENGTH = 4096;
 
 function isCompactJoseToken(token: string): boolean {
@@ -85,8 +85,13 @@ const CURL_HEADER_ARG_RE =
   /(?:^|[\s;|&])(?:--(?:proxy-)?header(?:[ \t]+|=)|-H(?:[ \t]+|=|(?=[^\s=])))(?:"(?:[^"\\]|\\.)*"|'[^']*'|\S+)/g;
 // Curl options that take credentials or passphrases as an argument. Their
 // values must never reach a persistent cache key, even as a hash.
-const CURL_CREDENTIAL_OPTION_TOKEN_RE =
-  /^(?:--(?:proxy-)?user|--(?:oauth2-bearer|cookie|proxy-pass|pass))(?:=|$)|^-[uUb]/;
+const CURL_LONG_CREDENTIAL_OPTION_RE =
+  /^(?:--(?:proxy-)?user|--(?:oauth2-bearer|cookie|proxy-pass|pass))(?:=|$)/;
+// Short curl options that consume the rest of the token (or the next token) as
+// their argument. Used to parse bundled short options such as `-sSuuser:pass`
+// without misreading an earlier option's argument as another flag.
+const CURL_SHORT_OPTIONS_WITH_ARGUMENT = new Set('AcCdDeEFHKmoPQrTtwxXyYz');
+const SHELL_SEGMENT_OPERATOR_TOKENS = new Set(['|', '||', '&&', ';', '&', '(', ')']);
 // Exec vars can hold only the argument fragment while the command lives in the
 // provider config, so also recognize a credential option at the start.
 const LEADING_CURL_CREDENTIAL_OPTION_RE =
@@ -199,6 +204,76 @@ function isCurlCommandToken(token: string): boolean {
   return base === 'curl' || base === 'curl.exe';
 }
 
+function isCurlCredentialOptionToken(token: string): boolean {
+  if (CURL_LONG_CREDENTIAL_OPTION_RE.test(token)) {
+    return true;
+  }
+  if (!token.startsWith('-') || token.startsWith('--') || token.length < 2) {
+    return false;
+  }
+  for (let i = 1; i < token.length; i++) {
+    const flag = token[i];
+    if (flag === 'u' || flag === 'U' || flag === 'b') {
+      return true;
+    }
+    if (CURL_SHORT_OPTIONS_WITH_ARGUMENT.has(flag)) {
+      return false;
+    }
+  }
+  return false;
+}
+
+function tokensHaveCurlCredentialOption(tokens: string[]): boolean {
+  let start = 0;
+  while (start < tokens.length && SHELL_ENV_ASSIGNMENT_RE.test(tokens[start])) {
+    start++;
+  }
+  if (start >= tokens.length) {
+    return false;
+  }
+  const command = tokens[start];
+  let curlIndex = -1;
+  if (isCurlCommandToken(command)) {
+    curlIndex = start;
+  } else if (SHELL_WRAPPER_COMMANDS.has(command.slice(command.lastIndexOf('/') + 1))) {
+    for (let i = start + 1; i < tokens.length; i++) {
+      if (isCurlCommandToken(tokens[i])) {
+        curlIndex = i;
+        break;
+      }
+    }
+  }
+  if (curlIndex < 0) {
+    return false;
+  }
+  for (let i = curlIndex + 1; i < tokens.length; i++) {
+    if (isCurlCredentialOptionToken(tokens[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function argvHasCurlCredentialOption(argv: string[]): boolean {
+  let segment: string[] = [];
+  for (const token of argv) {
+    if (
+      SHELL_SEGMENT_OPERATOR_TOKENS.has(token) ||
+      token === '\n' ||
+      token === '\r' ||
+      token.includes('\n')
+    ) {
+      if (tokensHaveCurlCredentialOption(segment)) {
+        return true;
+      }
+      segment = [];
+      continue;
+    }
+    segment.push(token);
+  }
+  return tokensHaveCurlCredentialOption(segment);
+}
+
 function hasCurlCredentialOption(text: string): boolean {
   if (LEADING_CURL_CREDENTIAL_OPTION_RE.test(text)) {
     return true;
@@ -206,36 +281,7 @@ function hasCurlCredentialOption(text: string): boolean {
   if (!text.includes('curl')) {
     return false;
   }
-  for (const tokens of tokenizeShellSegments(text)) {
-    let start = 0;
-    while (start < tokens.length && SHELL_ENV_ASSIGNMENT_RE.test(tokens[start])) {
-      start++;
-    }
-    if (start >= tokens.length) {
-      continue;
-    }
-    const command = tokens[start];
-    let curlIndex = -1;
-    if (isCurlCommandToken(command)) {
-      curlIndex = start;
-    } else if (SHELL_WRAPPER_COMMANDS.has(command.slice(command.lastIndexOf('/') + 1))) {
-      for (let i = start + 1; i < tokens.length; i++) {
-        if (isCurlCommandToken(tokens[i])) {
-          curlIndex = i;
-          break;
-        }
-      }
-    }
-    if (curlIndex < 0) {
-      continue;
-    }
-    for (let i = curlIndex + 1; i < tokens.length; i++) {
-      if (CURL_CREDENTIAL_OPTION_TOKEN_RE.test(tokens[i])) {
-        return true;
-      }
-    }
-  }
-  return false;
+  return tokenizeShellSegments(text).some(tokensHaveCurlCredentialOption);
 }
 
 function decodeJsonUnicodeEscapes(text: string): string {
@@ -998,7 +1044,7 @@ export function hasSensitiveCacheValue(
   if (!headers && Array.isArray(value)) {
     if (
       value.every((item): item is string => typeof item === 'string') &&
-      hasCurlCredentialOption(value.join(' '))
+      (argvHasCurlCredentialOption(value) || hasCurlCredentialOption(value.join(' ')))
     ) {
       return true;
     }
