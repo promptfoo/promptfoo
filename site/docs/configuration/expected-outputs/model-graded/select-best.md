@@ -21,13 +21,13 @@ tests:
 
 ### How it works
 
-Promptfoo groups candidate rows, sends the criterion and outputs to the judge, and interprets its selection as a zero-based index. The parser extracts the first integer anywhere in the response; a stray number can be mistaken for the verdict. Inspect judge errors, malformed responses, and target errors before using selections in a gate.
+Promptfoo groups candidate rows, sends the criterion and outputs to the judge, and interprets its selection as a zero-based index. Inspect judge errors, malformed responses, and target errors before using selections in a gate.
 
 With `select-best` alone, the winner scores `1` by default. Other assertions or a custom scoring function determine the winner's score when configured. The winner must still meet the test's passing criteria. All other outputs score `0`.
 
-The grader should return a single zero-based output index. Surrounding text such as `Text 2` is accepted when it contains only one distinct valid index. If it mentions multiple valid indexes, all outputs fail with an ambiguous-verdict reason instead of guessing a winner. Signed numbers, decimals, and digits embedded in words are not output indexes.
+Ask the judge to return just the winning index. Promptfoo accepts surrounding text such as `Text 2` and repeated mentions of the same index. It ignores out-of-range indexes, signed numbers, decimals and digits embedded in words. If the reply mentions several distinct valid indexes, every output fails with an ambiguous verdict.
 
-This check does not interpret prose: a lone index in the grader's reasoning can still be mistaken for its choice. Return only the final index in the grader output; keep any reasoning in a separate provider field.
+Keep reasoning in a separate provider field. A single index in the explanation can be mistaken for the verdict.
 
 ### Using variables in criteria
 
