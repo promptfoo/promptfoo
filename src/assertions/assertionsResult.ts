@@ -620,6 +620,53 @@ function hasInheritedMultiplicity(record: FlattenedCopyOrigin | undefined): bool
   return value;
 }
 
+// Origin-parent sets are immutable once built: consumers only
+// test membership and iterate, never add. That lets one set be
+// shared by every candidate naming the same recorded sibling
+// list, and unions be memoized by the pair of sets combined.
+// Rebuilding the set per candidate scanned the whole inherited
+// sibling list each time, quadratic when many emitted copies
+// share one wide sibling list; the stamped array is fresh per
+// stamp and never mutated afterwards, so keying the cache by
+// that array cannot serve a stale list shape.
+const siblingOriginParentSets = new WeakMap<
+  { parent: WeakRef<GradingResult>; canonical: GradingResult }[],
+  Set<GradingResult>
+>();
+const originParentSetUnions = new WeakMap<
+  Set<GradingResult>,
+  WeakMap<Set<GradingResult>, Set<GradingResult>>
+>();
+
+function unionOriginParentSets(
+  first: Set<GradingResult>,
+  second: Set<GradingResult>,
+): Set<GradingResult> {
+  if (first === second) {
+    return first;
+  }
+  let union = originParentSetUnions.get(first)?.get(second);
+  if (union === undefined) {
+    union = new Set(first);
+    for (const group of second) {
+      union.add(group);
+    }
+    let bySecond = originParentSetUnions.get(first);
+    if (bySecond === undefined) {
+      bySecond = new WeakMap();
+      originParentSetUnions.set(first, bySecond);
+    }
+    bySecond.set(second, union);
+    let byFirst = originParentSetUnions.get(second);
+    if (byFirst === undefined) {
+      byFirst = new WeakMap();
+      originParentSetUnions.set(second, byFirst);
+    }
+    byFirst.set(first, union);
+  }
+  return union;
+}
+
 function collectSiblingOriginParents(
   record: FlattenedCopyOrigin,
   into: Set<GradingResult> | undefined,
@@ -627,14 +674,18 @@ function collectSiblingOriginParents(
   if (!record.siblingOriginParents) {
     return into;
   }
-  const siblings = into ?? new Set<GradingResult>();
-  for (const group of record.siblingOriginParents) {
-    // Stable group identity, alive or collected: adding the
-    // live parent here and its surrogate after collection
-    // made one group count as two in the set.
-    siblings.add(group.canonical);
+  let siblings = siblingOriginParentSets.get(record.siblingOriginParents);
+  if (siblings === undefined) {
+    siblings = new Set<GradingResult>();
+    for (const group of record.siblingOriginParents) {
+      // Stable group identity, alive or collected: adding the
+      // live parent here and its surrogate after collection
+      // made one group count as two in the set.
+      siblings.add(group.canonical);
+    }
+    siblingOriginParentSets.set(record.siblingOriginParents, siblings);
   }
-  return siblings;
+  return into === undefined ? siblings : unionOriginParentSets(into, siblings);
 }
 
 // Compact lineage advance when the live slot cannot be
@@ -888,22 +939,58 @@ interface InheritedAssertionContext {
   renderedAssertionValue?: string;
 }
 
+// Contexts are read-only and fully named by their assertion
+// object and rendered value, so one context per pair is
+// shared: every provenance walk asks for the context of every
+// entry it visits, and allocating a fresh object per visit
+// made wide lists pay garbage collection for no verdict.
+const assertionContextCache = new WeakMap<
+  object,
+  Map<string | undefined, InheritedAssertionContext>
+>();
+
+function internedAssertionContext(
+  assertion: GradingResult['assertion'],
+  rendered: string | undefined,
+): InheritedAssertionContext {
+  if (!assertion || typeof assertion !== 'object') {
+    return {
+      assertion,
+      ...(rendered !== undefined && { renderedAssertionValue: rendered }),
+    };
+  }
+  let byRendered = assertionContextCache.get(assertion);
+  if (!byRendered) {
+    byRendered = new Map();
+    assertionContextCache.set(assertion, byRendered);
+  }
+  let context = byRendered.get(rendered);
+  if (!context) {
+    context = {
+      assertion,
+      ...(rendered !== undefined && { renderedAssertionValue: rendered }),
+    };
+    byRendered.set(rendered, context);
+  }
+  return context;
+}
+
 function assertionContext(
   node: GradingResult,
   inherited?: InheritedAssertionContext,
 ): InheritedAssertionContext | undefined {
   const rendered = node.metadata?.renderedAssertionValue;
   if (node.assertion) {
-    return {
-      assertion: node.assertion,
-      ...(typeof rendered === 'string' && { renderedAssertionValue: rendered }),
-    };
+    return internedAssertionContext(
+      node.assertion,
+      typeof rendered === 'string' ? rendered : undefined,
+    );
   }
   if (!inherited) {
     return undefined;
   }
   return typeof rendered === 'string'
-    ? { assertion: inherited.assertion, renderedAssertionValue: rendered }
+    ? internedAssertionContext(inherited.assertion, rendered)
     : inherited;
 }
 
@@ -3801,6 +3888,78 @@ function resolveCopyDecisions(
   return candidateIndexes.filter((index) => skipped.has(index));
 }
 
+// Same-record absorption allowance, shared by the root and
+// nested resolvers so both read a settled copy the same way:
+// a settled copy naming the same followed origin record as a
+// candidate is that candidate's own copy role re-emitted, not
+// a competing distinct copy, and each candidate absorbs one
+// such settled slot. Further settled copies of the same
+// record still compete for a genuine occurrence. The
+// allowance is keyed by every field that names the copy role
+// (record, canonical identity, originating parent, and
+// assertion), so settled slots differing in any field draw on
+// separate allowances and the order slots are visited cannot
+// change which allowance a slot spends; slots identical in
+// every field are indistinguishable in the counts either
+// resolver keeps. The nested resolver spends the allowance by
+// not counting the absorbed slot as externally consumed,
+// while the root resolver, which counted every slot up
+// front, refunds it; the net external count is the same.
+function sameRecordAbsorption(
+  candidates: Iterable<{
+    originRecord?: FlattenedCopyOrigin;
+    canonical: GradingResult;
+    originParent?: GradingResult;
+    assertionKey: string;
+  }>,
+): (slot: {
+  originRecord?: FlattenedCopyOrigin;
+  canonical: GradingResult;
+  originParent: GradingResult;
+  assertionKey: string;
+}) => boolean {
+  const remaining = new Map<
+    FlattenedCopyOrigin,
+    Map<GradingResult, Map<GradingResult | undefined, Map<string, number>>>
+  >();
+  for (const candidate of candidates) {
+    if (candidate.originRecord === undefined) {
+      continue;
+    }
+    let byCanonical = remaining.get(candidate.originRecord);
+    if (!byCanonical) {
+      byCanonical = new Map();
+      remaining.set(candidate.originRecord, byCanonical);
+    }
+    let byOrigin = byCanonical.get(candidate.canonical);
+    if (!byOrigin) {
+      byOrigin = new Map();
+      byCanonical.set(candidate.canonical, byOrigin);
+    }
+    let byAssertion = byOrigin.get(candidate.originParent);
+    if (!byAssertion) {
+      byAssertion = new Map();
+      byOrigin.set(candidate.originParent, byAssertion);
+    }
+    byAssertion.set(candidate.assertionKey, (byAssertion.get(candidate.assertionKey) ?? 0) + 1);
+  }
+  return (slot) => {
+    if (slot.originRecord === undefined) {
+      return false;
+    }
+    const byAssertion = remaining
+      .get(slot.originRecord)
+      ?.get(slot.canonical)
+      ?.get(slot.originParent);
+    const allowance = byAssertion?.get(slot.assertionKey) ?? 0;
+    if (allowance === 0) {
+      return false;
+    }
+    byAssertion!.set(slot.assertionKey, allowance - 1);
+    return true;
+  };
+}
+
 // Retained flattened copies in one list that summaries may skip. A
 // copy is redundant only while the evaluation it stands for still
 // occurs inside an entry the traversal actually reaches: an
@@ -4337,6 +4496,7 @@ function retainedCopyEntryIndexes(
       originRank: number;
       originChildIndex: number;
       followedThrough: boolean;
+      originRecord?: FlattenedCopyOrigin;
     }
   >();
   const siblingOriginsIn = (
@@ -4411,6 +4571,7 @@ function retainedCopyEntryIndexes(
     originRank: number;
     originChildIndex: number;
     followedThrough: boolean;
+    originRecord?: FlattenedCopyOrigin;
   } => {
     const cacheKey = deep ? `${index}:deep` : `${index}`;
     let followed = followedOriginCache.get(cacheKey);
@@ -4435,6 +4596,7 @@ function retainedCopyEntryIndexes(
         originRank: info.copyOrigin?.parentRank ?? direct?.parentRank ?? 0,
         originChildIndex: info.copyOrigin?.childIndex ?? direct?.childIndex ?? 0,
         followedThrough: info.originParent !== undefined && info.originParent !== directParent,
+        originRecord: info.copyOrigin ?? direct,
       };
     } else {
       followed = {
@@ -4442,6 +4604,7 @@ function retainedCopyEntryIndexes(
         originRank: direct?.parentRank ?? 0,
         originChildIndex: direct?.childIndex ?? 0,
         followedThrough: false,
+        originRecord: direct,
       };
     }
     followedOriginCache.set(cacheKey, followed);
@@ -4663,6 +4826,40 @@ function retainedCopyEntryIndexes(
       originRank: followed.originRank,
       originChildIndex: followed.originChildIndex,
     });
+  }
+  // Refund the externally consumed count of each settled
+  // slot a root candidate absorbs, so embedding an aggregate
+  // does not count every emitted leaf copy beside it again.
+  {
+    const absorbSameRecord = sameRecordAbsorption(
+      [...candidatesByIdentity.values()].flatMap((group) =>
+        group.map((candidate) => {
+          const followed = followedOriginFor(candidate.index, true);
+          return {
+            originRecord: followed.originRecord,
+            canonical: candidate.identity.canonical,
+            originParent: followed.originParent,
+            assertionKey: candidate.identity.assertionKey,
+          };
+        }),
+      ),
+    );
+    for (const slot of externalOriginSlots) {
+      const consumed = externalConsumedByIdentity.get(slot.canonical)?.get(slot.assertionKey);
+      const byOrigin = consumed?.byOrigin.get(slot.originParent) ?? 0;
+      // The total and the per-origin count refund together,
+      // never one without the other: decrementing the total
+      // for a slot whose per-origin count is already zero
+      // leaves the two counts disagreeing about how many
+      // settled copies compete. Such a slot has no competing
+      // count to refund, so it must not spend the absorption
+      // allowance a later slot could still use either.
+      if (!consumed || consumed.total === 0 || byOrigin === 0 || !absorbSameRecord(slot)) {
+        continue;
+      }
+      consumed.total--;
+      consumed.byOrigin.set(slot.originParent, byOrigin - 1);
+    }
   }
   // Genuine support slots for one identity with several retained
   // copies: genuine occurrences of the identity in total, and
@@ -5154,6 +5351,10 @@ interface NestedCopyCandidate {
   // candidates, while an occurrence under none of them is the
   // standalone genuine entry and settles every candidate.
   originParents?: Set<GradingResult>;
+  // The followed origin record this candidate stands for: a
+  // settled copy naming the same record is the same copy role
+  // re-emitted, not a competing distinct copy.
+  originRecord?: FlattenedCopyOrigin;
 }
 
 // An origin slot a copy outside the nested candidates already
@@ -5171,6 +5372,14 @@ interface ExternalOriginSlot {
   assertionKey: string;
   originParent: GradingResult;
   originChildIndex: number;
+  // The followed origin record of the settled copy, so a
+  // candidate standing for that same record does not pay for
+  // it again: the candidate is that copy role re-emitted by a
+  // later aggregation, and the genuine occurrence that settled
+  // the recorded copy settles the candidate too. Distinct
+  // copies emitted from distinct originating occurrences carry
+  // distinct records and still compete for one occurrence.
+  originRecord?: FlattenedCopyOrigin;
 }
 
 // Supporting occurrences of each candidate: for every occurrence of
@@ -5577,6 +5786,16 @@ function candidateOccurrenceAncestors(
     }
     candidateIndexByPath.set(candidate.entryPath, index);
   });
+  // A settled slot a nested candidate absorbs does not count
+  // as externally consumed in its column, so retaining an
+  // aggregate beside wrappers around its emitted leaf copies
+  // does not count every leaf again. Only a slot that would
+  // otherwise compete in a candidate column spends the
+  // absorption allowance: a slot in another column, or under
+  // an assertion no candidate in its column carries, consumes
+  // nothing here, and letting it absorb first would waste the
+  // allowance on the order slots happen to be visited.
+  const absorbSameRecord = sameRecordAbsorption(candidates);
   for (const slot of externalOriginSlots) {
     const assertions = candidateAssertionsByColumn
       .get(slot.originParent)
@@ -5589,12 +5808,13 @@ function candidateOccurrenceAncestors(
       .get(slot.originParent)
       ?.get(slot.canonical)
       ?.get(slot.originChildIndex);
-    if (column) {
-      column.externalConsumed.set(
-        slot.assertionKey,
-        (column.externalConsumed.get(slot.assertionKey) ?? 0) + 1,
-      );
+    if (!column || absorbSameRecord(slot)) {
+      continue;
     }
+    column.externalConsumed.set(
+      slot.assertionKey,
+      (column.externalConsumed.get(slot.assertionKey) ?? 0) + 1,
+    );
   }
   // Ancestor chain of a walk frame, linked so extending it is
   // constant time: an occurrence supports an origin-matched
@@ -7665,10 +7885,23 @@ function originSlotInfoFor(
     siblingOriginParents !== undefined && siblingOriginParents.size > 1
       ? siblingOriginParents
       : undefined;
-  const originParents =
+  // Copies emitted in this pass name their immediate parent,
+  // but a multi-copy candidate can also carry inherited
+  // lineage from an earlier aggregation: selecting only the
+  // emitted set discarded the earlier originating groups, so
+  // the followed origin failed membership and another
+  // group's copy suppressed the nested candidate. The
+  // retained origin groups are the union of both readings.
+  const emittedParents =
     emittedCopyOrigins === undefined || originCount <= 1
-      ? inheritedSiblings
+      ? undefined
       : emittedOriginParents(emittedCopyOrigins).get(canonical)?.get(emittedKey);
+  const originParents =
+    emittedParents === undefined
+      ? inheritedSiblings
+      : inheritedSiblings === undefined
+        ? emittedParents
+        : unionOriginParentSets(emittedParents, inheritedSiblings);
   return {
     canonical,
     copyOrigin,
@@ -7850,6 +8083,7 @@ function nestedCopyEntryIndexes(
           assertionKey,
           originParent,
           originChildIndex: copyOrigin.childIndex,
+          originRecord: copyOrigin,
         });
       }
     };
@@ -8084,6 +8318,7 @@ function nestedCopyEntryIndexes(
                       originChildIndex: copyOrigin?.childIndex,
                       originParentRank: copyOrigin?.parentRank,
                       originParents,
+                      originRecord: copyOrigin,
                     }
                   : {}),
               });
@@ -8284,6 +8519,7 @@ function queuedCandidateFor(
           originChildIndex: copyOrigin?.childIndex,
           originParentRank: copyOrigin?.parentRank,
           originParents,
+          originRecord: copyOrigin,
         }
       : {}),
   };
@@ -8516,6 +8752,7 @@ function nestedConsumedOriginSlotsFor(
           assertionKey,
           originParent,
           originChildIndex: copyOrigin.childIndex,
+          originRecord: copyOrigin,
         });
       }
     }
@@ -8736,13 +8973,23 @@ function resolveCopyRoles(
   };
   const nestedHasSkipped = (nestedEntries: Record<string, number[]>): boolean =>
     Object.values(nestedEntries).some((indexes) => indexes.length > 0);
+  // With no root copy candidate at all, the root set is empty
+  // and no revision round can change it: the queue prediction
+  // and the revision loop below only ever move root indexes.
+  // Skipping them saves several full-tree walks when a scorer
+  // wraps every emitted copy beneath fresh wrappers, leaving
+  // only nested candidates to settle.
+  const hasRootCandidates = scoringComponents.some(
+    (component) =>
+      component && typeof component === 'object' && isRootCopyEntry(resolveIdentity(component)),
+  );
   // Settle root and nested decisions through the shared
   // dependency queue where the tree is plain enough for it,
   // verified by one ordinary round; any other shape, or a
   // prediction the round does not confirm, keeps the round
   // loop below exactly as it was.
   let queueSettled = false;
-  if (nestedHasSkipped(nestedCopyEntries)) {
+  if (hasRootCandidates && nestedHasSkipped(nestedCopyEntries)) {
     const predicted = queuedRootCopyPrediction(
       scoringComponents,
       isRootCopyEntry,
@@ -8776,7 +9023,7 @@ function resolveCopyRoles(
   }
   const seenRootStates: number[][] = [copyEntryIndexes];
   for (;;) {
-    if (queueSettled || !nestedHasSkipped(nestedCopyEntries)) {
+    if (!hasRootCandidates || queueSettled || !nestedHasSkipped(nestedCopyEntries)) {
       break;
     }
     const revised = reviseRootIndexes(copyEntryIndexes, nestedCopyEntries);
@@ -9732,9 +9979,30 @@ function stampComponentProvenance(
       // addition, exactly as the identical return in the same process
       // reads. A source slot is read from the received list signature
       // snapshotted before the scorer ran, so editing a received list
-      // in place cannot invent one.
-      const receivedSlotIds = new Map<GradingResult, string[] | undefined>();
-      const isSourceSlotClone = (position: number): boolean => {
+      // in place cannot invent one. Membership in that received
+      // list, not the old absolute index, names a retained child:
+      // a scorer that reorders the owner's list still retains the
+      // same children, and reading only the old slot left the
+      // reordered child unreserved, so a lifted clone spent its
+      // allowance and the emitted copy counted again.
+      // Membership alone is not enough when the received list
+      // holds the same child at several slots: a set of slot
+      // ids reads every clone of that child under the owner
+      // as a retained source slot, however many clones the
+      // scorer returned, so an extra clone past the received
+      // multiplicity claimed the retained-child allowance
+      // ahead of another owner's retained child and the
+      // emitted copy counted again, in one group order but
+      // not the other. Count the received slots per id, and
+      // let only that many returned children of each returned
+      // parent occurrence occupy source slots, in returned
+      // order. Every returned child naming a received slot
+      // spends one, stamped and whole-list entries included,
+      // so the budget is settled in one pass before the claim
+      // phases below reorder clones by copy ancestry.
+      const receivedSlotCounts = new Map<GradingResult, Map<string, number> | undefined>();
+      const sourceSlotsUsed = new Map<GradingResult, Map<string, number>>();
+      const sourceSlotClone: boolean[] = returned.map((node, position) => {
         const parent = returnedParent[position];
         const slot = returnedSlot[position];
         if (!parent || slot < 0) {
@@ -9749,14 +10017,34 @@ function stampComponentProvenance(
         if (!issuedParent) {
           return false;
         }
-        let slotIds = receivedSlotIds.get(issuedParent);
-        if (slotIds === undefined && !receivedSlotIds.has(issuedParent)) {
+        let slotCounts = receivedSlotCounts.get(issuedParent);
+        if (slotCounts === undefined && !receivedSlotCounts.has(issuedParent)) {
           const signature = receivedListsByOwner.get(issuedParent)?.signature;
-          slotIds = signature === undefined ? undefined : signature.split('\n');
-          receivedSlotIds.set(issuedParent, slotIds);
+          if (signature !== undefined) {
+            slotCounts = new Map();
+            for (const id of signature.split('\n')) {
+              slotCounts.set(id, (slotCounts.get(id) ?? 0) + 1);
+            }
+          }
+          receivedSlotCounts.set(issuedParent, slotCounts);
         }
-        return slotIds !== undefined && slotIds[slot] === provenanceId(returned[position]);
-      };
+        const id = provenanceId(node);
+        const receivedCount = id === undefined ? undefined : slotCounts?.get(id);
+        if (id === undefined || receivedCount === undefined) {
+          return false;
+        }
+        let used = sourceSlotsUsed.get(parent);
+        if (!used) {
+          used = new Map();
+          sourceSlotsUsed.set(parent, used);
+        }
+        const usedCount = used.get(id) ?? 0;
+        if (usedCount >= receivedCount) {
+          return false;
+        }
+        used.set(id, usedCount + 1);
+        return true;
+      });
       const stampedClaims: GradingResult[] = [];
       const wholeListClaims: GradingResult[][] = [[], []];
       const cloneClaims: GradingResult[][][] = [
@@ -9782,7 +10070,7 @@ function stampComponentProvenance(
             wholeListClaims[under ? 1 : 0].push(node);
             continue;
           }
-          const phase = isSourceSlotClone(position) ? 0 : 1;
+          const phase = sourceSlotClone[position] ? 0 : 1;
           cloneClaims[under ? 1 : 0][phase].push(node);
           const demandCounted = !isCopyNode(node);
           cloneDemandCounted[under ? 1 : 0][phase].push(demandCounted);
