@@ -464,6 +464,20 @@ describe('structured test files', () => {
     await expect(readTests(['directory.yaml'], base)).rejects.toMatchObject({ code: 'EISDIR' });
   });
 
+  it.each([
+    ['suite', 'Cannot load tests from a directory:'],
+    ['suite/', 'Cannot load tests from a directory:'],
+    ['file://suite/', 'Cannot load tests from a directory:'],
+    ['missing/', 'No test files found for path:'],
+    ['missing', 'No test files found for path:'],
+  ])('rejects the scalar path %s instead of loading no tests', async (source, message) => {
+    write('suite/rows.yaml', '- vars: { q: 1 }');
+    for (const tests of [source, { path: source }]) {
+      await expect(readTests(tests, base)).rejects.toThrow(message);
+      await expect(readTestConfigs(tests, base)).rejects.toThrow(message);
+    }
+  });
+
   it('rejects primitive rows from a test file', async () => {
     write('invalid.yaml', '- 123');
     await expect(readTests('invalid.yaml', base)).rejects.toThrow('Test case must contain');
