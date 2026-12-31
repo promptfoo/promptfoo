@@ -302,6 +302,7 @@ describe('GolangProvider', () => {
   });
 
   it('bypasses signed metadata and inline credentials without changing the Go input', async () => {
+    vi.stubEnv('PATH', '/opt/node-gyp-bin:/usr/bin');
     const ordinary = () => provider.callApi('https://example.com');
     await ordinary();
     expect((await ordinary()).cached).toBe(true);

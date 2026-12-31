@@ -64,7 +64,8 @@ function hasCredentialValue(value: string) {
   if (/\{\s*["\\]/.test(value)) {
     return true;
   }
-  for (const [, name] of value.matchAll(/(?:^|[^\w-])([\w-]+)["']?\s*(?=[:=])/g)) {
+  // A PATH segment such as /node-gyp-bin: is not a custom header.
+  for (const [, name] of value.matchAll(/(?:^|[^\w/\\-])([\w-]+)["']?\s*(?=[:=])/g)) {
     if (/[-_]/.test(name) || hasCredentialName(name)) {
       return true;
     }
