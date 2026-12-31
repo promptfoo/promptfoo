@@ -176,3 +176,43 @@ it.each(['average', 'sum'])(
     ]);
   },
 );
+
+it('keeps a zero-weight custom assertion and its typed children out of the ranking', async () => {
+  const outputs = ['Paris', 'Sorry, Paris'];
+  const assert: Assertion[] = [
+    {
+      type: 'javascript',
+      weight: 0,
+      metric: 'apology',
+      value: (output: string) =>
+        runAssertions({
+          prompt: 'capital',
+          providerResponse: { output },
+          test: { assert: [{ type: 'icontains', value: 'sorry' }] },
+        }),
+    },
+    { type: 'contains', value: 'Paris' },
+  ];
+  const grades = await Promise.all(
+    outputs.map((output) =>
+      runAssertions({ prompt: 'capital', providerResponse: { output }, test: { assert } }),
+    ),
+  );
+  expect(grades.map((grade) => grade.namedScores?.apology)).toEqual([0, 1]);
+
+  const ranked = await rank(grades.map((gradingResult) => ({ gradingResult })));
+  expect(ranked.map((result) => result.pass)).toEqual([true, false]);
+  expect(ranked[0].namedScores).toMatchObject({ maxScore: 1, totalWeight: 1, assertionCount: 3 });
+});
+
+it('stops skipping at the end of a measurement with nested details', async () => {
+  const detail = grade('javascript', 1);
+  const measurement: GradingResult = {
+    ...detail,
+    assertion: { type: 'javascript', weight: 0 },
+    componentResults: [{ ...detail, componentResults: [detail] }],
+  };
+  const child = { ...measurement, componentResults: [detail] };
+  const result = await rank([target(measurement, child, grade('contains', 1)), candidate(0)]);
+  expect(result[0].namedScores).toMatchObject({ maxScore: 1, totalWeight: 1 });
+});

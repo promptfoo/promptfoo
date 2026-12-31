@@ -140,46 +140,39 @@ export async function selectMaxScore(
     // Get component results from gradingResult if available
     const componentResults = result.gradingResult?.componentResults || [];
 
-    // Filter out max-score and select-best assertions
-    const relevantResults = componentResults.filter(
-      (r: GradingResult) =>
-        r.assertion && r.assertion.type !== 'max-score' && r.assertion.type !== 'select-best',
-    );
+    let totalWeightedScore = 0;
+    let totalWeight = 0;
+    let componentCount = 0;
+    let measuredThrough = -1;
 
-    if (relevantResults.length === 0) {
+    componentResults.forEach((component, index) => {
+      // AssertionsResult appends children immediately after their parent. A zero-weight
+      // set or custom assertion excludes the whole group, even children with their own type.
+      const { assertion } = component;
+      if (
+        index > measuredThrough &&
+        (assertion?.weight === 0 || component.metadata?.assertionSet?.weight === 0)
+      ) {
+        measuredThrough = index + (component.componentResults?.length ?? 0);
+      }
+      if (!assertion || assertion.type === 'max-score' || assertion.type === 'select-best') {
+        return;
+      }
+      componentCount++;
+      if (index <= measuredThrough) {
+        return;
+      }
+      const weight = options.weights[assertion.type] ?? 1;
+      const score = component.score || 0;
+      totalWeightedScore += score * weight;
+      totalWeight += weight;
+    });
+
+    if (componentCount === 0) {
       throw new Error(
         'max-score requires at least one other assertion (besides max-score or select-best) to aggregate scores from',
       );
     }
-
-    // An assert-set's children follow its own result, and carry their own assertion without the
-    // set's weight. Children of a zero-weight set are measurements, like zero-weight assertions.
-    const measurements = new Set<GradingResult>();
-    componentResults.forEach((componentResult: GradingResult, i: number) => {
-      if (componentResult.metadata?.assertionSet?.weight === 0) {
-        const childCount = componentResult.componentResults?.length ?? 0;
-        componentResults
-          .slice(i + 1, i + 1 + childCount)
-          .forEach((child) => measurements.add(child));
-      }
-    });
-
-    // Calculate weighted scores for each assertion
-    let totalWeightedScore = 0;
-    let totalWeight = 0;
-
-    relevantResults.forEach((componentResult: GradingResult) => {
-      // Keep measurements in assertionCount, but never let type weights re-enable them.
-      if (componentResult.assertion?.weight === 0 || measurements.has(componentResult)) {
-        return;
-      }
-      const assertionType = componentResult.assertion?.type || 'unknown';
-      const weight = options.weights[assertionType] ?? 1;
-
-      const score = componentResult.score || 0;
-      totalWeightedScore += score * weight;
-      totalWeight += weight;
-    });
 
     // Calculate aggregate score based on method
     let aggregateScore: number;
@@ -193,7 +186,7 @@ export async function selectMaxScore(
     return {
       index,
       score: aggregateScore,
-      componentCount: relevantResults.length,
+      componentCount,
       totalWeight,
     };
   });
