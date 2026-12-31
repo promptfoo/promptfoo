@@ -1,6 +1,7 @@
 import cliState from '../../cliState';
 import { getEnvString } from '../../envars';
 import { AnthropicMessagesProvider } from './messages';
+import type Anthropic from '@anthropic-ai/sdk';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -67,6 +68,20 @@ export class AnthropicLlmRubricProvider extends AnthropicMessagesProvider {
         showThinking: false,
       },
     });
+  }
+
+  // Only the actual forced call can finish this grade. Text may imitate its JSON.
+  protected override binaryRubricOutput(message: Anthropic.Messages.Message): string {
+    const blocks = message.content.filter(
+      (block) => block.type !== 'thinking' && block.type !== 'redacted_thinking',
+    );
+    const [call] = blocks;
+    return message.stop_reason === 'tool_use' &&
+      blocks.length === 1 &&
+      call.type === 'tool_use' &&
+      call.name === 'grade_output'
+      ? JSON.stringify(call)
+      : '';
   }
 
   async callApi(

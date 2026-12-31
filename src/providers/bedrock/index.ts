@@ -6,6 +6,7 @@ import { maybeLoadToolsFromExternalFile } from '../../util/index';
 import { isValidJson } from '../../util/json';
 import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import {
+  binaryRubricText,
   clampMaxTokensForThinkingBudget,
   claudeSchemaError,
   formatLegacyCompletionPrompt,
@@ -2642,10 +2643,13 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         ...(ergo
           ? getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)
           : getInvokeFinishFields(output)),
-        output: model.output(
-          context?.binaryRubric ? { ...mergedConfig, showThinking: false } : mergedConfig,
-          output,
-        ),
+        output:
+          context?.binaryRubric && model === BEDROCK_MODEL.CLAUDE_MESSAGES
+            ? binaryRubricText(output)
+            : model.output(
+                context?.binaryRubric ? { ...mergedConfig, showThinking: false } : mergedConfig,
+                output,
+              ),
         ...(action && { guardrails: { flagged: action === 'INTERVENED' } }),
         ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
       };

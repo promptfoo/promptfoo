@@ -58,6 +58,8 @@ describe('Responses MCP tools', () => {
     execution: 'server',
     call_id: null,
   };
+  const root = { agent_name: '/root' };
+  const child = { agent_name: '/root/research' };
   const preamble = createResponseMessage('Checking the wiki.');
   it.each([
     { items: [preamble, completed], final: true },
@@ -69,6 +71,12 @@ describe('Responses MCP tools', () => {
     { items: [{ ...completed, status: 'calling' }], final: false },
     { items: [{ ...search, status: 'in_progress' }], final: false },
     { items: [lookup], final: false },
+    { items: [{ ...lookup, agent: root, status: 'in_progress' }], final: false },
+    { items: [{ ...lookup, agent: child, status: 'calling' }], final: false },
+    { items: [{ ...lookup, agent: root }], final: false },
+    { items: [{ ...search, agent: child, status: 'incomplete' }], final: false },
+    { items: [{ ...completed, agent: root }], final: true },
+    { items: [{ ...completed, agent: child }], final: true },
     { items: [completed, preamble], final: false },
     { items: [preamble, { ...completed, error: 'Missing' }], final: false },
     { items: [preamble, lookup], final: false },
@@ -82,13 +90,20 @@ describe('Responses MCP tools', () => {
     ].map((type) => ({ items: [{ ...lookup, type }], final: false })),
   ])('checks a binary verdict after $items', async ({ items, final }) => {
     const tool = items.find((item) => 'execution' in item);
-    const judge = responses({
-      tools:
-        tool && 'execution' in tool
-          ? [{ type: 'tool_search', execution: tool.execution === 'client' ? 'client' : 'server' }]
-          : [mcp],
-    });
-    const message = createResponseMessage('{"pass":false,"reason":"No match"}');
+    const execution =
+      tool && 'execution' in tool && (tool.execution === 'client' ? 'client' : 'server');
+    const multiAgent = items.some((item) => 'agent' in item);
+    const judge = responses(
+      {
+        ...(multiAgent && { passthrough: { multi_agent: { enabled: true } } }),
+        tools: execution ? [{ type: 'tool_search', execution }] : [mcp],
+      },
+      multiAgent ? 'gpt-6.2-sol' : undefined,
+    );
+    const message = {
+      ...createResponseMessage('{"pass":false,"reason":"No match"}'),
+      ...(multiAgent && { agent: root, phase: 'final_answer', status: 'completed' }),
+    };
     for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
       reply({ status: 'completed', output: [...items, message] });
       const result = await runAssertion({

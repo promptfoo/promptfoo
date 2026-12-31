@@ -36,6 +36,7 @@ import {
 import { AnthropicGenericProvider, hashAnthropicCacheValue } from './generic';
 import {
   ANTHROPIC_MODELS,
+  binaryRubricText,
   calculateAnthropicCost,
   clampMaxTokensForThinkingBudget,
   claudeSchemaError,
@@ -853,6 +854,10 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     return { thinking: resolved, thinkingEnabled, thinkingConsumesTokens };
   }
 
+  protected binaryRubricOutput(message: CachedAnthropicMessage): string {
+    return binaryRubricText(message);
+  }
+
   /**
    * Build the ProviderResponse for a completed Anthropic message.
    *
@@ -870,21 +875,12 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     binaryRubric = false,
   ): ProviderResponse {
     const finishReason = normalizeFinishReason(message.stop_reason);
-    const hasToolUse = message.content.some((block) => block.type === 'tool_use');
-    let output = outputFromMessage(message, config.showThinking ?? true);
-    if (binaryRubric && !hasToolUse) {
-      // Hosted tools may finish in the same response as their text preamble.
-      let afterTool: string | undefined;
-      for (const block of message.content) {
-        if (block.type.endsWith('_tool_result')) {
-          afterTool = '';
-        } else if (afterTool !== undefined && block.type === 'text') {
-          afterTool += block.text;
-        }
-      }
-      output = afterTool ?? message.finalText ?? output;
-    }
-    const isStructuredOutput = processedOutputFormat?.type === 'json_schema';
+    // The binary validator must see the original text to reject duplicate keys
+    // and multiple verdicts before structured output parsing discards them.
+    let output = binaryRubric
+      ? this.binaryRubricOutput(message)
+      : outputFromMessage(message, config.showThinking ?? true);
+    const isStructuredOutput = !binaryRubric && processedOutputFormat?.type === 'json_schema';
     const fileReferences = message.fileReferences ?? message.content.flatMap(getFileReferences);
 
     if (isStructuredOutput && message.stop_reason !== 'pause_turn') {
@@ -896,7 +892,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
       // A reply with a tool call is parsed whole, so its text never replaces the call.
       // Only a finished turn tries its last block alone: the tail of a cut-off document can
       // be valid JSON by itself.
-      const candidates = hasToolUse
+      const candidates = message.content.some((block) => block.type === 'tool_use')
         ? [output]
         : message.stop_reason === 'end_turn' && last && text !== last && text.endsWith(last)
           ? [last, text]
@@ -948,8 +944,6 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     const config: AnthropicMessageOptions = {
       ...this.config,
       ...context?.prompt?.config,
-      // Binary rubrics parse the final answer as strict JSON, without display-only thinking blocks.
-      ...(context?.binaryRubric && { showThinking: false }),
     };
 
     const { system, extractedMessages, thinking } = parseMessages(prompt);

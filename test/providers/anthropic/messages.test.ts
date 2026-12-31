@@ -5,6 +5,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { satisfies } from 'semver';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../../src/assertions';
 import {
   clearCache,
   disableCache,
@@ -1551,40 +1552,74 @@ describe('AnthropicMessagesProvider', () => {
       200,
     );
 
-    it('excludes a hosted tool preamble from live and cached binary verdicts', async () => {
-      enableCache();
-      const provider = createProvider('claude-sonnet-4-6', { config: { stream: false } });
-      const verdict = '{"pass":false,"reason":"No sources"}';
-      reply(
-        message(
-          [...pausedTurn.content, finishedTurn.content[0], { type: 'text', text: verdict }],
-          'end_turn',
-        ),
-      );
-      const prompt = 'Grade';
-      const context = { prompt: { raw: prompt, label: 'rubric' }, vars: {}, binaryRubric: true };
-      expect((await provider.callApi(prompt, context)).output).toBe(verdict);
-      await expect(provider.callApi(prompt, context)).resolves.toMatchObject({
-        cached: true,
-        output: verdict,
+    const verdict = [
+      { type: 'text', text: '{"pass":false,' },
+      { type: 'text', text: '"reason":"No sources"}' },
+    ];
+    const search = [...pausedTurn.content, finishedTurn.content[0]];
+    const progress = { type: 'text', text: 'Checking sources.' };
+    function gradeBinary(
+      provider: AnthropicMessagesProvider,
+      type: 'llm-rubric' | 'not-llm-rubric',
+    ) {
+      return runAssertion({
+        assertion: { type, gradingMode: 'binary', value: 'Cites a source' },
+        test: { options: { provider } },
+        providerResponse: { output: 'No references' },
       });
-      expect((await provider.callApi(prompt)).output).toContain('Searching for sources.');
-      expect(http).toHaveBeenCalledOnce();
+    }
+
+    it.each([
+      ['same response', [message([...search, ...verdict])]],
+      [
+        'pause before result',
+        [message(pausedTurn.content, 'pause_turn'), message([finishedTurn.content[0], ...verdict])],
+      ],
+      ['pause after progress', [message([...search, progress], 'pause_turn'), message(verdict)]],
+      [
+        'search after resume',
+        [message([progress], 'pause_turn'), message([...search, ...verdict])],
+      ],
+    ] as const)('grades only the final answer on fresh and cached turns (%s)', async (_, turns) => {
+      enableCache();
+      const stream = turns.length > 1;
+      const provider = createProvider('claude-sonnet-4-6', { config: { stream } });
+      replyWithTurns(stream, [...turns]);
+      const call = vi.spyOn(provider, 'callApi');
+      for (const type of ['llm-rubric', 'not-llm-rubric'] as const) {
+        const result = await gradeBinary(provider, type);
+        expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason: 'No sources' });
+      }
+      const total = turns.length * 15;
+      await expect(call.mock.results[0].value).resolves.toMatchObject({ tokenUsage: { total } });
+      await expect(call.mock.results[1].value).resolves.toMatchObject({
+        cached: true,
+        tokenUsage: { cached: total, total },
+      });
+      expect((await provider.callApi(call.mock.calls[0][0])).output).toContain(
+        'Searching for sources.',
+      );
+      expect(http).toHaveBeenCalledTimes(turns.length);
     });
 
-    it('uses only the resumed answer for live and cached binary grading', async () => {
-      enableCache();
-      const provider = createProvider('claude-sonnet-4-6', { config: { stream: false } });
-      replyWithTurns(false, [pausedTurn, finishedTurn]);
-      const prompt = 'What leads new power capacity?';
-      const context = { prompt: { raw: prompt, label: 'rubric' }, vars: {}, binaryRubric: true };
-      expect((await provider.callApi(prompt, context)).output).toBe('Solar leads new capacity.');
-      await expect(provider.callApi(prompt, context)).resolves.toMatchObject({
-        cached: true,
-        output: 'Solar leads new capacity.',
+    const draft = { type: 'text', text: '{"pass":false,"reason":"draft"}' };
+    it.each([
+      ['pending search', [...pausedTurn.content, draft]],
+      [
+        'unrelated result',
+        [...pausedTurn.content, { ...finishedTurn.content[0], tool_use_id: 'another' }, draft],
+      ],
+      ['client tool call', [createSearchToolUse('solar'), draft]],
+      ['missing final answer', [draft, ...search.slice(1)]],
+      ['conflicting answers', [draft, { type: 'text', text: '{"pass":true,"reason":"final"}' }]],
+      ['duplicate keys', [{ type: 'text', text: '{"pass":true,"pass":false,"reason":"draft"}' }]],
+    ] as const)('rejects a structured binary verdict with %s', async (_, content) => {
+      const provider = createProvider('claude-sonnet-4-6', {
+        config: { stream: false, output_format: statusFormat },
       });
-      expect((await provider.callApi(prompt)).output).toContain('Searching for sources.');
-      expect(http).toHaveBeenCalledTimes(2);
+      reply(message([...content]));
+      const result = await gradeBinary(provider, 'not-llm-rubric');
+      expect(result).toMatchObject({ pass: false, metadata: { graderError: true } });
     });
 
     it.each([false, true])(

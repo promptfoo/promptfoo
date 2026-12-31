@@ -600,7 +600,6 @@ describe('Bedrock InvokeModel', () => {
     it.each(['', '  <think>Considering...</think>  ', ...implicit])(
       'preserves literal tags in the verdict after %j',
       async (prefix) => {
-        const { runAssertion } = await import('../../../src/assertions/index');
         const reason = 'Contains <think>leaked reasoning</think>.';
         const verdict = JSON.stringify({ pass: false, reason });
         const content = prefix + verdict;
@@ -644,7 +643,6 @@ describe('Bedrock InvokeModel', () => {
     it.each(['stop', 'length'])(
       'extracts the final answer and respects %s',
       async (finish_reason) => {
-        const { runAssertion } = await import('../../../src/assertions/index');
         const verdict = '{"pass":false,"reason":"final answer"}';
         const content = `<${tag}>Considering...</${tag}>\n${verdict}`;
         const choice = model.includes('deepseek') ? { text: content } : { message: { content } };
@@ -722,7 +720,6 @@ describe('Bedrock InvokeModel', () => {
     ])(
       'grades only the final answer with %s and prefix "%s" on fresh and cached responses',
       async (stop_reason, prefix) => {
-        const { runAssertion } = await import('../../../src/assertions/index');
         const verdict = prefix + '{"pass":false,"reason":"final answer"}';
         const nova = family === 'Nova 2';
         const payload = nova
@@ -741,6 +738,9 @@ describe('Bedrock InvokeModel', () => {
             }
           : {
               content: [
+                { type: 'text', text: 'Checking...' },
+                { type: 'server_tool_use', name: 'web_search', id: 'srv_1', input: {} },
+                { type: 'web_search_tool_result', tool_use_id: 'srv_1', content: [] },
                 { type: 'thinking', thinking: 'Considering...', signature: 'sig' },
                 { type: 'text', text: verdict },
               ],
@@ -781,6 +781,9 @@ describe('Bedrock InvokeModel', () => {
         });
         expect(send).toHaveBeenCalledOnce();
         const ordinary = await judge.callApi(call.mock.calls[0][0]);
+        if (!nova) {
+          expect(ordinary.output).toContain('Checking...');
+        }
         expect(ordinary.output).toContain('Considering...');
         expect(ordinary.output).toContain(verdict);
       },

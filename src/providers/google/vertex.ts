@@ -13,6 +13,7 @@ import { normalizeFinishReason } from '../../util/finishReason';
 import { loadYaml } from '../../util/yamlLoad';
 import {
   applyClaudeRegionalPremium,
+  binaryRubricText,
   calculateAnthropicCost,
   clampMaxTokensForThinkingBudget,
   claudeSchemaError,
@@ -651,9 +652,10 @@ export class VertexChatProvider extends GoogleGenericProvider {
 
     // Between-tool progress is visible even though it needs no up-front thinking budget.
     const showThinking =
-      !context?.binaryRubric &&
-      (effectiveConfig.showThinking ??
-        (thinkingConsumesTokens || thinkingConfig?.type === 'between_tools'));
+      effectiveConfig.showThinking ??
+      (thinkingConsumesTokens || thinkingConfig?.type === 'between_tools');
+    // Vertex caches formatted output. A grader must not share a preamble with an ordinary call.
+    const outputMode = context?.binaryRubric ? 'binaryRubric' : `showThinking=${showThinking}`;
 
     const useCache = isCacheEnabled() && !shouldBustProviderCache(context);
     const cache = useCache ? await getCache() : undefined;
@@ -662,7 +664,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
     const hasCustomPricing = cost != null || inputCost != null || outputCost != null;
     const cacheKey = cache
       ? getVertexBodyCacheKey(
-          `vertex:claude:${this.modelName}:showThinking=${showThinking}`,
+          `vertex:claude:${this.modelName}:${outputMode}`,
           hasCustomPricing ? { body, pricing: { cost, inputCost, outputCost } } : body,
           apiHost,
         )
@@ -722,7 +724,9 @@ export class VertexChatProvider extends GoogleGenericProvider {
         };
       }
 
-      const output = outputFromMessage(data as any, showThinking);
+      const output = context?.binaryRubric
+        ? binaryRubricText(data)
+        : outputFromMessage(data as any, showThinking);
       // Says why an empty completion is empty (e.g. `length` when thinking used up max_tokens).
       const finishReason = normalizeFinishReason(data.stop_reason);
 

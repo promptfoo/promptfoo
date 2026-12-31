@@ -1849,6 +1849,9 @@ describe('Vertex Claude', () => {
       const verdict = prefix + '{"pass":false,"reason":"final answer"}';
       const payload = {
         content: [
+          { type: 'text', text: 'Checking...' },
+          { type: 'server_tool_use', name: 'web_search', id: 'srv_1', input: {} },
+          { type: 'web_search_tool_result', tool_use_id: 'srv_1', content: [] },
           { type: 'thinking', thinking: 'Considering...', signature: 'sig' },
           { type: 'text', text: verdict },
         ],
@@ -1877,6 +1880,12 @@ describe('Vertex Claude', () => {
         output: verdict,
       });
       expect(send).toHaveBeenCalledOnce();
+      const plain = new VertexChatProvider('claude-sonnet-4-6', {
+        config: { region: 'global', showThinking: false },
+      });
+      const plainOutput = await plain.callApi(call.mock.calls[0][0]);
+      expect(plainOutput.output).toContain('Checking...');
+      expect(plainOutput.output).not.toContain('Considering...');
       const ordinary = await judge.callApi(call.mock.calls[0][0]);
       expect(ordinary.output).toContain('Considering...');
       expect(ordinary.output).toContain(verdict);

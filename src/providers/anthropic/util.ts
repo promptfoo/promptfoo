@@ -747,6 +747,41 @@ export function getFileReferences(
   return [];
 }
 
+export function binaryRubricText({
+  content,
+  finalText,
+}: {
+  content: readonly { type: string; text?: string; id?: string; tool_use_id?: string }[];
+  finalText?: string;
+}): string {
+  const pending = new Set<string>();
+  let text = '';
+  for (const block of content) {
+    if (block.type === 'tool_use') {
+      return '';
+    }
+    if (block.type === 'server_tool_use' || block.type === 'mcp_tool_use') {
+      if (!block.id) {
+        return '';
+      }
+      pending.add(block.id);
+    } else if (block.type.endsWith('_tool_result')) {
+      if (block.tool_use_id) {
+        pending.delete(block.tool_use_id);
+      }
+      text = '';
+    } else if (block.type === 'text') {
+      text += block.text ?? '';
+    }
+  }
+  if (pending.size) {
+    return '';
+  }
+  // Merged turns retain progress after a tool result. Both the text after the
+  // last tool and the final response are suffixes, so keep the shorter one.
+  return finalText !== undefined && text.endsWith(finalText) ? finalText : text;
+}
+
 export function outputFromMessage(message: Anthropic.Messages.Message, showThinking: boolean) {
   const segments: string[] = [];
   let previousBlockWasText = false;

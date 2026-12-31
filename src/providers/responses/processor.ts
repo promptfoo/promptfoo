@@ -288,7 +288,7 @@ export class ResponsesProcessor {
     const annotations: any[] = [];
 
     let lastHostedTool = -1;
-    if (context.binaryRubric && !context.multiAgent) {
+    if (context.binaryRubric) {
       for (const [index, item] of output.entries()) {
         const status = hostedToolStatus(item, context.data.status === 'completed');
         if (status === 'completed') {

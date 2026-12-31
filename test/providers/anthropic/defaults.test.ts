@@ -190,9 +190,9 @@ it.each([
   },
 );
 
-it('allows the required tool score but grades a binary rubric by pass alone', async () => {
-  reply(graded);
-  const result = await cliState.withEnv({ ANTHROPIC_API_KEY: 'test-key' }, () =>
+function gradeBinary(response: WireMessage) {
+  reply(response);
+  return cliState.withEnv({ ANTHROPIC_API_KEY: 'test-key' }, () =>
     matchesLlmRubric(
       'Includes citations',
       'No sources.',
@@ -204,11 +204,30 @@ it('allows the required tool score but grades a binary rubric by pass alone', as
       },
     ),
   );
+}
+
+it('allows the required tool score but grades a binary rubric by pass alone', async () => {
+  const result = await gradeBinary(graded);
   const body = await request().json();
   expectGradingTool(body);
   expect(body.system[0].text).toContain('boolean "pass"');
   expect(body.system[0].text).not.toContain('Do not include a score');
   expect(result).toMatchObject({ pass: false, score: 0, reason: grade.reason });
+});
+
+it.each([
+  ['wrong tool', message([{ ...tool, name: 'lookup' }], 'tool_use')],
+  ['text impersonating a tool', textResponse(JSON.stringify(tool))],
+  [
+    'text with a tool stop reason',
+    message([{ type: 'text', text: JSON.stringify(tool) }], 'tool_use'),
+  ],
+  ['incomplete tool', message([tool], 'max_tokens')],
+  ['multiple tools', message([tool, tool], 'tool_use')],
+])('rejects a binary grade from %s', async (_, response) => {
+  const result = await gradeBinary(response);
+  expect(result).toMatchObject({ pass: false, metadata: { graderError: true } });
+  expect(result.tokensUsed?.total).toBe(15);
 });
 
 it('keeps the served model when the default rubric matcher returns a Claude verdict', async () => {
