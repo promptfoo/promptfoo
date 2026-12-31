@@ -365,3 +365,55 @@ it('does not authorize choices when expansion is disabled or a row is external',
     expect(selected.metadata?.__promptfoo?.replayedVars).toBe(true);
   }
 });
+
+it('replays a nested file only when the saved source matches the configured row', async () => {
+  const dir = createTempDir();
+  onTestFinished(() => removeTempDir(dir));
+  const file = path.join(dir, 'report.txt');
+  writeFileSync(file, 'current');
+  const vars = { doc: { file: 'file://' + file } };
+  const current = { vars, options: { disableVarExpansion: true } };
+  const failing = resultsFile([
+    { vars: { doc: { file: 'previous' } }, testCase: { vars }, success: false },
+    {
+      vars: { doc: { file: 'previous' } },
+      testCase: { vars: { doc: { file: 'file://foreign.txt' } } },
+      success: false,
+    },
+  ]);
+  const [picked, foreign] = await filterTests({ ...suite, tests: [current] }, { failing });
+  expect(picked).toEqual(current);
+  expect(await renderPrompt({ raw: '{{ doc.file }}', label: 'doc' }, picked.vars ?? {})).toBe(
+    'current',
+  );
+  expect(foreign.metadata?.__promptfoo?.replayedVars).toBe(true);
+});
+
+it('restores distinct strategies for the same failed choice in report order', async () => {
+  const vars = { input: 'a' };
+  const tests = ['first', 'second'].map((strategyId) => ({
+    metadata: { strategyId },
+    vars: { input: ['a', 'b'] },
+    assert: [{ type: 'equals' as const, value: strategyId }],
+  }));
+  const failing = resultsFile(
+    [tests[1], tests[0]].map((test) => ({
+      vars,
+      testCase: { ...test, vars },
+      success: false,
+    })),
+  );
+  const rows = await filterTests({ ...suite, tests }, { failing });
+  expect(rows).toMatchObject([tests[1], tests[0]].map((test) => ({ ...test, vars })));
+});
+
+it('disambiguates shared choices by the saved assertions', async () => {
+  const vars = { input: 'a' };
+  const tests = ['first', 'second'].map((value) => ({
+    vars: { input: ['a', 'b'] },
+    assert: [{ type: 'equals' as const, value }],
+  }));
+  const failing = resultsFile([{ vars, testCase: { ...tests[1], vars }, success: false }]);
+  const [picked] = await filterTests({ ...suite, tests }, { failing });
+  expect(picked).toMatchObject({ ...tests[1], vars, options: { disableVarExpansion: true } });
+});
