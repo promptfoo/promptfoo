@@ -476,7 +476,6 @@ describe('OpenAICodexSDKProvider', () => {
       ['double-quoted', 'cat "/tmp/my codex home/skills/deploy/SKILL.md"'],
       ['single-quoted', "cat '/tmp/my codex home/skills/deploy/SKILL.md'"],
       ['nested', `/bin/bash -lc 'cat "/tmp/my codex home/skills/deploy/SKILL.md"'`],
-      ['escaped', 'cat /tmp/my\\ codex\\ home/skills/deploy/SKILL.md'],
     ])('reports a %s skill path when the root contains spaces', async (_style, text) => {
       reply.mockReturnValue(answer('ok', undefined, [command('read', text)]));
       const provider = createProvider({ cli_env: { CODEX_HOME: '/tmp/my codex home' } });
@@ -498,6 +497,7 @@ describe('OpenAICodexSDKProvider', () => {
           command('prefixed', 'cat "/backup/tmp/my codex home/skills/outside/SKILL.md"'),
           command('suffixed', 'cat "/tmp/my codex home-old/skills/outside/SKILL.md"'),
           command('separators', 'cat "/tmp/my/ codex/ home/skills/outside/SKILL.md"'),
+          command('backslashes', "cat '/tmp/my\\ codex\\ home/skills/outside/SKILL.md'"),
           command('glob', 'cat "/tmp/my codex home/skills/"*/SKILL.md'),
         ]),
       );
