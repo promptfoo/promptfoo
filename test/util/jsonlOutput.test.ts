@@ -470,3 +470,47 @@ it('keeps an unreadable stream when access returns during recovery', async () =>
   expect(read()).toBe(original);
   expect(JSON.parse(read(healthy)).response.output).toBe('new');
 });
+
+it.runIf(process.platform === 'linux').each(['existing', 'missing'])(
+  'streams and rewrites a %s symlink target without decoding its filename bytes',
+  async (kind) => {
+    const target = Buffer.concat([Buffer.from('résult-'), Buffer.of(0xe9)]);
+    fs.symlinkSync(target, filename);
+    if (kind === 'existing') {
+      fs.writeFileSync(filename, original);
+    }
+    const neighbor = path.join(dir, target.toString());
+    fs.writeFileSync(neighbor, 'unrelated');
+
+    const writer = new JsonlFileWriter(filename);
+    await writer.write({ value: 1 });
+    await writer.close();
+    expect(JSON.parse(read())).toEqual({ value: 1 });
+    await write();
+    expect(JSON.parse(read()).response.output).toBe('new');
+    expect(fs.readlinkSync(filename, { encoding: 'buffer' })).toEqual(target);
+    expect(read(neighbor)).toBe('unrelated');
+  },
+);
+
+it.runIf(process.platform === 'linux').each(['existing', 'missing'])(
+  'uses a short %s target when concatenating the symlinks would exceed PATH_MAX',
+  async (kind) => {
+    fs.mkdirSync(path.join(dir, 's'));
+    const prefix = 's/../'.repeat(500);
+    filename = dir + '/' + prefix + 'out.jsonl';
+    fs.symlinkSync(prefix + 'next', filename);
+    fs.symlinkSync(prefix + 'short', path.join(dir, 'next'));
+    if (kind === 'existing') {
+      fs.writeFileSync(filename, original);
+    }
+
+    const writer = new JsonlFileWriter(filename);
+    await writer.write({ value: 1 });
+    await writer.close();
+    expect(JSON.parse(read())).toEqual({ value: 1 });
+    await write();
+    expect(JSON.parse(read(path.join(dir, 'short'))).response.output).toBe('new');
+    expect(fs.readlinkSync(filename)).toBe(prefix + 'next');
+  },
+);

@@ -74,7 +74,7 @@ function isPermissionDeniedError(error: unknown): boolean {
 }
 
 async function appendJsonlResultBatch(
-  outputPath: string,
+  outputPath: string | Buffer,
   results: EvaluateResult[],
   stripFlags: ReturnType<typeof getStripFlags>,
 ) {
@@ -175,7 +175,7 @@ async function getExistingFileMode(outputPath: string): Promise<number | undefin
 }
 
 async function appendJsonlResults(
-  outputPath: string,
+  outputPath: string | Buffer,
   evalRecord: Eval,
   recoveredResults?: EvaluateResult[],
 ): Promise<void> {
@@ -195,10 +195,10 @@ async function appendJsonlResults(
 }
 
 async function rewriteJsonlWithExternalBackup(
-  outputPath: string,
+  outputPath: string | Buffer,
   outputMode: number | undefined,
   evalRecord: Eval,
-  preparedReplacementPath?: string,
+  preparedReplacementPath?: string | Buffer,
   recoveredResults?: EvaluateResult[],
 ): Promise<void> {
   const tempDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'promptfoo-jsonl-'));
@@ -283,10 +283,10 @@ async function writeJsonlOutput(
   }
   const recoveredResults = recovery?.rows;
   // Replacing just the basename keeps the sidecar in the same physical directory.
-  const tempOutputPath = path.format({
-    ...path.parse(jsonlOutputPath),
-    base: `.promptfoo-${randomUUID()}.tmp`,
-  });
+  const name =
+    typeof jsonlOutputPath === 'string' ? jsonlOutputPath : jsonlOutputPath.toString('latin1');
+  const temp = path.format({ ...path.parse(name), base: `.promptfoo-${randomUUID()}.tmp` });
+  const tempOutputPath = typeof jsonlOutputPath === 'string' ? temp : Buffer.from(temp, 'latin1');
   try {
     try {
       await fsPromises.writeFile(tempOutputPath, '');
@@ -334,7 +334,7 @@ async function writeJsonlOutput(
   }
 }
 
-async function removeTemporaryJsonlOutput(tempOutputPath: string): Promise<void> {
+async function removeTemporaryJsonlOutput(tempOutputPath: string | Buffer): Promise<void> {
   await fsPromises.rm(tempOutputPath, { force: true }).catch((error) => {
     logger.warn('[Output] Failed to remove temporary JSONL output', {
       error,
