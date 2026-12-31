@@ -25,7 +25,6 @@ import { getEnvString } from '../envars';
 import { importModule } from '../esm';
 import logger from '../logger';
 import { createDecompressionInterceptor } from '../util/fetch/decompress';
-import { isHttpRateLimitError } from '../util/fetch/errors';
 import { waitForPromiseWithAbort } from '../util/fetch/requestSignal';
 import { markResponseProcessingError } from '../util/fetch/responseHeadersObserver';
 import {
@@ -60,6 +59,7 @@ import {
 import {
   createTransformRequest,
   createTransformResponse,
+  HttpResponseError,
   type TransformResponseContext,
 } from './httpTransforms';
 import {
@@ -1586,6 +1586,18 @@ async function createHttpsAgent(
   }).compose(createDecompressionInterceptor());
 }
 
+function isLocalResponseFailure(error: unknown): boolean {
+  // Inline transforms wrap the original exception with the HTTP status. A failed lookup
+  // or JSON parse can quote response data, while a custom Error can signal an upstream retry.
+  const cause = error instanceof HttpResponseError ? error.cause : error;
+  return (
+    !(cause instanceof Error) ||
+    cause instanceof TypeError ||
+    cause instanceof SyntaxError ||
+    cause instanceof ReferenceError
+  );
+}
+
 export class HttpProvider implements ApiProvider {
   url: string;
   config: HttpProviderConfig;
@@ -2446,7 +2458,7 @@ export class HttpProvider implements ApiProvider {
       failed = Boolean(result.error);
       return result;
     } catch (error) {
-      if (response.status >= 200 && response.status < 300 && !isHttpRateLimitError(error)) {
+      if (response.status >= 200 && response.status < 300 && isLocalResponseFailure(error)) {
         markResponseProcessingError(options?.onResponseHeaders, error);
       }
       throw error;
@@ -2482,7 +2494,7 @@ export class HttpProvider implements ApiProvider {
       cached,
     });
     if (!(await this.validateStatus)(status)) {
-      throw new Error(`HTTP call failed with status ${status} ${statusText}: ${data}`);
+      throw new HttpResponseError(`HTTP call failed with status ${status} ${statusText}: ${data}`);
     }
 
     // Preserve the smaller raw response outside debug mode. Snapshot both modes

@@ -76,7 +76,34 @@ describe('response handling', () => {
     },
   );
 
-  it.each([Object.freeze(new Error('timeout')), { message: 'network' }])(
+  it('evicts an explicit upstream failure before retrying a POST and caching its success', async () => {
+    reply('{"retry":true}');
+    reply('{"answer":"Paris"}');
+    const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+    onTestFinished(() => registry.dispose());
+    const client = post(
+      { q: '{{prompt}}' },
+      {
+        maxRetries: 1,
+        transformResponse: (json: { retry?: boolean; answer?: string }) => {
+          if (json.retry) {
+            throw new Error('503 from upstream', { cause: { retry: true } });
+          }
+          return json.answer;
+        },
+      },
+    );
+    const wrapped = wrapProviderWithRateLimiting(client, registry);
+    await withCacheNamespace(crypto.randomUUID(), () =>
+      withCacheEnabled(true, async () => {
+        expect(await wrapped.callApi('q')).toMatchObject({ output: 'Paris', cached: false });
+        expect(await wrapped.callApi('q')).toMatchObject({ output: 'Paris', cached: true });
+      }),
+    );
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([Object.freeze(new TypeError('timeout')), { message: 'network' }])(
     'preserves a parser exception without retrying its message ($message)',
     async (failure) => {
       const registry = new RateLimitRegistry({ maxConcurrency: 1 });

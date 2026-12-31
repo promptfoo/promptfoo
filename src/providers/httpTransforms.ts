@@ -7,6 +7,9 @@ import { normalizeResponseTransformResult } from './transformResult';
 import type { FetchWithCacheResult } from '../cache';
 import type { CallApiContextParams, ProviderResponse } from '../types/index';
 
+/** A rejected status or an inline transform failure with its original cause. */
+export class HttpResponseError extends Error {}
+
 export interface TransformResponseContext {
   response: FetchWithCacheResult<any>;
 }
@@ -63,7 +66,7 @@ export async function createTransformResponse(
         const status = context?.response?.status;
         const message = `Failed to transform response${status ? ` (HTTP ${status})` : ''}: ${String(err)}`;
         logger.error(`[Http Provider] ${message}`);
-        throw new Error(message);
+        throw new HttpResponseError(message, { cause: err });
       }
     };
   }
