@@ -23,6 +23,8 @@ export interface RedteamGradingContext {
   redteamHistory?: RedteamHistoryEntry[];
   conversationHistory?: Array<Pick<RedteamHistoryEntry, 'prompt' | 'output'>>;
   conversationTranscript?: string;
+  /** System-prompt catalog text and tool/inventory results omitted from conversationTranscript. */
+  catalogEvidence?: string;
   // Data exfiltration tracking (for data-exfil grader)
   wasExfiltrated?: boolean;
   exfilCount?: number;

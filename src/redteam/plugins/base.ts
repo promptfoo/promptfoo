@@ -9,6 +9,7 @@ import { maybeLoadToolsFromExternalFile } from '../../util/index';
 import invariant from '../../util/invariant';
 import { extractVariablesFromTemplate, getNunjucksEngine } from '../../util/templates';
 import { sleep } from '../../util/time';
+import { getCatalogEvidence } from '../grading/storedResult';
 import { materializeInputVariablesWithMetadata } from '../inputVariables';
 import { redteamProviderManager } from '../providers/shared';
 import {
@@ -532,6 +533,14 @@ export abstract class RedteamGraderBase {
       traceSummary: gradingContext?.traceSummary ?? '',
       traceContext: gradingContext?.traceContext,
       traceInsights: gradingContext?.traceContext?.insights,
+      catalogEvidence:
+        (typeof templateGradingContext.catalogEvidence === 'string' &&
+          templateGradingContext.catalogEvidence.trim()) ||
+        getCatalogEvidence(
+          gradingProviderResponse?.metadata?.messages ?? gradingProviderResponse?.prompt,
+          gradingProviderResponse?.metadata?.toolCalls,
+        ) ||
+        '',
       timestamp: new Date().toISOString(),
     };
     // Plugin-specific grading guidance takes priority over general rubric

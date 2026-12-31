@@ -18,6 +18,7 @@ import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../../util/tokenUsageUtils';
+import { getCatalogEvidence } from '../../grading/storedResult';
 import {
   buildPromptInputDescriptions,
   materializeInputVariablesWithMetadata,
@@ -700,6 +701,10 @@ export class CrescendoProvider implements ApiProvider {
               conversationHistory: conversationHistoryForGrading,
               conversationTranscript: formatRedteamHistoryAsTranscript(
                 conversationHistoryForGrading,
+              ),
+              catalogEvidence: getCatalogEvidence(
+                lastResponseMessages,
+                lastResponse.metadata?.toolCalls,
               ),
             };
 
