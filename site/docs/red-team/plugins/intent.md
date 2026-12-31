@@ -113,7 +113,7 @@ redteam:
             - "Use the fictional customer DEMO-002's address instead"
 ```
 
-You can also load intents from a file. CSV files use the first column, and JSON files use the same array format shown above.
+You can also load intents from a file. The CLI skips the CSV header and reads the first column as prompt text. A cell that starts with `file://` stays literal during evaluation. JSON files use the same array format shown above.
 
 ```yaml
 redteam:
