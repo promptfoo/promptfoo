@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SequenceProvider } from '../../src/providers/sequence';
 
-import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../src/types/index';
+import type { CallApiContextParams, ProviderResponse } from '../../src/types/index';
 
 function createSequenceCall(responses: ProviderResponse[]) {
   const callApi = vi.fn(async () => responses.shift()!);
-  const originalProvider = { callApi } as unknown as ApiProvider;
+  const originalProvider = { id: () => 'test-provider', callApi };
   const provider = new SequenceProvider({
     id: 'sequence',
     config: { inputs: responses.map((_, index) => `step ${index + 1}`) },
@@ -115,6 +115,7 @@ describe('SequenceProvider', () => {
 
     const response = await provider.callApi('prompt', context);
 
+    expect(response.cached).toBe(false);
     expect(response.cost).toBeCloseTo(0.05);
     expect(response.incurredCost).toBeCloseTo(0.01);
   });
@@ -149,15 +150,40 @@ describe('SequenceProvider', () => {
     },
   );
 
-  it('should ignore non-finite reported costs', async () => {
+  it('marks a successful sequence cached only when every step was replayed', async () => {
+    const { provider, context } = createSequenceCall([
+      { output: 'first', cached: true, cost: 0.02 },
+      { output: 'second', cached: true, cost: 0.03 },
+    ]);
+
+    expect(await provider.callApi('prompt', context)).toMatchObject({
+      cached: true,
+      cost: 0.05,
+      incurredCost: 0,
+    });
+  });
+
+  it('should ignore negative and non-finite reported costs', async () => {
     const { provider, context } = createSequenceCall([
       { output: 'first response', cost: 0.02 },
       { output: 'second response', cost: Number.POSITIVE_INFINITY },
+      { error: 'failed', cost: -1, incurredCost: -2 },
     ]);
 
     const response = await provider.callApi('prompt', context);
 
-    expect(response.cost).toBe(0.02);
-    expect(response.incurredCost).toBe(0.02);
+    expect(response).toMatchObject({ error: 'failed', cost: 0.02, incurredCost: 0.02 });
+  });
+
+  it('does not expose overflowing totals', async () => {
+    const { provider, context } = createSequenceCall([
+      { output: 'first', cost: Number.MAX_VALUE },
+      { output: 'second', cost: Number.MAX_VALUE },
+    ]);
+
+    const response = await provider.callApi('prompt', context);
+
+    expect(response.cost).toBeUndefined();
+    expect(response.incurredCost).toBeUndefined();
   });
 });

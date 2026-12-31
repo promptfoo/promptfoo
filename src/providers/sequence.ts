@@ -1,5 +1,6 @@
 import logger from '../logger';
 import invariant from '../util/invariant';
+import { isSafeCost } from '../util/numeric';
 import { getNunjucksEngine } from '../util/templates';
 import { accumulateResponseTokenUsage, createEmptyTokenUsage } from '../util/tokenUsageUtils';
 
@@ -81,7 +82,8 @@ export class SequenceProvider implements ApiProvider {
     const nunjucks = getNunjucksEngine(context.filters);
     const responses: string[] = [];
     const accumulatedTokenUsage = createEmptyTokenUsage();
-    let allStepsCached = true;
+    let failedStep: ProviderResponse | undefined;
+    let allStepsCached = this.sequenceInputs.length > 0;
     let accumulatedCost: number | undefined;
     let accumulatedIncurredCost: number | undefined;
     let accumulatedGuardrails: ProviderResponse['guardrails'];
@@ -99,11 +101,11 @@ export class SequenceProvider implements ApiProvider {
 
       allStepsCached &&= response.cached === true;
       accumulateResponseTokenUsage(accumulatedTokenUsage, response);
-      if (response.cost !== undefined && Number.isFinite(response.cost)) {
+      if (isSafeCost(response.cost)) {
         accumulatedCost = (accumulatedCost ?? 0) + response.cost;
       }
       const responseIncurredCost = response.incurredCost ?? (response.cached ? 0 : response.cost);
-      if (responseIncurredCost !== undefined && Number.isFinite(responseIncurredCost)) {
+      if (isSafeCost(responseIncurredCost)) {
         accumulatedIncurredCost = (accumulatedIncurredCost ?? 0) + responseIncurredCost;
       }
       accumulatedGuardrails = mergeGuardrails(
@@ -112,25 +114,20 @@ export class SequenceProvider implements ApiProvider {
       );
 
       if (response.error) {
-        return {
-          ...response,
-          cached: allStepsCached,
-          tokenUsage: accumulatedTokenUsage,
-          cost: accumulatedCost,
-          incurredCost: accumulatedIncurredCost,
-          ...(accumulatedGuardrails && { guardrails: accumulatedGuardrails }),
-        };
+        failedStep = response;
+        break;
       }
 
       responses.push(response.output);
     }
 
     return {
-      output: responses.join(this.separator),
+      ...(failedStep ?? { output: responses.join(this.separator) }),
+      cached: allStepsCached,
       tokenUsage: accumulatedTokenUsage,
-      ...(accumulatedCost !== undefined && { cost: accumulatedCost }),
-      ...(accumulatedIncurredCost !== undefined && { incurredCost: accumulatedIncurredCost }),
-      ...(accumulatedGuardrails && { guardrails: accumulatedGuardrails }),
+      cost: isSafeCost(accumulatedCost) ? accumulatedCost : undefined,
+      incurredCost: isSafeCost(accumulatedIncurredCost) ? accumulatedIncurredCost : undefined,
+      guardrails: accumulatedGuardrails,
     };
   }
 
