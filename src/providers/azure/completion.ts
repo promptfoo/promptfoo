@@ -82,7 +82,9 @@ export class AzureCompletionProvider extends AzureGenericProvider {
         error: `API call error: ${String(err)}`,
       };
     }
-    throwIfAborted(signal);
+    if (!data?.error) {
+      throwIfAborted(signal);
+    }
 
     try {
       // Handle content filter errors (HTTP 400 with content_filter code)

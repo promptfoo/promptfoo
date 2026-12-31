@@ -148,6 +148,24 @@ describe('Azure completions', () => {
     expect(http).not.toHaveBeenCalled();
   });
 
+  it('preserves a completed input block on late abort', async () => {
+    const controller = new AbortController();
+    http.mockImplementationOnce(async () => {
+      controller.abort(new Error('stop completion'));
+      return Response.json(
+        { error: { code: 'content_filter', message: 'prompt blocked', status: 400 } },
+        { status: 400 },
+      );
+    });
+    await expect(
+      provider().callApi('greet', undefined, { abortSignal: controller.signal }),
+    ).resolves.toMatchObject({
+      output: 'prompt blocked',
+      guardrails: { flagged: true, flaggedInput: true, flaggedOutput: false },
+    });
+    expect(http).toHaveBeenCalledOnce();
+  });
+
   it.each(['before', 'during', 'late'])('cancels a completion %s transport', async (stage) => {
     const controller = new AbortController();
     const stop = () => controller.abort(new Error('stop completion'));
