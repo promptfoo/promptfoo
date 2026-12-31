@@ -765,7 +765,7 @@ function getInvokeTokenUsage(response: any, _promptText: string): TokenUsage {
   };
 }
 
-// Native stop reasons that the shared map leaves as they are. That map also decides tool calls and
+// Native stop reasons that FINISH_REASON_MAP leaves as they are. That map also decides tool calls and
 // refusals for unrelated endpoints, so these stay here.
 const NATIVE_FINISH_REASONS = new Map([
   ['complete', 'stop'],
@@ -777,19 +777,13 @@ const NATIVE_FINISH_REASONS = new Map([
   ['error_toxic', 'content_filter'],
 ]);
 
-/** Each model family reports its stop reason in a different place. */
+/** Model families report the stop reason in their first result or, without a list, at the top level. */
 function getInvokeFinishFields(response: any): { finishReason?: string } {
-  const result = (response?.choices ??
-    response?.generations ??
-    response?.outputs ??
-    response?.results)?.[0];
+  const result =
+    (response?.choices ?? response?.generations ?? response?.outputs ?? response?.results)?.[0] ??
+    response;
   const { finishReason } = getFinishFields(
-    response?.stop_reason ??
-      response?.stopReason ??
-      response?.finish_reason ??
-      result?.finish_reason ??
-      result?.stop_reason ??
-      result?.completionReason,
+    result?.finish_reason ?? result?.stop_reason ?? result?.stopReason ?? result?.completionReason,
   );
   return finishReason
     ? { finishReason: NATIVE_FINISH_REASONS.get(finishReason) ?? finishReason }

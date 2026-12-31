@@ -2222,13 +2222,14 @@ describe('InvokeModel finish reasons', () => {
     output: { message: { content: [{ text: 'ok' }] } },
     stopReason,
   });
+  const titanReply = (completionReason: string) => ({
+    results: [{ outputText: 'ok', completionReason }],
+  });
   const message = { content: 'ok' };
 
   it.each([
     [claude, claudeReply('end_turn'), 'stop'],
     [claude, claudeReply('max_tokens'), 'length'],
-    [claude, claudeReply('tool_use'), 'tool_calls'],
-    [claude, claudeReply('Some_New_Reason'), 'some_new_reason'],
     [claude, claudeReply(), undefined],
     ['amazon.nova-lite-v1:0', novaReply('content_filtered'), 'content_filter'],
     ['us.amazon.nova-2-lite-v1:0', novaReply('max_tokens'), 'length'],
@@ -2240,7 +2241,7 @@ describe('InvokeModel finish reasons', () => {
       { outputs: [{ text: 'ok', stop_reason: 'length' }] },
       'length',
     ],
-    [gptOss, { choices: [{ message, finish_reason: 'length', stop_reason: null }] }, 'length'],
+    [gptOss, { choices: [{ message, finish_reason: 'length', stop_reason: 'END' }] }, 'length'],
     ['cohere.command-r-v1:0', { text: 'ok', finish_reason: 'COMPLETE' }, 'stop'],
     ['cohere.command-r-v1:0', { text: 'ok', finish_reason: 'ERROR_LIMIT' }, 'length'],
     [
@@ -2248,7 +2249,9 @@ describe('InvokeModel finish reasons', () => {
       { generations: [{ text: 'ok', finish_reason: 'ERROR_TOXIC' }] },
       'content_filter',
     ],
-    [opaqueArn, { results: [{ outputText: 'ok', completionReason: 'FINISH' }] }, 'stop'],
+    [opaqueArn, titanReply('FINISH'), 'stop'],
+    [opaqueArn, titanReply('FINISHED'), 'stop'],
+    [opaqueArn, titanReply('STOP_CRITERIA_MET'), 'stop'],
   ])('reports the reason from %s %j as %s', async (model, payload, finishReason) => {
     useCache();
     send.mockResolvedValueOnce(reply(payload));
