@@ -124,9 +124,11 @@ providers:
 - If several servers offer a tool with the same name, the first server in the list keeps it and the others are prefixed with their server's `name`: `search` on `server_b` becomes `server_b_search`. A server without a `name` counts by position, as in `server2_search`.
 - Each remote server can have its own headers.
 
-Claude and the Bedrock Converse API also limit which tool names they accept. For these providers, characters other than letters, digits, `_`, and `-` become `_`, so `admin.tools.list` is sent as `admin_tools_list`, and names over the limit (128 characters for Claude, 64 for Converse) are shortened.
+Claude and the Bedrock Converse API accept only letters, digits, `_`, and `-` in a tool name, up to 128 characters for Claude and 64 for Converse. A name they would refuse is changed for them: `admin.tools.list` becomes `admin_tools_list`.
 
-Use the changed name in `tool_choice` and in assertions. In `tools` and `exclude_tools`, the original name matches the tool on every server and the changed name matches only that one: `exclude_tools: [server_b_search]` leaves `search` available.
+In every changed name, other characters become `_`, and a name over 64 characters is shortened and ends in a short code. Set `verbose: true` to print the names the model sees.
+
+Use the changed name in `tool_choice`, callbacks, and assertions. In `tools` and `exclude_tools`, the original name matches the tool on every server and the changed name matches only that one: `exclude_tools: [server_b_search]` leaves `search` available.
 
 ## Using Multiple MCP Servers
 

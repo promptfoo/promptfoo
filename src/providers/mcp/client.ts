@@ -210,6 +210,15 @@ export class MCPClient {
       logger.info(`connecting to server ${serverKey}`);
       await this.connectToServer(server, serverKey, signal);
     }
+    if (this.isVerboseEnabled) {
+      const named = [...this.getNamedTools()];
+      for (const serverKey of this.tools.keys()) {
+        console.log(
+          `Connected to MCP server ${serverKey} with tools:`,
+          named.filter(([, target]) => target.serverKey === serverKey).map(([name]) => name),
+        );
+      }
+    }
   }
 
   private async connectToServer(
@@ -377,13 +386,6 @@ export class MCPClient {
       this.transports.set(serverKey, transport);
       this.clients.set(serverKey, client);
       this.tools.set(serverKey, serverTools);
-
-      if (this.isVerboseEnabled) {
-        console.log(
-          `Connected to MCP server ${serverKey} with tools:`,
-          serverTools.map((tool) => tool.name),
-        );
-      }
     } catch (error) {
       // OAuth, connect, ping, and listTools can fail before these resources are
       // published. They still belong to this connection attempt.
@@ -436,10 +438,12 @@ export class MCPClient {
       for (const tool of tools) {
         let name = tool.name;
         if (seen.has(name) || this.validToolName?.test(name) === false) {
-          const label = seen.has(name) ? `${prefix}_${name}` : name;
+          let label = seen.has(name) ? `${prefix}_${name}` : name;
           name = label.replace(/[^\w-]/g, '_');
-          if (name.length > MAX_GENERATED_NAME_LENGTH || taken.has(name)) {
-            name = `${name.slice(0, MAX_GENERATED_NAME_LENGTH - 9)}_${sha256(label).slice(0, 8)}`;
+          while (name.length > MAX_GENERATED_NAME_LENGTH || taken.has(name)) {
+            // Unlike a counter, a hash does not depend on the order in which a server lists its tools.
+            label = sha256(label);
+            name = `${name.slice(0, MAX_GENERATED_NAME_LENGTH - 9)}_${label.slice(0, 8)}`;
           }
           taken.add(name);
         }

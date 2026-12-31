@@ -345,34 +345,49 @@ describe('MCP tool names', () => {
     const offered = [
       { tools: ['search'] },
       { name: 'server b', tools: ['search', 'restart'] },
+      { name: 'server_b', tools: ['search'] },
+      { name: 'server-4', tools: ['search'] },
       { tools: ['search'] },
     ];
     expect(await routes(offered)).toEqual([
       ['search', '0: search'],
       ['server_b_search', '1: search'],
       ['restart', '1: restart'],
-      ['server3_search', '2: search'],
+      [expect.stringMatching(/^server_b_search_[0-9a-f]{8}$/), '2: search'],
+      ['server-4_search', '3: search'],
+      ['server5_search', '4: search'],
     ]);
   });
 
   it('changes only the names that the API refuses', async () => {
     const offered = [
-      { tools: ['admin.list', 'user.list', 'user_list', long, `${long}1`, `${long}2`] },
-      { name: 'ops', tools: ['admin.list'] },
+      { tools: ['admin.tools.list', 'user.list', 'user_list', long, `${long}1`, `${long}2`] },
+      { name: 'ops', tools: ['admin.tools.list', long] },
+    ];
+    const repeated = [
+      ['ops_admin_tools_list', '1: admin.tools.list'],
+      [expect.stringMatching(/^ops_x{51}_[0-9a-f]{8}$/), `1: ${long}`],
     ];
     expect(await routes(offered, rule)).toEqual([
-      ['admin_list', '0: admin.list'],
+      ['admin_tools_list', '0: admin.tools.list'],
       [expect.stringMatching(/^user_list_[0-9a-f]{8}$/), '0: user.list'],
       ['user_list', '0: user_list'],
       [long, `0: ${long}`],
       [expect.stringMatching(/^x{55}_[0-9a-f]{8}$/), `0: ${long}1`],
       [expect.stringMatching(/^x{55}_[0-9a-f]{8}$/), `0: ${long}2`],
-      ['ops_admin_list', '1: admin.list'],
+      ...repeated,
     ]);
     expect(await routes(offered)).toEqual([
       ...offered[0].tools.map((name) => [name, `0: ${name}`]),
-      ['ops_admin_list', '1: admin.list'],
+      ...repeated,
     ]);
+  });
+
+  it('keeps both tools when one already has the name made for the other', async () => {
+    const tools = ['user.list', 'user_list'];
+    const [[made]] = await routes([{ tools }], rule);
+    const named = await routes([{ tools }, { tools: [made] }], rule);
+    expect(named.map(([, route]) => route)).toEqual(['0: user.list', '0: user_list', `1: ${made}`]);
   });
 
   it('gives a shortened tool the same name whatever order its server lists it in', async () => {
@@ -395,6 +410,16 @@ describe('MCP tool names', () => {
     )) {
       await expect(client.callTool(name, {})).rejects.toThrow(`Tool ${name} not found`);
     }
+  });
+
+  it('prints the advertised names in verbose mode', async () => {
+    const log = vi.spyOn(console, 'log').mockReturnValue();
+    const offered = [{ tools: ['search', 'restart'] }, { name: 'ops', tools: ['search'] }];
+    await connectServers(offered, undefined, { verbose: true, exclude_tools: ['restart'] });
+    expect(log.mock.calls).toEqual([
+      ['Connected to MCP server 0 with tools:', ['search']],
+      ['Connected to MCP server ops with tools:', ['ops_search']],
+    ]);
   });
 });
 
