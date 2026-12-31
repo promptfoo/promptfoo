@@ -4,13 +4,13 @@ import path from 'node:path';
 import { Command } from 'commander';
 import { parse } from 'csv-parse/sync';
 import { dump, load } from 'js-yaml';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as cache from '../../src/cache';
 import cliState from '../../src/cliState';
 import { generateAssertionsCommand } from '../../src/commands/generate/assertions';
 import { generateDatasetCommand } from '../../src/commands/generate/dataset';
 import { createMockProvider } from '../factories/provider';
-import { createTempDir, removeTempDir } from '../util/utils';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
 vi.mock('../../src/telemetry');
 vi.mock('../../src/providers/defaults', () => ({
@@ -80,32 +80,33 @@ it('writes assertions to a separate YAML file', async () => {
   expect(readYaml(configPath)).toEqual(config);
 });
 
-it('appends generated assertions to defaultTest with --write', async () => {
-  await run('assertions', '-c', configPath, '--write');
-  expect(readYaml(configPath)).toEqual({
-    ...config,
-    defaultTest: { description: 'Travel', assert: [existingAssertion, newAssertion] },
-  });
-});
-
 it('reuses an assertion preview until the defaults change without sending them to the model', async () => {
   const generated = new Map<string, string>();
-  model.callApi.mockImplementation(async (prompt, context) => {
-    if (context) {
-      return { output: 'None' };
-    }
+  const generateQuestion = async (prompt: string) => {
     expect(prompt).not.toContain('Paris');
     expect(prompt).not.toContain('Check 1');
     const key = cache.getScopedCacheKey(prompt);
     const question = generated.get(key) ?? `Check ${generated.size + 1}`;
     generated.set(key, question);
     return { output: { questions: [{ label: question, question }] } };
-  });
-  await parseCommand('assertions', '-c', configPath, '-o', outputPath);
-  await parseCommand('assertions', '-c', configPath, '--write');
-  await parseCommand('assertions', '-c', configPath, '--write');
+  };
+  for (const args of [['-o', outputPath], ['--write'], ['--write']]) {
+    model.callApi
+      .mockImplementationOnce(generateQuestion)
+      .mockResolvedValueOnce({ output: 'None' });
+    await parseCommand('assertions', '-c', configPath, ...args);
+  }
+  expect(readYaml(outputPath)).toMatchObject({ assert: [{ value: 'Check 1' }] });
   expect(readYaml(configPath)).toMatchObject({
     defaultTest: { assert: [existingAssertion, { value: 'Check 1' }, { value: 'Check 2' }] },
+  });
+});
+
+it('appends generated assertions to defaultTest with --write', async () => {
+  await run('assertions', '-c', configPath, '--write');
+  expect(readYaml(configPath)).toEqual({
+    ...config,
+    defaultTest: { description: 'Travel', assert: [existingAssertion, newAssertion] },
   });
 });
 
@@ -130,11 +131,19 @@ it('appends generated tests to the config with --write', async () => {
 });
 
 describe.each(['assertions', 'dataset'] as const)('generate %s', (command) => {
-  it.each([false, true])('disables caching only for --no-cache (%s)', async (noCache) => {
-    using disable = vi.spyOn(cache, 'disableCache').mockImplementation(() => {});
-    await run(command, '-c', configPath, '-o', outputPath, ...(noCache ? ['--no-cache'] : []));
-    expect(disable).toHaveBeenCalledTimes(noCache ? 1 : 0);
-  });
+  it.each([
+    { enabled: undefined, noCache: false, expected: true },
+    { enabled: 'false', noCache: false, expected: false },
+    { enabled: 'true', noCache: true, expected: false },
+  ])(
+    'honors cache settings after loading the environment %j',
+    async ({ enabled, noCache, expected }) => {
+      onTestFinished(mockProcessEnv({ PROMPTFOO_CACHE_ENABLED: enabled }));
+      onTestFinished(cache.isCacheEnabled() ? cache.enableCache : cache.disableCache);
+      await run(command, '-c', configPath, '-o', outputPath, ...(noCache ? ['--no-cache'] : []));
+      expect(cache.isCacheEnabled()).toBe(expected);
+    },
+  );
 
   it('reports a missing config', async () => {
     await expect(run(command)).rejects.toThrow('Could not find a config file');

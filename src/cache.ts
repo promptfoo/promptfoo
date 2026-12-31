@@ -56,8 +56,14 @@ const cacheNamespaceStorage = (cacheContextGlobal[CACHE_NAMESPACE_CONTEXT] ??=
 
 let enabled = getEnvBool('PROMPTFOO_CACHE_ENABLED', true);
 
-const cacheType =
-  getEnvString('PROMPTFOO_CACHE_TYPE') || (getEnvString('NODE_ENV') === 'test' ? 'memory' : 'disk');
+// Explicit CLI env files are loaded after import. Choose the backend on first
+// use so responses, billing claims and cleanup all use the same storage.
+let diskCacheEnabled: boolean | undefined;
+function usesDiskCache() {
+  return (diskCacheEnabled ??=
+    (getEnvString('PROMPTFOO_CACHE_TYPE') ||
+      (getEnvString('NODE_ENV') === 'test' ? 'memory' : 'disk')) === 'disk');
+}
 
 /** Default cache TTL: 14 days in seconds */
 const DEFAULT_CACHE_TTL_SECONDS = 60 * 60 * 24 * 14;
@@ -106,7 +112,7 @@ function getCacheInstance() {
     let cachePath = '';
     let diskCache: Cache | undefined;
 
-    if (cacheType === 'disk' && enabled) {
+    if (usesDiskCache() && enabled) {
       cachePath = getCacheDirectory();
 
       if (!fs.existsSync(cachePath)) {
@@ -639,7 +645,7 @@ export function claimCacheKeyOnce(cacheKey: string): boolean {
     return false;
   }
 
-  if (cacheType === 'disk' && getEffectiveCacheEnabled()) {
+  if (usesDiskCache() && getEffectiveCacheEnabled()) {
     const cachePath = getCacheDirectory();
     const claimsPath = path.join(cachePath, 'claims');
     try {
@@ -1223,7 +1229,7 @@ export async function clearCache() {
   namespacedCacheInstances.clear();
   const result = await getCacheInstance().clear();
   claimedCacheKeys.clear();
-  if (cacheType === 'disk') {
+  if (usesDiskCache()) {
     const cachePath = getCacheDirectory();
     // The active instance may be a memory cache when caching is disabled, so
     // its clear() does not touch persisted responses. Remove the disk file too.

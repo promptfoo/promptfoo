@@ -2,7 +2,6 @@ import fs from 'fs/promises';
 
 import chalk from 'chalk';
 import * as yaml from 'js-yaml';
-import { disableCache } from '../../cache';
 import { serializeObjectArrayAsCSV } from '../../csv';
 import logger from '../../logger';
 import telemetry from '../../telemetry';
@@ -12,6 +11,7 @@ import { resolveConfigs } from '../../util/config/load';
 import { printBorder, setupEnv } from '../../util/index';
 import { promptfooCommand } from '../../util/promptfooCommand';
 import { loadYaml } from '../../util/yamlLoad';
+import { configureGenerationCache } from './cache';
 import type { Command } from 'commander';
 
 interface DatasetGenerateOptions {
@@ -30,9 +30,8 @@ interface DatasetGenerateOptions {
 
 export async function doGenerateDataset(options: DatasetGenerateOptions): Promise<void> {
   setupEnv(options.envFile);
-  if (!options.cache) {
+  if (!configureGenerationCache(options.cache)) {
     logger.info('Cache is disabled.');
-    disableCache();
   }
 
   let testSuite: TestSuite;

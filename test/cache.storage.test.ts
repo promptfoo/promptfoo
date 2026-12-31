@@ -42,6 +42,18 @@ describe('cache configuration and persistence', () => {
     removeTempDir(directory);
   });
 
+  it('honors a memory backend loaded after import and before the first request', async () => {
+    vi.resetModules();
+    const module = await import('../src/cache');
+    vi.stubEnv('PROMPTFOO_CACHE_TYPE', 'memory');
+    const cache = module.getCache();
+    cleanup.push(() => cache.disconnect());
+    await cache.set('preview', 'response');
+    expect(await cache.get('preview')).toBe('response');
+    expect(module.claimCacheKeyOnce('preview')).toBe(true);
+    expect(fs.readdirSync(directory)).toEqual([]);
+  });
+
   it('uses memory by default in tests and the config directory in production', async () => {
     vi.stubEnv('PROMPTFOO_CACHE_TYPE', undefined);
     vi.stubEnv('PROMPTFOO_CACHE_PATH', undefined);
