@@ -191,6 +191,12 @@ When using native InvokeModel profiles, ensure `inferenceModelType` matches the 
 
 :::
 
+For Llama 3 (8B and 70B), Devstral 2, Magistral Small, Ministral 3, Mistral Large 3,
+Voxtral Mini and Small, and GPT OSS Safeguard, use a direct model ID with Converse
+or InvokeModel to estimate Standard inference costs. Promptfoo uses [regional AWS
+prices](https://aws.amazon.com/bedrock/pricing/) and leaves the estimate unset if
+the region has no listed rate, usage is incomplete or the call uses prompt caching.
+
 ## Converse API
 
 The Converse API provides a unified interface across supported Bedrock models with
@@ -227,12 +233,14 @@ providers:
       showThinking: true # Include thinking content in output
 ```
 
+AWS lists [end-of-life dates](https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.html) for Claude Opus 4.1 on January 8, 2027 in the listed US Regions, Sonnet 4.5 on April 8 (April 27 in GovCloud), and Opus 4.5 on May 23. Standard estimates may understate extended-access prices.
+
 Claude 4.5 models use manual thinking budgets. Opus 4.6 and Sonnet 4.6 also accept
 them, but [adaptive thinking is recommended](https://platform.claude.com/docs/en/build-with-claude/extended-thinking#migrating-to-adaptive-thinking):
 
 ```yaml
 providers:
-  - id: bedrock:converse:us.anthropic.claude-sonnet-4-5-20250929-v1:0
+  - id: bedrock:converse:us.anthropic.claude-sonnet-4-6
     config:
       region: us-west-2
       maxTokens: 20000
@@ -571,7 +579,7 @@ providers:
     config:
       region: 'us-east-1'
       max_tokens: 256
-  - id: bedrock:us.anthropic.claude-sonnet-4-5-20250929-v1:0
+  - id: bedrock:us.anthropic.claude-sonnet-4-6
     config:
       region: 'us-east-1'
       temperature: 0.7
@@ -635,7 +643,7 @@ Ergo always reasons before answering. Reasoning consumes part of the output budg
 | Chat Completions    | `bedrock:runtime:chat:us.amazon.ergo-1.0`      | `max_completion_tokens: 8192` |
 | Responses           | `bedrock:runtime:responses:us.amazon.ergo-1.0` | `max_output_tokens: 8192`     |
 
-Set `config.reasoning_effort` on Converse or Runtime Chat, or `config.reasoning.effort` on Runtime Responses. Choose `low`, `medium`, `high`, `xhigh`, or `max`. Promptfoo omits temperature, top-p sampling, and stop sequences for Ergo. [Coding eval across all four APIs](https://github.com/promptfoo/promptfoo/blob/main/examples/amazon-bedrock/models/promptfooconfig.ergo.yaml)
+Leave reasoning effort unset. Ergo uses a fixed effort level and rejects `none`. Promptfoo omits temperature, top-p sampling, and stop sequences for Ergo. [Coding eval across all four APIs](https://github.com/promptfoo/promptfoo/blob/main/examples/amazon-bedrock/models/promptfooconfig.ergo.yaml)
 
 When using an Ergo application inference profile ARN, set `inferenceModelType: ergo` on InvokeModel to select the request schema or on Converse to enable Ergo-specific options.
 
@@ -930,7 +938,9 @@ The provider polls for completion automatically.
 
 ### AI21 Models
 
-For AI21 models (e.g., `ai21.jamba-1-5-mini-v1:0`, `ai21.jamba-1-5-large-v1:0`), you can use the following configuration options:
+Both Jamba 1.5 models reached [end of life in us-east-1](https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.html) on November 26, 2026.
+
+For historical AI21 configurations (e.g., `ai21.jamba-1-5-mini-v1:0`, `ai21.jamba-1-5-large-v1:0`), you can use the following configuration options:
 
 ```yaml
 config:
@@ -960,6 +970,8 @@ providers:
 
 Messages uses Runtime for supported inference profiles and selects an in-region Runtime or Mantle endpoint for bare IDs. Authenticate with a Bedrock API key or AWS credentials.
 
+Use a Runtime inference profile for Claude 5.6, such as `bedrock:global.anthropic.claude-opus-5-6` or `bedrock:global.anthropic.claude-sonnet-5-6`. The same profile IDs work with `bedrock:converse:` and `bedrock:messages:`. The [Opus](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-6.html) and [Sonnet](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-6.html) model cards list the geographic profiles, and the Opus card describes its data retention requirement.
+
 Haiku 4.5 has distinct IDs for its two endpoints. [AWS model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-4-5.html)
 
 | Provider ID                                                        | Endpoint            |
@@ -976,6 +988,8 @@ and Sonnet 5.5 Messages IDs also work on Mantle in GovCloud West. The [Haiku](ht
 [Sonnet](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-5.html),
 and [Opus](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-5.html)
 model cards list available profiles and in-region endpoints.
+
+For in-region Runtime Messages, use a bare model ID such as `bedrock:messages:anthropic.claude-sonnet-5-5` and set `config.region` to `eu-west-2` for any of the three models or `ap-northeast-2` for Opus. Regional profiles also include `in.anthropic.claude-haiku-5-5`, `ca.anthropic.claude-sonnet-5-5`, and `jp.anthropic.claude-sonnet-5-5`.
 
 Promptfoo omits unsupported sampling parameters and converts manual thinking
 budgets to adaptive thinking for these models. Haiku accepts disabled thinking at
@@ -997,8 +1011,8 @@ temperatures are preserved; set `temperature: 0` only if that model supports sam
 [Claude Fable 5.2](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-fable-5-2.html),
 [Claude Mythos 5.2](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-mythos-5-2.html),
 and their 5.1 counterparts support InvokeModel, Converse, and the Anthropic-compatible
-Messages API on **Bedrock Runtime**. Use a `us.` or `global.` inference profile; the base model
-ID has no on-demand route:
+Messages API on **Bedrock Runtime**. Use an inference profile. All four support
+`us.` and `global.` profiles. Fable 5.2 and Mythos 5.2 also support `eu.` profiles from the EU source Regions listed in their model cards.
 
 ```yaml
 providers:
@@ -1010,13 +1024,15 @@ providers:
       apiKey: '{{env.AWS_BEARER_TOKEN_BEDROCK}}'
 ```
 
-The `us.` profile keeps requests within its geography. The `global.` profile permits worldwide routing. The Messages route uses
+Geographic profiles keep requests within their listed destination Regions. The `global.` profile permits worldwide routing. The Messages route uses
 `https://bedrock-runtime.<region>.amazonaws.com/anthropic` and accepts a Bedrock
 API key or generates one from AWS credentials. The Mythos models require provider approval.
 
 Fable 5.1 also supports Mantle in **GovCloud West**: use
 `bedrock:messages:anthropic.claude-fable-5-1` with `region: us-gov-west-1`.
 Set `config.apiBaseUrl` when AWS provides a custom Anthropic endpoint.
+For Fable 5.1, Fable 5.2, and Mythos 5.2, Promptfoo uses AWS's GovCloud rates
+when estimating costs in GovCloud, including prompt cache reads and writes.
 
 [Claude Fable 5](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-fable-5.html)
 supports Bedrock Runtime and Converse through its base `anthropic.claude-fable-5`
@@ -1046,13 +1062,7 @@ providers:
       apiKey: '{{env.AWS_BEARER_TOKEN_BEDROCK}}'
 ```
 
-AWS requires provider data sharing to be enabled for Fable 5 and Mythos 5 — without
-it every request fails with `data retention mode 'default' is not available for this
-model`. Opt in per region via the Data Retention API:
-
-```bash
-aws bedrock put-account-data-retention --mode provider_data_share --region us-east-1
-```
+AWS requires `aws_review` or a more permissive regional/project data-retention mode for Fable 5, 5.1, and 5.2. Review the [current AWS data-retention requirements](https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html) and your account and project settings before changing them. The legacy `provider_data_share` mode grants broader permission; AWS states that provider content sharing is not currently supported, so that mode does not establish an actual transfer to Anthropic. Check Mythos requirements separately.
 
 Both models use always-on adaptive thinking, so promptfoo omits sampling controls,
 converts manual thinking budgets (`thinking: { type: 'enabled', budget_tokens: N }`)
@@ -1158,13 +1168,13 @@ config:
   top_k: 50
 ```
 
-Mistral chat-completion models such as `mistral.devstral-2-123b`, `mistral.mistral-large-3-675b-instruct`, and
+Mistral chat-completion models such as `mistral.mistral-large-3-675b-instruct` and
 `mistral.pixtral-large-2502-v1:0` use `messages` requests and support the same
 options except `top_k`.
 
 ### DeepSeek Models
 
-For DeepSeek models, you can use the following configuration options:
+Use `bedrock:deepseek.v3.2` for new evals. AWS lists March 30, 2027 as the end of life for R1 and V3.1 in the affected Regions. For R1, use the following configuration options.
 
 ```yaml
 config:
@@ -1262,7 +1272,7 @@ Promptfoo estimates Standard costs for both models, including cache reads and 30
 
 #### Daybreak Red on AWS GovCloud
 
-To use GPT-5.6 Cyber in AWS GovCloud (US-East), set `region: us-gov-east-1`. Your organization needs OpenAI Daybreak Red approval and AWS must provision access for your account. [Access requirements](https://openai.com/index/daybreak-red-aws-govcloud/)
+For in-region GPT-5.6 Cyber on Mantle, set `region: us-gov-east-1`. For cross-region inference from either GovCloud Region, use the [Runtime profile](#gpt-56-daybreak-on-runtime). Your organization needs OpenAI Daybreak Red approval and AWS must provision access for your account. [Access requirements](https://openai.com/index/daybreak-red-aws-govcloud/)
 
 ```yaml
 providers:
@@ -1499,6 +1509,28 @@ references for current endpoint and model support. Runtime does not expose `GET 
 use `aws bedrock list-foundation-models` and `aws bedrock list-inference-profiles`.
 Existing `bedrock:mantle:<id>` and bare frontier-model selectors continue to use Mantle.
 
+#### GPT-5.6 Daybreak on Runtime {#gpt-56-daybreak-on-runtime}
+
+Use `bedrock:runtime:responses:`, `bedrock:runtime:chat:`, or `bedrock:converse:` followed by a system inference profile ID. Your account needs access to the corresponding Daybreak model.
+
+| Model                                                                                                                             | Commercial profiles                                                              | GovCloud profile              |
+| --------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ----------------------------- |
+| [GPT-5.6 Cyber](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-cyber.html)                         | `us.openai.gpt-5.6-cyber`, `global.openai.gpt-5.6-cyber`                         | `us-gov.openai.gpt-5.6-cyber` |
+| [Daybreak Blue GPT-5.6 Sol](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-daybreak-blue-56-sol.html) | `us.openai.gpt-daybreak-blue-5.6-sol`, `global.openai.gpt-daybreak-blue-5.6-sol` | Unavailable                   |
+
+Promptfoo estimates Standard costs using the profile, total input, cache reads, cache writes, and output. It leaves the estimate unset when a Runtime Chat or Responses reply lacks cache-write counts or when Cyber input exceeds 272,000 tokens. For both GPT-5.6 Sol and Daybreak Blue GPT-5.6 Sol, the [AWS promotion](https://aws.amazon.com/bedrock/pricing/) ended December 1, 2026 at 00:00 UTC. Promptfoo uses the response creation time when available.
+
+[GPT-5.4](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-54.html) also supports `us-gov.openai.gpt-5.4` from either GovCloud Region. Its card only lists in-region prices. To estimate Runtime cost, set `inputCost` and `outputCost` in dollars per token.
+
+To call Cyber on Runtime from either GovCloud Region, select the `us-gov.` profile and set the source Region explicitly.
+
+```yaml
+providers:
+  - id: bedrock:runtime:responses:us-gov.openai.gpt-5.6-cyber
+    config:
+      region: us-gov-west-1
+```
+
 ### Mantle Chat Completions (`bedrock:mantle:`) {#mantle-chat-completions}
 
 The Bedrock **Mantle** endpoint also exposes an OpenAI-compatible **Chat Completions** API. Most
@@ -1663,6 +1695,16 @@ providers:
 ```
 
 Kimi K3 is available on Bedrock Runtime, not Mantle.
+
+[GLM 5.4](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5-4.html)
+requires an eligible account. Use `bedrock:us.zai.glm-5.4` from a US Region or
+`bedrock:global.zai.glm-5.4` from any supported Region for InvokeModel.
+Both profiles also work with `bedrock:converse:`, `bedrock:runtime:chat:` and `bedrock:runtime:responses:`.
+
+Reasoning is always on. Choose `low`, `high` or `max` (default) with `reasoning_effort` for InvokeModel
+and Chat, `additionalModelRequestFields.reasoning_effort` for Converse or `reasoning.effort` for Responses.
+Responses accepts `auto`, `concise` or `detailed` (default) for `reasoning.summary`. Chat returns no summary.
+Cost estimates for Standard, Priority and Flex include cache reads and 30-minute writes at [AWS rates](https://aws.amazon.com/bedrock/pricing/).
 
 | Family          | Example model IDs                                                                                                         |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------- |
@@ -2007,14 +2049,7 @@ aws sso login --profile YOUR_PROFILE
 
 #### Debugging Authentication
 
-Enable debug logging to see which credentials are being used:
-
-```bash
-export AWS_SDK_JS_LOG=1
-npx promptfoo eval
-```
-
-This will show detailed AWS SDK logs including credential resolution.
+Verify the intended AWS profile or role with trusted local AWS tooling before running an eval. Debug logging can retain credential-resolution details, prompts, or responses; use it only with synthetic inputs and do not paste raw logs into an issue. `--no-share` prevents automatic Promptfoo Cloud sharing but does not disable local results or AWS requests.
 
 ### Model Configuration Issues
 
@@ -2051,19 +2086,14 @@ This usually means you need to use the region-specific model ID. Update your pro
 
 ```yaml
 providers:
-  # Instead of this:
-  - id: bedrock:anthropic.claude-sonnet-4-5-20250929-v1:0
-  # Use this:
-  - id: bedrock:us.anthropic.claude-sonnet-4-5-20250929-v1:0 # US region
-  # or
-  - id: bedrock:eu.anthropic.claude-sonnet-4-5-20250929-v1:0 # EU region
-  # or
-  - id: bedrock:apac.anthropic.claude-sonnet-4-5-20250929-v1:0 # APAC region
+  - id: bedrock:us.anthropic.claude-sonnet-4-6
+    config:
+      region: us-east-1
 ```
 
 Make sure to:
 
-1. Choose the correct regional prefix (`us.`, `eu.`, or `apac.`) based on your AWS region
+1. Use a profile supported in your source Region, as listed on the model card
 2. Configure the corresponding region in your provider config
 3. Ensure you have model access enabled in your AWS Bedrock console for that region
 
@@ -2174,7 +2204,7 @@ tests:
 
 ### Citations
 
-The Knowledge Base provider returns both the generated response and citations from the source documents. These citations are included in the eval results and can be used to verify the accuracy of the responses.
+The Knowledge Base provider returns the generated response and citation text from retrieved documents. Citations can support a source comparison, but their presence alone does not verify that the answer is accurate or that the source is trustworthy. The cited content can be retained in evaluation results.
 
 :::info
 
@@ -2217,12 +2247,7 @@ tests:
         threshold: 0.6
 ```
 
-This approach allows you to:
-
-- **Evaluate real retrieval**: Test against the actual context retrieved by your Knowledge Base
-- **Measure faithfulness**: Verify responses don't hallucinate beyond the retrieved content
-- **Assess relevance**: Check if retrieved context is relevant to the query
-- **Validate recall**: Ensure important information appears in retrieved context
+These assertions grade the answer against retrieved citation text and assess whether that text is relevant to the query. Add `context-recall` separately if the test includes the expected information needed to measure recall. Neither assertion guarantees that an answer contains no hallucinations.
 
 See the [Knowledge Base contextTransform example](https://github.com/promptfoo/promptfoo/tree/main/examples/amazon-bedrock) for complete configuration examples.
 

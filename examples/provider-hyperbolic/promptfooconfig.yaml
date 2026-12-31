@@ -5,11 +5,11 @@ prompts:
   - 'Hello there! Please greet me like a friendly robot.'
 
 providers:
-  - id: hyperbolic:meta-llama/Meta-Llama-3.1-70B-Instruct
-    label: Llama 3.1-70B
+  - id: hyperbolic:glm-5.3-flash
+    label: GLM 5.3 Flash
     config:
       temperature: 0.1
-      max_tokens: 100
+      max_tokens: 8192
 
 tests:
   - assert:

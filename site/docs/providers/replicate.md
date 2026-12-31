@@ -15,14 +15,14 @@ To run a model, specify the Replicate model name and optionally the version:
 
 ```
 # With specific version (recommended for consistency)
-replicate:replicate/llama70b-v2-chat:e951f18578850b652510200860fc4ea62b3b16fac280f83ff32282f87bbd2e48
+replicate:google-deepmind/gemma-7b-it:2790a695e5dcae15506138cc4718d1106d0d475e6dca4b1d43f42414647993d5
 
 # Without version (uses latest)
 replicate:meta/meta-llama-3-8b-instruct
 ```
 
 :::tip
-For production use, always specify the version to ensure consistent results. You can find version IDs on the model's page on Replicate.
+Use a version hash for community models. [Official models](https://replicate.com/docs/topics/models/official-models) support requests without a version. You can find version IDs on the model's page on Replicate.
 :::
 
 ## Examples
@@ -76,6 +76,8 @@ These parameters are supported for all models:
 | `apiKey`        | The API key for authentication with Replicate.                           |
 | `prompt.prefix` | String added before each prompt. Useful for instruction/chat formatting. |
 | `prompt.suffix` | String added after each prompt. Useful for instruction/chat formatting.  |
+
+Replicate text models take a single prompt string. For a [chat-format prompt](/docs/configuration/prompts#chat-format-json), the system message is sent as `system_prompt` and a lone user message is sent as the prompt. A conversation with more user or assistant turns is sent as the JSON text of those turns.
 
 Supported environment variables:
 
