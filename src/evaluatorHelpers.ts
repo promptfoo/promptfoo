@@ -124,6 +124,7 @@ export function resolveVariables(
   ]);
   const original = { ...variables };
   const resolved = new Map<object, object>();
+  const opaqueContainers = new WeakSet<object>();
   const placeholder = /\{\{\s*(\w+)\s*\}\}/g;
 
   for (const [key, value] of Object.entries(original)) {
@@ -185,15 +186,16 @@ export function resolveVariables(
       }
       if (typeof target === 'object' && target !== null) {
         // Keep structured aliases intact for callers inspecting variable maps.
-        // Convert them only at the prompt boundary and never interpret the
-        // resulting text as a second template.
+        // Convert them only at the prompt boundary and keep runtime data
+        // out of the final template pass.
         if (!renderContainers) {
           return match;
         }
         const opaque = skipped.has(key) || isRuntimeVarTagged(target);
-        const text = String(opaque ? target : visit(target));
-        literal ||= opaque || text.includes('{');
-        return text;
+        const rendered = opaque ? target : visit(target);
+        // Even brace-free data from a nested array can complete a tag.
+        literal ||= opaque || opaqueContainers.has(rendered);
+        return String(rendered);
       }
       if (skipped.has(key)) {
         literal = true;
@@ -213,6 +215,7 @@ export function resolveVariables(
 
   function visit(value: object): object {
     if (!isPlainContainer(value) || isRuntimeVarTagged(value)) {
+      opaqueContainers.add(value);
       return value;
     }
     const cached = resolved.get(value);
@@ -223,6 +226,7 @@ export function resolveVariables(
     let copy: Record<string, VarValue> | undefined;
     for (const [key, child] of Object.entries(value)) {
       if (key === '_conversation' || isSettled(value, key, child)) {
+        opaqueContainers.add(value);
         continue;
       }
       let next = child;
@@ -233,6 +237,9 @@ export function resolveVariables(
         literal = replacement.literal;
       } else if (child && typeof child === 'object') {
         next = visit(child);
+      }
+      if (literal || (next && typeof next === 'object' && opaqueContainers.has(next))) {
+        opaqueContainers.add(value);
       }
       if (next !== child || literal) {
         if (!copy) {
@@ -247,6 +254,9 @@ export function resolveVariables(
     }
     if (copy) {
       resolved.set(value, copy);
+      if (opaqueContainers.has(value)) {
+        opaqueContainers.add(copy);
+      }
     }
     return copy ?? value;
   }

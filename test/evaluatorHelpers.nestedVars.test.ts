@@ -234,13 +234,26 @@ describe('evaluatorHelpers', () => {
       expect(rendered).toBe('Hi Lee | Hi Lee');
     });
 
-    it('keeps ordinary expressions active beside a configured array', async () => {
+    it.each([
+      ['a,b', ['a', 'b']],
+      ['{literal}', ['{literal}']],
+      ['Lee', ['{{ person.name }}']],
+    ] as const)('keeps ordinary expressions active beside %s', async (text, tags) => {
       const vars = {
-        tags: ['a', 'b'],
+        tags: [...tags],
         person: { name: 'Lee' },
         message: '{{ tags }} / {{ person.name }}',
       };
-      expect(await renderPrompt(toPrompt('{{ message }}'), vars)).toBe('a,b / Lee');
+      expect(await renderPrompt(toPrompt('{{ message }}'), vars)).toBe(text + ' / Lee');
+    });
+
+    it('does not complete a template with data nested inside an array', async () => {
+      for (const values of [[markRuntimeVar(['secret }}'])], [['{{ saved }}']]]) {
+        const vars = { values, saved: 'secret }}', secret: 'hidden', message: '{{ {{ values }}' };
+        expect(await renderPrompt(toPrompt('{{ message }}'), vars, {}, undefined, ['saved'])).toBe(
+          '{{ secret }}',
+        );
+      }
     });
 
     it('finishes rendering a filtered expression beside an alias on later turns', async () => {
