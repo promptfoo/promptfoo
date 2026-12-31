@@ -39,7 +39,7 @@ function hasCredentialName(key: string) {
   return (
     isSecretEnvVarName(normalized) ||
     // Custom X- headers can carry opaque credentials under arbitrary names.
-    /^x_|jwt|authorization|signature|signed_?metadata/i.test(normalized)
+    /^x_|jwt|authentication|authorization|signature|signed_?metadata/i.test(normalized)
   );
 }
 
@@ -61,11 +61,11 @@ function hasSignedToken(value: string) {
 
 function hasCredentialValue(value: string) {
   // A serialized object can hide credentials under escaped keys or nested headers.
-  if (/\{\s*"/.test(value)) {
+  if (/\{\s*["\\]/.test(value)) {
     return true;
   }
-  for (const [, name] of value.matchAll(/(?:^|[^\w-])([\w-]+)["']?\s*[:=]/g)) {
-    if (name.includes('-') || hasCredentialName(name)) {
+  for (const [, name] of value.matchAll(/(?:^|[^\w-])([\w-]+)["']?\s*(?=[:=])/g)) {
+    if (/[-_]/.test(name) || hasCredentialName(name)) {
       return true;
     }
   }
