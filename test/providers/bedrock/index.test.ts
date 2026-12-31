@@ -2252,7 +2252,9 @@ describe('InvokeModel finish reasons', () => {
   ])('reports the reason from %s %j as %s', async (model, payload, finishReason) => {
     useCache();
     send.mockResolvedValueOnce(reply(payload));
-    const client = provider(model === opaqueArn ? { inferenceModelType: 'titan' } : {}, model);
+    const config: Record<string, unknown> =
+      model === opaqueArn ? { inferenceModelType: 'titan' } : {};
+    const client = provider(config, model);
     const live = await client.callApi('Hi');
     const cached = await client.callApi('Hi');
     expect(cached.cached).toBe(true);
