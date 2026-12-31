@@ -26,7 +26,7 @@ import {
   ResultFailureReason,
 } from '../types';
 import { streamEvalCsv } from './eval/evalTableUtils';
-import { prepareJsonlOutputPath, resolveJsonlSibling } from './exportToFile/resolveJsonlOutputPath';
+import { prepareJsonlRewrite } from './exportToFile/resolveJsonlOutputPath';
 import invariant from './invariant';
 import { writeJunitXmlOutput } from './junit';
 import {
@@ -74,7 +74,7 @@ function isPermissionDeniedError(error: unknown): boolean {
 }
 
 async function appendJsonlResultBatch(
-  outputPath: string | Buffer,
+  outputPath: string | fsPromises.FileHandle,
   results: EvaluateResult[],
   stripFlags: ReturnType<typeof getStripFlags>,
 ) {
@@ -175,7 +175,7 @@ async function getExistingFileMode(outputPath: string): Promise<number | undefin
 }
 
 async function appendJsonlResults(
-  outputPath: string | Buffer,
+  outputPath: string | fsPromises.FileHandle,
   evalRecord: Eval,
   recoveredResults?: EvaluateResult[],
 ): Promise<void> {
@@ -268,7 +268,10 @@ async function writeJsonlOutput(
   evalRecord: Eval,
   recovery?: Awaited<ReturnType<typeof collectJsonlResultsAfterPersistenceFailure>>,
 ) {
-  const jsonlOutputPath = await prepareJsonlOutputPath(outputPath);
+  const { jsonlOutputPath, tempOutputPath } = await prepareJsonlRewrite(
+    outputPath,
+    `.promptfoo-${randomUUID()}.tmp`,
+  );
   // Probe the original spelling so the OS enforces its full symlink limit.
   const outputMode = await getExistingFileMode(outputPath);
   if (evalRecord.resultPersistenceFailed) {
@@ -282,32 +285,42 @@ async function writeJsonlOutput(
     }
   }
   const recoveredResults = recovery?.rows;
-  const tempOutputPath = await resolveJsonlSibling(
-    jsonlOutputPath,
-    `.promptfoo-${randomUUID()}.tmp`,
-  );
+  let temp: fsPromises.FileHandle;
   try {
-    try {
-      await fsPromises.writeFile(tempOutputPath, '');
-    } catch (error) {
-      if (isPermissionDeniedError(error)) {
-        logger.warn(
-          '[Output] Falling back to JSONL rewrite with external backup because the output directory is not writable',
-        );
-        await rewriteJsonlWithExternalBackup(
-          jsonlOutputPath,
-          outputMode,
-          evalRecord,
-          undefined,
-          recoveredResults,
-        );
-        return;
-      }
+    temp = await fsPromises.open(tempOutputPath, 'ax', outputMode);
+  } catch (error) {
+    if (!isPermissionDeniedError(error)) {
       throw error;
     }
-    await appendJsonlResults(tempOutputPath, evalRecord, recoveredResults);
-    if (outputMode !== undefined) {
-      await fsPromises.chmod(tempOutputPath, outputMode);
+    logger.warn(
+      '[Output] Falling back to JSONL rewrite with external backup because the output directory is not writable',
+    );
+    return rewriteJsonlWithExternalBackup(
+      jsonlOutputPath,
+      outputMode,
+      evalRecord,
+      undefined,
+      recoveredResults,
+    );
+  }
+
+  // Keep all batches on the original handle, including when the directory
+  // is reachable only through an alias that can change during export.
+  let owned = true;
+  try {
+    try {
+      await appendJsonlResults(temp, evalRecord, recoveredResults);
+      if (outputMode !== undefined) {
+        await temp.chmod(outputMode);
+      }
+      const opened = await temp.stat({ bigint: true });
+      const current = await fsPromises.lstat(tempOutputPath, { bigint: true });
+      owned = opened.dev === current.dev && opened.ino === current.ino;
+      if (!owned) {
+        throw new Error('JSONL temporary file changed during export');
+      }
+    } finally {
+      await temp.close();
     }
     try {
       await fsPromises.rename(tempOutputPath, jsonlOutputPath);
@@ -328,7 +341,9 @@ async function writeJsonlOutput(
       throw error;
     }
   } catch (error) {
-    await removeTemporaryJsonlOutput(tempOutputPath);
+    if (owned) {
+      await removeTemporaryJsonlOutput(tempOutputPath);
+    }
     throw error;
   }
 }

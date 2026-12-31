@@ -180,7 +180,7 @@ it('recovers healthy, absent and redirected JSONL without replacing an unreadabl
   ]);
 });
 
-it.each(['writeFile', 'appendFile', 'rename'] as const)(
+it.each(['open', 'appendFile', 'rename'] as const)(
   'preserves the original if %s runs out of space',
   async (operation) => {
     fs.writeFileSync(filename, original);
@@ -192,7 +192,7 @@ it.each(['writeFile', 'appendFile', 'rename'] as const)(
 );
 
 function denySidecar() {
-  vi.spyOn(files, 'writeFile').mockRejectedValueOnce(fsError('EACCES'));
+  vi.spyOn(files, 'open').mockRejectedValueOnce(fsError('EACCES'));
 }
 
 it('replaces a writable file even when its directory disallows new entries', async () => {
@@ -529,5 +529,45 @@ it.runIf(process.platform === 'linux')(
 
     expect(JSON.parse(read()).response.output).toBe('new');
     expect(read(snapshot)).toBe(original);
+  },
+);
+
+it.each(['before writing', 'after writing', 'without realpath'])(
+  'protects the other destination if a directory link changes %s',
+  async (timing) => {
+    const first = path.join(dir, timing === 'before writing' ? 'longer-first' : 'a');
+    const other = path.join(dir, 'other');
+    const alias = path.join(dir, 'alias');
+    fs.mkdirSync(first);
+    fs.mkdirSync(other);
+    fs.symlinkSync(first, alias, 'junction');
+    fs.writeFileSync(path.join(first, 'out.jsonl'), original);
+    fs.writeFileSync(path.join(other, 'out.jsonl'), 'unrelated');
+    if (timing === 'without realpath') {
+      vi.spyOn(files, 'realpath').mockRejectedValue(fsError('ENAMETOOLONG'));
+    }
+    const cursor = record.fetchResultsBatched.bind(record);
+    record.fetchResultsBatched = async function* () {
+      if (timing === 'after writing') {
+        yield* cursor();
+      }
+      fs.renameSync(alias, path.join(dir, 'old-alias'));
+      fs.symlinkSync(other, alias, 'junction');
+      if (timing !== 'after writing') {
+        yield* cursor();
+      }
+    };
+
+    const writing = writeOutput(path.join(alias, 'out.jsonl'), record, null);
+    if (timing === 'without realpath') {
+      await expect(writing).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(read(path.join(first, 'out.jsonl'))).toBe(original);
+    } else {
+      await writing;
+      expect(JSON.parse(read(path.join(first, 'out.jsonl'))).response.output).toBe('new');
+      expect(fs.readdirSync(first)).toEqual(['out.jsonl']);
+    }
+    expect(read(path.join(other, 'out.jsonl'))).toBe('unrelated');
+    expect(fs.readdirSync(other)).toEqual(['out.jsonl']);
   },
 );
