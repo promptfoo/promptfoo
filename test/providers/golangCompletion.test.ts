@@ -45,7 +45,19 @@ describe('GolangProvider', () => {
       vi.stubEnv(name, undefined);
     }
     vi.stubEnv('GOENV', 'off');
-    for (const name of ['GOFLAGS', 'GOEXPERIMENT', 'GOOS', 'GOARCH', 'GOAMD64', 'CGO_ENABLED']) {
+    for (const name of [
+      'GOFLAGS',
+      'GOEXPERIMENT',
+      'GOOS',
+      'GOARCH',
+      'GOROOT',
+      'GOTOOLCHAIN',
+      'GOWORK',
+      'GOFIPS140',
+      'GO111MODULE',
+      'GOAMD64',
+      'CGO_ENABLED',
+    ]) {
       vi.stubEnv(name, undefined);
     }
     root = createTempDir();
@@ -333,7 +345,16 @@ describe('GolangProvider', () => {
     await fs.writeFile(config, 'GOFLAGS=-tags=variant');
     const read = vi.spyOn(getCache(), 'get');
     const write = vi.spyOn(getCache(), 'set');
-    for (const env of [{ CGO_ENABLED: '0' }, { GOAMD64: 'v2' }, { GOENV: config }]) {
+    for (const env of [
+      { CGO_ENABLED: '0' },
+      { GOAMD64: 'v2' },
+      { GOENV: config },
+      { GOROOT: root },
+      { GOTOOLCHAIN: 'go1.26.1+path' },
+      { GOWORK: 'off' },
+      { GOFIPS140: 'latest' },
+      { GO111MODULE: 'off' },
+    ]) {
       await cliState.withEnvFileOverrides(env, () => provider.callApi('hello'));
     }
     vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');

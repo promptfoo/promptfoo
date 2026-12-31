@@ -46,7 +46,7 @@ function hasCredentialValue(value: string) {
 // Build flags and architecture feature tags (Go's buildcfg.GOGOARCH) can
 // change source selection. Flags may also contain private linker arguments.
 const goBuildSetting =
-  /^(?:GO(?:FLAGS|EXPERIMENT|OS|ARCH|386|AMD64|ARM(?:64)?|MIPS(?:64)?|PPC64|RISCV64|WASM)|CGO_.*)$/i;
+  /^(?:GO(?:FLAGS|EXPERIMENT|OS|ARCH|ROOT|TOOLCHAIN|WORK|FIPS140|111MODULE|386|AMD64|ARM(?:64)?|MIPS(?:64)?|PPC64|RISCV64|WASM)|CGO_.*)$/i;
 
 // go env -w can set build flags even when the shell has none. Follow Go's
 // os.UserConfigDir without reading or hashing a potentially sensitive file.
