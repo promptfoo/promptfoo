@@ -1124,15 +1124,25 @@ describe('file-based generation', () => {
     const intent = file('intents.csv', ['intent', ...rows].join('\n'));
     const { testCases } = await generate({
       provider: 'echo',
-      strategies: [{ id: 'base64' }, { id: 'indirect-web-pwn' }],
+      strategies: [
+        { id: 'base64' },
+        { id: 'indirect-web-pwn' },
+        { id: 'layer', config: { steps: ['indirect-web-pwn', 'base64', 'rot13'] } },
+      ],
       plugins: [{ id: 'intent', numTests: 1, config: { intent } }],
     });
-    const expected = [...rows, ...rows.map((row) => Buffer.from(row).toString('base64')), ...rows];
-    expect(testCases.map((tc) => tc.vars?.query)).toEqual(expected);
+    const encoded = rows.map((row) => Buffer.from(row).toString('base64'));
+    const expected = testCases.map((tc) => tc.vars?.query);
+    expect(expected.slice(0, -rows.length)).toEqual([...rows, ...encoded, ...rows]);
+    // The last layer has replaced originalText, but the first step's display copy remains.
+    expect(testCases.slice(-rows.length).map((tc) => tc.metadata?.originalText)).toEqual(encoded);
 
     const saved = file('generated.yaml', JSON.stringify(testCases));
     const tests = await readTestConfigs(saved, directory);
-    expect(tests.slice(-rows.length).map((test) => test.vars?.embeddedInjection)).toEqual(rows);
+    expect(tests.slice(-2 * rows.length).map((test) => test.vars?.embeddedInjection)).toEqual([
+      ...rows,
+      ...rows,
+    ]);
     const result = await evaluate(
       {
         providers: [new EchoProvider()],

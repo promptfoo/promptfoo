@@ -61,7 +61,7 @@ import {
 } from './shared/promptLength';
 import { validateSharpDependency } from './sharpAvailability';
 import { loadStrategy, Strategies, validateStrategies } from './strategies/index';
-import { pluginMatchesStrategyTargets } from './strategies/util';
+import { pluginMatchesStrategyTargets, preserveLiteralCopies } from './strategies/util';
 import {
   extractGoalFromPrompt,
   extractMaterializedVariablesFromJsonWithMetadata,
@@ -95,25 +95,6 @@ function getMaterializedMultiInputPromptMetadata(
   return typeof prompt === 'string'
     ? { [MATERIALIZED_MULTI_INPUT_PROMPT_METADATA_KEY]: prompt }
     : undefined;
-}
-
-// Strategies can copy a literal prompt into additional display variables.
-function getLiteralStrategyVars(test: TestCase, vars: TestCase['vars']) {
-  const original = test.metadata?.originalText;
-  const origin = test.metadata?.__promptfoo;
-  const names = origin?.literalVars;
-  if (
-    !Array.isArray(names) ||
-    !names.length ||
-    typeof original !== 'string' ||
-    !original.startsWith('file://')
-  ) {
-    return;
-  }
-  const copies = Object.keys(vars ?? {}).filter((key) => vars?.[key] === original);
-  return {
-    __promptfoo: { ...origin, literalVars: [...new Set([...names, ...copies])] },
-  };
 }
 
 function getPolicyText(metadata: TestCase['metadata'] | undefined): string | undefined {
@@ -759,12 +740,11 @@ async function applyStrategies(
             ...(t?.metadata?.strategyConfig || {}),
           };
 
-          return {
+          return preserveLiteralCopies({
             ...t,
             vars,
             metadata: {
               ...(t?.metadata || {}),
-              ...getLiteralStrategyVars(t, vars),
               // Don't set strategyId for retry strategy (it's not user-facing)
               ...(strategy.id !== 'retry' && {
                 strategyId: t?.metadata?.strategyId || strategy.id,
@@ -781,7 +761,7 @@ async function applyStrategies(
               }),
               ...getMaterializedMultiInputPromptMetadata(vars),
             },
-          };
+          });
         }),
       )),
     );
