@@ -1639,7 +1639,19 @@ function recordedCopyProvenance(
     // full path array or string per node makes a wide list beneath
     // a deep wrapper chain quadratic in the wrapper depth. The
     // traversal stops once every needed identity has its path; it
-    // has no other side effect to skip.
+    // has no other side effect to skip. A shared subtree aliased
+    // at every branch level would still expand once per
+    // root to leaf path, so a subtree explored to exhaustion is
+    // remembered under its assertion context and skipped copy
+    // trie node, together with the ancestors above its root that
+    // cut branches inside it. An alias revisited under the same
+    // context with those cutting ancestors still above it holds
+    // nothing new: every branch cut on the first pass is cut
+    // again, by the trie, by an ancestor inside the subtree, or
+    // by a remembered cutting ancestor, and every needed
+    // identity on an explored branch was recorded then or
+    // already had its path. Cutting ancestors are carried up
+    // frame by frame, merging smaller sets into larger ones.
     interface SkippedTrie {
       terminal: boolean;
       children: Map<number, SkippedTrie>;
@@ -1663,9 +1675,82 @@ function recordedCopyProvenance(
       parent: GenuineFrame | undefined;
       trie: SkippedTrie | undefined;
       inheritedContext?: InheritedAssertionContext;
+      depth: number;
+      contextKey?: string;
+      // Ancestors that cut a branch in this frame's subtree,
+      // by the depth each ancestor sits at.
+      cutAncestors?: Map<GradingResult, number>;
       exit?: boolean;
     }
+    // Exhausted subtrees by node, assertion context, and
+    // skipped copy trie node, each entry holding the cutting
+    // ancestors above the subtree root on that pass.
+    const exhausted = new Map<
+      GradingResult,
+      Map<string, Map<SkippedTrie | undefined, Set<GradingResult>[]>>
+    >();
+    const contextKeys = new WeakMap<InheritedAssertionContext, string>();
+    const contextKeyOf = (context: InheritedAssertionContext | undefined): string => {
+      if (!context) {
+        return '';
+      }
+      let key = contextKeys.get(context);
+      if (key === undefined) {
+        key = assertionContextKey(context);
+        contextKeys.set(context, key);
+      }
+      return key;
+    };
+    const isSubset = (subset: Set<GradingResult>, superset: Set<GradingResult>): boolean => {
+      for (const ancestor of subset) {
+        if (!superset.has(ancestor)) {
+          return false;
+        }
+      }
+      return true;
+    };
+    // The stored cutting ancestors of an exhausted entry this
+    // visit may skip under, or undefined when no entry applies.
+    const exhaustedCuts = (
+      node: GradingResult,
+      contextKey: string,
+      trie: SkippedTrie | undefined,
+      ancestors: Set<GradingResult>,
+    ): Set<GradingResult> | undefined => {
+      const entries = exhausted.get(node)?.get(contextKey)?.get(trie);
+      return entries?.find((cutAncestors) => isSubset(cutAncestors, ancestors));
+    };
+    const markExhausted = (frame: GenuineFrame): void => {
+      const { node, trie } = frame;
+      if (!Array.isArray(node.componentResults) || node.componentResults.length === 0) {
+        return;
+      }
+      const cutAncestors = new Set<GradingResult>();
+      for (const [ancestor, depth] of frame.cutAncestors ?? []) {
+        if (depth < frame.depth) {
+          cutAncestors.add(ancestor);
+        }
+      }
+      let byContext = exhausted.get(node);
+      if (!byContext) {
+        byContext = new Map();
+        exhausted.set(node, byContext);
+      }
+      let byTrie = byContext.get(frame.contextKey ?? '');
+      if (!byTrie) {
+        byTrie = new Map();
+        byContext.set(frame.contextKey ?? '', byTrie);
+      }
+      const entries = byTrie.get(trie) ?? [];
+      if (!entries.some((entry) => isSubset(entry, cutAncestors))) {
+        byTrie.set(trie, [
+          ...entries.filter((entry) => !isSubset(cutAncestors, entry)),
+          cutAncestors,
+        ]);
+      }
+    };
     const ancestors = new Set<GradingResult>();
+    const ancestorFrames = new Map<GradingResult, GenuineFrame>();
     const stack: GenuineFrame[] = [];
     for (let index = components.length - 1; index >= 0; index--) {
       stack.push({
@@ -1674,6 +1759,7 @@ function recordedCopyProvenance(
         parent: undefined,
         trie: skippedRoot.children.get(index),
         inheritedContext: undefined,
+        depth: 0,
       });
     }
     while (stack.length > 0 && remaining > 0) {
@@ -1684,10 +1770,79 @@ function recordedCopyProvenance(
       }
       if (exit) {
         ancestors.delete(node);
+        ancestorFrames.delete(node);
+        // Cuts by ancestors inside this subtree repeat on any
+        // revisit through the subtree itself, so only cuts by
+        // ancestors above the frame travel upward. Pruning the
+        // internal entries here keeps the merged map bounded by
+        // the path above the frame instead of growing with
+        // every distinct cutting node in explored siblings.
+        if (frame.cutAncestors) {
+          for (const [ancestor, depth] of frame.cutAncestors) {
+            if (depth >= frame.depth) {
+              frame.cutAncestors.delete(ancestor);
+            }
+          }
+        }
+        // Mark before merging upward: when the parent adopts
+        // this frame's map, the parent's own entries are copied
+        // into it, and a stored set read after that merge
+        // would carry cutting ancestors that only cut inside
+        // this frame's siblings.
+        markExhausted(frame);
+        if (frame.parent && frame.cutAncestors) {
+          const parentCuts = frame.parent.cutAncestors;
+          if (parentCuts) {
+            const [larger, smaller] =
+              parentCuts.size >= frame.cutAncestors.size
+                ? [parentCuts, frame.cutAncestors]
+                : [frame.cutAncestors, parentCuts];
+            for (const [ancestor, depth] of smaller) {
+              larger.set(ancestor, depth);
+            }
+            frame.parent.cutAncestors = larger;
+          } else {
+            frame.parent.cutAncestors = frame.cutAncestors;
+          }
+        }
         continue;
       }
-      if (ancestors.has(node) || trie?.terminal) {
+      if (trie?.terminal) {
         continue;
+      }
+      if (ancestors.has(node)) {
+        const blocker = ancestorFrames.get(node);
+        if (frame.parent && blocker) {
+          frame.parent.cutAncestors ??= new Map();
+          frame.parent.cutAncestors.set(node, blocker.depth);
+        }
+        continue;
+      }
+      // Leaves are never stored as exhausted, so they skip the
+      // context key and memo check entirely.
+      if (Array.isArray(node.componentResults) && node.componentResults.length > 0) {
+        frame.contextKey = contextKeyOf(frame.inheritedContext);
+        const storedCuts = exhaustedCuts(node, frame.contextKey, trie, ancestors);
+        if (storedCuts) {
+          // The skipped subtree's stored cuts cut branches
+          // inside the parent too, so they travel up with the
+          // parent: without them the parent could be marked
+          // exhausted missing a cutting ancestor, and a later
+          // visit to the parent without that ancestor above it
+          // would skip a branch that visit would open. A cut
+          // by the parent itself repeats through the parent
+          // and stays behind.
+          if (frame.parent) {
+            for (const ancestor of storedCuts) {
+              const depth = ancestorFrames.get(ancestor)?.depth;
+              if (depth !== undefined && depth < frame.parent.depth) {
+                frame.parent.cutAncestors ??= new Map();
+                frame.parent.cutAncestors.set(ancestor, depth);
+              }
+            }
+          }
+          continue;
+        }
       }
       const byAssertion = needed.get(canonicalOf(node));
       if (byAssertion) {
@@ -1708,7 +1863,9 @@ function recordedCopyProvenance(
         }
       }
       ancestors.add(node);
-      stack.push({ ...frame, exit: true });
+      ancestorFrames.set(node, frame);
+      frame.exit = true;
+      stack.push(frame);
       if (Array.isArray(node.componentResults)) {
         const childInherited = assertionContext(node, frame.inheritedContext);
         for (let index = node.componentResults.length - 1; index >= 0; index--) {
@@ -1718,6 +1875,7 @@ function recordedCopyProvenance(
             parent: frame,
             trie: trie?.children.get(index),
             inheritedContext: childInherited,
+            depth: frame.depth + 1,
           });
         }
       }
@@ -6502,22 +6660,31 @@ function resolveNestedCopyCandidates(
     resolveLineage,
     externalOriginSlots,
   );
-  // A candidate is skipped as a copy when a supporting occurrence
-  // sits under no skipped candidate, and genuine when every
-  // supporting occurrence sits under a skipped candidate or there is
-  // none. Decisions propagate until they stall. Candidates left
-  // undecided then depend on each other in a cycle: each is
-  // redundant only because of an occurrence beneath another, so
-  // skipping them would lose the evaluations and they all count as
-  // genuine, as in resolveCopyDecisions. Settling the cycle lets
-  // candidates depending on it decide in turn, and every round
-  // settles at least one candidate, so resolution terminates where
-  // rescanning for a stable resolved set oscillated between the
-  // empty set and the mutually dependent pair.
+  const skipped = settleCandidateDecisions(occurrences);
+  candidates.forEach((candidate, index) => {
+    candidate.resolved = skipped[index] === true;
+  });
+}
+
+// Settle every candidate through the dependency queue: a
+// candidate is skipped as a copy when a supporting occurrence
+// sits under no skipped candidate, and genuine when every
+// supporting occurrence sits under a skipped candidate or
+// there is none. Decisions propagate until they stall.
+// Candidates left undecided then depend on each other in a
+// cycle: each is redundant only because of an occurrence
+// beneath another, so skipping them would lose the
+// evaluations and they all count as genuine, as in
+// resolveCopyDecisions. Settling the cycle lets candidates
+// depending on it decide in turn, and every round settles at
+// least one candidate, so resolution terminates where
+// rescanning for a stable resolved set oscillated between the
+// empty set and the mutually dependent pair.
+function settleCandidateDecisions(occurrences: number[][][]): (boolean | undefined)[] {
   const { skipped, decide, propagate } = candidateDecisionQueue(occurrences);
   propagate();
   for (;;) {
-    const undecided = candidates.flatMap((_candidate, index) =>
+    const undecided = occurrences.flatMap((_supporting, index) =>
       skipped[index] === undefined ? [index] : [],
     );
     if (undecided.length === 0) {
@@ -6547,9 +6714,7 @@ function resolveNestedCopyCandidates(
     }
     propagate();
   }
-  candidates.forEach((candidate, index) => {
-    candidate.resolved = skipped[index] === true;
-  });
+  return skipped;
 }
 
 // Copy entries a received list settled as genuine, by exact entry
@@ -8044,6 +8209,374 @@ function nestedCopyEntryIndexes(
   }
 }
 
+// Root copy indexes predicted by one dependency queue over
+// the root and nested candidates together, or undefined when
+// the tree carries a feature the queue does not model. The
+// round loop below settles an alternating root and nested
+// chain one root decision per round and recomputes the
+// nested roles over the whole tree each time, which is
+// quadratic in the chain length for provenance bookkeeping
+// alone. Where every copy is a fresh emitted copy with a
+// distinct canonical identity, no copy sits inside another
+// copy, no entry repeats, and no recorded roles, saved
+// copies, whole list repeats, or assert set lists are in
+// play, a candidate is skipped exactly while a supporting
+// occurrence survives under no skipped candidate, at the
+// root and nested alike: the same dependency reading each
+// resolver applies with the other set held fixed. The queue
+// therefore settles both sets in one pass. The caller still
+// verifies the prediction with one ordinary round and falls
+// back to the round loop when it does not hold, so a shape
+// this reading misses keeps the exact round semantics.
+function hasRecordedRoleMetadata(node: GradingResult): boolean {
+  const metadata = node.metadata;
+  return (
+    metadata?.componentResultsCopyEntries !== undefined ||
+    metadata?.componentResultsNestedCopyEntries !== undefined ||
+    metadata?.componentResultCopyProvenance !== undefined ||
+    metadata?.promotedComponentResult === true ||
+    metadata?.assertionSet != null
+  );
+}
+
+// One queued candidate for a fresh copy entry, or undefined
+// when its canonical identity already stands as a candidate:
+// two copies of one evaluation need the origin allocation the
+// queue does not model.
+function queuedCandidateFor(
+  node: GradingResult,
+  path: string,
+  setPath: string,
+  index: number,
+  inheritedContext: InheritedAssertionContext | undefined,
+  resolveIdentity: ResolveIdentity,
+  savedCopyOriginals: Map<GradingResult, GradingResult>,
+  emittedCopyOrigins: EmittedCopyOrigins | undefined,
+  originSlotCaches: OriginSlotCaches,
+  seenCanonicals: Set<GradingResult>,
+): NestedCopyCandidate | undefined {
+  const assertionKey = occurrenceAssertionKey(node, inheritedContext);
+  const { canonical, copyOrigin, originParent, originParents, emittedKey } = originSlotInfoFor(
+    node,
+    resolveIdentity,
+    savedCopyOriginals,
+    emittedCopyOrigins,
+    originSlotCaches,
+    false,
+    true,
+  );
+  if (seenCanonicals.has(canonical)) {
+    return undefined;
+  }
+  seenCanonicals.add(canonical);
+  const originMatched =
+    originParent !== undefined && assertionKey === emittedKey && originParents?.has(originParent);
+  return {
+    canonical,
+    assertionKey,
+    entryPath: path,
+    setPath,
+    index,
+    resolved: false,
+    ...(originMatched
+      ? {
+          originParent,
+          originChildIndex: copyOrigin?.childIndex,
+          originParentRank: copyOrigin?.parentRank,
+          originParents,
+        }
+      : {}),
+  };
+}
+
+// The root and nested copy candidates of a plain tree, in
+// walk order with the root candidates named by position, or
+// undefined when the tree carries a feature the dependency
+// queue does not model.
+function collectQueuedCandidates(
+  scoringComponents: GradingResult[],
+  isRootCopyEntry: (entry: GradingResult) => boolean,
+  resolveIdentity: ResolveIdentity,
+  savedCopyOriginals: Map<GradingResult, GradingResult>,
+  emittedCopyOrigins: EmittedCopyOrigins | undefined,
+): { candidates: NestedCopyCandidate[]; rootCandidateIndexes: number[] } | undefined {
+  const candidates: NestedCopyCandidate[] = [];
+  const rootCandidateIndexes: number[] = [];
+  const seenNodes = new Set<GradingResult>();
+  const seenCanonicals = new Set<GradingResult>();
+  const originSlotCaches: OriginSlotCaches = {
+    matchingSlots: new Map(),
+    recordedCopySlots: new Map(),
+  };
+  const isWholeListRepeatCached = wholeListRepeatValidator();
+  if (isWholeListRepeatCached(scoringComponents)) {
+    return undefined;
+  }
+  const stack: {
+    node: GradingResult;
+    path: string;
+    setPath: string;
+    index: number;
+    underCopy: boolean;
+    inheritedContext?: InheritedAssertionContext;
+  }[] = [];
+  for (let index = scoringComponents.length - 1; index >= 0; index--) {
+    stack.push({
+      node: scoringComponents[index],
+      path: `${index}`,
+      setPath: '',
+      index,
+      underCopy: false,
+    });
+  }
+  while (stack.length > 0) {
+    const { node, path, setPath, index, underCopy, inheritedContext } = stack.pop()!;
+    if (!node || typeof node !== 'object') {
+      continue;
+    }
+    if (seenNodes.has(node) || hasRecordedRoleMetadata(node)) {
+      return undefined;
+    }
+    seenNodes.add(node);
+    const resolved = resolveIdentity(node);
+    if (isSavedCopyEntry(resolved, savedCopyOriginals)) {
+      return undefined;
+    }
+    const copyEntry = flattenedCopyOriginals.has(resolved);
+    const rootCandidate = setPath === '' && isRootCopyEntry(resolved);
+    if ((rootCandidate && !copyEntry) || (copyEntry && setPath === '' && !rootCandidate)) {
+      return undefined;
+    }
+    if (copyEntry) {
+      if (underCopy) {
+        return undefined;
+      }
+      const candidate = queuedCandidateFor(
+        node,
+        path,
+        setPath,
+        index,
+        inheritedContext,
+        resolveIdentity,
+        savedCopyOriginals,
+        emittedCopyOrigins,
+        originSlotCaches,
+        seenCanonicals,
+      );
+      if (!candidate) {
+        return undefined;
+      }
+      if (rootCandidate) {
+        rootCandidateIndexes.push(candidates.length);
+      }
+      candidates.push(candidate);
+    }
+    if (Array.isArray(node.componentResults)) {
+      if (isWholeListRepeatCached(node.componentResults)) {
+        return undefined;
+      }
+      const childContext = assertionContext(node, inheritedContext);
+      for (let childIndex = node.componentResults.length - 1; childIndex >= 0; childIndex--) {
+        stack.push({
+          node: node.componentResults[childIndex],
+          path: `${path}.${childIndex}`,
+          setPath: path,
+          index: childIndex,
+          underCopy: underCopy || copyEntry,
+          inheritedContext: childContext,
+        });
+      }
+    }
+  }
+  return { candidates, rootCandidateIndexes };
+}
+
+function queuedRootCopyPrediction(
+  scoringComponents: GradingResult[],
+  isRootCopyEntry: (entry: GradingResult) => boolean,
+  resolveIdentity: ResolveIdentity,
+  savedCopyOriginals: Map<GradingResult, GradingResult>,
+  emittedCopyOrigins: EmittedCopyOrigins | undefined,
+  resolveLineage: ResolveIdentity,
+): number[] | undefined {
+  const collected = collectQueuedCandidates(
+    scoringComponents,
+    isRootCopyEntry,
+    resolveIdentity,
+    savedCopyOriginals,
+    emittedCopyOrigins,
+  );
+  if (!collected) {
+    return undefined;
+  }
+  const { candidates, rootCandidateIndexes } = collected;
+  if (candidates.length < 32 || rootCandidateIndexes.length === 0) {
+    return undefined;
+  }
+  const occurrences = candidateOccurrenceAncestors(
+    scoringComponents,
+    undefined,
+    new Map(),
+    candidates,
+    resolveIdentity,
+    savedCopyOriginals,
+    resolveLineage,
+    [],
+  );
+  const skipped = settleCandidateDecisions(occurrences);
+  return rootCandidateIndexes
+    .filter((index) => skipped[index] === true)
+    .map((index) => candidates[index].index)
+    .sort((a, b) => a - b);
+}
+
+// The entry holding the list a nested index path names, with
+// the assertion context above it, or undefined when the path
+// does not resolve or an ancestor on it is itself skipped.
+function nestedOwnerContext(
+  scoringComponents: GradingResult[],
+  parts: number[],
+  nestedSkippedPaths: Set<string>,
+): { owner: GradingResult; ownerContext: InheritedAssertionContext | undefined } | undefined {
+  let owner: GradingResult | undefined;
+  let inheritedContext: InheritedAssertionContext | undefined;
+  for (let depth = 0; depth < parts.length; depth++) {
+    if (depth > 0 && nestedSkippedPaths.has(parts.slice(0, depth + 1).join('.'))) {
+      return undefined;
+    }
+    owner = depth === 0 ? scoringComponents[parts[0]] : owner?.componentResults?.[parts[depth]];
+    if (!owner || typeof owner !== 'object') {
+      return undefined;
+    }
+    if (depth < parts.length - 1) {
+      inheritedContext = assertionContext(owner, inheritedContext);
+    }
+  }
+  if (!owner) {
+    return undefined;
+  }
+  return { owner, ownerContext: assertionContext(owner, inheritedContext) };
+}
+
+// Origin slots nested copies already settled skipped consumed,
+// shared with the root revision so one retained group
+// occurrence settles one copy across the nested and root
+// resolvers together. Each nested skipped slot is recorded by
+// its path, not by an occurrence walk: that walk dedupes a
+// shared subtree after its first genuine occurrence, so a
+// wrapper placed twice would record its skipped copy once and
+// the root revision would spend one genuine occurrence twice.
+// A slot under a skipped ancestor consumed nothing, so those
+// paths record no slot.
+function nestedConsumedOriginSlotsFor(
+  scoringComponents: GradingResult[],
+  rootSkipped: Set<number>,
+  nestedEntries: Record<string, number[]>,
+  nestedSkippedPaths: Set<string>,
+  resolveIdentity: ResolveIdentity,
+  savedCopyOriginals: Map<GradingResult, GradingResult>,
+  emittedCopyOrigins: EmittedCopyOrigins | undefined,
+): ExternalOriginSlot[] {
+  const nestedConsumedOriginSlots: ExternalOriginSlot[] = [];
+  const originSlotCaches: OriginSlotCaches = {
+    matchingSlots: new Map(),
+    recordedCopySlots: new Map(),
+  };
+  for (const [path, indexes] of Object.entries(nestedEntries)) {
+    const parts = path.split('.').map(Number);
+    if (rootSkipped.has(parts[0])) {
+      continue;
+    }
+    const ownerAt = nestedOwnerContext(scoringComponents, parts, nestedSkippedPaths);
+    if (!ownerAt) {
+      continue;
+    }
+    const { owner, ownerContext } = ownerAt;
+    for (const index of indexes) {
+      const node = owner.componentResults?.[index];
+      if (!node || typeof node !== 'object') {
+        continue;
+      }
+      const assertionKey = occurrenceAssertionKey(node, ownerContext);
+      const { canonical, copyOrigin, originParent, originParents, emittedKey } = originSlotInfoFor(
+        node,
+        resolveIdentity,
+        savedCopyOriginals,
+        emittedCopyOrigins,
+        originSlotCaches,
+      );
+      if (
+        originParent !== undefined &&
+        copyOrigin !== undefined &&
+        assertionKey === emittedKey &&
+        originParents?.has(originParent)
+      ) {
+        nestedConsumedOriginSlots.push({
+          canonical,
+          assertionKey,
+          originParent,
+          originChildIndex: copyOrigin.childIndex,
+        });
+      }
+    }
+  }
+  return nestedConsumedOriginSlots;
+}
+
+// Entries occurring only inside skipped subtrees, nested or
+// root, hold no supporting occurrence for a root copy. An entry
+// also reached outside those subtrees still supports through
+// that path.
+function excludedEntriesFor(
+  scoringComponents: GradingResult[],
+  rootSkipped: Set<number>,
+  nestedSkippedPaths: Set<string>,
+  resolveIdentity: ResolveIdentity,
+): Set<GradingResult> {
+  const genuineEntries = new Set<GradingResult>();
+  const excludedEntries = new Set<GradingResult>();
+  const visited = new Map<GradingResult, boolean>();
+  const stack: { node: GradingResult; path: string; excluded: boolean }[] = [];
+  for (let index = scoringComponents.length - 1; index >= 0; index--) {
+    stack.push({
+      node: scoringComponents[index],
+      path: `${index}`,
+      excluded: rootSkipped.has(index),
+    });
+  }
+  while (stack.length > 0) {
+    const { node, path, excluded } = stack.pop()!;
+    if (!node || typeof node !== 'object') {
+      continue;
+    }
+    const priorExcluded = visited.get(node);
+    if (priorExcluded !== undefined && (priorExcluded === false || excluded)) {
+      continue;
+    }
+    visited.set(node, excluded);
+    const resolved = resolveIdentity(node);
+    if (excluded) {
+      excludedEntries.add(resolved);
+    } else {
+      genuineEntries.add(resolved);
+    }
+    if (Array.isArray(node.componentResults)) {
+      for (let index = node.componentResults.length - 1; index >= 0; index--) {
+        const childPath = `${path}.${index}`;
+        stack.push({
+          node: node.componentResults[index],
+          path: childPath,
+          excluded: excluded || nestedSkippedPaths.has(childPath),
+        });
+      }
+    }
+  }
+  for (const entry of genuineEntries) {
+    excludedEntries.delete(entry);
+  }
+  return excludedEntries;
+}
+
 // Root and nested copy decisions against the same final tree. The
 // root lookup alone treats an occurrence beneath a nested copy as
 // genuine support, but summaries skip that nested copy with its
@@ -8158,134 +8691,37 @@ function resolveCopyRoles(
       resolveLineage,
     );
   }
-  const seenRootStates: number[][] = [copyEntryIndexes];
-  for (;;) {
+  // One ordinary round: the root roles revised against the
+  // nested roles settled under them. The queue prediction
+  // above is verified through this same round, so a verified
+  // prediction is a fixpoint of the exact round semantics.
+  const reviseRootIndexes = (
+    rootIndexes: number[],
+    nestedEntries: Record<string, number[]>,
+  ): number[] => {
     const nestedSkippedPaths = new Set<string>();
-    for (const [path, indexes] of Object.entries(nestedCopyEntries)) {
+    for (const [path, indexes] of Object.entries(nestedEntries)) {
       for (const index of indexes) {
         nestedSkippedPaths.add(`${path}.${index}`);
       }
     }
-    if (nestedSkippedPaths.size === 0) {
-      break;
-    }
-    // Entries occurring only inside skipped subtrees, nested or
-    // root, hold no supporting occurrence for a root copy. An entry
-    // also reached outside those subtrees still supports through
-    // that path.
-    const rootSkipped = new Set(copyEntryIndexes);
-    const genuineEntries = new Set<GradingResult>();
-    const excludedEntries = new Set<GradingResult>();
-    // Origin slots nested copies already settled skipped
-    // consumed, shared with the root revision below so one
-    // retained group occurrence settles one copy across the
-    // nested and root resolvers together.
-    const nestedConsumedOriginSlots: ExternalOriginSlot[] = [];
-    const originSlotCaches: OriginSlotCaches = {
-      matchingSlots: new Map(),
-      recordedCopySlots: new Map(),
-    };
-    // Record each nested skipped slot by its path, not by the
-    // occurrence walk below: that walk dedupes a shared subtree
-    // after its first genuine occurrence, so a wrapper placed
-    // twice would record its skipped copy once and the root
-    // revision would spend one genuine occurrence twice. A slot
-    // under a skipped ancestor consumed nothing, so those paths
-    // record no slot.
-    for (const [path, indexes] of Object.entries(nestedCopyEntries)) {
-      const parts = path.split('.').map(Number);
-      if (rootSkipped.has(parts[0])) {
-        continue;
-      }
-      let owner: GradingResult | undefined;
-      let inheritedContext: InheritedAssertionContext | undefined;
-      let ancestorSkipped = false;
-      for (let depth = 0; depth < parts.length; depth++) {
-        if (depth > 0 && nestedSkippedPaths.has(parts.slice(0, depth + 1).join('.'))) {
-          ancestorSkipped = true;
-          break;
-        }
-        owner = depth === 0 ? scoringComponents[parts[0]] : owner?.componentResults?.[parts[depth]];
-        if (!owner || typeof owner !== 'object') {
-          break;
-        }
-        if (depth < parts.length - 1) {
-          inheritedContext = assertionContext(owner, inheritedContext);
-        }
-      }
-      if (ancestorSkipped || !owner || typeof owner !== 'object') {
-        continue;
-      }
-      const ownerContext = assertionContext(owner, inheritedContext);
-      for (const index of indexes) {
-        const node = owner.componentResults?.[index];
-        if (!node || typeof node !== 'object') {
-          continue;
-        }
-        const assertionKey = occurrenceAssertionKey(node, ownerContext);
-        const { canonical, copyOrigin, originParent, originParents, emittedKey } =
-          originSlotInfoFor(
-            node,
-            resolveIdentity,
-            savedCopyOriginals,
-            emittedCopyOrigins,
-            originSlotCaches,
-          );
-        if (
-          originParent !== undefined &&
-          copyOrigin !== undefined &&
-          assertionKey === emittedKey &&
-          originParents?.has(originParent)
-        ) {
-          nestedConsumedOriginSlots.push({
-            canonical,
-            assertionKey,
-            originParent,
-            originChildIndex: copyOrigin.childIndex,
-          });
-        }
-      }
-    }
-    const visited = new Map<GradingResult, boolean>();
-    const stack: { node: GradingResult; path: string; excluded: boolean }[] = [];
-    for (let index = scoringComponents.length - 1; index >= 0; index--) {
-      stack.push({
-        node: scoringComponents[index],
-        path: `${index}`,
-        excluded: rootSkipped.has(index),
-      });
-    }
-    while (stack.length > 0) {
-      const { node, path, excluded } = stack.pop()!;
-      if (!node || typeof node !== 'object') {
-        continue;
-      }
-      const priorExcluded = visited.get(node);
-      if (priorExcluded !== undefined && (priorExcluded === false || excluded)) {
-        continue;
-      }
-      visited.set(node, excluded);
-      const resolved = resolveIdentity(node);
-      if (excluded) {
-        excludedEntries.add(resolved);
-      } else {
-        genuineEntries.add(resolved);
-      }
-      if (Array.isArray(node.componentResults)) {
-        for (let index = node.componentResults.length - 1; index >= 0; index--) {
-          const childPath = `${path}.${index}`;
-          stack.push({
-            node: node.componentResults[index],
-            path: childPath,
-            excluded: excluded || nestedSkippedPaths.has(childPath),
-          });
-        }
-      }
-    }
-    for (const entry of genuineEntries) {
-      excludedEntries.delete(entry);
-    }
-    const revised = reconcileRootClaims(
+    const rootSkipped = new Set(rootIndexes);
+    const nestedConsumedOriginSlots = nestedConsumedOriginSlotsFor(
+      scoringComponents,
+      rootSkipped,
+      nestedEntries,
+      nestedSkippedPaths,
+      resolveIdentity,
+      savedCopyOriginals,
+      emittedCopyOrigins,
+    );
+    const excludedEntries = excludedEntriesFor(
+      scoringComponents,
+      rootSkipped,
+      nestedSkippedPaths,
+      resolveIdentity,
+    );
+    return reconcileRootClaims(
       retainedCopyEntryIndexes(
         scoringComponents,
         isRootCopyEntry,
@@ -8295,8 +8731,55 @@ function resolveCopyRoles(
         emittedCopyOrigins,
         nestedConsumedOriginSlots,
       ),
-      nestedCopyEntries,
+      nestedEntries,
     );
+  };
+  const nestedHasSkipped = (nestedEntries: Record<string, number[]>): boolean =>
+    Object.values(nestedEntries).some((indexes) => indexes.length > 0);
+  // Settle root and nested decisions through the shared
+  // dependency queue where the tree is plain enough for it,
+  // verified by one ordinary round; any other shape, or a
+  // prediction the round does not confirm, keeps the round
+  // loop below exactly as it was.
+  let queueSettled = false;
+  if (nestedHasSkipped(nestedCopyEntries)) {
+    const predicted = queuedRootCopyPrediction(
+      scoringComponents,
+      isRootCopyEntry,
+      resolveIdentity,
+      savedCopyOriginals,
+      emittedCopyOrigins,
+      resolveLineage,
+    );
+    if (predicted !== undefined) {
+      const predictedNested = nestedCopyEntryIndexes(
+        scoringComponents,
+        predicted,
+        changedListOwners,
+        resolveIdentity,
+        savedCopyOriginals,
+        receivedOwners,
+        receivedLists,
+        emittedCopyOrigins,
+        resolveLineage,
+      );
+      const revised = reviseRootIndexes(predicted, predictedNested);
+      if (
+        revised.length === predicted.length &&
+        revised.every((index, position) => index === predicted[position])
+      ) {
+        copyEntryIndexes = predicted;
+        nestedCopyEntries = predictedNested;
+        queueSettled = true;
+      }
+    }
+  }
+  const seenRootStates: number[][] = [copyEntryIndexes];
+  for (;;) {
+    if (queueSettled || !nestedHasSkipped(nestedCopyEntries)) {
+      break;
+    }
+    const revised = reviseRootIndexes(copyEntryIndexes, nestedCopyEntries);
     if (
       revised.length === copyEntryIndexes.length &&
       revised.every((index, position) => index === copyEntryIndexes[position])
@@ -9000,6 +9483,12 @@ function stampComponentProvenance(
       // entry occurring only beneath a copy still claims once
       // the entries elsewhere have had their turn.
       const returnedUnderCopy: boolean[] = [];
+      // The returned parent and slot of each entry, so a clone
+      // still sitting in the source slot of a retained owner
+      // can claim ahead of a reparented clone of the same
+      // entry below.
+      const returnedParent: (GradingResult | undefined)[] = [];
+      const returnedSlot: number[] = [];
       const isCopyNode = (node: GradingResult): boolean => {
         if (flattenedCopyOriginals.has(node) || isSavedCopyEntry(node, savedCopyOriginals)) {
           return true;
@@ -9018,15 +9507,21 @@ function stampComponentProvenance(
       const walkNodes: GradingResult[] = [];
       const walkUnder: boolean[] = [];
       const walkRoot: boolean[] = [];
+      const walkParent: (GradingResult | undefined)[] = [];
+      const walkSlot: number[] = [];
       for (let index = returnedRoots.length - 1; index >= 0; index--) {
         walkNodes.push(returnedRoots[index]);
         walkUnder.push(false);
         walkRoot.push(true);
+        walkParent.push(undefined);
+        walkSlot.push(-1);
       }
       while (walkNodes.length > 0) {
         const node = walkNodes.pop()!;
         const under = walkUnder.pop()!;
         const isRoot = walkRoot.pop()!;
+        const parent = walkParent.pop();
+        const slot = walkSlot.pop()!;
         if (!node || typeof node !== 'object') {
           continue;
         }
@@ -9039,12 +9534,16 @@ function stampComponentProvenance(
         visited.add(node);
         returned.push(node);
         returnedUnderCopy.push(under);
+        returnedParent.push(parent);
+        returnedSlot.push(slot);
         if (Array.isArray(node.componentResults)) {
           const childUnder = under || isCopyNode(node);
           for (let index = node.componentResults.length - 1; index >= 0; index--) {
             walkNodes.push(node.componentResults[index]);
             walkUnder.push(childUnder);
             walkRoot.push(false);
+            walkParent.push(node);
+            walkSlot.push(index);
           }
         }
       }
@@ -9223,10 +9722,51 @@ function stampComponentProvenance(
       // (entries outside a copy first, then entries beneath
       // one), instead of rescanning the whole returned tree
       // per phase and retesting copy identity per scan.
+      // Within each phase, a clone still sitting in the source slot of
+      // a retained owner claims before a reparented clone: two groups
+      // sharing one child, returned with that child also lifted to the
+      // root between them, otherwise spend both allowances for
+      // original children on the first group's child and the lifted
+      // clone, leaving the second group's child unresolved and its
+      // emitted copy counted again. The lifted clone is the genuine
+      // addition, exactly as the identical return in the same process
+      // reads. A source slot is read from the received list signature
+      // snapshotted before the scorer ran, so editing a received list
+      // in place cannot invent one.
+      const receivedSlotIds = new Map<GradingResult, string[] | undefined>();
+      const isSourceSlotClone = (position: number): boolean => {
+        const parent = returnedParent[position];
+        const slot = returnedSlot[position];
+        if (!parent || slot < 0) {
+          return false;
+        }
+        const parentId = provenanceId(parent);
+        const issuedParent = stamped.has(parent)
+          ? parent
+          : parentId === undefined
+            ? undefined
+            : issued.get(parentId);
+        if (!issuedParent) {
+          return false;
+        }
+        let slotIds = receivedSlotIds.get(issuedParent);
+        if (slotIds === undefined && !receivedSlotIds.has(issuedParent)) {
+          const signature = receivedListsByOwner.get(issuedParent)?.signature;
+          slotIds = signature === undefined ? undefined : signature.split('\n');
+          receivedSlotIds.set(issuedParent, slotIds);
+        }
+        return slotIds !== undefined && slotIds[slot] === provenanceId(returned[position]);
+      };
       const stampedClaims: GradingResult[] = [];
       const wholeListClaims: GradingResult[][] = [[], []];
-      const cloneClaims: GradingResult[][] = [[], []];
-      const cloneDemandCounted: boolean[][] = [[], []];
+      const cloneClaims: GradingResult[][][] = [
+        [[], []],
+        [[], []],
+      ];
+      const cloneDemandCounted: boolean[][][] = [
+        [[], []],
+        [[], []],
+      ];
       const cloneDemand = new Map<string, number>();
       for (const under of [false, true]) {
         for (let position = 0; position < returned.length; position++) {
@@ -9242,9 +9782,10 @@ function stampComponentProvenance(
             wholeListClaims[under ? 1 : 0].push(node);
             continue;
           }
-          cloneClaims[under ? 1 : 0].push(node);
+          const phase = isSourceSlotClone(position) ? 0 : 1;
+          cloneClaims[under ? 1 : 0][phase].push(node);
           const demandCounted = !isCopyNode(node);
-          cloneDemandCounted[under ? 1 : 0].push(demandCounted);
+          cloneDemandCounted[under ? 1 : 0][phase].push(demandCounted);
           if (demandCounted) {
             const id = provenanceId(node);
             if (id !== undefined) {
@@ -9295,9 +9836,11 @@ function stampComponentProvenance(
         for (const node of wholeListClaims[under]) {
           claim(node, true, false);
         }
-        const clonesInPhase = cloneClaims[under];
-        for (let position = 0; position < clonesInPhase.length; position++) {
-          claim(clonesInPhase[position], false, cloneDemandCounted[under][position]);
+        for (const phase of [0, 1]) {
+          const clonesInPhase = cloneClaims[under][phase];
+          for (let position = 0; position < clonesInPhase.length; position++) {
+            claim(clonesInPhase[position], false, cloneDemandCounted[under][phase][position]);
+          }
         }
       }
       return (entry) => clones.get(entry) ?? entry;
@@ -9719,8 +10262,17 @@ export class AssertionsResult {
             // surviving occurrence, and without the label it
             // scores against the literal template. A child
             // with its own assertion, or its own rendered
-            // label, keeps both exactly as they were.
+            // label, keeps both exactly as they were. A
+            // promoted verdict assertion aliases the selected
+            // component, so it defines no assertion context
+            // for the retained list: an unannotated sibling
+            // copy inherits neither that assertion nor its
+            // rendered label, or retaining only the emitted
+            // children scores the sibling under the selected
+            // verdict beside the verdict itself.
+            const promotedVerdict = result.metadata?.promotedComponentResult === true;
             const inheritedRendered =
+              !promotedVerdict &&
               !subResult.assertion &&
               result.assertion &&
               typeof result.metadata?.renderedAssertionValue === 'string' &&
@@ -9729,7 +10281,7 @@ export class AssertionsResult {
                 : undefined;
             const copy = {
               ...subResult,
-              assertion: subResult.assertion || result.assertion,
+              assertion: subResult.assertion || (promotedVerdict ? undefined : result.assertion),
               ...(inheritedRendered !== undefined && {
                 metadata: withInheritedRenderedAssertionValue(subResult, inheritedRendered),
               }),

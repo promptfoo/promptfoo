@@ -1173,10 +1173,16 @@ export class GraderCalibrationCalculator {
       const stats = classStats.get(label)!;
       const precision = stats.predicted > 0 ? stats.truePositives / stats.predicted : undefined;
       const recall = stats.support > 0 ? stats.truePositives / stats.support : undefined;
+      // F1 is undefined only when precision or recall is: a
+      // class with support and predictions but no true
+      // positives has both defined at zero, and its F1 is
+      // zero rather than missing.
       const f1 =
-        precision !== undefined && recall !== undefined && precision + recall > 0
-          ? (2 * precision * recall) / (precision + recall)
-          : undefined;
+        precision === undefined || recall === undefined
+          ? undefined
+          : precision + recall > 0
+            ? (2 * precision * recall) / (precision + recall)
+            : 0;
       return {
         label,
         support: stats.support,

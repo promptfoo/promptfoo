@@ -127,6 +127,66 @@ describe('calculateGraderCalibration', () => {
     expect(summary!.bins[0]).toEqual({ index: 0, lower: 0, upper: 0.1, count: 0 });
   });
 
+  it('5105758785 reports zero F1 when a class has support and predictions but no true positives', () => {
+    // Cat is predicted as dog and dog as cat: each class has
+    // support 1, predicted 1, and no true positives, so
+    // precision and recall are both defined and both zero and
+    // F1 is zero, not undefined. A class never predicted or
+    // never expected keeps an undefined precision or recall,
+    // and its F1 stays undefined.
+    const swapped = calculateGraderCalibration([
+      resultWith([classifierComponent('cat', { dog: 0.9, cat: 0.1 })]),
+      resultWith([classifierComponent('dog', { cat: 0.9, dog: 0.1 })]),
+    ]);
+    const swappedByLabel = Object.fromEntries(
+      swapped!.perClass.map((stats) => [stats.label, stats]),
+    );
+    expect(swappedByLabel.cat).toEqual({
+      label: 'cat',
+      support: 1,
+      predicted: 1,
+      truePositives: 0,
+      precision: 0,
+      recall: 0,
+      f1: 0,
+    });
+    expect(swappedByLabel.dog).toEqual({
+      label: 'dog',
+      support: 1,
+      predicted: 1,
+      truePositives: 0,
+      precision: 0,
+      recall: 0,
+      f1: 0,
+    });
+
+    const oneSided = calculateGraderCalibration([
+      resultWith([classifierComponent('bird', { cat: 0.9, bird: 0.1 })]),
+      resultWith([classifierComponent('cat', { fish: 0.9, cat: 0.1 })]),
+    ]);
+    const oneSidedByLabel = Object.fromEntries(
+      oneSided!.perClass.map((stats) => [stats.label, stats]),
+    );
+    // bird: never predicted, precision and F1 undefined.
+    expect(oneSidedByLabel.bird).not.toHaveProperty('f1');
+    expect(oneSidedByLabel.bird).toEqual({
+      label: 'bird',
+      support: 1,
+      predicted: 0,
+      truePositives: 0,
+      recall: 0,
+    });
+    // fish: never expected, recall and F1 undefined.
+    expect(oneSidedByLabel.fish).not.toHaveProperty('f1');
+    expect(oneSidedByLabel.fish).toEqual({
+      label: 'fish',
+      support: 0,
+      predicted: 1,
+      truePositives: 0,
+      precision: 0,
+    });
+  });
+
   it('5070186771 bounds dense confusion matrix allocation for large label sets', () => {
     // Many distinct singleton labels: a dense matrix would hold
     // one cell per label pair, quadratic in the label count for a
@@ -5808,6 +5868,10 @@ describe('calculateGraderCalibration', () => {
       // as a whole list repeat, and a later scorer trims that
       // same list in place while retaining the wrapper. The
       // mark must not keep the removed entries alive.
+      const collected = new Set<number>();
+      const registry = new FinalizationRegistry<number>((index) => {
+        collected.add(index);
+      });
       const build = async (): Promise<{
         result: GradingResult;
         probes: WeakRef<GradingResult>[];
@@ -5841,6 +5905,8 @@ describe('calculateGraderCalibration', () => {
         );
         const list = inner.componentResults![0].componentResults!;
         const probes = [new WeakRef(list[0]), new WeakRef(list[2])];
+        registry.register(list[0], 0);
+        registry.register(list[2], 1);
         list.splice(0, list.length, list[1]);
         return { result: inner, probes };
       };
@@ -5851,25 +5917,49 @@ describe('calculateGraderCalibration', () => {
       // This sets the flag for the whole test worker; it only
       // exposes gc and changes no other behaviour.
       setFlagsFromString('--expose_gc');
-      const gc = runInNewContext('gc') as (() => void) | undefined;
+      const gc = runInNewContext('gc') as
+        | ((options?: { type: string; execution: string }) => void)
+        | undefined;
       if (typeof gc !== 'function') {
         // Exposing gc after startup is not reliable on every
         // runtime; without it this test cannot prove
         // collection either way.
         return;
       }
-      for (let attempt = 0; attempt < 20; attempt++) {
-        // Yield before collecting: dereferencing a probe
-        // keeps its target alive for the current job, so a
-        // collection in the same job as the previous check
-        // would never release it.
+      // Collection is observed through the registry, never
+      // by dereferencing a probe inside the loop. The most
+      // likely cause of the Node 26 CI failure is that a
+      // dereferenced value lingered in a stack or context
+      // slot that conservative scanning in a large heap
+      // worker treats as a root, so each check may have
+      // refreshed the very retention it was waiting to see
+      // end; the old loop already yielded between checks,
+      // so the deref alone cannot explain it,
+      // and the failure could not be reproduced locally.
+      // Allocation pressure between collections encourages
+      // a major cycle to complete in that heap and may
+      // overwrite stale slots; the pressure array is built
+      // in a helper so its frame is gone before collecting.
+      const pressure = (attempt: number): number =>
+        new Array<number>(1_000_000).fill(attempt)[999_999];
+      for (let attempt = 0; attempt < 50 && collected.size < 2; attempt++) {
         await new Promise((resolve) => setImmediate(resolve));
-        gc();
-        await new Promise((resolve) => setImmediate(resolve));
-        if (probes.every((probe) => probe.deref() === undefined)) {
-          break;
+        pressure(attempt);
+        try {
+          gc({ type: 'major', execution: 'sync' });
+        } catch {
+          gc();
         }
+        await new Promise((resolve) => setImmediate(resolve));
       }
+      // Registry callbacks run as separately posted tasks,
+      // so a collection on the last attempt may not have
+      // reported yet; poll with yields before reading the
+      // set, so a late callback is not raced.
+      for (let attempt = 0; attempt < 50 && collected.size < 2; attempt++) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(collected.size).toBe(2);
       expect(probes.map((probe) => probe.deref())).toEqual([undefined, undefined]);
     });
 
@@ -10623,6 +10713,188 @@ describe('calculateGraderCalibration', () => {
         expect(summary!.excludedAssertions).toBe(0);
         expect(summary!.accuracy).toBeCloseTo(2 / 3);
       }
+    });
+
+    it('5106006829 excludes a promoted verdict from flattened sibling copies', async () => {
+      // Selecting the incorrect classifier as the verdict
+      // promotes its assertion to the aggregate root. An
+      // outer scorer retaining only the emitted children of
+      // that aggregate must not hand the selected verdict
+      // assertion to the unannotated sibling copy carrying
+      // only the distribution: the incorrect classifier is
+      // the one scored observation, live and after a JSON
+      // round trip, exactly as the promoted aggregate
+      // itself reads.
+      const sibling: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'sibling ok',
+        metadata: { classification: distribution },
+      };
+      const inner = await aggregate(
+        [sibling, classifier('dog')],
+        async (_s, context) =>
+          context!.componentResults!.find((entry) => entry.assertion?.value === 'dog')!,
+      );
+      expect(inner.metadata?.promotedComponentResult).toBe(true);
+      const result = await aggregate([inner], async (_s, context) => ({
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: context!.componentResults!.slice(1),
+      }));
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(1);
+        expect(summary!.excludedAssertions).toBe(0);
+        expect(summary!.accuracy).toBeCloseTo(0);
+      }
+    });
+
+    it('5106006833 reserves retained owner children before reparented clone claims', async () => {
+      // Two groups share one correct classifier. A scorer
+      // returns the first group, that group's child lifted
+      // to the root, the second group, its emitted copy,
+      // and an incorrect classifier: four observations at
+      // 3 / 4 in process. Serializing each returned entry
+      // on its own must read the same, including after a
+      // JSON reload: the retained second group's child
+      // claims its source slot before the reparented child
+      // clone spends the last allowance for an original
+      // child, or that child stays unresolved and the
+      // emitted copy counts again, leaving five
+      // observations at 4 / 5.
+      for (const serialized of [false, true]) {
+        const correct = classifier('cat');
+        const group = (): GradingResult => ({
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [correct],
+        });
+        const result = await aggregate(
+          [group(), group(), classifier('dog')],
+          async (_s, context) => {
+            const received = context!.componentResults!;
+            const clone = (entry: GradingResult): GradingResult =>
+              serialized ? (JSON.parse(JSON.stringify(entry)) as GradingResult) : entry;
+            // Received order: first group, its copy, second
+            // group, its copy, incorrect classifier.
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [
+                clone(received[0]),
+                clone(received[0].componentResults![0]),
+                clone(received[2]),
+                clone(received[3]),
+                clone(received[4]),
+              ],
+            };
+          },
+        );
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary).toBeDefined();
+          expect(summary!.scoredAssertions).toBe(4);
+          expect(summary!.accuracy).toBeCloseTo(3 / 4);
+        }
+      }
+    });
+
+    it('5106006840 queues dependencies across root and nested copy decisions', async () => {
+      // Emitted copies alternate between the root list and
+      // a wrapper, each copy after the first holding the
+      // previous original group beneath it and the last
+      // group dropped, so root and nested decisions settle
+      // only through each other from the last copy
+      // backward. Recomputing the nested roles over the
+      // whole tree for every settled root decision is
+      // quadratic: quadrupling the chain must not multiply
+      // the aggregation time by more than six. Every root
+      // copy counts and every wrapped copy is skipped.
+      const run = async (count: number): Promise<number> => {
+        const groups: GradingResult[] = Array.from({ length: count }, () => ({
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [harmless()],
+        }));
+        const started = performance.now();
+        const result = await aggregate(groups, async (_s, context) => {
+          const received = context!.componentResults!;
+          const entries: GradingResult[] = [];
+          for (let index = 0; index < count; index++) {
+            const copy = received[2 * index + 1];
+            if (index > 0) {
+              copy.componentResults = [received[2 * (index - 1)]];
+            }
+            entries.push(
+              index % 2 === 1
+                ? { pass: true, score: 1, reason: 'wrapper ok', componentResults: [copy] }
+                : copy,
+            );
+          }
+          return { pass: true, score: 1, reason: 'custom scoring', componentResults: entries };
+        });
+        const elapsed = performance.now() - started;
+        expect(result.metadata?.componentResultsCopyEntries).toEqual([]);
+        expect(Object.keys(result.metadata?.componentResultsNestedCopyEntries ?? {})).toHaveLength(
+          Math.floor(count / 2),
+        );
+        return elapsed;
+      };
+      await run(81);
+      const small = Math.min(await run(201), await run(201));
+      const large = Math.min(await run(801), await run(801));
+      expect(large / Math.max(small, 1)).toBeLessThan(6);
+    });
+
+    it('5105758781 does not re-expand shared subtrees while recording copy provenance', async () => {
+      // A scorer puts a shared acyclic branch tree ahead of
+      // the retained group, its emitted copy, and an
+      // incorrect classifier. Each branch level holds the
+      // previous level twice, so the tree has 24 distinct
+      // entries but 2^23 root to leaf paths. Recording the
+      // copy provenance walks the branch tree looking for
+      // the genuine occurrence behind it: expanding every
+      // alias takes seconds, while an exhausted subtree
+      // revisited under the same assertion and skipped copy
+      // context holds nothing new. The copy still records
+      // against the classifier inside the group behind the
+      // tree.
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const started = performance.now();
+      const result = await aggregate([group, classifier('dog')], async (_s, context) => {
+        const received = context!.componentResults!;
+        let branch: GradingResult = harmless();
+        for (let level = 0; level < 23; level++) {
+          branch = {
+            pass: true,
+            score: 1,
+            reason: 'branch ok',
+            componentResults: [branch, branch],
+          };
+        }
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [branch, ...received],
+        };
+      });
+      expect(performance.now() - started).toBeLessThan(250);
+      expect(result.metadata?.componentResultsCopyEntries).toEqual([2]);
+      expect(result.metadata?.componentResultCopyProvenance).toEqual([
+        { copyPath: [2], originalPath: [1, 0] },
+      ]);
     });
   });
 });
