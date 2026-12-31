@@ -110,7 +110,8 @@ export function createProviderRateLimitOptions(
         : getProviderResponseHeaders(result),
     isRateLimited: isProviderResponseRateLimited,
     getRetryAfter: (result: ProviderResponse | undefined, error: Error | undefined) => {
-      if (isNonRetryableQuota(result)) {
+      // Classifiers expose a 429 delay for diagnostics even when quota prevents a retry.
+      if (result?.metadata?.rateLimitRetryable === false) {
         return undefined;
       }
       const rawHeaders = getProviderResponseHeaders(result);
