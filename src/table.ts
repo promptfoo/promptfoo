@@ -47,46 +47,78 @@ export function generateTable(
   return table.toString();
 }
 
+// Usage lists contain at most ten rows of IDs and metrics. Size each column
+// to its longest word so cli-table3 can wrap labels without cutting off numbers.
+function usageWidths(head: string[], rows: Record<string, string | number>[]) {
+  const terminalWidth = TERMINAL_MAX_WIDTH + 10;
+  // Imported IDs can include spaces or double-width characters.
+  if (
+    rows.some((row) => {
+      const id = String(row['Eval ID']);
+      return id.length > terminalWidth || /[^!-~]/.test(id);
+    })
+  ) {
+    return undefined;
+  }
+  const widths = head.map((key) => {
+    let width = 0;
+    for (const cell of [key, ...rows.map((row) => row[key])]) {
+      for (const word of String(cell).split(' ')) {
+        width = Math.max(width, word.length);
+      }
+    }
+    return width;
+  });
+  // Restore the ten-column margin and subtract the actual frame.
+  const available = terminalWidth - (head.length + 1);
+  const spare = available - widths.reduce((sum, width) => sum + width, 0);
+  if (spare < 0) {
+    return undefined;
+  }
+  const extra = Math.max(0, Math.floor(spare / head.length));
+  const padding = extra >= 2 ? 1 : 0;
+  return {
+    colWidths: widths.map((width) => width + extra),
+    style: { 'padding-left': padding, 'padding-right': padding },
+  };
+}
+
 export function wrapTable(
   rows: Record<string, string | number>[],
-  columnWidths?: Record<string, number>,
-  minimumWidths?: Record<string, number>,
+  columnWidths?: Record<string, number> | 'usage',
 ) {
   if (rows.length === 0) {
     return 'No data to display';
   }
   const head = Object.keys(rows[0]);
-
-  const widths = head.map((column) => columnWidths?.[column] || 0);
-  let remaining = TERMINAL_MAX_WIDTH - widths.reduce((sum, width) => sum + width, 0);
-  let flexible = widths.filter((width) => !width).length;
-  const defaultWidth = Math.floor(TERMINAL_MAX_WIDTH / head.length);
-  // Leave room for a character and padding even on a narrow terminal.
-  const share = () =>
-    flexible ? Math.max(3, Math.min(defaultWidth, Math.floor(remaining / flexible))) : 0;
-
-  // Reserve the widest minimum first. Each reservation reduces the share
-  // available to the remaining columns, so smaller minimums may now apply.
-  if (minimumWidths) {
-    // TERMINAL_MAX_WIDTH already reserves ten characters for the frame.
-    // A table needs one separator per column plus one at the end.
-    remaining += 10 - (head.length + 1);
-    for (const [column, minimum] of Object.entries(minimumWidths).sort((a, b) => b[1] - a[1])) {
-      const index = head.indexOf(column);
-      // Leave at least one visible cell in each other flexible column.
-      const reserved = Math.min(minimum, remaining - 3 * (flexible - 1));
-      if (index >= 0 && !widths[index] && reserved > share()) {
-        widths[index] = reserved;
-        remaining -= reserved;
-        flexible--;
+  const layout =
+    columnWidths === 'usage'
+      ? usageWidths(head, rows)
+      : {
+          colWidths: head.map(
+            (column) => columnWidths?.[column] || Math.floor(TERMINAL_MAX_WIDTH / head.length),
+          ),
+        };
+  if (!layout) {
+    // Imported eval IDs can be much longer than native ones. Keep every label and value.
+    const display = (key: string, value: string | number) => {
+      const text = String(value);
+      if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text)) {
+        // Escaping control characters must not produce another valid eval ID.
+        const escaped = JSON.stringify(text).replace(
+          /[^ -~]/g,
+          (char) => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'),
+        );
+        return `${key} (JSON): ${escaped}`;
       }
-    }
+      return `${key}: ${text}`;
+    };
+    return rows.map((row) => head.map((key) => display(key, row[key])).join('\n')).join('\n\n');
   }
-  const colWidths = widths.map((width) => width || share());
 
   const table = new Table({
     head,
-    colWidths,
+    ...layout,
     wordWrap: true,
     wrapOnWordBoundary: true,
   });

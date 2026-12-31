@@ -90,15 +90,12 @@ it.each([67, 70, 75, 78, 80, 100, 130])(
         'Pass count': '7',
         'Fail count': '0',
       };
-      const text = stripVTControlCharacters(
-        wrapTable([row], { 'Eval ID': 33 }, { 'Prompt ID': 9, 'Pass rate': 9, 'Raw score': 6 }),
-      );
+      const text = stripVTControlCharacters(wrapTable([row], 'usage'));
       const line = text.split('\n').find((value) => value.includes(id));
       expect(line).toContain(row['Prompt ID']);
       expect(line).toContain(row['Pass rate']);
-      if (columns >= 70) {
-        expect(line).toContain(row['Raw score']);
-      }
+      expect(line).toContain(row['Raw score']);
+      expect(text).not.toContain('…');
       for (const line of text.split('\n')) {
         expect(line.length).toBeLessThanOrEqual(columns);
       }
@@ -107,3 +104,67 @@ it.each([67, 70, 75, 78, 80, 100, 130])(
     }
   },
 );
+
+it('keeps large scores and counts intact at 80 columns', () => {
+  terminal.columns = 80;
+  try {
+    const row = {
+      'Eval ID': 'eval-abcdef-2026-01-01T00:00:00',
+      'Dataset ID': 'abc123',
+      'Raw score': '12345.00',
+      'Pass rate': '99.93%',
+      'Pass count': '12345',
+      'Fail count': '8 (+1 errors)',
+    };
+    const text = stripVTControlCharacters(wrapTable([row], 'usage'));
+    expect(text).toContain('12345.00');
+    expect(text).toContain('errors)');
+    expect(text).not.toContain('…');
+    for (const line of text.split('\n')) {
+      expect(line.length).toBeLessThanOrEqual(80);
+    }
+  } finally {
+    terminal.columns = 130;
+  }
+});
+
+it('keeps counts readable when an imported eval ID leaves too little space', () => {
+  terminal.columns = 80;
+  try {
+    const ids = ['eval-abcdef-2026-01-01T00:00:00', 'openai-evals-evalrun_' + 'x'.repeat(32)];
+    const rows = ids.map((id) => ({
+      'Eval ID': id,
+      'Dataset ID': 'abc123',
+      'Raw score': '1.00',
+      'Pass rate': '100.00%',
+      'Pass count': '7',
+      'Fail count': '0',
+    }));
+    const text = wrapTable(rows, 'usage');
+    for (const row of rows) {
+      for (const [label, value] of Object.entries(row)) {
+        expect(text).toContain(`${label}: ${value}`);
+      }
+    }
+    expect(() => wrapTable([{ 'Eval ID': 'odd' + ' '.repeat(150_000) }], 'usage')).not.toThrow();
+  } finally {
+    terminal.columns = 130;
+  }
+});
+
+it.each(['imported eval id', '評価記録'.repeat(5)])('preserves imported ID %s verbatim', (id) => {
+  expect(wrapTable([{ 'Eval ID': id }], 'usage')).toContain(id);
+});
+
+it('keeps imported IDs from injecting terminal controls or extra rows', () => {
+  const ids = ['id\x1b[2J\ntext', 'eval-foo\u200dbar', 'eval-foo bar'];
+  const output = wrapTable(
+    ids.map((id) => ({ 'Eval ID': id })),
+    'usage',
+  );
+  const rows = output.split('\n\n');
+  expect(rows).toHaveLength(3);
+  expect(rows[0]).toBe('Eval ID (JSON): "id\\u001b[2J\\ntext"');
+  expect(rows[1]).toBe('Eval ID (JSON): "eval-foo\\u200dbar"');
+  expect(rows[2]).toBe('Eval ID: eval-foo bar');
+});

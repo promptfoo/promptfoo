@@ -8,11 +8,6 @@ import type { Command } from 'commander';
 
 type MatchedPrompt = NonNullable<Awaited<ReturnType<typeof getPromptFromHash>>>;
 
-// createEvalId emits 31 characters. cli-table3 pads both sides by one.
-const evalColumnWidths = { 'Eval ID': 33 };
-// Seven visible characters fit a resource prefix, the word Dataset and 100.00%.
-const usageColumnMinimums = { 'Dataset ID': 9, 'Prompt ID': 9, 'Pass rate': 9, 'Raw score': 6 };
-
 function formatMetrics(metrics: MatchedPrompt['evals'][number]['metrics']) {
   const rawScore = metrics?.score?.toFixed(2) || '-';
   const passRate =
@@ -61,7 +56,7 @@ function showPrompt(id: string, prompt: MatchedPrompt | undefined) {
       ...formatMetrics(evl.metrics),
     });
   }
-  logger.info(wrapTable(table, evalColumnWidths, usageColumnMinimums) as string);
+  logger.info(wrapTable(table, 'usage'));
   printBorder();
   printResourceHint('eval');
   printResourceHint('dataset');
@@ -136,7 +131,7 @@ function showDataset(id: string, dataset: Awaited<ReturnType<typeof getDatasetFr
     'Prompt ID': prompt.id.slice(0, 6),
     ...formatMetrics(prompt.prompt.metrics),
   }));
-  logger.info(wrapTable(table, evalColumnWidths, usageColumnMinimums) as string);
+  logger.info(wrapTable(table, 'usage'));
   printBorder();
   printResourceHint('prompt');
   printResourceHint('eval');
