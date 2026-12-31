@@ -66,13 +66,19 @@ export function isAudioFile(filePath: string): boolean {
   return audioExtensions.includes(fileExtension);
 }
 
-/**
- * Split the path and hook name for validation. Preserve a drive prefix in both
- * file://C:/ and file:///C:/ references. Keep extra selectors so callers can reject them.
- */
-export function splitExtensionReference(value: string): string[] {
-  const path = value.replace(/^file:\/\//, '');
-  const drive = /^\/?[a-zA-Z]:(?=[\\/])/.exec(path)?.[0] ?? '';
-  const [file, ...selectors] = path.slice(drive.length).split(':');
-  return [drive + file, ...selectors];
+/** Validate extension hooks identically in the config schema and editor. */
+export function getExtensionReferenceError(value: string): string | undefined {
+  if (!value.startsWith('file://')) {
+    return 'Extension must start with file://';
+  }
+  // Ignore a Windows drive prefix only for validation. Keep the original URL for loading.
+  const path = value.slice('file://'.length).replace(/^\/?[a-z]:(?=[\\/])/i, '');
+  const [file, name, extra] = path.split(':', 3);
+  if (!file.trim() || !name?.trim() || extra !== undefined) {
+    return 'Extension must be of the form file://path/to/file.py:function_name';
+  }
+  if (!file.endsWith('.py') && !isJavascriptFile(file)) {
+    return 'Extension must be a JavaScript, TypeScript or Python file';
+  }
+  return undefined;
 }

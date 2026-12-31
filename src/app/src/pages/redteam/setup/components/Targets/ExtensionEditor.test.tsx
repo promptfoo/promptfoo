@@ -37,9 +37,26 @@ describe('ExtensionEditor', () => {
     ).toBeInTheDocument();
   });
 
+  it('keeps one file prefix when pasting a full URL and removes the hook when cleared', async () => {
+    const user = userEvent.setup();
+    const onExtensionsChange = vi.fn();
+    const reference = 'file:///C:/work/hook.js:beforeAll';
+    render(<ExtensionEditor extensions={[reference]} onExtensionsChange={onExtensionsChange} />);
+    await user.click(screen.getByRole('button', { name: /Extension Hook/ }));
+    const input = screen.getByLabelText('Extension File Path');
+    await user.clear(input);
+    expect(onExtensionsChange).toHaveBeenLastCalledWith([]);
+    await user.keyboard('{Control>}a{/Control}');
+    await user.paste(reference);
+    expect(onExtensionsChange).toHaveBeenLastCalledWith([reference]);
+  });
+
   it.each([
     { typed: ':beforeAll', hasErrors: true },
     { typed: ' :beforeAll', hasErrors: true },
+    { typed: 'C:/work/hook.js', hasErrors: true },
+    { typed: '/C:/work/hook.txt:beforeAll', hasErrors: true },
+    { typed: 'C:/work/hook.js:run:extra', hasErrors: true },
     { typed: 'C:/work/hook.js:beforeAll', hasErrors: false },
     { typed: '/work/hook.js:beforeAll', hasErrors: false },
   ])("reports hasErrors=$hasErrors while typing '$typed'", async ({ typed, hasErrors }) => {

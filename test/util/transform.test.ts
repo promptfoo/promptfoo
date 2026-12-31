@@ -126,6 +126,14 @@ describe('file transforms', () => {
     });
   });
 
+  it('keeps a colon in a path without an export selector', async () => {
+    file('transform.cjs', 'module.exports = value => value.toUpperCase()');
+    const value = await cliState.withBasePath(directory, () =>
+      transform('file://group:one/../transform.cjs', 'hello', context),
+    );
+    expect(value).toBe('HELLO');
+  });
+
   it('rejects an inherited function when resolving a named transform', async () => {
     const ref = file('module.cjs', 'module.exports = { value:1 }');
     await expect(transform(ref + ':constructor', '', context)).rejects.toThrow(

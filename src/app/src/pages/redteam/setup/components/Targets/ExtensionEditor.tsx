@@ -1,16 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type React from 'react';
+import { useEffect, useState } from 'react';
 
 import { HelperText } from '@app/components/ui/helper-text';
 import { Input } from '@app/components/ui/input';
 import { Label } from '@app/components/ui/label';
 import { cn } from '@app/lib/utils';
-import { isJavascriptFile, splitExtensionReference } from '@promptfoo/util/fileExtensions';
+import { getExtensionReferenceError } from '@promptfoo/util/fileExtensions';
+import { useDebounce } from 'use-debounce';
 import { SetupSection } from '../SetupSection';
-
-interface ValidationError {
-  message: string;
-}
 
 interface ExtensionEditorProps {
   extensions: string[];
@@ -20,72 +16,20 @@ interface ExtensionEditorProps {
 
 const FILE_PROTOCOL_PREFIX = 'file://';
 
-const validatePath = (value: string, isTyping: boolean): ValidationError | undefined => {
-  if (!value) {
-    return undefined;
-  }
-  if (!value.trim()) {
-    return undefined;
-  }
-
-  const [filePath, functionName, ...extra] = splitExtensionReference(value);
-  // A drive colon alone does not start a selector.
-  if (isTyping && functionName === undefined) {
-    return undefined;
-  }
-  if (!filePath.trim() || !functionName?.trim() || extra.length > 0) {
-    return { message: 'Incorrect format. Must be of the format /path/to/file.js:hookFunction' };
-  }
-
-  // During typing, don't show file type error until they've finished typing the file extension
-  if (!isTyping && !isJavascriptFile(filePath) && !filePath.endsWith('.py')) {
-    return { message: 'Must be a JavaScript/TypeScript or Python file' };
-  }
-
-  return undefined;
-};
-
 export default function ExtensionEditor({
   extensions,
   onExtensionsChange,
   onValidationChange,
 }: ExtensionEditorProps) {
-  const [isTyping, setIsTyping] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
-  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const error = useMemo(() => validatePath(extensions[0], isTyping), [extensions, isTyping]);
-
-  const handleChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const newValue = e.target.value;
-      setIsTyping(true);
-
-      // Clear any existing timeout
-      if (typingTimeoutRef.current) {
-        clearTimeout(typingTimeoutRef.current);
-      }
-
-      // Set a new timeout to mark typing as finished
-      typingTimeoutRef.current = setTimeout(() => {
-        setIsTyping(false);
-      }, 500);
-      const validationResult = validatePath(newValue, true);
-      onValidationChange?.(!!validationResult);
-
-      onExtensionsChange([`${FILE_PROTOCOL_PREFIX}${newValue}`]);
-    },
-    [onExtensionsChange, onValidationChange],
-  );
-
-  // Cleanup timeout on unmount
+  const reference = extensions[0] ?? '';
+  const error = reference && getExtensionReferenceError(reference);
+  // Delay the hint while typing, but always validate the saved value immediately.
+  const [debouncedReference, debounce] = useDebounce(reference, 500);
+  const visibleError = reference === debouncedReference && error;
   useEffect(() => {
-    return () => {
-      if (typingTimeoutRef.current) {
-        clearTimeout(typingTimeoutRef.current);
-      }
-    };
-  }, []);
+    onValidationChange?.(!!error);
+  }, [error, onValidationChange]);
 
   return (
     <SetupSection
@@ -98,8 +42,7 @@ export default function ExtensionEditor({
       <p className="mb-3 text-sm text-muted-foreground">
         Extension hooks allow you to run custom Javascript or Python code that modifies the
         evaluation state at specific points in the lifecycle. These hooks are defined in an
-        extension specified below. You can either use a default export, or reference a specific
-        function.
+        extension specified below. Include the file path and the exported function name.
       </p>
       <p className="mb-2 text-sm font-medium">Available Hooks</p>
       <div className="mb-4 overflow-x-auto">
@@ -151,14 +94,20 @@ export default function ExtensionEditor({
           </span>
           <Input
             id="extension-path"
-            className={cn('pl-[39px]', error && 'border-destructive')}
+            className={cn('pl-[39px]', visibleError && 'border-destructive')}
             placeholder="/path/to/hook.js:extensionHook"
-            value={extensions[0]?.replace(FILE_PROTOCOL_PREFIX, '') || ''}
-            onChange={handleChange}
+            value={reference.replace(/^file:\/\//, '')}
+            onBlur={() => debounce.flush()}
+            onChange={(event) => {
+              const path = event.target.value.replace(/^file:\/\//, '');
+              onExtensionsChange(path ? [FILE_PROTOCOL_PREFIX + path] : []);
+            }}
           />
         </div>
-        <HelperText error={!!error}>
-          {error ? error.message : 'Path to your extension file and exported function name'}
+        <HelperText error={!!visibleError}>
+          {visibleError
+            ? `Incorrect format. ${visibleError}`
+            : 'Path to your extension file and exported function name'}
         </HelperText>
       </div>
     </SetupSection>

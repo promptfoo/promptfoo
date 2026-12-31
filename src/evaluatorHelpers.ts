@@ -29,7 +29,7 @@ import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
 import { extractVariablesFromTemplate, getNunjucksEngine } from './util/templates';
-import { transform } from './util/transform';
+import { parseFileTransform, transform } from './util/transform';
 import { loadYaml } from './util/yamlLoad';
 
 type FileMetadata = Record<string, { path: string; type: string; format?: string }>;
@@ -666,17 +666,7 @@ const EXTENSION_HOOK_NAMES = new Set(['beforeAll', 'beforeEach', 'afterEach', 'a
  * @returns The hook name or undefined if not specified
  */
 export function getExtensionHookName(extension: string): string | undefined {
-  if (!extension.startsWith('file://')) {
-    return undefined;
-  }
-  const lastColonIndex = extension.lastIndexOf(':');
-  // Check if colon is part of Windows drive letter (position 8 after file://) or not present
-  if (lastColonIndex > 8) {
-    const functionName = extension.slice(lastColonIndex + 1);
-    // Return undefined for empty strings (e.g., "file://hooks.js:")
-    return functionName || undefined;
-  }
-  return undefined;
+  return parseFileTransform(extension)?.functionName || undefined;
 }
 
 /**

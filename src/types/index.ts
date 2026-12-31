@@ -10,11 +10,7 @@ import {
 import { hasTraceCredentialPath } from '../contracts/traceProviderEndpoint';
 import { PromptConfigSchema, PromptSchema } from '../contracts/validators/prompts';
 import { NunjucksFilterMapSchema, StringOrFunctionSchema } from '../contracts/validators/shared';
-import {
-  isJavascriptFile,
-  JAVASCRIPT_EXTENSIONS,
-  splitExtensionReference,
-} from '../validation/fileExtensions';
+import { getExtensionReferenceError, JAVASCRIPT_EXTENSIONS } from '../validation/fileExtensions';
 import { parseFilterRange } from '../validation/filterRange';
 import { ApiProviderSchema, ProviderOptionsSchema, ProvidersSchema } from '../validators/providers';
 import {
@@ -1232,27 +1228,12 @@ export const TestSuiteSchema = z.object({
   // Extensions that are called at various plugin points
   extensions: z
     .array(
-      z
-        .string()
-        .refine((value) => value.startsWith('file://'), {
-          error: 'Extension must start with file://',
-        })
-        .superRefine((value, ctx) => {
-          const [filePath, functionName, ...extra] = splitExtensionReference(value);
-          if (!filePath.trim() || !functionName?.trim() || extra.length > 0) {
-            ctx.addIssue({
-              code: 'custom',
-              message: 'Extension must be of the form file://path/to/file.py:function_name',
-            });
-          }
-          if (!filePath.endsWith('.py') && !isJavascriptFile(filePath)) {
-            ctx.addIssue({
-              code: 'custom',
-              message:
-                'Extension must be a python (.py) or javascript (.js, .ts, .mjs, .cjs, etc.) file followed by a colon and function name',
-            });
-          }
-        }),
+      z.string().superRefine((value, ctx) => {
+        const message = getExtensionReferenceError(value);
+        if (message) {
+          ctx.addIssue({ code: 'custom', message });
+        }
+      }),
     )
     .nullable()
     .optional(),

@@ -3,7 +3,7 @@ import { importModule } from '../esm';
 import logger from '../logger';
 import { runPython } from '../python/pythonUtils';
 import { isJavascriptFile } from './fileExtensions';
-import { localFilePath } from './functions/loadFunction';
+import { parseFileUrl } from './functions/loadFunction';
 import { safeJoin } from './pathUtils';
 import { getProcessShim } from './processShim';
 import { isSafeMode, SafeModeError } from './safeMode';
@@ -48,19 +48,9 @@ export const TransformInputType = {
 } as const;
 export type TransformInputType = (typeof TransformInputType)[keyof typeof TransformInputType];
 
-/**
- * Parses a file path string to extract the file path and function name.
- * Handles Windows drive letters (e.g., C:\path\to\file.js:functionName).
- * @param filePath - The file path string, potentially including a function name.
- * @returns A tuple containing the file path and function name (if present).
- */
-function parseFilePathAndFunctionName(filePath: string): [string, string | undefined] {
-  const lastColonIndex = filePath.lastIndexOf(':');
-  // Check if colon is part of Windows drive letter (position 1) or not present
-  if (lastColonIndex > 1) {
-    return [filePath.slice(0, lastColonIndex), filePath.slice(lastColonIndex + 1)];
-  }
-  return [filePath, undefined];
+/** Both extension dispatch and transform loading must select the same export. */
+export function parseFileTransform(value: string) {
+  return value.startsWith('file://') ? parseFileUrl(value) : undefined;
 }
 
 /**
@@ -110,21 +100,22 @@ function getPythonTransformFunction(
 
 /**
  * Retrieves a transform function from a file, supporting both JavaScript and Python.
- * @param filePath - The path to the file, including the 'file://' prefix.
+ * @param filePath - The local path without the export selector.
  * @returns A Promise resolving to the requested function.
  * @throws Error if the file format is unsupported.
  */
-async function getFileTransformFunction(filePath: string): Promise<Function> {
-  const [actualFilePath, functionName] = parseFilePathAndFunctionName(localFilePath(filePath));
-
-  const fullPath = safeJoin(cliState.basePath || '', actualFilePath);
+async function getFileTransformFunction(
+  filePath: string,
+  functionName?: string,
+): Promise<Function> {
+  const fullPath = safeJoin(cliState.basePath || '', filePath);
 
   if (isJavascriptFile(fullPath)) {
     return getJavascriptTransformFunction(fullPath, functionName);
   } else if (fullPath.endsWith('.py')) {
     return getPythonTransformFunction(fullPath, functionName);
   }
-  throw new Error(`Unsupported transform file format: file://${actualFilePath}`);
+  throw new Error(`Unsupported transform file format: file://${filePath}`);
 }
 
 /**
@@ -163,9 +154,10 @@ async function getTransformFunction(
   codeOrFilepath: string,
   inputType: TransformInputType,
 ): Promise<Function> {
-  if (codeOrFilepath.startsWith('file://')) {
+  const file = parseFileTransform(codeOrFilepath);
+  if (file) {
     try {
-      return await getFileTransformFunction(codeOrFilepath);
+      return await getFileTransformFunction(file.filePath, file.functionName);
     } catch (error) {
       logger.error('Error loading transform function from file', {
         error,

@@ -549,6 +549,8 @@ describe('extension hooks', () => {
   it('recognizes the final export selector after a Windows drive letter', () => {
     const file = 'file://C:\\path\\hooks.js';
     expect(getExtensionHookName(file)).toBeUndefined();
+    expect(getExtensionHookName('file:///C:/work/hooks.js')).toBeUndefined();
+    expect(getExtensionHookName('file:///C:/work/hooks.js:beforeAll')).toBe('beforeAll');
     expect(getExtensionHookName(file + ':beforeAll')).toBe('beforeAll');
     expect(getExtensionHookName(file + ':')).toBeUndefined();
   });
