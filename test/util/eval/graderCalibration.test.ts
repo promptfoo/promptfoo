@@ -2524,7 +2524,11 @@ describe('calculateGraderCalibration', () => {
     // A custom grader can return a wide but valid component list.
     // Snapshotting it before the scoring function runs must not spread
     // the children into a call, which exceeds the argument limit and
-    // rejects the aggregation before the scorer ever runs.
+    // rejects the aggregation before the scorer ever runs. The
+    // width stays past the spread limit, so the explicit timeout
+    // below only gives a slow runner room for the linear
+    // provenance work over that many children: a spread still
+    // rejects at once, long before any timeout.
     const children: GradingResult[] = Array.from({ length: 150_000 }, () => ({
       pass: true,
       score: 1,
@@ -2542,7 +2546,7 @@ describe('calculateGraderCalibration', () => {
     }));
     expect(parentResult.pass).toBe(true);
     expect(parentResult.reason).toBe('custom scoring');
-  });
+  }, 60000);
 
   it('reuses occurrence roots for aliases of the same grading result', async () => {
     // A custom grader can reuse one child object throughout its
@@ -6500,16 +6504,19 @@ describe('calculateGraderCalibration', () => {
       // of two runs at each size reduces the effect of a
       // garbage collection pause on one side, and the fixed
       // slack, which does not cancel, absorbs fixed overhead
-      // and noise in the smaller run. The twelve times
-      // allowance, against eight times the copies, leaves room
-      // for memory and garbage collection costs that grow
-      // faster than the count in the linear path. It stays
-      // below the sixty four times the quadratic part alone
-      // would take, though the check measures the whole
-      // aggregation, so other linear work can dilute that
-      // signal. The explicit timeout matches the suite
-      // budget, so the larger size cannot trip a shorter
-      // default on a slow runner.
+      // and noise in the smaller run. The sizes are large
+      // enough that the smaller timing is not mostly startup
+      // and garbage collection noise, which at half these
+      // sizes pushed the measured ratio past twelve on a
+      // Windows runner even though every pass is keyed. The
+      // twenty times allowance, against eight times the
+      // copies, leaves room for memory and garbage
+      // collection costs that grow faster than the count in
+      // the linear path. It stays well below the sixty four
+      // times the quadratic part alone would take, though
+      // the check measures the whole aggregation, so other
+      // linear work can dilute that signal. The explicit
+      // timeout gives a slow runner room for both sizes.
       async function aggregateSaved(count: number): Promise<{ ms: number; result: GradingResult }> {
         const copies: GradingResult[] = Array.from({ length: count }, () => classifier('cat'));
         const saved: GradingResult = {
@@ -6534,17 +6541,17 @@ describe('calculateGraderCalibration', () => {
         const result = await aggregate([saved]);
         return { ms: Date.now() - started, result };
       }
-      await aggregateSaved(2_000);
-      const firstSmallMs = (await aggregateSaved(10_000)).ms;
-      const firstLargeMs = (await aggregateSaved(80_000)).ms;
-      const secondSmallMs = (await aggregateSaved(10_000)).ms;
-      const secondLarge = await aggregateSaved(80_000);
+      await aggregateSaved(4_000);
+      const firstSmallMs = (await aggregateSaved(20_000)).ms;
+      const firstLargeMs = (await aggregateSaved(160_000)).ms;
+      const secondSmallMs = (await aggregateSaved(20_000)).ms;
+      const secondLarge = await aggregateSaved(160_000);
       const smallMs = Math.min(firstSmallMs, secondSmallMs);
       const largeMs = Math.min(firstLargeMs, secondLarge.ms);
-      expect(largeMs).toBeLessThan(smallMs * 12 + 500);
+      expect(largeMs).toBeLessThan(smallMs * 20 + 1000);
       const summary = calculateGraderCalibration([{ gradingResult: secondLarge.result }]);
       expect(summary!.scoredAssertions).toBe(1);
-    }, 30000);
+    }, 60000);
 
     it('5071375971 retains source slot ranks when sibling copies are filtered', async () => {
       // A group holds the same child in two slots and the scorer
@@ -10801,6 +10808,105 @@ describe('calculateGraderCalibration', () => {
         expect(summary!.scoredAssertions).toBe(1);
         expect(summary!.excludedAssertions).toBe(0);
         expect(summary!.accuracy).toBeCloseTo(0);
+      }
+    });
+
+    it('5110168393 excludes promoted verdict context when indexing copied groups', async () => {
+      // An inner aggregate holds an unannotated group with a
+      // correct classifier beside an incorrect top-level
+      // classifier, and selecting the incorrect classifier
+      // promotes its assertion to the inner root. Aggregating
+      // the retained inner aggregate again, with no outer
+      // scoring function, must keep two observations at 1 / 2:
+      // indexing the group under the promoted assertion left
+      // its emitted copy, which carries no assertion, looking
+      // genuine beside it and counted the correct classifier
+      // twice, live and after a JSON reload.
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [classifier('cat')],
+      };
+      const inner = await aggregate(
+        [group, classifier('dog')],
+        async (_s, context) =>
+          context!.componentResults!.find((entry) => entry.assertion?.value === 'dog')!,
+      );
+      expect(inner.metadata?.promotedComponentResult).toBe(true);
+      const outer = await aggregate([inner]);
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.excludedAssertions).toBe(0);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('5110168402 reuses a templated assertion across rendered values', async () => {
+      // One templated assertion object reused across grading
+      // runs renders a fresh label each run. Only the latest
+      // rendered context is retained per assertion, so a
+      // discarded rendered value is not held for the life of
+      // the assertion object; alternating labels still score
+      // against the label each run rendered. The shared
+      // distribution predicts cat, so a cat label scores
+      // accuracy 1 and a dog label scores accuracy 0.
+      const assertion = { type: 'classifier', value: '{{label}}' };
+      for (const [rendered, accuracy] of [
+        ['cat', 1],
+        ['dog', 0],
+        ['cat', 1],
+      ] as const) {
+        const parent: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'grader ok',
+          assertion,
+          metadata: { renderedAssertionValue: rendered },
+          componentResults: [
+            {
+              pass: true,
+              score: 0.8,
+              reason: 'child ok',
+              metadata: { classification: distribution },
+            },
+          ],
+        };
+        const result = await aggregate([parent]);
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary).toBeDefined();
+          expect(summary!.scoredAssertions).toBe(1);
+          expect(summary!.accuracy).toBeCloseTo(accuracy);
+          expect(summary!.labels).toContain(rendered);
+        }
+      }
+      // Both rendered values in one tree under the same
+      // assertion object: each child scores against its own
+      // rendered label, one correct and one incorrect.
+      const parentFor = (rendered: string): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'grader ok',
+        assertion,
+        metadata: { renderedAssertionValue: rendered },
+        componentResults: [
+          {
+            pass: true,
+            score: 0.8,
+            reason: 'child ok',
+            metadata: { classification: distribution },
+          },
+        ],
+      });
+      const both = await aggregate([parentFor('cat'), parentFor('dog')]);
+      for (const candidate of [both, JSON.parse(JSON.stringify(both))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
       }
     });
 

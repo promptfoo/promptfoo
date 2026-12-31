@@ -1015,15 +1015,22 @@ interface InheritedAssertionContext {
   renderedAssertionValue?: string;
 }
 
-// Contexts are read-only and fully named by their assertion
-// object and rendered value, so one context per pair is
-// shared: every provenance walk asks for the context of every
-// entry it visits, and allocating a fresh object per visit
-// made wide lists pay garbage collection for no verdict.
-const assertionContextCache = new WeakMap<
-  object,
-  Map<string | undefined, InheritedAssertionContext>
->();
+// Contexts are read-only. The cache keys on the assertion
+// object alone and compares the rendered value, so the
+// latest context per assertion object is shared: every
+// provenance walk asks for the context of every entry it
+// visits, and allocating a fresh object per visit made
+// wide lists pay garbage collection for no verdict. Only
+// the latest rendered value is retained per assertion: a
+// templated assertion reused across grading runs renders
+// a fresh value each run, and keeping every rendered
+// value ever seen would retain each discarded rendered
+// script body for as long as the assertion object lives
+// in a test configuration. Alternating rendered values
+// allocate a new context; consumers key contexts by
+// their assertion key string, never by object identity,
+// so that costs allocation only.
+const assertionContextCache = new WeakMap<object, InheritedAssertionContext>();
 
 function internedAssertionContext(
   assertion: GradingResult['assertion'],
@@ -1035,19 +1042,15 @@ function internedAssertionContext(
       ...(rendered !== undefined && { renderedAssertionValue: rendered }),
     };
   }
-  let byRendered = assertionContextCache.get(assertion);
-  if (!byRendered) {
-    byRendered = new Map();
-    assertionContextCache.set(assertion, byRendered);
+  const cached = assertionContextCache.get(assertion);
+  if (cached && cached.renderedAssertionValue === rendered) {
+    return cached;
   }
-  let context = byRendered.get(rendered);
-  if (!context) {
-    context = {
-      assertion,
-      ...(rendered !== undefined && { renderedAssertionValue: rendered }),
-    };
-    byRendered.set(rendered, context);
-  }
+  const context: InheritedAssertionContext = {
+    assertion,
+    ...(rendered !== undefined && { renderedAssertionValue: rendered }),
+  };
+  assertionContextCache.set(assertion, context);
   return context;
 }
 
@@ -1068,6 +1071,25 @@ function assertionContext(
   return typeof rendered === 'string'
     ? internedAssertionContext(inherited.assertion, rendered)
     : inherited;
+}
+
+// The context a node's children inherit. A promoted verdict
+// assertion aliases one retained component observation; it
+// does not define an assertion context for the retained
+// list, so children of a promoted node keep only the
+// context from above that node, exactly as flattening and
+// the summary traversal read them. Indexing the retained
+// group under the promoted assertion instead left its
+// emitted copy, which correctly carries no assertion,
+// looking genuine beside it and counted its classifier
+// twice on re-aggregation.
+function childAssertionContext(
+  node: GradingResult,
+  inherited?: InheritedAssertionContext,
+): InheritedAssertionContext | undefined {
+  return node.metadata?.promotedComponentResult === true
+    ? inherited
+    : assertionContext(node, inherited);
 }
 
 function assertionContextKey(context: InheritedAssertionContext | undefined): string {
@@ -1765,7 +1787,7 @@ function recordedCopyProvenance(
         break;
       }
       if (position < copyPath.length - 1) {
-        inheritedContext = assertionContext(entry, inheritedContext);
+        inheritedContext = childAssertionContext(entry, inheritedContext);
       }
       list = Array.isArray(entry.componentResults) ? entry.componentResults : undefined;
     }
@@ -2030,7 +2052,7 @@ function recordedCopyProvenance(
       frame.exit = true;
       stack.push(frame);
       if (Array.isArray(node.componentResults)) {
-        const childInherited = assertionContext(node, frame.inheritedContext);
+        const childInherited = childAssertionContext(node, frame.inheritedContext);
         for (let index = node.componentResults.length - 1; index >= 0; index--) {
           stack.push({
             node: node.componentResults[index],
@@ -3399,7 +3421,7 @@ function snapshotPromotedSelections(
       continue;
     }
     seen.add(node);
-    const context = assertionContext(node, inheritedContext);
+    const childContext = childAssertionContext(node, inheritedContext);
     const promotedPath = node.metadata?.promotedComponentPath;
     if (
       node.metadata?.promotedComponentResult === true &&
@@ -3409,7 +3431,7 @@ function snapshotPromotedSelections(
     ) {
       let current: GradingResult | undefined = node;
       let contextBeforeCurrent = inheritedContext;
-      let effectiveContext = context;
+      let effectiveContext = childContext;
       let ancestor: AncestorFrame | undefined = ancestors;
       let index = 0;
       while (index < promotedPath.length && promotedPath[index] === -1) {
@@ -3461,8 +3483,8 @@ function snapshotPromotedSelections(
       for (let index = node.componentResults.length - 1; index >= 0; index--) {
         stack.push({
           node: node.componentResults[index],
-          inheritedContext: context,
-          ancestors: { node, context, inheritedContext, parent: ancestors },
+          inheritedContext: childContext,
+          ancestors: { node, context: childContext, inheritedContext, parent: ancestors },
         });
       }
     }
@@ -3552,7 +3574,7 @@ function findPromotedOccurrence(
     stack.push({ node, path, inheritedContext, exit: true, prunesAtEntry: cyclePrunes });
     if (Array.isArray(node.componentResults)) {
       const skippedIndexes = skippedIndexesForPath(path);
-      const childInherited = assertionContext(node, inheritedContext);
+      const childInherited = childAssertionContext(node, inheritedContext);
       for (let index = node.componentResults.length - 1; index >= 0; index--) {
         if (!skippedIndexes.has(index)) {
           stack.push({
@@ -3658,7 +3680,7 @@ function refreshPromotedSelections(
         indexStack.push({ ...frame, exit: true });
         if (Array.isArray(node.componentResults)) {
           const skippedIndexes = new Set(nestedCopyEntries[frame.path] ?? []);
-          const childInherited = assertionContext(node, frame.inheritedContext);
+          const childInherited = childAssertionContext(node, frame.inheritedContext);
           for (let childIndex = node.componentResults.length - 1; childIndex >= 0; childIndex--) {
             if (!skippedIndexes.has(childIndex)) {
               indexStack.push({
@@ -3816,7 +3838,7 @@ function refreshPromotedSelections(
     }
     if (Array.isArray(node.componentResults)) {
       const skippedIndexes = new Set(nestedCopyEntries[path] ?? []);
-      const childInherited = assertionContext(node, inheritedContext);
+      const childInherited = childAssertionContext(node, inheritedContext);
       for (let childIndex = node.componentResults.length - 1; childIndex >= 0; childIndex--) {
         if (!skippedIndexes.has(childIndex)) {
           stack.push({
@@ -4237,11 +4259,12 @@ function retainedCopyEntryIndexes(
     }
     occurrences.add(context);
     if (Array.isArray(node.componentResults)) {
+      const childInherited = childAssertionContext(node, inheritedContext);
       for (const child of node.componentResults) {
         if (!child || typeof child !== 'object') {
           continue;
         }
-        const childContext = contextFor(child, context.context);
+        const childContext = contextFor(child, childInherited);
         if (!excludedEntries.has(childContext.resolved)) {
           let childParents = parents.get(childContext);
           if (!childParents) {
@@ -4253,7 +4276,7 @@ function retainedCopyEntryIndexes(
           // support counting below reads it from here.
           childParents.set(context, (childParents.get(context) ?? 0) + 1);
         }
-        stack.push({ node: child, inheritedContext: context.context });
+        stack.push({ node: child, inheritedContext: childInherited });
       }
     }
   }
@@ -4850,7 +4873,7 @@ function retainedCopyEntryIndexes(
         break;
       }
       if (Array.isArray(node.componentResults)) {
-        const childContext = assertionContext(node, frame.inheritedContext);
+        const childContext = childAssertionContext(node, frame.inheritedContext);
         for (const child of node.componentResults) {
           if (child && typeof child === 'object') {
             stack.push({
@@ -6380,7 +6403,7 @@ function candidateOccurrenceAncestors(
       originParentOccurrences.set(originParentNode, originParentRank + 1);
     }
     const chain: ChainFrame = { node: resolvedNode, parent: parentChain, origins: chainOrigins };
-    const context = assertionContext(node, inheritedContext);
+    const childContext = childAssertionContext(node, inheritedContext);
     if (
       recordedGenuine ||
       (!flattenedCopyOriginals.has(resolvedNode) &&
@@ -6706,7 +6729,7 @@ function candidateOccurrenceAncestors(
               childCandidate === undefined || ancestors.includes(childCandidate)
                 ? ancestors
                 : [...ancestors, childCandidate],
-            inheritedContext: context,
+            inheritedContext: childContext,
             recordedGenuine: recordedIndexes !== undefined && !recordedIndexes.has(index),
             chain,
             nestedTrie: childTrie,
@@ -6719,7 +6742,7 @@ function candidateOccurrenceAncestors(
                     originParentRank,
                     childSlot.matchingRank,
                     childSlot.canonical,
-                    occurrenceAssertionKey(child, context),
+                    occurrenceAssertionKey(child, childContext),
                     ancestors.length > 0,
                   ),
                 }
@@ -7492,7 +7515,7 @@ function recordableSubtrees(
       if (!node || typeof node !== 'object') {
         continue;
       }
-      const context = assertionContext(node, inheritedContext);
+      const childContext = childAssertionContext(node, inheritedContext);
       const assertionKey = occurrenceAssertionKey(node, inheritedContext);
       const contextKey = `${excluded ? 'x' : 'g'}:${assertionKey}`;
       let contexts = visitedContexts.get(node);
@@ -7538,7 +7561,7 @@ function recordableSubtrees(
               childResolved !== undefined &&
               (flattenedCopyOriginals.has(childResolved) ||
                 isSavedCopyEntry(childResolved, savedCopyOriginals)),
-            inheritedContext: context,
+            inheritedContext: childContext,
           });
         }
       }
@@ -7564,10 +7587,12 @@ function recordableSubtrees(
       // the assertion it inherits from above the owner is not
       // known at this walk, so any surviving occurrence keeps the
       // authoritative reading rather than re-recording on a guess.
-      const assertion = component.assertion ?? node.assertion;
+      const assertion =
+        component.assertion ??
+        (node.metadata?.promotedComponentResult === true ? undefined : node.assertion);
       return (
         assertion === undefined ||
-        keys.has(occurrenceAssertionKey(component, assertionContext(node, undefined)))
+        keys.has(occurrenceAssertionKey(component, childAssertionContext(node, undefined)))
       );
     });
   const parents = new Map<GradingResult, Set<GradingResult>>();
@@ -8282,7 +8307,7 @@ function nestedCopyEntryIndexes(
       // tree is garbage-collection work with no verdict in it.
       let repeatIndexes: Set<number> | undefined;
       let candidateIndexesInList: Set<number> | undefined;
-      const childContext = assertionContext(node, inheritedContext);
+      const childContext = childAssertionContext(node, inheritedContext);
       // A recognized copy needs its roles recorded wherever the list
       // now sits, including under a fresh wrapper a scorer returned
       // around the flattened list, which summaries would otherwise
@@ -8687,7 +8712,7 @@ function collectQueuedCandidates(
       if (isWholeListRepeatCached(node.componentResults)) {
         return undefined;
       }
-      const childContext = assertionContext(node, inheritedContext);
+      const childContext = childAssertionContext(node, inheritedContext);
       for (let childIndex = node.componentResults.length - 1; childIndex >= 0; childIndex--) {
         stack.push({
           node: node.componentResults[childIndex],
@@ -8761,7 +8786,7 @@ function nestedOwnerContext(
       return undefined;
     }
     if (depth < parts.length - 1) {
-      inheritedContext = assertionContext(owner, inheritedContext);
+      inheritedContext = childAssertionContext(owner, inheritedContext);
     }
   }
   if (!owner) {
@@ -10976,7 +11001,7 @@ export class AssertionsResult {
             });
             if (Array.isArray(node.componentResults)) {
               const skippedIndexes = new Set(nestedCopyEntries[path] ?? []);
-              const childInherited = assertionContext(node, inheritedContext);
+              const childInherited = childAssertionContext(node, inheritedContext);
               for (let index = node.componentResults.length - 1; index >= 0; index--) {
                 if (!skippedIndexes.has(index)) {
                   stack.push({
