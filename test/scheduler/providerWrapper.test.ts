@@ -335,15 +335,20 @@ it('returns safe usage on exhausted availability retries', async () => {
   ]);
 });
 
-it.each([{ rateLimitKind: 'quota' }, { rateLimitRetryable: false }] as const)(
-  'keeps billing failures from throttling the next caller (%j)',
-  async (flags) => {
+it.each([
+  [429, { rateLimitKind: 'quota' }],
+  [429, { rateLimitRetryable: false }],
+  [402, {}],
+  [402, { retryableErrorKind: 'transient_availability' }],
+] as const)(
+  'keeps billing failures from throttling the next caller (%i, %j)',
+  async (status, flags) => {
     const result = {
       ...quota,
       metadata: {
         ...flags,
         http: {
-          status: 429,
+          status,
           statusText: 'busy',
           headers: { 'x-ratelimit-remaining-requests': '0', 'x-ratelimit-reset-requests': '60s' },
         },
@@ -352,12 +357,14 @@ it.each([{ rateLimitKind: 'quota' }, { rateLimitRetryable: false }] as const)(
     vi.useFakeTimers();
     const request = vi.fn().mockResolvedValueOnce(result).mockResolvedValueOnce({ output: 'next' });
     const provider = wrap(request);
+    const start = Date.now();
     const first = provider.callApi('first');
     const next = provider.callApi('next');
-    await vi.advanceTimersByTimeAsync(0);
-    expect(request).toHaveBeenCalledTimes(2);
+    await vi.runAllTimersAsync();
     expect(await first).toEqual(result);
     expect(await next).toEqual({ output: 'next' });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(Date.now()).toBe(start);
   },
 );
 

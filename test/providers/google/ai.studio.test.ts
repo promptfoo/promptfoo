@@ -10,6 +10,8 @@ import {
   AIStudioEmbeddingProvider,
   getGoogleAiStudioProviders,
 } from '../../../src/providers/google/ai.studio';
+import { wrapProviderWithRateLimiting } from '../../../src/scheduler/providerWrapper';
+import { RateLimitRegistry } from '../../../src/scheduler/rateLimitRegistry';
 import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
 import { mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
@@ -133,6 +135,25 @@ describe('AI Studio chat requests', () => {
     http.mockImplementationOnce(() => new Promise(() => {}));
     const result = await withFetchRetryContext(0, () => chat().callApi('hi'));
     expect(result.error).toContain('Request timed out after 12 ms');
+  });
+
+  it('does not repeat a GenerateContent 402 when the body omits the code', async () => {
+    const message = 'Your credits are depleted. Adding funds gives higher rate limits.';
+    http.mockImplementation(async () => Response.json({ error: { message } }, { status: 402 }));
+    vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
+    const registry = new RateLimitRegistry({ maxConcurrency: 4 });
+    try {
+      const provider = wrapProviderWithRateLimiting(chat({ maxRetries: 1 }), registry);
+      const result = await provider.callApi('hello');
+      expect(result.error).toContain(message);
+      expect(result.metadata?.http?.status).toBe(402);
+      expect(http).toHaveBeenCalledOnce();
+      expect(Object.values(registry.getMetrics())).toMatchObject([
+        { rateLimitHits: 0, retriedRequests: 0 },
+      ]);
+    } finally {
+      registry.dispose();
+    }
   });
 
   it('requires credentials before sending a request', async () => {

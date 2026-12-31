@@ -46,6 +46,14 @@ export function isRateLimitError(error: Error | undefined): boolean {
   return !isPaymentRequiredError(error) && isRateLimitMessage(error?.message);
 }
 
+export function isNonRetryableQuota(result: ProviderResponse | undefined): boolean {
+  return (
+    result?.metadata?.rateLimitRetryable === false ||
+    result?.metadata?.rateLimitKind === 'quota' ||
+    result?.metadata?.http?.status === 402
+  );
+}
+
 /**
  * Default rate limit detection for ProviderResponse.
  *
@@ -67,12 +75,7 @@ export function isProviderResponseRateLimited(
   // Tool diagnostics may mention their own quota without describing the model request.
   const responseError = result?.metadata?.errorOrigin === 'tool' ? undefined : result?.error;
   // Structured signal — never retry a hard quota or HTTP 402 billing failure.
-  if (
-    result?.metadata?.rateLimitRetryable === false ||
-    result?.metadata?.rateLimitKind === 'quota' ||
-    result?.metadata?.http?.status === 402 ||
-    isPaymentRequiredError(error)
-  ) {
+  if (isNonRetryableQuota(result) || isPaymentRequiredError(error)) {
     return false;
   }
   if (result?.metadata?.rateLimitKind === 'rate_limit') {

@@ -1,4 +1,4 @@
-import { fetchWithCache } from '../../cache';
+import { type FetchWithCacheResult, fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { getNunjucksEngine } from '../../util/templates';
 import { sleep } from '../../util/time';
@@ -39,25 +39,6 @@ import type { CompletionOptions, GoogleProviderConfig } from './types';
 
 const revisionHeader = { 'Api-Revision': '2026-05-20' };
 
-function buildPaymentRequiredMetadata(
-  status: number | undefined,
-  statusText: string | undefined,
-  code: string | number | undefined,
-): Record<string, unknown> | undefined {
-  if (
-    status !== 402 &&
-    code !== 402 &&
-    (typeof code !== 'string' || code.toLowerCase() !== 'payment_required')
-  ) {
-    return undefined;
-  }
-  return {
-    ...(status ? { http: { status, ...(statusText ? { statusText } : {}) } } : {}),
-    rateLimitKind: 'quota',
-    rateLimitRetryable: false,
-  };
-}
-
 type InteractionContent = {
   type?: string;
   text?: string;
@@ -93,6 +74,34 @@ type InteractionResponse = {
     output_tokens_by_modality?: Array<{ modality?: string; tokens?: number }>;
   };
 };
+
+function getInteractionError(
+  { data, status, statusText }: FetchWithCacheResult<InteractionResponse>,
+  stage: 'submit' | 'poll',
+): ProviderResponse | undefined {
+  const message = data?.error?.message;
+  if (!message && status >= 200 && status < 300) {
+    return undefined;
+  }
+
+  // A gateway can return a non-Google error body. Keep the HTTP status even
+  // when Google's message only mentions upgrading for higher rate limits.
+  const code = data?.error?.code;
+  const paymentRequired =
+    status === 402 ||
+    code === 402 ||
+    code === '402' ||
+    (typeof code === 'string' && code.toLowerCase() === 'payment_required');
+  return {
+    error: message
+      ? `Gemini Interactions API error: ${message}`
+      : `Gemini Interactions API ${stage === 'poll' ? 'polling ' : ''}error: HTTP ${status} ${statusText}`.trim(),
+    ...((stage === 'poll' || !message) && { raw: data }),
+    ...(paymentRequired && {
+      metadata: { http: { status, statusText }, rateLimitKind: 'quota', rateLimitRetryable: false },
+    }),
+  };
+}
 
 type ParsedInteractionInput = {
   input: string | unknown[] | Record<string, unknown>;
@@ -1299,25 +1308,9 @@ export class GoogleInteractionsProvider implements ApiProvider {
 
     const { cached } = response;
     let { data } = response;
-    const paymentRequiredMetadata = buildPaymentRequiredMetadata(
-      response.status,
-      response.statusText,
-      data.error?.code,
-    );
-    if (data.error?.message) {
-      return {
-        error: `Gemini Interactions API error: ${data.error.message}`,
-        ...(paymentRequiredMetadata && { metadata: paymentRequiredMetadata }),
-      };
-    }
-    if (response.status && (response.status < 200 || response.status >= 300)) {
-      // Gateways and proxies can fail without a Google-shaped `error.message` body.
-      return {
-        error:
-          `Gemini Interactions API error: HTTP ${response.status} ${response.statusText}`.trim(),
-        raw: data,
-        ...(paymentRequiredMetadata && { metadata: paymentRequiredMetadata }),
-      };
+    const submitError = getInteractionError(response, 'submit');
+    if (submitError) {
+      return submitError;
     }
 
     const pollTimeoutMs = config.timeoutMs ?? getRequestTimeoutMs();
@@ -1345,25 +1338,9 @@ export class GoogleInteractionsProvider implements ApiProvider {
         return { error: `Gemini Interactions API polling error: ${String(err)}` };
       }
       pollCount++;
-      const pollPaymentRequiredMetadata = buildPaymentRequiredMetadata(
-        response.status,
-        response.statusText,
-        data.error?.code,
-      );
-      if (data.error?.message) {
-        return {
-          error: `Gemini Interactions API error: ${data.error.message}`,
-          raw: data,
-          ...(pollPaymentRequiredMetadata && { metadata: pollPaymentRequiredMetadata }),
-        };
-      }
-      if (response.status && (response.status < 200 || response.status >= 300)) {
-        return {
-          error:
-            `Gemini Interactions API polling error: HTTP ${response.status} ${response.statusText}`.trim(),
-          raw: data,
-          ...(pollPaymentRequiredMetadata && { metadata: pollPaymentRequiredMetadata }),
-        };
+      const pollError = getInteractionError(response, 'poll');
+      if (pollError) {
+        return pollError;
       }
     }
     signal?.throwIfAborted();

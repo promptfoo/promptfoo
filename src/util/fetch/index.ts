@@ -499,6 +499,7 @@ export function isRateLimited(response: Response): boolean {
   return (
     response.status === 429 ||
     (!response.ok &&
+      response.status !== 402 &&
       (response.headers.get('X-RateLimit-Remaining') === '0' ||
         response.headers.get('x-ratelimit-remaining-requests') === '0' ||
         response.headers.get('x-ratelimit-remaining-tokens') === '0'))

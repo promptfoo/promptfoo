@@ -1711,6 +1711,53 @@ describe('polling and cache policy', () => {
     },
   );
 
+  it.each(['submit', 'poll'])('stops on a 402 without throttling during %s', async (stage) => {
+    if (stage === 'poll') {
+      reply(pending);
+    }
+    const data = {
+      error: {
+        message: 'Your prepayment credits are depleted. Adding funds gives higher rate limits.',
+        code: 'payment_required',
+      },
+    };
+    http.mockImplementation(async () =>
+      Response.json(data, { status: 402, statusText: 'Payment Required' }),
+    );
+    vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
+    const registry = new RateLimitRegistry({ maxConcurrency: 4 });
+    try {
+      const wrapped = wrapProviderWithRateLimiting(provider('gemini-4-hydrogen'), registry);
+      const result = await wrapped.callApi('hello');
+      expect(result.error).toContain(data.error.message);
+      expect(result.metadata).toMatchObject({
+        http: { status: 402, statusText: 'Payment Required' },
+        rateLimitKind: 'quota',
+        rateLimitRetryable: false,
+      });
+      expect(result.raw).toEqual(stage === 'poll' ? data : undefined);
+      expect(isProviderResponseRateLimited(result, undefined)).toBe(false);
+      expect(http).toHaveBeenCalledTimes(stage === 'poll' ? 2 : 1);
+      expect(Object.values(registry.getMetrics())).toMatchObject([
+        { rateLimitHits: 0, retriedRequests: 0 },
+      ]);
+    } finally {
+      registry.dispose();
+    }
+  });
+
+  it.each([
+    [402, null],
+    [200, { error: { code: '402', message: 'Add credits for higher rate limits' } }],
+  ] as const)('preserves a billing denial from HTTP %i with body %j', async (status, data) => {
+    http.mockResolvedValueOnce(Response.json(data, { status }));
+    const result = await robot().callApi('move');
+    expect(result).toMatchObject({
+      error: expect.stringContaining(status === 402 ? 'HTTP 402' : 'Add credits'),
+      metadata: { http: { status }, rateLimitKind: 'quota', rateLimitRetryable: false },
+    });
+  });
+
   it('reports a failed interaction without saving its partial video', async () => {
     const data = { ...complete(output(video)), status: 'failed' };
     reply(data);
@@ -1886,51 +1933,5 @@ describe('video selection and authenticated downloads', () => {
     expect(error).toContain('Failed to store');
     expect(error).toContain(credentialFile('detected'));
     await expectNoAssets();
-  });
-
-  it('preserves HTTP 402 metadata on data.error responses so the scheduler fails fast', async () => {
-    const paymentError = () =>
-      Response.json(
-        {
-          error: {
-            message:
-              'Your prepayment credits are depleted. Adding funds can also move you to a higher tier with higher rate limits.',
-            code: 'payment_required',
-          },
-        },
-        { status: 402, statusText: 'Payment Required' },
-      );
-
-    http.mockImplementation(async () => paymentError());
-    vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
-    const registry = new RateLimitRegistry({ maxConcurrency: 4 });
-    try {
-      const wrapped = wrapProviderWithRateLimiting(provider('gemini-4-hydrogen'), registry);
-      const initialResult = await wrapped.callApi('hello');
-      expect(initialResult.error).toContain('Your prepayment credits are depleted');
-      expect(initialResult.metadata).toMatchObject({
-        http: { status: 402, statusText: 'Payment Required' },
-        rateLimitKind: 'quota',
-        rateLimitRetryable: false,
-      });
-      expect(isProviderResponseRateLimited(initialResult, undefined)).toBe(false);
-      expect(http).toHaveBeenCalledOnce();
-      expect(Object.values(registry.getMetrics())).toMatchObject([
-        { rateLimitHits: 0, retriedRequests: 0 },
-      ]);
-    } finally {
-      registry.dispose();
-    }
-
-    http.mockReset();
-    http.mockResolvedValueOnce(Response.json(pending)).mockResolvedValueOnce(paymentError());
-    const pollResult = await provider('gemini-4-hydrogen').callApi('hello');
-    expect(pollResult.error).toContain('Your prepayment credits are depleted');
-    expect(pollResult.metadata).toMatchObject({
-      http: { status: 402, statusText: 'Payment Required' },
-      rateLimitKind: 'quota',
-      rateLimitRetryable: false,
-    });
-    expect(isProviderResponseRateLimited(pollResult, undefined)).toBe(false);
   });
 });
