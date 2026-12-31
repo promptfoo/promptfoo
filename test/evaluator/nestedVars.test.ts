@@ -139,7 +139,7 @@ it.each([input, '{{ name }}'])(
   },
 );
 
-it('keeps trusted transform replacements independent of imported or runtime data in neighboring rows', async () => {
+it('only permits new transform sources on rows without imported or runtime inputs', async () => {
   const tests: TestCase[] = [
     { vars: { doc: { file: input } }, metadata: { __promptfoo: { varsFileKeys: ['doc'] } } },
     {
@@ -158,7 +158,7 @@ it('keeps trusted transform replacements independent of imported or runtime data
   const { results } = await record.toEvaluateSummary();
   expect(results.sort((a, b) => a.testIdx - b.testIdx).map((r) => r.response?.output)).toEqual([
     input,
-    'fixture body',
+    input,
     'fixture body',
     input,
   ]);
@@ -374,4 +374,105 @@ it('does not allow a prompt function to pass a register path to a tool loader', 
     registers: { saved: input },
   });
   expect(result.error).toContain('Move dynamic prompt config to static config');
+});
+
+it('keeps normalized imported paths and renamed copies inert after an input transform', async () => {
+  writeFileSync(path.join(dir, 'payload-extra.json'), JSON.stringify({ path: input + '\n' }));
+  writeFileSync(path.join(dir, 'vars-extra.yaml'), 'doc: file://payload-extra.json');
+  const test = await readTest({ vars: 'vars-extra.yaml' }, dir);
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{doc.path}}|{{copy}}|{{wrapped.path}}|{{authored}}')],
+    tests: [
+      {
+        ...test,
+        vars: { ...test.vars, authored: input },
+        options: {
+          transformVars:
+            '(vars.doc.path = vars.doc.path.trim(), {copy:vars.doc.path, wrapped:Object.assign(Object.create(vars.doc), {path:vars.doc.path})})',
+        },
+      },
+    ],
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results[0].response?.output).toBe([input, input, input, 'fixture body'].join('|'));
+});
+
+it('renders partial aliases again with updated strategy input', async () => {
+  const prompt = toPrompt('{{greeting}} / {{suffix}} / {{query}}');
+  const [result] = await runEval({
+    ...options,
+    prompt,
+    isRedteam: true,
+    testSuite: { providers: [], prompts: [], redteam: { injectVar: 'query' } },
+    test: {
+      vars: {
+        name: 'Ada',
+        greeting: '{{name}} / {{query | upper}}\n',
+        suffix: '{{name}} / {{tail | upper}}',
+        tail: 'end',
+        query: 'one',
+      },
+    },
+    provider: {
+      ...echo,
+      callApi: async (output, ctx) => {
+        const spread = { ...ctx?.vars, query: 'two' };
+        const serialized = JSON.parse(JSON.stringify(spread));
+        return {
+          output: [
+            output,
+            await renderPrompt(prompt, spread, undefined, echo, ['query']),
+            await renderPrompt(prompt, serialized, undefined, echo, ['query']),
+          ],
+        };
+      },
+    },
+  });
+  expect(result.response?.output).toEqual([
+    'Ada / ONE / Ada / END / one',
+    'Ada / TWO / Ada / END / two',
+    'Ada / TWO / Ada / END / two',
+  ]);
+});
+
+it('follows the same rows through a Python beforeAll reorder', async () => {
+  const hook = path.join(dir, 'reorder.py');
+  const other = path.join(dir, 'other.txt');
+  writeFileSync(other, 'another body');
+  writeFileSync(
+    hook,
+    'def beforeAll(context, metadata):\n    context["suite"]["tests"].reverse()\n    return context\n',
+  );
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{doc}}')],
+    extensions: ['file://' + hook + ':beforeAll'],
+    tests: [{ vars: { doc: input } }, { vars: { doc: 'file://' + other } }],
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results.sort((a, b) => a.testIdx - b.testIdx).map((row) => row.response?.output)).toEqual([
+    'another body',
+    'fixture body',
+  ]);
+  expect(JSON.stringify(results)).not.toContain('__promptfoo_row_');
+});
+
+it('does not grant a serialized replacement row access to the previous occupant’s file', async () => {
+  const hook = path.join(dir, 'replace.py');
+  writeFileSync(
+    hook,
+    'def beforeAll(context, metadata):\n    rows = context["suite"]["tests"]\n    rows[1]["vars"]["doc"] = rows[0]["vars"]["doc"]\n    rows.reverse()\n    return context\n',
+  );
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{doc}}')],
+    extensions: ['file://' + hook + ':beforeAll'],
+    tests: [{ vars: { doc: input } }, { vars: { doc: 'before' } }],
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results.sort((a, b) => a.testIdx - b.testIdx).map((row) => row.response?.output)).toEqual([
+    input,
+    'fixture body',
+  ]);
 });

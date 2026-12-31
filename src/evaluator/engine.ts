@@ -21,7 +21,6 @@ import {
   runExtensionHook,
   setLoadedKeys,
   snapshotHookInputs,
-  trackTransformInputs,
 } from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
 import { selectMaxScore } from '../matchers/comparison';
@@ -570,14 +569,28 @@ async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> 
     ]),
   ];
   const inputs = rows(testSuite);
-  const snapshots = inputs.map(snapshotHookInputs);
-  // Keep the original row if a hook reorders it. Serializing hooks return copies.
-  const byRow = new Map(inputs.map((row, index) => [row, snapshots[index]]));
-  const { suite } = await runExtensionHook(testSuite.extensions, 'beforeAll', { suite: testSuite });
-  rows(suite).forEach((row, index) => {
-    const markHookData = byRow.get(row) ?? snapshots[index] ?? snapshotHookInputs({});
-    markHookData(row);
-  });
+  // A JSON round trip loses object identity, and a hook can reorder the rows.
+  // Keep the reference outside vars and remove it before processing the results.
+  const marker = '__promptfoo_row_' + crypto.randomUUID();
+  const byRow = new Map(inputs.map((row) => [row, snapshotHookInputs(row)]));
+  const unknownRow = snapshotHookInputs({});
+  let suite = testSuite;
+  try {
+    inputs.forEach((row, index) => Reflect.set(row, marker, index));
+    ({ suite } = await runExtensionHook(testSuite.extensions, 'beforeAll', { suite: testSuite }));
+    for (const row of rows(suite)) {
+      const ref = Object.prototype.hasOwnProperty.call(row, marker)
+        ? Reflect.get(row, marker)
+        : undefined;
+      const original = Number.isInteger(ref) ? inputs[ref] : undefined;
+      const markHookData = byRow.get(row) ?? (original && byRow.get(original)) ?? unknownRow;
+      markHookData(row);
+    }
+  } finally {
+    for (const row of [...inputs, ...rows(suite)]) {
+      Reflect.deleteProperty(row, marker);
+    }
+  }
   if (seededMap) {
     // Hooks may mutate legacy map arrays. Only changed entries override instance filters;
     // untouched seeds must not merge duplicate providers or exclude newly added prompts.
@@ -1169,11 +1182,12 @@ async function applyInputTransform(
     return;
   }
 
-  const markCopiedData = trackTransformInputs(testCase);
   const literalVars = literalKeys(testCase);
+  const imported = loadedKeys(testCase);
+  const protectChanges = literalVars.length > 0 || imported.length > 0;
   // A transform can mutate its input, including nested objects shared with the assigned trial.
   // Keep the originals for comparison and leave the assignment intact.
-  const inputVars = literalVars?.length ? structuredClone(testCase.vars) : testCase.vars;
+  const inputVars = protectChanges ? structuredClone(testCase.vars) : testCase.vars;
   const transformedVars = await transform(
     inputTransform,
     inputVars,
@@ -1189,10 +1203,10 @@ async function applyInputTransform(
     'Transform function did not return a valid object',
   );
   const vars = { ...inputVars, ...transformedVars };
-  if (literalVars?.length) {
+  if (protectChanges) {
     // Arbitrary transforms can derive a value from any input. Only unchanged operator vars
     // may still be interpreted as files, scripts or templates, including on replay.
-    const names = new Set(literalVars);
+    const names = new Set(literalVars.length ? literalVars : imported);
     for (const [name, value] of Object.entries(vars)) {
       if (
         !Object.hasOwn(testCase.vars ?? {}, name) ||
@@ -1211,12 +1225,16 @@ async function applyInputTransform(
         names.add(name);
       }
     }
-    testCase.metadata = {
-      ...testCase.metadata,
-      __promptfoo: { ...testCase.metadata?.__promptfoo, literalVars: [...names] },
-    };
+    if (literalVars.length) {
+      testCase.metadata = {
+        ...testCase.metadata,
+        __promptfoo: { ...testCase.metadata?.__promptfoo, literalVars: [...names] },
+      };
+    } else {
+      // Keep imported list alternatives expandable without interpreting their values.
+      setLoadedKeys(testCase, [...names]);
+    }
   }
-  markCopiedData(vars);
   testCase.vars = vars;
 }
 
