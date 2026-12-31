@@ -32,6 +32,40 @@ it('requires string values for headers', () => {
 });
 
 describe('response handling', () => {
+  it.each(modes)(
+    'keeps the $mode response envelope outside debug mode',
+    async ({ mode, config }) => {
+      reply('plain', { headers: { 'x-id': 'initial' } });
+      const result = await call(provider(config));
+      expect(Object.hasOwn(result, 'raw')).toBe(mode === 'structured');
+      expect(result.metadata?.http?.headers?.['x-id']).toBe(
+        mode === 'structured' ? 'initial' : undefined,
+      );
+    },
+  );
+
+  it.each(modes)(
+    'preserves the $mode debug snapshot across session parsing',
+    async ({ mode, config }) => {
+      reply('plain', { headers: { 'x-id': 'initial' } });
+      const result = await call(
+        provider({
+          ...config,
+          sessionParser: async ({ headers }: { headers: Record<string, string> }) => {
+            headers['x-id'] = 'changed';
+            return 'session';
+          },
+        }),
+        'input',
+        debug,
+      );
+      expect(result.raw).toBe('plain');
+      expect(result.sessionId).toBe('session');
+      expect(result.metadata?.http?.headers?.['x-id']).toBe('initial');
+      expect(result.metadata?.headers?.['x-id']).toBe(mode === 'raw' ? 'initial' : undefined);
+    },
+  );
+
   it.each([
     { status: 400, statusText: 'Bad Request' },
     { status: 500, statusText: 'Server Error' },
