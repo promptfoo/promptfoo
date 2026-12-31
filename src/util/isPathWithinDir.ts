@@ -16,7 +16,7 @@ async function realPath(file: string): Promise<string> {
 export async function resolvePathWithinDir(
   filePath: string,
   dir: string,
-): Promise<string | undefined> {
+): Promise<{ root: string; requested: string; resolved: string } | undefined> {
   let root: string;
   try {
     root = await realPath(dir);
@@ -24,9 +24,15 @@ export async function resolvePathWithinDir(
     throw new Error(`Directory does not exist or is inaccessible: ${dir}`);
   }
 
-  // Let the filesystem resolve parent segments after symlinks.
-  const target = path.isAbsolute(filePath) ? filePath : `${root}${path.sep}${filePath}`;
-  let ancestor = target;
+  // Keep the caller's spelling for the write result. On POSIX a symlink
+  // followed by '..' must be traversed before interpreting that segment.
+  const requested =
+    process.platform === 'win32'
+      ? path.resolve(dir, filePath)
+      : path.isAbsolute(filePath)
+        ? filePath
+        : path.format({ dir: path.isAbsolute(dir) ? dir : root, base: filePath });
+  let ancestor = requested;
   try {
     // Find the nearest existing entry without following its final symlink.
     // realpath must succeed on that entry. A dangling link is never a new file.
@@ -48,12 +54,12 @@ export async function resolvePathWithinDir(
         ancestor = parts.dir;
       }
     }
-    const resolved = path.join(await realPath(ancestor), path.relative(ancestor, target));
-    const relative = path.relative(root, resolved);
-    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-      return undefined;
-    }
-    return resolved;
+    const resolved = path.join(await realPath(ancestor), path.relative(ancestor, requested));
+    // Compare canonical names at a directory boundary, including on case-sensitive volumes.
+    const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+    return resolved === root || resolved.startsWith(prefix)
+      ? { root, requested, resolved }
+      : undefined;
   } catch (error) {
     logger.warn('Path validation failed', { filePath, error });
     return undefined;
