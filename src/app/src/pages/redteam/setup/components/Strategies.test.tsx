@@ -1,6 +1,7 @@
 import { ToastProvider } from '@app/contexts/ToastContext';
 import { mockCallApiRoutes } from '@app/tests/apiMocks';
 import { renderWithProviders } from '@app/utils/testutils';
+import { ALL_STRATEGIES } from '@promptfoo/redteam/constants';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
@@ -148,10 +149,14 @@ it('groups advanced options by turn compatibility and resets only the chosen gro
 
 it('counts duplicate selections and resets disabled cards while preserving hidden Basic', async () => {
   const basic = { id: 'basic', config: { enabled: false } };
-  const { user } = setup({ strategies: [basic, ...Array(27).fill('base64'), 'gcg'] });
+  // Disabled Basic counts toward the available strategies, but not the selected ones.
+  const available = ALL_STRATEGIES.filter((id) => id !== 'default' && id !== 'multilingual');
+  const belowWarning = Math.ceil(available.length * 0.8) - 1;
+  const { user } = setup({
+    strategies: [basic, ...Array(belowWarning - 1).fill('base64'), 'gcg'],
+  });
   const warning = /Performance Warning: Too Many Strategies Selected/;
-  // The warning starts at 29 of 36 strategies. Disabled Basic is only in the denominator.
-  expect(advanced()).toHaveTextContent('28 selected');
+  expect(advanced()).toHaveTextContent(`${belowWarning} selected`);
   expect(screen.queryByText(warning)).not.toBeInTheDocument();
   await user.click(button('Meta Agent'));
   expect(screen.getByText(warning)).toBeVisible();
