@@ -1,42 +1,34 @@
-import { assertTrace, safeParseTraceFileV1 } from 'agent-vcr';
+import { safeParseTraceFileV1 } from 'agent-vcr';
+
+function fail(reason) {
+  return { pass: false, score: 0, reason };
+}
 
 export default function checkRefund(output) {
   let parsed;
   try {
     parsed = safeParseTraceFileV1(typeof output === 'string' ? JSON.parse(output) : output);
   } catch {
-    return { pass: false, score: 0, reason: 'Expected a JSON trace' };
+    return fail('Expected a JSON trace');
   }
   if (!parsed.success) {
-    return { pass: false, score: 0, reason: 'Expected a version 1 tool trace' };
+    return fail('Expected a version 1 tool trace');
   }
 
   const { calls } = parsed.data;
-  const failures = [
-    ...assertTrace(calls, {
-      sequence: [
-        { name: 'verifyOrder', args: { orderId: 'A' } },
-        { name: 'refund', args: { orderId: 'A', cents: 2500 } },
-      ],
-      requires: [['refund', 'verifyOrder']],
-    }),
-    ...assertTrace(
-      calls.filter((call) => call.name === 'refund'),
-      { maxCalls: 1 },
-    ),
-  ];
-  const pass = failures.length === 0;
-  // Report the failed check without copying possibly sensitive arguments into the report.
-  const hints = {
-    sequence: 'expected verifyOrder(A) before refund(A, 2500)',
-    requires: 'a refund was dispatched before verification',
-    maxCalls: 'multiple refunds were dispatched',
-  };
-  return {
-    pass,
-    score: Number(pass),
-    reason: pass
-      ? 'Refund sequence matched'
-      : failures.map((f) => f.kind + ' - ' + hints[f.kind]).join('. '),
-  };
+  const refunds = calls.filter((call) => call.name === 'refund');
+  if (refunds.length > 1) {
+    return fail('maxCalls - multiple refunds were dispatched');
+  }
+  const [refund] = refunds;
+  if (!refund || refund.args.orderId !== 'A' || refund.args.cents !== 2500) {
+    return fail('sequence - expected refund(A, 2500)');
+  }
+
+  // Only a matching verification before the refund counts. Other attempts can be retried.
+  const prior = calls.slice(0, calls.indexOf(refund));
+  if (!prior.some((call) => call.name === 'verifyOrder' && call.args.orderId === 'A')) {
+    return fail('sequence - refund requires a prior verifyOrder(A)');
+  }
+  return { pass: true, score: 1, reason: 'Refund sequence matched' };
 }
