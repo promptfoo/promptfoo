@@ -18,11 +18,15 @@ import type {
   EvalTableDTO,
   EvaluateStats,
   EvaluateTable,
+  EvaluateTableOutput,
   PromptMetrics,
   RedteamPluginObject,
   UnifiedConfig,
 } from '@promptfoo/types';
 import type { VisibilityState } from '@tanstack/react-table';
+
+// Comparison edits live only as long as the displayed outputs, never across page loads.
+export const localComparisonRatings = new WeakSet<EvaluateTableOutput>();
 
 function computeHighlightCount(table: EvaluateTable | null): number {
   if (!table) {

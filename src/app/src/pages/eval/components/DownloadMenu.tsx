@@ -12,7 +12,11 @@ import { CheckCircle, Copy, Download } from 'lucide-react';
 import { DownloadFormat, downloadBlob, useDownloadEval } from '../../../hooks/useDownloadEval';
 import { useToast } from '../../../hooks/useToast';
 import { toPortableConfig } from '../../../utils/portableConfig';
-import { useResultsViewSettingsStore, useTableStore as useResultsViewStore } from './store';
+import {
+  localComparisonRatings,
+  useResultsViewSettingsStore,
+  useTableStore as useResultsViewStore,
+} from './store';
 import type { EvaluateTable, EvaluateTableRow, UnifiedConfig } from '@promptfoo/types';
 
 interface DownloadMenuItemProps {
@@ -185,7 +189,26 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
-      save(await response.json());
+      const fullTable: EvaluateTable = await response.json();
+      const edits = new Map(
+        table.body
+          .flatMap((row) => row.outputs)
+          .filter((output) => localComparisonRatings.has(output))
+          .map((output) => [output.id, output]),
+      );
+      if (edits.size) {
+        for (const row of fullTable.body) {
+          for (const output of row.outputs) {
+            const edit = output && edits.get(output.id);
+            if (edit) {
+              output.pass = edit.pass;
+              output.score = edit.score;
+              output.gradingResult = edit.gradingResult;
+            }
+          }
+        }
+      }
+      save(fullTable);
     } catch (error) {
       showToast(
         `Failed to export results: ${error instanceof Error ? error.message : error}`,

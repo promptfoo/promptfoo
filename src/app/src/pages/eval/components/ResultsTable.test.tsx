@@ -5,13 +5,16 @@ import { ToastProvider } from '@app/contexts/ToastContext';
 import useApiConfig from '@app/stores/apiConfig';
 import { deferred } from '@app/tests/apiMocks';
 import { mockBrowserProperty } from '@app/tests/browserMocks';
+import { captureDownloads } from '@app/tests/downloads';
 import { renderWithProviders } from '@app/utils/testutils';
 import { FILE_METADATA_KEY } from '@promptfoo/providers/constants';
 import { EVAL_TABLE_MAX_PAGE_SIZE } from '@promptfoo/types/evalConstants';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import * as yaml from 'js-yaml';
 import { BrowserRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DownloadDialog } from './DownloadMenu';
 import ResultsTable from './ResultsTable';
 import { useResultsViewSettingsStore as settings, useTableStore as store } from './store';
 import type {
@@ -782,9 +785,9 @@ describe('local and persisted grades', () => {
   });
 
   it('can annotate and rate a result in comparison mode without writing to either evaluation', async () => {
-    settings.setState({ inComparisonMode: true });
+    settings.setState({ inComparisonMode: true, comparisonEvalIds: ['other'] });
     const text = 'First line\n\tIndented   answer';
-    renderTable({ head, body: [{ ...row, outputs: [{ ...output, text }] }] });
+    const view = renderTable({ head, body: [{ ...row, outputs: [{ ...output, text }] }] });
     await userEvent.click(button('Edit comment'));
     const context = within(screen.getByRole('dialog')).getByText('First line Indented answer');
     expect(context.textContent).toBe(text);
@@ -798,6 +801,22 @@ describe('local and persisted grades', () => {
       { pass: false, score: 0, reason: manual, comment: 'Compare', assertion: human },
     ]);
     expect(writes()).toEqual([]);
+
+    // The full export has another page first and still contains the original, passing verdict.
+    view.unmount();
+    const files = captureDownloads();
+    const other = { ...row, testIdx: 1, outputs: [{ ...output, id: 'other' }] };
+    request.mockResolvedValueOnce(Response.json({ head, body: [other, row] }));
+    renderWithProviders(
+      <ToastProvider>
+        <DownloadDialog open onClose={() => {}} />
+      </ToastProvider>,
+    );
+    await userEvent.click(button('Human Eval YAML'));
+    expect(yaml.load(await files[0].blob!.text())).toMatchObject([
+      { assert: [{ value: 'JSON.parse(output).pass' }] },
+      { vars: { comment: 'Compare' }, assert: [{ value: '!JSON.parse(output).pass' }] },
+    ]);
   });
 });
 

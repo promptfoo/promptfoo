@@ -57,7 +57,12 @@ import EvalOutputPromptDialog from './EvalOutputPromptDialog';
 import { useFilterMode } from './FilterModeProvider';
 import { ProviderDisplay } from './ProviderDisplay';
 import { type ProviderDef } from './providerConfig';
-import { isFilterApplied, useResultsViewSettingsStore, useTableStore } from './store';
+import {
+  isFilterApplied,
+  localComparisonRatings,
+  useResultsViewSettingsStore,
+  useTableStore,
+} from './store';
 import TruncatedText from './TruncatedText';
 import { useHeaderCollapse } from './useHeaderCollapse';
 import VariableMarkdownCell from './VariableMarkdownCell';
@@ -1708,6 +1713,7 @@ function ResultsTable({
 
       setTable(newTable);
       if (inComparisonMode) {
+        localComparisonRatings.add(newTable.body[rowIndex].outputs[promptIndex]);
         showToast('Ratings are not saved in comparison mode', 'warning');
       } else {
         try {
