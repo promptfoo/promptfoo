@@ -45,7 +45,7 @@ function hasCredentialName(key: string) {
     isSecretEnvVarName(normalized) ||
     (words !== normalized && isSecretEnvVarName(words)) ||
     // Fused names like CLIENTKEY and tenantCookie have no word separator.
-    /(?:key|cookie)(?:_|$)/i.test(words) ||
+    /(?:key|cookie)s?(?:_|$)/i.test(words) ||
     // Custom X- headers can carry opaque credentials under arbitrary names.
     /^x_|jwt|authentication|authorization|signature|signed_?metadata/i.test(normalized)
   );

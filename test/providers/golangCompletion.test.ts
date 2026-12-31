@@ -327,6 +327,8 @@ describe('GolangProvider', () => {
       { clientKey: 'q'.repeat(32) },
       { config: { OAuthClientKey: 'opaque' } },
       { CLIENTKEY: 'opaque' },
+      { apiKeys: 'opaque' },
+      { clientKeys: 'opaque' },
       { apiKey2: 'opaque' },
       { '3rdPartyApiKey': 'opaque' },
       { tenantCookie: 'opaque' },
@@ -381,7 +383,14 @@ describe('GolangProvider', () => {
       );
       expect(execute.mock.lastCall?.[2].env?.OPENAI_API_KEY).toBe(account);
     }
-    for (const key of ['clientKey', 'CLIENTKEY', 'apiKey2', 'tenantCookie']) {
+    for (const key of [
+      'clientKey',
+      'CLIENTKEY',
+      'apiKey2',
+      'API_KEYS',
+      'CLIENTKEYS',
+      'tenantCookie',
+    ]) {
       await cliState.withEnvFileOverrides({ [key]: 'q'.repeat(32) }, () =>
         provider.callApi('hello'),
       );
