@@ -532,6 +532,30 @@ describe('structured test files', () => {
     );
   });
 
+  it('expands imported string choices without interpreting their contents as sources', async () => {
+    await runDbMigrations();
+    const marker = 'file://' + write('marker.txt', 'private');
+    const choices = ['French', 'German', marker, '{{ secret }}'];
+    write('languages.json', JSON.stringify(choices));
+    write('vars.yaml', 'language: file://languages.json');
+    const test = await readTest({ vars: 'vars.yaml' }, base);
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ language }}')],
+      defaultTest: { vars: { secret: 'private' } },
+      tests: [
+        test,
+        { ...test, options: { disableVarExpansion: true } },
+        { vars: { language: choices }, metadata: { __promptfoo: { literalVars: ['language'] } } },
+      ],
+    });
+    expect((await record.toEvaluateSummary()).results.map((row) => row.response?.output)).toEqual([
+      ...choices,
+      choices.join(','),
+      choices.join(','),
+    ]);
+  });
+
   it('keeps a normalized path in imported data literal', async () => {
     await runDbMigrations();
     const marker = 'file://' + write('marker.txt', 'private');

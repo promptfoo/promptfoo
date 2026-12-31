@@ -140,6 +140,40 @@ it.each(['beforeAll', 'beforeEach'])(
   },
 );
 
+it('isolates beforeEach writes across prompts and repeats, including nested defaults', async () => {
+  const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
+  vi.spyOn(esm, 'importModule').mockResolvedValue({
+    beforeEach: ({ test }: { test: { vars: Record<string, Record<string, unknown>> } }) => {
+      test.vars.copy = { ...test.vars.payload };
+      test.vars.shared.child = { ...test.vars.payload };
+      return { test };
+    },
+  });
+  const record = await evaluateSuite(
+    {
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: ['A', 'B'].map((prefix) => ({
+        raw: prefix + ' {{ copy.ref }} | {{ shared.child.ref }}',
+        label: prefix,
+      })),
+      extensions: ['file://extension.js:beforeEach'],
+      defaultTest: { vars: { shared: {} } },
+      tests: [
+        {
+          metadata: { __promptfoo: { remote: true } },
+          vars: { payload: { ref: file } },
+          options: { repeat: 2 },
+        },
+      ],
+    },
+    { maxConcurrency: 1 },
+  );
+  const { results } = await record.toEvaluateSummary();
+  expect(results.map((row) => row.response?.output)).toEqual(
+    ['A', 'B', 'A', 'B'].map((prefix) => prefix + ' ' + file + ' | ' + file),
+  );
+});
+
 it.each([{ remote: true }, { replayedVars: true }])(
   'protects an external row added by beforeAll to a local suite (%o)',
   async (origin) => {
