@@ -1,29 +1,22 @@
 import {
   CLAUDE_REGIONAL_ENDPOINT_PREMIUM,
   calculateCacheInputCost,
-  isClaudeFableOrMythos5Model,
+  hasClaudeBedrockInvokePricing,
   isClaudeHaiku55Model,
-  isClaudeOpus5Model,
-  isClaudeOpus55Model,
   isClaudeRegionalPremiumModel,
-  isClaudeSonnet5Model,
-  isClaudeSonnet55Model,
 } from '../anthropic/util';
-import { calculateOpenAIUsageCost } from '../openai/billing';
-import { getBedrockGovCloudTextRates } from './openaiGovCloudPricing';
-import { isBedrockErgoProfile } from './routing';
+import {
+  calculateOpenAIUsageCost,
+  getBedrockBillingEndpoint,
+  getBedrockGptInferenceProfile,
+} from '../openai/billing';
+import { getBedrockGlmProfile, isBedrockErgoProfile } from './routing';
+import { STANDARD_RUNTIME_RATES } from './runtimeTokenRates';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
 export function getBedrockRuntimeBillingRegion(region: string, endpoint?: string): string {
-  if (!endpoint) {
-    return region;
-  }
-  const hostname = URL.parse(endpoint)?.hostname.replace(/\.+$/, '');
-  return (
-    /^(?:[a-z0-9-]+\.)?bedrock-runtime(?:-fips)?\.([a-z0-9-]+)(?:\.vpce)?\.(?:api\.aws|amazonaws\.com(?:\.cn)?)$/.exec(
-      hostname ?? '',
-    )?.[1] ?? region
-  );
+  const host = endpoint ? getBedrockBillingEndpoint(URL.parse(endpoint)?.hostname) : null;
+  return host?.service === 'runtime' ? host.region : region;
 }
 
 export type BedrockServiceTier = {
@@ -73,6 +66,9 @@ const BEDROCK_PRICING: Record<string, BedrockPricing> = {
   'anthropic.claude-fable-5-1': { input: 10, output: 50 },
   'anthropic.claude-mythos-5-1': { input: 10, output: 50 },
   'anthropic.claude-fable-5': { input: 10, output: 50 },
+  // AmazonBedrockFoundationModels Standard Global rates (2026-12-21).
+  'anthropic.claude-opus-5-6': { input: 4, output: 20 },
+  'anthropic.claude-sonnet-5-6': { input: 2, output: 10 },
   // Claude Opus 5.5. Must precede Opus 5: lookup is first-match `includes()`, and
   // `anthropic.claude-opus-5-5` contains `anthropic.claude-opus-5`. Cache reads bill at
   // 0.05x input ($0.20) per the AWS price list (see calculateCacheInputCost).
@@ -152,7 +148,7 @@ const BEDROCK_PRICING: Record<string, BedrockPricing> = {
   // Mistral
   'mistral.mistral-7b': { input: 0.15, output: 0.2 },
   'mistral.mixtral-8x7b': { input: 0.45, output: 0.7 },
-  'mistral.mistral-large': { input: 4, output: 12 },
+  'mistral.mistral-large-24': { input: 4, output: 12 },
   'mistral.mistral-small': { input: 1, output: 3 },
   'mistral.pixtral-large': { input: 2, output: 6 },
   // AI21 Jamba
@@ -335,6 +331,8 @@ const EU_SOUTH_1_AND_EU_WEST_1_PRICING: Record<string, BedrockPricing> = {
 const US_GOV_PRICING: Record<string, BedrockPricing> = {
   // AWS publishes GovCloud rates directly; do not apply the commercial regional premium again.
   'anthropic.claude-opus-4-8': { input: 6, output: 30 },
+  'anthropic.claude-opus-5-6': { input: 4.8, output: 24 },
+  'anthropic.claude-sonnet-5-6': { input: 2.4, output: 12 },
   'anthropic.claude-opus-5-5': { input: 4.8, output: 24 },
   'anthropic.claude-opus-5': { input: 6, output: 30 },
   'anthropic.claude-sonnet-5-5': { input: 2.4, output: 12 },
@@ -344,6 +342,10 @@ const US_GOV_PRICING: Record<string, BedrockPricing> = {
     output: 0.6,
     longContext: { threshold: 100_000, input: 0.6, output: 3 },
   },
+  'anthropic.claude-fable-5-1': { input: 12, output: 60 },
+  'anthropic.claude-fable-5-2': { input: 9.6, output: 48 },
+  'anthropic.claude-mythos-5-2': { input: 9.6, output: 48 },
+  'anthropic.claude-sonnet-4-5-20250929-v1:0': { input: 3.6, output: 18 },
   'nemotron-nano-12b-v2': { input: 0.24, output: 0.72 },
   'nemotron-nano-3-30b': { input: 0.072, output: 0.288 },
   'nemotron-nano': { input: 0.072, output: 0.276 },
@@ -443,9 +445,8 @@ export function getBedrockPricing(
   normalizedModelId: string,
   region?: string,
 ): BedrockPricing | undefined {
-  // GLM 5.3 has profile-specific rates in calculateBedrockCost. Never inherit
-  // GLM 5's substring match for a bare or otherwise unsupported model ID.
-  if (normalizedModelId.includes('zai.glm-5.3')) {
+  // New versions and variants must never inherit the base GLM 5 substring rate.
+  if (normalizedModelId.includes('zai.glm-5') && !normalizedModelId.endsWith('zai.glm-5')) {
     return undefined;
   }
   if (normalizedModelId.includes('openai.gpt-oss-') && region) {
@@ -518,6 +519,21 @@ export function isBedrockGrokRuntimeProfile(modelId: string): boolean {
   return /(?:^|:inference-profile\/)(?:us|global)\.xai\.grok-4\.[67]$/.test(modelId.toLowerCase());
 }
 
+// GLM 5.4 Geo CRIS is limited to US source regions. Canada requires Global CRIS.
+// https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-zai-glm-5-4.html
+function supportsGlm54Source(scope: string, region: string): boolean {
+  if (/^us-(?:east|west)-[12]$/.test(region)) {
+    return true;
+  }
+  return (
+    scope === 'global' &&
+    (/^ca-(?:central|west)-1$/.test(region) ||
+      /^eu-(?:central-[12]|north-1|south-[12]|west-[123])$/.test(region) ||
+      /^ap-(?:east-2|northeast-[123]|south-[12]|southeast-[1-7])$/.test(region) ||
+      ['af-south-1', 'il-central-1', 'mx-central-1', 'sa-east-1'].includes(region))
+  );
+}
+
 /**
  * Calculate cost based on model and token usage
  */
@@ -531,44 +547,36 @@ export function calculateBedrockCost(
   serviceTier?: BedrockServiceTier,
   cacheWrite1hTokens = 0,
 ): number | undefined {
-  if (promptTokens === undefined || completionTokens === undefined) {
+  if (promptTokens === undefined || completionTokens === undefined || promptTokens < 0) {
     return undefined;
   }
   // Reserved throughput is billed as fixed monthly capacity per reserved TPM, not per token.
   // The token-only response shape cannot represent that contract without inventing a rate.
-  if (serviceTier?.type === 'reserved') {
+  if (serviceTier && !['default', 'priority', 'flex'].includes(serviceTier.type)) {
     return undefined;
   }
 
   const normalizedModelId = modelId.toLowerCase();
-  // Every GPT-6 system profile goes to the shared Runtime billing table, which owns the
-  // list of priced variants and returns no cost for the others.
-  const gptProfile =
-    /^(?:arn:aws:bedrock:([a-z0-9-]+):\d{12}:inference-profile\/)?(us|global)\.openai\.(gpt-6(?:\.\d+)?-[a-z]+)$/.exec(
-      normalizedModelId,
-    );
+  // Regional profile rate cards require integral counts and have no one-hour write rate.
+  const inputTokens = promptTokens + cacheReadTokens + cacheWriteTokens;
+  const validProfileUsage =
+    cacheWrite1hTokens === 0 &&
+    [
+      inputTokens + completionTokens,
+      promptTokens,
+      completionTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+    ].every((count) => Number.isSafeInteger(count) && count >= 0);
+  const gptProfile = getBedrockGptInferenceProfile(normalizedModelId, region);
   if (gptProfile) {
-    const [, arnRegion, profile, model] = gptProfile;
-    const sourceRegion = region ?? arnRegion;
-    const sourceRegionPattern =
-      profile === 'us'
-        ? /^(?:us-(?:east|west)-[12]|ca-(?:central|west)-1)$/
-        : /^(?:af|ap|ca|eu|il|me|mx|sa|us)-[a-z]+-\d+$/;
-    const inputTokens = promptTokens + cacheReadTokens + cacheWriteTokens;
-    if (
-      (arnRegion && region && arnRegion !== region) ||
-      !sourceRegionPattern.test(sourceRegion ?? '') ||
-      [inputTokens, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
-        (count) => !Number.isSafeInteger(count) || count < 0,
-      ) ||
-      cacheWrite1hTokens !== 0
-    ) {
+    if (!validProfileUsage) {
       return undefined;
     }
     // Converse reports uncached input separately. The shared AWS Runtime billing path
     // expects total input, with the cache meters identified inside that total.
     return calculateOpenAIUsageCost(
-      model,
+      gptProfile.model,
       {},
       {
         input_tokens: inputTokens,
@@ -580,33 +588,10 @@ export function calculateBedrockCost(
       },
       {
         provider: 'bedrock',
-        region: sourceRegion,
-        bedrockProfile: profile,
+        region: gptProfile.region,
+        bedrockProfile: gptProfile.scope,
         serviceTier: serviceTier?.type,
       },
-    );
-  }
-  const govCloudProfile =
-    /^(?:arn:aws-us-gov:bedrock:us-gov-(?:east|west)-1:\d{12}:inference-profile\/)?us-gov\.openai\.(gpt-5\.6-(?:terra|luna))$/.exec(
-      normalizedModelId,
-    );
-  if (govCloudProfile) {
-    if (
-      (region && !/^us-gov-(?:east|west)-1$/.test(region)) ||
-      (serviceTier?.type && serviceTier.type !== 'default') ||
-      cacheWrite1hTokens > 0
-    ) {
-      return undefined;
-    }
-    const rates = getBedrockGovCloudTextRates(
-      govCloudProfile[1],
-      promptTokens + cacheReadTokens + cacheWriteTokens,
-    )!;
-    return (
-      promptTokens * rates.input +
-      cacheReadTokens * rates.cachedInput +
-      cacheWriteTokens * rates.cacheWriteInput +
-      completionTokens * rates.output
     );
   }
   const isGlobalEndpoint =
@@ -619,24 +604,25 @@ export function calculateBedrockCost(
   const profileCost = (
     rates: { input: number; output: number; read: number; write: number },
     multiplier = geographicMultiplier * serviceTierMultiplier,
-  ) =>
-    ((promptTokens * rates.input +
-      completionTokens * rates.output +
-      cacheReadTokens * rates.read +
-      cacheWriteTokens * rates.write) /
-      1_000_000) *
-    multiplier;
+  ) => {
+    if (!validProfileUsage) {
+      return undefined;
+    }
+    return (
+      ((promptTokens * rates.input +
+        completionTokens * rates.output +
+        cacheReadTokens * rates.read +
+        cacheWriteTokens * rates.write) /
+        1_000_000) *
+      multiplier
+    );
+  };
 
+  const grokRates = { input: 2, output: 6, read: 0.5, write: 0 };
   if (isBedrockErgoProfile(normalizedModelId)) {
     // Standard and Flex have the same rates, including 30-minute cache writes.
     // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
-    if (
-      (serviceTier && serviceTier.type !== 'default' && serviceTier.type !== 'flex') ||
-      cacheWrite1hTokens !== 0 ||
-      [promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens].some(
-        (count) => !Number.isSafeInteger(count) || count < 0,
-      )
-    ) {
+    if (serviceTier && serviceTier.type !== 'default' && serviceTier.type !== 'flex') {
       return undefined;
     }
     return profileCost({ input: 1, output: 3, read: 0.03, write: 1.25 }, geographicMultiplier);
@@ -654,10 +640,7 @@ export function calculateBedrockCost(
     if (govCloud && isGlobalEndpoint) {
       return undefined;
     }
-    return profileCost(
-      { input: 2, output: 6, read: 0.5, write: 0 },
-      (govCloud ? 1.32 : geographicMultiplier) * serviceTierMultiplier,
-    );
+    return profileCost(grokRates, (govCloud ? 1.32 : geographicMultiplier) * serviceTierMultiplier);
   }
   const kimi3 = /(?:^|:inference-profile\/)(us|in|global)\.moonshotai\.kimi-k3$/.exec(
     normalizedModelId,
@@ -669,7 +652,18 @@ export function calculateBedrockCost(
     }
     return profileCost({ input: 3, output: 15, read: 0.3, write: 3.75 });
   }
-  if (/(?:^|:inference-profile\/)(us|global)\.zai\.glm-5\.3$/.test(normalizedModelId)) {
+  const glm = getBedrockGlmProfile(normalizedModelId);
+  if (glm?.version === '5.4') {
+    const source = region ?? glm.region;
+    if (
+      (glm.region && glm.region !== source) ||
+      (source && !supportsGlm54Source(glm.scope, source))
+    ) {
+      return undefined;
+    }
+    return profileCost({ input: 1.4, output: 4.4, read: 0.26, write: 1.75 });
+  }
+  if (glm?.version === '5.3') {
     return profileCost({ input: 1.68, output: 5.28, read: 0.312, write: 2.1 });
   }
   if (isBedrockGrokRuntimeProfile(normalizedModelId)) {
@@ -678,10 +672,24 @@ export function calculateBedrockCost(
     if ((serviceTier?.type && serviceTier.type !== 'default') || cacheWriteTokens > 0) {
       return undefined;
     }
-    const [input, output, cachedInput] = isGlobalEndpoint ? [2, 6, 0.5] : [2.2, 6.6, 0.55];
-    return (
-      (promptTokens * input + cacheReadTokens * cachedInput + completionTokens * output) / 1_000_000
-    );
+    return profileCost(grokRates);
+  }
+  // These rates apply only to direct Runtime calls. Keep the Mantle lookup
+  // independent and never fall back to a legacy family or another region.
+  const regionalRates = STANDARD_RUNTIME_RATES.get(normalizedModelId);
+  if (regionalRates) {
+    const rate = regionalRates.find(([regions]) => regions.includes(region ?? ''));
+    if (
+      !rate ||
+      (serviceTier && serviceTier.type !== 'default') ||
+      cacheReadTokens !== 0 ||
+      cacheWriteTokens !== 0 ||
+      !validProfileUsage
+    ) {
+      return undefined;
+    }
+    const [, input, output] = rate;
+    return (promptTokens * input + completionTokens * output) / 1_000_000;
   }
   const pricing = getBedrockPricing(normalizedModelId, region);
   if (!pricing) {
@@ -722,14 +730,8 @@ export function calculateBedrockCost(
 /**
  * Calculate InvokeModel cost only for models whose Runtime rates are verified here.
  *
- * The broader table preserves existing Converse cost coverage, but several legacy entries are
- * stale or refer to different variants. Before this shared calculator existed, InvokeModel only
- * reported Claude 5 cost. Keep that fail-closed behavior for legacy Runtime models instead of
- * emitting a plausible but incorrect cost.
- *
- * Claude 5 models (Fable 5, Mythos 5, Opus 5, Opus 5.5, Sonnet 5, and Sonnet 5.5) have verified Runtime rates, so they
- * report cost on the default `bedrock:` InvokeModel path — without this, `bedrock:anthropic.claude-opus-5`
- * reports token usage but `cost: 0`. Legacy Claude (e.g. Sonnet/Opus 4.x) stays fail-closed.
+ * Some legacy Converse rates do not apply to InvokeModel, so only use the table
+ * for explicitly supported models.
  */
 export function calculateBedrockInvokeModelCost(
   modelId: string,
@@ -742,9 +744,6 @@ export function calculateBedrockInvokeModelCost(
   serviceTier?: BedrockServiceTier,
 ): number | undefined {
   const normalizedModelId = modelId.toLowerCase();
-  if (serviceTier && !['default', 'priority', 'flex'].includes(serviceTier.type)) {
-    return undefined;
-  }
   // These new models expose OpenAI cache counters on InvokeModel. Until those
   // counters are normalized here, do not reuse the Converse cost calculation.
   if (
@@ -754,14 +753,10 @@ export function calculateBedrockInvokeModelCost(
     return undefined;
   }
   if (
+    !STANDARD_RUNTIME_RATES.has(normalizedModelId) &&
     !isBedrockErgoProfile(normalizedModelId) &&
     !isBedrockGrokRuntimeProfile(normalizedModelId) &&
-    !isClaudeFableOrMythos5Model(normalizedModelId) &&
-    !isClaudeHaiku55Model(normalizedModelId) &&
-    !isClaudeOpus5Model(normalizedModelId) &&
-    !isClaudeOpus55Model(normalizedModelId) &&
-    !isClaudeSonnet55Model(normalizedModelId) &&
-    !isClaudeSonnet5Model(normalizedModelId) &&
+    !hasClaudeBedrockInvokePricing(normalizedModelId) &&
     !BEDROCK_INVOKE_PRICING_MODEL_PREFIXES.some((prefix) => normalizedModelId.includes(prefix))
   ) {
     return undefined;

@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Online agent reply checks
+# `promptfoo online watch` grades each captured reply with `defaultTest`. The prompt and the
+# provider are here because every Promptfoo config has them; the worker uses neither.
+prompts:
+  - '{{input}}'
+providers:
+  - echo
+defaultTest:
+  assert:
+    - type: javascript
+      value: output.trim().length > 0
+      metric: NonEmptyReply

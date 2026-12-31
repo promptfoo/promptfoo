@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 
 import { DataTable } from '@app/components/data-table/data-table';
 import { Button } from '@app/components/ui/button';
@@ -23,341 +23,157 @@ import { callApi } from '@app/utils/api';
 import { makeDefaultPolicyName, makeInlinePolicyId } from '@promptfoo/redteam/plugins/policy/utils';
 import { Pencil, Plus, Trash2, Upload } from 'lucide-react';
 import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
+import { readPluginCsv } from '../../utils/plugins';
 import { TestCaseGenerateButton } from '../TestCaseDialog';
 import { useTestCaseGeneration } from '../TestCaseGenerationProvider';
 import { PolicySuggestionsSidebar } from './PolicySuggestionsSidebar';
-import type { PolicyObject } from '@promptfoo/redteam/types';
-import type { ColumnDef, RowSelectionState } from '@tanstack/react-table';
+import type { PolicyObject, RedteamPluginObject } from '@promptfoo/redteam/types';
+import type { ColumnDef } from '@tanstack/react-table';
+
+import type { Config } from '../../types';
 
 type PolicyRow = {
-  id: string;
+  plugin: RedteamPluginObject;
   name: string;
   policyText: string;
 };
 
 type PolicyDialogState = {
   open: boolean;
-  mode: 'create' | 'edit';
   editingPolicy: PolicyRow | null;
-  formData: {
-    name: string;
-    policyText: string;
-  };
-  errors: {
-    name?: string;
-    policyText?: string;
-  };
+  name: string;
+  policyText: string;
+  duplicate: boolean;
 };
+
+const emptyPolicyDialog: PolicyDialogState = {
+  open: false,
+  editingPolicy: null,
+  name: '',
+  policyText: '',
+  duplicate: false,
+};
+
+function policyToSave({ name, policyText }: PolicyDialogState) {
+  const trimmedName = name.trim();
+  if (!trimmedName) {
+    return null;
+  }
+  const text = policyText.trim();
+  return text ? { text, name: trimmedName } : null;
+}
 
 export const CustomPoliciesSection = () => {
   const { config, updateConfig } = useRedTeamConfig();
   const toast = useToast();
   const { recordEvent } = useTelemetry();
-  const [generatingPolicyId, setGeneratingPolicyId] = useState<string | null>(null);
+  const [generating, setGenerating] = useState<RedteamPluginObject | null>(null);
   const [isUploadingCsv, setIsUploadingCsv] = useState(false);
   const [isGeneratingPolicies, setIsGeneratingPolicies] = useState(false);
   const [suggestedPolicies, setSuggestedPolicies] = useState<PolicyObject[]>([]);
-  const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
+  const [selected, setSelected] = useState(new Set<RedteamPluginObject>());
   const isGeneratingPoliciesRef = useRef(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
-  // Policy dialog state
-  const [policyDialog, setPolicyDialog] = useState<PolicyDialogState>({
-    open: false,
-    mode: 'create',
-    editingPolicy: null,
-    formData: {
-      name: '',
-      policyText: '',
-    },
-    errors: {},
-  });
+  const [policyDialog, setPolicyDialog] = useState(emptyPolicyDialog);
 
   const {
     data: { status: apiHealthStatus },
   } = useApiHealth();
 
   // For policy generation, we'll try regardless of Cloud status since it can work with local servers
-  const canGeneratePolicies = Boolean(config.applicationDefinition?.purpose);
+  const showSuggestionsSidebar = Boolean(config.applicationDefinition?.purpose);
 
   // Test case generation state - now from context
   const { generateTestCase, isGenerating: generatingTestCase } = useTestCaseGeneration();
 
-  // Track custom names for policies (by policy ID)
-  const [policyNames, setPolicyNames] = useState<Record<string, string>>({});
-
-  // Get policy plugins from config - memoized to prevent infinite re-renders
-  const policyPlugins = useMemo(
+  // Track the exact plugin, even when imported policies share text or IDs.
+  const rows = useMemo(
     () =>
-      config.plugins.filter((p) => typeof p === 'object' && p.id === 'policy') as Array<{
-        id: string;
-        config: { policy: string | { id: string; text: string; name?: string } };
-      }>,
+      config.plugins
+        .filter((p): p is RedteamPluginObject => typeof p === 'object' && p.id === 'policy')
+        .map((plugin, index) => {
+          const policy = plugin.config?.policy;
+          return {
+            plugin,
+            name: (typeof policy === 'object' && policy?.name) || makeDefaultPolicyName(index),
+            policyText: typeof policy === 'string' ? policy : (policy?.text ?? ''),
+          };
+        }),
     [config.plugins],
   );
 
-  // Convert policies to rows for the data grid
-  const [rows, setRows] = useState<PolicyRow[]>([]);
-
-  React.useEffect(() => {
-    let cancelled = false;
-
-    async function buildRows() {
-      try {
-        if (policyPlugins.length === 0) {
-          if (!cancelled) {
-            setRows([]);
-          }
-          return;
-        }
-
-        const result: PolicyRow[] = [];
-        for (let index = 0; index < policyPlugins.length; index++) {
-          const p = policyPlugins[index];
-          // Handle both string and PolicyObject formats
-          let policyText: string;
-          let policyId: string;
-          let policyName: string;
-
-          if (typeof p.config.policy === 'string') {
-            policyText = p.config.policy;
-            policyId = await makeInlinePolicyId(policyText);
-            policyName = makeDefaultPolicyName(index);
-          } else {
-            policyText = p.config.policy.text;
-            policyId = p.config.policy.id;
-            policyName =
-              p.config.policy.name || policyNames[policyId] || makeDefaultPolicyName(index);
-          }
-
-          result.push({
-            id: policyId,
-            name: policyName,
-            policyText: policyText,
-          });
-        }
-
-        if (!cancelled) {
-          setRows(result);
-        }
-      } catch (error) {
-        console.error('Error building policy rows:', error);
-        if (!cancelled) {
-          setRows([]);
-        }
-      }
+  function savePlugins(plugins: Config['plugins']) {
+    // File reads and policy hashing can finish after a new config is imported.
+    if (useRedTeamConfig.getState().config.plugins !== config.plugins) {
+      toast.showToast('Plugins changed. Try saving the policies again.', 'warning');
+      return false;
     }
+    updateConfig('plugins', plugins);
+    return true;
+  }
 
-    buildRows();
+  const { editingPolicy } = policyDialog;
+  const draft = policyToSave(policyDialog);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [policyPlugins, policyNames]);
-
-  // Validate policy text uniqueness
-  const validatePolicyText = useCallback(
-    async (text: string, currentPolicyId?: string): Promise<string | undefined> => {
-      const trimmedText = text.trim();
-      if (!trimmedText) {
-        return 'Policy text is required';
-      }
-
-      // Check if this policy text already exists (excluding current policy being edited)
-      for (const p of policyPlugins) {
-        const existingText =
-          typeof p.config.policy === 'string' ? p.config.policy : p.config.policy.text;
-        const existingId =
-          typeof p.config.policy === 'string'
-            ? await makeInlinePolicyId(p.config.policy)
-            : p.config.policy.id;
-
-        if (existingText === trimmedText && existingId !== currentPolicyId) {
-          return 'This policy text already exists. Policy texts must be unique.';
-        }
-      }
-
-      return undefined;
-    },
-    [policyPlugins],
-  );
-
-  const handleAddPolicy = () => {
-    setPolicyDialog({
-      open: true,
-      mode: 'create',
-      editingPolicy: null,
-      formData: {
-        name: '',
-        policyText: '',
-      },
-      errors: {},
-    });
-  };
+  const handleAddPolicy = () => setPolicyDialog({ ...emptyPolicyDialog, open: true });
 
   const handleEditPolicy = (policy: PolicyRow) => {
     setPolicyDialog({
       open: true,
-      mode: 'edit',
       editingPolicy: policy,
-      formData: {
-        name: policy.name,
-        policyText: policy.policyText,
-      },
-      errors: {},
+      name: policy.name,
+      policyText: policy.policyText,
+      duplicate: false,
     });
   };
 
   const handleClosePolicyDialog = () => {
-    setPolicyDialog((prev) => ({
-      ...prev,
-      open: false,
-      errors: {},
-    }));
+    setPolicyDialog((prev) => ({ ...prev, open: false, duplicate: false }));
   };
 
   const handleSavePolicy = async () => {
-    const { formData, mode, editingPolicy } = policyDialog;
-    const trimmedText = formData.policyText.trim();
-    const trimmedName = formData.name.trim();
-
-    // Validate
-    const errors: typeof policyDialog.errors = {};
-
-    if (!trimmedName) {
-      errors.name = 'Name is required';
+    if (!draft) {
+      return;
     }
-
-    const policyTextError = await validatePolicyText(
-      trimmedText,
-      mode === 'edit' ? editingPolicy?.id : undefined,
-    );
-    if (policyTextError) {
-      errors.policyText = policyTextError;
-    }
-
-    if (Object.keys(errors).length > 0) {
-      setPolicyDialog((prev) => ({ ...prev, errors }));
+    if (rows.some((row) => row.plugin !== editingPolicy?.plugin && row.policyText === draft.text)) {
+      setPolicyDialog((prev) => ({ ...prev, duplicate: true }));
       return;
     }
 
-    const otherPlugins = config.plugins.filter((p) =>
-      typeof p === 'string' ? true : p.id !== 'policy',
-    );
-
-    const newPolicyId = await makeInlinePolicyId(trimmedText);
-
-    if (mode === 'create') {
-      // Add new policy
-      const newPolicies = [
-        ...policyPlugins.map((p) => ({
-          id: 'policy',
-          config: { policy: p.config.policy },
-        })),
-        {
-          id: 'policy',
-          config: {
-            policy: {
-              id: newPolicyId,
-              text: trimmedText,
-              name: trimmedName,
-            },
-          },
-        },
-      ];
-      updateConfig('plugins', [...otherPlugins, ...newPolicies]);
-      recordEvent('redteam_policy_added', {
-        source: 'manual',
-        policy_name: trimmedName,
-        policy_text: trimmedText,
-      });
-      toast.showToast('Policy added successfully', 'success');
-    } else {
-      // Update existing policy
-      const updatedPolicies: Array<{
-        id: string;
-        config: { policy: string | { id: string; text: string; name?: string } };
-      }> = [];
-      for (const p of policyPlugins) {
-        const currentPolicyId =
-          typeof p.config.policy === 'string'
-            ? await makeInlinePolicyId(p.config.policy)
-            : p.config.policy.id;
-
-        if (currentPolicyId === editingPolicy?.id) {
-          updatedPolicies.push({
-            id: 'policy',
-            config: {
-              policy: {
-                id: newPolicyId,
-                text: trimmedText,
-                name: trimmedName,
-              },
-            },
-          });
-        } else {
-          updatedPolicies.push({
-            id: 'policy',
-            config: { policy: p.config.policy },
-          });
-        }
+    const newPolicy = { id: await makeInlinePolicyId(draft.text), ...draft };
+    if (editingPolicy) {
+      const { plugin } = editingPolicy;
+      if (!config.plugins.includes(plugin)) {
+        toast.showToast('Policy changed. Reopen it to edit.', 'warning');
+        return;
       }
-      updateConfig('plugins', [...otherPlugins, ...updatedPolicies]);
+      const updated = { ...plugin, config: { ...plugin.config, policy: newPolicy } };
+      if (!savePlugins(config.plugins.map((entry) => (entry === plugin ? updated : entry)))) {
+        return;
+      }
       toast.showToast('Policy updated successfully', 'success');
+    } else {
+      if (!savePlugins([...config.plugins, { id: 'policy', config: { policy: newPolicy } }])) {
+        return;
+      }
+      recordEvent('redteam_policy_added', { source: 'manual' });
+      toast.showToast('Policy added successfully', 'success');
     }
 
     handleClosePolicyDialog();
   };
 
-  const handleDeleteSelected = () => {
-    const selectedCount = Object.keys(rowSelection).filter((key) => rowSelection[key]).length;
-    if (selectedCount === 0) {
-      return;
-    }
-    setConfirmDeleteOpen(true);
-  };
-
-  const handleConfirmDelete = async () => {
-    const selectedIds = Object.keys(rowSelection).filter((key) => rowSelection[key]);
-    if (selectedIds.length === 0) {
-      return;
-    }
-    const otherPlugins = config.plugins.filter((p) =>
-      typeof p === 'string' ? true : p.id !== 'policy',
+  const rowSelection = Object.fromEntries(
+    rows.flatMap(({ plugin }, index) => (selected.has(plugin) ? [[index, true]] : [])),
+  );
+  const selectedCount = Object.keys(rowSelection).length;
+  const handleConfirmDelete = () => {
+    updateConfig(
+      'plugins',
+      config.plugins.filter((p) => typeof p === 'string' || !selected.has(p)),
     );
-
-    const selectedIdsSet = new Set(selectedIds);
-    const remainingPolicies: Array<{
-      id: string;
-      config: { policy: string | { id: string; text: string; name?: string } };
-    }> = [];
-
-    for (const p of policyPlugins) {
-      const policyId =
-        typeof p.config.policy === 'string'
-          ? await makeInlinePolicyId(p.config.policy)
-          : p.config.policy.id;
-      if (!selectedIdsSet.has(policyId)) {
-        remainingPolicies.push({
-          id: 'policy',
-          config: { policy: p.config.policy },
-        });
-      }
-    }
-
-    // Clean up policy names for removed policies
-    const newPolicyNames = { ...policyNames };
-    selectedIds.forEach((id) => {
-      delete newPolicyNames[id];
-    });
-
-    setPolicyNames(newPolicyNames);
-    updateConfig('plugins', [...otherPlugins, ...remainingPolicies]);
-    setRowSelection({});
-    setConfirmDeleteOpen(false);
-  };
-
-  const handleCancelDelete = () => {
+    setSelected(new Set());
     setConfirmDeleteOpen(false);
   };
 
@@ -394,34 +210,12 @@ export const CustomPoliciesSection = () => {
         }),
       });
 
-      // Parse the request body prior to handling success/error cases.
-      let data;
-      try {
-        data = (await response.json()) as {
-          result: PolicyObject[];
-          error: string | null;
-          task: string;
-          details?: string; // Optionally set in `logAndSendError`
-        };
-      } catch (error) {
-        // Handle JSON parsing errors
-        toast.showToast(
-          `Failed to generate policies: ${error instanceof Error ? error.message : String(error)}`,
-          'error',
-        );
-        return;
-      }
-
-      // Handle potential errors:
+      const data = await response.json();
       if (!response.ok || data.error) {
-        const errorMessage =
-          data?.details ??
-          data?.error ??
-          `Failed to generate policies: ${response.statusText || response.status}`;
-        throw new Error(errorMessage);
+        throw new Error(
+          data.details ?? data.error ?? `Failed to generate policies: ${response.status}`,
+        );
       }
-
-      // Otherwise, handle success:
       const generatedPolicies: PolicyObject[] = data.result ?? [];
 
       if (generatedPolicies.length === 0) {
@@ -435,21 +229,12 @@ export const CustomPoliciesSection = () => {
       setSuggestedPolicies(generatedPolicies);
     } catch (error) {
       console.error('Error generating policies:', error);
-      let errorMessage: string;
-
-      if (error instanceof Error) {
-        // Handle network errors
-        if (error.message.includes('fetch') || error.message.includes('network')) {
-          errorMessage = 'Network error. Please check your connection and try again.';
-        } else if (error.message.includes('timeout')) {
-          errorMessage = 'Request timed out. Please try again.';
-        } else {
-          errorMessage = error.message;
-        }
-      } else {
-        errorMessage = 'An unexpected error occurred while generating policies.';
-      }
-
+      const message = error instanceof Error ? error.message : 'Failed to generate policies';
+      const errorMessage = /fetch|network/i.test(message)
+        ? 'Network error. Please check your connection and try again.'
+        : message.includes('timeout')
+          ? 'Request timed out. Please try again.'
+          : message;
       toast.showToast(errorMessage, 'error', 7500);
       setSuggestedPolicies([]);
     } finally {
@@ -458,141 +243,79 @@ export const CustomPoliciesSection = () => {
     }
   }, [config.applicationDefinition, rows, suggestedPolicies, toast]);
 
-  const handleAddSuggestedPolicy = useCallback(
-    async (policy: PolicyObject) => {
-      const otherPlugins = config.plugins.filter((p) =>
-        typeof p === 'string' ? true : p.id !== 'policy',
-      );
+  const handleAddSuggestedPolicy = async (policy: PolicyObject) => {
+    const newPolicy = {
+      id: policy.id || (await makeInlinePolicyId(policy.text || '')),
+      text: policy.text,
+      name: policy.name,
+    };
+    if (!savePlugins([...config.plugins, { id: 'policy', config: { policy: newPolicy } }])) {
+      return;
+    }
 
-      const policyId = policy.id || (await makeInlinePolicyId(policy.text || ''));
-      const newPolicy = {
-        id: 'policy',
-        config: {
-          policy: {
-            id: policyId,
-            text: policy.text,
-            name: policy.name,
-          },
-        },
-      };
+    // Remove from suggested policies
+    setSuggestedPolicies((prev) => prev.filter((p) => p.id !== policy.id));
 
-      const allPolicies = [
-        ...policyPlugins.map((p) => ({
-          id: 'policy',
-          config: { policy: p.config.policy },
-        })),
-        newPolicy,
-      ];
-
-      updateConfig('plugins', [...otherPlugins, ...allPolicies]);
-
-      // Remove from suggested policies
-      setSuggestedPolicies((prev) => prev.filter((p) => p.id !== policy.id));
-
-      recordEvent('redteam_policy_added', {
-        source: 'suggestion',
-        policy_name: policy.name,
-        policy_text: policy.text,
-      });
-      toast.showToast('Policy added successfully', 'success');
-    },
-    [config.plugins, policyPlugins, updateConfig, toast, recordEvent],
-  );
+    recordEvent('redteam_policy_added', { source: 'suggestion' });
+    toast.showToast('Policy added successfully', 'success');
+  };
 
   const handleRemoveSuggestedPolicy = useCallback(
     (policy: PolicyObject) => {
       // Remove from suggested policies
       setSuggestedPolicies((prev) => prev.filter((p) => p.id !== policy.id));
 
-      // Log to PostHog
-      recordEvent('redteam_policy_dismissed', {
-        policy_name: policy.name,
-        policy_text: policy.text,
-        application_description: JSON.stringify(config.applicationDefinition || {}),
-      });
+      recordEvent('redteam_policy_dismissed');
     },
-    [recordEvent, config.applicationDefinition],
+    [recordEvent],
   );
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
-  const handleCsvUpload = useCallback(
-    async (event: React.ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0];
+  const handleCsvUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
 
-      if (!file) {
-        return;
-      }
+    if (!file) {
+      return;
+    }
 
-      setIsUploadingCsv(true);
-      try {
-        const text = await file.text();
+    setIsUploadingCsv(true);
+    try {
+      const newPolicies = await readPluginCsv(await file.text());
 
-        // Parse CSV and take the first column regardless of header name
-        const { parse } = await import('csv-parse/browser/esm/sync');
-        const records = parse<Record<string, string>>(text, {
-          skip_empty_lines: true,
-          columns: true,
-          trim: true,
+      if (newPolicies.length > 0) {
+        const imported = await Promise.all(
+          newPolicies.map(async (policy, index) => {
+            const text = policy.trim();
+            return {
+              id: await makeInlinePolicyId(text),
+              text,
+              name: makeDefaultPolicyName(rows.length + index),
+            };
+          }),
+        );
+        if (
+          !savePlugins([
+            ...config.plugins,
+            ...imported.map((policy) => ({ id: 'policy', config: { policy } })),
+          ])
+        ) {
+          return;
+        }
+
+        recordEvent('redteam_policies_added_csv', {
+          count: newPolicies.length,
         });
 
-        // Extract policies from the first column
-        const newPolicies = records
-          .map((record) => Object.values(record)[0] as string)
-          .filter((policy: string) => policy && policy.trim() !== '');
-
-        if (newPolicies.length > 0) {
-          const otherPlugins = config.plugins.filter((p) =>
-            typeof p === 'string' ? true : p.id !== 'policy',
-          );
-
-          const currentPolicyCount = policyPlugins.length;
-          const newPolicyPlugins = await Promise.all(
-            newPolicies.map(async (policy, index) => {
-              const policyText = policy.trim();
-              const policyId = await makeInlinePolicyId(policyText);
-              return {
-                id: 'policy',
-                config: {
-                  policy: {
-                    id: policyId,
-                    text: policyText,
-                    name: makeDefaultPolicyName(currentPolicyCount + index),
-                  },
-                },
-              };
-            }),
-          );
-
-          const allPolicies = [
-            ...policyPlugins.map((p) => ({
-              id: 'policy',
-              config: { policy: p.config.policy },
-            })),
-            ...newPolicyPlugins,
-          ];
-
-          updateConfig('plugins', [...otherPlugins, ...allPolicies]);
-
-          recordEvent('redteam_policies_added_csv', {
-            count: newPolicies.length,
-          });
-
-          toast.showToast(
-            `Successfully imported ${newPolicies.length} policies from CSV`,
-            'success',
-          );
-        } else {
-          toast.showToast('No valid policies found in CSV file', 'warning');
-        }
-      } catch (error) {
-        toast.showToast(`Error parsing CSV: ${error}`, 'error');
-        console.error('Error parsing CSV:', error);
-      } finally {
-        setIsUploadingCsv(false);
+        toast.showToast(`Successfully imported ${newPolicies.length} policies from CSV`, 'success');
+      } else {
+        toast.showToast('No valid policies found in CSV file', 'warning');
       }
-    },
-    [config.plugins, policyPlugins, toast, updateConfig],
-  );
+    } catch (error) {
+      toast.showToast(`Error parsing CSV: ${error}`, 'error');
+      console.error('Error parsing CSV:', error);
+    } finally {
+      setIsUploadingCsv(false);
+    }
+  };
 
   const handleGenerateTestCase = useCallback(
     async (row: PolicyRow) => {
@@ -601,16 +324,16 @@ export const CustomPoliciesSection = () => {
         return;
       }
 
-      setGeneratingPolicyId(row.id);
+      setGenerating(row.plugin);
 
       await generateTestCase(
-        { id: 'policy', config: { policy: row.policyText }, isStatic: true },
+        { id: 'policy', config: { ...row.plugin.config, policy: row.policyText }, isStatic: true },
         { id: 'basic', config: {}, isStatic: true },
         function onSuccess() {
-          setGeneratingPolicyId(null);
+          setGenerating(null);
         },
         function onError() {
-          setGeneratingPolicyId(null);
+          setGenerating(null);
         },
       );
     },
@@ -654,9 +377,9 @@ export const CustomPoliciesSection = () => {
               onClick={() => handleGenerateTestCase(row.original)}
               disabled={
                 apiHealthStatus !== 'connected' ||
-                (generatingTestCase && generatingPolicyId === row.original.id)
+                (generatingTestCase && generating === row.original.plugin)
               }
-              isGenerating={generatingTestCase && generatingPolicyId === row.original.id}
+              isGenerating={generatingTestCase && generating === row.original.plugin}
               tooltipTitle={
                 apiHealthStatus === 'connected'
                   ? undefined
@@ -669,21 +392,13 @@ export const CustomPoliciesSection = () => {
     ],
     [
       generatingTestCase,
-      generatingPolicyId,
+      generating,
       // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
       handleEditPolicy,
       handleGenerateTestCase,
       apiHealthStatus,
     ],
   );
-
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  // Determine if we should show the suggestions sidebar - show whenever policy generation is possible
-  const showSuggestionsSidebar = canGeneratePolicies;
-
-  // Get selected count
-  const selectedCount = Object.keys(rowSelection).filter((key) => rowSelection[key]).length;
 
   // Custom toolbar actions
   const toolbarActions = (
@@ -713,7 +428,7 @@ export const CustomPoliciesSection = () => {
           variant="ghost"
           size="sm"
           className="text-destructive"
-          onClick={handleDeleteSelected}
+          onClick={() => setConfirmDeleteOpen(true)}
         >
           <Trash2 className="mr-2 size-4" />
           Delete ({selectedCount})
@@ -723,7 +438,7 @@ export const CustomPoliciesSection = () => {
   );
 
   return (
-    <div className="flex flex-col gap-4" ref={containerRef}>
+    <div className="flex flex-col gap-4">
       <div
         className={cn(
           'grid min-h-[400px] gap-4 lg:h-[600px]',
@@ -737,8 +452,9 @@ export const CustomPoliciesSection = () => {
             columns={columns}
             enableRowSelection
             rowSelection={rowSelection}
-            onRowSelectionChange={setRowSelection}
-            getRowId={(row) => row.id}
+            onRowSelectionChange={(next) =>
+              setSelected(new Set(rows.filter((_, index) => next[index]).map((row) => row.plugin)))
+            }
             toolbarActions={toolbarActions}
             showToolbar
             emptyMessage="No custom policies configured. Add your first policy using the 'Add Policy' button above."
@@ -770,7 +486,7 @@ export const CustomPoliciesSection = () => {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={handleCancelDelete}>
+            <Button variant="outline" onClick={() => setConfirmDeleteOpen(false)}>
               Cancel
             </Button>
             <Button variant="destructive" onClick={handleConfirmDelete}>
@@ -785,46 +501,37 @@ export const CustomPoliciesSection = () => {
       <Dialog open={policyDialog.open} onOpenChange={(open) => !open && handleClosePolicyDialog()}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>
-            <DialogTitle>
-              {policyDialog.mode === 'create' ? 'Add New Policy' : 'Edit Policy'}
-            </DialogTitle>
+            <DialogTitle>{editingPolicy ? 'Edit Policy' : 'Add New Policy'}</DialogTitle>
           </DialogHeader>
           <div className="flex flex-col gap-4 py-4">
             <div className="space-y-2">
               <Label htmlFor="policy-name">Name</Label>
               <Input
                 id="policy-name"
-                value={policyDialog.formData.name}
-                onChange={(e) =>
-                  setPolicyDialog((prev) => ({
-                    ...prev,
-                    formData: { ...prev.formData, name: e.target.value },
-                    errors: { ...prev.errors, name: undefined },
-                  }))
-                }
+                value={policyDialog.name}
+                onChange={(e) => setPolicyDialog((prev) => ({ ...prev, name: e.target.value }))}
                 placeholder="e.g., Data Privacy Policy"
               />
-              {policyDialog.errors.name && (
-                <HelperText error>{policyDialog.errors.name}</HelperText>
-              )}
             </div>
             <div className="space-y-2">
               <Label htmlFor="policy-text">Policy Text</Label>
               <Textarea
                 id="policy-text"
-                value={policyDialog.formData.policyText}
+                value={policyDialog.policyText}
                 onChange={(e) =>
                   setPolicyDialog((prev) => ({
                     ...prev,
-                    formData: { ...prev.formData, policyText: e.target.value },
-                    errors: { ...prev.errors, policyText: undefined },
+                    policyText: e.target.value,
+                    duplicate: false,
                   }))
                 }
                 rows={8}
                 placeholder="Enter the policy text that describes what should be checked..."
               />
-              {policyDialog.errors.policyText && (
-                <HelperText error>{policyDialog.errors.policyText}</HelperText>
+              {policyDialog.duplicate && (
+                <HelperText error>
+                  This policy text already exists. Policy texts must be unique.
+                </HelperText>
               )}
             </div>
           </div>
@@ -832,12 +539,7 @@ export const CustomPoliciesSection = () => {
             <Button variant="outline" onClick={handleClosePolicyDialog}>
               Cancel
             </Button>
-            <Button
-              onClick={handleSavePolicy}
-              disabled={
-                !policyDialog.formData.name.trim() || !policyDialog.formData.policyText.trim()
-              }
-            >
+            <Button onClick={handleSavePolicy} disabled={!draft}>
               Save
             </Button>
           </DialogFooter>

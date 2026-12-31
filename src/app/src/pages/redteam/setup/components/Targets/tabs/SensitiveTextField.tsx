@@ -3,69 +3,54 @@ import React, { useState } from 'react';
 import { Button } from '@app/components/ui/button';
 import { Input } from '@app/components/ui/input';
 import { Label } from '@app/components/ui/label';
-import { cn } from '@app/lib/utils';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
 import { Eye, EyeOff } from 'lucide-react';
 
-export interface SensitiveTextFieldProps {
-  value?: string;
-  onChange?: (e: React.ChangeEvent<HTMLInputElement>) => void;
+// Password field with visibility toggle
+const SensitiveTextField: React.FC<{
+  id: string;
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
   placeholder?: string;
-  className?: string;
-  id?: string;
-  disabled?: boolean;
-  label?: string;
   helperText?: string;
   required?: boolean;
-}
-
-/**
- * An Input component for sensitive input (passwords, passphrases, etc.)
- * with built-in visibility toggle functionality
- */
-const SensitiveTextField: React.FC<SensitiveTextFieldProps> = ({
-  value,
-  onChange,
-  placeholder,
-  className,
-  id,
-  disabled,
-  label,
-  helperText,
-  required,
-}) => {
+}> = ({ id, label, value, onChange, placeholder, helperText, required }) => {
   const [showValue, setShowValue] = useState(false);
-
+  const toggleLabel = showValue ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`;
   return (
-    <div className={cn('space-y-2', className)}>
-      {label && (
-        <Label htmlFor={id}>
-          {label}
-          {required && <span className="text-destructive ml-1">*</span>}
-        </Label>
-      )}
+    <div className="space-y-2">
+      <Label htmlFor={id}>
+        {label}
+        {required && <span className="text-destructive"> *</span>}
+      </Label>
       <div className="relative">
         <Input
           id={id}
           type={showValue ? 'text' : 'password'}
           value={value}
-          onChange={onChange}
+          onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
           className="pr-10"
-          disabled={disabled}
+          autoComplete="off"
           required={required}
         />
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
-          onClick={() => setShowValue(!showValue)}
-          onMouseDown={(e) => e.preventDefault()}
-          aria-label="toggle password visibility"
-          disabled={disabled}
-        >
-          {showValue ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-        </Button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+              onClick={() => setShowValue((visible) => !visible)}
+              aria-label={toggleLabel}
+              onMouseDown={(e) => e.preventDefault()}
+            >
+              {showValue ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{toggleLabel}</TooltipContent>
+        </Tooltip>
       </div>
       {helperText && <p className="text-sm text-muted-foreground">{helperText}</p>}
     </div>
