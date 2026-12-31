@@ -72,16 +72,8 @@ export function assertionFromString(expected: string): Assertion {
       value: expected.slice(expected.startsWith('grade:') ? 6 : 11),
     };
   }
-  if (
-    expected.startsWith('python:') ||
-    (expected.startsWith('file://') && (expected.endsWith('.py') || expected.includes('.py:')))
-  ) {
-    const sliceLength = expected.startsWith('python:') ? 'python:'.length : 0;
-    const functionBody = expected.slice(sliceLength).trim();
-    return {
-      type: 'python',
-      value: functionBody,
-    };
+  if (expected.startsWith('file://') && (expected.endsWith('.py') || expected.includes('.py:'))) {
+    return { type: 'python', value: expected };
   }
 
   const regexMatch = expected.match(getAssertionRegex());
