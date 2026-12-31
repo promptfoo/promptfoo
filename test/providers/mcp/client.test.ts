@@ -413,20 +413,59 @@ describe('MCP tool names', () => {
   });
 
   it.each([
-    { filters: undefined, expected: ['0: read.user_info', '0: read_user.info'] },
-    { filters: { tools: ['read_user_info'] }, expected: ['0: read.user_info'] },
-    { filters: { exclude_tools: ['read_user_info'] }, expected: ['0: read_user.info'] },
-  ])(
-    'keeps colliding aliases routed to the same tools with $filters',
-    async ({ filters, expected }) => {
-      const tools = ['read.user_info', 'read_user.info'];
-      const listed = await routes([{ tools }], rule, filters);
-      expect(listed.map(([, route]) => route)).toEqual(expected);
-      expect(await routes([{ tools: [...tools].reverse() }], rule, filters)).toEqual(
-        [...listed].reverse(),
-      );
-    },
-  );
+    undefined,
+    { tools: ['read_user_info'] },
+    { tools: ['read.user_info'] },
+    { exclude_tools: ['read_user_info'] },
+    { exclude_tools: ['read.user_info'] },
+  ])('rejects ambiguous normalized aliases even with filters %j', async (filters) => {
+    for (const tools of [
+      ['read.user_info', 'read_user.info'],
+      ['read_user.info', 'read.user_info'],
+    ]) {
+      const client = await connectServers([{ tools: [...tools, 'restart'] }], rule, filters);
+      expect(() => client.getAllTools()).toThrow(/ambiguous/i);
+      expect(() => client.getAllTools()).toThrow('read_user_info');
+      await expect(client.callTool('read_user_info', {})).rejects.toThrow(/ambiguous/i);
+      await expect(client.callTool('restart', {})).rejects.toThrow(/ambiguous/i);
+    }
+  });
+
+  it.each([
+    ['search', 'docs._search'],
+    ['docs._search', 'search'],
+  ])('rejects identical generated labels with first tool %s', async (first, second) => {
+    const client = await connectServers(
+      [{ tools: ['search'] }, { name: 'docs.', tools: [first, second] }],
+      rule,
+    );
+    expect(() => client.getAllTools()).toThrow(/ambiguous/i);
+    expect(() => client.getAllTools()).toThrow('docs__search');
+    await expect(client.callTool('docs__search', {})).rejects.toThrow(/ambiguous/i);
+  });
+
+  it.each([
+    ['foo.bar', 'foo_bar', 'foo.bar_2595d08a'],
+    ['foo.bar_2595d08a', 'foo_bar', 'foo.bar'],
+  ])('rejects a hashed alias that collides with another normalized name: %j', async (...tools) => {
+    // foo_bar reserves the first normalized name; its hash equals the third tool's normalized name.
+    const client = await connectServers([{ tools }], rule);
+    expect(() => client.getAllTools()).toThrow(/ambiguous/i);
+    expect(() => client.getAllTools()).toThrow('foo_bar_2595d08a');
+    await expect(client.callTool('foo_bar_2595d08a', {})).rejects.toThrow(/ambiguous/i);
+  });
+
+  it('keeps distinct hashed aliases when a literal tool owns their normalized stem', async () => {
+    const tools = ['read.user_info', 'read_user.info', 'read_user_info'];
+    const listed = await routes([{ tools }], rule);
+    expect(listed).toEqual([
+      [expect.stringMatching(/^read_user_info_[0-9a-f]{8}$/), '0: read.user_info'],
+      [expect.stringMatching(/^read_user_info_[0-9a-f]{8}$/), '0: read_user.info'],
+      ['read_user_info', '0: read_user_info'],
+    ]);
+    expect(new Set(listed.map(([name]) => name)).size).toBe(3);
+    expect(await routes([{ tools: [...tools].reverse() }], rule)).toEqual([...listed].reverse());
+  });
 
   it.each([
     [{ tools: ['search'] }, ['search', 'ops_search']],
