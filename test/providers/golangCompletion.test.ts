@@ -304,7 +304,10 @@ describe('GolangProvider', () => {
   });
 
   it('bypasses signed metadata and inline credentials without changing the Go input', async () => {
-    vi.stubEnv('PATH', '/opt/node-gyp-bin:/usr/bin');
+    vi.stubEnv(
+      'PATH',
+      ['/opt/node-gyp-bin', '/opt/tool.1.2.6-linux-amd64', '/usr/bin'].join(path.delimiter),
+    );
     const ordinary = () => provider.callApi('https://example.com');
     await ordinary();
     expect((await ordinary()).cached).toBe(true);
@@ -321,6 +324,9 @@ describe('GolangProvider', () => {
       { assertion: jwt },
       { [jwt]: 'active' },
       { jwt: 'opaque' },
+      { clientKey: 'q'.repeat(32) },
+      { config: { OAuthClientKey: 'opaque' } },
+      { 'service.clientKey': 'opaque' },
       { note: 'Bearer short' },
       { note: 'Authorization:Bearer short' },
       { 'X-Tenant-Token': 'opaque' },
@@ -371,6 +377,9 @@ describe('GolangProvider', () => {
       );
       expect(execute.mock.lastCall?.[2].env?.OPENAI_API_KEY).toBe(account);
     }
+    await cliState.withEnvFileOverrides({ clientKey: 'q'.repeat(32) }, () =>
+      provider.callApi('hello'),
+    );
     for (const endpoint of [
       'https://user:pass@example.invalid',
       '//user:pass@example.invalid',

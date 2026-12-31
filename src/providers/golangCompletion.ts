@@ -35,9 +35,14 @@ interface GolangProviderConfig {
 }
 
 function hasCredentialName(key: string) {
-  const normalized = key.replace(/[-\s]/g, '_');
+  // Apply the environment word checks to clientKey, ClientKEY and dotted names too.
+  const normalized = key.replace(/\W/g, '_');
+  const words = normalized
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2');
   return (
     isSecretEnvVarName(normalized) ||
+    (words !== normalized && isSecretEnvVarName(words)) ||
     // Custom X- headers can carry opaque credentials under arbitrary names.
     /^x_|jwt|authentication|authorization|signature|signed_?metadata/i.test(normalized)
   );
@@ -59,15 +64,17 @@ function hasSignedToken(value: string) {
   return false;
 }
 
-function hasCredentialValue(value: string) {
+function hasCredentialValue(value: string, envName?: string) {
   // A serialized object can hide credentials under escaped keys or nested headers.
   if (/\{\s*["\\]/.test(value)) {
     return true;
   }
-  // A PATH segment such as /node-gyp-bin: is not a custom header.
-  for (const [, name] of value.matchAll(/(?:^|[^\w/\\-])([\w-]+)["']?\s*(?=[:=])/g)) {
-    if (/[-_]/.test(name) || hasCredentialName(name)) {
-      return true;
+  // Search-path separators after dotted version names can look like header colons.
+  if (envName?.toUpperCase() !== 'PATH') {
+    for (const [, name] of value.matchAll(/(?:^|[^\w-])([\w-]+)["']?\s*(?=[:=])/g)) {
+      if (/[-_]/.test(name) || hasCredentialName(name)) {
+        return true;
+      }
     }
   }
   // A long absolute path can look like a base64 token. Still inspect URL credentials.
@@ -198,8 +205,8 @@ async function getScriptCacheKey(
     }
     sources.push([file, sha256(content)]);
   }
-  // Earlier entries may have been written while the process held a signed token.
-  return `golang:v3:${sha256(JSON.stringify(sources))}:${sha256(json)}`;
+  // Earlier entries could have been written under an unrecognized credential.
+  return `golang:v4:${sha256(JSON.stringify(sources))}:${sha256(json)}`;
 }
 
 export class GolangProvider implements ApiProvider {
@@ -270,7 +277,7 @@ export class GolangProvider implements ApiProvider {
         }
         // Shell working directories also end in PWD.
         const directory = (key === 'PWD' || key === 'OLDPWD') && value && path.isAbsolute(value);
-        return (!directory && hasCredentialName(key)) || (value && hasCredentialValue(value));
+        return (!directory && hasCredentialName(key)) || (value && hasCredentialValue(value, key));
       }) ||
       (await hasGoEnvFile(env))
         ? undefined
