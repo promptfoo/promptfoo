@@ -2,27 +2,13 @@ declare module '@ibm-cloud/watsonx-ai' {
   export interface WatsonXAI {
     newInstance(config: any): any;
     generateText(params: any): Promise<any>;
-    textChat(params: {
-      modelId: string;
-      projectId?: string;
-      messages: unknown[];
-      temperature?: number;
-      maxTokens?: number;
-      topP?: number;
-      stop?: string[];
-      seed?: number;
-      signal?: AbortSignal;
-    }): Promise<{
+    textChat(params: Record<string, unknown>): Promise<{
       result: {
-        choices?: Array<{
+        choices?: {
           message?: { content?: string; tool_calls?: unknown[] };
           finish_reason?: unknown;
-        }>;
-        usage?: {
-          prompt_tokens?: number;
-          completion_tokens?: number;
-          total_tokens?: number;
-        };
+        }[];
+        usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
       };
     }>;
     listFoundationModelSpecs(params?: { filters?: string; signal?: AbortSignal }): Promise<{
