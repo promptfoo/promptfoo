@@ -1,5 +1,6 @@
 import async from 'async';
 import cliState from '../cliState';
+import { getLiteralVarNames } from '../contracts/literalVars';
 import { getEnvInt } from '../envars';
 import { handleConversationRelevance } from '../external/assertions/deepeval';
 import { matchesConversationRelevance } from '../external/matchers/deepeval';
@@ -147,6 +148,22 @@ const TRACE_AWARE_ASSERTION_TYPES = new Set<AssertionType>([
   'trajectory:tool-sequence',
   'trajectory:tool-used',
 ]);
+
+/** Resolve static verifier settings before a target can change receipt or configuration files. */
+export function resolveCodingAgentValues<T extends AssertionOrSet>(assertions: T[]): T[] {
+  return assertions.map((assertion) => {
+    if (assertion.type === 'assert-set') {
+      return { ...assertion, assert: resolveCodingAgentValues(assertion.assert) };
+    }
+    const value = assertion.value;
+    return assertion.type.startsWith('promptfoo:redteam:coding-agent:') &&
+      typeof value === 'string' &&
+      value.startsWith('file://') &&
+      /\.(?:json|ya?ml)$/.test(value)
+      ? { ...assertion, value: processFileReference(value) }
+      : assertion;
+  });
+}
 
 export function assertionUsesTrace(assertion: AssertionOrSet): boolean {
   if (assertion.type === 'assert-set') {
@@ -524,8 +541,11 @@ async function runAssertionInternal({
           `Custom function threw error: ${(error as Error)?.message ?? String(error)}`,
         );
       }
-    } else {
-      // It's a normal string value
+    } else if (
+      !getLiteralVarNames(test)?.length ||
+      !['javascript', 'python', 'ruby'].includes(baseType)
+    ) {
+      // A script reads a generated row's literal vars from its context, not from its source.
       renderedValue = nunjucks.renderString(renderedValue, resolvedVars);
     }
   } else if (renderedValue && Array.isArray(renderedValue)) {
