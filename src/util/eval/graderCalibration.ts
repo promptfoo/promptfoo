@@ -860,7 +860,15 @@ export class GraderCalibrationCalculator {
       if (!Array.isArray(components)) {
         continue;
       }
-      const childInherited = assertionContext(node, inherited);
+      // A promoted verdict assertion aliases one retained
+      // component observation; it does not define an assertion
+      // context for the retained list, so siblings do not
+      // inherit it. They keep only the context from above the
+      // promoted node.
+      const childInherited =
+        node.metadata?.promotedComponentResult === true
+          ? inherited
+          : assertionContext(node, inherited);
       // Copy quotas exist only where aggregation actually flattened a
       // list: the root grading result and an assert-set result (marked
       // with metadata.assertionSet) are the lists AssertionsResult

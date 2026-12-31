@@ -10304,5 +10304,167 @@ describe('calculateGraderCalibration', () => {
       // room for runner noise on either side.
       expect(large / Math.max(small, 1)).toBeLessThan(8);
     });
+
+    async function retainedGroupShape(
+      indexes: number[],
+      probes?: WeakRef<GradingResult>[],
+    ): Promise<GradingResult> {
+      const shared = classifier('cat');
+      const group = (): GradingResult => {
+        const entry: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [shared],
+        };
+        probes?.push(new WeakRef(entry));
+        return entry;
+      };
+      const inner = await aggregate([group(), group(), classifier('dog')]);
+      return aggregate([inner], async (_scores, context) => {
+        const received = context!.componentResults!;
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: indexes.map((index) => received[index]),
+        };
+      });
+    }
+
+    it('5104644937 follows inherited origins for a nested single copy candidate', async () => {
+      // The retained list holds the first group copy, the
+      // second group's leaf copy, and the incorrect
+      // classifier. Wrapping only the leaf copy in the next
+      // aggregation still leaves three observations at 2 / 3:
+      // the leaf stands for the second group, not for the
+      // first group beside it.
+      const mid = await retainedGroupShape([1, 4, 5]);
+      const result = await aggregate([mid], async (_scores, context) => {
+        const received = context!.componentResults!;
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [
+            received[1],
+            { pass: true, score: 1, reason: 'wrapper ok', componentResults: [received[2]] },
+            received[3],
+          ],
+        };
+      });
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+      // Control: wrapping the first group's own leaf copy
+      // beside that group is redundant, so two observations
+      // at 1 / 2 remain.
+      const controlMid = await retainedGroupShape([1, 2, 5]);
+      const control = await aggregate([controlMid], async (_scores, context) => {
+        const received = context!.componentResults!;
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [
+            received[1],
+            { pass: true, score: 1, reason: 'wrapper ok', componentResults: [received[2]] },
+            received[3],
+          ],
+        };
+      });
+      for (const candidate of [control, JSON.parse(JSON.stringify(control))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('5104644943 keeps a promoted verdict assertion out of sibling contexts', async () => {
+      // Selecting the top-level incorrect classifier as the
+      // verdict promotes its assertion to the root. The
+      // unannotated assert-set sibling, even carrying a
+      // distribution of its own, must not inherit that
+      // assertion: its correct classifier child and the
+      // promoted incorrect classifier are the two scored
+      // observations, with nothing excluded.
+      const set = new AssertionsResult({
+        parentAssertionSet: {
+          index: 0,
+          assertionSet: { type: 'assert-set', assert: [{ type: 'classifier', value: 'cat' }] },
+        },
+      });
+      set.addResult({ index: 0, result: classifier('cat') });
+      const setResult = await set.testResult();
+      setResult.metadata = { ...setResult.metadata, classification: distribution };
+      const parentResult = await aggregate([setResult, classifier('dog')], async (_s, context) => {
+        const received = context!.componentResults!;
+        return received.find((entry) => entry.assertion?.value === 'dog')!;
+      });
+      expect(parentResult.metadata?.promotedComponentResult).toBe(true);
+      for (const candidate of [parentResult, JSON.parse(JSON.stringify(parentResult))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.excludedAssertions).toBe(0);
+        expect(summary!.accuracy).toBeCloseTo(0.5);
+      }
+    });
+
+    it('5104644932 preserves source-slot lineage after origin parents are collected', async () => {
+      // Control first: the first group's leaf copy beside
+      // that group is redundant through the same final
+      // aggregation, leaving two observations at 1 / 2.
+      const controlMid = await retainedGroupShape([1, 2, 5]);
+      const control = await aggregate([controlMid], async (_scores, context) => ({
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: context!.componentResults!.slice(1),
+      }));
+      for (const candidate of [control, JSON.parse(JSON.stringify(control))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+      // The retained list holds the first group copy, the
+      // second group's leaf copy, and the incorrect
+      // classifier: three observations at 2 / 3. Collecting
+      // both originating groups before the final aggregation
+      // must not lose the leaf copy's source slot, or the
+      // surviving first group settles it as redundant and
+      // only two observations at 1 / 2 remain.
+      const probes: WeakRef<GradingResult>[] = [];
+      const mid = await retainedGroupShape([1, 4, 5], probes);
+      const { setFlagsFromString } = await import('node:v8');
+      const { runInNewContext } = await import('node:vm');
+      setFlagsFromString('--expose_gc');
+      const gc = runInNewContext('gc') as (() => void) | undefined;
+      expect(typeof gc).toBe('function');
+      if (typeof gc === 'function') {
+        for (let i = 0; i < 10; i++) {
+          gc();
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+      }
+      expect(probes.map((probe) => probe.deref() !== undefined)).toEqual([false, false]);
+      const result = await aggregate([mid], async (_scores, context) => ({
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: context!.componentResults!.slice(1),
+      }));
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary).toBeDefined();
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+    });
   });
 });
