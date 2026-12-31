@@ -44,6 +44,10 @@ describe('GolangProvider', () => {
     for (const name of Object.keys(process.env).filter(isSecretEnvVarName)) {
       vi.stubEnv(name, undefined);
     }
+    vi.stubEnv('GOENV', 'off');
+    for (const name of ['GOFLAGS', 'GOEXPERIMENT', 'GOOS', 'GOARCH', 'CGO_ENABLED']) {
+      vi.stubEnv(name, undefined);
+    }
     root = createTempDir();
     directory = path.join(root, 'module');
     vi.spyOn(os, 'tmpdir').mockReturnValue(root);
@@ -304,6 +308,38 @@ describe('GolangProvider', () => {
         provider.callApi('hello'),
       );
     }
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('bypasses the cache when GOFLAGS can select a different build', async () => {
+    await provider.callApi('hello');
+    const read = vi.spyOn(getCache(), 'get');
+    const write = vi.spyOn(getCache(), 'set');
+    stdout = '{"output":"variant"}';
+    const tagged = await cliState.withEnvFileOverrides({ GOFLAGS: '-tags=variant' }, () =>
+      provider.callApi('hello'),
+    );
+    expect(tagged.output).toBe('variant');
+    expect(execute.mock.lastCall?.[2].env?.GOFLAGS).toBe('-tags=variant');
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(await provider.callApi('hello')).toEqual({ output: 'answer', cached: true });
+  });
+
+  it('avoids reusing builds selected by cgo or persistent Go settings', async () => {
+    const config = path.join(root, 'go', 'env');
+    await fs.mkdir(path.dirname(config));
+    await fs.writeFile(config, 'GOFLAGS=-tags=variant');
+    const read = vi.spyOn(getCache(), 'get');
+    const write = vi.spyOn(getCache(), 'set');
+    for (const env of [{ CGO_ENABLED: '0' }, { GOENV: config }]) {
+      await cliState.withEnvFileOverrides(env, () => provider.callApi('hello'));
+    }
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+    vi.stubEnv('GOENV', undefined);
+    vi.stubEnv('XDG_CONFIG_HOME', root);
+    await provider.callApi('hello');
     expect(read).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
   });

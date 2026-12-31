@@ -43,6 +43,23 @@ function hasCredentialValue(value: string) {
   );
 }
 
+// go env -w can set build flags even when the shell has none. Follow Go's
+// os.UserConfigDir without reading or hashing a potentially sensitive file.
+async function hasGoEnvFile(env: NodeJS.ProcessEnv): Promise<boolean> {
+  if (env.GOENV) {
+    return env.GOENV !== 'off';
+  }
+  let configDir;
+  if (process.platform === 'win32') {
+    configDir = env.APPDATA || env.AppData;
+  } else if (process.platform === 'darwin') {
+    configDir = env.HOME && path.join(env.HOME, 'Library', 'Application Support');
+  } else {
+    configDir = env.XDG_CONFIG_HOME || (env.HOME && path.join(env.HOME, '.config'));
+  }
+  return configDir ? pathExists(path.join(configDir, 'go', 'env')).catch(() => true) : false;
+}
+
 // A Go map has no key order. Keep arrays ordered and bypass the cache entirely
 // if the script can see credentials, including those in provider options.
 async function getScriptCacheKey(
@@ -172,10 +189,15 @@ export class GolangProvider implements ApiProvider {
       shouldBustProviderCache(context) ||
       !isCacheEnabled() ||
       Object.entries(env).some(([key, value]) => {
+        // Build flags can select different sources or contain private linker values.
+        if (value && /^(GOFLAGS|GOEXPERIMENT|GOOS|GOARCH|CGO_.*)$/i.test(key)) {
+          return true;
+        }
         // Shell working directories also end in PWD.
         const directory = (key === 'PWD' || key === 'OLDPWD') && value && path.isAbsolute(value);
         return (!directory && isSecretEnvVarName(key)) || (value && hasCredentialValue(value));
-      })
+      }) ||
+      (await hasGoEnvFile(env))
         ? undefined
         : await getScriptCacheKey(
             moduleRoot,

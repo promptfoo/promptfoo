@@ -45,7 +45,7 @@ providers:
       additionalOption: 123
 ```
 
-Go providers can reuse cached replies across evals and when a test moves. Older cache entries are ignored because they can match a different function or test. Promptfoo checks the module’s Go source files and module manifests for changes before reusing a response. Detected credentials in the arguments or subprocess environment, including an inherited `OPENAI_API_KEY`, bypass the cache. The script still receives runtime identifiers such as `ctx.vars.__evalId`, `ctx.vars.__evalStepId` and `ctx.testIdx`. Trace correlation IDs are also excluded. If your output depends on these IDs, embedded assets or other external state, run with `--no-cache` or include the relevant value in the rendered prompt.
+Go providers can reuse cached replies across evals and when a test moves. Older cache entries are ignored because they can match a different function or test. Promptfoo checks the module’s Go source files and module manifests for changes before reusing a response. Detected credentials in the arguments or subprocess environment, including an inherited `OPENAI_API_KEY`, bypass the cache. Build tags can select a different implementation. Promptfoo bypasses caching for nonempty `GOFLAGS`, `GOEXPERIMENT`, `GOOS`, `GOARCH` or `CGO_*` settings, a custom `GOENV` path, or an active user Go environment file. The script still receives runtime identifiers such as `ctx.vars.__evalId`, `ctx.vars.__evalStepId` and `ctx.testIdx`. Trace correlation IDs are also excluded. If your output depends on these IDs, embedded assets or other external state, run with `--no-cache` or include the relevant value in the rendered prompt.
 
 ## Example Implementation
 
