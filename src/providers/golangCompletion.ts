@@ -76,6 +76,16 @@ async function hasGoEnvFile(env: NodeJS.ProcessEnv): Promise<boolean> {
     : false;
 }
 
+// Go can enable cgo solely because a C compiler is available. An import
+// of "C" implies a cgo constraint, including grouped and escaped imports.
+// Prefer an occasional extra build over parsing Go or keying on PATH.
+function mayUseCgo(source: string) {
+  return (
+    /^[^\S\r\n]*\/\/\p{White_Space}*(?:go:build|\+build)[^\n]*\bcgo\b/mu.test(source) ||
+    (source.includes('import') && /`\r*C\r*`|"(?:C|\\(?:x43|103|u0043|U00000043))"/.test(source))
+  );
+}
+
 // A Go map has no key order. Keep arrays ordered and bypass the cache entirely
 // if the script can see credentials, including those in provider options.
 async function getScriptCacheKey(
@@ -137,11 +147,7 @@ async function getScriptCacheKey(
   for (const file of files.sort()) {
     const filename = path.join(moduleRoot, file);
     const content = filename === target[0] ? script : await fs.readFile(filename, { signal });
-    // With CGO_ENABLED unset, Go selects cgo builds by compiler availability.
-    if (
-      content.includes('cgo') &&
-      /\/\/[ \t]*(?:go:build|\+build)[ \t]+.*\bcgo\b/.test(content.toString())
-    ) {
+    if (file.endsWith('.go') && mayUseCgo(content.toString())) {
       return undefined;
     }
     sources.push([file, sha256(content)]);

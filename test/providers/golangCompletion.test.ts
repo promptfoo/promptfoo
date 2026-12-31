@@ -350,13 +350,29 @@ describe('GolangProvider', () => {
     expect(write).not.toHaveBeenCalled();
   });
 
-  it('avoids caching sources selected by C compiler availability', async () => {
-    await fs.writeFile(path.join(directory, 'fallback.go'), '//go:build !cgo\n\npackage main');
+  it.each([
+    '//go:build !cgo\n\npackage main',
+    '// +build linux,cgo\n\npackage main',
+    '//go:build\u00a0cgo\n\npackage main',
+    'package main\nimport "C"',
+    'package main\nimport "\\x43"',
+    'package main\nimport (\n`C`\n)',
+  ])('avoids caching compiler-dependent sources (%s)', async (source) => {
+    await fs.writeFile(path.join(directory, 'fallback.go'), source);
     const read = vi.spyOn(getCache(), 'get');
     const write = vi.spyOn(getCache(), 'set');
     await provider.callApi('hello');
     expect(read).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it('still caches when a string mentions a build directive', async () => {
+    await fs.writeFile(
+      path.join(directory, 'main.go'),
+      'package main\nconst example = "//go:build cgo"',
+    );
+    await provider.callApi('hello');
+    expect(await provider.callApi('hello')).toEqual({ output: 'answer', cached: true });
   });
 
   it('invalidates results after a module dependency changes', async () => {
