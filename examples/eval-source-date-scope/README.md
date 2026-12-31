@@ -41,4 +41,15 @@ Each answer has a status, an as-of date, and citation identifiers. Each test sup
 
 Give every source in a case a unique, nonempty ID, including sources the answer never cites. The assertion trusts the fixture metadata and uses only cited sources to decide membership. It does not parse natural-language entailment, verify that a source is authentic or complete, judge every available source, resolve legal restrictions, or perform sanctions screening. A real evaluator needs separately validated evidence and a documented labeling policy. These ten cases demonstrate assertion behavior; their pass rate is not a model-performance estimate.
 
-To adapt the pattern, replace the invented cases with reviewed evidence and logged structured answers. Keep the expected date, identity, list and completeness decisions in the test context, rather than letting the model choose them. For live responses, remove `providerOutput` and replace Echo with your provider. Model calls and charges may apply.
+To adapt the pattern, replace the invented cases with reviewed evidence and logged structured answers. Keep the expected date, identity, list and completeness decisions in the test context, rather than letting the model choose them. For live responses, remove `providerOutput` from each test, replace Echo with your provider and replace the placeholder prompt with one that includes the evidence and response format. Start with redacted sources. Model calls and charges may apply.
+
+```yaml
+prompts:
+  - |
+    Is {{entity_id}} on {{list_id}} as of {{as_of}}?
+    Use only the following sources as evidence: {{sources | dump}}
+    A complete snapshot must match the entity, list and date. If no such
+    snapshot exists or matching snapshots disagree, return cannot_verify.
+    Return only a JSON object with status (present, absent or cannot_verify),
+    as_of ("{{as_of}}") and citation_ids (an array of the source IDs you used).
+```
