@@ -46,6 +46,8 @@ describe('GolangProvider', () => {
     }
     vi.stubEnv('GOENV', 'off');
     for (const name of [
+      // CI exports its Node matrix as JSON, which deliberately bypasses caching.
+      'NODE_FLOORS',
       'GOFLAGS',
       'GOEXPERIMENT',
       'GOOS',
@@ -353,6 +355,9 @@ describe('GolangProvider', () => {
       expect(JSON.parse(args[2])[2].test.metadata).toEqual(metadata);
     }
     await cliState.withEnvFileOverrides({ MODEL_SESSION: jwt }, () => provider.callApi('hello'));
+    await cliState.withEnvFileOverrides({ MODEL_SETTINGS: '{"model":"local"}' }, () =>
+      provider.callApi('hello'),
+    );
     expect(read).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
   });
