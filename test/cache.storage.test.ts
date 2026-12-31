@@ -112,6 +112,21 @@ describe('cache configuration and persistence', () => {
     expect(first.claimCacheKeyOnce('billing')).toBe(true);
   });
 
+  it('clears disk entries written by a separate extension before switching to memory', async () => {
+    vi.resetModules();
+    const host = await import('../src/cache');
+    const extension = await open();
+    await extension.getCache().set('answer', 'stale');
+    expect(extension.claimCacheKeyOnce('billing')).toBe(true);
+
+    vi.stubEnv('PROMPTFOO_CACHE_TYPE', 'memory');
+    await host.clearCache();
+    vi.stubEnv('PROMPTFOO_CACHE_TYPE', 'disk');
+    const fresh = await open();
+    expect(await fresh.getCache().get('answer')).toBeUndefined();
+    expect(fresh.claimCacheKeyOnce('billing')).toBe(true);
+  });
+
   it('uses memory by default in tests and the config directory in production', async () => {
     vi.stubEnv('PROMPTFOO_CACHE_TYPE', undefined);
     vi.stubEnv('PROMPTFOO_CACHE_PATH', undefined);

@@ -36,16 +36,17 @@ type CacheBackend = 'memory' | 'disk';
 type CachePolicy = { enabled: boolean; memoryOnly?: boolean };
 
 const cacheInstances = new Map<CacheBackend, Cache>();
-let lastDiskDirectory: string | undefined;
 const namespacedCacheInstances = new Map<string, Cache>();
 let cacheClearGeneration = 0;
 
 // The CLI and the public ESM/CJS entry points can load separate copies of this
-// module. Share only the async policy, not cache instances or module defaults,
-// so providers loaded by extension hooks observe the evaluation's cache policy.
+// module. Share the async policy and remember which directory to clear when
+// an extension used disk before a switch to memory. Instances stay local.
+const LAST_DISK_DIRECTORY = Symbol.for('promptfoo.cache.lastDiskDirectory.v1');
 const CACHE_ENABLED_CONTEXT = Symbol.for('promptfoo.cache.enabledContext.v1');
 const CACHE_NAMESPACE_CONTEXT = Symbol.for('promptfoo.cache.namespaceContext.v1');
 const cacheContextGlobal = globalThis as typeof globalThis & {
+  [LAST_DISK_DIRECTORY]?: string;
   [CACHE_ENABLED_CONTEXT]?: AsyncLocalStorage<CachePolicy>;
   [CACHE_NAMESPACE_CONTEXT]?: AsyncLocalStorage<{ namespace: string }>;
 };
@@ -128,7 +129,7 @@ function getCacheInstance(backend = cacheBackend()) {
 
     if (backend === 'disk') {
       cachePath = getCacheDirectory();
-      lastDiskDirectory = cachePath;
+      cacheContextGlobal[LAST_DISK_DIRECTORY] = path.resolve(cachePath);
 
       if (!fs.existsSync(cachePath)) {
         logger.info(`Creating cache folder at ${cachePath}.`);
@@ -669,7 +670,7 @@ export function claimCacheKeyOnce(cacheKey: string): boolean {
   // without attributing the same response twice.
   if (backend === 'disk') {
     const cachePath = getCacheDirectory();
-    lastDiskDirectory = cachePath;
+    cacheContextGlobal[LAST_DISK_DIRECTORY] = path.resolve(cachePath);
     const claimsPath = path.join(cachePath, 'claims');
     try {
       fs.mkdirSync(claimsPath, { recursive: true });
@@ -1260,7 +1261,7 @@ export async function clearCache() {
   }
   claimedCacheKeys.clear();
   const cachePath = getCacheDirectory();
-  if (hostUsesDiskCache() || lastDiskDirectory === cachePath) {
+  if (hostUsesDiskCache() || cacheContextGlobal[LAST_DISK_DIRECTORY] === path.resolve(cachePath)) {
     // The active instance may be a memory cache when caching is disabled, so
     // its clear() does not touch persisted responses. Remove the disk file too.
     fs.rmSync(path.join(cachePath, 'cache.json'), { force: true });
