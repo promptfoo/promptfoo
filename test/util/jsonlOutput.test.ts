@@ -296,53 +296,30 @@ it('reports the locations of a retained backup directory and populated sidecar a
   expect(JSON.parse(read(sidecar.tempOutputPath)).response.output).toBe('new');
 });
 
-it('resolves dot-dot after following an intermediate symlink during a rewrite', async () => {
-  if (process.platform === 'win32') {
-    return;
-  }
+posix.each(['link', 'existing'])(
+  'rewrites a %s path through a symlink before dot-dot',
+  async (kind) => {
+    const physical = path.join(dir, 'real', 'nested', 'result.jsonl');
+    const lexical = path.join(dir, 'nested');
+    fs.mkdirSync(path.dirname(physical), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'real', 'inner'));
+    fs.writeFileSync(lexical, 'keep this file');
+    fs.symlinkSync('real/inner', path.join(dir, 'pivot'));
+    const target = 'pivot/../nested/result.jsonl';
+    if (kind === 'link') {
+      fs.symlinkSync(target, filename);
+      await write();
+      expect(fs.readlinkSync(filename)).toBe(target);
+    } else {
+      fs.writeFileSync(physical, original);
+      await writeOutput(`${dir}/${target}`, record, null);
+    }
+    expect(JSON.parse(read(physical)).response.output).toBe('new');
+    expect(read(lexical)).toBe('keep this file');
+  },
+);
 
-  const pivotPath = path.join(dir, 'pivot');
-  const physicalTarget = path.join(dir, 'real', 'nested', 'result.jsonl');
-  const lexicalBlocker = path.join(dir, 'nested');
-  fs.mkdirSync(path.dirname(physicalTarget), { recursive: true });
-  fs.mkdirSync(path.join(dir, 'real', 'inner'), { recursive: true });
-  fs.writeFileSync(lexicalBlocker, 'keep this file');
-  fs.symlinkSync(path.join('real', 'inner'), pivotPath);
-  fs.symlinkSync(['pivot', '..', 'nested', 'result.jsonl'].join(path.sep), filename);
-
-  await writeOutput(filename, record, null);
-
-  expect(fs.lstatSync(filename).isSymbolicLink()).toBe(true);
-  expect(fs.readFileSync(physicalTarget, 'utf8')).toContain('"output":"new"');
-  expect(fs.readFileSync(lexicalBlocker, 'utf8')).toBe('keep this file');
-});
-
-it('rewrites an existing output through a symlink before dot-dot', async () => {
-  if (process.platform === 'win32') {
-    return;
-  }
-
-  const pivotPath = path.join(dir, 'pivot');
-  const outputPath = `${dir}${path.sep}${['pivot', '..', 'nested', 'result.jsonl'].join(path.sep)}`;
-  const physicalTarget = path.join(dir, 'real', 'nested', 'result.jsonl');
-  const lexicalBlocker = path.join(dir, 'nested');
-  fs.mkdirSync(path.dirname(physicalTarget), { recursive: true });
-  fs.mkdirSync(path.join(dir, 'real', 'inner'), { recursive: true });
-  fs.writeFileSync(physicalTarget, '{"status":"existing"}\n');
-  fs.writeFileSync(lexicalBlocker, 'keep this file');
-  fs.symlinkSync(path.join('real', 'inner'), pivotPath);
-
-  await writeOutput(outputPath, record, null);
-
-  expect(fs.readFileSync(physicalTarget, 'utf8')).toContain('"output":"new"');
-  expect(fs.readFileSync(lexicalBlocker, 'utf8')).toBe('keep this file');
-});
-
-it('creates parents behind a dangling directory symlink during a rewrite', async () => {
-  if (process.platform === 'win32') {
-    return;
-  }
-
+posix('creates parents behind a dangling directory symlink during a rewrite', async () => {
   const directoryLink = path.join(dir, 'linked-dir');
   const outputPath = path.join(directoryLink, 'result.jsonl');
   const targetPath = path.join(dir, 'missing-parent', 'nested', 'result.jsonl');
@@ -383,4 +360,113 @@ it('streams and rewrites relative paths from a writable child directory', async 
     }
     process.chdir(cwd);
   }
+});
+
+it('uses the native parent of a junction followed by dot-dot for streaming and final export', async () => {
+  const inner = path.join(dir, 'real', 'inner');
+  fs.mkdirSync(inner, { recursive: true });
+  fs.symlinkSync(inner, path.join(dir, 'pivot'), 'junction');
+  const parent = process.platform === 'win32' ? dir : path.dirname(inner);
+  const other = parent === dir ? path.dirname(inner) : dir;
+
+  for (const kind of ['stream', 'final']) {
+    const output = [dir, 'pivot', '..', kind, 'out.jsonl'].join(path.sep);
+    if (kind === 'stream') {
+      const writer = new JsonlFileWriter(output);
+      await Promise.all([writer.write({ value: 'new' }), writer.close()]);
+    } else {
+      await writeOutput(output, record, null);
+    }
+    expect(read(path.join(parent, kind, 'out.jsonl'))).toContain('"new"');
+    expect(fs.existsSync(path.join(other, kind))).toBe(false);
+  }
+});
+
+it.runIf(process.platform === 'linux')(
+  'keeps working when only the expanded path exceeds PATH_MAX',
+  async () => {
+    const component = 'a'.repeat(210);
+    const parents: string[] = [];
+    let current = dir;
+    try {
+      for (let i = 0; i < 21; i++) {
+        parents.push(current);
+        fs.mkdirSync(path.join(current, component));
+        fs.symlinkSync(component, path.join(current, 's'));
+        current = path.join(current, 's');
+      }
+      const output = path.join(current, 'out.jsonl');
+      fs.writeFileSync(output, original);
+      const writer = new JsonlFileWriter(output);
+      await writer.write({ value: 1 });
+      await writer.close();
+      expect(JSON.parse(read(output))).toEqual({ value: 1 });
+      await writeOutput(output, record, null);
+      expect(JSON.parse(read(output)).response.output).toBe('new');
+    } finally {
+      // Removing the full expanded tree also exceeds PATH_MAX.
+      for (const parent of parents.reverse()) {
+        fs.rmSync(path.join(parent, component), { recursive: true, force: true });
+      }
+    }
+  },
+);
+
+posix('preserves an unreadable stream through aliases even if realpath fails', async () => {
+  const alias = path.join(dir, 'alias.jsonl');
+  fs.writeFileSync(filename, original);
+  fs.symlinkSync('out.jsonl', alias);
+  record = new Eval({ outputPath: filename });
+  record.recordResultPersistenceFailure(row('new'));
+  const denied = fsError('EACCES');
+  vi.spyOn(files, 'readFile').mockRejectedValue(denied);
+  vi.spyOn(files, 'realpath').mockRejectedValue(denied);
+
+  await expect(writeMultipleOutputs([filename, alias], record, null)).rejects.toMatchObject({
+    errors: [denied, denied],
+  });
+  await expect(writeOutput(alias, record, null)).rejects.toBe(denied);
+  expect(read()).toBe(original);
+});
+
+posix(
+  'creates a directory behind chained links with trailing and repeated separators',
+  async () => {
+    fs.symlinkSync('missing', path.join(dir, 'a'));
+    fs.symlinkSync('a/', path.join(dir, 'b'));
+    await writeOutput(`${dir}/b//out.jsonl`, record, null);
+    expect(JSON.parse(read(path.join(dir, 'missing/out.jsonl'))).response.output).toBe('new');
+  },
+);
+
+it.runIf(process.platform === 'linux')(
+  'respects the OS link limit across the whole output path',
+  async () => {
+    fs.writeFileSync(filename, original);
+    fs.symlinkSync('.', path.join(dir, 'a'));
+    fs.symlinkSync('out.jsonl', path.join(dir, 'alias.jsonl'));
+    const output = `${dir}/${'a/'.repeat(40)}alias.jsonl`;
+    await expect(writeOutput(output, record, null)).rejects.toMatchObject({ code: 'ELOOP' });
+    expect(read()).toBe(original);
+  },
+);
+
+it('keeps an unreadable stream when access returns during recovery', async () => {
+  fs.writeFileSync(filename, original);
+  record = new Eval({ outputPath: filename });
+  record.recordResultPersistenceFailure(row('new'));
+  const denied = fsError('EACCES');
+  vi.spyOn(files, 'readFile').mockRejectedValueOnce(denied);
+  const stat = vi.spyOn(files, 'stat').mockRejectedValue(denied);
+  const fetchResults = record.fetchResultsBatched.bind(record);
+  record.fetchResultsBatched = async function* () {
+    stat.mockRestore();
+    yield* fetchResults();
+  };
+  const healthy = path.join(dir, 'healthy.jsonl');
+  await expect(writeMultipleOutputs([filename, healthy], record, null)).rejects.toMatchObject({
+    errors: [denied],
+  });
+  expect(read()).toBe(original);
+  expect(JSON.parse(read(healthy)).response.output).toBe('new');
 });
