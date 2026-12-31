@@ -112,6 +112,8 @@ Instrumented model and agent calls can include these attributes on their GenAI s
 - `promptfoo.request.body` - The request body sent to the provider (truncated to 4KB)
 - `promptfoo.response.body` - The response body from the provider (truncated to 4KB)
 
+For [`select-best`](/docs/configuration/expected-outputs/model-graded/select-best), a failed target has no entry in the judge's list. Match the verdict to the remaining replies in order. If every target fails, expect no judge call.
+
 Grading spans describe each assertion with `gen_ai.evaluation.name`,
 `gen_ai.evaluation.score.value`, and `gen_ai.evaluation.score.label`. When a grader supplies a
 reason, `gen_ai.evaluation.explanation` records a sanitized, shortened version. Any model call used

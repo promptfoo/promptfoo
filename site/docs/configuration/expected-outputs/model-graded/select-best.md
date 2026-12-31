@@ -79,6 +79,10 @@ Set `provider` on the assertion, use `defaultTest.options.provider`, or pass `--
 
 ### Customizing the Prompt
 
+Promptfoo leaves failed targets out of `outputs` and keeps their errors in the results. An empty reply from a successful target still counts. Return the zero-based index in `outputs`. For example, if the first of three targets fails, index `0` selects the second target.
+
+If only one reply remains, the judge receives it at index `0`. If all targets fail, Promptfoo skips the judge call.
+
 A custom `rubricPrompt` can use `outputs` and `criteria`. Ask for only the zero-based index to reduce ambiguity in the current parser:
 
 ```yaml
