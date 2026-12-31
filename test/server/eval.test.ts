@@ -192,9 +192,11 @@ it('ignores resent chunk rows but keeps a different result that reuses an ID', a
     traceId: 'trace-' + testIdx,
   }));
   await upload([first, second]);
-  // The client splits a chunk in half when it gets no response.
+  // A retry in halves should not refresh the viewer when nothing changed.
+  isolateSignalFile();
   await upload([first]);
   await upload([second]);
+  expect(existsSync(getDbSignalPath())).toBe(false);
   // An explicit null is still invalid, not a match for the stored default.
   await upload([{ ...first, failureReason: null }], 500);
   expect(await EvalResult.findManyByEvalId(record.id)).toHaveLength(2);
@@ -208,6 +210,7 @@ it('ignores resent chunk rows but keeps a different result that reuses an ID', a
     { ...first, id: undefined },
   ]);
   expect(await EvalResult.findManyByEvalId(record.id)).toHaveLength(7);
+  expect(readSignalEvalId()).toBe(record.id);
 });
 
 it('returns a JSON error and redacts provider credentials when the initial prompt write fails', async () => {

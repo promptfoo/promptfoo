@@ -1465,28 +1465,28 @@ export default class Eval {
         evalId: this.id,
       }));
       const db = await getDb();
-      await db.transaction(async (tx) => {
+      const inserted = await db.transaction(async (tx) => {
         // A client resends a saved chunk when the response is lost. Skip only identical rows, so a
         // different result that reuses an ID is still saved.
         const added: typeof rows = [];
         for (const row of rows) {
-          const [stored] =
-            row.id == null
-              ? []
-              : await tx
-                  .select({ id: evalResultsTable.id })
-                  .from(evalResultsTable)
-                  .where(sameResultRow(row))
-                  .limit(1);
+          const stored =
+            row.id != null &&
+            (await tx
+              .select({ id: evalResultsTable.id })
+              .from(evalResultsTable)
+              .where(sameResultRow(row))
+              .limit(1)
+              .get());
           if (!stored) {
             added.push(row);
           }
         }
-        if (added.length > 0) {
-          await tx.insert(evalResultsTable).values(added).run();
-        }
+        return added.length > 0 ? tx.insert(evalResultsTable).values(added).run() : undefined;
       });
-      notifyEvaluationChanged(this.id);
+      if (inserted?.rowsAffected) {
+        notifyEvaluationChanged(this.id);
+      }
     }
     if (this.persisted) {
       // Upload chunks append in storage; reload the complete set on the next read.
