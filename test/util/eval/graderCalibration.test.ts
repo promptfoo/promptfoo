@@ -5594,6 +5594,172 @@ describe('calculateGraderCalibration', () => {
       }
     });
 
+    it('5113070259 does not reuse a skipped root copy allowance nested', async () => {
+      // Retaining the group already skips its root copy, so the
+      // supported nested occurrence of the same copy is a
+      // genuine repeat, not a second skip sharing one
+      // allowance: four observations at 3 / 4, either order,
+      // live, scorer-serialized, and after persistence. Two
+      // nested occurrences are both genuine. Two supported
+      // copy identities in one list each skip beside the
+      // original while the unskipped root copy scores, three
+      // at 2 / 3 in either labelling. Duplicating the whole
+      // returned list duplicates its reading, except that a
+      // root copy skipped in the first half is a genuine
+      // repeat in the second, so the retained-group
+      // duplication reads nine at 7 / 9, not twice four.
+      // Fresh equal objects with no copy lineage are
+      // independent observations, not a duplication.
+      const shared = classifier('cat');
+      const group = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [shared],
+      });
+      const wrap = (entries: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: entries,
+      });
+      const cases: {
+        returned: (received: GradingResult[]) => GradingResult[];
+        scored: number;
+        accuracy: number;
+      }[] = [
+        {
+          returned: (r) => [r[0], r[1], wrap([shared, r[1]]), r[4]],
+          scored: 4,
+          accuracy: 3 / 4,
+        },
+        {
+          returned: (r) => [r[0], wrap([shared, r[1]]), r[1], r[4]],
+          scored: 4,
+          accuracy: 3 / 4,
+        },
+        {
+          returned: (r) => [r[2], r[3], wrap([shared, r[3]]), r[4]],
+          scored: 4,
+          accuracy: 3 / 4,
+        },
+        {
+          returned: (r) => [r[0], r[1], wrap([shared, r[1], r[1]]), r[4]],
+          scored: 5,
+          accuracy: 4 / 5,
+        },
+        {
+          returned: (r) => [r[1], wrap([shared, r[1], r[3]]), r[4]],
+          scored: 3,
+          accuracy: 2 / 3,
+        },
+        {
+          returned: (r) => [r[3], wrap([shared, r[3], r[1]]), r[4]],
+          scored: 3,
+          accuracy: 2 / 3,
+        },
+        {
+          returned: (r) => [wrap([shared, r[1], r[3]]), r[1], r[4]],
+          scored: 3,
+          accuracy: 2 / 3,
+        },
+        {
+          returned: (r) => [wrap([shared, r[3], r[1]]), r[3], r[4]],
+          scored: 3,
+          accuracy: 2 / 3,
+        },
+        {
+          // Root holds the copy skipped beside its group and
+          // again as a genuine repeat: the nested occurrence
+          // stays genuine in either root order.
+          returned: (r) => [r[0], r[1], r[1], wrap([shared, r[1]]), r[4]],
+          scored: 5,
+          accuracy: 4 / 5,
+        },
+        {
+          returned: (r) => [r[1], r[0], r[1], wrap([shared, r[1]]), r[4]],
+          scored: 5,
+          accuracy: 4 / 5,
+        },
+        {
+          returned: (r) => [r[1], wrap([r[1], r[3], shared]), r[4]],
+          scored: 3,
+          accuracy: 2 / 3,
+        },
+        {
+          returned: (r) => [r[1], r[3], wrap([shared, r[1], r[3]]), r[4]],
+          scored: 4,
+          accuracy: 3 / 4,
+        },
+        {
+          returned: (r) => {
+            const list = [r[1], wrap([shared, r[1]]), r[4]];
+            return [...list, ...list];
+          },
+          scored: 6,
+          accuracy: 4 / 6,
+        },
+        {
+          returned: (r) => {
+            const list = [wrap([shared, r[1]]), r[4]];
+            return [...list, ...list];
+          },
+          scored: 4,
+          accuracy: 2 / 4,
+        },
+        {
+          returned: (r) => {
+            const list = [r[0], r[1], wrap([shared, r[1]]), r[4]];
+            return [...list, ...list];
+          },
+          scored: 9,
+          accuracy: 7 / 9,
+        },
+      ];
+      for (const serialize of [false, true]) {
+        for (const { returned, scored, accuracy } of cases) {
+          const result = await aggregate(
+            [group(), group(), classifier('dog')],
+            async (_s, context) => {
+              const list = returned(context!.componentResults!);
+              return {
+                pass: true,
+                score: 1,
+                reason: 'custom scoring',
+                componentResults: serialize ? JSON.parse(JSON.stringify(list)) : list,
+              };
+            },
+          );
+          for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+            const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+            expect(summary!.scoredAssertions).toBe(scored);
+            expect(summary!.accuracy).toBeCloseTo(accuracy);
+          }
+        }
+        // Negative: fresh equal halves with no copy lineage
+        // keep every observation.
+        for (const returned of [
+          () => [classifier('cat'), classifier('dog'), classifier('cat'), classifier('dog')],
+          () => [group(), classifier('dog'), group(), classifier('dog')],
+        ]) {
+          const result = await aggregate([group(), group(), classifier('dog')], async () => {
+            const list = returned();
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: serialize ? JSON.parse(JSON.stringify(list)) : list,
+            };
+          });
+          for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+            const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+            expect(summary!.scoredAssertions).toBe(4);
+            expect(summary!.accuracy).toBeCloseTo(2 / 4);
+          }
+        }
+      }
+    });
+
     it('5069463930 clears a promoted record when the selected occurrence is removed', async () => {
       // An identical twin remains: the root is the surviving
       // occurrence of the selected evaluation and scores beside

@@ -8383,6 +8383,22 @@ function nestedCopyEntryIndexes(
     nestedMapRecordedIndexes,
     resolveIdentity,
   );
+  // Root copy occurrences by lineage, split by whether the
+  // root already skipped them. Lineage, not resolved
+  // identity: a serialized root clone that lost its stamp
+  // allowance stays raw under identity resolution, but its
+  // lineage is still the issued copy it stands for.
+  const rootUnskippedCopyLineage = new Set<GradingResult>();
+  const rootSkippedCopyLineage = new Set<GradingResult>();
+  scoringComponents.forEach((component, index) => {
+    if (!component || typeof component !== 'object') {
+      return;
+    }
+    const lineage = resolveLineage(component);
+    if (flattenedCopyOriginals.has(lineage)) {
+      (rootCopies?.has(index) ? rootSkippedCopyLineage : rootUnskippedCopyLineage).add(lineage);
+    }
+  });
   // Candidates resolved as skipped whose subtree claimed a copy
   // allowance during the walk: summaries never descend into them,
   // so that claim must not turn a later occurrence into a repeat.
@@ -8609,6 +8625,83 @@ function nestedCopyEntryIndexes(
         )) {
           preservedGenuine.add(index);
         }
+        // Two distinct copy identities of one evaluation
+        // beside its genuine original in one fresh list, with
+        // an unskipped root occurrence of one of them: both
+        // nested occurrences are supported and skip, exactly
+        // as in separate wrappers. List-local recording alone
+        // spends the one original slot on the last-listed
+        // identity and leaves the other as a candidate whose
+        // only support is its root occurrence, which a
+        // serialized return leaves raw after the supported
+        // clones claim their allowances, so the reading
+        // flipped with the labelling and the serialization
+        // boundary. Recording both here keys on lineage and
+        // list composition, not traversal or stamp order.
+        // One keyed pass over the list, no per-copy rescan.
+        const multiSupportedIndexes = new Set<number>();
+        if (
+          components !== scoringComponents &&
+          !isWholeListRepeatCached(components) &&
+          !candidateAncestors?.length &&
+          nestedMapRecordedIndexes.get(node) === undefined &&
+          savedCopyIndexes(node.metadata?.componentResultsCopyEntries) === undefined &&
+          rootUnskippedCopyLineage.size > 0
+        ) {
+          const genuineSurrogateSet = new Set<GradingResult>();
+          const copyGroups = new Map<
+            GradingResult,
+            Map<string, { index: number; resolved: GradingResult; lineage: GradingResult }[]>
+          >();
+          components.forEach((component, index) => {
+            if (!component || typeof component !== 'object') {
+              return;
+            }
+            const resolved = resolveIdentity(component);
+            if (!flattenedCopyOriginals.has(resolved)) {
+              if (!isSavedCopyEntry(resolved, savedCopyOriginals)) {
+                genuineSurrogateSet.add(entryCanonicalSurrogate(resolved));
+              }
+              return;
+            }
+            const canonical = entryCanonicalSurrogate(resolved);
+            const assertionKey = occurrenceAssertionKey(component, childContext);
+            let byAssertion = copyGroups.get(canonical);
+            if (!byAssertion) {
+              byAssertion = new Map();
+              copyGroups.set(canonical, byAssertion);
+            }
+            const group = byAssertion.get(assertionKey) ?? [];
+            group.push({ index, resolved, lineage: resolveLineage(component) });
+            byAssertion.set(assertionKey, group);
+          });
+          for (const [canonical, byAssertion] of copyGroups) {
+            if (!genuineSurrogateSet.has(canonical)) {
+              continue;
+            }
+            for (const group of byAssertion.values()) {
+              const lineages = new Set(group.map((entry) => entry.lineage));
+              if (
+                group.length < 2 ||
+                lineages.size !== group.length ||
+                group.some(
+                  (entry) =>
+                    preservedGenuine.has(entry.index) ||
+                    prunedCandidatePaths.has(`${path}.${entry.index}`) ||
+                    rootSkippedCopyLineage.has(entry.lineage) ||
+                    (seenCopies.has(entry.resolved) &&
+                      seenCopies.get(entry.resolved)!.list !== scoringComponents),
+                ) ||
+                !group.some((entry) => rootUnskippedCopyLineage.has(entry.lineage))
+              ) {
+                continue;
+              }
+              for (const entry of group) {
+                multiSupportedIndexes.add(entry.index);
+              }
+            }
+          }
+        }
         // A repeated copy entry is a genuine addition, as at the root:
         // only its first occurrence in the whole tree can resolve as a
         // copy against an occurrence surviving outside the list.
@@ -8631,6 +8724,16 @@ function nestedCopyEntryIndexes(
               }
               return;
             }
+            if (multiSupportedIndexes.has(index)) {
+              // Recorded supported above: taking the allowance
+              // here keeps a later occurrence in another list
+              // a genuine repeat.
+              seenCopies.set(resolved, { list: components, index });
+              for (const candidateAncestor of candidateAncestors ?? []) {
+                taintedCandidatePaths.add(candidateAncestor);
+              }
+              return;
+            }
             const seen = seenCopies.get(resolved);
             // A copy inside a marked whole-list repeat keeps its
             // role in that list whatever claim came first: a
@@ -8644,8 +8747,13 @@ function nestedCopyEntryIndexes(
             // occurrence of the same copy claimed the
             // allowance first: reserving it for the root left
             // the redundant nested occurrence scoring beside
-            // the original. An orphaned nested copy with no
-            // original beside it stays a genuine repeat.
+            // the original. When the root occurrence was
+            // already skipped beside its retained group, the
+            // allowance is spent there, per identity, and the
+            // nested occurrence is a genuine repeat instead of
+            // a second skip sharing it. An orphaned nested
+            // copy with no original beside it stays a genuine
+            // repeat.
             // Keyed once per list: scanning the list for every
             // copy candidate is quadratic on a wide list.
             if (
@@ -8667,14 +8775,29 @@ function nestedCopyEntryIndexes(
             const supportedBesideOriginal =
               seen !== undefined &&
               seen.list === scoringComponents &&
+              !rootCopies?.has(seen.index) &&
+              components !== scoringComponents &&
+              (genuineSurrogates?.has(entryCanonicalSurrogate(resolved)) ?? false);
+            // Inside a marked whole-list repeat the nested
+            // occurrence normally keeps its copy role, but
+            // not when the root occurrence was already
+            // skipped beside its retained group: the
+            // allowance is spent there, so the nested
+            // occurrence beside the original is genuine,
+            // exactly as outside a repeat.
+            const rootSpentBesideOriginal =
+              seen !== undefined &&
+              seen.list === scoringComponents &&
+              rootCopies?.has(seen.index) === true &&
               components !== scoringComponents &&
               (genuineSurrogates?.has(entryCanonicalSurrogate(resolved)) ?? false);
             const repeat =
               seen !== undefined &&
               !supportedBesideOriginal &&
-              (seen.list === components
-                ? seen.index !== index
-                : !isWholeListRepeatCached(components));
+              (rootSpentBesideOriginal ||
+                (seen.list === components
+                  ? seen.index !== index
+                  : !isWholeListRepeatCached(components)));
             if (!seen) {
               seenCopies.set(resolved, { list: components, index });
             } else if (supportedBesideOriginal && !repeat) {
@@ -8729,8 +8852,11 @@ function nestedCopyEntryIndexes(
           }
         });
         nested[path] = [
-          ...copyEntryIndexes.filter((index) => !repeatIndexes?.has(index)),
-          ...prunedIndexes,
+          ...new Set([
+            ...copyEntryIndexes.filter((index) => !repeatIndexes?.has(index)),
+            ...multiSupportedIndexes,
+            ...prunedIndexes,
+          ]),
         ];
         for (const index of nested[path]) {
           const component = components[index];
@@ -10367,6 +10493,134 @@ function stampComponentProvenance(
           markWholeListRepeat(node.componentResults);
           for (const entry of node.componentResults) {
             wholeListRepeatEntries.add(entry);
+          }
+        }
+      }
+      // A scorer that duplicates its whole returned list and
+      // serializes the result leaves two exact halves with no
+      // object shared between them. That list was never a
+      // received list, so no signature above marks it, and
+      // the second supported nested clone exhausts its stamp
+      // allowance and stays raw, scoring beside the original
+      // where the in-process duplication skips it. Exact
+      // halves with no shared object therefore read as a
+      // whole-list duplication: every entry resolves past
+      // the allowance and nested lists keep their copy
+      // roles, as the identical live return reads. A live
+      // return shares objects between halves and is left
+      // alone; identity already reads it correctly. Fresh
+      // equal objects with no copy lineage are independent
+      // observations, not a duplication, so a half must
+      // contain an issued copy. A one-entry half is a
+      // standalone repeat, a genuine addition the allowance
+      // already reads, so halves hold at least two entries.
+      // A list whose recorded roles include a genuine
+      // occurrence keeps those roles unmarked, as above.
+      {
+        const verdictList = verdictRoot?.componentResults;
+        if (Array.isArray(verdictList) && verdictList.length >= 4 && verdictList.length % 2 === 0) {
+          const half = verdictList.length / 2;
+          const collectSubtree = (roots: GradingResult[]): Set<GradingResult> => {
+            const seen = new Set<GradingResult>();
+            const stack = [...roots];
+            while (stack.length > 0) {
+              const node = stack.pop()!;
+              if (!node || typeof node !== 'object' || seen.has(node)) {
+                continue;
+              }
+              seen.add(node);
+              if (Array.isArray(node.componentResults)) {
+                stack.push(...node.componentResults);
+              }
+            }
+            return seen;
+          };
+          const firstHalf = verdictList.slice(0, half);
+          const secondHalf = verdictList.slice(half);
+          const firstObjects = collectSubtree(firstHalf);
+          const secondObjects = collectSubtree(secondHalf);
+          const sharesObject = [...secondObjects].some((node) => firstObjects.has(node));
+          const containsCopy = [...firstObjects].some((node) => isCopyNode(node));
+          if (!sharesObject && containsCopy) {
+            const compared = new Map<GradingResult, Set<GradingResult>>();
+            const equalEntry = (a: GradingResult, b: GradingResult): boolean => {
+              if (!a || !b || typeof a !== 'object' || typeof b !== 'object') {
+                return a === b;
+              }
+              let partners = compared.get(a);
+              if (partners?.has(b)) {
+                return true;
+              }
+              if (!partners) {
+                partners = new Set();
+                compared.set(a, partners);
+              }
+              partners.add(b);
+              const aId = provenanceId(a);
+              const bId = provenanceId(b);
+              if ((aId !== undefined || bId !== undefined) && aId !== bId) {
+                return false;
+              }
+              if (
+                a.pass !== b.pass ||
+                a.score !== b.score ||
+                a.reason !== b.reason ||
+                JSON.stringify(a.assertion ?? null) !== JSON.stringify(b.assertion ?? null) ||
+                a.metadata?.renderedAssertionValue !== b.metadata?.renderedAssertionValue ||
+                JSON.stringify(a.metadata?.classification ?? null) !==
+                  JSON.stringify(b.metadata?.classification ?? null) ||
+                JSON.stringify(a.namedScores ?? null) !== JSON.stringify(b.namedScores ?? null)
+              ) {
+                return false;
+              }
+              const aChildren = Array.isArray(a.componentResults) ? a.componentResults : undefined;
+              const bChildren = Array.isArray(b.componentResults) ? b.componentResults : undefined;
+              if ((aChildren === undefined) !== (bChildren === undefined)) {
+                return false;
+              }
+              if (!aChildren || !bChildren) {
+                return true;
+              }
+              return (
+                aChildren.length === bChildren.length &&
+                aChildren.every((child, index) => equalEntry(child, bChildren[index]))
+              );
+            };
+            if (firstHalf.every((entry, index) => equalEntry(entry, secondHalf[index]))) {
+              for (const node of [...firstObjects, ...secondObjects]) {
+                wholeListRepeatEntries.add(node);
+                if (!Array.isArray(node.componentResults)) {
+                  continue;
+                }
+                if (receivedListsByOwner.get(node)?.list === node.componentResults) {
+                  continue;
+                }
+                const recordedNested = node.metadata?.componentResultsNestedCopyEntries;
+                const hasGenuineNestedRole =
+                  recordedNested !== null &&
+                  typeof recordedNested === 'object' &&
+                  !Array.isArray(recordedNested) &&
+                  Object.values(recordedNested).some(
+                    (indexes) => Array.isArray(indexes) && indexes.length === 0,
+                  );
+                const recordedOwn = node.metadata?.componentResultsCopyEntries;
+                const recordedOwnIndexes = Array.isArray(recordedOwn)
+                  ? new Set(recordedOwn)
+                  : undefined;
+                const hasGenuineOwnRole =
+                  recordedOwnIndexes !== undefined &&
+                  node.componentResults.some(
+                    (entry, index) =>
+                      entry &&
+                      typeof entry === 'object' &&
+                      isCopyNode(entry) &&
+                      !recordedOwnIndexes.has(index),
+                  );
+                if (!hasGenuineNestedRole && !hasGenuineOwnRole) {
+                  markWholeListRepeat(node.componentResults);
+                }
+              }
+            }
           }
         }
       }
