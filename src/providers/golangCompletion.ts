@@ -34,10 +34,21 @@ interface GolangProviderConfig {
   goExecutable?: string;
 }
 
+function hasCredentialName(key: string) {
+  return (
+    isSecretEnvVarName(key) ||
+    /jwt|signature|signed[-_]?metadata/i.test(key) ||
+    hasCredentialValue(key)
+  );
+}
+
 function hasCredentialValue(value: string) {
   // A long absolute path can look like a base64 token. Still inspect URL credentials.
   const url = value.startsWith('//') ? 'https:' + value : value;
   return (
+    // Compact JWTs can appear in ordinary metadata fields or an inherited variable.
+    /(?:^|[^\w-])e[wy][\w-]*\.[\w-]+\.[\w-]+/.test(value) ||
+    /(?:^|\s)(?:Bearer|Basic)\s+\S+/i.test(value) ||
     (!path.isAbsolute(value) && looksLikeSecret(value)) ||
     ((url.includes('://') || url.includes('?') || url.includes('#')) && sanitizeUrl(url) !== url)
   );
@@ -118,7 +129,7 @@ async function getScriptCacheKey(
     if (
       // Go replaces lone surrogates with U+FFFD, so key order can affect decoding.
       /\p{Surrogate}/u.test(key) ||
-      isSecretEnvVarName(key) ||
+      hasCredentialName(key) ||
       key.toLowerCase() === 'headers' ||
       (typeof value === 'string' && hasCredentialValue(value)) ||
       // Stringifying a parsed raw -0 would erase the sign Go receives.
@@ -160,7 +171,8 @@ async function getScriptCacheKey(
     }
     sources.push([file, sha256(content)]);
   }
-  return `golang:v2:${sha256(JSON.stringify(sources))}:${sha256(json)}`;
+  // Earlier entries may have been written while the process held a signed token.
+  return `golang:v3:${sha256(JSON.stringify(sources))}:${sha256(json)}`;
 }
 
 export class GolangProvider implements ApiProvider {
@@ -231,7 +243,7 @@ export class GolangProvider implements ApiProvider {
         }
         // Shell working directories also end in PWD.
         const directory = (key === 'PWD' || key === 'OLDPWD') && value && path.isAbsolute(value);
-        return (!directory && isSecretEnvVarName(key)) || (value && hasCredentialValue(value));
+        return (!directory && hasCredentialName(key)) || (value && hasCredentialValue(value));
       }) ||
       (await hasGoEnvFile(env))
         ? undefined

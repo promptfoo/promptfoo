@@ -301,6 +301,31 @@ describe('GolangProvider', () => {
     expect(write).not.toHaveBeenCalled();
   });
 
+  it('bypasses signed metadata and inline credentials without changing the Go input', async () => {
+    const header = Buffer.from('{"alg":"HS256"}').toString('base64url');
+    const jwt = `${header}.e30.synthetic`;
+    const read = vi.spyOn(getCache(), 'get');
+    const write = vi.spyOn(getCache(), 'set');
+    for (const metadata of [
+      { jwt },
+      { assertion: jwt },
+      { [jwt]: 'active' },
+      { jwt: 'opaque' },
+      { note: 'Bearer short' },
+    ]) {
+      await provider.callApi('hello', {
+        prompt: { raw: 'hello', label: 'test' },
+        test: { metadata },
+        vars: {},
+      });
+      const [, args] = execute.mock.lastCall!;
+      expect(JSON.parse(args[2])[2].test.metadata).toEqual(metadata);
+    }
+    await cliState.withEnvFileOverrides({ MODEL_SESSION: jwt }, () => provider.callApi('hello'));
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it('never reads or stores replies with credentials in the subprocess environment', async () => {
     const read = vi.spyOn(getCache(), 'get');
     const write = vi.spyOn(getCache(), 'set');
