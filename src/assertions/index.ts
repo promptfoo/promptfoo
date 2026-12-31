@@ -651,7 +651,8 @@ async function runAssertionInternal({
 
   // Check for redteam assertions first
   if (assertionParams.baseType.startsWith('promptfoo:redteam:')) {
-    return handleRedteam(assertionParams, claimStoredGradingUsage);
+    const result = await handleRedteam(assertionParams, claimStoredGradingUsage);
+    return applyAssertionWeight(result, assertion.weight);
   }
 
   const handler = ASSERTION_HANDLERS[assertionParams.baseType as keyof typeof ASSERTION_HANDLERS];
