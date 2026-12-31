@@ -2,6 +2,7 @@ import { SingleBar } from 'cli-progress';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { synthesize } from '../../src/assertions/synthesis';
 import { getDefaultProviders } from '../../src/providers/defaults';
+import { HttpProvider } from '../../src/providers/http';
 import { loadApiProvider } from '../../src/providers/index';
 import { createMockProvider } from '../factories/provider';
 
@@ -197,26 +198,31 @@ describe('synthesize', () => {
     expect(result).toEqual([{ metric: 'metric1', value: 'test question', type: 'pi' }]);
   });
 
-  it.each(['https', 'https://example.com/api'])('keeps tool inputs in %s templates', async (id) => {
-    const config = {
-      body: { tools: '{{tools}}', tool_choice: '{{tool_choice}}' },
-      tools: [{ type: 'function', function: { name: 'lookup' } }],
-      tool_choice: 'auto',
-    };
-    const provider = createMockProvider({ config, id });
-    provider.callApi
-      .mockResolvedValueOnce({ output: { questions: [{ label: 'Tone', question: 'Polite?' }] } })
-      .mockImplementationOnce(async () => {
-        expect(provider.config).toMatchObject(config);
-        return { output: 'None' };
-      });
-    vi.mocked(loadApiProvider).mockResolvedValue(provider);
-    await synthesize({ provider: 'file://generator.yaml', prompts: ['Answer'], tests: [] });
-    const overrides = provider.callApi.mock.calls[1][1]?.prompt?.config;
-    expect(overrides).not.toHaveProperty('tools');
-    expect(overrides).not.toHaveProperty('tool_choice');
-    expect(provider.config).toBe(config);
-  });
+  it.each(['https://example.com/api', "{{ endpoint | default('https://example.com/api') }}"])(
+    'keeps tool inputs in %s templates',
+    async (url) => {
+      const config = {
+        body: { tools: '{{tools}}', tool_choice: '{{tool_choice}}' },
+        tools: [{ type: 'function', function: { name: 'lookup' } }],
+        tool_choice: 'auto',
+      };
+      const provider = new HttpProvider(url, { config });
+      const original = provider.config;
+      const callApi = vi
+        .spyOn(provider, 'callApi')
+        .mockResolvedValueOnce({ output: { questions: [{ label: 'Tone', question: 'Polite?' }] } })
+        .mockImplementationOnce(async () => {
+          expect(provider.config).toMatchObject(config);
+          return { output: 'None' };
+        });
+      vi.mocked(loadApiProvider).mockResolvedValue(provider);
+      await synthesize({ provider: 'file://generator.yaml', prompts: ['Answer'], tests: [] });
+      const overrides = callApi.mock.calls[1][1]?.prompt?.config;
+      expect(overrides).not.toHaveProperty('tools');
+      expect(overrides).not.toHaveProperty('tool_choice');
+      expect(provider.config).toBe(original);
+    },
+  );
 
   it.each([
     {
@@ -241,6 +247,32 @@ describe('synthesize', () => {
       });
     vi.mocked(loadApiProvider).mockResolvedValue(provider);
 
+    await synthesize(options);
+    expect(provider.config).toBe(config);
+  });
+
+  it('keeps the tool denial when clearing a passthrough allowlist', async () => {
+    const config = {
+      tools: [
+        { type: 'function', name: 'lookup' },
+        { type: 'function', name: 'publish' },
+      ],
+      tool_choice: 'none',
+      passthrough: {
+        tool_choice: { type: 'allowed_tools', tools: [{ type: 'function', name: 'lookup' }] },
+      },
+    };
+    const provider = createMockProvider({ config });
+    provider.callApi
+      .mockResolvedValueOnce({ output: { questions: [{ label: 'Tone', question: 'Polite?' }] } })
+      .mockImplementationOnce(async () => {
+        // Responses spreads passthrough last, including any own undefined values.
+        expect({ ...provider.config, ...provider.config.passthrough }).toMatchObject({
+          tool_choice: 'none',
+        });
+        return { output: 'None' };
+      });
+    vi.mocked(loadApiProvider).mockResolvedValue(provider);
     await synthesize(options);
     expect(provider.config).toBe(config);
   });

@@ -2,6 +2,7 @@ import dedent from 'dedent';
 import cliState from '../cliState';
 import logger from '../logger';
 import { getDefaultProviders } from '../providers/defaults';
+import { HttpProvider } from '../providers/http';
 import { loadApiProvider } from '../providers/index';
 import { sampleArray, withGenerationProgress } from '../util/generation';
 import invariant from '../util/invariant';
@@ -303,9 +304,9 @@ function plainTextOverrides(
       const changes = plainTextOverrides(nested as Record<string, unknown>, tools);
       if (Object.keys(changes).length) {
         const updated = { ...nested, ...changes };
-        // Anthropic spreads extra_body after translating the top-level
-        // choice. Let the provider supply its native denial object.
-        if (tools.disableCalls && name === 'extrabody') {
+        // An own undefined choice in passthrough masks a top-level denial.
+        // Anthropic also needs its native denial to survive the extra_body spread.
+        if (updated.tool_choice === undefined || (tools.disableCalls && name === 'extrabody')) {
           delete updated.tool_choice;
         }
         overrides[key] = updated;
@@ -604,11 +605,10 @@ async function generateAssertions(
   const originalConfig = providerModel.config;
   // Persistent reasoning requires a clock. Deep research requires a data source.
   // Keep the declarations for request validation but disable calls during conversion.
-  const id = providerModel.id();
   const model =
     originalConfig?.passthrough?.model ??
     originalConfig?.modelName ??
-    ('modelName' in providerModel ? providerModel.modelName : id);
+    ('modelName' in providerModel ? providerModel.modelName : providerModel.id());
   const keepDeclarations =
     originalConfig?.reasoning?.experimental?.persistent != null ||
     originalConfig?.passthrough?.reasoning?.experimental?.persistent != null ||
@@ -619,7 +619,7 @@ async function generateAssertions(
   // HTTP tools and choices are template variables. Preserve the configured
   // values so native request bodies (including Bedrock) remain valid.
   const conversionConfig = {
-    ...(/^https?(?::|$)/i.test(id)
+    ...(providerModel instanceof HttpProvider
       ? {}
       : {
           ...plainTextOverrides(originalConfig ?? {}, { disableCalls, keepDeclarations }),
