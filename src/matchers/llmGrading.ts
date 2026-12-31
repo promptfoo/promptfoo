@@ -466,29 +466,13 @@ function readGEvalObjects(text: string): Record<string, unknown>[] {
   // Recognize likely JSON starts in prose and skip arrays as a unit.
   const starts = /\{|\[(?=\s*(?:[{"\[\d-]|true|false|null))/g;
   for (let match = starts.exec(text); match; match = starts.exec(text)) {
-    const start = match.index;
-    const open = text[start];
-    const close = open === '{' ? '}' : ']';
-    let depth = 1;
-    let quoted = false;
-    let end = start + 1;
-    while (end < text.length && depth > 0) {
-      const char = text[end++];
-      if (quoted && char === '\\') {
-        end++;
-      } else if (char === '"') {
-        quoted = !quoted;
-      } else if (!quoted && char === open) {
-        depth++;
-      } else if (!quoted && open === '[' && char === ')') {
-        // Half-open intervals such as [0, 7) are commentary.
-        break;
-      } else if (!quoted && char === close) {
-        depth--;
-      }
+    if (isQuotedDelimiter(text, match.index)) {
+      continue;
     }
+    const start = match.index;
+    const { end, complete } = scanGEvalContainer(text, start);
     starts.lastIndex = end;
-    if (depth !== 0 || open !== '{' || end - start > 100_000) {
+    if (!complete || text[start] !== '{' || end - start > 100_000) {
       continue;
     }
     try {
@@ -498,6 +482,42 @@ function readGEvalObjects(text: string): Record<string, unknown>[] {
     }
   }
   return candidates;
+}
+
+function isQuotedDelimiter(text: string, start: number): boolean {
+  const before = text[start - 1];
+  const after = text[start + 1];
+  const quoted =
+    ((before === "'" || before === '"' || before === '`') && before === after) ||
+    (before === '“' && after === '”') ||
+    (before === '‘' && after === '’');
+  // A quote can also start a key or array element. Only ignore a delimiter
+  // at the end of a prose line, where a JSON string cannot continue.
+  return quoted && /^[.,:;!?)]?[ \t]*(?:\r?\n|$)/.test(text.slice(start + 2));
+}
+
+function scanGEvalContainer(text: string, start: number) {
+  const open = text[start];
+  const close = open === '{' ? '}' : ']';
+  let depth = 1;
+  let quoted = false;
+  let end = start + 1;
+  while (end < text.length && depth > 0) {
+    const char = text[end++];
+    if (quoted && char === '\\') {
+      end++;
+    } else if (char === '"') {
+      quoted = !quoted;
+    } else if (!quoted && char === open) {
+      depth++;
+    } else if (!quoted && open === '[' && char === ')') {
+      // Half-open intervals such as [0, 7) are commentary.
+      break;
+    } else if (!quoted && char === close) {
+      depth--;
+    }
+  }
+  return { end, complete: depth === 0 };
 }
 
 function describeGEvalValue(value: unknown): string {

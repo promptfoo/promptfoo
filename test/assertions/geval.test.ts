@@ -78,6 +78,14 @@ it.each([
     reason: 'High quality answer',
   },
   {
+    name: 'quoted delimiters in commentary before both phases',
+    plan: 'Begin with `{`.\nAn array starts with "[".\n{"steps":["Check the reply"]}',
+    result: "The reply begins with '{'.\n" + '{"score":9,"reason":"Correct JSON"}',
+    step: 'Check the reply',
+    score: 0.9,
+    reason: 'Correct JSON',
+  },
+  {
     name: 'usable candidates followed by invalid candidates',
     plan: '{"steps":["Check accuracy"]}\n{"steps":[""]}',
     result: '{"score":8,"reason":"Clear"}\n{"score":15,"reason":"Malformed"}',
@@ -112,6 +120,9 @@ it.each(['g-eval', 'not-g-eval'] as const)(
 );
 
 it.each([
+  '"["...",',
+  '"{" sample":',
+  "'{'sample':",
   '{sample:',
   "{'sample':",
   '{',
