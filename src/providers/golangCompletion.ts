@@ -71,8 +71,8 @@ function hasSignedToken(value: string) {
 }
 
 function hasCredentialValue(value: string, envName?: string) {
-  // A serialized object can hide credentials under escaped keys or nested headers.
-  if (/\{\s*["\\]/.test(value)) {
+  // Serialized objects and lists can hide escaped keys and header tuples.
+  if (/(?:\{|\[)\s*["\\]/.test(value)) {
     return true;
   }
   // Search-path separators after dotted version names can look like header colons.
@@ -170,11 +170,17 @@ async function getScriptCacheKey(
       /\p{Surrogate}/u.test(key) ||
       hasCredentialName(key) ||
       hasCredentialValue(key) ||
-      /headers?$/i.test(key) ||
-      // Header tuples and { name, value } records carry the credential name as data.
+      /header/i.test(key) ||
+      // Header names can be tuple elements or descriptor fields. Exclude
+      // the argument list because its first element is the prompt.
+      (value !== args &&
+        Array.isArray(value) &&
+        value.length === 2 &&
+        typeof value[0] === 'string' &&
+        hasCredentialName(value[0])) ||
       (typeof value === 'string' &&
         (hasCredentialValue(value) ||
-          (/^(?:\d+|name)$/i.test(key) && /^[\w-]+$/.test(value) && hasCredentialName(value)))) ||
+          (/^(?:name|field)$/i.test(key) && hasCredentialName(value)))) ||
       // Stringifying a parsed raw -0 would erase the sign Go receives.
       (typeof value === 'number' && (!Number.isFinite(value) || Object.is(value, -0)))
     ) {

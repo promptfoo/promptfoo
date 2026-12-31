@@ -311,6 +311,9 @@ describe('GolangProvider', () => {
     vi.stubEnv('MAX_TOKENS', '512');
     vi.stubEnv('MODEL_MAX_OUTPUT_TOKENS', '256');
     const ordinary = () => provider.callApi('https://example.com');
+    // The prompt itself can end in "key" without naming a credential.
+    await provider.callApi('monkey');
+    expect((await provider.callApi('monkey')).cached).toBe(true);
     await ordinary();
     expect((await ordinary()).cached).toBe(true);
     const header = Buffer.from('{"alg":"HS256"}').toString('base64url');
@@ -329,6 +332,9 @@ describe('GolangProvider', () => {
       { requestHeaders: [['Authorization', 'Token ' + 'q'.repeat(32)]] },
       { pairs: [['X-Client-Key', 'opaque']] },
       { options: [{ name: 'Authorization', value: 'opaque' }] },
+      { headerName: 'Authorization', headerValue: 'opaque' },
+      { note: JSON.stringify([['Authorization', 'opaque']]) },
+      { descriptor: { field: 'Authorization', value: 'opaque' } },
       { clientKey: 'q'.repeat(32) },
       { config: { OAuthClientKey: 'opaque' } },
       { CLIENTKEY: 'opaque' },
