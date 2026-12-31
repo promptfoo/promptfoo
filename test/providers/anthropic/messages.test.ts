@@ -1,5 +1,6 @@
 import path from 'node:path';
 
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -954,6 +955,21 @@ describe('AnthropicMessagesProvider', () => {
         });
       },
     );
+
+    it('changes only the tool names that Claude refuses', async () => {
+      const longest = 'x'.repeat(128);
+      const inputSchema = { type: 'object' as const };
+      vi.spyOn(Client.prototype, 'listTools').mockResolvedValueOnce({
+        tools: ['find.company', longest, longest + 'x'].map((name) => ({ name, inputSchema })),
+      });
+      await mcpProvider().callApi('Find companies');
+      const [request] = await bodies();
+      expect(request.tools).toMatchObject([
+        { name: 'find_company' },
+        { name: longest },
+        { name: expect.stringMatching(/^x{55}_[0-9a-f]{8}$/) },
+      ]);
+    });
 
     it.each(['{"query":', '   ', '', 'null', '["solar"]', 42, null])(
       'continues after malformed MCP input %j without losing usage or executing the tool',

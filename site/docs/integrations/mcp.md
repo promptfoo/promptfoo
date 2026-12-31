@@ -53,6 +53,8 @@ For Google Gemini (AI Studio and Vertex), MCP integration adds the server’s to
 - `resetTimeoutOnProgress`: (Optional) Reset timeout when progress notifications are received. Useful for long-running operations. Default: false.
 - `maxTotalTimeout`: (Optional) Absolute maximum timeout in milliseconds regardless of progress notifications.
 - `pingOnConnect`: (Optional) Ping the server after connecting to verify it's responsive. Default: false.
+- `tools`: (Optional) Names of the only tools to offer the model.
+- `exclude_tools`: (Optional) Names of tools to leave out.
 - `server`: (Optional) Configuration for launching or connecting to an MCP server.
   - `command`: The command to launch the MCP server (e.g., `npx`).
   - `args`: Arguments to pass to the command. Use `--no-install` with a locally pinned executable instead of downloading and running a package during an eval.
@@ -119,8 +121,14 @@ providers:
 
 - Use the `servers:` array (not just `server:`) to specify multiple MCP servers.
 - Each entry can be a local launch or a remote URL (if supported).
-- Choose servers with distinct tool names. The client routes each call to the first connected server offering that tool. Server names do not disambiguate duplicate tool names.
+- If several servers offer a tool with the same name, the first server in the list keeps it and the others are prefixed with their server's `name`: `search` on `server_b` becomes `server_b_search`. A server without a `name` counts by position, as in `server2_search`.
 - Each remote server can have its own headers.
+
+The Claude Messages API and Bedrock Converse accept only letters, digits, `_`, and `-` in a tool name, up to 128 characters for Messages and 64 for Converse. A name they would refuse is changed for them: `admin.tools.list` becomes `admin_tools_list`.
+
+In every changed name, other characters become `_`. If the result is over 64 characters or already in use, it is shortened where needed and ends in a short code. Set `verbose: true` in the MCP settings to print the names the model sees.
+
+Use the changed name in `tool_choice`, in assertions, and in `functionToolCallbacks` for Gemini. In `tools` and `exclude_tools`, the original name matches the tool on every server and the changed name matches only that one: `exclude_tools: [server_b_search]` leaves `search` available.
 
 ## Using Multiple MCP Servers
 
