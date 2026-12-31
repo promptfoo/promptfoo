@@ -20,7 +20,7 @@ import { MCPClient } from '../../../src/providers/mcp/client';
 import { registerTracerProvider } from '../../../src/tracing/tracerProvider';
 import { createDeferred, mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
-import { connect, lookup, pauseConnection } from './stdio';
+import { configure, connect, lookup, pauseConnection } from './stdio';
 
 import type { MCPConfig } from '../../../src/providers/mcp/types';
 
@@ -304,6 +304,138 @@ describe('MCPClient', () => {
     }
     expect(spans[0].attributes['tool.output']).toBe(toolError.content);
     expect(spans[1].status.message).toBe(disconnected.error);
+  });
+});
+
+describe('MCP tool names', () => {
+  const rule = /^[a-zA-Z0-9_-]{1,64}$/;
+  const long = 'x'.repeat(64);
+
+  async function connectServers(
+    offered: { name?: string; tools: string[] }[],
+    validToolName?: RegExp,
+    filters?: MCPConfig,
+  ) {
+    configure.mockImplementation((server, { command }) => {
+      for (const name of offered[Number(command)].tools) {
+        server.registerTool(name, {}, () => ({
+          content: [{ type: 'text', text: `${command}: ${name}` }],
+        }));
+      }
+    });
+    const servers = offered.map(({ name }, index) => ({ name, command: String(index) }));
+    const client = new MCPClient({ servers, ...filters }, validToolName);
+    onTestFinished(() => client.cleanup());
+    await client.initialize();
+    return client;
+  }
+
+  /** Calls every advertised tool. Each one answers with its server's position and its own name. */
+  async function routes(...args: Parameters<typeof connectServers>) {
+    const client = await connectServers(...args);
+    return Promise.all(
+      client.getAllTools().map(async ({ name }) => {
+        const { content } = await client.callTool(name, {});
+        return [name, JSON.parse(content)[0].text];
+      }),
+    );
+  }
+
+  it('adds the server to a name that an earlier server already uses', async () => {
+    const offered = [
+      { tools: ['search'] },
+      { name: 'server b', tools: ['search', 'restart'] },
+      { name: 'server_b', tools: ['search'] },
+      { name: 'server-4', tools: ['search'] },
+      { tools: ['search'] },
+    ];
+    expect(await routes(offered)).toEqual([
+      ['search', '0: search'],
+      ['server_b_search', '1: search'],
+      ['restart', '1: restart'],
+      [expect.stringMatching(/^server_b_search_[0-9a-f]{8}$/), '2: search'],
+      ['server-4_search', '3: search'],
+      ['server5_search', '4: search'],
+    ]);
+  });
+
+  it('takes the name from the right server when names or commands repeat', async () => {
+    const offered = [
+      { name: 'docs', tools: ['search'] },
+      { name: 'docs', tools: ['search'] },
+      { tools: ['search'] },
+      // The server above has the command `2`.
+      { name: '2', tools: ['search'] },
+    ];
+    expect(await routes(offered)).toEqual([
+      ['search', '0: search'],
+      ['docs_search', '1: search'],
+      ['server3_search', '2: search'],
+      ['2_search', '3: search'],
+    ]);
+  });
+
+  it('changes only the names that the API refuses', async () => {
+    const offered = [
+      { tools: ['admin.tools.list', 'user.list', 'user_list', long, `${long}1`, `${long}2`] },
+      { name: 'ops', tools: ['admin.tools.list', long] },
+    ];
+    const repeated = [
+      ['ops_admin_tools_list', '1: admin.tools.list'],
+      [expect.stringMatching(/^ops_x{51}_[0-9a-f]{8}$/), `1: ${long}`],
+    ];
+    expect(await routes(offered, rule)).toEqual([
+      ['admin_tools_list', '0: admin.tools.list'],
+      [expect.stringMatching(/^user_list_[0-9a-f]{8}$/), '0: user.list'],
+      ['user_list', '0: user_list'],
+      [long, `0: ${long}`],
+      [expect.stringMatching(/^x{55}_[0-9a-f]{8}$/), `0: ${long}1`],
+      [expect.stringMatching(/^x{55}_[0-9a-f]{8}$/), `0: ${long}2`],
+      ...repeated,
+    ]);
+    expect(await routes(offered)).toEqual([
+      ...offered[0].tools.map((name) => [name, `0: ${name}`]),
+      ...repeated,
+    ]);
+  });
+
+  it('keeps both tools when one already has the name made for the other', async () => {
+    const tools = ['user.list', 'user_list'];
+    const [[made]] = await routes([{ tools }], rule);
+    const named = await routes([{ tools }, { tools: [made] }], rule);
+    expect(named.map(([, route]) => route)).toEqual(['0: user.list', '0: user_list', `1: ${made}`]);
+  });
+
+  it('gives a shortened tool the same name whatever order its server lists it in', async () => {
+    const tools = [`${long}1`, `${long}2`];
+    const listed = await routes([{ tools }], rule);
+    expect(await routes([{ tools: [...tools].reverse() }], rule)).toEqual([...listed].reverse());
+  });
+
+  it.each([
+    [{ tools: ['search'] }, ['search', 'ops_search']],
+    [{ tools: ['ops_search'] }, ['ops_search']],
+    [{ exclude_tools: ['search'] }, ['restart']],
+    [{ exclude_tools: ['ops_search'] }, ['search', 'restart']],
+  ])('applies %j to a tool on every server or to one advertised name', async (filters, names) => {
+    const offered = [{ tools: ['search'] }, { name: 'ops', tools: ['search', 'restart'] }];
+    const client = await connectServers(offered, undefined, filters);
+    expect(client.getAllTools().map((tool) => tool.name)).toEqual(names);
+    for (const name of ['search', 'ops_search', 'restart'].filter(
+      (name) => !names.includes(name),
+    )) {
+      await expect(client.callTool(name, {})).rejects.toThrow(`Tool ${name} not found`);
+    }
+  });
+
+  it('prints the advertised names in verbose mode', async () => {
+    const log = vi.spyOn(console, 'log').mockReturnValue();
+    const offered = [{ tools: ['search', 'restart'] }, { name: 'ops', tools: ['search'] }];
+    await connectServers(offered, undefined, { verbose: true, exclude_tools: ['restart'] });
+    expect(log.mock.calls).toEqual([
+      ['Connected to MCP server 0 with tools:', ['search']],
+      ['Connected to MCP server ops with tools:', ['ops_search']],
+    ]);
   });
 });
 
