@@ -292,6 +292,32 @@ it('uses the scored wrapper weight when delegating to a zero-weight check', asyn
   expect(ranked.map((result) => result.pass)).toEqual([false, true]);
 });
 
+it('inherits the scored wrapper weight only for details without their own weight', async () => {
+  const graded = await Promise.all(
+    [0, 1].map((score) => {
+      const value = () => ({
+        ...grade('javascript', 1),
+        assertion: { type: 'javascript', weight: 0 },
+        componentResults: [
+          { pass: true, score, reason: 'inherited' },
+          { ...grade('equals', 1 - score), assertion: { type: 'equals', weight: 0 } },
+        ],
+      });
+      return runAssertions({
+        prompt: 'question',
+        providerResponse: { output: 'yes' },
+        test: { assert: [{ type: 'javascript', value }] },
+      });
+    }),
+  );
+  const targets = graded.map((gradingResult) => ({ gradingResult }));
+  for (const rows of [targets, JSON.parse(JSON.stringify(targets))]) {
+    const ranked = await rank(rows);
+    expect(ranked.map((result) => result.pass)).toEqual([false, true]);
+    expect(ranked.map((result) => result.namedScores?.maxScore)).toEqual([0.5, 1]);
+  }
+});
+
 it('keeps independent scores after unflattened custom measurements', async () => {
   const graded = await Promise.all(
     [0, 1].map((score) =>

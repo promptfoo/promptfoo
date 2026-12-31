@@ -224,6 +224,28 @@ function markMeasurementParent(result: GradingResult): GradingResult {
   return result;
 }
 
+// Mark only the copies we flatten. A custom scorer can reorder these grades.
+function flattenComponentResult(result: GradingResult) {
+  if (!result.componentResults) {
+    return result;
+  }
+  const measurementOnly = result.metadata?.measurementOnly;
+  const children = result.componentResults.map((child) => {
+    const copy = { ...child, assertion: child.assertion || result.assertion };
+    // A child without its own assertion inherits the applied weight too.
+    // Explicit measurements on either the wrapper or the child take priority.
+    const inheritsWeight =
+      !child.assertion &&
+      child.metadata?.measurementOnly === undefined &&
+      child.metadata?.assertionSet?.weight !== 0;
+    if (measurementOnly === true || (measurementOnly === false && inheritsWeight)) {
+      copy.metadata = { ...child.metadata, measurementOnly };
+    }
+    return markMeasurementParent(copy);
+  });
+  return [result, ...children];
+}
+
 export class AssertionsResult {
   static noAssertsResult(): GradingResult {
     return {
@@ -356,25 +378,7 @@ export class AssertionsResult {
       reason = `Aggregate score ${score.toFixed(2)} ${comparator} ${this.threshold} threshold`;
     }
 
-    // Flatten nested component results, and copy the assertion into the child results.
-    const flattenedComponentResults = this.componentResults.flatMap((result) => {
-      if (result.componentResults) {
-        // Mark only the copies we flatten. A custom scorer can reorder these grades,
-        // and nested diagnostic details need not be present in the flattened list.
-        return [
-          result,
-          ...result.componentResults.map((subResult) => ({
-            ...markMeasurementParent(subResult),
-            assertion: subResult.assertion || result.assertion,
-            ...(result.metadata?.measurementOnly && {
-              metadata: { ...subResult.metadata, measurementOnly: true },
-            }),
-          })),
-        ];
-      } else {
-        return result;
-      }
-    });
+    const flattenedComponentResults = this.componentResults.flatMap(flattenComponentResult);
 
     if (this.failedContentSafetyChecks) {
       // Filtering a reply cannot undo a committed action. Keep the measured failure
