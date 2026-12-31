@@ -52,4 +52,4 @@ This will:
 
 - [Red Team Documentation](https://www.promptfoo.dev/docs/red-team/)
 - [Red Team Strategies](https://www.promptfoo.dev/docs/red-team/strategies/)
-- [Other Red Team Examples](https://github.com/promptfoo/promptfoo/tree/main/examples)
+- [Red Team Starter Example](https://github.com/promptfoo/promptfoo/tree/main/examples/redteam-starter)
