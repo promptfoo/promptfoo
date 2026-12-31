@@ -24,6 +24,7 @@ import { McpClientSession } from '../../../src/providers/mcp/session';
 import { providerRegistry } from '../../../src/providers/providerRegistry';
 import { checkProviderApiKeys } from '../../../src/util/provider';
 import { createMcpServerOptions } from '../../factories/literalFixtures';
+import { scheduledCalls } from '../../scheduler/scheduledCalls';
 import { mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 import { message, streamed, textResponse, type WireMessage } from './wireMessage';
@@ -45,6 +46,17 @@ function rejection(message: string) {
   return Response.json(
     { type: 'error', error: { type: 'invalid_request_error', message } },
     { status: 400 },
+  );
+}
+
+function throttled(
+  headers: Record<string, string> = { 'retry-after-ms': '1' },
+  error_code?: string,
+) {
+  const details = error_code ? { error_code } : undefined;
+  return Response.json(
+    { type: 'error', error: { type: 'rate_limit_error', message: 'Slow down', details } },
+    { status: 429, headers },
   );
 }
 
@@ -585,6 +597,69 @@ describe('AnthropicMessagesProvider', () => {
       const result = await provider.callApi('Test prompt');
       expect(result.output).toBe('ok');
       expect(result.finishReason).toBe(finishReason);
+    });
+  });
+
+  describe('request errors', () => {
+    it.each([
+      ['passes on a wait in seconds', { 'retry-after': '60' }, { 'retry-after-ms': '60000' }],
+      [
+        'passes on a wait in milliseconds',
+        { 'retry-after-ms': '1500' },
+        { 'retry-after-ms': '1500' },
+      ],
+      ['keeps a longer wait from the scheduler', { 'retry-after': '61' }, undefined],
+      ['keeps a zero wait from the scheduler', { 'retry-after': '0' }, undefined],
+    ])('%s', async (_, sent, headers) => {
+      http.mockImplementation(async () => throttled(sent));
+
+      const result = await createProvider(undefined, { config: { maxRetries: 0 } }).callApi('hi');
+
+      expect(result.error).toBe('API call error: Slow down, status 429, type rate_limit_error');
+      expect(result.metadata).toEqual({ rateLimitKind: 'rate_limit', ...(headers && { headers }) });
+    });
+
+    it.each([401, 529])('tells the scheduler nothing about a %d', async (status) => {
+      http.mockImplementation(async () =>
+        Response.json(
+          { error: 'Refused' },
+          { status, headers: { 'retry-after': '7', 'x-should-retry': 'false' } },
+        ),
+      );
+
+      const result = await createProvider().callApi('hi');
+
+      expect(result.error).toContain(`API call error: ${status} {"error":"Refused"}`);
+      expect(result.metadata).toBeUndefined();
+    });
+
+    describe('under the scheduler', () => {
+      const { invoke } = scheduledCalls();
+
+      it('retries a 429 whose body names no error type', async () => {
+        // The SDK's three attempts at the first call.
+        reply(...[1, 2, 3].map(() => Response.json({ message: 'Busy' }, { status: 429 })));
+
+        const result = await invoke(createProvider());
+
+        expect(result.output).toBe('ok');
+        expect(http).toHaveBeenCalledTimes(4);
+      });
+
+      it.each([
+        ['an enforced spend limit', {}, 'enforced_spend_limit_reached', 3],
+        ['a contract spend limit', {}, 'contract_spend_limit_reached', 3],
+        ['a 429 the API said not to retry', { 'x-should-retry': 'false' }, undefined, 1],
+      ])('leaves %s to the SDK', async (_, headers, error_code, sdkAttempts) => {
+        http.mockImplementation(async () =>
+          throttled({ 'retry-after-ms': '1', ...headers }, error_code),
+        );
+
+        const result = await invoke(createProvider());
+
+        expect(result.error).toContain('status 429');
+        expect(http).toHaveBeenCalledTimes(sdkAttempts);
+      });
     });
   });
 
@@ -1218,6 +1293,44 @@ describe('AnthropicMessagesProvider', () => {
       },
     );
 
+    describe('under the scheduler', () => {
+      const { invoke } = scheduledCalls();
+      const rateLimitEvent =
+        'event: error\ndata: {"type":"error","error":{"type":"rate_limit_error","message":"Over your rate limit"}}\n\n';
+
+      // The SDK tries a 429 three times, and does not retry a stream that has started.
+      it.each([
+        ['a 429', false, () => throttled(), 4],
+        [
+          'a rate limit event in the stream',
+          true,
+          () => new Response(rateLimitEvent, { headers: { 'content-type': 'text/event-stream' } }),
+          2,
+        ],
+      ])('does not replay a completed tool turn after %s', async (_, stream, failure, requests) => {
+        const toolTurn = searchTurn('toolu_first', 'solar');
+        // Every attempt at the call starts with the tool turn, so a replay would run the tool again.
+        http.mockImplementation(async (request: Request) =>
+          (await request.clone().text()).includes('tool_result')
+            ? failure()
+            : stream
+              ? streamed(toolTurn)
+              : Response.json(toolTurn),
+        );
+
+        const result = await invoke(mcpProvider({ stream }), { prompt: 'Find companies' });
+
+        expect(result.error).toContain('rate_limit_error');
+        expect(http).toHaveBeenCalledTimes(requests);
+        expect(searchCompanies).toHaveBeenCalledOnce();
+        expect(result.tokenUsage?.total).toBe(15);
+        expect(result.metadata).toMatchObject({
+          rateLimitRetryable: false,
+          toolCalls: [{ id: 'toolu_first' }],
+        });
+      });
+    });
+
     it.each([false, true])(
       'stops at the tool cap and reports executed calls, usage and cost (stream: %s)',
       async (stream) => {
@@ -1568,12 +1681,18 @@ describe('AnthropicMessagesProvider', () => {
       expect(http).not.toHaveBeenCalled();
     });
 
-    it('replaces a cached pause from before automatic resumption with a complete reply', async () => {
-      const provider = createProvider('claude-sonnet-4-6', { label: 'legacy' });
-      await getCache().set(
-        legacySearchKey,
+    it.each([
+      [
+        'pause from before automatic resumption',
         '{"stop_reason":"pause_turn","content":[{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{"query":"solar"}}],"usage":{"input_tokens":33,"output_tokens":10}}',
-      );
+      ],
+      [
+        'schema failure from before it was reported as an error',
+        '{"stop_reason":"schema_enforcement_failed","content":[{"type":"text","text":"{"}],"usage":{"input_tokens":33,"output_tokens":10}}',
+      ],
+    ])('replaces a cached %s with a complete reply', async (_kind, cached) => {
+      const provider = createProvider('claude-sonnet-4-6', { label: 'legacy' });
+      await getCache().set(legacySearchKey, cached);
       reply(finishedTurn);
 
       const result = await provider.callApi('Search');
@@ -1685,6 +1804,20 @@ describe('AnthropicMessagesProvider', () => {
       }
       expect(cached.cached).toBe(true);
       expect(http).toHaveBeenCalledTimes(2);
+    });
+
+    it('leaves a resumed turn unparsed when its final response has no text', async () => {
+      const provider = createProvider('claude-sonnet-4-6', {
+        config: { output_format: statusFormat },
+      });
+      const draft = { type: 'text', text: '{"status":"draft"}' };
+      reply(
+        { ...pausedTurn, content: [draft, ...pausedTurn.content.slice(1)] },
+        { ...finishedTurn, content: [pythonResult], stop_reason: 'max_tokens' },
+      );
+
+      const { output } = await provider.callApi('Create a solar report');
+      expect(output).toEqual(expect.stringContaining(draft.text));
     });
 
     it('prices a cached resumed turn per request, like the fresh call', async () => {
@@ -1890,6 +2023,40 @@ describe('AnthropicMessagesProvider', () => {
         cached: true,
         output: { status: 'done' },
       });
+    });
+
+    it.each(['max_tokens', 'stop_sequence'])(
+      'parses structured JSON that is complete when the reply stops at %s',
+      async (stopReason) => {
+        const provider = createProvider('claude-sonnet-4-6', {
+          config: { output_format: statusFormat },
+        });
+        reply(message([{ type: 'text', text: '{"status":"done"}' }], stopReason));
+        expect((await provider.callApi('Extract status')).output).toEqual({ status: 'done' });
+      },
+    );
+
+    it('returns the whole text of a cut-off reply whose last block is valid JSON', async () => {
+      const provider = createProvider('claude-sonnet-4-6', {
+        config: { output_format: statusFormat },
+      });
+      const blocks = ['{"items":[', '{"status":"partial"}'];
+      reply(
+        message(
+          blocks.map((text) => ({ type: 'text', text })),
+          'max_tokens',
+        ),
+      );
+      expect((await provider.callApi('Extract status')).output).toBe(blocks.join(''));
+    });
+
+    it('returns a lone tool call as an object when structured output is on', async () => {
+      const provider = createProvider('claude-sonnet-4-6', {
+        config: { output_format: statusFormat },
+      });
+      const toolUse = createWeatherToolUse();
+      reply(message([toolUse], 'tool_use'));
+      expect((await provider.callApi('Check the weather')).output).toEqual(toolUse);
     });
 
     it('returns raw text when structured JSON parsing fails', async () => {

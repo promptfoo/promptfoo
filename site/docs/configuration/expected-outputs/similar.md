@@ -40,7 +40,7 @@ assert:
     threshold: 0.8
 ```
 
-With an array, `not-similar` passes only when the output is dissimilar to **every** value. Both assertions stop at the first match and include token usage for every comparison made.
+With an array, `not-similar` passes only when the output is dissimilar to **every** value. Both assertions stop at the first match and include token usage for every comparison made. If the provider returns an error for a value, the remaining values are still compared. Without a match, the assertion then fails and its reason names that error; the score of `similar` is still that of the closest value.
 
 ## Similarity Metrics
 

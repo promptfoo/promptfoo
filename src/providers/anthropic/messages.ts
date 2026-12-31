@@ -14,6 +14,7 @@ import {
   type GenAISpanResult,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
+import { rateLimitTimingFromHeaders } from '../../util/fetch';
 import {
   maybeLoadResponseFormatFromExternalFile,
   maybeLoadToolsFromExternalFile,
@@ -75,6 +76,8 @@ const DEFAULT_MAX_MCP_TOOL_CALLS = 8;
 const WEB_SEARCH_COST_PER_REQUEST = 10 / 1000;
 // Each resume re-sends the turn so far, so a pausing run stops after this many.
 const MAX_PAUSE_TURN_RESUMES = 5;
+// The longest the scheduler waits between its own retries.
+const MAX_SCHEDULER_WAIT_MS = 60_000;
 
 type AnthropicMessageStream = {
   finalMessage(): Promise<Anthropic.Messages.Message>;
@@ -870,20 +873,26 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     const isStructuredOutput = processedOutputFormat?.type === 'json_schema';
     const fileReferences = message.fileReferences ?? message.content.flatMap(getFileReferences);
 
-    if (isStructuredOutput && message.stop_reason === 'end_turn') {
+    if (isStructuredOutput && message.stop_reason !== 'pause_turn') {
       const blocks = message.content.filter((block) => block.type === 'text');
       // Earlier blocks can contain abandoned JSON. Older models can also split
       // a single document across blocks, so keep the joined final turn as a fallback.
       const text = message.finalText ?? blocks.map((block) => block.text).join('');
       const last = blocks[blocks.length - 1]?.text;
-      for (const candidate of last && text !== last && text.endsWith(last)
-        ? [last, text]
-        : [text]) {
+      // A reply with a tool call is parsed whole, so its text never replaces the call.
+      // Only a finished turn tries its last block alone: the tail of a cut-off document can
+      // be valid JSON by itself.
+      const candidates = message.content.some((block) => block.type === 'tool_use')
+        ? [output]
+        : message.stop_reason === 'end_turn' && last && text !== last && text.endsWith(last)
+          ? [last, text]
+          : [text];
+      for (const candidate of candidates) {
         try {
           output = JSON.parse(candidate);
           break;
         } catch (error) {
-          if (candidate === text) {
+          if (message.stop_reason === 'end_turn' && candidate === text) {
             logger.error(`Failed to parse JSON output from structured outputs: ${error}`);
           }
         }
@@ -1285,14 +1294,32 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         `Anthropic Messages API call error: ${err instanceof Error ? err.message : String(err)}`,
       );
       let error = `API call error: ${err instanceof Error ? err.message : String(err)}`;
-      if (err instanceof APIError && err.error) {
-        const errorDetails = err.error as { error: { message: string; type: string } };
-        error = `API call error: ${errorDetails.error.message}, status ${err.status}, type ${errorDetails.error.type}`;
+      const api = err instanceof APIError ? err : undefined;
+      // A gateway's error body may not nest a message under `error`.
+      if (api?.apiMessage) {
+        error = `API call error: ${api.apiMessage}, status ${api.status}, type ${api.type}`;
       }
       const lastResponse = responses[responses.length - 1];
+      const metadata: Record<string, unknown> = toolCalls.length > 0 ? { toolCalls } : {};
+      const throttled = api?.status === 429;
+      if (api?.errorCode?.endsWith('_spend_limit_reached')) {
+        metadata.rateLimitKind = 'quota';
+      } else if (lastResponse || (throttled && api.headers?.get('x-should-retry') === 'false')) {
+        // A scheduler retry would replay every completed turn and its tool calls, or resend
+        // a request the API said not to.
+        metadata.rateLimitRetryable = false;
+      } else if (throttled) {
+        metadata.rateLimitKind = 'rate_limit';
+        const { retryAfterMs } = rateLimitTimingFromHeaders(Object.fromEntries(api.headers ?? []));
+        // The scheduler holds every queued call for the wait it is given, so only pass on a
+        // wait within its own limit. It would retry at once on a wait of zero.
+        if (retryAfterMs && retryAfterMs <= MAX_SCHEDULER_WAIT_MS) {
+          metadata.headers = { 'retry-after-ms': String(retryAfterMs) };
+        }
+      }
       return {
         error,
-        ...(toolCalls.length > 0 ? { metadata: { toolCalls } } : {}),
+        ...(Object.keys(metadata).length > 0 && { metadata }),
         ...(lastResponse
           ? {
               tokenUsage: getTokenUsage(withMergedAnthropicUsage(lastResponse, responses), false),

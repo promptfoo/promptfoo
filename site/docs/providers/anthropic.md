@@ -587,9 +587,11 @@ Both models use a 1M-token context window and support up to 128K output tokens. 
 
 ### Claude Opus 5.6 and Sonnet 5.6 notes
 
-Use `anthropic:messages:claude-opus-5-6` or `anthropic:messages:claude-sonnet-5-6`. Check Anthropic’s [data retention requirements](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements) before sending prompts.
+Use `anthropic:messages:claude-opus-5-6` or `anthropic:messages:claude-sonnet-5-6`. Opus 5.6 requires [30-day data retention](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements); Sonnet 5.6 does not.
 
-Both models always use adaptive thinking. Set `effort: low` to reduce thinking or `thinking: { type: adaptive, display: summarized }` to see progress between tool calls. Promptfoo converts manual thinking budgets to adaptive thinking and omits `disabled`, `between_tools`, sampling controls and forced tool choices. Keep the messages preceding each signed thinking block unchanged when replaying a conversation. If Claude reports [`schema_enforcement_failed`](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/troubleshooting#schema-enforcement-failed), Promptfoo returns an error with usage and cost and skips tool execution for that response.
+Both models always use adaptive thinking, and effort defaults to `medium`. Set `effort: low` to reduce thinking, or `thinking: { type: adaptive, display: summarized }` to get summaries of Claude's reasoning and of the progress notes it writes between tool calls. Promptfoo converts manual thinking budgets to adaptive thinking and omits `disabled`, `between_tools`, sampling controls and forced tool choices.
+
+When you replay a conversation, keep the system prompt, the tool definitions and every message before a signed thinking block unchanged, or the API returns a 400. If Claude reports [`schema_enforcement_failed`](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/troubleshooting#schema-enforcement-failed), Promptfoo returns an error with usage and cost and skips tool execution for that response.
 
 ### Claude Opus 5.5 notes
 
@@ -808,7 +810,7 @@ or `budget_tokens`. At `xhigh` or `max`, Promptfoo omits it so the model uses ad
 
 #### Thinking `display`
 
-With `display: omitted`, the thinking block contains a signature and no text. Thinking still counts toward token usage. The default display [depends on the model](https://platform.claude.com/docs/en/build-with-claude/thinking).
+With `display: omitted`, the thinking block contains a signature and no text. Thinking still counts toward token usage. The default display [depends on the model](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration#display-defaults-by-model).
 
 Set `display: summarized` to request a readable summary:
 
@@ -1034,6 +1036,24 @@ Strict tool use does not guarantee byte-for-byte agreement with enum spelling: A
 
 See [Anthropic's guide](https://platform.claude.com/docs/en/build-with-claude/structured-outputs) and the [structured outputs example](https://github.com/promptfoo/promptfoo/tree/main/examples/anthropic/structured-outputs).
 
+### Retries
+
+The Anthropic SDK retries a failed request. If the call still ends in a 429, the
+[scheduler](/docs/configuration/rate-limits/) runs the whole call again, after waiting as long as
+`retry-after` says, up to a minute. It does not retry a spend limit or a 429 sent with
+`x-should-retry: false`. `maxRetries` sets the limit for both.
+
+Once a request in an [MCP tool loop](#model-context-protocol-mcp) has completed, the scheduler
+does not run the call again, because that would repeat the completed requests and their tool
+calls. The row reports the error with the usage, cost and tool calls so far. Raise `maxRetries`
+to give the failed request more attempts.
+
+Starting with Anthropic SDK 1.20.0, the request timeout covers reading the non-streaming
+Messages response body. If that read times out or the connection drops, the SDK can resend
+the request even after receiving HTTP 200. The first request may already have run. Set
+`maxRetries: 0` in the provider config to prevent resends. If you operate a gateway, you can
+also return `x-should-retry: false` to prevent the SDK from retrying that response.
+
 ### Tracing
 
 When [tracing](/docs/tracing/) is enabled, each call gets a `chat <model>` span with token usage,
@@ -1066,12 +1086,6 @@ retries recorded on it as `http.request.resend_count`. They count in
 [trace assertions](/docs/tracing/#4-assert-on-traced-workflows), and they carry token usage too, so a
 backend that adds up tokens across spans counts each request twice. Promptfoo sends the SDK span's
 context the same way as its own: W3C trace context only, and trace context that you set wins.
-
-Starting with Anthropic SDK 1.20.0, the request timeout covers reading the non-streaming
-Messages response body. If that read times out or the connection drops, the SDK can resend
-the request even after receiving HTTP 200. The first request may already have run. Set
-`maxRetries: 0` in the provider config to prevent resends. If you operate a gateway, you can
-also return `x-should-retry: false` to prevent the SDK from retrying that response.
 
 To record prompts and responses on the SDK's spans, set the SDK's content mode. Promptfoo stores the
 content with the trace, up to `maxContentBytes` per span (default 750,000):
@@ -1161,7 +1175,9 @@ tests:
 - When Anthropic reports `usage.speed: fast`, or the model is a Microsoft Foundry fast
   deployment such as `claude-opus-5-5-fast`, promptfoo uses the fast-mode rates.
 - An explicit `inputCost` or `outputCost` replaces that direction's rate as given, with no
-  fast-mode or U.S. surcharge; the other direction keeps both. A flat `cost` replaces both rates.
+  fast-mode or U.S. surcharge; the other direction keeps both. A flat `cost` set on its own
+  replaces both rates and leaves cache reads and writes out of the estimate.
+- A model with no built-in price is estimated when its config sets `cost`, or both `inputCost` and `outputCost`.
 - Promptfoo includes the web searches reported in `usage.server_tool_use.web_search_requests` in the estimate.
 
 When using the Anthropic disk response cache across runs, assign each provider a distinct, non-secret `label`. Promptfoo uses that stable label to isolate cached responses without persisting API-key or OAuth-token fingerprints. Unlabeled providers receive an ephemeral per-instance namespace, which safely preserves repeated calls within a run without reusing responses across tenants or processes. Requests with custom headers bypass the disk response cache because those headers may contain tenant credentials.
