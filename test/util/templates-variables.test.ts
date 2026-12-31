@@ -597,6 +597,18 @@ describe('analyzeTemplateReference', () => {
     });
   });
 
+  it('retains macro bindings for expression-valued arguments', () => {
+    const value =
+      "{% macro h(x=_conversation) %}{{x}}{% endmacro %}{% macro wrap(cb) %}{{cb.call(0)}}{% endmacro %}{{h('warmup')}}{% set callbacks={run:h} %}{{wrap(callbacks.run)}}";
+    expect(getNunjucksEngine().renderString(value, { _conversation: 'history' })).toBe(
+      'warmuphistory',
+    );
+    expect(analyzeTemplateReference(value, '_conversation')).toEqual({
+      referenced: true,
+      parsed: true,
+    });
+  });
+
   it('preserves function adapters for loop-bound macro receivers', () => {
     const value =
       "{% macro h(x=_conversation) %}{{x}}{% endmacro %}{{h('warmup')}}{% for f in [h] %}{{f.call(0)}}{% endfor %}";

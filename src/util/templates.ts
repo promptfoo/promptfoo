@@ -954,7 +954,7 @@ function collectSuppliedMacroParamNames(
       ? invocationMacroCandidates
         ? invocationMacroCandidates.get(sourceName)
         : boundSymbols?.findMacros(sourceName)
-      : isNunjucksAstNode(value) && value.typename === 'Filter'
+      : isNunjucksAstNode(value) && value.typename !== 'Literal'
         ? boundSymbols?.macrosUsedAsValues()
         : undefined;
     if (candidates && candidates.size > 0) {
