@@ -11,6 +11,13 @@ import { ellipsize } from '../../../../../util/text';
 interface BedrockReference {
   location?: {
     s3Location?: { uri?: string };
+    webLocation?: { url?: string };
+    confluenceLocation?: { url?: string };
+    salesforceLocation?: { url?: string };
+    sharePointLocation?: { url?: string };
+    oneDriveLocation?: { url?: string };
+    googleDriveLocation?: { url?: string };
+    kendraDocumentLocation?: { uri?: string };
     type?: string;
   };
   content?: { text?: string };
@@ -72,6 +79,17 @@ const getSourceType = (source: string): string => {
   return 'DOCUMENT';
 };
 
+const getBedrockSource = (location: BedrockReference['location']): string =>
+  location?.s3Location?.uri ||
+  location?.webLocation?.url ||
+  location?.confluenceLocation?.url ||
+  location?.salesforceLocation?.url ||
+  location?.sharePointLocation?.url ||
+  location?.oneDriveLocation?.url ||
+  location?.googleDriveLocation?.url ||
+  location?.kendraDocumentLocation?.uri ||
+  (location?.type ? `Source type: ${location.type}` : 'Unknown source');
+
 const extractCitationInfo = (citation: Citation): ExtractedCitation => {
   // Handle string citations
   if (typeof citation === 'string') {
@@ -85,9 +103,7 @@ const extractCitationInfo = (citation: Citation): ExtractedCitation => {
   if ('retrievedReferences' in citation && citation.retrievedReferences?.length) {
     const reference = citation.retrievedReferences[0];
     return {
-      source:
-        reference.location?.s3Location?.uri ||
-        (reference.location?.type ? `Source type: ${reference.location.type}` : 'Unknown source'),
+      source: getBedrockSource(reference.location),
       content: reference.content?.text || 'No content available',
     };
   }

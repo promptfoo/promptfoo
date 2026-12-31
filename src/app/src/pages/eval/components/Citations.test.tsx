@@ -31,6 +31,27 @@ it('hides empty results and counts individual references in a Bedrock citation',
   expect(container).toHaveTextContent(/CONFLUENCE\s*Source type: confluence\s*Bulletin/);
 });
 
+it.each([
+  ['WEB', { webLocation: { url: 'https://docs.example.com/web' } }],
+  ['CONFLUENCE', { confluenceLocation: { url: 'https://docs.example.com/confluence' } }],
+  ['SALESFORCE', { salesforceLocation: { url: 'https://docs.example.com/salesforce' } }],
+  ['SHAREPOINT', { sharePointLocation: { url: 'https://docs.example.com/sharepoint' } }],
+  ['ONEDRIVE', { oneDriveLocation: { url: 'https://docs.example.com/onedrive' } }],
+  ['GOOGLEDRIVE', { googleDriveLocation: { url: 'https://docs.example.com/googledrive' } }],
+  ['KENDRA', { kendraDocumentLocation: { uri: 'https://docs.example.com/kendra' } }],
+])('links a Bedrock %s reference to its source', (type, location) => {
+  const url = `https://docs.example.com/${type.toLowerCase()}`;
+  render(
+    <Citations
+      citations={{
+        retrievedReferences: [{ content: { text: 'Refunds' }, location: { type, ...location } }],
+      }}
+    />,
+  );
+  expect(screen.getByRole('link', { name: url })).toHaveAttribute('href', url);
+  expect(screen.queryByText(/Source type:/)).toBeNull();
+});
+
 it('labels mixed citation sources, preserving the entire link destination and text fallbacks', () => {
   const wind = 'https://wind.example/data';
   const url = 'https://www.example.org/guide?q=' + 'forecast'.repeat(20);
