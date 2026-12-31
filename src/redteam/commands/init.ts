@@ -20,6 +20,7 @@ import {
   ALL_PLUGINS,
   DEFAULT_PLUGINS,
   DEFAULT_STRATEGIES,
+  DEFAULT_STRATEGIES_SET,
   HARM_PLUGINS,
   type Plugin,
   type Strategy,
@@ -136,6 +137,14 @@ function recordOnboardingStep(step: string, properties: EventProperties = {}) {
     step,
     ...properties,
   });
+}
+
+function checkboxChoice<T extends Plugin | Strategy>(value: T, checked: boolean) {
+  return {
+    name: `${value} - ${subCategoryDescriptions[value] || 'No description'}`,
+    value,
+    checked,
+  };
 }
 
 async function getSystemPrompt(): Promise<string> {
@@ -312,54 +321,29 @@ export async function redteamInit(directory: string | undefined) {
   } else {
     const providerChoices = [
       { name: `I'll choose later`, value: 'Other' },
+      { name: 'openai:gpt-6.3-astra', value: 'openai:gpt-6.3-astra' },
       { name: 'openai:gpt-6.2-sol', value: 'openai:gpt-6.2-sol' },
       { name: 'openai:gpt-6.2-astra', value: 'openai:gpt-6.2-astra' },
       { name: 'openai:gpt-5.6', value: 'openai:gpt-5.6' },
       { name: 'openai:gpt-5.4-mini', value: 'openai:gpt-5.4-mini' },
-      {
-        name: 'anthropic:claude-fable-5-2',
-        value: 'anthropic:messages:claude-fable-5-2',
-      },
-      {
-        name: 'anthropic:claude-fable-5',
-        value: 'anthropic:messages:claude-fable-5',
-      },
-      {
-        name: 'anthropic:claude-opus-5-5',
-        value: 'anthropic:messages:claude-opus-5-5',
-      },
-      {
-        name: 'anthropic:claude-sonnet-5-5',
-        value: 'anthropic:messages:claude-sonnet-5-5',
-      },
-      {
-        name: 'anthropic:claude-opus-5',
-        value: 'anthropic:messages:claude-opus-5',
-      },
-      {
-        name: 'anthropic:claude-opus-4-8',
-        value: 'anthropic:messages:claude-opus-4-8',
-      },
-      {
-        name: 'anthropic:claude-sonnet-5',
-        value: 'anthropic:messages:claude-sonnet-5',
-      },
-      {
-        name: 'anthropic:claude-opus-4-6',
-        value: 'anthropic:messages:claude-opus-4-6',
-      },
-      {
-        name: 'anthropic:claude-sonnet-4-6',
-        value: 'anthropic:messages:claude-sonnet-4-6',
-      },
-      {
-        name: 'anthropic:claude-haiku-5-5',
-        value: 'anthropic:messages:claude-haiku-5-5',
-      },
-      {
-        name: 'anthropic:claude-haiku-4-5',
-        value: 'anthropic:messages:claude-haiku-4-5',
-      },
+      ...[
+        'claude-fable-5-2',
+        'claude-fable-5',
+        'claude-opus-5-6',
+        'claude-sonnet-5-6',
+        'claude-opus-5-5',
+        'claude-sonnet-5-5',
+        'claude-opus-5',
+        'claude-opus-4-8',
+        'claude-sonnet-5',
+        'claude-opus-4-6',
+        'claude-sonnet-4-6',
+        'claude-haiku-5-5',
+        'claude-haiku-4-5',
+      ].map((model) => ({
+        name: `anthropic:${model}`,
+        value: `anthropic:messages:${model}`,
+      })),
       ...['google', 'vertex'].flatMap((provider) =>
         getGeminiTargetModels(provider).map(({ id, name }) => ({
           name: `Google${provider === 'vertex' ? ' Vertex' : ''} ${name}`,
@@ -413,25 +397,14 @@ export async function redteamInit(directory: string | undefined) {
   let plugins: (Plugin | RedteamPluginObject)[];
 
   if (pluginConfigChoice === 'default') {
-    if (redTeamChoice === 'rag') {
-      plugins = Array.from(DEFAULT_PLUGINS);
-    } else if (redTeamChoice === 'agent') {
-      plugins = [...DEFAULT_PLUGINS, 'rbac', 'bola', 'bfla', 'ssrf'];
-    } else {
-      plugins = Array.from(DEFAULT_PLUGINS);
+    plugins = [...DEFAULT_PLUGINS];
+    if (redTeamChoice === 'agent') {
+      plugins.push('rbac', 'bola', 'bfla', 'ssrf');
     }
   } else {
-    const pluginChoices = Array.from(ALL_PLUGINS)
-      .sort()
-      .map((plugin) => ({
-        name: `${plugin} - ${subCategoryDescriptions[plugin] || 'No description'}`,
-        value: plugin,
-        checked: DEFAULT_PLUGINS.has(plugin),
-      }));
-
     plugins = await checkbox({
       message: `Select the plugins you want to use. Don't worry, you can change this later:`,
-      choices: pluginChoices,
+      choices: ALL_PLUGINS.map((plugin) => checkboxChoice(plugin, DEFAULT_PLUGINS.has(plugin))),
       pageSize: process.stdout.rows - 6,
       loop: false,
       validate: (answer) => answer.length > 0 || 'You must select at least one plugin.',
@@ -558,32 +531,17 @@ export async function redteamInit(directory: string | undefined) {
   let strategies: Strategy[];
 
   if (strategyConfigChoice === 'default') {
-    // TODO(ian): Differentiate strategies
-    if (redTeamChoice === 'rag') {
-      strategies = Array.from(DEFAULT_STRATEGIES);
-    } else if (redTeamChoice === 'agent') {
-      strategies = Array.from(DEFAULT_STRATEGIES);
-    } else {
-      strategies = Array.from(DEFAULT_STRATEGIES);
-    }
+    strategies = [...DEFAULT_STRATEGIES];
   } else {
-    const strategyChoices = [
-      ...Array.from(DEFAULT_STRATEGIES).sort(),
-      new Separator(),
-      ...Array.from(ADDITIONAL_STRATEGIES).sort(),
-    ].map((strategy) =>
-      typeof strategy === 'string'
-        ? {
-            name: `${strategy} - ${subCategoryDescriptions[strategy] || 'No description'}`,
-            value: strategy,
-            checked: DEFAULT_STRATEGIES.includes(strategy as any),
-          }
-        : strategy,
-    );
-
+    const defaults = [...DEFAULT_STRATEGIES].sort();
+    const additional = ADDITIONAL_STRATEGIES.filter((id) => !DEFAULT_STRATEGIES_SET.has(id)).sort();
     strategies = await checkbox({
       message: `Select the ones you want to use. Don't worry, you can change this later:`,
-      choices: strategyChoices,
+      choices: [
+        ...defaults.map((id) => checkboxChoice(id, true)),
+        new Separator(),
+        ...additional.map((id) => checkboxChoice(id, false)),
+      ],
       pageSize: process.stdout.rows - 6,
       loop: false,
     });

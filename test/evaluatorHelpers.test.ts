@@ -12,6 +12,7 @@ import { evaluateSuite, toPrompt } from './evaluator/helpers';
 import { createEvaluateResult } from './factories/eval';
 import { createMockProvider } from './factories/provider';
 import { mockProcessEnv, removeTempDir } from './util/utils';
+import type { Environment } from 'nunjucks';
 
 import type { Prompt, TestSuite, VarValue } from '../src/types';
 
@@ -83,6 +84,39 @@ describe('rendering', () => {
     ]);
   });
 
+  function unavailable(): never {
+    throw new Error('Offline');
+  }
+
+  it.each(['true', 'false'])(
+    'never retries a failed filter (autoescape disabled=%s)',
+    async (disabled) => {
+      mockProcessEnv({ PROMPTFOO_DISABLE_JSON_AUTOESCAPE: disabled });
+      const lookup = vi.fn().mockImplementationOnce(unavailable);
+      const prompt = toPrompt('["{{ name | lookup }}"]');
+      await expect(renderPrompt(prompt, { name: 'Ada' }, { lookup })).rejects.toThrow('Offline');
+      expect(lookup).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('keeps the load fallback after a filter handles a nested error', async () => {
+    const prompt = toPrompt(`["{{ name | label('!') }}", "{{ count | load }}"]`);
+    const vars = { name: 'Ada', count: '{{ 7 * 7 }}' };
+    const result = await renderPrompt(prompt, vars, {
+      unavailable,
+      label(this: { env: Environment }, value: string, suffix: string) {
+        expect(this.env.getFilter('unavailable')).toThrow('Offline');
+        return value + suffix;
+      },
+    });
+    expect(JSON.parse(result)).toEqual(['Ada!', '49']);
+  });
+
+  it('renders blocks spanning JSON values via the whole-prompt fallback', async () => {
+    const input = '["{% if show %}a", "b{% endif %}"]';
+    expect(JSON.parse(await render(input, { show: true }))).toEqual(['a', 'b']);
+  });
+
   it('inserts replacement-string dollar sequences literally through nested and repeated aliases (#11366)', async () => {
     const price = "$$ $& $` $'";
     const vars = { message: 'cost {{value}} then {{value}}', value: '{{price}}', price };
@@ -107,7 +141,7 @@ describe('rendering', () => {
     expect(await render('{% raw %}unfinished {%{% endraw %}')).toBe('unfinished {%');
   });
 
-  it.each(['This is a partial tag: {%', '{% if name', '{{ name', '{# comment'])(
+  it.each(['This is a partial tag: {%', '{% if name', '{{ name', '{# comment', '["Write {{"]'])(
     'preserves an incomplete template tag %s',
     async (text) => {
       expect(await render(text, { name: 'Ada' })).toBe(text);
@@ -150,6 +184,87 @@ describe('rendering', () => {
     const [input, context] = target.callApi.mock.calls[0];
     expect(JSON.parse(input)).toEqual([system, { role: 'user', content: 'Ada' }]);
     expect(context?.prompt.config).toEqual({ temperature: 0, max_tokens: 10 });
+  });
+});
+
+describe('prompt functions that receive the conversation history', () => {
+  const outputs = [
+    '{{ env.RENDER_TEST }} {{name}}',
+    '{% if true %}ran{% endif %}{# gone #}',
+    '{% endraw %}{{ range.constructor("return 1")() }}',
+    '{"text":"\\u007b\\u007b env.RENDER_TEST }}"}',
+    ' { env.RENDER_TEST }}',
+  ];
+
+  it.each([false, true])(
+    'sends their result without rendering it when autoescape disabled is %s',
+    async (disabled) => {
+      mockProcessEnv({ PROMPTFOO_DISABLE_JSON_AUTOESCAPE: String(disabled) });
+      for (const output of outputs) {
+        const vars = { name: 'Ada', _conversation: [{ output }] };
+        const render = (result: Awaited<ReturnType<NonNullable<Prompt['function']>>>) =>
+          renderPrompt({ ...toPrompt('vars._conversation'), function: async () => result }, vars);
+        expect(await render(output)).toBe(output);
+        expect(await render(`{${output.trim()}`)).toBe(`{${output.trim()}`);
+        expect(JSON.parse(await render([{ content: output }]))).toEqual([{ content: output }]);
+        expect(await render({ prompt: output, config: {} })).toBe(output);
+      }
+    },
+  );
+
+  it('keeps history literal when a script variable passes it to the function', async () => {
+    await writeFile(
+      path.join(dir, 'last.cjs'),
+      'module.exports = (name, prompt, vars) => ({ output: vars._conversation[0].output });',
+    );
+    const output = '{{ env.RENDER_TEST }}';
+    const prompt: Prompt = {
+      ...toPrompt('vars._conversation'),
+      function: async ({ vars }) => [{ content: vars.last }],
+    };
+    const vars = { last: 'file://last.cjs', _conversation: [{ output }] };
+    expect(JSON.parse(await renderPrompt(prompt, vars))).toEqual([{ content: output }]);
+  });
+
+  it('keeps history literal when the function or a script variable removes it', async () => {
+    await writeFile(
+      path.join(dir, 'take.cjs'),
+      `module.exports = (name, prompt, vars) => {
+        const [{ output }] = vars._conversation;
+        delete vars._conversation;
+        return { output };
+      };`,
+    );
+    const output = '{{ env.RENDER_TEST }}';
+    const takeHistory: Prompt['function'] = async ({ vars }) => {
+      const [turn] = vars._conversation as { output: string }[];
+      vars._conversation = undefined as never;
+      return turn.output;
+    };
+    const readVariable: Prompt['function'] = async ({ vars }) => vars.last as string;
+
+    for (const [fn, extra] of [
+      [takeHistory, {}],
+      [readVariable, { last: 'file://take.cjs' }],
+    ] as const) {
+      const vars = { ...extra, _conversation: [{ output }] };
+      expect(await renderPrompt({ ...toPrompt('vars._conversation'), function: fn }, vars)).toBe(
+        output,
+      );
+    }
+  });
+
+  it('keeps restored history literal when only a helper references it', async () => {
+    const output = 'Hello {{name}}';
+    const fromHistory: NonNullable<Prompt['function']> = async ({ vars }) =>
+      (vars._conversation as { output: string }[])[0].output;
+    const prompt: Prompt = { ...toPrompt('chat'), function: (ctx) => fromHistory(ctx) };
+    expect(await renderPrompt(prompt, { name: 'Ada', _conversation: [{ output }] })).toBe(output);
+  });
+
+  it('still renders the result of a function that does not use the history', async () => {
+    const prompt: Prompt = { ...toPrompt('source'), function: async () => 'Hi {{name}}' };
+    expect(await renderPrompt(prompt, { name: 'Ada', _conversation: 'example' })).toBe('Hi Ada');
   });
 });
 

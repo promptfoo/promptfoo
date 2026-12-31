@@ -136,7 +136,7 @@ function buildPrompt(rawPrompt, vars) {
 export default class AiSdkProvider {
   constructor(options = {}) {
     this.config = options.config || {};
-    this.modelId = this.config.model || 'gpt-4o-mini';
+    this.modelId = this.config.model || 'gpt-6-luna';
     this.temperature = this.config.temperature ?? 0.7;
   }
 
@@ -162,6 +162,9 @@ export default class AiSdkProvider {
         model: openai(this.modelId),
         messages,
         temperature: this.temperature,
+        ...(this.modelId === 'gpt-6-luna' && {
+          providerOptions: { openai: { reasoningEffort: 'none' } },
+        }),
         maxOutputTokens: this.config.maxOutputTokens,
       });
 

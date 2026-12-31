@@ -1,9 +1,6 @@
 import logger from '../../logger';
-import {
-  computeRateLimitWaitMs,
-  fetchWithTimeout,
-  readResponseTextWithDeadline,
-} from '../../util/fetch/index';
+import { computeRateLimitWaitMs, fetchWithTimeout } from '../../util/fetch/index';
+import { readWithResponseDeadline } from '../../util/fetch/responseDeadline';
 import { getSafeProviderId } from '../providerLogging';
 import {
   getCallerAbortError,
@@ -12,7 +9,6 @@ import {
   waitForPromiseWithAbort,
 } from '../shared';
 import {
-  calculateExplicitInteractionCost,
   countModalityTokens,
   getModelOutputContent,
   hasSemanticInteractionInput,
@@ -25,12 +21,11 @@ import {
   revisionHeader,
   waitForPoll,
 } from './interactions';
-import { GOOGLE_MODELS } from './shared';
 import {
   calculateGoogleCost,
   getGoogleApiBaseUrl,
+  getGoogleResponseServiceTier,
   getNativeGeminiApiKey,
-  normalizeGoogleServiceTier,
   resolveGoogleToolConfig,
 } from './util';
 
@@ -189,27 +184,38 @@ function getInteractionErrorMessage(data: AgentInteractionResponse): string | un
   return messages.length > 0 ? messages.join('; ') : undefined;
 }
 
-async function readInteractionResponse(response: Response): Promise<AgentRequestResult> {
-  const body = await readResponseTextWithDeadline(response);
+async function readInteractionResponse(
+  response: Response,
+  expectedId?: string,
+): Promise<AgentRequestResult> {
+  const body = await readWithResponseDeadline(response, () => response.text());
   let data: AgentInteractionResponse | undefined;
   try {
     data = body ? (JSON.parse(body) as AgentInteractionResponse) : {};
   } catch {
     data = undefined;
   }
-  // A failed interaction is still a successful read: it carries a status and its own error.
-  if (response.ok && data && (data.status !== undefined || !data.error?.message)) {
+  if (expectedId !== undefined && data?.id !== undefined && data.id !== expectedId) {
+    return { ok: false, message: 'Mismatched interaction ID', transient: false };
+  }
+
+  // A failed task with a status is still a successful read and may carry billable usage.
+  const apiError = data && getInteractionErrorMessage(data);
+  const hasStatus = typeof data?.status === 'string' && data.status.trim() !== '';
+  if (response.ok && data && (hasStatus || (expectedId === undefined && !apiError))) {
     return { ok: true, data };
   }
   const message =
-    data?.error?.message ||
-    `HTTP ${response.status} ${response.statusText}${data ? '' : ': non-JSON response'}`.trim();
+    apiError ||
+    (response.ok && data
+      ? 'Missing interaction status'
+      : `HTTP ${response.status} ${response.statusText}${data ? '' : ': non-JSON response'}`.trim());
   return {
     ok: false,
     response,
     message,
     transient: response.ok
-      ? data === undefined
+      ? !apiError
       : response.status === 408 || response.status === 429 || response.status >= 500,
   };
 }
@@ -459,7 +465,6 @@ export class GoogleInteractionsAgentProvider implements ApiProvider {
             http: {
               status: response.status,
               statusText: response.statusText,
-              headers: Object.fromEntries(response.headers),
             },
           }),
         },
@@ -512,7 +517,7 @@ export class GoogleInteractionsAgentProvider implements ApiProvider {
           },
           Math.min(getRequestTimeoutMs(), remaining),
         );
-        polled = await readInteractionResponse(response);
+        polled = await readInteractionResponse(response, interactionId);
       } catch (err) {
         throwIfAborted(signal);
         polled = { ok: false, message: String(err), transient: true };
@@ -599,36 +604,24 @@ export class GoogleInteractionsAgentProvider implements ApiProvider {
     const imageInputTokens =
       countModalityTokens(usage.input_tokens_by_modality, imageModalities) +
       countModalityTokens(usage.tool_use_tokens_by_modality, imageModalities);
-    const cost =
-      pricingModel && GOOGLE_MODELS.some((model) => model.id === pricingModel)
-        ? calculateGoogleCost(
-            pricingModel,
-            config,
-            promptTokens,
-            outputTokens + thoughtTokens,
-            false,
-            audioInputTokens,
-            countModalityTokens(usage.output_tokens_by_modality, ['audio']),
-            countModalityTokens(usage.output_tokens_by_modality, ['video']),
-            imageInputTokens,
-            cachedTokens,
-            countModalityTokens(usage.cached_tokens_by_modality, ['audio']),
-            countModalityTokens(usage.cached_tokens_by_modality, imageModalities),
-            normalizeGoogleServiceTier(data.service_tier ?? billing.serviceTier) as
-              | 'standard'
-              | 'priority'
-              | 'flex'
-              | undefined,
-          )
-        : calculateExplicitInteractionCost(
-            config,
-            promptTokens,
-            outputTokens + thoughtTokens,
-            audioInputTokens,
-            0,
-            0,
-            imageInputTokens,
-          );
+    // An agent ID is not a model ID. Without a known model, use only configured rates.
+    const cost = calculateGoogleCost(
+      pricingModel ?? '',
+      config,
+      promptTokens,
+      outputTokens + thoughtTokens,
+      false,
+      audioInputTokens,
+      countModalityTokens(usage.output_tokens_by_modality, ['audio']),
+      countModalityTokens(usage.output_tokens_by_modality, ['video']),
+      imageInputTokens,
+      cachedTokens,
+      countModalityTokens(usage.cached_tokens_by_modality, ['audio']),
+      countModalityTokens(usage.cached_tokens_by_modality, imageModalities),
+      getGoogleResponseServiceTier(undefined, {
+        service_tier: data.service_tier ?? billing.serviceTier,
+      }),
+    );
     return { tokenUsage, cost };
   }
 

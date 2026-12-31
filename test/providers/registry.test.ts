@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 
-import { describe, expect, it, vi } from 'vitest';
+import { aroundEach, describe, expect, it, vi } from 'vitest';
 import { VERTEX_RESPONSES_SHORTHAND_IDS } from '../../src/contracts/providerConfig/vertexResponsesModel';
 import { loadApiProvider, loadApiProviders } from '../../src/providers';
 import {
@@ -14,6 +14,7 @@ import { GoogleDecisionsProvider } from '../../src/providers/google/decisions';
 import { GeminiImageProvider } from '../../src/providers/google/gemini-image';
 import { GoogleImageProvider } from '../../src/providers/google/image';
 import { GoogleInteractionsProvider } from '../../src/providers/google/interactions';
+import { GoogleInteractionsAgentProvider } from '../../src/providers/google/interactionsAgent';
 import { GoogleLiveProvider } from '../../src/providers/google/live';
 import { VertexChatProvider, VertexEmbeddingProvider } from '../../src/providers/google/vertex';
 import { VertexLiveProvider } from '../../src/providers/google/vertexLive';
@@ -32,10 +33,22 @@ import { XAIResponsesProvider } from '../../src/providers/xai/responses';
 import { XAITextProvider } from '../../src/providers/xai/text';
 import { createResponseMessage } from '../factories/literalFixtures';
 import { mockHttp } from './mockHttp';
+import { withoutCache } from './openai/shared';
 
 import type { ProviderOptions } from '../../src/types/providers';
 
 vi.mock('../../src/telemetry');
+
+it.each(['aimlapi', 'cometapi'])('%s routes Responses only when requested', async (gateway) => {
+  const model = 'vendor/model:latest';
+  expect(await loadApiProvider(`${gateway}:responses:${model}`)).toBeInstanceOf(
+    OpenAiResponsesProvider,
+  );
+  expect(await loadApiProvider(`${gateway}:${model}`)).toBeInstanceOf(OpenAiChatCompletionProvider);
+  for (const suffix of ['', ':', 'chat:', 'chat::', 'responses:  ']) {
+    await expect(loadApiProvider(`${gateway}:${suffix}`)).rejects.toThrow('model ID');
+  }
+});
 
 describe('Bedrock Runtime OpenAI API routing', () => {
   it.each([
@@ -197,6 +210,9 @@ describe('OpenAI model lifecycle', () => {
   it.each([
     'openai:completion',
     'openai:gpt-4.1-nano',
+    'openai:gpt-4.5-preview-2025-02-27',
+    'openai:chat:gpt-5-2025-08-07',
+    'openai:responses:gpt-5',
     'openai:responses:o1-pro',
     'openai:image:gpt-image-1',
     'openai:video:sora-2',
@@ -228,6 +244,8 @@ describe('OpenAI model lifecycle', () => {
     });
   });
 
+  // Shorthand and explicit Responses routes can produce identical requests.
+  aroundEach(withoutCache);
   const http = mockHttp('OPENAI_');
   const native = 'https://api.openai.com/v1';
   const gateway = 'https://gateway.example/v1';
@@ -247,6 +265,12 @@ describe('OpenAI model lifecycle', () => {
 
   it.each([
     ['gpt-6.1-terra', native, responses],
+    ['gpt-6.3-astra', native, responses],
+    ['responses:gpt-6.3-astra', native, responses],
+    ['chat:gpt-6.3-astra', native, chat],
+    ['gpt-6.3-astra-healthcare', native, responses],
+    ['responses:gpt-6.3-astra-healthcare', native, responses],
+    ['chat:gpt-6.3-astra-healthcare', native, chat],
     ['gpt-6.2-astra', native, responses],
     ['chat:gpt-6.2-astra', native, chat],
     ['gpt-6.2-sol', native, responses],
@@ -254,6 +278,12 @@ describe('OpenAI model lifecycle', () => {
     ['chat:' + discovery, native, chat],
     ['responses:' + discovery, native, responses],
     [discovery, gateway, chat],
+    ['gpt-4.5-preview-2025-02-27', gateway, chat],
+    ['responses:gpt-5', gateway, responses],
+    ['openai/gpt-5-2025-08-07', gateway, chat],
+    ['vendor/gpt-5-pro', gateway, chat],
+    ['openai/o3-pro-2025-06-10', gateway, chat],
+    ['responses:vendor/gpt-5-pro', gateway, responses],
     ['gpt-4.1', 'https://gov.api.openai.com/v1', responses, 'gpt-transcribe'],
     ['gpt-5.2-pro', native, responses, 'gpt-transcribe'],
   ])('delivers %s through %s/%s', async (id, apiBaseUrl, path, modelOverride?: string) => {
@@ -272,9 +302,49 @@ describe('OpenAI model lifecycle', () => {
       ),
     );
     expect((await provider.callApi('Question')).output).toBe('answer');
+    expect(http).toHaveBeenCalledOnce();
     const [request] = http.mock.calls[0];
     expect(request.url).toBe(apiBaseUrl + '/' + path);
     expect((await request.json()).model).toBe(selected);
+  });
+
+  it.each(['gpt-5', 'gpt-5-2025-08-07'])(
+    'keeps Responses history and output limits when passthrough replaces retired %s',
+    async (model) => {
+      const config = {
+        apiBaseUrl: native,
+        apiKey: 'fixture',
+        passthrough: { model: 'gpt-5.5' },
+        previous_response_id: 'resp_123',
+        max_output_tokens: 128,
+      };
+      const provider = await loadApiProvider(`openai:${model}`, { options: { config } });
+      http.mockResolvedValueOnce(
+        Response.json({ status: 'completed', output: [createResponseMessage('answer')] }),
+      );
+      const result = await provider.callApi('Question');
+      expect(http).toHaveBeenCalledOnce();
+      const [request] = http.mock.calls[0];
+      expect(request.url).toBe(`${native}/responses`);
+      expect(await request.json()).toMatchObject({
+        model: 'gpt-5.5',
+        previous_response_id: 'resp_123',
+        max_output_tokens: 128,
+      });
+      expect(result.output).toBe('answer');
+    },
+  );
+
+  it('translates the shorthand output limit when the replacement needs Chat', async () => {
+    const config = {
+      apiBaseUrl: native,
+      passthrough: { model: 'gpt-5.5' },
+      max_output_tokens: 8,
+    };
+    const provider = await loadApiProvider('openai:gpt-5', { options: { config } });
+    expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
+    const { body } = await (provider as OpenAiChatCompletionProvider).getOpenAiBody('Question');
+    expect(body).toMatchObject({ model: 'gpt-5.5', max_completion_tokens: 8 });
   });
 
   it.each(['gpt-4.1', 'gpt-4o-mini-tts'])(
@@ -292,6 +362,15 @@ describe('OpenAI model lifecycle', () => {
 
 describe('Provider Registry', () => {
   describe('OpenAI Decisions', () => {
+    it('checks the configured Decisions model and ignores unsupported passthrough overrides', async () => {
+      const load = (model: string, override: string) =>
+        loadApiProvider('openai:decisions', {
+          options: { config: { model, passthrough: { model: override } } },
+        });
+      await expect(load('gpt-5', 'gpt-6-luna')).rejects.toThrow(/retired/);
+      await expect(load('gpt-6-luna', 'gpt-5')).resolves.toHaveProperty('modelName', 'gpt-6-luna');
+    });
+
     it('requires an explicit Decisions model', async () => {
       await expect(loadApiProvider('openai:decisions')).rejects.toThrow(/model/i);
     });
@@ -432,10 +511,20 @@ describe('Provider Registry', () => {
     expect(provider).toHaveProperty('config.apiBaseUrl', 'http://localhost:1234/v1');
   });
 
+  it('keeps the Live gateway default for compatible hosts', async () => {
+    const provider = await loadApiProvider('openai:live', {
+      options: { config: { apiBaseUrl: 'https://example.com/v1' } },
+    });
+    expect(provider).toHaveProperty('modelName', 'gpt-live-1');
+  });
+
   it.each([
     ['openai:live:gpt-live-1', 'gpt-live-1'],
-    ['openai:live', 'gpt-live-1'],
+    ['openai:live', 'gpt-live-1.2'],
     ['openai:gpt-live-1', 'gpt-live-1'],
+    ['openai:gpt-live-1.1', 'gpt-live-1.1'],
+    ['openai:gpt-live-1.2', 'gpt-live-1.2'],
+    ['openai:live:gpt-live-1.2', 'gpt-live-1.2'],
     ['openai:gpt-live-1-2026-09-01', 'gpt-live-1-2026-09-01'],
   ])(
     'routes %s to the Live endpoint with scoped configuration',
@@ -495,6 +584,7 @@ describe('Provider Registry', () => {
     'azure:live:gpt-live-1',
     'azureopenai:live:gpt-live-1',
     'openai:realtime:gpt-live-1',
+    'openai:realtime:gpt-live-1.2',
     'openai:realtime:gpt-live-1-2026-09-01',
     'openai:chat:gpt-live-1',
     'openai:chat:gpt-live-1-2026-09-01',
@@ -535,6 +625,29 @@ describe('Provider Registry', () => {
   });
 
   describe('Provider Factories', () => {
+    it.each([
+      ['tts:voice:one', 'ElevenLabsTTSProvider'],
+      ['stt', 'ElevenLabsSTTProvider'],
+      ['agents', 'ElevenLabsAgentsProvider'],
+      ['history', 'ElevenLabsHistoryProvider'],
+      ['isolation', 'ElevenLabsIsolationProvider'],
+      ['alignment', 'ElevenLabsAlignmentProvider'],
+    ])('routes elevenlabs:%s with scoped credentials', async (path, name) => {
+      const provider = await loadApiProvider(`elevenlabs:${path}`, {
+        env: { ELEVENLABS_API_KEY: 'fixture' },
+      });
+      expect(provider.constructor.name).toBe(name);
+      if (path.startsWith('tts:')) {
+        expect(provider.config).toMatchObject({ voiceId: 'voice:one' });
+      }
+    });
+
+    it('rejects unknown ElevenLabs capabilities', async () => {
+      await expect(loadApiProvider('elevenlabs:constructor')).rejects.toThrow(
+        'ElevenLabs capability "constructor" is not supported',
+      );
+    });
+
     it.each([
       ['cerebras:model', 'CEREBRAS_API_KEY'],
       ['deepseek:deepseek-chat', 'DEEPSEEK_API_KEY'],
@@ -732,6 +845,13 @@ describe('Provider Registry', () => {
     });
 
     it.each([
+      ['cohere:transcription', 'CohereTranscriptionProvider', 'cohere-transcribe-2.0'],
+      ['cohere:transcription:future:model', 'CohereTranscriptionProvider', 'future:model'],
+      [
+        'cohere:transcription:cohere-transcribe-2.0-nano',
+        'CohereTranscriptionProvider',
+        'cohere-transcribe-2.0-nano',
+      ],
       ['ai21:jamba:custom:v2', 'AI21ChatCompletionProvider', 'jamba:custom:v2'],
       ['voyage:custom:model:v2', 'VoyageEmbeddingProvider', 'custom:model:v2'],
       ['typesafe:jev-1.13.0', 'TypeSafeProvider', 'jev-1.13.0'],
@@ -747,6 +867,7 @@ describe('Provider Registry', () => {
         'claude-sonnet-4-6:custom',
       ],
       ['fal:image:fal-ai/flux:v2', 'FalImageGenerationProvider', 'fal-ai/flux:v2'],
+      ['fish-audio:tts:s3-pro', 'FishAudioTtsProvider', 's3-pro'],
       ['anthropic:claude-2.1:custom', 'AnthropicCompletionProvider', 'claude-2.1:custom'],
     ])('preserves the model suffix and provider type for %s', async (path, type, modelName) => {
       const provider = await loadApiProvider(path, { options: { config: { apiKey: 'test-key' } } });
@@ -754,6 +875,13 @@ describe('Provider Registry', () => {
       expect(provider).toHaveProperty('modelName', modelName);
       expect(provider.id()).toContain(modelName);
     });
+
+    it.each(['fish-audio:tts', 'fish-audio:stt:s3-pro', 'fish-audio:tts:s3-pro:typo'])(
+      'rejects unsupported Fish Audio routes instead of falling back to paid speech for %s',
+      async (path) => {
+        await expect(loadApiProvider(path)).rejects.toThrow('Use fish-audio:tts:s3-pro');
+      },
+    );
 
     it('preserves the full Promptfoo-hosted model ID', async () => {
       const path = 'promptfoo:model:custom:model:v2';
@@ -1161,6 +1289,10 @@ describe('Provider Registry', () => {
 
   describe('google: prefix routing', () => {
     it.each([
+      'google:decisions:gemini-decision-2',
+      'palm:decisions:gemini-decision-2',
+      'google:gemini-decision-2',
+      'palm:gemini-decision-2',
       'google:decisions:gemini-decision-1',
       'google:gemini-decision-1',
       'palm:decisions:gemini-decision-1',
@@ -1177,6 +1309,7 @@ describe('Provider Registry', () => {
       'google:decisions',
       'palm:decisions:',
       'google:decisions:gemini-3.8-flash',
+      'google:chat:gemini-decision-2',
       'google:chat:gemini-decision-1',
       'palm:embedding:gemini-decision-1',
       'vertex:decisions:gemini-decision-1',
@@ -1184,7 +1317,7 @@ describe('Provider Registry', () => {
       'vertex:live:gemini-decision-1',
     ])('rejects an unsupported Gemini Decisions route %s', async (path) => {
       await expect(loadApiProvider(path)).rejects.toThrow(
-        /(?:google|palm):decisions:gemini-decision-1/,
+        /(?:google|palm):decisions:gemini-decision-[12]/,
       );
     });
 
@@ -1212,6 +1345,12 @@ describe('Provider Registry', () => {
         );
       },
     );
+    it('rejects managed agents on Vertex instead of routing them as models', async () => {
+      await expect(loadApiProvider('vertex:interactions:agent:data-analyst')).rejects.toThrow(
+        'Use google:interactions:agent:data-analyst.',
+      );
+    });
+
     it('rejects a Vertex Live route without a model', async () => {
       await expect(loadApiProvider('vertex:live:', { basePath: '/test' })).rejects.toThrow(
         'Missing model name',
@@ -1224,6 +1363,8 @@ describe('Provider Registry', () => {
       ['vertex:live:gemini-3.8-live-extended-thinking', VertexLiveProvider],
       ['google:live:gemini-live-2.5-flash-preview', GoogleLiveProvider],
       ['palm:live:gemini-3.8-live', GoogleLiveProvider],
+      ['google:live:gemini-live-1', GoogleLiveProvider],
+      ['palm:live:gemini-live-1', GoogleLiveProvider],
       ['google:live:gemini-4-live', GoogleLiveProvider],
       ['google:live:gemini-4-live-translate', GoogleLiveProvider],
       ['google:live:gemini-3.8-live', GoogleLiveProvider],
@@ -1251,6 +1392,8 @@ describe('Provider Registry', () => {
 
       ['google:gemini-3.5-transcribe', GoogleInteractionsProvider],
       ['palm:gemini-3.5-transcribe', GoogleInteractionsProvider],
+      ['google:interactions:agent:data-analyst', GoogleInteractionsAgentProvider],
+      ['palm:interactions:agent:data-analyst', GoogleInteractionsAgentProvider],
       ['google:interactions:gemini-3.5-transcribe', GoogleInteractionsProvider],
       ['google:interactions:gemini-transcribe-1', GoogleInteractionsProvider],
       ['vertex:gemini-transcribe-1', VertexChatProvider],
@@ -1311,6 +1454,7 @@ describe('Provider Registry', () => {
     describe.each([
       'gemini-robotics-er-2-streaming-preview',
       'gemini-3.5-live-translate-preview',
+      'gemini-live-1',
       'gemini-4-live',
       'gemini-4-live-translate',
     ])('Live-only model %s', (model) => {
@@ -1572,7 +1716,7 @@ describe('shared OpenAI Responses catalog routing', () => {
         expect(provider.id()).toBe(model);
       }
 
-      // Retired o1-pro variants retain their historical endpoint at compatible gateways.
+      // Retired Responses-only models retain their historical endpoint at compatible gateways.
       // The pure metadata must not bypass the independent first-party retirement check.
       const compatible = await loadApiProvider(id, {
         options: { config: { apiBaseUrl: 'https://gateway.example/v1' } },
@@ -1583,7 +1727,28 @@ describe('shared OpenAI Responses catalog routing', () => {
     },
   );
 
-  it.each(['gpt-4.1', 'gpt-5', 'gpt-5.4', 'gpt-5.5'])(
+  it.each([
+    'gpt-5',
+    'gpt-5-2025-08-07',
+    'gpt-5-mini',
+    'gpt-5-mini-2025-08-07',
+    'gpt-5-nano',
+    'gpt-5-nano-2025-08-07',
+    'o3',
+    'o3-2025-04-16',
+  ])('removes retired %s from both native catalogs and preserves gateway Chat', async (model) => {
+    expect(OpenAiChatCompletionProvider.OPENAI_CHAT_MODEL_NAMES).not.toContain(model);
+    expect(OpenAiResponsesProvider.OPENAI_RESPONSES_MODEL_NAMES).not.toContain(model);
+    const id = `openai:${model}`;
+    await expect(loadApiProvider(id)).rejects.toThrow(`${model} has been retired`);
+    const gateway = await loadApiProvider(id, {
+      options: { config: { apiBaseUrl: 'https://gateway.example/v1' } },
+    });
+    expect(gateway).toBeInstanceOf(OpenAiChatCompletionProvider);
+    expect(gateway).toHaveProperty('modelName', model);
+  });
+
+  it.each(['gpt-4.1', 'gpt-5.2', 'gpt-5.4', 'gpt-5.5'])(
     'prefers native Responses and keeps Chat on gateways for overlapping %s',
     async (model) => {
       expect(OpenAiChatCompletionProvider.OPENAI_CHAT_MODEL_NAMES).toContain(model);
@@ -1603,7 +1768,7 @@ describe('shared OpenAI Responses catalog routing', () => {
 
   it.each([
     ['chat', 'gpt-5.4-pro', OpenAiChatCompletionProvider],
-    ['responses', 'gpt-5', OpenAiResponsesProvider],
+    ['responses', 'gpt-5.5', OpenAiResponsesProvider],
   ] as const)('preserves explicit %s routing for %s', async (endpoint, model, Provider) => {
     const provider = await loadApiProvider(`openai:${endpoint}:${model}`, {
       options: { config: { apiBaseUrl: 'https://api.openai.com/v1' } },
@@ -1616,6 +1781,10 @@ describe('shared OpenAI Responses catalog routing', () => {
     'leaves unlisted or namespaced shorthand %s on the existing fallback',
     async (model) => {
       expect(isOpenAiResponsesOnlyModel(model)).toBe(false);
+      const native = await loadApiProvider(`openai:${model}`, {
+        options: { config: { apiBaseUrl: 'https://api.openai.com/v1' } },
+      });
+      expect(native).toBeInstanceOf(OpenAiResponsesProvider);
       const provider = await loadApiProvider(`openai:${model}`, {
         options: { config: { apiBaseUrl: 'https://gateway.example/v1' } },
       });

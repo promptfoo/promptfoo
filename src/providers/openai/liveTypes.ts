@@ -21,6 +21,7 @@ type ResponsesBackend = Pick<
   | 'tool_choice'
 > & {
   model: string;
+  include_input_audio?: boolean;
   tools?: (OpenAI.Responses.FunctionTool | { type: 'web_search' })[];
 };
 
@@ -41,6 +42,7 @@ export type LiveFunctionCallHandler = (
 
 export interface OpenAiLiveOptions extends OpenAiSharedOptions {
   instructions?: string;
+  speech_eagerness?: 'low' | 'medium' | 'high';
   audio?: { format?: LiveAudioFormat; output?: { voice?: string | { id: string } } };
   delegation?: { type: 'client' } | { type: 'responses'; responses: ResponsesBackend };
   delegationHandler?: LiveDelegationHandler | string;

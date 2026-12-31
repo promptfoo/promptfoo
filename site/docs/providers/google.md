@@ -11,7 +11,7 @@ If you are using Vertex AI instead of Google AI Studio, see the [`vertex` provid
 
 ## Choosing a Gemini text API
 
-Start with `google:<model>` for Gemini text evals. For `gemini-3.8-flash`, `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, and `gemini-4-argon`, promptfoo selects an API for each rendered request on Google's endpoint. This applies to text graders too. The `palm:` prefix accepts the same selectors. [Google's Interactions guide](https://aistudio.google.com/docs/interactions-overview)
+Start with `google:<model>` for Gemini text evals. For `gemini-3.8-flash` and the [Gemini 4 text models](#gemini-4), promptfoo selects an API for each rendered request on Google's endpoint. This applies to text graders too. The `palm:` prefix accepts the same selectors. [Google's Interactions guide](https://aistudio.google.com/docs/interactions-overview)
 
 | Provider ID                            | API selection                                                                                           |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -76,33 +76,15 @@ Promptfoo automatically loads environment variables from `.env` files in your pr
 
 #### Option 3: Provider Configuration
 
-Specify the API key directly in your configuration:
-
-```yaml
-providers:
-  - id: google:gemini-3.8-flash
-    config:
-      apiKey: your_api_key_here
-```
-
-For AI Studio text and embeddings, Promptfoo detects `GOOGLE_API_KEY`, `GEMINI_API_KEY`, and the legacy `PALM_API_KEY` in that order within each environment scope. Use an environment variable to keep your key out of version control.
-
-If you need to explicitly reference an environment variable in your config, use Nunjucks template syntax:
-
-```yaml
-providers:
-  - id: google:gemini-3.8-flash # Uses GOOGLE_API_KEY env var
-    config:
-      # apiKey: "{{ env.GOOGLE_API_KEY }}"  # optional, auto-detected
-      maxOutputTokens: 1024
-```
+The provider accepts `config.apiKey`, but prefer the implicit environment variable for the first-party endpoint. An environment template placed in config can be rendered into stored evaluation configuration; do not assume that hiding the YAML source protects the resolved value.
 
 ### 3. Verify Authentication
 
 Test your setup with a simple prompt:
 
 ```bash
-promptfoo eval --prompt "Hello, how are you?" --providers google:gemini-3.8-flash
+printf '%s\n' 'Hello, how are you?' > hello.txt
+promptfoo eval --no-share --prompts hello.txt --providers google:gemini-3.8-flash
 ```
 
 ## Configuration Options
@@ -124,7 +106,8 @@ providers:
 
 For promptfoo's built-in cost estimates, Google providers also support `config.cost`,
 `config.inputCost`, and `config.outputCost`. Use `inputCost` and `outputCost` for separate
-prompt and completion pricing. The legacy `cost` option remains the shared fallback.
+prompt and completion pricing. The legacy `cost` option remains the shared fallback. These
+rates also price a model that has no built-in price.
 
 ## Quick Start
 
@@ -150,7 +133,7 @@ tests:
 Run the eval:
 
 ```bash
-promptfoo eval
+promptfoo eval --no-share
 ```
 
 ### 2. Comparing Models
@@ -243,20 +226,19 @@ export GOOGLE_API_KEY="your_api_key_here"
 
 ### Debugging Tips
 
-1. **Enable verbose logging**:
+1. **Use verbose logging only with synthetic inputs** (debug logs can retain prompts, responses, paths, and provider errors):
 
    ```bash
-   promptfoo eval --verbose
+   promptfoo eval --no-share --verbose
    ```
 
-2. **Test your API key directly**:
+2. **Check key presence without printing it**:
 
-   ```bash
-   google_api_key="${GOOGLE_API_KEY:-${GEMINI_API_KEY:-}}"
-   curl -X POST "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=$google_api_key" \
-     -H "Content-Type: application/json" \
-     -d '{"contents":[{"parts":[{"text":"Hello"}]}]}'
+   ```sh
+   test -n "${GOOGLE_API_KEY:-${GEMINI_API_KEY:-}}" && echo 'Key is set' || echo 'Key is missing'
    ```
+
+   Avoid putting a key in a query URL: URLs can be retained in shell history, process listings, proxy logs, or diagnostics.
 
 3. **Check your environment**:
    ```bash
@@ -274,16 +256,17 @@ If you need more advanced features or enterprise capabilities, you can migrate t
 | ------------------------------ | ------------------------------------------- | ---------------------------------------- |
 | `google:gemini-4-carbon`       | `vertex:gemini-4-carbon`                    | Vertex supports `global`, `us`, and `eu` |
 | `google:gemini-4-neon`         | `vertex:gemini-4-neon`                      | Vertex supports `global`, `us`, and `eu` |
+| `google:gemini-helium`         | `vertex:gemini-helium`                      | Vertex supports `global` and `us`        |
 | `google:gemini-4-hydrogen`     | `vertex:gemini-4-hydrogen`                  | Vertex supports `global`, `us`, and `eu` |
-| `google:gemini-4-argon`        | `vertex:gemini-4-argon`                     | Vertex supports `global`, `us`, and `eu` |
 | `google:gemini-3.8-flash`      | `vertex:gemini-3.8-flash`                   | Vertex supports `global`, `us`, and `eu` |
-| `google:gemini-3.6-flash`      | `vertex:gemini-3.6-flash`                   | Vertex supports `global`, `us`, and `eu` |
 | `google:gemini-3.5-flash-lite` | `vertex:gemini-3.5-flash-lite`              | Vertex supports `global`, `us`, and `eu` |
 | `GOOGLE_API_KEY`               | `GOOGLE_CLOUD_PROJECT` + auth               | Vertex uses Google Cloud authentication  |
 | Simple API key                 | Multiple auth methods                       | Vertex supports ADC, service accounts    |
 | Global endpoint                | Global, regional, or multi-region endpoints | Availability depends on the model        |
 
-Example migration:
+The Gemini API routes existing Argon requests to Carbon. Use `vertex:gemini-4-carbon` to keep that model when migrating. For Vertex 3.6 and 3.7 Flash, Google recommends `vertex:gemini-4-hydrogen`. See the [Vertex retirement schedule](https://docs.cloud.google.com/gemini/platform/models/model-versions).
+
+To migrate a Flash eval, change the provider prefix and authentication settings.
 
 ```yaml
 # Before (Google AI Studio)
@@ -313,25 +296,25 @@ A model ID selects a provider route; it does not enable every operation offered 
 | `embedContent`                                                | Text strings through `google:embedding:`; multimodal embedding inputs are not exposed                                                                     |
 | Live WebSocket API                                            | Finite text/audio eval sessions, transcripts, and function callbacks through `google:live:`                                                               |
 | Interactions API                                              | [Gemini text models](#choosing-a-gemini-text-api), file transcription, Gemini Omni video, and Gemini Robotics ER                                          |
-| [Decisions API](#gemini-decisions-api)                        | Yes/no probabilities, classifications, and ordered scores through `google:decisions:gemini-decision-1`                                                    |
+| [Decisions API](#gemini-decisions-api)                        | Yes/no probabilities, classifications, and ordered scores through `google:decisions:gemini-decision-2`                                                    |
 | Video generation                                              | Gemini Omni uses Interactions (`google:gemini-omni-1.2-flash`). For Veo, use the Vertex long-running prediction API (`vertex:video:`).                    |
 | Native Gemini images                                          | Model-specific image provider; the legacy `google:image:` prefix instead selects Imagen's prediction format                                               |
 | Cached content                                                | Reference an existing cache with `passthrough.cachedContent`; cache creation and deletion are not provided                                                |
 | File management, Batch jobs, token counting, voice management | No dedicated provider operations; supplying an existing file URI or voice does not upload a file or create a voice                                        |
-| Lyria music                                                   | No dedicated adapters                                                                                                                                     |
+| [Music generation](#music-generation)                         | `google:lyria-4` generates songs through `generateContent` on the paid Gemini API tier.                                                                   |
 
 Use a [custom provider](/docs/providers/custom-api) when you need an operation or response format outside these routes. `passthrough` adds request fields to an existing route; it does not change the API protocol. Consult the [Gemini API reference](https://ai.google.dev/api) for upstream capabilities.
 
 ### Gemini Decisions API
 
-Use `google:decisions:gemini-decision-1` with a Gemini Developer API key (`GOOGLE_API_KEY` or `GEMINI_API_KEY`). Each rendered prompt becomes the shared input for up to 1,000 questions in `config.questions`. Promptfoo returns the answers as an object keyed by question ID, so JavaScript assertions can read each answer directly.
+Use `google:decisions:gemini-decision-2` with a Gemini Developer API key (`GOOGLE_API_KEY` or `GEMINI_API_KEY`). Each rendered prompt becomes the shared input for up to 1,000 questions in `config.questions`. Promptfoo returns the answers as an object keyed by question ID, so JavaScript assertions can read each answer directly.
 
 ```yaml title="promptfooconfig.yaml"
 prompts:
   - '{{inspection}}'
 
 providers:
-  - id: google:decisions:gemini-decision-1
+  - id: google:decisions:gemini-decision-2
     config:
       questions:
         damaged:
@@ -348,9 +331,11 @@ tests:
 
 | Question type | Criteria                                            | Answer fields                                                                                                       |
 | ------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `noul`        | Optional `true_description` and `false_description` | `noul` is the probability of yes, from 0.01 to 0.99.                                                                |
+| `noul`        | Optional `true_description` and `false_description` | `noul` is the probability of yes, from 0 to 1 on Decision 2.                                                        |
 | `choice`      | Map of 2–255 option keys to descriptions            | `choice` is the selected key. `probabilities` gives the probability of each option.                                 |
 | `score`       | Array of 2–255 descriptions, lowest level first     | `score` is the probability-weighted average of the zero-based level indices. `legend` maps indices to descriptions. |
+
+`google:decisions:gemini-decision-1` limits `noul` to 0.01–0.99. Decision 2 calibrates score confidence differently, so [recheck thresholds when migrating](https://aistudio.google.com/docs/decisions-api#calibration-migration).
 
 Every answer includes `confidence`. A score also includes its per-level `probabilities`. To evaluate all three question types in one request, run the [product inspection example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-decisions).
 
@@ -375,12 +360,12 @@ To evaluate text output, select Gemini Decisions as the provider for an `llm-rub
 assert:
   - type: llm-rubric
     value: The support reply offers a replacement for the damaged camera.
-    provider: google:decisions:gemini-decision-1
+    provider: google:decisions:gemini-decision-2
   - type: classifier
     value: replacement
     threshold: 0.8
     provider:
-      id: google:decisions:gemini-decision-1
+      id: google:decisions:gemini-decision-2
       config:
         instructions: What remedy does the support reply offer?
         labels:
@@ -441,40 +426,37 @@ Google bills agents at the token rates of the underlying Gemini model, plus tool
 
 ## Available Models
 
-Lyria music generation is not currently supported by promptfoo's Google providers.
-
 Use distinct serving models when comparing results. Google can redirect a Gemini API model ID to its replacement. Check the [Gemini API lifecycle](https://ai.google.dev/gemini-api/docs/deprecations) before choosing an older ID.
 
 ### Chat and Multimodal Models
 
 - `google:gemma-4-31b-it` - Gemma 4 31B instruction-tuned open model with strong reasoning, coding, and agentic capabilities
 - `google:gemma-4-26b-a4b-it` - Gemma 4 26B A4B instruction-tuned open model for lower-latency reasoning and coding evals
-- `google:gemini-4-carbon` - [Gemini 4 Carbon](#gemini-4), Google's strongest reasoning model for complex software engineering, scientific reasoning, and cybersecurity defense ($4/1M input, $20/1M output)
-- `google:gemini-4-neon` - [Gemini 4 Neon](#gemini-4), a frontier Gemini 4 model with fast end-to-end task completion for software engineering, knowledge work, and science workflows ($3/1M input, $15/1M output)
-- `google:gemini-4-hydrogen` - [Gemini 4 Hydrogen](#gemini-4), a fast Gemini 4 model for everyday coding, agentic workflows, multimodal analysis, and tool use ($1.50/1M input, $7.50/1M output)
+- `google:gemini-4-carbon` - [Gemini 4 Carbon](#gemini-4), Google's strongest reasoning model for complex software engineering, scientific reasoning, and cybersecurity defense
+- `google:gemini-4-neon` - [Gemini 4 Neon](#gemini-4), a frontier Gemini 4 model with fast end-to-end task completion for software engineering, knowledge work, and science workflows
+- `google:gemini-helium` - [Gemini Helium](#gemini-4) for multimodal input and text output with five thinking levels
+- `google:gemini-4-hydrogen` - [Gemini 4 Hydrogen](#gemini-4), a fast Gemini 4 model for everyday coding, agentic workflows, multimodal analysis, and tool use
 - `google:gemini-4-argon` - [Gemini 4 Argon](#gemini-4), deprecated on the Gemini API. Use `google:gemini-4-carbon` for new evals.
-- `google:gemini-3.8-flash` - Latest Gemini Flash model for coding and agentic workflows ($0.75/1M input, $3.75/1M output through December 31, 2026)
-- `google:gemini-3.6-flash` - Previous-generation Gemini Flash model for coding and agentic tasks ($0.75/1M input, $3.75/1M output through December 31, 2026)
-- `google:gemini-3.5-flash-lite` - Fast, cost-efficient Gemini 3.5 model for high-volume agentic workflows ($0.30/1M input, $2.50/1M output)
-- `google:live:gemini-4-live` - Gemini 4 Live for spoken dialogue with optional background reasoning
+- `google:gemini-3.8-flash` - Latest Gemini Flash model for coding and agentic workflows
+- `google:gemini-3.6-flash` - Previous-generation Gemini Flash model for coding and agentic tasks
+- `google:gemini-3.5-flash-lite` - Fast, cost-efficient Gemini 3.5 model for high-volume agentic workflows
+- `google:live:gemini-live-1` and `google:live:gemini-4-live` - [Gemini Live](#using-the-live-provider) for spoken dialogue with optional background reasoning
 - `google:live:gemini-4-live-translate` - [Gemini 4 Live Translate](#live-translate) for speech translation with optional instructions
-- `google:live:gemini-3.5-live-translate-preview` - Gemini 3.5 Live Translate for real-time audio-to-audio translation with text transcripts ($3.50/1M audio input, $21/1M audio output)
-- `google:gemini-omni-1.2-flash` - [Gemini Omni 1.2 Flash](#video-generation-models-gemini-omni-flash) for conversational video generation, editing, and extension via the Interactions API ($1.50/1M input, $9/1M text output, $12/1M video output)
+- `google:live:gemini-3.5-live-translate-preview` - Gemini 3.5 Live Translate for real-time audio-to-audio translation with text transcripts
+- `google:gemini-omni-1.2-flash` - [Gemini Omni 1.2 Flash](#video-generation-models-gemini-omni-flash) for conversational video generation, editing, and extension via the Interactions API
 - `google:gemini-omni-1.1-flash` - Google has routed requests for this older model to `gemini-omni-1.2-flash` since December 10, 2026.
-- `google:gemini-3.1-pro-preview` - Gemini 3.1 Pro preview with improved reasoning and performance ($2/1M input, $12/1M output; $4/$18 above 200K)
-- `google:gemini-3.1-pro-preview-customtools` - Gemini 3.1 Pro preview variant for custom tools with the same pricing as Gemini 3.1 Pro
-- `google:gemini-3.1-flash-lite` - Gemini 3.1 Flash-Lite GA model optimized for high-volume, low-latency tasks ($0.25/1M text/image/video input, $1.50/1M output)
+- `google:gemini-3.1-pro-preview` - Gemini 3.1 Pro preview with improved reasoning and performance
+- `google:gemini-3.1-pro-preview-customtools` - Gemini 3.1 Pro preview variant for custom tools
+- `google:gemini-3.1-flash-lite` - Gemini 3.1 Flash-Lite GA model optimized for high-volume, low-latency tasks
 - `google:live:gemini-transcribe-live-1` and `google:live:gemini-3.5-transcribe-live` - Speech-to-text transcription for streamed audio
 - `google:live:gemini-3.8-live` - Gemini 3.8 Live for low-latency voice dialogue
 - `google:live:gemini-3.8-live-extended-thinking` - Gemini 3.8 Live with background reasoning and asynchronous tools
-- `google:gemini-3-flash-preview` - Gemini 3.0 Flash preview with frontier intelligence, Pro-grade reasoning at Flash-level speed, thinking, and grounding ($0.50/1M input, $3/1M output)
-- `google:gemini-2.5-pro` - Gemini 2.5 Pro model with enhanced reasoning, coding, and multimodal understanding
-- `google:gemini-2.5-flash` - Gemini 2.5 Flash model with enhanced reasoning and thinking capabilities
-- `google:gemini-2.5-flash-lite` - Cost-efficient Gemini 2.5 model optimized for high-volume, latency-sensitive tasks
+- `google:gemini-3-flash-preview` - Gemini 3.0 Flash preview with frontier intelligence, Pro-grade reasoning at Flash-level speed, thinking, and grounding
+- `google:gemini-2.5-flash-lite` - Available only with prior Gemini 2.5 usage. For new projects, use `google:gemini-3.5-flash-lite`.
 - `google:gemini-3.8-flash-tts` and `google:gemini-3.8-flash-lite-tts` - [Text-to-speech generation](#text-to-speech)
-- `google:gemini-pro-latest` - Google-maintained alias for the latest Gemini Pro release (currently Gemini 3.1 Pro pricing)
-- `google:gemini-flash-latest` - Google-maintained alias for the current Gemini Flash release ($0.75/1M input, $3.75/1M output through December 31, 2026)
-- `google:gemini-flash-lite-latest` - Google-maintained alias for the latest Gemini Flash-Lite release (currently Gemini 3.5 Flash-Lite pricing)
+- `google:gemini-pro-latest` - Google-maintained alias for the latest Gemini Pro release
+- `google:gemini-flash-latest` - Google-maintained alias for the current Gemini Flash release
+- `google:gemini-flash-lite-latest` - Google-maintained alias for the latest Gemini Flash-Lite release
 
 For current token prices, cache charges, and introductory offers, see [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing).
 
@@ -504,7 +486,7 @@ setting; promptfoo rejects those settings before sending a request.
 
 :::note Gemini 3.8 Flash Cyber
 
-Google documents [`gemini-3.8-flash-cyber` on Vertex](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-flash-cyber) for allowlisted Fairwind customers. Use `vertex:gemini-3.8-flash-cyber` with an authorized project; it defaults to `global` and also supports `region: us`. The public Flash introductory discount does not apply. This model supports structured output and thinking, but not function calling, grounding, code execution, Interactions, or Live. Availability on Vertex does not imply access through the Gemini API. See [Vertex pricing](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing).
+Google documents [`gemini-3.8-flash-cyber` on Vertex](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-8-flash-cyber) for allowlisted Fairwind customers. Use `vertex:gemini-3.8-flash-cyber` with an authorized project; it defaults to `global` and also supports `region: us`. This model supports structured output and thinking, but not function calling, grounding, code execution, Interactions, or Live. Availability on Vertex does not imply access through the Gemini API. See [Vertex pricing](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing).
 
 :::
 
@@ -533,29 +515,30 @@ Gemini 3.5 Flash Cyber is currently available only through Google's limited-acce
 
 ### Gemini 4
 
-On December 15, 2026, the [Gemini API](https://aistudio.google.com/docs/changelog#12-01-2026) starts routing `gemini-4-argon` to `gemini-4-carbon`. Avoid comparing those IDs in the same eval. Vertex AI continues to serve Argon separately.
+Since December 15, 2026, the [Gemini API](https://aistudio.google.com/docs/changelog#12-15-2026) has redirected existing projects from `gemini-4-argon` to `gemini-4-carbon`. New projects cannot use Argon. Avoid comparing those IDs in the same eval. Vertex AI continues to serve Argon separately.
 
-[Gemini 4 Carbon](https://ai.google.dev/gemini-api/docs/models/gemini-4-carbon), [Gemini 4 Neon](https://ai.google.dev/gemini-api/docs/models/gemini-4-neon), [Gemini 4 Hydrogen](https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen), and [Gemini 4 Argon](https://ai.google.dev/gemini-api/docs/models/gemini-4-argon) accept text, image, video, audio, and PDF input and return text. Input, thinking, and output share a 1,048,576-token context window.
+[Gemini Helium](https://aistudio.google.com/docs/models/gemini-helium), [Gemini 4 Carbon](https://ai.google.dev/gemini-api/docs/models/gemini-4-carbon), [Gemini 4 Neon](https://ai.google.dev/gemini-api/docs/models/gemini-4-neon), [Gemini 4 Hydrogen](https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen), and [Gemini 4 Argon](https://ai.google.dev/gemini-api/docs/models/gemini-4-argon) accept text, image, video, audio, and PDF input and return text. Input, thinking, and output share a 1,048,576-token context window.
 
-| Model                      | Thinking levels                            | Price per 1M input / output tokens | Free tier |
-| -------------------------- | ------------------------------------------ | ---------------------------------- | --------- |
-| `google:gemini-4-carbon`   | `LOW`, `MEDIUM` (default), `HIGH`          | $4 / $20                           | No        |
-| `google:gemini-4-neon`     | `LOW`, `MEDIUM`, `HIGH` (default), `XHIGH` | $3 / $15                           | No        |
-| `google:gemini-4-hydrogen` | `LOW`, `MEDIUM`, `HIGH` (default), `XHIGH` | $1.50 / $7.50                      | Yes       |
-| `google:gemini-4-argon`    | `LOW`, `MEDIUM` (default), `HIGH`          | $4 / $20                           | No        |
-
-Output prices include thinking. Implicitly cached input costs 5% of the input rate, Priority requests cost 1.8 times the standard rate, and Flex requests cost half. Promptfoo uses these [rates](https://ai.google.dev/gemini-api/docs/pricing) in its cost estimates.
+| Model                      | Thinking levels                                       | Free tier |
+| -------------------------- | ----------------------------------------------------- | --------- |
+| `google:gemini-4-carbon`   | `LOW`, `MEDIUM` (default), `HIGH`                     | No        |
+| `google:gemini-4-neon`     | `LOW`, `MEDIUM`, `HIGH` (default), `XHIGH`            | No        |
+| `google:gemini-helium`     | `MINIMAL`, `LOW`, `MEDIUM`, `HIGH` (default), `XHIGH` | Yes       |
+| `google:gemini-4-hydrogen` | `LOW`, `MEDIUM`, `HIGH` (default), `XHIGH`            | Yes       |
+| `google:gemini-4-argon`    | `LOW`, `MEDIUM` (default), `HIGH`                     | No        |
 
 ```yaml
 providers:
-  - id: google:gemini-4-hydrogen
+  - id: google:gemini-helium
     config:
       generationConfig:
         thinkingConfig:
-          thinkingLevel: XHIGH
+          thinkingLevel: MINIMAL
 ```
 
-Gemini 4 models ignore `temperature`, `topP`, and `topK`, and the Gemini API rejects penalties and multiple candidates, so promptfoo removes these parameters. Promptfoo rejects `MINIMAL` and numeric thinking budgets for these models, and rejects `XHIGH` on Carbon and Argon.
+Gemini 4 models ignore `temperature`, `topP`, and `topK`, and the Gemini API rejects penalties and multiple candidates, so promptfoo removes these parameters. Numeric thinking budgets are unsupported.
+
+When [migrating from Hydrogen to Helium](https://aistudio.google.com/docs/whats-new-gemini-helium), check your PDF evals. By default, Helium reads only the rendered page images.
 
 `maxOutputTokens` limits thinking and the answer together, so a low limit can end a response with `MAX_TOKENS` before any answer text is produced. For Carbon and Argon, Google recommends raising limits below 32,768 to at least 32,768. Hard prompts can take several minutes on any Gemini 4 model, so Google recommends a client timeout of at least 15 minutes, which you can set with `REQUEST_TIMEOUT_MS=900000`.
 
@@ -563,9 +546,13 @@ These Gemini 4 text models support implicit caching only, so do not set `cachedC
 
 For Vertex AI, including the allowlisted Carbon, Neon, and Argon Cyber Permissive variants, see [Vertex Gemini models](/docs/providers/vertex#gemini-models).
 
+### Music generation
+
+Use [`google:lyria-4`](https://aistudio.google.com/docs/music-generation?generate-content=true) with a paid Gemini API key to generate music from text. Promptfoo returns `audio` and estimates $0.10 per song. Set `REQUEST_TIMEOUT_MS=300000` to allow five minutes per request.
+
 ### Text-to-speech
 
-Use `google:gemini-3.8-flash-tts` or `google:gemini-3.8-flash-lite-tts` for speech generation. Both default to audio output with the Kore voice. Unary responses return WAV audio unchanged in `providerResponse.audio`; streamed PCM is assembled into WAV. Use `config.streaming: true` to select `streamGenerateContent`.
+Use `google:gemini-3.8-flash-tts` or `google:gemini-3.8-flash-lite-tts` for speech generation. Google lists January 30, 2027 as the [earliest shutdown date](https://aistudio.google.com/docs/deprecations) for the 2.5 and 3.1 TTS previews. The 3.8 models default to audio output with the Kore voice. Unary responses return WAV audio unchanged in `providerResponse.audio`; streamed PCM is assembled into WAV. Use `config.streaming: true` to select `streamGenerateContent`.
 
 Gemini 3.8 TTS reads text verbatim. Put delivery instructions in native Gemini `speechMetadata` parts instead of asking the model to "say cheerfully" in the transcript:
 
@@ -583,7 +570,7 @@ prompts:
 
 For two speakers on the Gemini API, set `generationConfig.speechConfig.multiSpeakerVoiceConfig.speakerVoiceConfigs` to a list of `{speaker, voiceConfig: {prebuiltVoiceConfig: {voiceName}}}` objects. Vertex uses `{speaker, voiceConfig: {voice}}`. Include the matching `speechMetadata.speaker` on each text part. For a single speaker, `voiceConfig.voice` also accepts an existing stored voice ID; creating or replicating voices is outside this provider's scope. See the [GenerateContent speech guide](https://ai.google.dev/gemini-api/docs/generate-content/speech-generation) and [Vertex speech guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/text-to-speech/overview).
 
-The older 2.5 and 3.1 TTS previews have an earliest announced shutdown date of November 17, 2026. Check the [model lifecycle page](https://ai.google.dev/gemini-api/docs/deprecations) before using them. Promptfoo's [cost estimates](https://ai.google.dev/gemini-api/docs/pricing) include the announced introductory discount through December 31, 2026 and the subsequent standard rates.
+The older 2.5 and 3.1 TTS previews have an earliest announced shutdown date of November 17, 2026. Check the [model lifecycle page](https://ai.google.dev/gemini-api/docs/deprecations) before using them.
 
 ### Embedding Models
 
@@ -604,9 +591,11 @@ See Google's [embedding guide](https://ai.google.dev/gemini-api/docs/embeddings)
 
 The `google:image:` prefix selects the legacy Imagen prediction API. For a new image eval, use a [Gemini native image generation model](#gemini-native-image-generation-models).
 
+Move `gemini-2.5-flash-image` evaluations to `google:gemini-3.1-flash-lite-image`. Check the [Gemini API retirement schedule](https://ai.google.dev/gemini-api/docs/deprecations).
+
 #### Imagen 4 Models {#imagen-4-models-available-in-both-google-ai-studio-and-vertex-ai}
 
-Google retired Imagen 4. To migrate an existing config, replace the entire Imagen provider ID with `google:gemini-nano-banana-2.1`. Gemini uses `generateContent`, returns image content parts and accepts different generation controls. [Google's Imagen migration guide](https://ai.google.dev/gemini-api/docs/imagen)
+Google retired Imagen 4. To migrate an existing config, replace the entire Imagen provider ID with `google:gemini-nano-banana-3`. Gemini uses `generateContent`, returns image content parts and accepts different generation controls. [Google's Imagen migration guide](https://ai.google.dev/gemini-api/docs/imagen)
 
 #### Imagen 3 Models (Vertex AI only)
 
@@ -661,7 +650,7 @@ Set options such as `language_codes` under `config.passthrough.generation_config
 
 ### Video Generation Models (Gemini Omni Flash)
 
-Use `google:gemini-omni-1.2-flash` to generate video with native audio through the Gemini Interactions API. It generates 3 to 15 seconds of video (3 to 10 seconds for first- and last-frame interpolation and for each extension turn, up to 30 seconds in total) and accepts up to 6 reference images. The Gemini API retired `gemini-omni-flash-preview`. On Vertex AI, use the same model ID, `vertex:gemini-omni-1.2-flash`, with `region: global` and your Vertex project credentials. Vertex deprecated `vertex:gemini-omni-1.1-flash-preview`. [Gemini Omni model card](https://ai.google.dev/gemini-api/docs/models/gemini-omni-flash) · [Vertex Omni model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/omni-1-2-flash)
+Use `google:gemini-omni-1.2-flash` to generate video with native audio through the Gemini Interactions API. It generates 3 to 15 seconds of video (3 to 10 seconds for first- and last-frame interpolation and for each extension turn, up to 30 seconds in total) and accepts up to 6 reference images. The Gemini API retired `gemini-omni-flash-preview`. On Vertex AI, use the same model ID, `vertex:gemini-omni-1.2-flash`, with `region: global` and your Vertex project credentials. Vertex deprecated `gemini-omni-flash-preview` and lists the retirement date for [`gemini-omni-1.1-flash-preview`](https://docs.cloud.google.com/gemini/platform/models/gemini/omni-1-1-flash). [Gemini Omni model card](https://ai.google.dev/gemini-api/docs/models/gemini-omni-flash) · [Vertex Omni model card](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/omni-1-2-flash)
 
 ```yaml
 providers:
@@ -684,7 +673,7 @@ Promptfoo saves the generated video in blob storage. With `--no-write`, Promptfo
 
 On Vertex, `passthrough.response_format` takes an array of formats. For [upscaling](https://docs.cloud.google.com/gemini/platform/models/video/upscale-videos), set `passthrough.generation_config.video_config.task` to `upscale` and specify the target resolution in the video format.
 
-Promptfoo prices each response from the token counts the API reports. Gemini Omni 1.2 Flash costs $1.50/1M input tokens, $9/1M text and thinking output tokens, and $12/1M video output tokens. A second of video uses 1,931 output tokens at 360p, 5,792 at 720p, 8,688 at 1080p, and 17,376 at 4K, so 720p costs about $0.07 per second. `gemini-omni-1.1-flash` bills video output at $17.50/1M tokens until December 10, 2026, when Google routes it to `gemini-omni-1.2-flash` at 1.2 rates. [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-omni-1.2-flash)
+Promptfoo estimates cost from the text and video token counts that Google reports. See [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-omni-1.2-flash).
 
 ### Gemini Robotics ER
 
@@ -719,9 +708,7 @@ route because those calls require a follow-up `requires_action` exchange. Tools 
 or `type: computer_use` are rejected instead of returning an incomplete result; managed tools such
 as `google_search` remain supported.
 
-The standard endpoint costs $2/1M input tokens and $10/1M output tokens, including thinking. Cached
-input is $0.20/1M; batch processing is $1/1M input, $5/1M output, and $0.10/1M cached input. The
-streaming endpoint costs $2/1M input and $10/1M output and does not support caching or batch.
+The streaming endpoint does not support caching or batch requests.
 
 :::warning
 Google retired `gemini-robotics-er-1.6-preview` on August 31, 2026. Replace it with
@@ -809,11 +796,11 @@ providers:
 
 | Level   | Description                                                                       |
 | ------- | --------------------------------------------------------------------------------- |
-| MINIMAL | Fewest tokens. Unsupported by Gemini 4, Gemini 3.1 Pro, or 3.8 Flash and aliases. |
+| MINIMAL | Fewest tokens. Supported by Helium and selected Flash models.                     |
 | LOW     | Fewer tokens. Suitable for simpler tasks.                                         |
 | MEDIUM  | Balanced approach for moderate complexity.                                        |
 | HIGH    | More tokens for deep reasoning.                                                   |
-| XHIGH   | Most tokens for the hardest problems. Supported by Gemini 4 Hydrogen and Neon.    |
+| XHIGH   | Most tokens for complex problems. Supported by Gemini Helium, Hydrogen, and Neon. |
 
 Defaults vary by model: Gemini 3.8 Flash, 3.7 Flash, 3.6 Flash, and 3.5 Flash default to `MEDIUM`, Gemini 3.5 Flash-Lite defaults to `MINIMAL`, and Gemini 3.1 Pro defaults to `HIGH`.
 
@@ -865,7 +852,7 @@ prompts:
     ]
 
 providers:
-  - id: google:gemini-3.6-flash
+  - id: google:gemini-3.8-flash
 ```
 
 ### Safety Settings
@@ -967,7 +954,7 @@ Set `service_tier` to select standard, Flex, or Priority inference. Promptfoo in
 
 ```yaml
 providers:
-  - id: google:gemini-3.6-flash
+  - id: google:gemini-3.8-flash
     config:
       service_tier: priority # standard, flex, or priority
       generationConfig:
@@ -976,22 +963,13 @@ providers:
           thinkingLevel: MEDIUM
 ```
 
-| Model                        | Tier     | Input / 1M | Output and reasoning / 1M | Cached input / 1M |
-| ---------------------------- | -------- | ---------: | ------------------------: | ----------------: |
-| Gemini 3.8 / 3.7 / 3.6 Flash | Standard |      $0.75 |                     $3.75 |            $0.075 |
-| Gemini 3.8 / 3.7 / 3.6 Flash | Flex     |     $0.375 |                    $1.875 |           $0.0375 |
-| Gemini 3.8 / 3.7 / 3.6 Flash | Priority |      $1.35 |                     $6.75 |            $0.135 |
-| Gemini 3.5 Flash-Lite        | Standard |      $0.30 |                     $2.50 |             $0.03 |
-| Gemini 3.5 Flash-Lite        | Flex     |      $0.15 |                     $1.25 |             $0.02 |
-| Gemini 3.5 Flash-Lite        | Priority |      $0.54 |                     $4.50 |             $0.05 |
-
-Gemini 3.8, 3.7, and 3.6 Flash rates above include introductory pricing through December 31, 2026; those rates double on January 1, 2027. Promptfoo applies that scheduled change automatically. Batch inference uses the same published token rates as Flex for these models. Cache-storage and grounding-query charges are separate; see [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing).
+See [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing) for current charges.
 
 Promptfoo can reference an existing explicit cache with `passthrough`; cache creation and lifecycle management remain outside the provider:
 
 ```yaml
 providers:
-  - id: google:gemini-3.6-flash
+  - id: google:gemini-3.8-flash
     config:
       passthrough:
         cachedContent: cachedContents/example-cache
@@ -1055,7 +1033,7 @@ For the Gemini API replacement, see [Gemini 3.5 Flash-Lite](#gemini-35-flash-lit
 
 ### Gemini 2.5 Flash-Lite
 
-Cost-efficient and fast model for high-volume, latency-sensitive tasks:
+The [Gemini API lifecycle](https://aistudio.google.com/docs/deprecations) restricts this model to projects with prior Gemini 2.5 usage. For new projects use [Gemini 3.5 Flash-Lite](#gemini-35-flash-lite).
 
 ```yaml
 providers:
@@ -1088,13 +1066,13 @@ For a single test, use the same `options.provider` structure on that test. To ch
 
 ### Tool Calling
 
-Google models support tool calling via the `tools` and `tool_config` config fields. The model returns tool calls in its response for your application to execute.
+Google models support tool calling via the `tools` and `toolConfig` config fields. The model returns tool calls in its response for your application to execute.
 
 OpenAI-style prompt history with `tool_calls` and `tool_call_id` is converted to Gemini function-call and result parts. Existing Gemini thought signatures are preserved; imported calls without signatures use Google's documented [synthetic-history marker](https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures#faqs).
 
 ```yaml
 providers:
-  - id: google:gemini-3.6-flash
+  - id: google:gemini-3.8-flash
     config:
       tools:
         - functionDeclarations:
@@ -1115,7 +1093,7 @@ providers:
           mode: AUTO # AUTO, ANY, VALIDATED, or NONE
 ```
 
-Promptfoo can execute configured `functionToolCallbacks`, including calls represented as JSON model output, or return the native `functionCall` parts for assertions such as `is-valid-function-call`. Callbacks run as trusted, unsandboxed local code; isolate evals that use untrusted models or content. If a callback fails, the eval reports an error with the number of completed callbacks and stops executing further calls. Check for side effects before retrying. A single callback that returns no value produces empty output.
+Without local callbacks, inspect native `functionCall` parts as proposals; a proposal is not evidence that a tool ran. The current callback implementation can also interpret plain model-written JSON as a call, and a cached model response can replay a callback. Do not enable `functionToolCallbacks` for untrusted model output or side-effecting tools without an independently enforced authorization and replay boundary. Callbacks execute trusted local code without a sandbox; retries and reruns can repeat effects.
 
 Returned thought signatures are available in `metadata.thoughtSignatures` without changing normal text or JSON output. Streamed function-call parts retain signatures from continuation chunks on the assembled call. For a subsequent model turn, preserve the returned `thoughtSignature` and provide a matching function response:
 
@@ -1312,11 +1290,11 @@ For more details, see the [Google AI Studio documentation on URL Context](https:
 
 ### File Search
 
-Both new models support retrieval against an existing Gemini File Search store. Promptfoo forwards the store name and optional metadata filter; create and populate the store using the Gemini API before running an eval.
+Gemini 3.8 Flash can retrieve documents from a File Search store. Create and populate the store using the Gemini API before running an eval. Promptfoo forwards the store name and optional metadata filter.
 
 ```yaml
 providers:
-  - id: google:gemini-3.6-flash
+  - id: google:gemini-3.8-flash
     config:
       tools:
         - fileSearch:
@@ -1329,7 +1307,7 @@ See Google's [File Search guide](https://ai.google.dev/gemini-api/docs/generate-
 
 ### Computer Use (Preview)
 
-Gemini 3.8 Flash is Google's recommended model for the preview Computer Use tool; Gemini 3.7 Flash and 3.5 Flash-Lite also support it. Promptfoo forwards the tool declaration and exposes returned action calls; the application under test is responsible for executing actions, returning screenshots and function responses, and preserving thought signatures between turns.
+Use Gemini 3.8 Flash or 3.5 Flash-Lite for the preview Computer Use tool. Promptfoo forwards the tool declaration and exposes returned action calls; the application under test is responsible for executing actions, returning screenshots and function responses, and preserving thought signatures between turns.
 
 ```yaml
 providers:
@@ -1359,16 +1337,18 @@ Promptfoo joins final segments in `output.text`. Set `generationConfig.inputAudi
 
 ### Using the Live Provider
 
-[Gemini 4 Live](https://aistudio.google.com/docs/models/gemini-4-live) uses `v1beta` and returns audio with a transcript in `output.text`. For fast dialogue, omit `thinkingLevel` or set it to `MINIMAL`. For background reasoning, use `LOW`, `MEDIUM`, or `HIGH`. See the [Live comparison example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-live).
+[Gemini Live 1](https://aistudio.google.com/docs/models/gemini-live-1) and [Gemini 4 Live](https://aistudio.google.com/docs/models/gemini-4-live) use the `v1beta` WebSocket API and return audio with a transcript in `output.text`. For fast dialogue, omit `thinkingLevel` or set it to `MINIMAL`. For background reasoning, use `LOW`, `MEDIUM`, or `HIGH`. See the [Live comparison example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-live).
 
 ```yaml
 providers:
-  - id: google:live:gemini-4-live
+  - id: google:live:gemini-live-1
     config:
       generationConfig:
         thinkingConfig:
           thinkingLevel: LOW
 ```
+
+Gemini Live 1 cannot prefill model turns on this WebSocket API.
 
 Background reasoning requires non-blocking tools. Promptfoo sets `behavior: NON_BLOCKING`, waits for `interactionStatus: IDLE`, and grades the full transcript including spoken updates. Requesting `TEXT` still incurs audio charges. Promptfoo marks the start and end of finite PCM recordings.
 
@@ -1505,8 +1485,8 @@ Try the examples:
 promptfoo init --example google-live
 cd google-live
 
-# Grade both spoken-response transcripts
-promptfoo eval -c promptfooconfig.yaml --no-cache -j 1
+# Grade transcripts from both thinking settings on gemini-4-live
+promptfoo eval --no-share -c promptfooconfig.yaml --no-cache -j 1
 
 # Audio generation example
 cd ..

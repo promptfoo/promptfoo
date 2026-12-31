@@ -402,6 +402,34 @@ describe('GoogleInteractionsAgentProvider', () => {
     expect(result.cost).toBeCloseTo(230_000 * 2e-6 + 60_000 * 10e-6, 10);
   });
 
+  it('prices unlisted agents by output modality without pricing the agent ID as a model', async () => {
+    const report = {
+      ...completedReport,
+      usage: {
+        ...completedReport.usage,
+        output_tokens_by_modality: [
+          { modality: 'audio', tokens: 1_000 },
+          { modality: 'video', tokens: 1_000 },
+        ],
+      },
+    };
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse(report))
+      .mockResolvedValueOnce(jsonResponse(report));
+    const unpriced = new GoogleInteractionsAgentProvider('gemini-4-hydrogen', {
+      config: { apiKey: 'test-key' },
+    });
+    const priced = researchAgent({
+      inputCost: 2e-6,
+      outputCost: 10e-6,
+      audioOutputCost: 30e-6,
+      videoOutputCost: 60e-6,
+    });
+
+    expect((await settle(unpriced.callApi('Research TPUs'))).cost).toBeUndefined();
+    expect((await settle(priced.callApi('Research TPUs'))).cost).toBeCloseTo(1.13, 10);
+  });
+
   it('returns the failure reason, usage, and interaction ID without starting another task', async () => {
     mockFetch
       .mockResolvedValueOnce(jsonResponse({ id: 'interaction-failed', status: 'in_progress' }))
@@ -591,6 +619,7 @@ describe('GoogleInteractionsAgentProvider', () => {
       rateLimitRetryable: false,
       http: { status: 429, statusText: 'Too Many Requests' },
     });
+    expect(result.metadata?.http).not.toHaveProperty('headers');
     expect(postCount()).toBe(4);
   });
 
@@ -634,6 +663,77 @@ describe('GoogleInteractionsAgentProvider', () => {
     }
     expect(postCount()).toBe(1);
   });
+
+  it('returns only the HTTP status for an unsuccessful create', async () => {
+    const response = jsonResponse({ error: { message: 'Unavailable' } }, 503, 'Unavailable');
+    response.headers.set('x-request-context', 'internal-marker');
+    mockFetch.mockResolvedValueOnce(response);
+
+    const result = await settle(researchAgent().callApi('Research TPUs'));
+
+    expect(result.metadata?.http).toEqual({ status: 503, statusText: 'Unavailable' });
+    expect(result.metadata?.rateLimitRetryable).toBe(false);
+    expect(JSON.stringify(result)).not.toContain('internal-marker');
+    expect(postCount()).toBe(1);
+  });
+
+  it('backs off on empty status reads and resets the delay on progress', async () => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ id: 'interaction-1', status: 'queued' }))
+      .mockResolvedValueOnce(new Response(''))
+      .mockResolvedValueOnce(jsonResponse({ status: 'in_progress' }))
+      .mockResolvedValueOnce(jsonResponse({ status: '  ' }))
+      .mockResolvedValueOnce(jsonResponse(completedReport));
+    const startedAt = Date.now();
+
+    const result = await settle(researchAgent({ pollIntervalMs: 1_000 }).callApi('Research TPUs'));
+
+    expect(result.output).toContain('TPU v1');
+    expect(result.metadata?.interactionId).toBe('interaction-1');
+    expect(Date.now() - startedAt).toBe(6_000);
+    expect(getCount()).toBe(4);
+    expect(postCount()).toBe(1);
+  });
+
+  it('retains the last known state when empty polls exhaust the deadline', async () => {
+    mockFetch
+      .mockResolvedValueOnce(jsonResponse({ id: 'interaction-1', status: 'queued' }))
+      .mockImplementation(async () => jsonResponse({}));
+    const provider = researchAgent({ pollIntervalMs: 1_000, maxPollTimeMs: 30_000 });
+    const startedAt = Date.now();
+
+    const result = await settle(provider.callApi('Research TPUs'));
+
+    expect(result.error).toContain('last status: queued');
+    expect(result.metadata).toMatchObject({ interactionId: 'interaction-1', status: 'queued' });
+    expect(Date.now() - startedAt).toBe(30_000);
+    expect(getCount()).toBe(4);
+    expect(postCount()).toBe(1);
+  });
+
+  it.each([completedReport, { id: 'interaction-1', error: { message: 'unrelated' } }])(
+    'rejects a mismatched status response before using its content (%#)',
+    async (other) => {
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse({ id: 'requested', status: 'in_progress' }))
+        .mockResolvedValueOnce(jsonResponse(other));
+
+      const result = await settle(researchAgent().callApi('Research TPUs'));
+
+      expect(result.error).toContain('interaction ID');
+      expect(result.metadata).toMatchObject({
+        interactionId: 'requested',
+        status: 'in_progress',
+        rateLimitRetryable: false,
+      });
+      expect(result.output).toBeUndefined();
+      expect(result.tokenUsage).toBeUndefined();
+      expect(result.metadata?.citations).toBeUndefined();
+      expect(JSON.stringify(result)).not.toMatch(/interaction-1|unrelated|TPU v1/);
+      expect(getCount()).toBe(1);
+      expect(postCount()).toBe(1);
+    },
+  );
 
   it('keeps polling through transient poll failures', async () => {
     mockFetch

@@ -1,13 +1,11 @@
-import { storeBlob } from '../../blobs';
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
-import { toDataUri } from '../../util/dataUrl';
-import { fetchWithTimeout } from '../../util/fetch/index';
 import { getNunjucksEngine } from '../../util/templates';
 import { resolveProviderEnv } from '../env';
 import { getRequestTimeoutMs, parseChatPrompt, waitForPromiseWithAbort } from '../shared';
+import { formatVideoOutput, storeGeneratedVideo } from '../video/utils';
 import { GoogleAuthManager, usesVertexExpressMode } from './auth';
-import { isLiveOnlyModel } from './liveModels';
+import { getLiveModelRouteError } from './liveModels';
 import { GOOGLE_MODELS, getVertexApiHostForRegion } from './shared';
 import { GEMINI_FILE_TRANSCRIPTION_MODELS } from './transcription';
 import {
@@ -21,12 +19,19 @@ import {
   parseConfigSystemInstruction,
   resolveGoogleToolConfig,
 } from './util';
+import {
+  downloadGoogleVideo,
+  resolveVideoUrl,
+  STORAGE_ORIGIN,
+  STUDIO_ORIGIN,
+  UntrustedVideoRedirect,
+} from './videoDownload';
 
+import type { EnvOverrides } from '../../types/env';
 import type {
   ApiProvider,
   CallApiContextParams,
   CallApiOptionsParams,
-  EnvOverrides,
   ProviderResponse,
 } from '../../types/index';
 import type { CompletionOptions, GoogleProviderConfig } from './types';
@@ -268,13 +273,6 @@ export function hasSemanticInteractionInput(value: unknown): boolean {
     );
   }
   return value !== null && value !== undefined;
-}
-
-function getLiveOnlyModelRouteError(modelName: string): string | undefined {
-  if (isLiveOnlyModel(modelName)) {
-    return `Model "${modelName}" requires the Gemini Live API. Use google:live:${modelName}.`;
-  }
-  return undefined;
 }
 
 const INTERACTION_GENERATION_FIELDS = new Set([
@@ -528,43 +526,6 @@ function normalizeInteractionSafetySettings(
     type: category.replace(/^HARM_CATEGORY_/i, '').toLowerCase(),
     ...(threshold || probability ? { threshold: (threshold || probability)?.toLowerCase() } : {}),
   }));
-}
-
-export function calculateExplicitInteractionCost(
-  config: CompletionOptions,
-  promptTokens: number,
-  completionTokens: number,
-  audioPromptTokens: number,
-  audioCompletionTokens: number,
-  videoCompletionTokens: number,
-  imagePromptTokens: number,
-): number | undefined {
-  const inputCost = config.inputCost ?? config.cost;
-  const outputCost = config.outputCost ?? config.cost;
-  const audioInput = Math.max(0, Math.min(audioPromptTokens, promptTokens));
-  const imageInput = Math.max(0, Math.min(imagePromptTokens, promptTokens - audioInput));
-  const audioOutput = Math.max(0, Math.min(audioCompletionTokens, completionTokens));
-  const videoOutput = Math.max(0, Math.min(videoCompletionTokens, completionTokens - audioOutput));
-  const charges: [number, number | undefined][] = [
-    [promptTokens - audioInput - imageInput, inputCost],
-    [audioInput, config.audioInputCost ?? config.audioCost ?? inputCost],
-    [imageInput, config.imageInputCost ?? inputCost],
-    [completionTokens - audioOutput - videoOutput, outputCost],
-    [audioOutput, config.audioOutputCost ?? config.audioCost ?? outputCost],
-    [videoOutput, config.videoOutputCost ?? outputCost],
-  ];
-  if (
-    !charges.some(([, rate]) => rate !== undefined) ||
-    charges.some(
-      ([tokens, rate]) =>
-        !Number.isFinite(tokens) ||
-        tokens < 0 ||
-        (tokens > 0 && (rate === undefined || !Number.isFinite(rate))),
-    )
-  ) {
-    return undefined;
-  }
-  return charges.reduce((total, [tokens, rate]) => total + tokens * (rate ?? 0), 0);
 }
 
 export function countModalityTokens(
@@ -882,7 +843,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
     const effectiveModel = typeof passthroughModel === 'string' ? passthroughModel : this.modelName;
     // REST model resource names and short SDK names refer to the same catalog entry.
     const catalogModelName = effectiveModel.replace(/^models\//, '');
-    const routeError = getLiveOnlyModelRouteError(catalogModelName);
+    const routeError = getLiveModelRouteError(catalogModelName);
     if (routeError) {
       return { error: routeError };
     }
@@ -987,7 +948,8 @@ export class GoogleInteractionsProvider implements ApiProvider {
           'Gemini Interactions custom function and computer-use tools are not supported because Promptfoo does not yet handle requires_action responses. Use managed built-in tools in config.passthrough.tools.',
       };
     }
-    let apiKey: string | undefined;
+    let studioKey: string | undefined;
+    let storageHeaders: Record<string, string> = {};
     let endpoint: string;
     let headers: Record<string, string>;
     const rawVertexApiKey = config.vertexai
@@ -1003,7 +965,6 @@ export class GoogleInteractionsProvider implements ApiProvider {
           error: `Vertex Express Interactions supports only the global endpoint, but region ${region} was configured. Set expressMode: false and use OAuth or Application Default Credentials for a regional endpoint.`,
         };
       }
-      apiKey = vertexApiKey;
       endpoint = getVertexInteractionsEndpoint(config, this.env);
       headers = {
         'Content-Type': 'application/json',
@@ -1045,10 +1006,15 @@ export class GoogleInteractionsProvider implements ApiProvider {
           typeof client.getRequestHeaders === 'function'
             ? Object.fromEntries((await client.getRequestHeaders(endpoint)).entries())
             : {};
+        // Provider overrides belong to the configured endpoint, including Authorization.
+        storageHeaders = { Authorization: authorization || `Bearer ${token}` };
+        if (authHeaders['x-goog-user-project']) {
+          storageHeaders['x-goog-user-project'] = authHeaders['x-goog-user-project'];
+        }
         headers = {
           'Content-Type': 'application/json',
           ...revisionHeader,
-          Authorization: authorization || `Bearer ${token}`,
+          ...storageHeaders,
           ...authHeaders,
           ...config.headers,
         };
@@ -1058,8 +1024,8 @@ export class GoogleInteractionsProvider implements ApiProvider {
         };
       }
     } else {
-      apiKey = getNativeGeminiApiKey({ apiKey: config.apiKey }, this.env);
-      if (!apiKey) {
+      studioKey = getNativeGeminiApiKey({ apiKey: config.apiKey }, this.env);
+      if (!studioKey) {
         return {
           error:
             'Gemini Interactions API requires an API key. Set GOOGLE_API_KEY, GOOGLE_GENERATIVE_AI_API_KEY, GEMINI_API_KEY, or PALM_API_KEY, or add apiKey to the provider config.',
@@ -1069,7 +1035,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
       headers = {
         'Content-Type': 'application/json',
         ...revisionHeader,
-        'x-goog-api-key': apiKey,
+        'x-goog-api-key': studioKey,
         ...config.headers,
       };
     }
@@ -1292,41 +1258,52 @@ export class GoogleInteractionsProvider implements ApiProvider {
       stream: false,
     };
 
-    let data: InteractionResponse;
-    signal?.throwIfAborted();
-    let cached: boolean;
-    let httpStatus: number;
-    let httpStatusText: string;
-    try {
-      ({
-        data,
-        cached,
-        status: httpStatus,
-        statusText: httpStatusText,
-      } = (await fetchWithCache(
-        endpoint,
+    if (isVideoModel) {
+      headers['x-promptfoo-silent'] = 'true';
+    }
+    // Handle redirects directly so a refused redirect cannot trigger another job submission.
+    const request = async (url: string, timeoutMs: number, payload?: string) => {
+      const response = await fetchWithCache<InteractionResponse>(
+        url,
         {
-          method: 'POST',
-          signal,
+          method: payload === undefined ? 'GET' : 'POST',
+          body: payload,
           headers,
-          body: JSON.stringify(body),
-        } as RequestInit,
-        getRequestTimeoutMs(),
+          signal,
+          redirect: 'manual',
+        },
+        timeoutMs,
         'json',
-        // Interactions API credentials must not be persisted, even as a stable cache fingerprint.
-        true,
-      )) as { data: InteractionResponse; cached: boolean; status: number; statusText: string });
+        {
+          // Keep credentials out of cache fingerprints and malformed bodies out of errors.
+          bust: true,
+          sanitizeResponse: ({ data, statusText }) => ({ data, statusText, headers: {} }),
+        },
+      );
+      if (response.status >= 300 && response.status < 400) {
+        throw new Error(`Unexpected redirect (HTTP ${response.status})`);
+      }
+      return response;
+    };
+
+    signal?.throwIfAborted();
+    let response;
+    try {
+      response = await request(endpoint, getRequestTimeoutMs(), JSON.stringify(body));
     } catch (err) {
       return { error: `Gemini Interactions API error: ${String(err)}` };
     }
 
+    const { cached } = response;
+    let { data } = response;
     if (data.error?.message) {
       return { error: `Gemini Interactions API error: ${data.error.message}` };
     }
-    if (httpStatus && (httpStatus < 200 || httpStatus >= 300)) {
+    if (response.status && (response.status < 200 || response.status >= 300)) {
       // Gateways and proxies can fail without a Google-shaped `error.message` body.
       return {
-        error: `Gemini Interactions API error: HTTP ${httpStatus} ${httpStatusText}`.trim(),
+        error:
+          `Gemini Interactions API error: HTTP ${response.status} ${response.statusText}`.trim(),
         raw: data,
       };
     }
@@ -1347,17 +1324,11 @@ export class GoogleInteractionsProvider implements ApiProvider {
       }
       signal?.throwIfAborted();
       try {
-        ({
-          data,
-          status: httpStatus,
-          statusText: httpStatusText,
-        } = (await fetchWithCache(
+        response = await request(
           `${endpoint}/${encodeURIComponent(data.id)}`,
-          { method: 'GET', headers, signal } as RequestInit,
           Math.max(pollTimeoutMs - (Date.now() - pollStartedAt), 1),
-          'json',
-          true,
-        )) as { data: InteractionResponse; cached: boolean; status: number; statusText: string });
+        );
+        data = response.data;
       } catch (err) {
         return { error: `Gemini Interactions API polling error: ${String(err)}` };
       }
@@ -1365,10 +1336,10 @@ export class GoogleInteractionsProvider implements ApiProvider {
       if (data.error?.message) {
         return { error: `Gemini Interactions API error: ${data.error.message}`, raw: data };
       }
-      if (httpStatus && (httpStatus < 200 || httpStatus >= 300)) {
+      if (response.status && (response.status < 200 || response.status >= 300)) {
         return {
           error:
-            `Gemini Interactions API polling error: HTTP ${httpStatus} ${httpStatusText}`.trim(),
+            `Gemini Interactions API polling error: HTTP ${response.status} ${response.statusText}`.trim(),
           raw: data,
         };
       }
@@ -1381,7 +1352,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
       cached,
       region: config.vertexai ? getVertexInteractionsRegion(config, this.env) : undefined,
       videoRequest: isVideoModel
-        ? { endpoint, headers, apiKey, prompt, context, signal }
+        ? { endpoint, headers, studioKey, storageHeaders, prompt, context, signal }
         : undefined,
     });
   }
@@ -1440,7 +1411,8 @@ export class GoogleInteractionsProvider implements ApiProvider {
       videoRequest?: {
         endpoint: string;
         headers: Record<string, string>;
-        apiKey?: string;
+        studioKey?: string;
+        storageHeaders: Record<string, string>;
         prompt: string;
         context?: CallApiContextParams;
         signal?: AbortSignal;
@@ -1452,7 +1424,6 @@ export class GoogleInteractionsProvider implements ApiProvider {
     }
     const { config, effectiveModel, cached, isTranscriptionModel, videoRequest } = options;
     const catalogModelName = effectiveModel.replace(/^models\//, '');
-    const hasCatalogModel = GOOGLE_MODELS.some((model) => model.id === catalogModelName);
     const serviceTier = getGoogleResponseServiceTier(
       options.responseHeaders,
       undefined,
@@ -1528,34 +1499,24 @@ export class GoogleInteractionsProvider implements ApiProvider {
     const skipCost = cached || (missingCounts && (isTranscriptionModel || fromGenerateContent));
     const cost = skipCost
       ? undefined
-      : hasCatalogModel
-        ? calculateGoogleCost(
-            catalogModelName,
-            config,
-            promptTokens,
-            outputTokens + thoughtTokens,
-            config.vertexai,
-            audioInputTokens,
-            audioOutputTokens,
-            videoTokens,
-            imageInputTokens,
-            usage?.total_cached_tokens,
-            cachedAudioTokens,
-            cachedImageTokens,
-            serviceTier,
-            options.region,
-            undefined,
-            options.pricingTime,
-          )
-        : calculateExplicitInteractionCost(
-            config,
-            promptTokens,
-            outputTokens + thoughtTokens,
-            audioInputTokens,
-            audioOutputTokens,
-            videoTokens,
-            imageInputTokens,
-          );
+      : calculateGoogleCost(
+          catalogModelName,
+          config,
+          promptTokens,
+          outputTokens + thoughtTokens,
+          config.vertexai,
+          audioInputTokens,
+          audioOutputTokens,
+          videoTokens,
+          imageInputTokens,
+          usage?.total_cached_tokens,
+          cachedAudioTokens,
+          cachedImageTokens,
+          serviceTier,
+          options.region,
+          undefined,
+          options.pricingTime,
+        );
 
     if (!videoRequest) {
       if (!text) {
@@ -1587,7 +1548,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
       };
     }
 
-    const { endpoint, headers, apiKey, prompt, context, signal } = videoRequest;
+    const { endpoint, headers, studioKey, storageHeaders, prompt, context, signal } = videoRequest;
     const video = [...outputContent].reverse().find((part) => part.type === 'video');
     if (!video?.data && !video?.uri) {
       return { error: 'Gemini interaction did not return video output', raw: data };
@@ -1597,77 +1558,31 @@ export class GoogleInteractionsProvider implements ApiProvider {
     let videoBuffer = video.data ? Buffer.from(video.data, 'base64') : undefined;
     if (!videoBuffer && video.uri) {
       try {
-        let downloadUrl = new URL(video.uri, endpoint);
-        if (config.vertexai && downloadUrl.protocol === 'gs:') {
-          const bucket = encodeURIComponent(downloadUrl.hostname);
-          const object = encodeURIComponent(decodeURIComponent(downloadUrl.pathname.slice(1)));
-          downloadUrl = new URL(
-            `https://storage.googleapis.com/download/storage/v1/b/${bucket}/o/${object}?alt=media`,
-          );
-        }
+        const downloadUrl = resolveVideoUrl(video.uri, Boolean(config.vertexai), endpoint);
         const endpointOrigin = new URL(endpoint).origin;
-        const isVertexStorageDownload =
-          config.vertexai && downloadUrl.origin === 'https://storage.googleapis.com';
+        const isVertexStorageDownload = config.vertexai && downloadUrl.origin === STORAGE_ORIGIN;
         if (
           downloadUrl.origin === endpointOrigin ||
           isVertexStorageDownload ||
-          (downloadUrl.protocol === 'https:' &&
-            downloadUrl.hostname === 'generativelanguage.googleapis.com')
+          downloadUrl.origin === STUDIO_ORIGIN
         ) {
           let downloadHeaders: Record<string, string> = {};
           if (downloadUrl.origin === endpointOrigin) {
             downloadHeaders = headers;
           } else if (isVertexStorageDownload) {
-            downloadHeaders = Object.fromEntries(
-              Object.entries(headers).filter(([header]) =>
-                ['authorization', 'x-goog-user-project'].includes(header.toLowerCase()),
-              ),
-            );
-          } else if (apiKey) {
-            downloadHeaders = { 'x-goog-api-key': apiKey };
+            downloadHeaders = storageHeaders;
+          } else if (studioKey) {
+            downloadHeaders = { 'x-goog-api-key': studioKey };
           }
-          let response = await fetchWithTimeout(
-            downloadUrl.toString(),
+          videoBuffer = await downloadGoogleVideo(
+            downloadUrl,
             {
-              method: 'GET',
               headers: downloadHeaders,
               signal,
-              redirect: 'manual',
+              timeoutMs: getRequestTimeoutMs(),
             },
-            getRequestTimeoutMs(),
+            1,
           );
-          const redirectLocation = response.headers.get('location');
-          if (response.status >= 300 && response.status < 400 && redirectLocation) {
-            const redirectUrl = new URL(redirectLocation, downloadUrl);
-            const isTrustedRedirect =
-              redirectUrl.origin === downloadUrl.origin ||
-              (redirectUrl.protocol === 'https:' &&
-                (redirectUrl.hostname === 'storage.googleapis.com' ||
-                  redirectUrl.hostname.endsWith('.storage.googleapis.com') ||
-                  redirectUrl.hostname.endsWith('.googleusercontent.com')));
-            if (!isTrustedRedirect) {
-              return {
-                error: `Refusing untrusted Gemini interaction video redirect: ${redirectUrl.origin}`,
-              };
-            }
-            response = await fetchWithTimeout(
-              redirectUrl.toString(),
-              {
-                method: 'GET',
-                ...(redirectUrl.origin === downloadUrl.origin ? { headers: downloadHeaders } : {}),
-                signal,
-                redirect: 'manual',
-              },
-              getRequestTimeoutMs(),
-            );
-          }
-          if (!response.ok) {
-            return {
-              error:
-                `Failed to download Gemini interaction video: HTTP ${response.status} ${response.statusText}`.trim(),
-            };
-          }
-          videoBuffer = Buffer.from(await response.arrayBuffer());
         } else {
           // Not on the download allowlist — keep the raw URI in the output, but say why
           // the video was not fetched instead of silently returning a link we never followed.
@@ -1677,46 +1592,30 @@ export class GoogleInteractionsProvider implements ApiProvider {
           );
         }
       } catch (err) {
+        if (err instanceof UntrustedVideoRedirect) {
+          return { error: `Refusing untrusted Gemini interaction video redirect: ${err.origin}` };
+        }
         return { error: `Failed to download Gemini interaction video: ${String(err)}` };
       }
     }
-    // An in-memory evaluation has a correlation ID but no row to own a blob.
-    // Keep the video in the result without writing bytes or a database reference.
-    let inlineUrl: string | undefined;
+    let videoUrl = video.uri;
     if (videoBuffer) {
       signal?.throwIfAborted();
-      if (context?.evaluationPersisted === false) {
-        const mime =
-          video.mime_type && /^video\/[\w.+-]+$/i.test(video.mime_type)
-            ? video.mime_type
-            : 'video/mp4';
-        inlineUrl = toDataUri(mime, videoBuffer.toString('base64'));
-      } else {
-        try {
-          ({ ref: blobRef } = await storeBlob(videoBuffer, video.mime_type || 'video/mp4', {
-            evalId: context?.evaluationId,
-            kind: 'video',
-            location: 'response.video',
-            promptIdx: context?.promptIdx,
-            testIdx: context?.testIdx,
-          }));
-        } catch (err) {
-          return { error: `Failed to store Gemini interaction video: ${String(err)}` };
-        }
+      try {
+        ({ url: videoUrl, blobRef } = await storeGeneratedVideo(
+          videoBuffer,
+          context,
+          video.mime_type,
+        ));
+      } catch (err) {
+        return { error: `Failed to store Gemini interaction video: ${String(err)}` };
       }
     }
-
-    const videoUrl = inlineUrl ?? blobRef?.uri ?? video.uri;
-    const sanitizedPrompt = prompt
-      .replace(/\r?\n|\r/g, ' ')
-      .replace(/\[/g, '(')
-      .replace(/\]/g, ')')
-      .slice(0, 50);
-
+    if (!videoUrl) {
+      return { error: 'No video data in response' };
+    }
     return {
-      output:
-        text ||
-        (inlineUrl ? `[Video: ${sanitizedPrompt}]` : `[Video: ${sanitizedPrompt}](${videoUrl})`),
+      output: text || formatVideoOutput(prompt, videoUrl),
       cached,
       tokenUsage,
       cost,

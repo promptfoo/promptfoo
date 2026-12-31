@@ -41,6 +41,9 @@ The `promptfoo` command line utility includes these command groups:
   - `logs [file]`
   - `logs list`
 - `mcp` - Start a Model Context Protocol (MCP) server to expose promptfoo tools to AI agents and development environments.
+- `online` - Grade live coding agent turns captured by agent hooks.
+  - `online capture`
+  - `online watch`
 - `optimize` - Improve one configured prompt against one configured provider.
 - `scan-model` - Scan ML models for security vulnerabilities.
 - `show [id]` - Show details of a specific resource (eval, prompt, or dataset).
@@ -147,6 +150,8 @@ By default the `eval` command will read the `promptfooconfig.yaml` configuration
 | `-v, --vars <path>`                  | Path to CSV with test cases (alias for --tests)                                                                                                                                       |
 | `-w, --watch`                        | Watch for changes in config and re-run                                                                                                                                                |
 | `-x, --extension <paths...>`         | Extension hooks to run, such as `file://handler.js:afterAll`                                                                                                                          |
+
+When `--filter-failing`, `--filter-failing-only`, or `--filter-errors-only` uses a `.json` export, `promptfoo eval` exits with code 1 if the file is missing, unreadable, or malformed.
 
 Use `--tag` for run-specific eval tags that should not change `promptfooconfig.yaml`:
 
@@ -258,7 +263,7 @@ If you've used `PROMPTFOO_CONFIG_DIR` to override the promptfoo output directory
 
 ## `promptfoo share [id]` {#promptfoo-share-evalid}
 
-Create a URL that can be shared online. If no ID is provided, promptfoo shares the most recent eval or model audit.
+Create a URL that can be shared online. If no ID is provided, promptfoo shares the most recent eval or model audit. An eval recorded by [`promptfoo online watch`](#promptfoo-online) is only shared when its ID is given.
 
 | Option        | Description                         |
 | ------------- | ----------------------------------- |
@@ -435,6 +440,37 @@ The MCP server provides 14 tools for AI agents:
 
 For detailed setup instructions and integration examples, see the [MCP Server documentation](/docs/integrations/mcp-server).
 
+## `promptfoo online`
+
+Grade the replies of a coding agent you are already using, without re-running the agent. Agent hooks run `online capture` to queue each finished turn in a local folder. A separate `online watch` worker grades the queued turns with the assertions in a config's `defaultTest` and saves each batch as an eval.
+
+### `promptfoo online capture`
+
+Read one agent hook event as JSON from stdin. A prompt event is stored in the queue directory, and the `Stop` event of the same turn queues it together with the reply. Capture only writes local files. It prints `{}` and exits 0 even when an event cannot be captured, so a hook cannot block the agent, and records the reason in `capture-errors.log` in the queue directory. Events from inside a subagent are skipped, and so is every event while `PROMPTFOO_ONLINE_GRADING` is set, which `online watch` does for the judges it starts.
+
+| Option           | Description                                        | Default               |
+| ---------------- | -------------------------------------------------- | --------------------- |
+| `--agent <name>` | Event format: `claude-code`, `codex`, or `generic` |                       |
+| `--dir <path>`   | Private local queue directory, as an absolute path | `~/.promptfoo/online` |
+
+### `promptfoo online watch`
+
+Grade queued turns and save them as evals.
+
+| Option                | Description                                          | Default               |
+| --------------------- | ---------------------------------------------------- | --------------------- |
+| `-c, --config <path>` | Configuration whose `defaultTest` grades every turn  |                       |
+| `--dir <path>`        | Private local queue directory                        | `~/.promptfoo/online` |
+| `--once`              | Grade the turns that are queued now and exit         |                       |
+| `--retry-errors`      | Also grade the turns that could not be graded before |                       |
+| `--interval <ms>`     | Polling interval in milliseconds, 100 to 60000       | `1000`                |
+
+The captured prompt is available to assertions as `{{input}}` and is used as text: a prompt that looks like a `file://` reference or contains template syntax is not loaded or rendered. Inline `javascript`, `python` and `ruby` assertions run as written and read the prompt from `context.vars.input`.
+
+A turn that could not be graded, for example because the grading provider was unavailable, is kept in the queue's `failed` folder for `--retry-errors`, and `--once` then exits with a non-zero code. Graded turns are stored like any other eval, so each batch becomes the most recent eval. A batch of captured turns cannot be run again with `promptfoo eval --resume`, `promptfoo eval --retry-errors` or `promptfoo retry`.
+
+See the [online agent eval example](https://github.com/promptfoo/promptfoo/tree/main/examples/online-agent-evals) for the hook configuration and for where captured text is stored.
+
 ## `promptfoo show <id>`
 
 Show details of a specific resource. If no ID is provided, promptfoo shows the most recent eval.
@@ -455,7 +491,9 @@ Deletes a specific resource.
 
 ## `promptfoo retry <evalId>`
 
-Retry all ERROR results from a specific eval. This command finds test cases that resulted in errors (e.g., from network issues, rate limits, or API failures) and re-runs only those test cases. The results are updated in place in the original eval.
+Retry only the ERROR results in a specific eval and update the original eval in place. Tests that failed an assertion are left unchanged.
+
+If errors remain, the CLI reports how many and exits with code `100`. Set `PROMPTFOO_FAILED_TEST_EXIT_CODE` to override this code.
 
 | Option                       | Description                                                                            |
 | ---------------------------- | -------------------------------------------------------------------------------------- |
@@ -630,7 +668,7 @@ Examples:
 promptfoo validate target -c promptfooconfig.yaml
 
 # Test one provider by ID or cloud UUID
-promptfoo validate target -t openai:gpt-5-mini
+promptfoo validate target -t openai:gpt-5.4-mini
 ```
 
 ## `promptfoo scan-model`
@@ -644,12 +682,13 @@ Scan ML models for security vulnerabilities. Provide one or more paths to model 
 | `-f, --format <format>`         | Output format: `text`, `json`, or `sarif`                            | `text`  |
 | `-o, --output <path>`           | Output file path (prints to stdout if not specified)                 |         |
 | `--sbom <path>`                 | Write a CycloneDX SBOM to the specified file                         |         |
+| `--sarif-baseline <path>`       | Compare SARIF reports with `--no-write -f sarif` (ModelAudit 0.3.0+) |         |
 | `--no-write`                    | Do not write results to database                                     |         |
 | `--name <name>`                 | Name for the audit when saving to database                           |         |
 | `-t, --timeout <seconds>`       | Scan timeout in seconds                                              | `300`   |
 | `--max-size <size>`             | Override auto-detected size limits, such as `500MB` or `10GB`        |         |
-| `--strict`                      | Fail on warnings, scan all file types, and use strict license checks |         |
-| `--dry-run`                     | Preview what would be scanned/downloaded                             |         |
+| `--strict`                      | Scan all file types without caching and tighten license checks       |         |
+| `--dry-run`                     | Preview remote downloads. Local files can still be scanned           |         |
 | `--no-cache`                    | Disable model download/cache reuse                                   |         |
 | `--quiet`                       | Silence detection messages                                           |         |
 | `--progress`                    | Force progress reporting                                             |         |
@@ -660,7 +699,7 @@ Scan ML models for security vulnerabilities. Provide one or more paths to model 
 | `--force`                       | Force scan even if the model was already scanned                     |         |
 | `--share` / `--no-share`        | Share or suppress sharing for model audit results                    |         |
 
-By default, `scan-model` saves model audit records to the promptfoo database. In that mode, `--output` writes promptfoo's JSON result payload even when `--format sarif` is selected. Use `--no-write --format sarif --output results.sarif` for raw ModelAudit SARIF output.
+By default, Promptfoo saves scans to its database and writes JSON to `--output`, even with `--format sarif`. Use `--no-write --format sarif --output results.sarif` to save a SARIF report.
 
 For model source examples, scanner IDs, SBOM output, and SARIF workflows, see the [ModelAudit docs](/docs/model-audit).
 
@@ -761,7 +800,7 @@ promptfoo auth teams set engineering
 promptfoo auth teams set team_12345
 ```
 
-Your team selection is remembered across CLI sessions and applies to all promptfoo operations including evals and red team testing.
+Your team selection persists across CLI sessions and is the default when sharing local results. Saved cloud scans use the [team assigned by the server](/docs/enterprise/authentication/#checking-current-team).
 
 If your saved team is no longer accessible, promptfoo falls back to the oldest team in your current organization. It never switches organizations on its own. To use another organization, run `promptfoo auth login --api-key <apiKey>` with a key from that organization.
 
@@ -933,7 +972,7 @@ Run the complete red teaming process (init, generate, and evaluate).
 | `--remote`                                         | Force remote inference wherever possible                                         | false                |
 | `--force`                                          | Force generation even if no changes are detected                                 | false                |
 | `--no-progress-bar`                                | Do not show progress bar                                                         |                      |
-| `--strict`                                         | Fail if any plugins fail to generate test cases                                  | false                |
+| `--strict`                                         | Fail if any plugin fails or no final test cases are generated                    | false                |
 | `--filter-prompts <pattern>`                       | Only run tests with prompts whose id or label matches the regex pattern          |                      |
 | `--filter-providers, --filter-targets <providers>` | Only run tests with these providers (regex match)                                |                      |
 | `-t, --target <id>`                                | Cloud provider target ID to run the scan on                                      |                      |
@@ -985,8 +1024,10 @@ Generate adversarial test cases to challenge your prompts and models.
 | `--remote`                       | Force remote inference wherever possible                             | false                |
 | `--force`                        | Force generation even if no changes are detected                     | false                |
 | `--no-progress-bar`              | Do not show progress bar                                             |                      |
-| `--strict`                       | Fail if any plugins fail to generate test cases                      | false                |
+| `--strict`                       | Fail if any plugin fails or no final test cases are generated        | false                |
 | `--burp-escape-json`             | Escape special characters in .burp output for JSON payloads          | false                |
+
+If generation yields no final tests, any previous output file stays unchanged. In CI, use `--force --strict` to require fresh cases and only run the evaluation if generation succeeds.
 
 For example, let's suppose we have the following `promptfooconfig.yaml`:
 
@@ -995,8 +1036,8 @@ prompts:
   - 'Act as a trip planner and help the user plan their trip'
 
 providers:
-  - openai:gpt-5-mini
-  - openai:gpt-5
+  - openai:gpt-5.4-mini
+  - openai:gpt-5.5
 ```
 
 This command will generate adversarial test cases and write them to `redteam.yaml`.
@@ -1062,7 +1103,7 @@ Example:
 prompts:
   - Write a funny tweet about {{topic}}
 providers:
-  - openai:o3-mini
+  - openai:gpt-5.4-mini
 tests:
   - file://test_cases.csv
 
