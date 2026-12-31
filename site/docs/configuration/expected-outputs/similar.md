@@ -122,17 +122,17 @@ Pin the embedding model when comparing scores across runs or using stored vector
            config:
              apiHost: xxx.openai.azure.com
    tests:
-     assert:
-       - type: similar
-         value: Hello world
+     - assert:
+         - type: similar
+           value: Hello world
    ```
 
 2. Set `assertion.provider` on a per-assertion basis. For example:
 
    ```yaml
    tests:
-     assert:
-       - type: similar
-         value: Hello world
-         provider: huggingface:sentence-similarity:sentence-transformers/all-MiniLM-L6-v2
+     - assert:
+         - type: similar
+           value: Hello world
+           provider: huggingface:sentence-similarity:sentence-transformers/all-MiniLM-L6-v2
    ```
