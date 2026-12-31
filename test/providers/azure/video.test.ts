@@ -1,3 +1,4 @@
+import { MockAgent } from 'undici';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AzureVideoProvider,
@@ -8,6 +9,7 @@ import { generateVideoCacheKey } from '../../../src/providers/video';
 import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
 import { getMediaStorage, resetMediaStorage } from '../../../src/storage';
 import * as configDirectory from '../../../src/util/config/manage';
+import * as transport from '../../../src/util/fetch/index';
 import { createDeferred, createTempDir, removeTempDir } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 
@@ -214,6 +216,36 @@ describe('Azure video generation', () => {
       expect(getToken).toHaveBeenCalledTimes('authorization' in headers ? 1 : 3);
     },
   );
+
+  it('keeps gateway credentials on the Azure origin when a download redirects', async () => {
+    vi.mocked(globalThis.fetch).mockRestore();
+    const agent = new MockAgent();
+    agent.disableNetConnect();
+    try {
+      const fetch = transport.fetchWithProxy;
+      vi.spyOn(transport, 'fetchWithProxy').mockImplementation((url, options) => {
+        const request = { ...options, dispatcher: agent };
+        return fetch(url, request);
+      });
+      const gateway = agent.get('https://video.example');
+      gateway.intercept({ path: /jobs\?/, method: 'POST' }).reply(200, { id: 'job' });
+      gateway.intercept({ path: /jobs\/job/ }).reply(200, {
+        status: 'succeeded',
+        generations: [{ id: 'render' }],
+      });
+      gateway.intercept({ path: /content\/video/ }).reply(307, '', {
+        headers: { location: '/next' },
+      });
+      gateway.intercept({ path: '/next', headers: { 'x-route': 'private' } }).reply(307, '', {
+        headers: { location: 'https://external.example/clip' },
+      });
+      const result = await provider({ headers: { 'x-route': 'private' } }).callApi('Clouds');
+      expect(result.error).toContain('redirect to a different origin');
+      agent.assertNoPendingInterceptors();
+    } finally {
+      await agent.close();
+    }
+  });
 
   it.each<[string, AzureVideoOptions, AzureVideoOptions]>([
     ['the endpoint', { apiHost: 'other.example' }, {}],

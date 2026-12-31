@@ -416,6 +416,7 @@ export class AzureVideoProvider extends AzureGenericProvider {
       if (body !== undefined) {
         return fetchWithProxy(url, {
           method: 'POST',
+          restrictAuthRedirects: 'provider',
           headers: { 'content-type': 'application/json', ...Object.fromEntries(headers) },
           body,
         });
@@ -425,7 +426,7 @@ export class AzureVideoProvider extends AzureGenericProvider {
         await this.ensureInitialized();
         headers.set('authorization', this.authHeaders.Authorization);
       }
-      return fetchWithProxy(url, { headers });
+      return fetchWithProxy(url, { headers, restrictAuthRedirects: 'provider' });
     };
 
     const startTime = Date.now();
