@@ -82,7 +82,7 @@ function containsCompactJoseToken(text: string): boolean {
 }
 
 const CURL_HEADER_ARG_RE =
-  /(?:^|[\s;|&])(?:-H|--header)(?:[ \t]+|=)(?:"(?:[^"\\]|\\.)*"|'[^']*'|\S+)/g;
+  /(?:^|[\s;|&])(?:--header(?:[ \t]+|=)|-H(?:[ \t]+|=|(?=[^\s=])))(?:"(?:[^"\\]|\\.)*"|'[^']*'|\S+)/g;
 const HTTP_START_LINE_RE =
   /^(?:[A-Z]+[ \t]+\S+[ \t]+HTTP\/\d(?:\.\d)?|HTTP\/\d(?:\.\d)?[ \t]+\d{3}(?:[ \t][^\r\n]*)?)$/;
 
@@ -112,7 +112,7 @@ function createHeaderAssignmentContextChecker(text: string) {
     if (validHttpStart) {
       const rest = text.slice(firstLineEnd + 1);
       // A blank line ends the header block; do not treat body text as headers.
-      const blankLine = /\r?\n[ \t]*\r?\n/.exec(rest);
+      const blankLine = /^[ \t]*\r?\n/.exec(rest) ?? /\r?\n[ \t]*\r?\n/.exec(rest);
       if (blankLine) {
         headerBlockInvalidFrom = firstLineEnd + 1 + blankLine.index + blankLine[0].length;
       }
@@ -635,7 +635,7 @@ function hasSensitiveCacheText(
   // lookahead so subsequent headers on the same line are still inspected.
   let headerContextChecker: ReturnType<typeof createHeaderAssignmentContextChecker> | undefined;
   for (const match of text.matchAll(
-    /(?<![^\s"'([{,;])([A-Za-z][A-Za-z0-9_-]*)[ \t]*:[ \t]*(?=["']?([^\r\n"']{0,512}))/g,
+    /(?:(?<=-H)|(?<![^\s"'([{,;]))([A-Za-z][A-Za-z0-9_-]*)[ \t]*:[ \t]*(?=["']?([^\r\n"']{0,512}))/g,
   )) {
     const [, name, value] = match;
     const index = match.index ?? 0;

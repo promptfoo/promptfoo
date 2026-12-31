@@ -93,11 +93,24 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
       'curl -H Content-Type:application/json -H X-Honeycomb-Team:opaque https://example.test',
     ),
   ).toBe(true);
+  expect(hasSensitiveCacheValue('curl -HX-Honeycomb-Team:opaque https://example.test')).toBe(true);
+  expect(hasSensitiveCacheValue('curl -H"X-Company-Header: opaque" https://example.test')).toBe(
+    true,
+  );
+  expect(hasSensitiveCacheValue("curl -H'X-Company-Header: opaque' https://example.test")).toBe(
+    true,
+  );
   expect(
     hasSensitiveCacheValue(
       'curl -H "Content-Type: application/json" -H "Accept: application/json" https://example.test',
     ),
   ).toBe(false);
+  expect(hasSensitiveCacheValue('curl -HContent-Type:application/json https://example.test')).toBe(
+    false,
+  );
+  expect(hasSensitiveCacheValue('HTTP/1.1 200 OK\r\n\r\nresponse_format: JSON')).toBe(false);
+  expect(hasSensitiveCacheValue('HTTP/1.1 200 OK\r\n\r\nX-Company-Header: opaque')).toBe(false);
+  expect(hasSensitiveCacheValue('HTTP/1.1 200 OK\r\n\r\nAuthorization: opaque')).toBe(true);
   expect(hasSensitiveCacheValue('Request: https://user:pass@example.test/docs')).toBe(true);
   expect(hasSensitiveCacheValue('Request: https://example.test/docs')).toBe(false);
   expect(hasSensitiveCacheValue('//user:pass@example.test/run')).toBe(true);

@@ -183,6 +183,7 @@ it.each<CallApiContextParams['vars']>([
   },
   { request: 'GET / HTTP/1.1\r\nHost: example.test\r\nX-Company-Header: opaque' },
   { request: 'curl -H "X-Company-Header: opaque" https://example.test' },
+  { request: 'curl -HX-Honeycomb-Team:opaque https://example.test' },
   { request: 'X-Company-Header: opaque' },
   {
     request:
@@ -298,6 +299,7 @@ it.each<CallApiContextParams['vars']>([
     request:
       'curl -H "Content-Type: application/json" -H "Accept: application/json" https://example.test',
   },
+  { request: 'HTTP/1.1 200 OK\r\n\r\nresponse_format: JSON' },
   { request: 'Request: https://example.test/docs' },
   { body: '=%7B%22temperature%22%3A1.0%7D' },
   { customerId: '01941e3d-e000-7000-8000-000000000001' },
