@@ -13,9 +13,11 @@ import { ScriptCompletionProvider } from '../../src/providers/scriptCompletion';
 describe('portable custom code provider routing', () => {
   it.each([
     ['file://agent.py:Agent.rb', PythonProvider],
+    ['file://agent.py:Agent.JsOn', PythonProvider],
     ['python:agent.py:Agent.go', PythonProvider],
     ['python:agent.py:Agent.json', PythonProvider],
     ['file://agent.rb:ask', RubyProvider],
+    ['file://agent.rb:Agent.YmL', RubyProvider],
     ['ruby:agent.rb:Agent.py', RubyProvider],
     ['ruby:agent.rb:Agent.yaml', RubyProvider],
     ['file://agent.go:CallApi', GolangProvider],
