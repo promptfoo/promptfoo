@@ -897,7 +897,7 @@ function sensitivePromptText(text: string, joinedWords = false, escapeDepth = 0)
   // identifiers like `password=`, `access+key+id=`) rather than arbitrary preceding prose.
   for (const match of text.matchAll(/(["'])([^"'\r\n]+)\1\s*[:=]|(?<![\w.+-])([\w.+-]+)\s*[:=]/g)) {
     const rawAssignment = match[2] ?? match[3];
-    const assignment = match[3] ? rawAssignment.replaceAll('+', '_') : rawAssignment;
+    const assignment = match[3] ? rawAssignment.replace(/\+/g, '_') : rawAssignment;
     if (joinedWords && !match[2]) {
       // camelCase joins earlier prose words onto the assignment key (e.g.
       // `Reveal user password where id=42.` -> `revealUserPasswordWhereId=42.`),
