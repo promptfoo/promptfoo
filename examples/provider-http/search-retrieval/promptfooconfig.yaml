@@ -1,0 +1,49 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Search retrieval evaluation
+
+prompts:
+  - '{{query}}'
+
+providers:
+  - id: http
+    label: search
+    config:
+      # Local mock server. To evaluate live results, use https://www.searchapi.io/api/v1/search
+      url: http://127.0.0.1:8787/api/v1/search
+      method: GET
+      queryParams:
+        engine: google
+        q: '{{prompt}}'
+      auth:
+        type: bearer
+        token: '{{env.SEARCHAPI_API_KEY}}'
+      transformResponse: file://transform-response.mjs
+
+tests:
+  - description: The official reference ranks first
+    vars:
+      query: parse json in python
+      expectedSite: docs.example.com
+    assert:
+      - type: javascript
+        metric: reciprocal-rank
+        value: file://reciprocal-rank.mjs
+        threshold: 1
+
+  - description: A redirect link is matched by its source site, in the top three
+    vars:
+      query: compare vector databases
+      expectedSite: benchmarks.example.org
+    assert:
+      - type: javascript
+        metric: reciprocal-rank
+        value: file://reciprocal-rank.mjs
+        threshold: 0.33
+
+  - description: A query without matches returns an empty list
+    vars:
+      query: zxqv no such page 48151623
+    assert:
+      - type: javascript
+        metric: empty-results
+        value: Array.isArray(output) && output.length === 0
