@@ -52,16 +52,13 @@ export function getCodexSkillRootPrefixes(options: CodexSkillRootPrefixOptions):
 
 const SPACE_PLACEHOLDER = '\0';
 
-/** Normalize slashes and keep known skill roots that contain spaces in one token. */
+/** Normalize slashes and keep escaped spaces and known skill roots in one token. */
 function protectSkillRootSpaces(text: string, skillRootPrefixes: readonly string[]): string {
-  let result = text.replace(/\\/g, '/');
+  // Read shell-escaped spaces before slashes are normalized, so "\ " and "/ " stay distinct.
+  let result = text.replace(/\\ /g, SPACE_PLACEHOLDER).replace(/\\/g, '/');
   for (const prefix of skillRootPrefixes) {
     const root = `${prefix}/skills/`;
-    const protectedRoot = root.replace(/ /g, SPACE_PLACEHOLDER);
-    // A shell-escaped space ("\ ") reads as "/ " once slashes are normalized.
-    for (const spelling of [root, root.replace(/ /g, '/ ')]) {
-      result = result.split(spelling).join(protectedRoot);
-    }
+    result = result.split(root).join(root.replace(/ /g, SPACE_PLACEHOLDER));
   }
   return result;
 }

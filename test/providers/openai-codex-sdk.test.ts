@@ -497,6 +497,7 @@ describe('OpenAICodexSDKProvider', () => {
         answer('ok', undefined, [
           command('prefixed', 'cat "/backup/tmp/my codex home/skills/outside/SKILL.md"'),
           command('suffixed', 'cat "/tmp/my codex home-old/skills/outside/SKILL.md"'),
+          command('separators', 'cat "/tmp/my/ codex/ home/skills/outside/SKILL.md"'),
           command('glob', 'cat "/tmp/my codex home/skills/"*/SKILL.md'),
         ]),
       );
