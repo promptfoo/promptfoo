@@ -309,25 +309,25 @@ describe('synthesize', () => {
       expect(await convert.json()).toMatchObject({ prompt, tool_choice: 'none' });
     });
 
-    it('keeps Chat tool declarations when passthrough disables calls', async () => {
-      const tools = [{ type: 'function' as const, function: { name: 'lookup' } }];
+    const tools = [{ type: 'function' as const, function: { name: 'lookup' } }];
+    it.each([
+      { first: 'none', config: { tools, passthrough: { tool_choice: 'none' } } },
+      {
+        first: 'auto',
+        config: { tool_choice: 'none' as const, passthrough: { tools, tool_choice: 'auto' } },
+      },
+    ])('keeps Chat declarations when converting from $first to none', async ({ first, config }) => {
       const provider = new OpenAiChatCompletionProvider('gpt-6-sol', {
-        config: {
-          apiKey: 'test-key',
-          reasoning_effort: 'none',
-          tools,
-          passthrough: { tool_choice: 'none' },
-        },
+        config: { apiKey: 'test-key', reasoning_effort: 'none', ...config },
       });
       vi.mocked(loadApiProvider).mockResolvedValue(provider);
       http.mockResolvedValueOnce(Response.json(createChatCompletion(questions)));
       http.mockResolvedValueOnce(Response.json(createChatCompletion('None')));
 
       await synthesize(options);
-      expect(http).toHaveBeenCalledTimes(2);
-      for (const [request] of http.mock.calls) {
-        expect(await request.json()).toMatchObject({ tools, tool_choice: 'none' });
-      }
+      const [[generate], [convert]] = http.mock.calls;
+      expect(await generate.json()).toMatchObject({ tools, tool_choice: first });
+      expect(await convert.json()).toMatchObject({ tools, tool_choice: 'none' });
     });
   });
 

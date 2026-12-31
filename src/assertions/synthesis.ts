@@ -278,10 +278,15 @@ function plainTextOverrides(
 ): Record<string, unknown> {
   const overrides: Record<string, unknown> = {};
   for (const [key, nested] of Object.entries(config)) {
+    const name = key.replaceAll('_', '').toLowerCase();
+    // An explicit passthrough property, even null, wins over the root setting.
+    if (tools.disableCalls && name === 'toolchoice') {
+      overrides[key] = 'none';
+      continue;
+    }
     if (nested == null) {
       continue;
     }
-    const name = key.replaceAll('_', '').toLowerCase();
     // SageMaker uses responseFormat.path to select a field from the reply.
     if (key === 'responseFormat' && typeof nested === 'object' && 'path' in nested) {
       continue;
@@ -291,8 +296,6 @@ function plainTextOverrides(
     if (name === 'functioncallingconfig') {
       // Gemini replaces the entire provider policy when a prompt sets toolConfig.
       overrides[key] = { mode: 'NONE' };
-    } else if (tools.disableCalls && name === 'toolchoice') {
-      overrides[key] = 'none';
     } else if (
       OUTPUT_CONSTRAINTS.has(name) ||
       (name === 'paralleltoolcalls' && nested !== false) ||
@@ -626,8 +629,11 @@ async function generateAssertions(
     originalConfig?.mcp?.enabled === true ||
     originalConfig?.passthrough?.prompt?.id != null ||
     'assistantConfig' in providerModel;
-  // Chat validates even a 'none' choice against the merged tools list.
-  const toolChoice = originalConfig?.passthrough?.tool_choice ?? originalConfig?.tool_choice;
+  // Removing an override can expose the root 'none' choice. Chat still
+  // validates that choice against the merged tools list.
+  const callsDenied =
+    toolsDisabled(originalConfig?.tool_choice) ||
+    toolsDisabled(originalConfig?.passthrough?.tool_choice);
   // HTTP tools and choices are template variables. Preserve the configured
   // values so native request bodies (including Bedrock) remain valid.
   const conversionConfig = {
@@ -636,7 +642,7 @@ async function generateAssertions(
       : {
           ...plainTextOverrides(originalConfig ?? {}, {
             disableCalls,
-            keepDeclarations: keepDeclarations || toolsDisabled(toolChoice),
+            keepDeclarations: keepDeclarations || callsDenied,
           }),
           ...(disableCalls && { tool_choice: 'none' }),
         }),
