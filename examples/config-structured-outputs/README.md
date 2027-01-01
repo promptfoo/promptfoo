@@ -20,11 +20,11 @@ The example includes two prompt configurations for solving quirky math problems:
 
 ## Environment Variables
 
-This example requires at least one of the following API keys:
+Remove providers you do not use from the config. Set the credentials for the remaining providers.
 
 - `OPENAI_API_KEY` - Your OpenAI API key for testing with GPT models
 - `ANTHROPIC_API_KEY` - Your Anthropic API key for testing with Claude models
-- For Azure OpenAI: See [Azure OpenAI provider docs](https://promptfoo.dev/docs/providers/azure) for required credentials
+- For [Azure OpenAI](https://promptfoo.dev/docs/providers/azure), set `AZURE_OPENAI_API_HOST` and `AZURE_OPENAI_API_KEY`. Replace `YOUR_DEPLOYMENT_NAME` in the provider ID with your deployment name and set `modelName` to the model it serves.
 
 You can set these in a `.env` file or directly in your environment:
 

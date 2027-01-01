@@ -19,7 +19,7 @@ description: Vercel AI SDK with dynamic prompt construction
 providers:
   - id: file://./aiSdkProvider.mjs
     config:
-      model: gpt-4o-mini
+      model: gpt-6-luna
       temperature: 0.7
 
 prompts:
