@@ -174,6 +174,8 @@ Managed Codex Security scans run with the access required by the security SDK. R
 
 Starting with SDK 0.9.1, `stop_after_no_new` counts consecutive completed Standard reviews that add no findings to the Deep scan.
 
+SDK 0.15 runs the bundled plugin on Node.js, so `python_path` no longer selects a runtime. If you set `plugin_path`, your custom plugin must support the [Node.js workbench protocol](https://github.com/openai/codex-security/blob/npm-v0.15.0/sdk/typescript/docs/sdk.md#custom-plugins).
+
 ## Results, cost, and assertions
 
 Repository scans return `ScanResult.toJSON()` in `output`, including `manifest`, `findings`, artifact paths, and SDK cost data. SDK 0.2.x–0.7.x expose file coverage in `metadata.coverage` and `metadata.coveragePath`. Starting with 0.8.0, `metadata.review.excludedPaths` lists additional excluded paths. File-coverage metrics require an SDK that reports coverage. Promptfoo also normalizes SDK-reported values into:
