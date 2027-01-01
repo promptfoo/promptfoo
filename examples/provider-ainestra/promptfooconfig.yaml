@@ -13,6 +13,7 @@ providers:
       apiKeyEnvar: AINESTRA_API_KEY
       headers:
         OpenAI-Organization: ''
+      showThinking: false
       max_tokens: 1024
   - id: openai:chat:claude-fable-5
     label: ainestra-claude-fable-5
@@ -24,6 +25,7 @@ providers:
       apiKeyEnvar: AINESTRA_API_KEY
       headers:
         OpenAI-Organization: ''
+      showThinking: false
       max_completion_tokens: 1024
 
 tests:

@@ -26,6 +26,7 @@ providers:
       apiKeyEnvar: AINESTRA_API_KEY
       headers:
         OpenAI-Organization: ''
+      showThinking: false
       temperature: 0.2
       max_tokens: 1024
 
@@ -35,6 +36,7 @@ providers:
       apiKeyEnvar: AINESTRA_API_KEY
       headers:
         OpenAI-Organization: ''
+      showThinking: false
       max_tokens: 1024
 
   - id: openai:chat:gpt-5.6-sol
@@ -43,6 +45,7 @@ providers:
       apiKeyEnvar: AINESTRA_API_KEY
       headers:
         OpenAI-Organization: ''
+      showThinking: false
       max_completion_tokens: 1024
 ```
 
