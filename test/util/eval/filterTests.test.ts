@@ -13,6 +13,14 @@ it('keeps the configured order by default and handles an absent tests list', asy
 });
 
 describe('metadata filters', () => {
+  it('matches only an own constructor key', async () => {
+    const selected = { metadata: { constructor: 'ObjectWorks' } };
+    const tests = [{ metadata: { team: 'qa' } }, selected, { metadata: { constructor: 'Acme' } }];
+    expect(await filterTests({ ...suite, tests }, { metadata: 'constructor=Object' })).toEqual([
+      selected,
+    ]);
+  });
+
   it('matches alternatives within each filter and requires every filter', async () => {
     const selected = { metadata: { env: 'prod', priority: 'low', type: 'unit' } };
     const other = { metadata: { env: 'dev', priority: 'high', type: 'unit' } };

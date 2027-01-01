@@ -5,11 +5,7 @@ import { formatTagLabel } from '../../utils/blog';
 import styles from './BlogPostCard.module.css';
 import type { PropBlogPostContent } from '@docusaurus/plugin-content-blog';
 
-interface BlogPostCardProps {
-  post: PropBlogPostContent;
-}
-
-export default function BlogPostCard({ post }: BlogPostCardProps): React.ReactElement {
+export default function BlogPostCard({ post }: { post: PropBlogPostContent }): React.ReactElement {
   const { metadata } = post;
   const { title, date, permalink, tags, description } = metadata;
   const { authors } = metadata;

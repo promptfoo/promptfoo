@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Grade one trusted Python function in E2B
+sharing: false
+prompts:
+  - 'def double(value): return value * 2'
+providers:
+  - echo
+tests:
+  - vars:
+      function_name: double
+      test_input: '3'
+      expected_output: '6'
+    assert:
+      - type: python
+        value: file://validate_and_run_code_e2b.py
