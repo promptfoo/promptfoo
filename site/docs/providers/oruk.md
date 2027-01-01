@@ -1,6 +1,6 @@
 ---
 title: Oruk
-sidebar_label: Oruk
+sidebar_position: 60
 description: Configure Oruk Fourier 2B English speech-to-text transcription in Promptfoo using the OpenAI-compatible transcription provider, custom base URL, and WER evals.
 ---
 

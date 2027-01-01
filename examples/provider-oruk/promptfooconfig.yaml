@@ -40,13 +40,7 @@ tests:
         metric: wer_pass
         value: |
           const normalize = (s) =>
-            String(s || '')
-              .toLowerCase()
-              .replace(/[‘’ʼ]/g, "'")
-              .replace(/[^a-z0-9'\s]/g, ' ')
-              .trim()
-              .split(/\s+/)
-              .filter(Boolean);
+            String(s || '').toLowerCase().replace(/[‘’ʼ]/g, "'").match(/[a-z0-9']+/g) ?? [];
           const ref = normalize(context.vars.reference);
           if (!ref.length) throw new Error('Provide a nonempty reference transcript');
           const hyp = normalize(output);
