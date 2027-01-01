@@ -1,6 +1,7 @@
 ---
 title: Wally
 sidebar_label: Wally
+sidebar_position: 60
 description: Configure Wally open-weight models in Promptfoo using the OpenAI-compatible provider, with explicit API key selection, reasoning effort, and output limits.
 ---
 
@@ -34,7 +35,7 @@ providers:
 
 - `omitDefaults: true` omits Promptfoo's default output limit and temperature. Explicit settings and `OPENAI_MAX_TOKENS` / `OPENAI_TEMPERATURE` still apply; the example sets `temperature: 0` explicitly.
 - Use `max_tokens` to cap output, including reasoning tokens. Increase it if reasoning consumes the budget before an answer appears.
-- All Wally models are reasoning models. Put `reasoning_effort` under `passthrough` to send it regardless of model-name detection. DeepSeek and Kimi models accept `none` to turn reasoning off; GLM models accept `low`, `high`, or `max`.
+- Both models in the example use `passthrough.reasoning_effort: low`. Check the [request schema](https://docs.runanywhere.ai/api-reference/create-a-chat-completion) and supported settings for your model before changing this value.
 - `showThinking: false` excludes reasoning text from the answer used by assertions.
 
 Check `GET https://inference.runanywhere.ai/v1/models` for current model IDs, and [pricing](https://www.runwally.com/pricing) for current rates.
