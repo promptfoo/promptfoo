@@ -57,6 +57,9 @@ each SDK incompatible, in ESM and CommonJS. The default profile installs both SD
 and exercises real text/chat requests against a local bearer-token server, plus
 IAM authenticator construction without external token requests.
 
+Both profiles check missing and incompatible Vercel AI SDKs in ESM and CommonJS.
+The default profile runs the real SDK with a stubbed gateway response.
+
 Both profiles verify that Claude Agent and Codex SDKs are absent by default, in
 ESM and CommonJS. The default profile installs incompatible and supported real
 SDK versions, then exercises success and failure through local subprocess
