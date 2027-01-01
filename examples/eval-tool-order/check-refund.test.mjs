@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 
 import { expect, test } from 'vitest';
+import rejectLiteralOrder from './check-literal-order.mjs';
 import checkRefund from './check-refund.mjs';
 
 const good = JSON.parse(readFileSync(new URL('./standard.json', import.meta.url), 'utf8'));
@@ -40,4 +41,12 @@ test('rejects unreadable or incompatible traces', () => {
   for (const value of ['broken', null, {}, { version: 2, calls: good.calls }]) {
     expect(checkRefund(value).pass).toBe(false);
   }
+});
+
+test('the literal ID must be the only refund mismatch', () => {
+  const literal = readFileSync(new URL('./literal-order.json', import.meta.url), 'utf8');
+  expect(rejectLiteralOrder(literal)).toBe(true);
+  const trace = JSON.parse(literal);
+  trace.calls[1].args.cents = 1;
+  expect(rejectLiteralOrder(JSON.stringify(trace))).toBe(false);
 });

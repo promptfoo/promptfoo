@@ -1,12 +1,12 @@
 import checkRefund from './check-refund.mjs';
 
-// Check both the literal argument and the verdict after prompt rendering.
+// The literal ID must be the only reason this fixture fails.
 export default function rejectLiteralOrder(output) {
   const trace = JSON.parse(output);
-  const result = checkRefund(trace);
-  return (
-    trace.calls[0].args.orderId === "{{ 'A' }}" &&
-    !result.pass &&
-    result.reason.includes('sequence')
-  );
+  const args = trace?.calls?.[0]?.args;
+  if (args?.orderId !== "{{ 'A' }}" || checkRefund(trace).pass) {
+    return false;
+  }
+  args.orderId = 'A';
+  return checkRefund(trace).pass;
 }
