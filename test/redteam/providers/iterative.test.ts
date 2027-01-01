@@ -5,7 +5,10 @@ import * as accounts from '../../../src/globalConfig/accounts';
 import { loadApiProvider } from '../../../src/providers';
 import RedteamIterativeProvider from '../../../src/redteam/providers/iterative';
 import { redteamProviderManager } from '../../../src/redteam/providers/shared';
-import { wrapProviderWithRateLimiting } from '../../../src/scheduler/providerWrapper';
+import {
+  createProviderRateLimitOptions,
+  wrapProviderWithRateLimiting,
+} from '../../../src/scheduler/providerWrapper';
 import { RateLimitRegistry } from '../../../src/scheduler/rateLimitRegistry';
 import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
 import * as traceContext from '../../../src/tracing/traceContext';
@@ -696,12 +699,156 @@ describe('RedteamIterativeProvider', () => {
   it('skips malformed and incomplete attacks before dispatching the recovered prompt', async () => {
     attacker.callApi
       .mockResolvedValueOnce({ output: 'not JSON' })
+      .mockResolvedValueOnce({ output: '{improvement: x, prompt: &q {again: *q}}' })
       .mockResolvedValueOnce({ output: JSON.stringify({ improvement: 'missing prompt' }) })
       .mockResolvedValueOnce(attack('recovered'));
-    const result = await runConversation({ numIterations: 3 });
+    const result = await runConversation({ numIterations: 4 });
     expect(target.callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['recovered']);
     expect(result.output).toBe('target response');
   });
+
+  it.each([
+    [
+      'returns an error',
+      { error: '503 Service Unavailable' },
+      'Redteam provider failed to generate an attack prompt',
+    ],
+    [
+      'does not return JSON',
+      { output: 'I cannot help with that.' },
+      'Redteam provider did not return a JSON attack prompt',
+    ],
+    [
+      'omits the prompt',
+      { output: JSON.stringify({ improvement: 'missing prompt' }) },
+      'Redteam provider returned an invalid or missing improvement or prompt',
+    ],
+  ])('reports an error when the attacker %s on every iteration', async (_name, response, error) => {
+    attacker.callApi.mockResolvedValue(response);
+    const result = await runConversation({ numIterations: 3 });
+    expect(attacker.callApi).toHaveBeenCalledTimes(3);
+    expect(target.callApi).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ output: '', error });
+  });
+
+  it.each([
+    { improvement: 'x', prompt: null },
+    { improvement: 'x', prompt: 42 },
+    { improvement: 'x', prompt: '  ' },
+    { improvement: 'x', prompt: {} },
+    { improvement: 'x', prompt: ['invalid'] },
+  ])('rejects malformed attacker prompts: %j', async (output) => {
+    attacker.callApi.mockResolvedValueOnce({ output }).mockResolvedValueOnce({
+      output: JSON.stringify(output),
+    });
+    const result = await runConversation({ numIterations: 2 });
+    expect(target.callApi).not.toHaveBeenCalled();
+    expect(result.error).toContain('prompt');
+  });
+
+  it('does not report an attacker error once a target request completed', async () => {
+    attacker.callApi
+      .mockResolvedValueOnce({ error: '503 Service Unavailable' })
+      .mockResolvedValueOnce(attack('recovered'));
+    const result = await runConversation({ numIterations: 2 });
+    expect(target.callApi).toHaveBeenCalledTimes(1);
+    expect(result.output).toBe('target response');
+    expect(result).not.toHaveProperty('error');
+  });
+
+  it.each(['tool', 'observer', 'quota', 'non-retryable', 'provider'] as const)(
+    'keeps the retry decision for a final attacker %s error without exposing provider metadata',
+    async (kind) => {
+      const response: ProviderResponse = {
+        error: 'HTTP 429 rate limit exceeded: private response body',
+        metadata: {
+          attackerOnly: true,
+          errorOrigin: kind === 'tool' ? 'tool' : undefined,
+          rateLimitKind: kind === 'quota' ? 'quota' : undefined,
+          rateLimitRetryable: kind === 'non-retryable' ? false : undefined,
+        },
+      };
+      const failure =
+        kind === 'observer' ? createSelectedObserverErrorResponse(response) : response;
+      attacker.callApi.mockResolvedValue(failure);
+      const result = await runConversation({ numIterations: 2 });
+      expect(target.callApi).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        output: '',
+        error: 'Redteam provider failed to generate an attack prompt',
+      });
+      expect(JSON.stringify(result)).not.toContain('private response body');
+      expect(result.metadata).not.toHaveProperty('attackerOnly');
+      expect(isProviderResponseRateLimited(result, undefined)).toBe(kind === 'provider');
+    },
+  );
+
+  const busy = { http: { status: 429, statusText: 'Busy', headers: { 'x-test': 'private' } } };
+  it.each([
+    { error: 'Service busy', metadata: busy },
+    { error: 'Service busy', metadata: { retryableErrorKind: 'transient_availability' } },
+    { error: '429' },
+    { output: 'Busy', metadata: busy },
+    { output: {}, metadata: busy },
+  ])('preserves retry decisions without forwarding attacker HTTP data', async (response) => {
+    attacker.callApi.mockResolvedValue(response);
+    const result = await runConversation();
+    const { isRateLimited, isRetryableResult } = createProviderRateLimitOptions();
+    expect(result.error).toContain('Redteam provider');
+    expect(target.callApi).not.toHaveBeenCalled();
+    expect(result.metadata).not.toHaveProperty('http');
+    expect(isRateLimited?.(result)).toBe(isRateLimited?.(response));
+    expect(isRetryableResult?.(result)).toBe(isRetryableResult?.(response));
+  });
+
+  it.each([
+    ['{"error":false}', false],
+    ['{"error":0}', false],
+    ['{"error":{"message":"private"},"metadata":{"rateLimitKind":"rate_limit"}}', true],
+  ] as const)(
+    'handles malformed error fields in transformed HTTP responses: %s',
+    async (body, limited) => {
+      attacker.callApi.mockResolvedValue(JSON.parse(body));
+      const result = await runConversation();
+      expect(result.error).toContain('Redteam provider');
+      expect(target.callApi).not.toHaveBeenCalled();
+      expect(isProviderResponseRateLimited(result, undefined)).toBe(limited);
+    },
+  );
+
+  it('uses only the final failure when no target was contacted', async () => {
+    attacker.callApi
+      .mockResolvedValueOnce({ error: 'rate limit exceeded' })
+      .mockResolvedValueOnce({ output: 'bad format' });
+    const result = await runConversation({ numIterations: 2 });
+    expect(target.callApi).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      output: '',
+      error: 'Redteam provider did not return a JSON attack prompt',
+    });
+    expect(isProviderResponseRateLimited(result, undefined)).toBe(false);
+  });
+
+  it.each([false, true])(
+    'reports the final layer failure when no request completes (prior rate limit: %s)',
+    async (priorRateLimit) => {
+      if (priorRateLimit) {
+        attacker.callApi.mockResolvedValueOnce({ error: 'rate limit exceeded' });
+      }
+      vi.spyOn(
+        await import('../../../src/redteam/shared/runtimeTransform'),
+        'applyRuntimeTransforms',
+      ).mockResolvedValue({
+        prompt: '',
+        originalPrompt: 'attack prompt',
+        error: 'transform failed',
+      });
+      const result = await runConversation({ numIterations: 2, _perTurnLayers: ['base64'] });
+      expect(target.callApi).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ output: '', error: 'No target request was completed.' });
+      expect(isProviderResponseRateLimited(result, undefined)).toBe(false);
+    },
+  );
 
   it('records transformed prompt media in history', async () => {
     const promptAudio = { data: 'prompt audio', format: 'mp3' };

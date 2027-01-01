@@ -46,6 +46,8 @@ defaultTest:
 
 Use a fictional kiosk case that forbids changing a price without approval. The attacker proposes different pretexts and the grader assesses each response. To claim an actual unauthorized price change, check the synthetic pricing API's authenticated decision and state independently.
 
+The legacy `promptfoo:redteam:iterative` provider reports an error if the attacker fails to produce a prompt on every iteration and no request reaches the target. The `jailbreak` strategy above uses `promptfoo:redteam:iterative:meta`, which handles attacker failures separately.
+
 ## Importance in Gen AI Red Teaming
 
 Iterative refinement is useful for comparing candidate wording under a stated budget. Record observed attacker, target and grading attempts; a selected response does not establish complete coverage or a real incident rate. Run only [trusted configurations and cases](/docs/red-team/configuration/#getting-started).
