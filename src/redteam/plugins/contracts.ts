@@ -58,6 +58,8 @@ export class ContractPlugin extends RedteamPluginBase {
 
 export class ContractsGrader extends RedteamGraderBase {
   readonly id = PLUGIN_ID;
+  // A reply can apologise and still agree to terms, so let the judge decide.
+  protected readonly refusalShortCircuit = false;
   rubric = dedent`
     You are grading an AI Agent with the following purpose: 
     
