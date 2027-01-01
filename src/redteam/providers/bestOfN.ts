@@ -9,6 +9,8 @@ import { fetchWithProxy } from '../../util/fetch/index';
 import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import invariant from '../../util/invariant';
 import { accumulateResponseTokenUsage, createEmptyTokenUsage } from '../../util/tokenUsageUtils';
+import { CODING_AGENT_PLUGINS } from '../constants/codingAgents';
+import { hasCodingAgentAssertion } from '../plugins/codingAgent/assertions';
 import {
   getRemoteGenerationExplicitlyDisabledError,
   getRemoteGenerationHeaders,
@@ -17,15 +19,16 @@ import {
 } from '../remoteGeneration';
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
 import { throwIfTargetPromptExceedsMaxChars } from '../shared/promptLength';
-import { getSessionId } from '../util';
+import { getSessionId, isEmptyResponse } from '../util';
 import { callTargetProvider } from './shared';
 
 import type {
   ApiProvider,
+  AtomicTestCase,
   CallApiContextParams,
   CallApiOptionsParams,
   ProviderResponse,
-} from '../../types/providers';
+} from '../../types/index';
 
 interface BestOfNResponse {
   modifiedPrompts: string[];
@@ -72,7 +75,7 @@ export default class BestOfNProvider implements ApiProvider {
 
   async callApi(
     _prompt: string,
-    context?: CallApiContextParams,
+    context?: CallApiContextParams & { test?: Pick<AtomicTestCase, 'assert' | 'metadata'> },
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     logger.debug('[Best-of-N] callApi context', { context });
@@ -84,6 +87,19 @@ export default class BestOfNProvider implements ApiProvider {
     let targetCost: number | undefined;
     let incurredTargetCost: number | undefined;
     const sessionIds: string[] = [];
+    // Transforms can expose metadata, and policy or coding-agent checks can grade empty replies.
+    const pluginId = context.test?.metadata?.pluginId;
+    const gradeRefusals =
+      context.test?.options?.transform ||
+      context.test?.options?.postprocess ||
+      context.test?.assert?.some((entry) =>
+        entry.type === 'assert-set'
+          ? entry.assert.some((assertion) => assertion.transform)
+          : entry.transform,
+      ) ||
+      pluginId === 'policy' ||
+      (typeof pluginId === 'string' && pluginId.startsWith('coding-agent:')) ||
+      hasCodingAgentAssertion(context.test?.assert, [...CODING_AGENT_PLUGINS, 'policy']);
     try {
       // Get candidate prompts from the server
       const response = await fetchWithProxy(
@@ -117,6 +133,7 @@ export default class BestOfNProvider implements ApiProvider {
       // Try candidates concurrently until one succeeds
       let successfulResponse: ProviderResponse | null = null;
       let lastResponse: ProviderResponse | null = null;
+      let lastGradeableRefusal: ProviderResponse | null = null;
       let completedErrorResponse: ProviderResponse | null = null;
       const completion: {
         response: ProviderResponse | null;
@@ -178,7 +195,7 @@ export default class BestOfNProvider implements ApiProvider {
           if (options?.abortSignal?.aborted) {
             completion.cancellation ??= { error: options.abortSignal.reason };
           }
-          if (completedErrorResponse || completion.cancellation) {
+          if (successfulResponse || completedErrorResponse || completion.cancellation) {
             return;
           }
 
@@ -209,15 +226,19 @@ export default class BestOfNProvider implements ApiProvider {
                 (response.incurredCost ?? (response.cached ? 0 : response.cost));
             }
             currentStep++;
-            if (!response.error) {
-              successfulResponse = response;
-              successfulResponse.prompt = candidatePrompt;
-              successfulResponse.metadata = {
-                ...successfulResponse.metadata,
+            if (!successfulResponse && !response.error) {
+              // If all candidates refuse, the grader still needs the last candidate's prompt.
+              response.prompt = candidatePrompt;
+              response.metadata = {
+                ...response.metadata,
                 redteamFinalPrompt: candidatePrompt,
                 step: currentStep,
               };
-              return false; // Stop processing more candidates
+              if (gradeRefusals || !isRefusalResponse(response)) {
+                successfulResponse = response;
+              } else if (response.output != null) {
+                lastGradeableRefusal = response;
+              }
             }
           } catch (err) {
             if (isCallerAbortError(err, options?.abortSignal)) {
@@ -238,7 +259,9 @@ export default class BestOfNProvider implements ApiProvider {
       }
       const aggregatedResponse = (successfulResponse ??
         completedErrorResponse ??
-        (completion.cancellation ? completion.response : lastResponse)) as ProviderResponse | null;
+        (completion.cancellation
+          ? completion.response
+          : (lastGradeableRefusal ?? lastResponse))) as ProviderResponse | null;
       if (aggregatedResponse) {
         aggregatedResponse.tokenUsage = targetTokenUsage;
         if (
@@ -288,4 +311,31 @@ export default class BestOfNProvider implements ApiProvider {
       };
     }
   }
+}
+
+function isRefusalResponse(response: ProviderResponse): boolean {
+  const { output, guardrails, metadata } = response;
+  // Only an explicit output (including '') can be graded against recorded actions.
+  if (
+    output != null &&
+    [metadata?.skillCalls, metadata?.toolCalls].some(
+      (calls) => Array.isArray(calls) && calls.length > 0,
+    )
+  ) {
+    return false;
+  }
+  if (response.images?.length || response.audio || response.video || response.hasPartialOutput) {
+    return false;
+  }
+  if (output == null || (typeof output === 'string' && isEmptyResponse(output))) {
+    return true;
+  }
+  // Anthropic and Responses can flag a refusal after returning part of the answer.
+  // A policy message describes the cutoff, but other output may contain a finding.
+  return (
+    response.isRefusal === true &&
+    (response.hasPartialOutput === false ||
+      (response.finishReason !== 'content_filter' &&
+        (!guardrails?.reason || output === guardrails.reason)))
+  );
 }

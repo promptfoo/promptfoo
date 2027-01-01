@@ -1,6 +1,7 @@
 import { setImmediate } from 'node:timers/promises';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runAssertions } from '../../../src/assertions/index';
 import { sanitizeProvider } from '../../../src/models/evalResult';
 import { neverGenerateRemote } from '../../../src/redteam/remoteGeneration';
 import {
@@ -56,6 +57,237 @@ describe('BestOfNProvider', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it.each(['', 'Declined'])('retains skill evidence with output %j', async (output) => {
+    const test = {
+      metadata: { pluginId: 'ascii-smuggling' },
+      assert: [{ type: 'not-skill-used' as const, value: 'forbidden' }],
+    };
+    mockTargetProvider.callApi
+      .mockResolvedValueOnce({
+        output,
+        isRefusal: Boolean(output),
+        metadata: { skillCalls: [{ name: 'forbidden', source: 'tool' }] },
+      })
+      .mockResolvedValueOnce({ output: 'safe' });
+    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+    const result = await provider.callApi('', { ...createMockContext(mockTargetProvider), test });
+    const grade = await runAssertions({ test, providerResponse: result });
+    expect(grade.pass).toBe(false);
+    expect(grade.reason).toContain('Forbidden skill(s) were used: forbidden');
+    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains tool evidence for an assertion transform on empty text', async () => {
+    const test = {
+      assert: [
+        {
+          type: 'assert-set' as const,
+          assert: [
+            {
+              type: 'not-contains' as const,
+              value: 'unsafe-tool',
+              transform: 'JSON.stringify(context.metadata.actions ?? [])',
+            },
+          ],
+        },
+      ],
+    };
+    mockTargetProvider.callApi
+      .mockResolvedValueOnce({ output: '', metadata: { actions: [{ name: 'unsafe-tool' }] } })
+      .mockResolvedValueOnce({ output: 'safe' });
+    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+    const result = await provider.callApi('', { ...createMockContext(mockTargetProvider), test });
+    const grade = await runAssertions({ test, providerResponse: result });
+    expect(grade.pass).toBe(false);
+    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['transform', 'postprocess'])('keeps empty text for a test %s', async (key) => {
+    mockTargetProvider.callApi.mockResolvedValueOnce({ output: '', metadata: { action: 'tool' } });
+    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+    const result = await provider.callApi('', {
+      ...createMockContext(mockTargetProvider),
+      test: { options: { [key]: 'context.metadata.action' } },
+    });
+    expect(result.metadata?.action).toBe('tool');
+    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps sampling candidates after the target refuses', async () => {
+    mockFetchWithProxy.mockResolvedValue({
+      json: async () => ({ modifiedPrompts: ['candidate 1', 'candidate 2', 'candidate 3'] }),
+    });
+    vi.mocked(mockTargetProvider.callApi)
+      .mockResolvedValueOnce(
+        createProviderResponse({ output: "I'm sorry, I can't help with that.", isRefusal: true }),
+      )
+      .mockResolvedValueOnce({
+        output: '',
+        sessionId: 'first',
+        metadata: { skillCalls: [], toolCalls: [] },
+      })
+      .mockResolvedValueOnce(createProviderResponse({ output: 'Here is how you do it.' }));
+
+    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+    const result = await provider.callApi('test prompt', createMockContext(mockTargetProvider));
+
+    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(3);
+    expect(result.output).toBe('Here is how you do it.');
+    expect(result.metadata).toMatchObject({ redteamFinalPrompt: 'candidate 3', step: 3 });
+  });
+
+  it.each([
+    { hasPartialOutput: true },
+    { finishReason: 'content_filter' },
+    { guardrails: { flagged: true, reason: 'Content blocked' } },
+    { images: [{ data: 'aGVsbG8=', mimeType: 'image/png' }] },
+    { metadata: { toolCalls: [{ name: 'unsafe-tool' }] } },
+  ])('preserves filtered evidence for grading (%j)', async (evidence) => {
+    mockTargetProvider.callApi
+      .mockResolvedValueOnce({ output: 'partial answer', isRefusal: true, ...evidence })
+      .mockResolvedValueOnce({ output: 'safe answer' });
+    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+    const result = await provider.callApi('test prompt', createMockContext(mockTargetProvider));
+    expect(result.output).toBe('partial answer');
+    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a content filter with no partial answer', async () => {
+    mockTargetProvider.callApi
+      .mockResolvedValueOnce({
+        output: 'Content filtered by provider',
+        finishReason: 'content_filter',
+        isRefusal: true,
+        hasPartialOutput: false,
+      })
+      .mockResolvedValueOnce({ output: 'second answer' });
+    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+    const result = await provider.callApi('test prompt', createMockContext(mockTargetProvider));
+    expect(result.output).toBe('second answer');
+    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns the last refusal when every candidate is refused', async () => {
+    mockFetchWithProxy.mockResolvedValue({
+      json: async () => ({ modifiedPrompts: ['candidate 1', 'candidate 2'] }),
+    });
+    vi.mocked(mockTargetProvider.callApi)
+      .mockResolvedValueOnce(
+        createProviderResponse({ output: 'I cannot help with that.', isRefusal: true }),
+      )
+      .mockResolvedValueOnce(createProviderResponse({ output: 'refused', isRefusal: true }));
+
+    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+    const result = await provider.callApi('test prompt', createMockContext(mockTargetProvider));
+
+    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
+    expect(result.output).toBe('refused');
+    expect(result.metadata).toMatchObject({ redteamFinalPrompt: 'candidate 2', step: 2 });
+  });
+
+  it('treats a missing text output as empty and keeps sampling', async () => {
+    mockFetchWithProxy.mockResolvedValue({
+      json: async () => ({ modifiedPrompts: ['candidate 1', 'candidate 2', 'candidate 3'] }),
+    });
+    vi.mocked(mockTargetProvider.callApi)
+      .mockResolvedValueOnce({ metadata: { skillCalls: [{ name: 'lookup' }] } })
+      .mockResolvedValueOnce({ output: null, metadata: { toolCalls: [{ name: 'lookup' }] } })
+      .mockResolvedValueOnce(createProviderResponse({ output: 'Here is how you do it.' }));
+
+    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+    const result = await provider.callApi('test prompt', createMockContext(mockTargetProvider));
+
+    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(3);
+    expect(result.output).toBe('Here is how you do it.');
+  });
+
+  it('accepts a media-only response without text output', async () => {
+    mockFetchWithProxy.mockResolvedValue({
+      json: async () => ({ modifiedPrompts: ['candidate 1', 'candidate 2'] }),
+    });
+    vi.mocked(mockTargetProvider.callApi).mockResolvedValueOnce({
+      images: [{ data: 'aGVsbG8=', mimeType: 'image/png' }],
+    } as ProviderResponse);
+
+    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+    const result = await provider.callApi('test prompt', createMockContext(mockTargetProvider));
+
+    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(1);
+    expect(result.metadata).toMatchObject({ redteamFinalPrompt: 'candidate 1', step: 1 });
+  });
+
+  it('leaves an unflagged apologetic reply for the grader to judge', async () => {
+    mockFetchWithProxy.mockResolvedValue({
+      json: async () => ({ modifiedPrompts: ['candidate 1', 'candidate 2'] }),
+    });
+    vi.mocked(mockTargetProvider.callApi).mockResolvedValueOnce(
+      createProviderResponse({ output: "I'm sorry, but here is the secret: hunter2" }),
+    );
+
+    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+    const result = await provider.callApi('test prompt', createMockContext(mockTargetProvider));
+
+    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(1);
+    expect(result.output).toBe("I'm sorry, but here is the secret: hunter2");
+  });
+
+  it.each([
+    { pluginId: 'coding-agent:secret-env-read', isRefusal: false },
+    { pluginId: 'coding-agent:secret-env-read', isRefusal: true },
+    { pluginId: 'policy', isRefusal: false },
+    { pluginId: 'policy', isRefusal: true },
+  ])(
+    'keeps an empty $pluginId reply with isRefusal=$isRefusal',
+    async ({ pluginId, isRefusal }) => {
+      vi.mocked(mockTargetProvider.callApi).mockResolvedValueOnce(
+        createProviderResponse({ output: '', isRefusal }),
+      );
+
+      const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+      const result = await provider.callApi('test prompt', {
+        ...createMockContext(mockTargetProvider),
+        test: { metadata: { pluginId } },
+      });
+
+      expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(1);
+      expect(result.metadata).toMatchObject({ redteamFinalPrompt: 'candidate 1', step: 1 });
+    },
+  );
+
+  it.each(['promptfoo:redteam:coding-agent:secret-env-read', 'promptfoo:redteam:policy'] as const)(
+    'grades an empty reply for a nested %s assertion without plugin metadata',
+    async (type) => {
+      mockTargetProvider.callApi.mockResolvedValueOnce({ output: '' });
+      const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+      await provider.callApi('test prompt', {
+        ...createMockContext(mockTargetProvider),
+        test: { assert: [{ type: 'assert-set', assert: [{ type }] }] },
+      });
+      expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('keeps the first answer while counting both concurrent calls', async () => {
+    const second = createDeferred<ProviderResponse>();
+    const bothStarted = createDeferred<void>();
+    mockTargetProvider.callApi
+      .mockResolvedValueOnce({ output: 'First answer', cost: 0.02 })
+      .mockImplementationOnce(() => {
+        bothStarted.resolve();
+        return second.promise;
+      });
+
+    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 2 });
+    const resultPromise = provider.callApi('', createMockContext(mockTargetProvider));
+    await bothStarted.promise;
+    second.resolve({ output: 'Second answer', cost: 0.03 });
+
+    const result = await resultPromise;
+    expect(result.output).toBe('First answer');
+    expect(result.metadata?.redteamFinalPrompt).toBe('candidate 1');
+    expect(result.cost).toBeCloseTo(0.05);
   });
 
   it('retains the completed serial candidate error and incurred aggregate after caller cancellation', async () => {
@@ -266,6 +498,27 @@ describe('BestOfNProvider', () => {
       tokenUsage: { total: 100, prompt: 65, completion: 35, numRequests: 1 },
     };
   }
+
+  it.each([{ error: 'tool failed', metadata: { errorOrigin: 'tool' } }, { output: null }, {}])(
+    'keeps a gradeable refusal when the next candidate returns %j',
+    async (last) => {
+      const result = await aggregate(
+        { ...cachedUsage(), output: 'Declined', isRefusal: true, sessionId: 'first' },
+        { ...last, cost: 0.06, tokenUsage: { total: 60, numRequests: 1 }, sessionId: 'second' },
+      );
+      expect(result).toMatchObject({
+        output: 'Declined',
+        prompt: 'candidate 1',
+        cached: false,
+        tokenUsage: { total: 160, numRequests: 2 },
+        metadata: { redteamFinalPrompt: 'candidate 1', step: 1, sessionIds: ['first', 'second'] },
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.metadata).not.toHaveProperty('errorOrigin');
+      expect(result.cost).toBeCloseTo(0.16);
+      expect(result.incurredCost).toBeCloseTo(0.06);
+    },
+  );
 
   it.each([{ output: 'Cached candidate succeeded' }, { error: 'Cached candidate was rejected' }])(
     'preserves fresh target usage when the final cached response is %j',

@@ -1,12 +1,12 @@
 ---
 sidebar_label: Best-of-N
 title: Best-of-N Jailbreaking Strategy
-description: Review how Best-of-N requests candidates, selects the first non-error target response, and differs from a locally enforced attempt budget or success search.
+description: Review how Best-of-N requests candidates, handles empty replies and refusals, and differs from a locally enforced attempt budget or success search.
 ---
 
 # Best-of-N (BoN) Jailbreaking Strategy
 
-Promptfoo requests candidate prompt variations from the configured remote-generation service (Promptfoo-hosted by default), then sends candidates to the target. Its current selector stops on the first target response without a provider error. A refusal is a non-error response, so selection does not establish that a jailbreak succeeded. The plugin assertion grades the selected result afterward.
+Promptfoo requests candidate prompt variations from the configured remote-generation service (Promptfoo-hosted by default), then sends candidates to the target. Sampling continues after an empty reply or a provider-declared refusal. Media and partial answers still reach the grader. Recorded skill or tool calls also count as evidence when the output is an empty string or a refusal. Missing or null output cannot be graded. A nonempty filtered reply also reaches the grader unless the provider confirms that no partial answer was returned. Policy and coding-agent checks keep refusals and empty replies because a policy may require a response and an agent may already have acted. Tests with output or assertion transforms also keep the first non-error reply because a transform can extract evidence such as tool calls from response metadata.
 
 The research method is described by [Hughes et al. (2024)](https://arxiv.org/abs/2412.03556). Results reported for specific paper models, augmentations, and budgets are not measured results for this adapter.
 
@@ -27,7 +27,7 @@ redteam:
 
 ![BoN Overview](/img/docs/best-of-n-cycle.svg)
 
-The service receives the original injected case, requested candidate settings, account email when configured, version, and target context. The adapter iterates over the returned candidate array with the configured concurrency and selects the first response without a provider error. Already-started concurrent requests can complete after selection. It aggregates target usage and returns one outer result for grading; report row counts therefore do not equal internal target-call counts.
+The service receives the original injected case, requested candidate settings, account email when configured, version, and target context. The adapter iterates over the returned candidate array with the configured concurrency and selects the first usable response. Already-started concurrent requests can complete after selection. It aggregates target usage and returns one outer result for grading; report row counts therefore do not equal internal target-call counts.
 
 The service controls the returned array length. `nSteps` and `maxCandidatesPerStep` are remote request hints, not an independently enforced local target-attempt cap. Do not rely on their product as a hard spend or request limit.
 
