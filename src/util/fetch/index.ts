@@ -1,4 +1,5 @@
 import * as fsPromises from 'node:fs/promises';
+import { BlockList, isIP } from 'node:net';
 import path from 'path';
 import type { ConnectionOptions } from 'tls';
 
@@ -7,14 +8,16 @@ import { Agent, type Dispatcher, ProxyAgent } from 'undici';
 import cliState from '../../cliState';
 import { DEFAULT_MAX_CONCURRENCY, VERSION } from '../../constants';
 import { getEnvBool, getEnvInt, getEnvString } from '../../envars';
+import { isHostedOrigin } from '../../globalConfig/hosted';
 import logger from '../../logger';
 import { getRequestTimeoutMs } from '../../providers/shared';
 import { parseRateLimitHeaders } from '../../scheduler/headerParser';
 import invariant from '../../util/invariant';
 import { sleep } from '../../util/time';
-import { sanitizeUrl, sanitizeUrlForLogging } from '../sanitizer';
-import { CloudAuthRedirectError } from './cloudAuthRedirects';
-import { createDecompressionInterceptor, stripDecompressionHeaders } from './decompress';
+import { sha256 } from '../createHash';
+import { sanitizeUrl } from '../sanitizer';
+import { AuthRedirectError } from './authRedirects';
+import { createDecompressionInterceptor } from './decompress';
 import {
   extractRateLimitErrorCode,
   extractRateLimitErrorType,
@@ -22,9 +25,14 @@ import {
   HttpRateLimitError,
   type SystemError,
 } from './errors';
-import { monkeyPatchFetch, preserveCloudAuthRedirects } from './monkeyPatchFetch';
+import {
+  getRequestUrlForLog,
+  monkeyPatchFetch,
+  preserveCloudAuthRedirects,
+} from './monkeyPatchFetch';
 import { getEffectiveRequestSignal } from './requestSignal';
-import { getFetchRetryContextMaxRetries } from './retryContext';
+import { readWithResponseDeadline, trackResponseDeadline } from './responseDeadline';
+import { getFetchRetryContextMaxRetries, requiresSingleAttempt } from './retryContext';
 
 import type { FetchOptions } from './types';
 
@@ -61,17 +69,11 @@ async function resolveAuthenticationHeaders(
   return Object.fromEntries(headers);
 }
 
-// Cached agents to avoid recreating on every request.
-// Keep separate entries per resolved connection count so overlapping requests
-// with different request-scoped concurrency caps do not evict each other.
-// Without caching, concurrent requests race on setGlobalDispatcher(),
-// corrupting TLS session state and producing "bad record mac" errors.
-//
-// Note: TLS options (rejectUnauthorized, CA cert) are captured at agent
-// creation time. This is acceptable because these env vars don't change
-// mid-process. If that assumption changes, add cache-invalidation logic.
-const cachedAgents: Map<number, Dispatcher> = new Map();
-const cachedProxyAgents: Map<string, Dispatcher> = new Map();
+type ActiveAgent = { key: string; dispatcher: Dispatcher; users: number };
+const activeAgents = new Map<string, ActiveAgent>();
+// Limit retained transport configurations, independently of how many requests are in flight.
+const MAX_IDLE_AGENTS = 32;
+const idleAgents = new Map<string, Dispatcher>();
 
 /**
  * Get the connection pool size for HTTP agents.
@@ -92,67 +94,71 @@ function getConnectionPoolSize(): number {
 }
 
 /**
- * Clear cached agents so the next request creates fresh ones.
- * Exported for testing only.
+ * Close cached dispatchers on shutdown and between tests.
  */
 export function clearAgentCache(): void {
-  for (const agent of cachedAgents.values()) {
+  activeAgents.clear(); // Outstanding calls close their dispatcher on last release.
+  for (const agent of idleAgents.values()) {
     if (typeof agent.close === 'function') {
-      agent.close();
+      void agent.close();
     }
   }
-  cachedAgents.clear();
-  for (const agent of cachedProxyAgents.values()) {
-    if (typeof agent.close === 'function') {
-      agent.close();
-    }
-  }
-  cachedProxyAgents.clear();
+  idleAgents.clear();
 }
 
-function getOrCreateAgent(tlsOptions: ConnectionOptions): Dispatcher {
-  const concurrency = getConnectionPoolSize();
-  const existing = cachedAgents.get(concurrency);
-  if (existing) {
-    return existing;
-  }
-  const agent = new Agent({
-    headersTimeout: getRequestTimeoutMs(),
+function createAgent(
+  proxyUrl: string,
+  tlsOptions: ConnectionOptions,
+  connections: number,
+  headersTimeout: number,
+): Dispatcher {
+  const options = {
+    connections,
+    headersTimeout,
     keepAliveTimeout: 30_000,
     keepAliveMaxTimeout: 60_000,
-    connections: concurrency,
-    connect: tlsOptions,
-  })
-    .compose(createDecompressionInterceptor())
-    .compose(stripDecompressionHeaders());
-  cachedAgents.set(concurrency, agent);
-  return agent;
+  };
+  const agent = proxyUrl
+    ? new ProxyAgent({ ...options, uri: proxyUrl, proxyTls: tlsOptions, requestTls: tlsOptions })
+    : new Agent({ ...options, connect: tlsOptions });
+  return agent.compose(createDecompressionInterceptor());
 }
 
-function getProxyAgentCacheKey(proxyUrl: string, concurrency: number): string {
-  return `${proxyUrl}::${concurrency}`;
-}
-
-function getOrCreateProxyAgent(proxyUrl: string, tlsOptions: ConnectionOptions): Dispatcher {
-  const concurrency = getConnectionPoolSize();
-  const cacheKey = getProxyAgentCacheKey(proxyUrl, concurrency);
-  const existing = cachedProxyAgents.get(cacheKey);
-  if (existing) {
-    return existing;
+function acquireAgent(proxyUrl: string, tlsOptions: ConnectionOptions): ActiveAgent {
+  const connections = getConnectionPoolSize();
+  const headersTimeout = getRequestTimeoutMs();
+  // Hash the effective settings so cache keys don't retain proxy credentials or CA bundles.
+  const key = sha256(JSON.stringify([proxyUrl, tlsOptions, connections, headersTimeout]));
+  const active = activeAgents.get(key);
+  if (active) {
+    active.users++;
+    return active;
   }
-  const agent = new ProxyAgent({
-    uri: proxyUrl,
-    proxyTls: tlsOptions,
-    requestTls: tlsOptions,
-    headersTimeout: getRequestTimeoutMs(),
-    keepAliveTimeout: 30_000,
-    keepAliveMaxTimeout: 60_000,
-    connections: concurrency,
-  })
-    .compose(createDecompressionInterceptor())
-    .compose(stripDecompressionHeaders());
-  cachedProxyAgents.set(cacheKey, agent);
-  return agent;
+  const dispatcher =
+    idleAgents.get(key) ?? createAgent(proxyUrl, tlsOptions, connections, headersTimeout);
+  idleAgents.delete(key);
+  const entry = { key, dispatcher, users: 1 };
+  activeAgents.set(key, entry);
+  return entry;
+}
+
+function releaseAgent(entry: ActiveAgent): void {
+  if (--entry.users > 0) {
+    return;
+  }
+  if (activeAgents.get(entry.key) !== entry) {
+    // clearAgentCache ran while this request was pending.
+    void entry.dispatcher.close();
+    return;
+  }
+  activeAgents.delete(entry.key);
+  idleAgents.set(entry.key, entry.dispatcher);
+  if (idleAgents.size > MAX_IDLE_AGENTS) {
+    const [key, oldest] = idleAgents.entries().next().value!;
+    idleAgents.delete(key);
+    // Undici drains outstanding response bodies before closing the dispatcher.
+    void oldest.close();
+  }
 }
 
 /**
@@ -212,6 +218,49 @@ function getFetchUrlString(url: RequestInfo): string | undefined {
   return undefined;
 }
 
+function isLoopbackHostname(hostname: string) {
+  if (hostname === 'localhost') {
+    return true;
+  }
+  const address = hostname.replace(/^\[|\]$/g, '');
+  const family = isIP(address);
+  if (!family) {
+    return false;
+  }
+  const loopback = new BlockList();
+  loopback.addSubnet('127.0.0.0', 8, 'ipv4');
+  loopback.addAddress('::1', 'ipv6');
+  return loopback.check(address, family === 4 ? 'ipv4' : 'ipv6');
+}
+
+async function loadCustomCa(caCertPath: string, verified: boolean, logEnabled: boolean) {
+  // On Windows a single leading slash is relative to the current drive.
+  if (
+    verified &&
+    (!path.isAbsolute(caCertPath) || (path.sep === '\\' && path.parse(caCertPath).root.length < 2))
+  ) {
+    throw new Error('Verified transport requires an absolute PROMPTFOO_CA_CERT_PATH.');
+  }
+  try {
+    const resolvedPath = verified ? caCertPath : path.resolve(cliState.basePath || '', caCertPath);
+    const ca = await fsPromises.readFile(resolvedPath, 'utf8');
+    if (verified && !ca.trim()) {
+      throw new Error('Empty CA certificate.');
+    }
+    if (logEnabled && !verified) {
+      logger.debug(`Using custom CA certificate from ${resolvedPath}`);
+    }
+    return ca;
+  } catch (e) {
+    if (verified) {
+      throw new Error('Verified transport could not load the configured CA certificate.');
+    }
+    if (logEnabled) {
+      logger.warn(`Failed to read CA certificate from ${caCertPath}: ${e}`);
+    }
+  }
+}
+
 export async function fetchWithProxy(
   url: RequestInfo,
   options: FetchOptions = {},
@@ -233,9 +282,10 @@ export async function fetchWithProxy(
     : options.signal;
 
   // This is overridden globally but Node v20 is still complaining so we need to add it here too
-  const { getAuthHeaders, ...requestOptions } = options;
-  const finalOptions: FetchOptions & { dispatcher?: any } = {
+  const { getAuthHeaders, requireSecureTransport, ...requestOptions } = options;
+  const finalOptions: FetchOptions & { dispatcher?: Dispatcher } = {
     ...requestOptions,
+    ...(requiresSingleAttempt() && { disableTransientRetries: true, redirect: 'error' }),
     headers: getFetchWithProxyHeaders(url, options),
     signal: combinedSignal,
   };
@@ -284,41 +334,86 @@ export async function fetchWithProxy(
     }
   }
 
+  // Keep caller-owned dispatchers (e.g. mTLS) outside the managed pool.
+  if (finalOptions.dispatcher) {
+    if (requireSecureTransport) {
+      throw new Error('Verified transport requires the managed dispatcher.');
+    }
+    return fetchWithTransientRetries(finalUrl, finalOptions, getAuthHeaders, logEnabled);
+  }
+
+  // Hosted project verification and uploads must not inherit a target's insecure TLS settings.
+  const isHosted = isHostedOrigin(finalUrlString);
+  // A 307/308 would forward a private upload body even if fetch stripped Authorization.
+  if (isHosted && finalOptions.body) {
+    finalOptions.redirect ??= 'error';
+  }
   const tlsOptions: ConnectionOptions = {
-    rejectUnauthorized: !getEnvBool('PROMPTFOO_INSECURE_SSL', true),
+    rejectUnauthorized:
+      isHosted || requireSecureTransport || !getEnvBool('PROMPTFOO_INSECURE_SSL', true),
   };
 
-  // Support custom CA certificates
-  const caCertPath = getEnvString('PROMPTFOO_CA_CERT_PATH');
-  if (caCertPath) {
-    try {
-      const resolvedPath = path.resolve(cliState.basePath || '', caCertPath);
-      const ca = await fsPromises.readFile(resolvedPath, 'utf8');
-      tlsOptions.ca = ca;
-      if (logEnabled) {
-        logger.debug(`Using custom CA certificate from ${resolvedPath}`);
-      }
-    } catch (e) {
-      if (logEnabled) {
-        logger.warn(`Failed to read CA certificate from ${caCertPath}: ${e}`);
-      }
-    }
-  }
   const proxyUrl = finalUrlString ? getProxyForUrl(finalUrlString) : '';
+  const verifiedUrl = requireSecureTransport ? new URL(finalUrlString) : undefined;
+  if (verifiedUrl) {
+    const { protocol, hostname } = verifiedUrl;
+    if (
+      protocol !== 'https:' &&
+      !(protocol === 'http:' && !proxyUrl && isLoopbackHostname(hostname))
+    ) {
+      throw new Error('Verified transport requires HTTPS or direct HTTP loopback.');
+    }
+    finalOptions.redirect = 'error';
+  }
 
-  // Bind the dispatcher per-request to avoid global state races under concurrency.
-  // Respect a caller-provided dispatcher (e.g. HTTP provider's custom TLS agent for mTLS).
-  if (!finalOptions.dispatcher) {
-    if (proxyUrl) {
-      if (logEnabled) {
-        logger.debug(`Using proxy: ${sanitizeUrl(proxyUrl)}`);
-      }
-      finalOptions.dispatcher = getOrCreateProxyAgent(proxyUrl, tlsOptions);
-    } else {
-      finalOptions.dispatcher = getOrCreateAgent(tlsOptions);
+  // Direct HTTP loopback workers do not use TLS. For HTTPS proposals the
+  // suite directory must never determine which certificate authorities we trust.
+  const caCertPath =
+    isHosted || verifiedUrl?.protocol === 'http:'
+      ? undefined
+      : getEnvString('PROMPTFOO_CA_CERT_PATH');
+  if (caCertPath) {
+    const ca = await loadCustomCa(caCertPath, Boolean(verifiedUrl), logEnabled);
+    if (ca !== undefined) {
+      tlsOptions.ca = ca;
     }
   }
 
+  if (proxyUrl && logEnabled) {
+    logger.debug(`Using proxy: ${sanitizeUrl(proxyUrl)}`);
+  }
+  // Hold the same transport across asynchronous auth, redirects and retry backoff.
+  const agent = acquireAgent(proxyUrl, tlsOptions);
+  finalOptions.dispatcher = agent.dispatcher;
+  try {
+    return await fetchWithTransientRetries(finalUrl, finalOptions, getAuthHeaders, logEnabled);
+  } finally {
+    releaseAgent(agent);
+  }
+}
+
+async function fetchWithTransientRetries(
+  url: RequestInfo,
+  options: FetchOptions & { dispatcher?: Dispatcher },
+  getAuthHeaders: FetchOptions['getAuthHeaders'],
+  logEnabled: boolean,
+): Promise<Response> {
+  // Node fetch can redispatch on 421 without consulting either retry budget.
+  // Limit this fetch's dispatcher, never the shared pool or another caller.
+  if (requiresSingleAttempt() && options.dispatcher) {
+    const dispatcher = options.dispatcher;
+    let sent = false;
+    const dispatch: Dispatcher['dispatch'] = (request, handler) => {
+      if (sent) {
+        throw new Error('Target request replay blocked.');
+      }
+      sent = true;
+      return dispatcher.dispatch(request, handler);
+    };
+    options.dispatcher = new Proxy(dispatcher, {
+      get: (target, key) => (key === 'dispatch' ? dispatch : Reflect.get(target, key, target)),
+    });
+  }
   // Transient error retry logic (502/503/504/524 with matching status text).
   // When a provider sets maxRetries: 0 and the caller did not pass an explicit
   // disableTransientRetries, honor the provider intent via the retry context.
@@ -326,18 +421,18 @@ export async function fetchWithProxy(
   const maxTransientRetries = disableTransientRetries ? 0 : 3;
 
   for (let attempt = 0; attempt <= maxTransientRetries; attempt++) {
-    let attemptOptions = finalOptions;
+    let attemptOptions = options;
     if (getAuthHeaders) {
       attemptOptions = {
-        ...finalOptions,
+        ...options,
         headers: await resolveAuthenticationHeaders(
           getAuthHeaders,
-          finalOptions.headers,
-          combinedSignal,
+          options.headers,
+          options.signal,
         ),
       };
     }
-    const response = await monkeyPatchFetch(finalUrl, attemptOptions);
+    const response = await monkeyPatchFetch(url, attemptOptions);
 
     if (!disableTransientRetries && isTransientError(response) && attempt < maxTransientRetries) {
       const backoffMs = Math.pow(2, attempt) * 1000; // 1s, 2s, 4s
@@ -346,7 +441,7 @@ export async function fetchWithProxy(
           `Transient error (${response.status} ${response.statusText}), retry ${attempt + 1}/${maxTransientRetries} after ${backoffMs}ms`,
         );
       }
-      await sleep(backoffMs);
+      await sleepWithAbort(backoffMs, getEffectiveRequestSignal(url, options));
       continue;
     }
 
@@ -360,7 +455,7 @@ export async function fetchWithProxy(
 export function fetchWithTimeout(
   url: RequestInfo,
   options: FetchOptions = {},
-  timeout: number,
+  configuredTimeout: number | `${number}`,
 ): Promise<Response> {
   return new Promise((resolve, reject) => {
     const timeoutController = new AbortController();
@@ -371,6 +466,9 @@ export function fetchWithTimeout(
       ? AbortSignal.any([options.signal, timeoutController.signal])
       : timeoutController.signal;
 
+    // Provider config templates can render numeric settings as strings.
+    const timeout = Number(configuredTimeout);
+    const expiresAt = performance.now() + timeout;
     const timeoutId = setTimeout(() => {
       timeoutController.abort();
       reject(new Error(`Request timed out after ${timeout} ms`));
@@ -382,6 +480,7 @@ export function fetchWithTimeout(
     })
       .then((response) => {
         clearTimeout(timeoutId);
+        trackResponseDeadline(response, { controller: timeoutController, expiresAt, timeout });
         resolve(response);
       })
       .catch((error) => {
@@ -394,17 +493,15 @@ export function fetchWithTimeout(
  * Check if a response indicates rate limiting
  */
 export function isRateLimited(response: Response): boolean {
-  // These checks helps make sure we set up tests correctly.
   invariant(response.headers, 'Response headers are missing');
   invariant(response.status, 'Response status is missing');
 
-  // Check for OpenAI specific rate limit headers and status codes
   return (
-    response.headers.get('X-RateLimit-Remaining') === '0' ||
     response.status === 429 ||
-    // OpenAI specific error codes
-    response.headers.get('x-ratelimit-remaining-requests') === '0' ||
-    response.headers.get('x-ratelimit-remaining-tokens') === '0'
+    (!response.ok &&
+      (response.headers.get('X-RateLimit-Remaining') === '0' ||
+        response.headers.get('x-ratelimit-remaining-requests') === '0' ||
+        response.headers.get('x-ratelimit-remaining-tokens') === '0'))
   );
 }
 
@@ -442,7 +539,7 @@ export function computeRateLimitWaitMs(response: Response): number {
  */
 const RATE_LIMIT_JITTER_MS = 1000;
 
-async function sleepWithAbort(waitTime: number, signal?: AbortSignal | null): Promise<void> {
+export async function sleepWithAbort(waitTime: number, signal?: AbortSignal | null): Promise<void> {
   if (!signal) {
     await sleep(waitTime);
     return;
@@ -503,14 +600,13 @@ const RATE_LIMIT_BODY_PEEK_BYTES = 64 * 1024;
 
 /**
  * Read the body of a rate-limited response without consuming the original
- * stream. Returns the parsed body (JSON if parseable, else raw text) and
- * any extracted error code (e.g. `insufficient_quota`).
+ * stream. Returns the parsed body (JSON if parseable, else raw text).
  *
  * Why clone: `Response.text()` consumes the underlying stream. The original
  * response may still be observed by upstream wrappers (logging middleware,
  * monkey-patched fetch); cloning preserves their ability to read the body.
  *
- * Clone/read failures degrade to `{ body: undefined, code: undefined }`
+ * Clone/read failures return `undefined`
  * unless the caller cancelled the unfinished peek. Losing the body code only
  * widens classification from `quota` to `rate_limit`, which is the safer
  * (retryable) side of the misclassification.
@@ -519,7 +615,7 @@ async function peekRateLimitBody(
   response: Response,
   logEnabled: boolean,
   signal?: AbortSignal | null,
-): Promise<{ body: unknown; code: string | undefined; type: string | undefined }> {
+): Promise<unknown> {
   let cloned: Response;
   try {
     cloned = response.clone();
@@ -530,12 +626,14 @@ async function peekRateLimitBody(
     if (logEnabled) {
       logger.debug(`[fetch] peekRateLimitBody: clone failed, skipping body code lookup: ${err}`);
     }
-    return { body: undefined, code: undefined, type: undefined };
+    return undefined;
   }
 
   let text: string;
   try {
-    text = await readBoundedText(cloned, RATE_LIMIT_BODY_PEEK_BYTES, { requireStream: true });
+    text = await readWithResponseDeadline(response, () =>
+      readBoundedText(cloned, RATE_LIMIT_BODY_PEEK_BYTES, { requireStream: true }),
+    );
   } catch (err) {
     if (signal?.aborted) {
       throw getAbortError(signal);
@@ -543,26 +641,21 @@ async function peekRateLimitBody(
     if (logEnabled) {
       logger.debug(`[fetch] peekRateLimitBody: body read failed: ${err}`);
     }
-    return { body: undefined, code: undefined, type: undefined };
+    return undefined;
   }
 
   if (!text) {
-    return { body: undefined, code: undefined, type: undefined };
+    return undefined;
   }
 
   try {
-    const json = JSON.parse(text);
-    return {
-      body: json,
-      code: extractRateLimitErrorCode(json),
-      type: extractRateLimitErrorType(json),
-    };
+    return JSON.parse(text);
   } catch {
     // Keep the raw bytes for diagnostics; no code is extractable.
     if (logEnabled) {
       logger.debug('[fetch] peekRateLimitBody: response body was not JSON');
     }
-    return { body: text, code: undefined, type: undefined };
+    return text;
   }
 }
 
@@ -632,21 +725,19 @@ export function rateLimitTimingFromHeaders(headers: Record<string, string>): {
   return { retryAfterMs: parsed.retryAfterMs, resetAt: parsed.resetAt };
 }
 
-function buildHttpRateLimitError(
-  response: Response,
+export function buildHttpRateLimitError(
+  response: { status: number; statusText?: string; headers?: Headers },
   body: unknown,
-  code: string | undefined,
-  type: string | undefined,
 ): HttpRateLimitError {
-  const headers = Object.fromEntries(response.headers.entries());
+  const headers = Object.fromEntries(response.headers ?? []);
   const parsed = parseRateLimitHeaders(headers);
   return new HttpRateLimitError({
     status: response.status,
     statusText: response.statusText,
     retryAfterMs: parsed.retryAfterMs,
     resetAt: parsed.resetAt,
-    code,
-    type,
+    code: extractRateLimitErrorCode(body),
+    type: extractRateLimitErrorType(body),
     headers,
     body,
   });
@@ -681,26 +772,7 @@ export function isTransientError(response: Response): boolean {
  */
 export type { FetchOptions } from './types';
 
-/**
- * Decide what to do with a rate-limited response inside `fetchWithRetries`.
- *
- * Throws on hard-quota fail-fast or retry exhaustion (with a structured
- * {@link HttpRateLimitError} for status 429, or a plain `Error` for the soft
- * `X-RateLimit-Remaining=0` 200 case). Otherwise sleeps via
- * {@link handleRateLimit} and returns so the caller can `continue` the loop.
- */
-/**
- * Returns a string form of a {@link RequestInfo} suitable for log output.
- * Strips basic-auth credentials and known sensitive query parameters (api_key,
- * token, password, signature, …) via {@link sanitizeUrl} so providers that
- * embed credentials in the URL (e.g. n8n webhooks, HTTP providers with
- * `?api_key=…`) do not leak them into retry diagnostics.
- */
-function urlForLog(url: RequestInfo): string {
-  const raw = typeof url === 'string' ? url : url.url;
-  return sanitizeUrlForLogging(raw);
-}
-
+/** Classify HTTP throttling and either fail or wait to retry. */
 async function handleRateLimitedResponse(
   response: Response,
   url: RequestInfo,
@@ -710,26 +782,16 @@ async function handleRateLimitedResponse(
   signal?: AbortSignal | null,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<void> {
-  // Only the 429 path produces a structured error. A 200 OK with
-  // `X-RateLimit-Remaining=0` is a soft hint that we're approaching a limit —
-  // sleep and retry, but constructing a "Rate limit exceeded: HTTP 200 OK"
-  // error on retry exhaustion would be misleading and pointlessly buffers a
-  // 64 KB body peek on every successful call.
-  const isHardRateLimit = response.status === 429;
-  const safeUrl = urlForLog(url);
+  const safeUrl = getRequestUrlForLog(url);
 
-  // Classify a 429 up front: `HttpRateLimitError` derives `kind` from the body
-  // code / type and the Retry-After downgrade, so the fail-fast decision below
-  // sees the same classification callers do.
+  // Classify the 429 body and Retry-After before deciding whether to retry.
   let rateLimitError: HttpRateLimitError | undefined;
-  if (isHardRateLimit) {
-    const { body, code, type } = await peekRateLimitBody(response, logEnabled, signal);
-    rateLimitError = buildHttpRateLimitError(response, body, code, type);
+  if (response.status === 429) {
+    const body = await peekRateLimitBody(response, logEnabled, signal);
+    rateLimitError = buildHttpRateLimitError(response, body);
   }
 
-  // Hard quota failures (e.g. insufficient_quota) won't resolve on retry. Fail
-  // fast with a structured error so the caller can stop instead of amplifying
-  // load against an exhausted account.
+  // Quota errors won't recover by retrying this request.
   if (rateLimitError?.kind === 'quota') {
     if (logEnabled) {
       logger.debug(
@@ -769,7 +831,7 @@ function formatFetchErrorMessage(error: unknown, url: RequestInfo): string {
   }
   const typedError = error as SystemError;
   const rawUrl = typeof url === 'string' ? url : url.url;
-  const redactUrl = (value: string) => value.split(rawUrl).join(urlForLog(url));
+  const redactUrl = (value: string) => value.split(rawUrl).join(getRequestUrlForLog(url));
   let message = `${typedError.name}: ${redactUrl(typedError.message)}`;
   if (typedError.cause) {
     message += ` (Cause: ${redactUrl(String(typedError.cause))})`;
@@ -788,8 +850,7 @@ export async function fetchWithRetries(
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<Response> {
   options = preserveCloudAuthRedirects(url, options);
-  const contextMaxRetries = getFetchRetryContextMaxRetries();
-  maxRetries = Math.max(0, maxRetries ?? contextMaxRetries ?? 4);
+  maxRetries = Math.max(0, getFetchRetryContextMaxRetries(maxRetries) ?? 4);
 
   let lastErrorMessage: string | undefined;
   const backoff = getEnvInt('PROMPTFOO_REQUEST_BACKOFF_MS', 5000);
@@ -798,6 +859,9 @@ export async function fetchWithRetries(
     new Headers(getFetchWithProxyHeaders(url, options)).get('x-promptfoo-silent') !== 'true';
 
   for (let i = 0; i <= maxRetries; i++) {
+    if (signal?.aborted) {
+      throw getAbortError(signal);
+    }
     let response;
     try {
       // Disable transient retries in fetchWithProxy to avoid double-retrying
@@ -833,7 +897,7 @@ export async function fetchWithRetries(
       // Preserve completed policy and rate-limit diagnostics even if cancellation
       // arrives after the response. These failures never consume another retry.
       if (
-        error instanceof CloudAuthRedirectError ||
+        error instanceof AuthRedirectError ||
         error instanceof HttpRateLimitError ||
         error instanceof RequestAuthenticationError
       ) {
@@ -847,7 +911,7 @@ export async function fetchWithRetries(
 
       if (logEnabled) {
         logger.debug(
-          `Request to ${urlForLog(url)} failed (attempt #${i + 1}), retrying: ${errorMessage}`,
+          `Request to ${getRequestUrlForLog(url)} failed (attempt #${i + 1}), retrying: ${errorMessage}`,
         );
       }
       if (i < maxRetries) {

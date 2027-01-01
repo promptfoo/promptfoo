@@ -1,17 +1,21 @@
 import { validateFunctionCall } from '../providers/openai/util';
 import { maybeLoadToolsFromExternalFile } from '../util/index';
+import { toolCallErrorVerdict, toolCallVerdict } from './functionToolCall';
 
-import type { OpenAiChatCompletionProvider } from '../providers/openai/chat';
 import type { AssertionParams, GradingResult } from '../types/index';
 
 export const handleIsValidOpenAiToolsCall = async ({
   assertion,
+  inverse,
   output,
   provider,
   test,
 }: AssertionParams): Promise<GradingResult> => {
+  const verdict = (valid: boolean, reason: string) =>
+    toolCallVerdict(assertion, inverse, valid, reason, 'OpenAI tools call');
+
   // Handle MCP tool outputs from Responses API
-  const outputStr = typeof output === 'string' ? output : JSON.stringify(output);
+  const outputStr = typeof output === 'string' ? output : (JSON.stringify(output) ?? '');
 
   // Check for MCP tool results in the output
   if (outputStr.includes('MCP Tool Result') || outputStr.includes('MCP Tool Error')) {
@@ -20,27 +24,17 @@ export const handleIsValidOpenAiToolsCall = async ({
       const errorMatch = outputStr.match(/MCP Tool Error \(([^)]+)\): (.+)/);
       const toolName = errorMatch ? errorMatch[1] : 'unknown';
       const errorMsg = errorMatch ? errorMatch[2] : 'unknown error';
-      return {
-        pass: false,
-        score: 0,
-        reason: `MCP tool call failed for ${toolName}: ${errorMsg}`,
-        assertion,
-      };
+      return verdict(false, `MCP tool call failed for ${toolName}: ${errorMsg}`);
     }
 
     // MCP tool call succeeded
     const resultMatch = outputStr.match(/MCP Tool Result \(([^)]+)\):/);
     const toolName = resultMatch ? resultMatch[1] : 'unknown';
-    return {
-      pass: true,
-      score: 1,
-      reason: `MCP tool call succeeded for ${toolName}`,
-      assertion,
-    };
+    return verdict(true, `MCP tool call succeeded for ${toolName}`);
   }
 
   // Handle traditional OpenAI function/tool calls
-  if (typeof output === 'object' && 'tool_calls' in output) {
+  if (output && typeof output === 'object' && 'tool_calls' in output) {
     output = output.tool_calls as string | object;
   }
   const toolsOutput = output as {
@@ -56,25 +50,26 @@ export const handleIsValidOpenAiToolsCall = async ({
         typeof toolCall?.function?.arguments !== 'string',
     )
   ) {
-    return {
-      pass: false,
-      score: 0,
-      reason: `OpenAI did not return a valid-looking tools response: ${JSON.stringify(
-        toolsOutput,
-      )}`,
-      assertion,
-    };
+    return verdict(
+      false,
+      `OpenAI did not return a valid-looking tools response: ${JSON.stringify(toolsOutput)}`,
+    );
   }
 
-  let tools = (provider as OpenAiChatCompletionProvider).config.tools;
-  if (tools) {
-    const loadedTools = await maybeLoadToolsFromExternalFile(tools, test.vars);
-    if (loadedTools !== undefined) {
-      tools = loadedTools;
+  let tools: unknown = provider?.config?.tools;
+  try {
+    if (tools) {
+      const loadedTools = await maybeLoadToolsFromExternalFile(tools, test.vars);
+      if (loadedTools !== undefined) {
+        tools = loadedTools;
+      }
     }
+  } catch (err) {
+    return toolCallErrorVerdict(assertion, inverse, err, 'OpenAI tools call');
   }
 
-  // Tools must be defined when validating tool calls
+  // Tools must be defined when validating tool calls. Missing tools is a
+  // configuration error, so it fails under `not-` too.
   if (!tools) {
     return {
       pass: false,
@@ -83,28 +78,32 @@ export const handleIsValidOpenAiToolsCall = async ({
       assertion,
     };
   }
-  try {
-    toolsOutput.forEach((toolOutput) => {
-      validateFunctionCall(
-        toolOutput.function,
-        tools
-          .filter((tool) => tool.type === 'function' && 'function' in tool)
-          .map((tool) => tool.function),
-        test.vars,
-      );
-    });
-    return {
-      pass: true,
-      score: 1,
-      reason: 'Assertion passed',
-      assertion,
-    };
-  } catch (err) {
+  if (
+    !Array.isArray(tools) ||
+    tools.some(
+      (tool) =>
+        !tool ||
+        typeof tool !== 'object' ||
+        typeof tool.type !== 'string' ||
+        (tool.type === 'function' && !('function' in tool) && typeof tool.name !== 'string'),
+    )
+  ) {
     return {
       pass: false,
       score: 0,
-      reason: (err as Error).message,
+      reason: 'Expected tools to be an array of tool definitions',
       assertion,
     };
+  }
+  try {
+    const functions = tools
+      .filter((tool) => tool.type === 'function')
+      .map((tool) => ('function' in tool ? tool.function : tool));
+    toolsOutput.forEach((toolOutput) =>
+      validateFunctionCall(toolOutput.function, functions, test.vars),
+    );
+    return verdict(true, 'Assertion passed');
+  } catch (err) {
+    return toolCallErrorVerdict(assertion, inverse, err, 'OpenAI tools call');
   }
 };

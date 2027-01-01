@@ -1,6 +1,56 @@
 import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
+import { resolveProviderApiKey } from '../credentials';
 import { ElevenLabsAPIError, ElevenLabsAuthError, ElevenLabsRateLimitError } from './errors';
+
+import type { EnvOverrides } from '../../contracts/env';
+import type { ElevenLabsBaseConfig } from './types';
+
+const DEFAULT_TIMEOUT_MS = 120_000;
+
+export interface ElevenLabsProviderOptions<Config> {
+  config?: Partial<Config>;
+  id?: string;
+  label?: string;
+  env?: EnvOverrides;
+}
+
+export function getElevenLabsBaseConfig(
+  config: ElevenLabsBaseConfig | undefined,
+  defaultTimeout = DEFAULT_TIMEOUT_MS,
+) {
+  return {
+    apiKey: config?.apiKey,
+    apiKeyEnvar: config?.apiKeyEnvar || 'ELEVENLABS_API_KEY',
+    retries: config?.retries ?? 3,
+    baseUrl: config?.baseUrl,
+    timeout: config?.timeout || defaultTimeout,
+  };
+}
+
+export abstract class ElevenLabsProvider<Config extends ElevenLabsBaseConfig> {
+  protected readonly client: ElevenLabsClient;
+
+  protected constructor(
+    service: string,
+    public config: Config,
+    private env?: EnvOverrides,
+  ) {
+    const apiKey = this.getApiKey();
+    if (!apiKey) {
+      throw new Error(
+        `${config.apiKeyEnvar || 'ELEVENLABS_API_KEY'} environment variable is not set. Please set it to use ElevenLabs ${service}.`,
+      );
+    }
+    const { baseUrl, timeout, retries } = config;
+    this.client = new ElevenLabsClient({ apiKey, baseUrl, timeout, retries });
+  }
+
+  // Preflight and streaming can run after the environment has changed.
+  protected getApiKey(): string | undefined {
+    return resolveProviderApiKey(this.config, this.env, ['ELEVENLABS_API_KEY']);
+  }
+}
 
 export interface ElevenLabsClientConfig {
   apiKey: string;
@@ -10,20 +60,7 @@ export interface ElevenLabsClientConfig {
 }
 
 function toPlainHeaders(headers?: HeadersInit): Record<string, string> {
-  if (!headers) {
-    return {};
-  }
-
-  const entries =
-    headers instanceof Headers
-      ? headers.entries()
-      : Array.isArray(headers)
-        ? headers
-        : Object.entries(headers);
-
-  return Object.fromEntries(
-    Array.from(entries, ([key, value]) => [key.toLowerCase(), value]),
-  ) as Record<string, string>;
+  return Object.fromEntries(new Headers(headers));
 }
 
 interface ElevenLabsPostOptions extends RequestInit {
@@ -42,7 +79,7 @@ export class ElevenLabsClient {
   constructor(config: ElevenLabsClientConfig) {
     this.apiKey = config.apiKey;
     this.baseUrl = config.baseUrl || 'https://api.elevenlabs.io/v1';
-    this.timeout = config.timeout || 120000; // 2 minutes default
+    this.timeout = config.timeout || DEFAULT_TIMEOUT_MS;
     this.retries = config.retries ?? 3;
   }
 
@@ -68,7 +105,7 @@ export class ElevenLabsClient {
       ...restOptions
     } = options || {};
     const headers = toPlainHeaders(optionsHeaders);
-    const hasIdempotencyKey = 'idempotency-key' in headers;
+    const hasIdempotencyKey = Boolean(headers['idempotency-key']);
     const effectiveRetries = allowRetriesForNonIdempotent || hasIdempotencyKey ? this.retries : 0;
 
     for (let attempt = 0; attempt <= effectiveRetries; attempt++) {
@@ -91,6 +128,7 @@ export class ElevenLabsClient {
           }
 
           response = await fetchWithProxy(url, {
+            disableTransientRetries: true,
             method: 'POST',
             headers,
             body: isFormData ? body : JSON.stringify(body),
@@ -99,31 +137,29 @@ export class ElevenLabsClient {
               : controller.signal,
             ...restOptions,
           });
+          if (!response.ok) {
+            await this.handleErrorResponse(response, attempt, effectiveRetries);
+          }
+
+          // Check if response is JSON or binary
+          const contentType = response.headers.get('content-type');
+          if (contentType?.includes('application/json')) {
+            const data = await response.json();
+            logger.debug('[ElevenLabs Client] JSON response received', {
+              status: response.status,
+            });
+            return data as T;
+          } else {
+            // Binary response (audio)
+            const data = await response.arrayBuffer();
+            logger.debug('[ElevenLabs Client] Binary response received', {
+              status: response.status,
+              size: data.byteLength,
+            });
+            return data as T;
+          }
         } finally {
           clearTimeout(timeoutId);
-        }
-
-        if (!response.ok) {
-          await this.handleErrorResponse(response, attempt, effectiveRetries);
-          continue;
-        }
-
-        // Check if response is JSON or binary
-        const contentType = response.headers.get('content-type');
-        if (contentType?.includes('application/json')) {
-          const data = await response.json();
-          logger.debug('[ElevenLabs Client] JSON response received', {
-            status: response.status,
-          });
-          return data as T;
-        } else {
-          // Binary response (audio)
-          const data = await response.arrayBuffer();
-          logger.debug('[ElevenLabs Client] Binary response received', {
-            status: response.status,
-            size: data.byteLength,
-          });
-          return data as T;
         }
       } catch (error) {
         lastError = error as Error;
@@ -157,7 +193,7 @@ export class ElevenLabsClient {
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
-    const { headers: optionsHeaders, ...restOptions } = options || {};
+    const { headers: optionsHeaders, signal, ...restOptions } = options || {};
 
     try {
       const response = await fetchWithProxy(url, {
@@ -166,20 +202,17 @@ export class ElevenLabsClient {
           ...toPlainHeaders(optionsHeaders),
           'xi-api-key': this.apiKey,
         },
-        signal: controller.signal,
+        signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
         ...restOptions,
       });
-
-      clearTimeout(timeoutId);
 
       if (!response.ok) {
         await this.handleErrorResponse(response, 0, 0);
       }
 
       return (await response.json()) as T;
-    } catch (error) {
+    } finally {
       clearTimeout(timeoutId);
-      throw error;
     }
   }
 
@@ -193,7 +226,7 @@ export class ElevenLabsClient {
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
-    const { headers: optionsHeaders, ...restOptions } = options || {};
+    const { headers: optionsHeaders, signal, ...restOptions } = options || {};
 
     try {
       const response = await fetchWithProxy(url, {
@@ -202,18 +235,15 @@ export class ElevenLabsClient {
           ...toPlainHeaders(optionsHeaders),
           'xi-api-key': this.apiKey,
         },
-        signal: controller.signal,
+        signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
         ...restOptions,
       });
-
-      clearTimeout(timeoutId);
 
       if (!response.ok) {
         await this.handleErrorResponse(response, 0, 0);
       }
-    } catch (error) {
+    } finally {
       clearTimeout(timeoutId);
-      throw error;
     }
   }
 
@@ -261,8 +291,6 @@ export class ElevenLabsClient {
         signal: controller.signal,
       });
 
-      clearTimeout(timeoutId);
-
       if (!response.ok) {
         await this.handleErrorResponse(response, 0, 0);
       }
@@ -279,9 +307,8 @@ export class ElevenLabsClient {
         });
         return data as T;
       }
-    } catch (error) {
+    } finally {
       clearTimeout(timeoutId);
-      throw error;
     }
   }
 
@@ -318,7 +345,7 @@ export class ElevenLabsClient {
     response: Response,
     attempt: number,
     retries: number,
-  ): Promise<void> {
+  ): Promise<never> {
     const errorText = await response.text();
     let errorData: any;
 

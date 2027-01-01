@@ -19,7 +19,7 @@ def call_api(prompt, options, context):
                 "content": prompt,
             },
         ],
-        model="gpt-4.1-mini",
+        model="gpt-6-luna",
     )
 
     # Extract token usage information from the response
@@ -56,7 +56,7 @@ async def async_provider(prompt, options, context):
                 "content": prompt,
             },
         ],
-        model="gpt-4o",
+        model="gpt-6.1-terra",
     )
 
     # Extract token usage information from the async response

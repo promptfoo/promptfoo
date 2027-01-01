@@ -117,7 +117,7 @@ export interface OpenAiMCPTool {
 
 // Responses API specific tool types
 export interface OpenAiWebSearchTool extends Omit<OpenAI.Responses.WebSearchTool, 'type'> {
-  type: 'web_search' | 'web_search_preview';
+  type: OpenAI.Responses.WebSearchTool['type'] | OpenAI.Responses.WebSearchPreviewTool['type'];
   external_web_access?: boolean;
   return_token_budget?: 'default' | 'unlimited';
 }
@@ -184,10 +184,13 @@ export type OpenAiCompletionOptions = OpenAiSharedOptions & {
     bitrate?: string;
     format?: string | 'wav' | 'mp3' | 'flac' | 'opus' | 'pcm16' | 'aac';
     speed?: number;
-    voice?: string;
+    voice?: OpenAI.Chat.Completions.ChatCompletionAudioParam['voice'];
   };
 
   // Responses API specific options
+  access_programs?: {
+    cyber?: 'standard' | 'daybreak_blue' | 'daybreak_red';
+  };
   instructions?: string;
   max_output_tokens?: number;
   max_tool_calls?: number;
@@ -234,22 +237,13 @@ export type OpenAiCompletionOptions = OpenAiSharedOptions & {
  * Supported Sora video models
  */
 export type OpenAiVideoModel =
-  | 'sora-2'
-  | 'sora-2-2025-10-06'
-  | 'sora-2-2025-12-08'
-  | 'sora-2-pro'
-  | 'sora-2-pro-2025-10-06';
+  'sora-2' | 'sora-2-2025-10-06' | 'sora-2-2025-12-08' | 'sora-2-pro' | 'sora-2-pro-2025-10-06';
 
 /**
  * Supported video sizes (aspect ratios)
  */
 export type OpenAiVideoSize =
-  | '1280x720'
-  | '720x1280'
-  | '1792x1024'
-  | '1024x1792'
-  | '1920x1080'
-  | '1080x1920';
+  '1280x720' | '720x1280' | '1792x1024' | '1024x1792' | '1920x1080' | '1080x1920';
 
 /**
  * Sizes accepted when creating a new Sora video.

@@ -12,10 +12,6 @@ interface PageWrapperProps {
   children: React.ReactNode;
   onNext?: () => void;
   onBack?: () => void;
-  nextLabel?: string;
-  backLabel?: string;
-  nextDisabled?: boolean;
-  backDisabled?: boolean;
   warningMessage?: string;
 }
 
@@ -25,10 +21,6 @@ export default function PageWrapper({
   children,
   onNext,
   onBack,
-  nextLabel = 'Next',
-  backLabel = 'Back',
-  nextDisabled = false,
-  backDisabled = false,
   warningMessage,
 }: PageWrapperProps) {
   const [isMinimized, setIsMinimized] = useState(false);
@@ -88,19 +80,19 @@ export default function PageWrapper({
   }, []);
 
   const nextButton = (
-    <Button onClick={onNext} disabled={nextDisabled} className="px-6 py-2 md:mr-[72px]">
-      {nextLabel}
+    <Button onClick={onNext} disabled={Boolean(warningMessage)} className="px-6 py-2 md:mr-[72px]">
+      Next
       <ChevronRight className="ml-1 size-4" />
     </Button>
   );
 
   return (
-    <div className="flex h-screen w-full flex-col overflow-hidden">
+    <div className="flex h-screen w-full flex-col overflow-hidden bg-card">
       {/* Header */}
       <div
         className={cn(
           'sticky top-0 z-10 border-b border-border backdrop-blur-sm',
-          'bg-background/90 dark:bg-background/90',
+          'bg-card/95',
           'transition-[padding] duration-200 ease-in-out',
           isMinimized ? 'px-6 py-3' : 'p-6',
         )}
@@ -139,9 +131,9 @@ export default function PageWrapper({
         >
           <div>
             {onBack && (
-              <Button variant="outline" onClick={onBack} disabled={backDisabled} className="px-6">
+              <Button variant="outline" onClick={onBack} className="px-6">
                 <ChevronLeft className="mr-1 size-4" />
-                {backLabel}
+                Back
               </Button>
             )}
           </div>
@@ -150,14 +142,7 @@ export default function PageWrapper({
               (warningMessage ? (
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <span
-                      className={cn(
-                        'inline-block',
-                        nextDisabled ? 'cursor-not-allowed' : 'cursor-pointer',
-                      )}
-                    >
-                      {nextButton}
-                    </span>
+                    <span className="inline-block cursor-not-allowed">{nextButton}</span>
                   </TooltipTrigger>
                   <TooltipContent side="top">{warningMessage}</TooltipContent>
                 </Tooltip>

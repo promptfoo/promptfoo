@@ -1,500 +1,281 @@
-import { mockBrowserProperty, mockClipboard, mockObjectUrl } from '@app/tests/browserMocks';
-import { renderWithProviders } from '@app/utils/testutils';
-import { screen } from '@testing-library/dom';
-import { act, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DownloadDialog } from './DownloadMenu';
-import { useTableStore as useResultsViewStore } from './store';
+import { resolveObjectURL } from 'node:buffer';
 
-const createPassingTableRow = () => ({
-  test: { vars: { testVar: 'value2' } },
-  vars: ['value3', 'value4'],
-  outputs: [{ pass: true, text: 'passed output' }],
+import { deferred } from '@app/tests/apiMocks';
+import { mockClipboard } from '@app/tests/browserMocks';
+import { captureDownloads } from '@app/tests/downloads';
+import { renderWithProviders } from '@app/utils/testutils';
+import { act, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import * as yaml from 'js-yaml';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { DownloadDialog } from './DownloadMenu';
+import { useTableStore } from './store';
+import type { EvaluateTable, EvaluateTableOutput } from '@promptfoo/types';
+
+const toast = vi.fn();
+vi.mock('@app/hooks/useToast', () => ({ useToast: () => ({ showToast: toast }) }));
+
+const config = {
+  description: 'Travel agent',
+  redteam: { injectVar: 'query' },
+  tests: [{ description: 'original test' }],
+};
+const passed: EvaluateTableOutput = {
+  id: 'success',
+  text: 'good',
+  pass: true,
+  gradingResult: null,
+  prompt: 'prompt',
+  cost: 0,
+  score: 1,
+  namedScores: {},
+  latencyMs: 0,
+  failureReason: 0,
+  testCase: {},
+};
+const failed: EvaluateTableOutput = {
+  ...passed,
+  id: 'failure',
+  text: 'reason\n---\nbad',
+  pass: false,
+  score: 0,
+  metadata: { redteamFinalPrompt: 'attack' },
+  gradingResult: { score: 0, pass: false, reason: 'reason', comment: 'unsafe' },
+};
+function row(index: number, query: string, ...outputs: EvaluateTableOutput[]) {
+  return { testIdx: index, test: { vars: { query }, metadata: { index } }, vars: [query], outputs };
+}
+function table(...body: EvaluateTable['body']): EvaluateTable {
+  return {
+    head: {
+      vars: ['query'],
+      prompts: [
+        { raw: 'first', label: 'Original', provider: 'a' },
+        { raw: 'follow-up', label: 'Comparison', provider: 'b' },
+      ],
+    },
+    body,
+  };
+}
+// Unfilled provider slots arrive as null after JSON serialization.
+const skipped = null as unknown as EvaluateTableOutput;
+const example = table(row(1, 'one', passed, passed), row(2, 'two', passed, failed));
+const button = (name: string) => screen.getByRole('button', { name });
+const fetchFile = vi.fn<typeof fetch>();
+let files: ReturnType<typeof captureDownloads>;
+
+beforeEach(() => {
+  toast.mockReset();
+  files = captureDownloads();
+  useTableStore.setState(
+    {
+      ...useTableStore.getInitialState(),
+      table: example,
+      config: { ...config, basePath: '/local/project' },
+      evalId: 'eval-17',
+    },
+    true,
+  );
+  fetchFile.mockReset().mockResolvedValue(new Response('result bytes'));
+  vi.spyOn(globalThis, 'fetch').mockImplementation(fetchFile);
 });
 
-// Helper to render DownloadDialog with open state
-function renderDownloadDialog() {
-  const onClose = vi.fn();
-  const result = renderWithProviders(<DownloadDialog open={true} onClose={onClose} />);
-  return { ...result, onClose };
+function renderDialog() {
+  renderWithProviders(<DownloadDialog open onClose={() => {}} />);
 }
 
-// Get a reference to the mock
-const showToastMock = vi.fn();
+async function readDownload(file: string, index = 0) {
+  expect(files).toHaveLength(index + 1);
+  const { link, name, url, blob } = files[index];
+  expect(name).toBe(file);
+  expect(link).not.toBeInTheDocument();
+  expect(resolveObjectURL(url)).toBeUndefined();
+  expect(blob).toBeDefined();
+  return blob!.text();
+}
 
-vi.mock('./store', () => ({
-  useTableStore: vi.fn(),
-  useResultsViewSettingsStore: vi.fn(),
-}));
+it('downloads portable YAML and provides the matching rerun command', async () => {
+  mockClipboard();
+  renderDialog();
+  await userEvent.click(button('Download YAML Config'));
+  const text = await readDownload('eval-17-config.yaml');
+  expect(text).toMatch(
+    /^# yaml-language-server: \$schema=https:\/\/promptfoo.dev\/config-schema.json\n/,
+  );
+  expect(yaml.load(text)).toEqual(config);
+  expect(screen.getByText('Downloaded')).toBeVisible();
+  const copy = screen.getAllByRole('button', { name: 'Copy command' })[0];
+  await userEvent.click(copy);
+  expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+    'promptfoo eval -c eval-17-config.yaml',
+  );
+  vi.mocked(navigator.clipboard.writeText).mockRejectedValueOnce(new Error('Denied'));
+  await userEvent.click(copy);
+  expect(toast).toHaveBeenCalledWith('Failed to copy command', 'error');
+});
 
-vi.mock('../../../hooks/useToast', () => ({
-  useToast: () => ({
-    showToast: showToastMock,
-  }),
-}));
+it('exports only test cases with at least one failed output', async () => {
+  useTableStore.setState({
+    table: table(
+      { ...row(1, 'one'), outputs: [skipped, passed] },
+      { ...row(2, 'two'), outputs: [skipped, failed] },
+    ),
+  });
+  renderDialog();
+  await userEvent.click(button('Download Failed Tests'));
+  expect(yaml.load(await readDownload('eval-17-failed-tests.yaml'))).toEqual({
+    ...config,
+    tests: [{ vars: { query: 'two' }, metadata: { index: 2 } }],
+  });
+});
 
-const { mockDownloadCsvFn, mockDownloadJsonFn } = vi.hoisted(() => ({
-  mockDownloadCsvFn: vi.fn(),
-  mockDownloadJsonFn: vi.fn(),
-}));
+it.each([
+  ['missing table', null],
+  ['missing body', { head: example.head, body: null } as unknown as EvaluateTable],
+  ['empty table', table()],
+  ['skipped and passing', table({ ...row(1, 'one'), outputs: [skipped, passed] })],
+  ['all passing', table(row(1, 'one', passed))],
+] as const)('disables failed-test download for %s', (_name, table) => {
+  useTableStore.setState({ table });
+  renderDialog();
+  expect(button('Download Failed Tests')).toBeDisabled();
+});
 
-vi.mock('../../../utils/api/downloads', () => ({
-  downloadResultsCsv: mockDownloadCsvFn,
-  downloadResultsJson: mockDownloadJsonFn,
-}));
+it('saves the retried JSON while the CSV download is pending, then saves the CSV', async () => {
+  const { promise, resolve: finishCsv } = deferred<Response>();
+  fetchFile
+    .mockReturnValueOnce(promise)
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(Response.json({ answer: 'été' }));
+  renderDialog();
+  const csv = button('Download Results CSV');
+  const json = button('Download Results JSON');
+  await userEvent.click(csv);
+  expect(csv).toHaveTextContent('Downloading...');
+  expect(csv).toBeDisabled();
+  await userEvent.click(json);
+  expect(toast).toHaveBeenCalledWith('Failed to download JSON: offline', 'error');
+  expect(files).toHaveLength(0);
+  expect(json).toBeEnabled();
+  await userEvent.click(json);
+  expect(await readDownload('eval-17.json')).toBe('{"answer":"été"}');
+  expect(toast).toHaveBeenCalledWith('JSON downloaded successfully', 'success');
+  expect(json).toBeEnabled();
+  expect(csv).toBeDisabled();
 
-const { yamlDumpMock } = vi.hoisted(() => ({
-  yamlDumpMock: vi.fn().mockReturnValue('mocked yaml'),
-}));
+  const text = 'answer\r\nété\r\n';
+  await act(async () => finishCsv(new Response(text)));
+  expect(await readDownload('eval-17.csv', 1)).toBe(text);
+  expect(toast).toHaveBeenCalledWith('CSV downloaded successfully', 'success');
+  expect(csv).toBeEnabled();
+  const requests = fetchFile.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET']);
+  expect(requests).toEqual([
+    ['/api/eval/eval-17/table?format=csv', 'GET'],
+    ['/api/eval/eval-17/table?format=json', 'GET'],
+    ['/api/eval/eval-17/table?format=json', 'GET'],
+  ]);
+});
 
-vi.mock('js-yaml', () => ({
-  default: {
-    dump: yamlDumpMock,
-  },
-  dump: yamlDumpMock,
-}));
+it.each([
+  ['CSV', JSON.stringify({ error: 'Invalid filter', message: 'Fallback' }), 'Invalid filter'],
+  ['JSON', JSON.stringify({ message: 'Missing evaluation' }), 'Missing evaluation'],
+  ['CSV', 'Bad gateway', 'Bad gateway'],
+  ['JSON', null, 'HTTP 503: Service Unavailable'],
+])('surfaces the %s download error for body %s', async (format, body, reason) => {
+  const response = new Response(body ?? 'unreadable', {
+    status: 503,
+    statusText: 'Service Unavailable',
+  });
+  if (body === null) {
+    await response.text();
+  }
+  fetchFile.mockResolvedValueOnce(response);
+  renderDialog();
+  await userEvent.click(button('Download Results ' + format));
+  expect(toast).toHaveBeenCalledWith(
+    expect.stringContaining('Failed to download ' + format + ': ' + reason),
+    'error',
+  );
+  expect(files).toHaveLength(0);
+});
 
-describe('DownloadMenu', () => {
-  const mockTable = {
-    head: {
-      vars: ['var1', 'var2'],
-      prompts: [{ provider: 'provider1', label: 'label1' }],
+it('recovers when the browser fails to save a fetched file', async () => {
+  vi.spyOn(URL, 'createObjectURL').mockImplementationOnce(() => {
+    throw new Error('save failed');
+  });
+  renderDialog();
+  const download = button('Download Results CSV');
+  await userEvent.click(download);
+  expect(toast).toHaveBeenCalledWith('Failed to download CSV: save failed', 'error');
+  expect(download).toBeEnabled();
+});
+
+it('rejects a results download without an eval ID before calling the server', async () => {
+  useTableStore.setState({ evalId: null });
+  renderDialog();
+  await userEvent.click(button('Download Results CSV'));
+  expect(fetchFile).not.toHaveBeenCalled();
+  expect(toast).toHaveBeenCalledWith('No evaluation ID', 'error');
+});
+
+it('pairs chosen and rejected answers with prompt identities in the DPO export', async () => {
+  useTableStore.setState({
+    table: table(
+      row(1, 'incomplete', { ...passed, text: undefined as unknown as string }),
+      row(2, 'two', failed, passed),
+      row(3, 'rejected', failed),
+    ),
+  });
+  renderDialog();
+  await userEvent.click(button('DPO JSON'));
+  const data = JSON.parse(await readDownload('eval-17-dpo.json'));
+  const prompts = { providers: ['a', 'b'], prompts: ['Original', 'Comparison'] };
+  expect(data).toEqual([
+    { ...prompts, vars: { query: 'incomplete' }, chosen: [null], rejected: [] },
+    { ...prompts, vars: { query: 'two' }, chosen: ['good'], rejected: ['reason\n---\nbad'] },
+    { ...prompts, vars: { query: 'rejected' }, chosen: [], rejected: ['reason\n---\nbad'] },
+  ]);
+});
+
+it('exports human eval cases with the expected verdict, output text and optional grader fields', async () => {
+  useTableStore.setState({
+    table: table(
+      row(0, 'empty'),
+      row(1, 'one', passed),
+      row(2, 'two', failed),
+      row(3, 'ungraded', { ...passed, text: 'failed output', pass: false, gradingResult: null }),
+    ),
+  });
+  renderDialog();
+  await userEvent.click(button('Human Eval YAML'));
+  expect(yaml.load(await readDownload('eval-17-human-eval-cases.yaml'))).toEqual([
+    {
+      vars: { query: 'one', output: 'good' },
+      metadata: { index: 1 },
+      assert: [{ type: 'javascript', value: 'JSON.parse(output).pass' }],
     },
-    body: [
-      {
-        test: { vars: { testVar: 'value' }, description: 'Test case with description' },
-        vars: ['value1', 'value2'],
-        outputs: [{ pass: false, text: 'failed output' }],
-      },
-      createPassingTableRow(),
-    ],
-  };
-
-  const mockConfig = {
-    someConfig: 'value',
-    redteam: {
-      injectVar: 'prompt',
+    {
+      vars: { query: 'two', output: 'bad', redteamFinalPrompt: 'attack', comment: 'unsafe' },
+      metadata: { index: 2 },
+      assert: [{ type: 'javascript', value: '!JSON.parse(output).pass' }],
     },
-  };
+    {
+      vars: { query: 'ungraded', output: 'failed output' },
+      metadata: { index: 3 },
+      assert: [{ type: 'javascript', value: '!JSON.parse(output).pass' }],
+    },
+  ]);
+});
 
-  const mockEvalId = 'test-eval-id';
-
-  beforeEach(() => {
-    mockClipboard();
-    mockObjectUrl('mocked-blob-url');
-    mockBrowserProperty(global.navigator, 'msSaveOrOpenBlob', vi.fn());
-
-    yamlDumpMock.mockClear();
-    yamlDumpMock.mockReturnValue('mocked yaml');
-
-    mockDownloadCsvFn.mockReset().mockResolvedValue(new Blob(['csv results']));
-    mockDownloadJsonFn.mockReset().mockResolvedValue(new Blob(['json results']));
-
-    vi.mocked(useResultsViewStore).mockReturnValue({
-      table: mockTable,
-      config: mockConfig,
-      evalId: mockEvalId,
-    });
-
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+it('escapes the configured variable for Burp and saves distinct nonempty payloads', async () => {
+  const special = 'A /"\n&';
+  useTableStore.setState({
+    table: table(row(0, special), row(1, ''), row(2, special), row(3, 'B'), {
+      ...row(4, ''),
+      test: { vars: { other: 'excluded' } },
+    }),
   });
-
-  afterEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('renders the dialog with download options', async () => {
-    renderDownloadDialog();
-    expect(screen.getByText('Download YAML Config')).toBeInTheDocument();
-  });
-
-  it('downloads YAML config when clicking the button', async () => {
-    renderDownloadDialog();
-    await userEvent.click(screen.getByText('Download YAML Config'));
-
-    await waitFor(() => {
-      expect(global.URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
-      expect(HTMLAnchorElement.prototype.click).toHaveBeenCalled();
-    });
-  });
-
-  it('leaves the saved base path out of the downloaded YAML config', async () => {
-    vi.mocked(useResultsViewStore).mockReturnValue({
-      table: mockTable,
-      config: { ...mockConfig, basePath: '/home/user/project' },
-      evalId: mockEvalId,
-    });
-
-    renderDownloadDialog();
-    await userEvent.click(screen.getByText('Download YAML Config'));
-
-    await waitFor(() => {
-      expect(yamlDumpMock).toHaveBeenCalledTimes(1);
-    });
-    expect(yamlDumpMock.mock.calls[0][0]).toEqual(mockConfig);
-  });
-
-  it('downloads CSV when clicking the button', async () => {
-    renderDownloadDialog();
-    await userEvent.click(screen.getByText('Download Results CSV'));
-
-    await waitFor(() => {
-      expect(mockDownloadCsvFn).toHaveBeenCalledWith(mockEvalId);
-      expect(vi.mocked(HTMLAnchorElement.prototype.click).mock.contexts[0]).toHaveAttribute(
-        'download',
-        `${mockEvalId}.csv`,
-      );
-      expect(showToastMock).toHaveBeenCalledWith('CSV downloaded successfully', 'success');
-    });
-  });
-
-  it('downloads Table JSON when clicking the button', async () => {
-    renderDownloadDialog();
-    await userEvent.click(screen.getByText('Download Results JSON'));
-
-    await waitFor(() => {
-      expect(mockDownloadJsonFn).toHaveBeenCalledWith(mockEvalId);
-      expect(vi.mocked(HTMLAnchorElement.prototype.click).mock.contexts[0]).toHaveAttribute(
-        'download',
-        `${mockEvalId}.json`,
-      );
-      expect(showToastMock).toHaveBeenCalledWith('JSON downloaded successfully', 'success');
-    });
-  });
-
-  it('shows loading state while CSV download is in progress', async () => {
-    let finish!: (blob: Blob) => void;
-    mockDownloadCsvFn.mockReturnValueOnce(
-      new Promise<Blob>((resolve) => {
-        finish = resolve;
-      }),
-    );
-
-    renderDownloadDialog();
-
-    await userEvent.click(screen.getByRole('button', { name: 'Download Results CSV' }));
-    const csvButton = screen.getByRole('button', { name: 'Downloading...' });
-    expect(csvButton).toBeDisabled();
-    await act(async () => finish(new Blob(['results'])));
-    expect(csvButton).toBeEnabled();
-  });
-
-  it('shows loading state while JSON download is in progress', async () => {
-    let finish!: (blob: Blob) => void;
-    mockDownloadJsonFn.mockReturnValueOnce(
-      new Promise<Blob>((resolve) => {
-        finish = resolve;
-      }),
-    );
-
-    renderDownloadDialog();
-
-    await userEvent.click(screen.getByRole('button', { name: 'Download Results JSON' }));
-    const jsonButton = screen.getByRole('button', { name: 'Downloading...' });
-    expect(jsonButton).toBeDisabled();
-    await act(async () => finish(new Blob(['results'])));
-    expect(jsonButton).toBeEnabled();
-  });
-
-  it.each(['CSV', 'JSON'])('recovers after a failed %s download', async (format) => {
-    (format === 'CSV' ? mockDownloadCsvFn : mockDownloadJsonFn).mockRejectedValueOnce(
-      new Error('download failed'),
-    );
-    renderDownloadDialog();
-    const button = screen.getByRole('button', { name: `Download Results ${format}` });
-    await userEvent.click(button);
-    expect(showToastMock).toHaveBeenCalledWith(
-      `Failed to download ${format}: download failed`,
-      'error',
-    );
-    expect(button).toBeEnabled();
-    expect(global.URL.createObjectURL).not.toHaveBeenCalled();
-  });
-
-  it('clears loading when saving the downloaded blob throws', async () => {
-    vi.mocked(global.URL.createObjectURL).mockImplementationOnce(() => {
-      throw new Error('save failed');
-    });
-    renderDownloadDialog();
-    const button = screen.getByRole('button', { name: 'Download Results CSV' });
-    await userEvent.click(button);
-    expect(showToastMock).toHaveBeenCalledWith('Failed to download CSV: save failed', 'error');
-    expect(button).toBeEnabled();
-    expect(global.URL.revokeObjectURL).not.toHaveBeenCalled();
-  });
-
-  it('downloads DPO JSON when clicking the button', async () => {
-    renderDownloadDialog();
-    await userEvent.click(screen.getByText('DPO JSON'));
-
-    await waitFor(() => {
-      expect(global.URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
-      expect(HTMLAnchorElement.prototype.click).toHaveBeenCalled();
-    });
-  });
-
-  it('downloads Human Eval Test YAML when clicking the button', async () => {
-    renderDownloadDialog();
-    await userEvent.click(screen.getByText('Human Eval YAML'));
-
-    await waitFor(() => {
-      expect(global.URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
-      expect(HTMLAnchorElement.prototype.click).toHaveBeenCalled();
-    });
-  });
-
-  it('handles malformed output structures in DPO JSON export without crashing', async () => {
-    vi.mocked(useResultsViewStore).mockReturnValue({
-      table: {
-        ...mockTable,
-        body: [
-          {
-            test: { vars: { testVar: 'value' } },
-            vars: ['value1', 'value2'],
-            outputs: [{ pass: true }],
-          },
-          {
-            test: { vars: { testVar: 'value2' } },
-            vars: ['value3', 'value4'],
-            outputs: [{ pass: false, text: 'passed output' }],
-          },
-        ],
-      },
-      config: mockConfig,
-      evalId: mockEvalId,
-    });
-
-    renderDownloadDialog();
-    await userEvent.click(screen.getByText('DPO JSON'));
-
-    await waitFor(() => {
-      expect(global.URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
-    });
-  });
-
-  it('shows a toast when evalId is not available', async () => {
-    vi.mocked(useResultsViewStore).mockReturnValue({
-      table: mockTable,
-      config: mockConfig,
-      evalId: null,
-    });
-
-    // Clear any previous calls to the mock
-    showToastMock.mockClear();
-
-    renderDownloadDialog();
-    await userEvent.click(screen.getByText('Download Results CSV'));
-
-    expect(showToastMock).toHaveBeenCalledWith('No evaluation ID', 'error');
-  });
-
-  it('handles null gradingResult in downloadHumanEvalTestCases without crashing', async () => {
-    vi.mocked(useResultsViewStore).mockReturnValue({
-      table: {
-        ...mockTable,
-        body: [
-          {
-            test: { vars: { testVar: 'value' } },
-            vars: ['value1', 'value2'],
-            outputs: [{ pass: false, text: 'failed output', gradingResult: null }],
-          },
-          createPassingTableRow(),
-        ],
-      },
-      config: mockConfig,
-      evalId: mockEvalId,
-    });
-
-    renderDownloadDialog();
-    await userEvent.click(screen.getByText('Human Eval YAML'));
-
-    await waitFor(() => {
-      expect(global.URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
-    });
-  });
-
-  it('handles deeply nested null properties in outputs without crashing', () => {
-    vi.mocked(useResultsViewStore).mockReturnValue({
-      table: {
-        ...mockTable,
-        body: [
-          {
-            test: { vars: { testVar: 'value' } },
-            vars: ['value1', 'value2'],
-            outputs: [{ pass: false, text: 'failed output', gradingResult: { scores: null } }],
-          },
-          createPassingTableRow(),
-        ],
-      },
-      config: mockConfig,
-      evalId: mockEvalId,
-    });
-
-    expect(() => {
-      renderDownloadDialog();
-    }).not.toThrow();
-  });
-
-  it('downloads Burp Suite Payloads when clicking the button', async () => {
-    renderDownloadDialog();
-    await userEvent.click(screen.getByText('Burp Payloads'));
-
-    await waitFor(() => {
-      expect(global.URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
-      expect(HTMLAnchorElement.prototype.click).toHaveBeenCalled();
-    });
-  });
-
-  it('properly categorizes download options into sections', async () => {
-    renderDownloadDialog();
-
-    // Check the category headings
-    expect(screen.getByText('Configuration Files')).toBeInTheDocument();
-    expect(screen.getByText('Export Results')).toBeInTheDocument();
-    expect(screen.getByText('Advanced Exports')).toBeInTheDocument();
-  });
-
-  it('displays the "Downloaded" indicator in CommandBlock after downloading YAML config', async () => {
-    renderDownloadDialog();
-    await userEvent.click(screen.getByText('Download YAML Config'));
-
-    await waitFor(() => {
-      // Check for the "Downloaded" text which appears after download
-      expect(screen.getByText('Downloaded')).toBeVisible();
-    });
-  });
-
-  it('stacks command copy controls on narrow screens', () => {
-    renderDownloadDialog();
-
-    const copyButton = screen.getAllByLabelText('Copy command')[0];
-    expect(copyButton.parentElement).toHaveClass(
-      'flex-col',
-      'items-stretch',
-      'sm:flex-row',
-      'sm:items-center',
-    );
-    expect(copyButton).toHaveClass('self-end', 'sm:self-auto');
-  });
-
-  it('shows an error toast when clipboard API fails', async () => {
-    vi.mocked(navigator.clipboard.writeText).mockImplementationOnce(() =>
-      Promise.reject(new Error('Clipboard write failed')),
-    );
-
-    renderDownloadDialog();
-
-    const copyButton = screen.getAllByLabelText('Copy command')[0];
-    await userEvent.click(copyButton);
-
-    await waitFor(() => {
-      expect(showToastMock).toHaveBeenCalledWith('Failed to copy command', 'error');
-    });
-  });
-
-  describe('Failed Tests Config Button disabled state', () => {
-    it('disables the button when table is null', async () => {
-      vi.mocked(useResultsViewStore).mockReturnValue({
-        table: null,
-        config: mockConfig,
-        evalId: mockEvalId,
-      });
-
-      renderDownloadDialog();
-
-      const button = screen.getByRole('button', { name: /Download Failed Tests/i });
-      expect(button).toBeDisabled();
-    });
-
-    it('disables the button when table.body is null', async () => {
-      vi.mocked(useResultsViewStore).mockReturnValue({
-        table: {
-          head: mockTable.head,
-          body: null as any,
-        },
-        config: mockConfig,
-        evalId: mockEvalId,
-      });
-
-      renderDownloadDialog();
-
-      const button = screen.getByRole('button', { name: /Download Failed Tests/i });
-      expect(button).toBeDisabled();
-    });
-
-    it('disables the button when table.body is undefined', async () => {
-      vi.mocked(useResultsViewStore).mockReturnValue({
-        table: {
-          head: mockTable.head,
-          body: undefined as any,
-        },
-        config: mockConfig,
-        evalId: mockEvalId,
-      });
-
-      renderDownloadDialog();
-
-      const button = screen.getByRole('button', { name: /Download Failed Tests/i });
-      expect(button).toBeDisabled();
-    });
-
-    it('disables the button when all tests pass', async () => {
-      vi.mocked(useResultsViewStore).mockReturnValue({
-        table: {
-          ...mockTable,
-          body: [
-            {
-              test: { vars: { testVar: 'value' } },
-              vars: ['value1', 'value2'],
-              outputs: [{ pass: true, text: 'passed output' }],
-            },
-            {
-              test: { vars: { testVar: 'value2' } },
-              vars: ['value3', 'value4'],
-              outputs: [{ pass: true, text: 'another passed output' }],
-            },
-          ],
-        },
-        config: mockConfig,
-        evalId: mockEvalId,
-      });
-
-      renderDownloadDialog();
-
-      const button = screen.getByRole('button', { name: /Download Failed Tests/i });
-      expect(button).toBeDisabled();
-    });
-
-    it('enables the button when there are failed tests', async () => {
-      // Using the default mockTable which has failed tests
-      vi.mocked(useResultsViewStore).mockReturnValue({
-        table: mockTable,
-        config: mockConfig,
-        evalId: mockEvalId,
-      });
-
-      renderDownloadDialog();
-
-      const button = screen.getByRole('button', { name: /Download Failed Tests/i });
-      expect(button).not.toBeDisabled();
-    });
-
-    it('handles edge case with empty body array', async () => {
-      vi.mocked(useResultsViewStore).mockReturnValue({
-        table: {
-          ...mockTable,
-          body: [],
-        },
-        config: mockConfig,
-        evalId: mockEvalId,
-      });
-
-      renderDownloadDialog();
-
-      const button = screen.getByRole('button', { name: /Download Failed Tests/i });
-      // Empty body means no tests, so should be disabled
-      expect(button).toBeDisabled();
-    });
-  });
+  renderDialog();
+  await userEvent.click(button('Burp Payloads'));
+  expect(await readDownload('eval-17-burp-payloads.burp')).toBe('A%20%2F%5C%22%5Cn%26\nB');
 });
