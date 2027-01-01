@@ -205,7 +205,8 @@ export class ElevenLabsAlignmentProvider
     const srtContent = this.formatAsSRT(response);
     const convertedLines = srtContent
       .split('\n')
-      .filter((line) => !/^\s*\d+\s*$/.test(line))
+      // Only the line above a timestamp is a cue index; other digit-only lines are spoken numbers.
+      .filter((_line, i, lines) => !lines[i + 1]?.includes('-->'))
       .map((line) => (line.includes('-->') ? line.replace(/,/g, '.') : line));
 
     vttLines.push(...convertedLines);

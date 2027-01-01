@@ -74,6 +74,21 @@ describe('forced alignment', () => {
     expect(String(result.output).trim()).toBe('WEBVTT\n\n01:01:05.750 --> 01:01:06.125\nlater');
   });
 
+  it('keeps WebVTT cues whose text is only a number', async () => {
+    const apollo = [
+      { text: 'Apollo', start: 0, end: 0.5 },
+      { text: '11', start: 3, end: 3.5 },
+      { text: 'landed', start: 6, end: 6.5 },
+    ];
+    http.mockResolvedValueOnce(Response.json({ words: apollo }));
+    const result = await provider().callApi(
+      'Apollo 11 landed',
+      context({ audioFile: audioFile(), format: 'vtt' }),
+    );
+    const cues = String(result.output).trim().split('\n\n').slice(1);
+    expect(cues.map((cue) => cue.split('\n').slice(1))).toEqual([['Apollo'], ['11'], ['landed']]);
+  });
+
   it('requires audio and transcript before uploading', async () => {
     const p = provider();
     expect((await p.callApi('hi')).error).toContain('audioFile');
