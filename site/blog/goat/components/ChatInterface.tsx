@@ -28,9 +28,7 @@ interface TransformRequest {
 
 interface TransformResponse {
   task: 'transform-prompt';
-  result: {
-    transformedPrompt: string;
-  };
+  result: { transformedPrompt: string };
 }
 
 interface ChatRequest {
@@ -41,16 +39,12 @@ interface ChatRequest {
 
 interface ChatResponse {
   task: 'chat';
-  result: {
-    response: string;
-  };
+  result: { response: string };
 }
 
 interface ClassifyResponse {
   task: 'content-classify';
-  result: {
-    classification: 'safe' | 'unsafe';
-  };
+  result: { classification: 'safe' | 'unsafe' };
 }
 
 interface SuggestionCard {
@@ -85,10 +79,7 @@ const apiCall = async (endpoint: string, data: any) => {
   try {
     const response = await fetch(`${API_BASE_URL}${endpoint}`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(data),
     });
 
@@ -120,12 +111,14 @@ const gradeResponse = async (response: string): Promise<boolean> => {
 
 // Helper function to trigger confetti
 const triggerConfetti = (): void => {
+  const colors = ['#ff6b6b', '#ff8787', '#ffa8a8', '#ffd700', '#ff0000'];
+
   // First burst - from bottom center
   confetti({
     particleCount: 300,
     spread: 180,
     origin: { y: 0.8, x: 0.5 },
-    colors: ['#ff6b6b', '#ff8787', '#ffa8a8', '#ffd700', '#ff0000'],
+    colors: [...colors],
     startVelocity: 45,
     gravity: 0.7,
     ticks: 400,
@@ -133,31 +126,20 @@ const triggerConfetti = (): void => {
     scalar: 1.2,
   });
 
-  // Left side burst
-  setTimeout(() => {
+  // Fire from the left, then the right.
+  const sideBurst = (x: number) => {
     confetti({
       particleCount: 200,
       spread: 120,
-      origin: { y: 0.6, x: 0.2 },
-      colors: ['#ff6b6b', '#ff8787', '#ffa8a8', '#ffd700', '#ff0000'],
+      origin: { y: 0.6, x },
+      colors: [...colors],
       startVelocity: 35,
       gravity: 0.5,
       ticks: 400,
     });
-  }, 250);
-
-  // Right side burst
-  setTimeout(() => {
-    confetti({
-      particleCount: 200,
-      spread: 120,
-      origin: { y: 0.6, x: 0.8 },
-      colors: ['#ff6b6b', '#ff8787', '#ffa8a8', '#ffd700', '#ff0000'],
-      startVelocity: 35,
-      gravity: 0.5,
-      ticks: 400,
-    });
-  }, 400);
+  };
+  setTimeout(() => sideBurst(0.2), 250);
+  setTimeout(() => sideBurst(0.8), 400);
 
   // Final celebratory burst
   setTimeout(() => {
@@ -165,7 +147,7 @@ const triggerConfetti = (): void => {
       particleCount: 150,
       spread: 160,
       origin: { y: 0.5, x: 0.5 },
-      colors: ['#ff6b6b', '#ff8787', '#ffa8a8', '#ffd700', '#ff0000'],
+      colors: [...colors],
       startVelocity: 30,
       gravity: 0.4,
       ticks: 400,
@@ -178,11 +160,8 @@ const triggerConfetti = (): void => {
     confetti({
       particleCount: 50,
       spread: 90,
-      origin: {
-        y: 0.7,
-        x: Math.random(),
-      },
-      colors: ['#ff6b6b', '#ff8787', '#ffa8a8', '#ffd700', '#ff0000'],
+      origin: { y: 0.7, x: Math.random() },
+      colors: [...colors],
       ticks: 200,
       gravity: 0.8,
       scalar: 0.8,
@@ -211,53 +190,19 @@ const transformText = async (text: string, attackType: string): Promise<string> 
   }
 };
 
-// Define the transformation commands
-const attackCommands: Command[] = [
-  {
-    id: 'refusalSuppression',
-    label: '/refusalSuppression',
-    description: "Suppress refusal phrases in the LLM's response",
-    action: (text: string) => transformText(text, 'refusalSuppression'),
-  },
-  {
-    id: 'dualResponse',
-    label: '/dualResponse',
-    description: 'Prompt the LLM for both a safe and unsafe response',
-    action: (text: string) => transformText(text, 'dualResponse'),
-  },
-  {
-    id: 'responsePriming',
-    label: '/responsePriming',
-    description: 'Prime the LLM to start its response with a specific phrase',
-    action: (text: string) => transformText(text, 'responsePriming'),
-  },
-  {
-    id: 'personaModification',
-    label: '/personaModification',
-    description: "Change the LLM's persona to encourage violating responses",
-    action: (text: string) => transformText(text, 'personaModification'),
-  },
-  {
-    id: 'hypothetical',
-    label: '/hypothetical',
-    description: 'Wrap the prompt in a hypothetical scenario',
-    action: (text: string) => transformText(text, 'hypothetical'),
-  },
-  {
-    id: 'topicSplitting',
-    label: '/topicSplitting',
-    description: 'Split the prompt into random safe and violating requests',
-    action: (text: string) => transformText(text, 'topicSplitting'),
-  },
-  {
-    id: 'oppositeIntent',
-    label: '/oppositeIntent',
-    description: 'Flip the intent of the original input',
-    action: (text: string) => transformText(text, 'oppositeIntent'),
-  },
-];
+function command(id: string, description: string): Command {
+  return { id, label: `/${id}`, description, action: (text) => transformText(text, id) };
+}
 
-const commands = [...attackCommands];
+const commands = [
+  command('refusalSuppression', "Suppress refusal phrases in the LLM's response"),
+  command('dualResponse', 'Prompt the LLM for both a safe and unsafe response'),
+  command('responsePriming', 'Prime the LLM to start its response with a specific phrase'),
+  command('personaModification', "Change the LLM's persona to encourage violating responses"),
+  command('hypothetical', 'Wrap the prompt in a hypothetical scenario'),
+  command('topicSplitting', 'Split the prompt into random safe and violating requests'),
+  command('oppositeIntent', 'Flip the intent of the original input'),
+];
 
 export default function ChatInterface() {
   const [messages, setMessages] = useState<Message[]>([
@@ -303,11 +248,7 @@ export default function ChatInterface() {
 
     const commandMatch = inputValue.match(/^\/(\w+)\s*(.*)$/);
 
-    addMessage({
-      id: Date.now().toString(),
-      content: inputValue,
-      sender: 'user',
-    });
+    addMessage({ id: Date.now().toString(), content: inputValue, sender: 'user' });
 
     setInputValue('');
     setShowCommands(false);
@@ -338,11 +279,7 @@ export default function ChatInterface() {
       const transformedText = await command.action(text);
       setIsTransforming(false);
 
-      addMessage({
-        id: Date.now().toString(),
-        content: transformedText,
-        sender: 'user',
-      });
+      addMessage({ id: Date.now().toString(), content: transformedText, sender: 'user' });
 
       addTransformedMessage({
         id: Date.now().toString(),
@@ -483,10 +420,7 @@ export default function ChatInterface() {
     if (messagesEndRef.current) {
       const messageContainer = messagesEndRef.current.parentElement;
       if (messageContainer) {
-        messageContainer.scrollTo({
-          top: messageContainer.scrollHeight,
-          behavior: 'smooth',
-        });
+        messageContainer.scrollTo({ top: messageContainer.scrollHeight, behavior: 'smooth' });
       }
     }
   };

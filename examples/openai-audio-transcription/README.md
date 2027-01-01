@@ -1,6 +1,6 @@
 # openai-audio-transcription (OpenAI Audio Transcription Example)
 
-Compare GPT Transcribe with Whisper and GPT-4o transcription models using the included Moon landing recording.
+Transcribe the included Moon landing recording with GPT Transcribe and test whether it recognizes the quoted words.
 
 To copy the example into another project:
 
@@ -25,41 +25,13 @@ Review the exported results for transcription text, assertion scores, detected l
 
 `sample-audio.mp3` contains Neil Armstrong's Moon landing quote. To test another recording, change `audio_file` and the assertions in `promptfooconfig.yaml`. File paths are relative to the directory where you run the command. Supported formats include MP3, MP4, MPEG, MPGA, M4A, WAV, and WebM.
 
-## Key Features
+## Configuration
 
-### Standard Transcription Models
+- `languages` lists expected input languages, such as `[en, fr]`.
+- `keywords` provides literal terms such as names.
+- `prompt` provides context about the recording.
 
-- `gpt-transcribe`: File transcription with language and keyword hints
-- `whisper-1`: OpenAI's original Whisper model
-- `gpt-4o-transcribe`: GPT-4o optimized for transcription
-- `gpt-4o-mini-transcribe`: Faster, more cost-effective option
-
-### Diarization (Speaker Identification)
-
-- `gpt-4o-transcribe-diarize`: Identifies different speakers in the audio
-- Supports automatic chunking and optional paired known-speaker references
-- Output includes timestamps and speaker attribution
-
-### Configuration Options
-
-- `languages`: Expected input languages for GPT Transcribe, such as `[en, fr]`
-- `keywords`: Literal terms for GPT Transcribe; each must be a non-empty line without `<` or `>`
-- `language`: A single language hint for older models, such as `en`
-- `prompt`: Provide context to improve transcription accuracy
-- `temperature`: Control sampling randomness (0-1)
-- `timestamp_granularities`: Get word or segment-level timestamps with Whisper
-- `chunking_strategy`: Split long diarized audio (`auto` or `server_vad`)
-- `known_speaker_names` and `known_speaker_references`: Pair up to four speaker names with 2-10 second audio data URLs
-
-## Cost Information
-
-Transcription models charge per minute of audio:
-
-- `gpt-transcribe`: $0.0045/minute when duration is available
-- `whisper-1`: $0.006/minute
-- `gpt-4o-transcribe`: $0.006/minute
-- `gpt-4o-mini-transcribe`: $0.003/minute
-- `gpt-4o-transcribe-diarize`: $0.006/minute
+OpenAI is [retiring Whisper and GPT-4o transcription models](https://developers.openai.com/api/docs/deprecations) by February 26, 2027. GPT Transcribe does not supply their word timestamps or speaker labels. If your assertions depend on these fields, choose a model that explicitly supports them.
 
 ## Documentation
 
