@@ -2,6 +2,7 @@ import { realpath } from 'node:fs/promises';
 
 import { LRUCache } from 'lru-cache';
 import {
+  getAssertionBaseType,
   hasTraceAwareAssertions,
   resolveCodingAgentValues,
   runAssertions,
@@ -49,6 +50,7 @@ import { getActiveTraceparent } from '../tracing/spanRoles';
 import { withGraderSpan, withTestCaseSpan, withTracedProviderCall } from '../tracing/targetTracer';
 import { fetchTraceContext } from '../tracing/traceContext';
 import {
+  type AssertionOrSet,
   type AtomicTestCase,
   type EvaluateResult,
   type GradingResult,
@@ -782,6 +784,15 @@ async function collectExternalTraceAfterProviderCall({
   }
 }
 
+function assertionNeedsLogProbs(assertion: AssertionOrSet): boolean {
+  if (assertion.type === 'assert-set') {
+    return assertion.assert.some(assertionNeedsLogProbs);
+  }
+
+  const type = getAssertionBaseType(assertion);
+  return type === 'perplexity' || type === 'perplexity-score';
+}
+
 async function callActiveProvider({
   abortSignal,
   pauseSignal,
@@ -837,6 +848,7 @@ async function callActiveProvider({
   if (evaluationPersisted !== undefined) {
     callApiContext.evaluationPersisted = evaluationPersisted;
   }
+  const includeLogProbs = test.assert?.some(assertionNeedsLogProbs);
   const work: CompletedRunWork = completedWork ?? { attemptTargetStart: 0, targets: [] };
   const completedTargets = work.targets;
   const callApi = (onResponseHeaders?: CallApiOptionsParams['onResponseHeaders']) => {
@@ -848,7 +860,13 @@ async function callActiveProvider({
     }
     work.response = undefined;
     const callApiOptions =
-      abortSignal || onResponseHeaders ? { abortSignal, onResponseHeaders } : undefined;
+      abortSignal || onResponseHeaders || includeLogProbs
+        ? {
+            abortSignal,
+            onResponseHeaders,
+            ...(includeLogProbs && { includeLogProbs }),
+          }
+        : undefined;
     const invoke = () =>
       providerRegistry.withProvider(
         cleanupOwner,
