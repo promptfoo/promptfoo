@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Compare frontier chat models via RunAIAPI OpenAI-compatible gateway
+description: Compare Claude and DeepSeek through RunAIAPI
 
 prompts:
   - 'Answer concisely in one sentence: {{question}}'

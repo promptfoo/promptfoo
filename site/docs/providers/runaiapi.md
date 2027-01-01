@@ -7,7 +7,7 @@ description: Configure RunAIAPI chat and coding models in Promptfoo using the Op
 
 # RunAIAPI
 
-[RunAIAPI](https://runaiapi.com) is a pay-as-you-go unified AI API gateway serving 26 chat and coding models (Claude, GPT/Codex, Gemini, DeepSeek, Kimi, Qwen, GLM, and Grok) alongside 21 image, video, and TTS models through an [OpenAI-compatible API](https://runaiapi.com/docs). Use Promptfoo's [OpenAI provider](/docs/providers/openai/) with RunAIAPI's endpoint and API key.
+Use the [OpenAI provider](/docs/providers/openai/) with [RunAIAPI](https://runaiapi.com/docs) to compare chat models using a single gateway key.
 
 RunAIAPI documents its data handling in its [privacy policy](https://runaiapi.com/privacy) and [terms of service](https://runaiapi.com/terms).
 
@@ -42,8 +42,8 @@ providers:
 
 `apiBaseUrl` routes requests to RunAIAPI's `/api/v1/chat/completions` endpoint. `apiKeyEnvar` binds strictly to `RUNAIAPI_API_KEY` without falling back to the default OpenAI key environment variable, and setting an empty `OpenAI-Organization` header prevents any inherited organization header from being forwarded.
 
+Claude uses `max_tokens`. For GPT-5.4, set `max_completion_tokens` to cap output, including reasoning tokens.
+
 ## Model Discovery & Pricing
 
-- Query `GET https://runaiapi.com/api/v1/models` with your Bearer token to list active models.
-- Fetch the keyless public catalog and live per-token rates from [`https://runaiapi.com/pricing.json`](https://runaiapi.com/pricing.json) or inspect them on the [RunAIAPI pricing page](https://runaiapi.com/pricing).
-- New accounts include `$0.20` welcome credit for testing, with prepaid pay-as-you-go top-ups starting at `$5` and no monthly subscription.
+See the [model list and rates](https://runaiapi.com/docs) before running an eval. The [provider-runaiapi example](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-runaiapi) compares Claude and DeepSeek.
