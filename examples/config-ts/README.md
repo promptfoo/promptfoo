@@ -15,7 +15,7 @@ This example demonstrates TypeScript configuration for promptfoo, including:
 
 ## Prerequisites
 
-- Node.js >=22.22.0 (Node.js 24 LTS recommended)
+- A [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support)
 - TypeScript loader (`tsx` recommended)
 
 Install dependencies:
@@ -55,7 +55,7 @@ promptfoo view
 Demonstrates:
 
 - Type-safe configuration using the `UnifiedConfig` type
-- Simple provider configuration with GPT-5 Mini
+- Simple provider configuration with GPT-5.5
 - Basic translation examples
 
 ### 2. Dynamic Schema Generation (`promptfooconfig-with-schema.ts`)

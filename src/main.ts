@@ -18,6 +18,7 @@ import { listCommand } from './commands/list';
 import { logsCommand } from './commands/logs';
 import { mcpCommand } from './commands/mcp/index';
 import { modelScanCommand } from './commands/modelScan';
+import { onlineCommand } from './commands/online/index';
 import { optimizeCommand } from './commands/optimize';
 import { initCommand as redteamInitCommand } from './commands/redteam/init';
 import { redteamReportCommand } from './commands/redteam/report';
@@ -69,20 +70,7 @@ async function main() {
     : await loadDefaultConfig();
 
   const program = new Command('promptfoo');
-  program
-    .version(VERSION)
-    .showHelpAfterError()
-    .showSuggestionAfterError()
-    .on('option:*', function (this: Command) {
-      const unknownArgs = this.args.filter((arg) => arg.startsWith('-'));
-      if (unknownArgs.length > 0) {
-        logger.error(`Invalid option(s): ${unknownArgs.join(', ')}`);
-      } else {
-        logger.error('Invalid option(s)');
-      }
-      program.help();
-      process.exitCode = 1;
-    });
+  program.version(VERSION).showHelpAfterError().showSuggestionAfterError();
 
   // Main commands
   const evalCmd = evalCommand(program, defaultConfig, defaultConfigPath);
@@ -107,6 +95,7 @@ async function main() {
   listCommand(program);
   logsCommand(program);
   modelScanCommand(program);
+  onlineCommand(program);
   optimizeCommand(program, defaultConfig, defaultConfigPath);
   setupRetryCommand(program);
   validateCommand(program, defaultConfig, defaultConfigPath);

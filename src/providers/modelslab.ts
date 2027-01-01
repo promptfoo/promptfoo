@@ -13,10 +13,11 @@
 import { isBlobStorageEnabled } from '../blobs/extractor';
 import { type BlobRef, storeBlob } from '../blobs/index';
 import { fetchWithCache } from '../cache';
-import { getEnvString } from '../envars';
+import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { fetchWithProxy } from '../util/fetch/index';
 import { ellipsize } from '../util/text';
+import { formatImageOutput } from './mediaOutput';
 import { getRequestTimeoutMs } from './shared';
 
 import type { EnvOverrides } from '../types/env';
@@ -69,9 +70,7 @@ interface ModelsLabErrorResponse {
 }
 
 type ModelsLabResponse =
-  | ModelsLabSuccessResponse
-  | ModelsLabProcessingResponse
-  | ModelsLabErrorResponse;
+  ModelsLabSuccessResponse | ModelsLabProcessingResponse | ModelsLabErrorResponse;
 
 export class ModelsLabImageProvider implements ApiProvider {
   modelName: string;
@@ -84,7 +83,10 @@ export class ModelsLabImageProvider implements ApiProvider {
   ) {
     const { config, id, env } = options;
     this.modelName = modelName;
-    this.apiKey = config?.apiKey || env?.MODELSLAB_API_KEY || getEnvString('MODELSLAB_API_KEY');
+    this.apiKey =
+      config?.apiKey ||
+      getProviderEnvString(env, 'MODELSLAB_API_KEY') ||
+      getEnvString('MODELSLAB_API_KEY');
     const { apiKey: _apiKey, ...restConfig } = config ?? {};
     this.config = restConfig;
     this.id = id ? () => id : this.id;
@@ -176,12 +178,8 @@ export class ModelsLabImageProvider implements ApiProvider {
         }
         const imageUrl = data.output[0];
         const { url: resolvedUrl, blobRef } = await this.maybeDownloadToBlob(imageUrl, context);
-        const sanitizedPrompt = prompt
-          .replace(/\r?\n|\r/g, ' ')
-          .replace(/\[/g, '(')
-          .replace(/\]/g, ')');
         return {
-          output: `![${ellipsize(sanitizedPrompt, 50)}](${resolvedUrl})`,
+          output: formatImageOutput(prompt, resolvedUrl),
           cached,
           ...(blobRef && {
             metadata: { blobRef, blobHash: blobRef.hash },

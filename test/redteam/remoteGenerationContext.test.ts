@@ -3,7 +3,10 @@ import {
   remoteGenerationContextPayload,
   resolveRedteamGenerationContext,
 } from '../../src/redteam/remoteGenerationContext';
-import { getRedteamGenerationContextFromProviders } from '../../src/redteam/remoteGenerationContextFromProviders';
+import {
+  getCloudTargetIdFromProviders,
+  getRedteamGenerationContextFromProviders,
+} from '../../src/redteam/remoteGenerationContextFromProviders';
 
 describe('remoteGenerationContext', () => {
   it('builds a task payload from a cloud target id', () => {
@@ -14,53 +17,28 @@ describe('remoteGenerationContext', () => {
     expect(remoteGenerationContextPayload()).toEqual({});
   });
 
-  it('extracts provider target ids and cloud target id from direct cloud providers', () => {
-    const providerTargetIds = ['openai:gpt-4o-mini', 'promptfoo://provider/cloud-target-123'];
-    const context = getRedteamGenerationContextFromProviders(providerTargetIds, providerTargetIds);
+  it('extracts the cloud ID after an unrelated local provider', () => {
+    expect(getCloudTargetIdFromProviders(['echo', 'promptfoo://provider/cloud'])).toBe('cloud');
+  });
 
-    expect(context).toEqual({
-      providerTargetIds: ['openai:gpt-4o-mini', 'promptfoo://provider/cloud-target-123'],
-      cloudTargetId: 'cloud-target-123',
+  it('uses a linked local provider for task scope and retains the complete retry list', () => {
+    const providers = [
+      { id: 'file://local.ts', config: { linkedTargetId: 'promptfoo://provider/linked' } },
+      'promptfoo://provider/other',
+    ];
+    const ids = ['file://local.ts', 'promptfoo://provider/other'];
+    expect(getRedteamGenerationContextFromProviders(providers, ids)).toEqual({
+      providerTargetIds: ids,
+      cloudTargetId: 'linked',
     });
   });
 
-  it('extracts cloud target id from linked target provider config', () => {
-    const context = getRedteamGenerationContextFromProviders(
-      [
-        {
-          id: 'file://local-provider.ts',
-          config: {
-            linkedTargetId: 'promptfoo://provider/linked-target-123',
-          },
-        },
-      ],
-      ['file://local-provider.ts'],
-    );
-
-    expect(context).toEqual({
-      providerTargetIds: ['file://local-provider.ts'],
-      cloudTargetId: 'linked-target-123',
-    });
-  });
-
-  it('extracts cloud target id from mapped provider config values', () => {
-    const context = getRedteamGenerationContextFromProviders(
-      [
-        {
-          'openai:gpt-4o-mini': {
-            config: {
-              linkedTargetId: 'promptfoo://provider/mapped-linked-target',
-            },
-          },
-        },
-      ],
-      ['openai:gpt-4o-mini'],
-    );
-
-    expect(context).toEqual({
-      providerTargetIds: ['openai:gpt-4o-mini'],
-      cloudTargetId: 'mapped-linked-target',
-    });
+  it('finds a linked cloud ID inside a provider map', () => {
+    expect(
+      getCloudTargetIdFromProviders([
+        { 'openai:local': { config: { linkedTargetId: 'promptfoo://provider/mapped' } } },
+      ]),
+    ).toBe('mapped');
   });
 
   it('preserves explicit context over legacy fields', () => {

@@ -1,136 +1,142 @@
-import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
+import childProcess from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { runPython } from '../../src/python/pythonUtils';
-import type { PythonShell } from 'python-shell';
+import { createTempDir, removeTempDir } from '../util/utils';
 
-const observed = vi.hoisted(() => ({
-  children: [] as { shell: PythonShell; closed: Promise<void> }[],
-}));
+const script = `import time
+from pathlib import Path
 
-// Keep the installed constructor, script wrapper, child, streams and result files real.
-// This transparent subclass records actual close events for the fixture's cleanup oracle.
-vi.mock('python-shell', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('python-shell')>();
-  return {
-    ...actual,
-    PythonShell: class extends actual.PythonShell {
-      constructor(...args: ConstructorParameters<typeof actual.PythonShell>) {
-        super(...args);
-        const closed = new Promise<void>((resolve) =>
-          this.childProcess.once('close', () => resolve()),
-        );
-        observed.children.push({ shell: this, closed });
-      }
-    },
+def hold(marker, release, value):
+    Path(marker).touch()
+    deadline = time.monotonic() + 60
+    while not Path(release).exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return {"output": value}
+
+def fail():
+    raise ValueError("independent loader failure")
+`;
+
+// Record the actual subprocess events for Windows startup diagnostics (#11784).
+function observe(child: childProcess.ChildProcess, start: number) {
+  const elapsed = () => Date.now() - start;
+  const lifecycle: Record<string, number> = {
+    constructedAtMs: elapsed(),
+    stdoutBytes: 0,
+    stderrBytes: 0,
   };
-});
-
-vi.mock('../../src/logger', () => ({
-  default: { debug: vi.fn(), error: vi.fn(), warn: vi.fn(), info: vi.fn() },
-}));
-
-describe('runPython real invocation cancellation', () => {
-  beforeEach(() => {
-    observed.children.length = 0;
-    vi.clearAllMocks();
+  child.once('spawn', () => {
+    lifecycle.spawnedAtMs = elapsed();
   });
-  afterEach(() => {
-    vi.restoreAllMocks();
+  child.once('exit', () => {
+    lifecycle.exitedAtMs = elapsed();
+  });
+  child.stdout?.on('data', (chunk) => {
+    lifecycle.stdoutBytes += Buffer.byteLength(chunk);
+  });
+  child.stderr?.on('data', (chunk) => {
+    lifecycle.stderrBytes += Buffer.byteLength(chunk);
+  });
+  const closed = new Promise<void>((resolve) =>
+    child.once('close', () => {
+      lifecycle.closedAtMs = elapsed();
+      resolve();
+    }),
+  );
+  const files = path.dirname(child.spawnargs.at(-1)!);
+  return { child, lifecycle, closed, files };
+}
+
+it('closes only the canceled loader child and its streams before removing its files', async () => {
+  const directory = createTempDir();
+  const file = path.join(directory, 'loader.py');
+  const release = path.join(directory, 'release');
+  const start = Date.now();
+  const children: ReturnType<typeof observe>[] = [];
+  const calls: Promise<unknown>[] = [];
+  const spawn = childProcess.spawn;
+  vi.spyOn(childProcess, 'spawn').mockImplementation((...args) => {
+    const child = spawn(...args);
+    children.push(observe(child, start));
+    return child;
   });
 
-  it('closes only the canceled loader child and its streams before removing its files', async () => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-python-child-'));
-    const marker = path.join(directory, 'started');
-    const script = path.join(directory, 'loader.py');
-    fs.writeFileSync(
-      script,
-      [
-        'import pathlib, time',
-        'def hold(marker):',
-        '    pathlib.Path(marker).write_text("entered")',
-        '    time.sleep(60)',
-        '    return {"output": "late result"}',
-        'def fail():',
-        '    raise ValueError("independent loader failure")',
-        'def complete():',
-        '    return {"output": "independent caller completed"}',
-        '',
-      ].join('\n'),
+  async function hold(name: string, abortSignal: AbortSignal) {
+    const marker = path.join(directory, name);
+    const pending = runPython(file, 'hold', [marker, release, name], { abortSignal }).catch(
+      (e: unknown) => e,
     );
-    const caller = new AbortController();
-    const reason = new Error('cancel only this loader');
-    let rejectEntry!: (error: Error) => void;
-    let resolveEntry!: () => void;
-    const entered = new Promise<void>((resolve, reject) => {
-      resolveEntry = resolve;
-      rejectEntry = reject;
+    calls.push(pending);
+    let earlyExit: Error | undefined;
+    void pending.then((cause) => {
+      earlyExit = new Error(`Loader exited before writing ${marker}`, { cause });
     });
-    const watcher = fs.watch(directory, (_event, filename) => {
-      if (String(filename) === 'started' && fs.existsSync(marker)) {
-        resolveEntry();
+    const until = Date.now() + 4000;
+    // Filesystem notifications for the marker can be dropped (#11840).
+    while (!fs.existsSync(marker)) {
+      if (earlyExit) {
+        throw earlyExit;
       }
-    });
-    const watchdog = setTimeout(() => rejectEntry(new Error('Python loader did not enter')), 4000);
-    let abortTimer: ReturnType<typeof setTimeout> | undefined;
-    const calls: Promise<unknown>[] = [];
-    try {
-      const pending = runPython(script, 'hold', [marker], { abortSignal: caller.signal }).catch(
-        (error: unknown) => error,
-      );
-      calls.push(pending);
-      await Promise.race([
-        entered,
-        pending.then(() => {
-          throw new Error('Loader exited before its entry marker');
-        }),
-      ]);
-      clearTimeout(watchdog);
-      watcher.close();
-      expect(observed.children).toHaveLength(1);
-      const owned = observed.children[0];
-      const ownFiles = path.dirname(owned.shell.command[owned.shell.command.length - 1]);
-      expect(fs.existsSync(ownFiles)).toBe(true);
-      const independent = runPython(script, 'complete', []);
-      calls.push(independent);
-      expect(await independent).toEqual({ output: 'independent caller completed' });
-      expect(observed.children).toHaveLength(2);
-      await observed.children[1].closed;
-      const failed = runPython(script, 'fail', []);
-      calls.push(failed);
-      await expect(failed).rejects.toThrow('independent loader failure');
-      expect(observed.children).toHaveLength(3);
-      await observed.children[2].closed;
-      const didNotClose = Symbol('loader still pending after abort');
-      caller.abort(reason);
-      const result = await Promise.race([
-        pending,
-        new Promise<typeof didNotClose>((resolve) => {
-          abortTimer = setTimeout(() => resolve(didNotClose), 1500);
-        }),
-      ]);
-      expect(result, 'Aborted Python invocation must settle after actual child closure').toBe(
-        reason,
-      );
-      await owned.closed;
-      expect(owned.shell.childProcess.stdout?.destroyed).toBe(true);
-      expect(owned.shell.childProcess.stderr?.destroyed).toBe(true);
-      expect(fs.existsSync(ownFiles)).toBe(false);
-    } finally {
-      caller.abort(reason);
-      watcher.close();
-      clearTimeout(watchdog);
-      clearTimeout(abortTimer);
-      for (const { shell } of observed.children) {
-        if (shell.childProcess.exitCode === null && shell.childProcess.signalCode === null) {
-          shell.childProcess.kill('SIGKILL');
-        }
+      if (Date.now() >= until) {
+        const startup = {
+          elapsedMs: Date.now() - start,
+          phase: children.length < calls.length ? 'before-child-creation' : 'child-created',
+          children: children.map(({ child: { pid, exitCode, signalCode }, lifecycle }) => ({
+            ...lifecycle,
+            pid,
+            exitCode,
+            signalCode,
+          })),
+        };
+        throw new Error(`Python loader did not write ${marker}: ${JSON.stringify(startup)}`);
       }
-      await Promise.allSettled(calls);
-      await Promise.all(observed.children.map((child) => child.closed));
-      fs.rmSync(directory, { recursive: true, force: true });
+      await sleep(20);
     }
-  });
+    expect(children).toHaveLength(calls.length);
+    return { ...children.at(-1)!, pending };
+  }
+
+  const caller = new AbortController();
+  const deadline = new AbortController();
+  const reason = new Error('cancel only this loader');
+  try {
+    fs.writeFileSync(file, script);
+    const owned = await hold('cancelled', caller.signal);
+    const peer = await hold('independent', new AbortController().signal);
+    await expect(runPython(file, 'fail', [])).rejects.toThrow('independent loader failure');
+    expect(fs.existsSync(owned.files)).toBe(true);
+    caller.abort(reason);
+    const timeout = sleep(1500, 'Python invocation still pending after abort', {
+      signal: deadline.signal,
+    });
+    expect(await Promise.race([owned.pending, timeout])).toBe(reason);
+    expect(owned.lifecycle.closedAtMs).toBeDefined();
+    expect(owned.child.stdout?.destroyed).toBe(true);
+    expect(owned.child.stderr?.destroyed).toBe(true);
+    expect(fs.existsSync(owned.files)).toBe(false);
+
+    expect(fs.existsSync(peer.files), 'Independent request files must survive cancellation').toBe(
+      true,
+    );
+    fs.writeFileSync(release, '');
+    expect(await peer.pending).toEqual({ output: 'independent' });
+    expect(fs.existsSync(peer.files)).toBe(false);
+  } finally {
+    deadline.abort();
+    caller.abort();
+    fs.writeFileSync(release, '');
+    for (const { child } of children) {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL');
+      }
+    }
+    await Promise.allSettled(calls);
+    await Promise.all(children.map(({ closed }) => closed));
+    vi.restoreAllMocks();
+    removeTempDir(directory);
+  }
 });
