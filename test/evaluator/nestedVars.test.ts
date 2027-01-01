@@ -204,6 +204,62 @@ it.each([false, true])(
   },
 );
 
+it('keeps inherited text cells protected when replaying an unmarked report', async () => {
+  writeFileSync(
+    path.join(dir, 'matrix-cell.txt'),
+    JSON.stringify({ doc: { path: input }, message: '{{name}}' }),
+  );
+  writeFileSync(
+    path.join(dir, 'matrix-cell.yaml'),
+    "- input: ['picked', 'file://matrix-cell.txt']",
+  );
+  const [defaultTest] = await readTests({ path: 'matrix-cell.yaml' }, dir);
+  const vars = { input: 'picked', name: 'Ada' };
+  const options = { transformVars: 'JSON.parse(vars.input[1])' };
+  const failing = path.join(dir, 'old-report.json');
+  writeFileSync(
+    failing,
+    JSON.stringify({
+      results: { version: 2, results: [{ success: false, vars, testCase: { vars, options } }] },
+    }),
+  );
+  const suite = {
+    providers: [echo],
+    prompts: [toPrompt('{{doc.path}}|{{message}}')],
+    defaultTest,
+    tests: [{ vars: { name: 'Ada' }, options }],
+  };
+  const tests = await filterTests(suite, { failing });
+  const record = await evaluateSuite({ ...suite, tests });
+  const { results } = await record.toEvaluateSummary();
+  expect(results.map((row) => row.response?.output)).toEqual([input + '|{{name}}']);
+});
+
+it('replays only choices still present in a shortened list', async () => {
+  const options = { transformVars: '({input: vars.input.slice(0, 1)})' };
+  const suite = {
+    providers: [echo],
+    prompts: [toPrompt('{{input}}')],
+    tests: [{ vars: { input: ['a', 'b'] }, options }],
+  };
+  const failing = path.join(dir, 'shortened.json');
+  async function replay(input: string) {
+    const vars = { input };
+    writeFileSync(
+      failing,
+      JSON.stringify({
+        results: { version: 2, results: [{ success: false, vars, testCase: { vars, options } }] },
+      }),
+    );
+    const tests = await filterTests(suite, { failing });
+    return evaluateSuite({ ...suite, tests });
+  }
+  const record = await replay('a');
+  const { results } = await record.toEvaluateSummary();
+  expect(results.map((row) => row.response?.output)).toEqual(['a']);
+  await expect(replay('b')).rejects.toThrow('Cannot replay a transformed matrix input');
+});
+
 it('selects the matching alternative when a transform replaces a configured scalar', async () => {
   const options = {
     transformVars: '({suffix: Array.isArray(vars.input) ? ["x", "y"] : vars.suffix})',

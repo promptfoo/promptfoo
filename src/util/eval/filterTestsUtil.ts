@@ -132,9 +132,10 @@ function matchConfiguredSource(
             vars: cloneVariableInput(
               Object.fromEntries(names.map((name) => [name, original[name]])),
             ),
-            imported: names.some((name) =>
-              ownerOf(name)?.metadata?.__promptfoo?.varsFileKeys?.includes(name),
-            ),
+            imported: names.some((name) => {
+              const source = ownerOf(name)?.metadata?.__promptfoo;
+              return source?.hasTextFileInputs || source?.varsFileKeys?.includes(name);
+            }),
           });
         }
       }

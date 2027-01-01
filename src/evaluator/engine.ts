@@ -1217,14 +1217,20 @@ async function applyInputTransform(testCase: AtomicTestCase, testSuite: TestSuit
     'Transform function did not return a valid object',
   );
   const vars = { ...inputVars, ...transformedVars };
-  // Reapply only the already validated choices after the normal transform.
-  // A transform that rewrote a matrix input is no longer additive.
+  // A transform can narrow a list. Restore only a choice authorized by
+  // the original input and still present in the current transform output.
   for (const [name, source] of Object.entries(matrix?.vars ?? {})) {
+    const value = vars[name];
+    const selected = testCase.vars?.[name];
     invariant(
-      isDeepStrictEqual(vars[name], source),
+      isDeepStrictEqual(value, source) ||
+        isDeepStrictEqual(value, selected) ||
+        (Array.isArray(value) &&
+          typeof value[0] === 'string' &&
+          value.some((choice) => isDeepStrictEqual(choice, selected))),
       'Cannot replay a transformed matrix input that changed.',
     );
-    vars[name] = testCase.vars?.[name];
+    vars[name] = selected;
   }
   if (protectChanges) {
     // Arbitrary transforms can derive a value from any input. Only unchanged operator vars
