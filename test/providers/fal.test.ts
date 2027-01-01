@@ -237,3 +237,73 @@ it('keeps interleaved jobs and cache hits isolated from each other and an extern
     expect(url).toBe('https://' + account + '.test');
   }
 });
+
+function submitControls(controls: unknown[], instance = provider) {
+  return withCacheEnabled(true, () =>
+    instance.callApi('paint', {
+      vars: {},
+      prompt: { label: 'paint', raw: 'paint', config: { controls } },
+    }),
+  );
+}
+
+it.each([{ shared: { strength: 0.5 } }, { shared: [0.5] }])(
+  'caches aliased input and an equivalent copy together ($shared)',
+  async ({ shared }) => {
+    job();
+    expect((await submitControls([shared, shared])).cached).toBe(false);
+    expect((await submitControls([shared, structuredClone(shared)])).cached).toBe(true);
+    job();
+    expect((await submitControls([shared, '[Circular]'])).cached).toBe(false);
+  },
+);
+
+it('does not replay an image for a circular input that matches a cached literal', async () => {
+  job();
+  await submitControls(['[Circular]']);
+  const cycle: unknown[] = [];
+  cycle.push(cycle);
+  await expect(submitControls(cycle)).rejects.toThrow('Circular FAL input');
+  const config = { apiKey: 'secret', controls: cycle };
+  const overridden = new FalImageGenerationProvider(model, { config });
+  expect((await submitControls(['[Circular]'], overridden)).cached).toBe(true);
+});
+
+it('submits new image bytes when only the second uploaded reference changes', async () => {
+  const loaded = await loadApiProvider(id, { options: { config: { apiKey: 'fake' } } });
+  const a = new Blob(['A'], { type: 'image/png' });
+  const b = new Blob(['B'], { type: 'image/png' });
+  const uploaded: string[] = [];
+  let submitted = 0;
+  fetch.mockImplementation(async (url, init) => {
+    const target = String(url);
+    if (target.includes('/storage/upload/initiate')) {
+      return Response.json({ upload_url: 'https://upload.test', file_url: 'https://file.test' });
+    }
+    if (target === 'https://upload.test' && init?.body instanceof Blob) {
+      uploaded.push(await init.body.text());
+      return Response.json({});
+    }
+    if (init?.body) {
+      return Response.json({ request_id: 'job' + ++submitted });
+    }
+    return Response.json(
+      target.includes('/status') ? { status: 'COMPLETED' } : { image: { url: 'job' + submitted } },
+    );
+  });
+  const paint = (second: Blob) =>
+    withCacheEnabled(true, () =>
+      loaded.callApi('paint', {
+        vars: {},
+        prompt: { label: 'paint', raw: 'paint', config: { image_urls: [a, second] } },
+      }),
+    );
+  expect(await paint(a)).toEqual({ cached: false, output: '![paint](job1)' });
+  expect(await paint(b)).toEqual({ cached: false, output: '![paint](job2)' });
+  // Two distinct blobs on both calls used to serialize to the same pair of empty objects.
+  expect(await paint(new Blob(['C'], { type: 'image/png' }))).toEqual({
+    cached: false,
+    output: '![paint](job3)',
+  });
+  expect(uploaded).toEqual(['A', 'A', 'A', 'B', 'A', 'C']);
+});

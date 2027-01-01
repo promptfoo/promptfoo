@@ -4,7 +4,6 @@ import { getCache, isCacheEnabled } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { formatImageOutput } from './mediaOutput';
-import type { Cache } from 'cache-manager';
 
 import type { EnvOverrides } from '../types/env';
 import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../types/index';
@@ -30,66 +29,53 @@ interface FalResult<T = unknown> {
   requestId: string;
 }
 
-const FAL_CACHE_KEY_HMAC_KEY = 'promptfoo:fal:cache-key:v1';
-
-function sortObject(obj: any, seen = new WeakSet<object>()): any {
-  if (obj === null || obj === undefined) {
-    return obj;
-  }
-
-  if (Array.isArray(obj)) {
-    if (seen.has(obj)) {
-      return '[Circular]';
-    }
-    seen.add(obj);
-    return obj.map((item) => sortObject(item, seen));
-  }
-
-  if (typeof obj === 'object') {
-    if (seen.has(obj)) {
-      return '[Circular]';
-    }
-    seen.add(obj);
-    return Object.keys(obj)
-      .sort()
-      .reduce<any>((result, key) => {
-        result[key] = sortObject(obj[key], seen);
-        return result;
-      }, {});
-  }
-
-  return obj;
-}
-
-function omitFalSecretConfigFields(config: FalProviderOptions): Record<string, unknown> {
-  const { apiKey, ...rest } = config;
-  return rest;
-}
+const FAL_CACHE_KEY_HMAC_KEY = 'promptfoo:fal:cache-key:v2';
 
 function getFalModelInput(config: FalProviderOptions): Record<string, unknown> {
   const { apiKey, client, ...input } = config;
   return input;
 }
 
-function generateConfigHash(config: FalProviderOptions): string {
-  const sortedConfig = sortObject(omitFalSecretConfigFields(config));
-  return createHmac('sha256', FAL_CACHE_KEY_HMAC_KEY)
-    .update(JSON.stringify(sortedConfig))
-    .digest('hex');
-}
+function getFalCacheKey(model: string, apiKey: string, request: unknown): string | undefined {
+  const ancestors = new WeakSet<object>();
+  let cacheable = true;
 
-function getAuthCacheNamespace(apiKey: string | undefined): string {
-  if (!apiKey) {
-    return 'no-api-key';
+  function sortObject(value: unknown): unknown {
+    if (value === null || typeof value !== 'object') {
+      return value;
+    }
+    if (ancestors.has(value)) {
+      throw new TypeError('Circular FAL input cannot be serialized');
+    }
+    // The SDK uploads blobs before submission. Their enumerable properties
+    // cannot distinguish the files, so only cache plain JSON inputs.
+    const prototype = Object.getPrototypeOf(value);
+    if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
+      cacheable = false;
+      return;
+    }
+
+    ancestors.add(value);
+    const result = Array.isArray(value)
+      ? value.map(sortObject)
+      : Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((key) => [key, sortObject((value as Record<string, unknown>)[key])]),
+        );
+    ancestors.delete(value);
+    return result;
   }
 
-  return createHmac('sha256', apiKey).update(`${FAL_CACHE_KEY_HMAC_KEY}:auth`).digest('hex');
-}
-
-function generateInputHash(input: unknown): string {
-  return createHmac('sha256', FAL_CACHE_KEY_HMAC_KEY)
-    .update(JSON.stringify(sortObject(input)))
+  const sorted = sortObject(request);
+  if (!cacheable) {
+    return;
+  }
+  const auth = createHmac('sha256', apiKey).update(`${FAL_CACHE_KEY_HMAC_KEY}:auth`).digest('hex');
+  const hash = createHmac('sha256', FAL_CACHE_KEY_HMAC_KEY)
+    .update(JSON.stringify(sorted))
     .digest('hex');
+  return `fal:${model}:${auth}:${hash}`;
 }
 
 class FalProvider<Input = Record<string, unknown>> implements ApiProvider {
@@ -143,44 +129,32 @@ class FalProvider<Input = Record<string, unknown>> implements ApiProvider {
       );
     }
 
-    let response: FalResult<unknown> | undefined;
-    let cache: Cache | undefined;
-    let cached = false;
-
     const input = {
       prompt,
       ...this.input,
       ...getFalModelInput((context?.prompt?.config ?? {}) as FalProviderOptions),
     };
 
-    const cacheEnabled = isCacheEnabled();
-    let cacheKey: string | undefined;
-    if (cacheEnabled) {
-      cacheKey = `fal:${this.modelName}:${generateConfigHash(this.config)}:${getAuthCacheNamespace(
-        this.apiKey,
-      )}:${generateInputHash(input)}`;
-      cache = getCache();
-      const cachedResponse = await cache.get<string>(cacheKey);
-      response = cachedResponse ? JSON.parse(cachedResponse) : undefined;
-      cached = response !== undefined;
+    const cacheKey = isCacheEnabled()
+      ? getFalCacheKey(this.modelName, this.apiKey, { client: this.clientConfig, input })
+      : undefined;
+    if (cacheKey) {
+      const entry = await getCache().get<string>(cacheKey);
+      const output = entry && JSON.parse(entry);
+      if (output) {
+        return { cached: true, output };
+      }
     }
 
-    if (!response) {
-      response = await this.runInference(input);
-    }
-
-    if (!cached && cacheEnabled && cache && cacheKey) {
+    const output = await this.runInference(input);
+    if (cacheKey) {
       try {
-        await cache.set(cacheKey, JSON.stringify(response));
+        await getCache().set(cacheKey, JSON.stringify(output));
       } catch (err) {
         logger.error(`Failed to cache response: ${String(err)}`);
       }
     }
-
-    return {
-      cached,
-      output: response,
-    };
+    return { cached: false, output };
   }
 
   async runInference<Result = FalResult<unknown>>(input: Input): Promise<Result> {
