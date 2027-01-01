@@ -92,6 +92,8 @@ it('reports an invalid JSON category without accepting a legacy marker in the ex
 
 it.each([
   { output: [{ category: 'A' }, { category: 'D' }] },
+  { output: '[{"category":"A"},{"category":"D"}]' },
+  { output: '{"reason":"Not (A): the answer contradicts the reference"}' },
   { output: { verdict: 'same' } },
   // "(A)" is the legacy text format, and must not be read out of another field.
   { output: { reason: 'Not (A): the answer contradicts the reference' } },

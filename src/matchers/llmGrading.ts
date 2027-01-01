@@ -363,17 +363,19 @@ export async function matchesFactuality(
   }
 
   try {
-    let verdict = parseFactualityJsonResponse(resp.output);
+    // A complete JSON response has the same contract before and after provider parsing.
+    const reply = typeof resp.output === 'string' ? tryParse(resp.output) : resp.output;
+    let verdict = parseFactualityJsonResponse(reply);
     if (!verdict) {
       // Only free text can have a legacy verdict. Never search an object's explanation for one.
-      if (typeof resp.output !== 'string') {
+      if (typeof reply !== 'string') {
         return graderFail(
           'Factuality checker output did not match expected format',
           resp.tokenUsage,
         );
       }
       logger.info('Falling back to legacy pattern matching for factuality check');
-      verdict = parseLegacyFactualityResponse(resp.output);
+      verdict = parseLegacyFactualityResponse(reply);
     }
     return buildFactualityResult(verdict.option, verdict.reason, grading, resp);
   } catch (err) {
