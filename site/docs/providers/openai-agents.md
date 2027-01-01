@@ -30,15 +30,15 @@ If you are using the Python `openai-agents` SDK, use the [OpenAI Agents Python S
 - Set `OPENAI_API_KEY` environment variable
 - Agent definition (inline or in a TypeScript/JavaScript file)
 
-Promptfoo supports `@openai/agents` versions `>=0.21.0 <0.25.0` and `^0.14.1`. For Promptfoo 0.128.0, use `^0.23.0`. For 0.127.0, use `^0.21.0` or `^0.14.1`. Use the project-local `npx promptfoo` command for file-exported agents so Promptfoo and the agent share the same SDK installation. Promptfoo checks SDK compatibility when you select `openai:agents:*`.
+Promptfoo supports `@openai/agents` versions `>=0.21.0 <0.26.0` and `^0.14.1`. For Promptfoo 0.128.0, use `^0.23.0`. For 0.127.0, use `^0.21.0` or `^0.14.1`. Use the project-local `npx promptfoo` command for file-exported agents so Promptfoo and the agent share the same SDK installation. Promptfoo checks SDK compatibility when you select `openai:agents:*`.
 
-SDKs 0.22 through 0.24.0 pin older versions of `tar` through `@openai/agents-core`. For these releases, add a [scoped override](https://docs.npmjs.com/cli/v11/configuring-npm/package-json#overrides) to your project's root `package.json` before installing. npm ignores overrides declared by dependencies.
+SDKs 0.22 through 0.25.0 pin older versions of `tar` through `@openai/agents-core`. For these releases, add a [scoped override](https://docs.npmjs.com/cli/v11/configuring-npm/package-json#overrides) to your project's root `package.json` before installing. npm ignores overrides declared by dependencies.
 
 ```json
 {
   "overrides": {
     "@openai/agents-core": {
-      "tar@7.5.22 || 8.0.4 || 8.1.0": "^8.2.3"
+      "tar@7.5.22 || 8.0.4 || 8.1.0 || 8.1.1": "^8.2.3"
     }
   }
 }
