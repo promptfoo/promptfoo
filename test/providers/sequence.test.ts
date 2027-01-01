@@ -169,8 +169,14 @@ describe('SequenceProvider', () => {
     const http = { status: 200, statusText: 'OK', headers };
     const failure = { error: 'rate limit reached', cached, metadata: { http } };
     const { result } = await runSequence({ output: 'one', cost: 0.02 }, failure);
-    const limits = createProviderRateLimitOptions();
-    const retried = limits.finalizeResult!(failure, [{ error: 'retry', cost: 0.02 }]);
+    const retried = createProviderRateLimitOptions().finalizeResult!(failure, [
+      { error: 'retry', cost: 0.02 },
+    ]);
+
+    // A provider and its scheduler can come from separate ESM and CommonJS bundles.
+    vi.resetModules();
+    const scheduler = await import('../../src/scheduler/providerWrapper');
+    const limits = scheduler.createProviderRateLimitOptions();
 
     expect(result.cached).toBe(false);
     expect(retried.cached).toBe(false);

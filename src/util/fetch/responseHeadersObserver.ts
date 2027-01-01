@@ -30,10 +30,10 @@ export function preserveResponseHeadersObserverErrorResponse<T extends object>(
 }
 
 // A sequence or retry may include live work but end with headers from a replay.
-const REPLAYED_HEADERS = Symbol('replayedHeaders');
+const REPLAYED_HEADERS = Symbol.for('promptfoo.scheduler.replayedHeaders.v1');
 
 export function hasReplayedHeaders(response: object): boolean {
-  return Object.hasOwn(response, REPLAYED_HEADERS);
+  return Object.prototype.hasOwnProperty.call(response, REPLAYED_HEADERS);
 }
 
 export function preserveResponseHeaderState<T extends object>(
