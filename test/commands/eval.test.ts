@@ -852,11 +852,19 @@ describe('watch mode', () => {
     const pending = run({ watch: true, write: false, config: [config] }, {}, cli).then(settled);
     await reached(ready, pending);
     try {
-      await new Promise((resolve) => setImmediate(resolve));
+      // Wait for the active evaluation to give both signals back to the watcher.
+      await vi.waitFor(() => {
+        expect(interrupt()).toHaveLength(1);
+        expect(terminate()).toHaveLength(1);
+      });
       expect(settled).not.toHaveBeenCalled();
       expect(watcher.close).not.toHaveBeenCalled();
     } finally {
-      interrupt()[0]?.('SIGINT');
+      // Never invoke the active run's once handler if the assertion above fails.
+      const stopWatch = interrupt().find((listener) =>
+        process.rawListeners('SIGINT').includes(listener),
+      );
+      stopWatch?.('SIGINT');
       await pending;
     }
     expect(watcher.close).toHaveBeenCalledOnce();
