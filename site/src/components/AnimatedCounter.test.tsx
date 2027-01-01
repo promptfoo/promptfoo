@@ -1,15 +1,44 @@
-import { act } from 'react';
-import { hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import AnimatedCounter from './AnimatedCounter';
 
 let intersect: (visible: boolean) => void;
-let frames: Map<number, FrameRequestCallback>;
-let nextFrame: number;
-const disconnect = vi.fn();
+let observed: Element | undefined;
+const frames = new Map<number, FrameRequestCallback>();
+
+beforeEach(() => {
+  intersect = () => {
+    throw new Error('No observed counter');
+  };
+  let frame = 0;
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frames.set(++frame, callback);
+    return frame;
+  });
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(private callback: (entries: Partial<IntersectionObserverEntry>[]) => void) {}
+      observe(target: Element) {
+        observed = target;
+        intersect = (isIntersecting) => act(() => this.callback([{ target, isIntersecting }]));
+      }
+      disconnect() {
+        observed = undefined;
+      }
+    },
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  observed = undefined;
+  frames.clear();
+  vi.unstubAllGlobals();
+});
 
 function advance(timestamp: number) {
   const pending = [...frames.values()];
@@ -17,178 +46,90 @@ function advance(timestamp: number) {
   act(() => pending.forEach((callback) => callback(timestamp)));
 }
 
-describe('AnimatedCounter', () => {
-  beforeEach(() => {
-    disconnect.mockReset();
-    frames = new Map();
-    nextFrame = 0;
-    vi.stubGlobal(
-      'matchMedia',
-      vi.fn(() => ({ matches: false }) as MediaQueryList),
-    );
-    vi.stubGlobal(
-      'requestAnimationFrame',
-      vi.fn((callback: FrameRequestCallback) => {
-        frames.set(++nextFrame, callback);
-        return nextFrame;
-      }),
-    );
-    vi.stubGlobal(
-      'cancelAnimationFrame',
-      vi.fn((id: number) => frames.delete(id)),
-    );
-    vi.stubGlobal(
-      'IntersectionObserver',
-      class {
-        constructor(callback: IntersectionObserverCallback) {
-          intersect = (visible) =>
-            act(() =>
-              callback(
-                [{ isIntersecting: visible } as IntersectionObserverEntry],
-                this as unknown as IntersectionObserver,
-              ),
-            );
-        }
-        observe() {}
-        disconnect = disconnect;
-      },
-    );
-  });
+it('hydrates at zero, animates once when visible and eases through the last few hundred', () => {
+  const element = <AnimatedCounter target="300,000" suffix="+" />;
+  const container = document.createElement('div');
+  container.innerHTML = renderToString(element);
+  document.body.appendChild(container);
+  expect(container).toHaveTextContent('0+');
+  const onRecoverableError = vi.fn();
+  render(element, { container, hydrate: true, onRecoverableError });
+  expect(onRecoverableError).not.toHaveBeenCalled();
+  expect(observed).toBe(screen.getByText('0+'));
+  intersect(false);
+  expect(frames.size).toBe(0);
 
-  afterEach(() => {
-    cleanup();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+  intersect(true);
+  advance(100);
+  // Large counts spend the first half climbing linearly to within 333 of the target.
+  advance(975);
+  expect(container.textContent).toBe('149,834+');
+  advance(1850);
+  expect(container.textContent).toBe('299,667+');
+  advance(3600);
+  expect(screen.getByText('300,000+')).toBeVisible();
+  intersect(false);
+  intersect(true);
+  expect(frames.size).toBe(0);
+});
 
-  it('starts when visible, formats the final count and does not replay', () => {
-    render(<AnimatedCounter target="300,000" suffix="+" />);
-    expect(screen.getByText('0+')).toBeInTheDocument();
-    intersect(false);
-    expect(frames.size).toBe(0);
-    intersect(true);
-    advance(100);
-    advance(975);
-    expect(screen.getByText('149,834+')).toBeInTheDocument();
-    advance(1850);
-    expect(screen.getByText('299,667+')).toBeInTheDocument();
-    advance(3600);
-    expect(screen.getByText('300,000+')).toBeInTheDocument();
-    expect(frames.size).toBe(0);
-    intersect(false);
-    intersect(true);
-    expect(frames.size).toBe(0);
-  });
+it('eases a small total toward its target without IntersectionObserver support', () => {
+  vi.stubGlobal('IntersectionObserver', undefined);
+  const { container } = render(<AnimatedCounter target="500" />);
+  advance(100);
+  advance(1850);
+  expect(container.textContent).toBe('484');
+  advance(5000); // first frame after a background tab resumes
+  expect(screen.getByText('500')).toBeVisible();
+  expect(frames.size).toBe(0);
+});
 
-  it('eases small totals and finishes at the exact target after a delayed frame', () => {
-    render(<AnimatedCounter target="500" />);
-    intersect(true);
-    advance(100);
-    advance(1850);
-    expect(screen.getByText('484')).toBeInTheDocument();
-    advance(5000);
-    expect(screen.getByText('500')).toBeInTheDocument();
-    expect(frames.size).toBe(0);
-  });
-
-  it('shows the final count immediately when reduced motion is requested', () => {
-    vi.stubGlobal(
-      'matchMedia',
-      vi.fn(() => ({ matches: true }) as MediaQueryList),
-    );
-    render(<AnimatedCounter target="1,234" suffix="+" />);
-    intersect(true);
-    expect(screen.getByText('1,234+')).toBeInTheDocument();
-    expect(frames.size).toBe(0);
-  });
-
-  it('cancels a pending frame and disconnects observation on unmount', () => {
-    const { unmount } = render(<AnimatedCounter target="500" />);
+it.each([false, true])('stops observation and frame work on unmount (started=%s)', (started) => {
+  const { unmount } = render(<AnimatedCounter target="500" />);
+  if (started) {
     intersect(true);
     advance(100);
     expect(frames.size).toBe(1);
-    const disconnectsBeforeUnmount = disconnect.mock.calls.length;
-    unmount();
-    expect(frames.size).toBe(0);
-    expect(disconnect).toHaveBeenCalledTimes(disconnectsBeforeUnmount + 1);
-  });
+  }
+  unmount();
+  expect(observed).toBeUndefined();
+  intersect(true); // callback queued before disconnect
+  expect(frames.size).toBe(0);
+});
 
-  it('cancels old animation work when the target changes', () => {
-    const { rerender } = render(<AnimatedCounter target="500" suffix="+" />);
-    intersect(true);
-    advance(100);
-    advance(1850);
+it('restarts from zero at the new target when interrupted mid-animation', () => {
+  const { rerender } = render(<AnimatedCounter target="500" suffix="+" />);
+  intersect(true);
+  advance(100);
+  advance(1850);
+  expect(frames.size).toBe(1);
+  rerender(<AnimatedCounter target="2,000" suffix="!" />);
+  expect(screen.getByText('0!')).toBeVisible();
+  expect(frames.size).toBe(0);
+  intersect(true);
+  advance(2000);
+  advance(5500);
+  expect(screen.getByText('2,000!')).toBeVisible();
+});
+
+it.each([false, true])(
+  'ignores the old observer and respects reduced motion (%s) for the new target',
+  (reduce) => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: reduce && query === '(prefers-reduced-motion: reduce)',
+    }));
+    const { rerender } = render(<AnimatedCounter target="500" />);
+    const queued = intersect;
     rerender(<AnimatedCounter target="2,000" suffix="!" />);
-    expect(screen.getByText('0!')).toBeInTheDocument();
+    queued(true);
     expect(frames.size).toBe(0);
+    expect(screen.getByText('0!')).toBeVisible();
     intersect(true);
-    advance(2000);
-    advance(5500);
-    expect(screen.getByText('2,000!')).toBeInTheDocument();
-  });
-
-  it('ignores an intersection callback queued before unmount', () => {
-    const { unmount } = render(<AnimatedCounter target="500" />);
-    const queuedIntersection = intersect;
-    unmount();
-    queuedIntersection(true);
-    expect(requestAnimationFrame).not.toHaveBeenCalled();
-    expect(frames.size).toBe(0);
-  });
-
-  it.each([false, true])(
-    'ignores the previous target observer with reduced motion %s',
-    (reducedMotion) => {
-      vi.stubGlobal(
-        'matchMedia',
-        vi.fn(() => ({ matches: reducedMotion }) as MediaQueryList),
-      );
-      const { rerender } = render(<AnimatedCounter target="500" />);
-      const queuedIntersection = intersect;
-      rerender(<AnimatedCounter target="2,000" />);
-      queuedIntersection(true);
-      expect(frames.size).toBe(0);
-      expect(screen.getByText('0')).toBeInTheDocument();
-      intersect(true);
-      if (!reducedMotion) {
-        advance(100);
-        advance(3600);
-      }
-      expect(screen.getByText('2,000')).toBeInTheDocument();
-    },
-  );
-
-  it('still reaches its target without IntersectionObserver support', () => {
-    vi.stubGlobal('IntersectionObserver', undefined);
-    render(<AnimatedCounter target="500" suffix="+" />);
-    advance(100);
-    advance(3600);
-    expect(screen.getByText('500+')).toBeInTheDocument();
-  });
-
-  it('hydrates the initial server markup without a mismatch', async () => {
-    const element = <AnimatedCounter target="300,000" suffix="+" />;
-    const container = document.createElement('div');
-    container.innerHTML = renderToString(element);
-    expect(container.textContent).toBe('0+');
-    document.body.appendChild(container);
-    const errors: unknown[] = [];
-    let root: ReturnType<typeof hydrateRoot> | undefined;
-    try {
-      await act(async () => {
-        root = hydrateRoot(container, element, {
-          onRecoverableError: (error) => errors.push(error),
-        });
-      });
-      expect(errors).toEqual([]);
-      expect(container.textContent).toBe('0+');
-      intersect(true);
+    if (!reduce) {
       advance(100);
       advance(3600);
-      expect(container.textContent).toBe('300,000+');
-    } finally {
-      await act(async () => root?.unmount());
-      container.remove();
     }
-  });
-});
+    expect(screen.getByText('2,000!')).toBeVisible();
+    expect(frames.size).toBe(0);
+  },
+);

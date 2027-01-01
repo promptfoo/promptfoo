@@ -232,12 +232,14 @@ tool_choice: none
 
 For built-in providers, tool definitions in the nested Chat Completions format are automatically converted to the provider's native format. For the [HTTP provider](/docs/providers/http), set `transformToolsFormat` to specify the target format. Definitions in other formats pass through without transformation.
 
+The Anthropic conversion also accepts the flat Responses format, for tool definitions and a named `tool_choice`. It converts each tool in a list separately, so converted tools can be listed alongside native Claude tools such as `web_search`. A `strict` tool must stay within Claude's [strict schema subset](https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations); for example, Claude rejects `minimum` and `maximum` there.
+
 | Chat Completions Field | Anthropic      | Bedrock Converse            | Google                               |
 | ---------------------- | -------------- | --------------------------- | ------------------------------------ |
 | `function.name`        | `name`         | `toolSpec.name`             | `functionDeclarations[].name`        |
 | `function.description` | `description`  | `toolSpec.description`      | `functionDeclarations[].description` |
 | `function.parameters`  | `input_schema` | `toolSpec.inputSchema.json` | `functionDeclarations[].parameters`  |
-| `function.strict`      | _(ignored)_    | _(ignored)_                 | _(ignored)_                          |
+| `function.strict`      | `strict`       | _(ignored)_                 | _(ignored)_                          |
 
 ### Tool Choice Mappings
 
@@ -266,7 +268,7 @@ providers:
               location: { type: string }
 ```
 
-Promptfoo auto-detects the format. If tools are in OpenAI format (`type: 'function'` with `function.name`), they can be transformed. Otherwise, they pass through unchanged.
+Promptfoo auto-detects the format. If tools are in OpenAI format (`type: 'function'` with `function.name`, or with a top-level `name` for Anthropic), they can be transformed. Otherwise, they pass through unchanged.
 
 ## Loading Tools from Files
 

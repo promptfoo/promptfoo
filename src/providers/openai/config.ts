@@ -59,9 +59,9 @@ export type OpenAiResponsesConfig = Omit<
   | 'response_format'
 > &
   RuntimeFields<OpenAiResponsesConfigInput> & {
-    /** @deprecated Ignored by Responses; use max_output_tokens. Retained for older callers. */
+    /** @deprecated Supported on routes migrated from Chat. Use max_output_tokens. */
     max_completion_tokens?: number;
-    /** @deprecated Only compatible adapters map this alias; use max_output_tokens. */
+    /** @deprecated Supported on routes migrated from Chat and compatible adapters. */
     max_tokens?: number;
     tools?: OpenAiResponsesConfigInput['tools'] | OpenAiCompletionOptions['tools'];
     tool_choice?:
@@ -75,6 +75,7 @@ export type OpenAiResponsesConfig = Omit<
 
 /** Billing hooks consume rates and routing, not unresolved endpoint authoring fields. */
 export type OpenAiBillingConfig = OpenAiSharedOptions & {
+  backgroundCompletionWindow?: string;
   passthrough?: object;
   service_tier?: string | null;
 };

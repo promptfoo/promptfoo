@@ -1,6 +1,9 @@
 import type { Agent } from 'http';
 
 import { getEnvString } from '../../envars';
+import { getFinishFields } from '../finishReason';
+import { getProviderProxyForUrl } from '../proxy';
+import { parseRoleMessages } from '../roleMessages';
 
 const REQUEST_TIMEOUT_MS = 300_000; // 5 minutes
 
@@ -11,6 +14,24 @@ const REQUEST_TIMEOUT_MS = 300_000; // 5 minutes
  * See https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html
  */
 export const INFERENCE_PROFILE_PREFIX = /^(?:us|us-gov|eu|apac|global|jp|au|ca|in)\./;
+
+// Ergo uses fixed sampling. Stop sequences can truncate its internal reasoning.
+export function omitErgoUnsupportedFields(fields: Record<string, unknown>) {
+  delete fields.temperature;
+  delete fields.topP;
+  delete fields.top_p;
+  delete fields.stop;
+  delete fields.stopSequences;
+  delete fields.stop_sequences;
+}
+
+export const ERGO_EMPTY_LENGTH_ERROR =
+  'Amazon Ergo-1.0 reached its token limit before returning an answer or tool call. Increase the output token budget or shorten the input.';
+
+export function getErgoFinishFields(reason: string | undefined, hasAnswer: boolean) {
+  const filtered = reason === 'content_filtered' || reason === 'guardrail_intervened';
+  return getFinishFields(filtered ? 'content_filter' : reason, ERGO_EMPTY_LENGTH_ERROR, hasAnswer);
+}
 
 export function hasProxyEnv(): boolean {
   return Boolean(getEnvString('HTTP_PROXY') || getEnvString('HTTPS_PROXY'));
@@ -36,7 +57,7 @@ export async function createBedrockRequestHandler(options?: {
     let proxyAgent: Agent | undefined;
     if (hasProxy) {
       const { ProxyAgent } = await import('proxy-agent');
-      proxyAgent = new ProxyAgent() as unknown as Agent;
+      proxyAgent = new ProxyAgent({ getProxyForUrl: getProviderProxyForUrl }) as unknown as Agent;
     }
 
     const handler = new NodeHttpHandler({
@@ -152,67 +173,20 @@ export function novaParseMessages(messages: string): {
   try {
     const parsed = JSON.parse(messages);
     if (Array.isArray(parsed)) {
-      const systemMessage = parsed.find((msg) => msg.role === 'system');
-      return {
-        extractedMessages: parsed
-          .filter((msg) => msg.role !== 'system')
-          .map((msg) => ({
-            role: msg.role,
-            content: Array.isArray(msg.content) ? msg.content : [{ text: msg.content }],
-          })),
-        system: systemMessage
-          ? Array.isArray(systemMessage.content)
-            ? systemMessage.content
-            : [{ text: systemMessage.content }]
-          : undefined,
-      };
+      const extractedMessages: MessageParam[] = [];
+      let system: TextBlockParam[] | undefined;
+      for (const msg of parsed) {
+        const content = Array.isArray(msg.content) ? msg.content : [{ text: msg.content }];
+        if (msg.role === 'system') {
+          (system ??= []).push(...content);
+        } else {
+          extractedMessages.push({ role: msg.role, content });
+        }
+      }
+      return { system, extractedMessages };
     }
   } catch {
     // Not JSON, parse as plain text
   }
-  const lines = messages
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line);
-  let system: TextBlockParam[] | undefined;
-  const extractedMessages: MessageParam[] = [];
-  let currentRole: 'user' | 'assistant' | null = null;
-  let currentContent: string[] = [];
-
-  const pushMessage = () => {
-    if (currentRole && currentContent.length > 0) {
-      extractedMessages.push({
-        role: currentRole,
-        content: [{ text: currentContent.join('\n') }],
-      });
-      currentContent = [];
-    }
-  };
-
-  for (const line of lines) {
-    if (line.startsWith('system:')) {
-      system = [{ text: line.slice(7).trim() }];
-    } else if (line.startsWith('user:') || line.startsWith('assistant:')) {
-      pushMessage();
-      currentRole = line.startsWith('user:') ? 'user' : 'assistant';
-      currentContent.push(line.slice(line.indexOf(':') + 1).trim());
-    } else if (currentRole) {
-      currentContent.push(line);
-    } else {
-      // If no role is set, assume it's a user message
-      currentRole = 'user';
-      currentContent.push(line);
-    }
-  }
-
-  pushMessage();
-
-  if (extractedMessages.length === 0 && !system) {
-    extractedMessages.push({
-      role: 'user',
-      content: [{ text: messages.trim() }],
-    });
-  }
-
-  return { system, extractedMessages };
+  return parseRoleMessages(messages, (text) => ({ text }));
 }
