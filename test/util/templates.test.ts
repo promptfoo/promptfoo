@@ -198,7 +198,7 @@ it.each([
 it.each([
   ['dotted', '{% for item in data.items %}{{ item }}{% endfor %}', 'data.items'],
   ['property access', '{% for item in data.items %}{{ item.name }}{% endfor %}', 'data.items'],
-  ['bracketed', '{% for item in data["items"] %}{{ item }}{% endfor %}', 'data["items"]'],
+  ['bracketed', '{% for item in data["items"] %}{{ item }}{% endfor %}', 'data.items'],
   ['filtered', '{% for item in data.items | reverse %}{{ item }}{% endfor %}', 'data.items'],
   ['whitespace control', '{%- for item in data.items -%}{{ item }}{%- endfor -%}', 'data.items'],
   ['key/value', '{% for key, value in data.items %}{{ key }}{{ value }}{% endfor %}', 'data.items'],
@@ -214,4 +214,20 @@ it('does not treat a nested loop iterable from an outer binding as a template va
     '{% for row in data.rows %}{% for cell in row.cells %}{{ cell }}{% endfor %}{% endfor %}';
 
   expect(extractVariablesFromTemplate(template)).toEqual(['data.rows']);
+});
+
+it('keeps free references outside a loop binding scope', () => {
+  const template = '{{ item.name }}{% for item in values %}{{ item }}{% endfor %}';
+
+  expect(extractVariablesFromTemplate(template)).toEqual(['item.name', 'values']);
+});
+
+it('collects free variables from compound loop iterable expressions', () => {
+  const template = '{% for item in [missing] %}{{ item }}{% endfor %}';
+
+  expect(extractVariablesFromTemplate(template)).toEqual(['missing']);
+});
+
+it('does not backtrack on an unterminated for tag', () => {
+  expect(extractVariablesFromTemplate(`{% for ${' '.repeat(4000)}`)).toEqual([]);
 });
