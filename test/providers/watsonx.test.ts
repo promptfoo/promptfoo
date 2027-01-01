@@ -129,6 +129,41 @@ it('sends the chat messages in order and returns tool calls with their token cos
   });
 });
 
+it.each([undefined, '', '1.0.0'])(
+  'generates and replays with model_version %j',
+  async (version) => {
+    enableCache();
+    api.generation.mockReturnValueOnce({ ...text, model_version: version });
+    const instance = provider(WatsonXProvider, { cost: 0 });
+    expect(await instance.callApi('question')).toMatchObject({
+      output: 'answer',
+      tokenUsage: billing,
+    });
+    expect(await instance.callApi('question')).toMatchObject({
+      output: 'answer',
+      cached: true,
+      tokenUsage: { ...billing, cached: billing.total, numRequests: 0 },
+    });
+    expect(api.generation).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([
+  ...[null, 0, false, {}, []].map((model_version) => ({ ...text, model_version })),
+  { ...text, model_id: undefined },
+  { ...text, created_at: undefined },
+  { ...text, results: undefined },
+])('rejects an invalid generation without caching it: %j', async (reply) => {
+  enableCache();
+  api.generation.mockReturnValueOnce(reply);
+  const instance = provider(WatsonXProvider, { cost: 0 });
+  expect(await instance.callApi('question')).toMatchObject({
+    error: expect.stringContaining('Invalid API response structure'),
+    output: '',
+  });
+  expect((await instance.callApi('question')).output).toBe('answer');
+});
+
 it.each([
   [{ ...text, results: [] }, 'No results returned'],
   [{ ...text, results: [{}] }, 'Invalid API response structure'],
