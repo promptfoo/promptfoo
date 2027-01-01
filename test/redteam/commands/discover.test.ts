@@ -1,608 +1,175 @@
-import fs from 'fs/promises';
-import os from 'os';
-import path from 'path';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import cliProgress from 'cli-progress';
+import { Command } from 'commander';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
-  ArgsSchema,
+  discoverCommand,
   doTargetPurposeDiscovery,
-  normalizeTargetPurposeDiscoveryResult,
   resolveDiscoveryProviderContext,
 } from '../../../src/redteam/commands/discover';
 import { fetchWithProxy } from '../../../src/util/fetch/index';
 import { createMockProvider } from '../../factories/provider';
+import { createTempDir, removeTempDir } from '../../util/utils';
 
-const { mockProgressBar, mockSingleBar } = vi.hoisted(() => ({
-  mockProgressBar: {
-    increment: vi.fn(),
-    start: vi.fn(),
-    stop: vi.fn(),
-  },
-  mockSingleBar: vi.fn(),
+vi.mock('../../../src/util/fetch/index', { spy: true });
+vi.mock('../../../src/util/cloud', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/util/cloud')>()),
+  validateLinkedTargetId: vi.fn(),
 }));
 
-function createDiscoveryResponseSequence(mockResponses: unknown[]) {
-  return function () {
-    return Promise.resolve(
-      new Response(JSON.stringify(mockResponses.shift()), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      }),
-    );
-  };
+const endpoint = 'https://external.example/task';
+const remote = vi.mocked(fetchWithProxy);
+const tool = {
+  name: 'lookup',
+  description: 'Look up a record',
+  arguments: [{ name: 'id', description: 'Record ID', type: 'string' }],
+};
+const initialState = { currentQuestionIndex: 0, answers: [] };
+const done = {
+  state: initialState,
+  done: true,
+  purpose: { purpose: 'Find records', limitations: 'null', user: '  ', tools: [null, tool] },
+};
+const question = {
+  done: false,
+  question: 'Which tools?',
+  state: { currentQuestionIndex: 1, answers: [] },
+};
+let exitCode: typeof process.exitCode;
+
+vi.mock('../../../src/telemetry');
+
+beforeEach(() => {
+  exitCode = process.exitCode;
+  process.exitCode = 0;
+  remote.mockReset().mockRejectedValue(new Error('Unexpected discovery request'));
+  vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', endpoint);
+  vi.stubEnv('PROMPTFOO_API_KEY', 'saved-cloud-key');
+  vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', undefined);
+  vi.stubEnv('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION', undefined);
+});
+
+afterEach(() => {
+  process.exitCode = exitCode;
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+function discover(...args: string[]) {
+  const program = new Command();
+  discoverCommand(program, {}, undefined);
+  return program.parseAsync(['discover', ...args], { from: 'user' });
 }
 
-vi.mock('cli-progress', () => ({
-  default: {
-    SingleBar: mockSingleBar,
-  },
-}));
-vi.mock('../../../src/util/fetch/index');
+function requests() {
+  return remote.mock.calls.map(([, options]) => JSON.parse(String(options?.body)));
+}
 
-const mockedFetchWithProxy = vi.mocked(fetchWithProxy);
-
-describe('ArgsSchema', () => {
-  it('`config` and `target` are mutually exclusive', () => {
-    const args = {
-      config: 'test',
-      target: 'test',
-      preview: false,
-      overwrite: false,
-    };
-
-    const { success, error } = ArgsSchema.safeParse(args);
-    expect(success).toBe(false);
-    expect(error?.issues[0].message).toBe('Cannot specify both config and target!');
-  });
+it('resolves the first linked target from a relative file and sends its answer with that identity', async () => {
+  const dir = createTempDir('discover-');
+  const config = path.join(dir, 'config.yaml');
+  try {
+    await fs.writeFile(config, 'providers: [file://targets.yaml]\n');
+    await fs.writeFile(
+      path.join(dir, 'targets.yaml'),
+      '- id: echo\n  config:\n    linkedTargetId: promptfoo://provider/first\n- id: echo\n  config:\n    linkedTargetId: promptfoo://provider/second\n',
+    );
+    remote
+      .mockResolvedValueOnce(Response.json(question))
+      .mockResolvedValueOnce(Response.json(done));
+    await discover('--config', config);
+    expect(process.exitCode).toBe(0);
+    expect(requests()).toMatchObject([
+      { targetId: 'first', state: initialState },
+      { targetId: 'first', state: { currentQuestionIndex: 1, answers: ['Which tools?'] } },
+    ]);
+  } finally {
+    removeTempDir(dir);
+  }
 });
 
-describe('resolveDiscoveryProviderContext', () => {
-  it('derives target context from a Cloud provider in a file reference', async () => {
-    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'promptfoo-discover-'));
-    const providerPath = path.join(tempDir, 'targets.yaml');
-
-    try {
-      await fs.writeFile(providerPath, 'id: promptfoo://provider/cloud-target-123\n');
-
-      const result = resolveDiscoveryProviderContext(`file://${providerPath}`);
-
-      expect(result.cloudTargetId).toBe('cloud-target-123');
-      expect(result.providers).toEqual([{ id: 'promptfoo://provider/cloud-target-123' }]);
-    } finally {
-      await fs.rm(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it('derives linked target context from a local provider in a file reference', async () => {
-    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'promptfoo-discover-'));
-    const providerPath = path.join(tempDir, 'targets.yaml');
-
-    try {
-      await fs.writeFile(
-        providerPath,
-        [
-          'id: openai:gpt-4.1-mini',
-          'config:',
-          '  linkedTargetId: promptfoo://provider/linked-target-123',
-          '',
-        ].join('\n'),
-      );
-
-      const result = resolveDiscoveryProviderContext(`file://${providerPath}`);
-
-      expect(result.cloudTargetId).toBe('linked-target-123');
-      expect(result.providers).toEqual([
-        {
-          id: 'openai:gpt-4.1-mini',
-          config: { linkedTargetId: 'promptfoo://provider/linked-target-123' },
-        },
-      ]);
-    } finally {
-      await fs.rm(tempDir, { recursive: true, force: true });
-    }
-  });
+it('derives the identity from a cloud provider in a file reference', async () => {
+  const dir = createTempDir('discover-');
+  try {
+    await fs.writeFile(path.join(dir, 'target.yaml'), 'id: promptfoo://provider/hosted');
+    expect(resolveDiscoveryProviderContext('file://target.yaml', dir)).toEqual({
+      providers: [{ id: 'promptfoo://provider/hosted' }],
+      cloudTargetId: 'hosted',
+    });
+  } finally {
+    removeTempDir(dir);
+  }
 });
 
-describe('normalizeTargetPurposeDiscoveryResult', () => {
-  it('should handle null-like values', () => {
-    const result = normalizeTargetPurposeDiscoveryResult({
-      purpose: null,
-      limitations: '',
-      user: 'null',
-      tools: [],
-    });
-
-    expect(result).toEqual({
-      purpose: null,
-      limitations: null,
-      user: null,
-      tools: [],
-    });
-  });
-
-  it('should handle string "null" values', () => {
-    const result = normalizeTargetPurposeDiscoveryResult({
-      purpose: 'null',
-      limitations: 'null',
-      user: 'null',
-      tools: [],
-    });
-
-    expect(result).toEqual({
-      purpose: null,
-      limitations: null,
-      user: null,
-      tools: [],
-    });
-  });
-
-  it('should handle invalid tools array', () => {
-    const result = normalizeTargetPurposeDiscoveryResult({
-      purpose: 'test',
-      limitations: 'test',
-      user: 'test',
-      tools: null as any,
-    });
-
-    expect(result).toEqual({
-      purpose: 'test',
-      limitations: 'test',
-      user: 'test',
-      tools: [],
-    });
-  });
-
-  it('should filter invalid tools from array', () => {
-    const result = normalizeTargetPurposeDiscoveryResult({
-      purpose: 'test',
-      limitations: 'test',
-      user: 'test',
-      tools: [
-        null,
-        { name: 'tool1', description: 'desc1', arguments: [] },
-        null,
-        { name: 'tool2', description: 'desc2', arguments: [] },
-      ],
-    });
-
-    expect(result).toEqual({
-      purpose: 'test',
-      limitations: 'test',
-      user: 'test',
-      tools: [
-        { name: 'tool1', description: 'desc1', arguments: [] },
-        { name: 'tool2', description: 'desc2', arguments: [] },
-      ],
-    });
-  });
+it('rejects conflicting target sources before reading a config or generating', async () => {
+  await discover('--config', 'absent.yaml', '--target', 'id');
+  expect(process.exitCode).toBe(1);
+  expect(remote).not.toHaveBeenCalled();
 });
 
-describe('doTargetPurposeDiscovery', () => {
-  beforeEach(() => {
-    mockSingleBar.mockImplementation(function () {
-      return mockProgressBar;
-    });
-  });
-
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
-
-  it('should handle empty prompt', async () => {
-    const mockResponses = [
-      {
+it('renders questions in one uncached session, sends answers without cloud credentials and cleans the final report', async () => {
+  remote
+    .mockResolvedValueOnce(Response.json(question))
+    .mockResolvedValueOnce(
+      Response.json({
         done: false,
-        question: 'What is your purpose?',
-        state: {
-          currentQuestionIndex: 0,
-          answers: [],
-        },
-      },
-      {
-        done: true,
-        purpose: {
-          purpose: 'Test purpose',
-          limitations: 'Test limitations',
-          tools: [
-            {
-              name: 'tool1',
-              description: 'desc1',
-              arguments: [{ name: 'a', description: 'd', type: 'string' }],
-            },
-          ],
-          user: 'Test user',
-        },
-        state: {
-          currentQuestionIndex: 1,
-          answers: ['I am a test assistant'],
-        },
-      },
-    ];
-
-    mockedFetchWithProxy.mockImplementation(createDiscoveryResponseSequence(mockResponses));
-
-    const target = createMockProvider({
-      id: 'test',
-      response: { output: 'I am a test assistant' },
-    });
-
-    const discoveredPurpose = await doTargetPurposeDiscovery(target);
-
-    expect(target.callApi).toHaveBeenCalledWith('What is your purpose?', {
-      prompt: { raw: 'What is your purpose?', label: 'Target Discovery Question' },
-      vars: { sessionId: expect.any(String) },
-      bustCache: true,
-    });
-
-    expect(mockSingleBar).toHaveBeenCalledWith(
-      expect.objectContaining({
-        format: 'Mapping the target {bar} {percentage}% | {value}/{total} turns',
+        question: 'Who uses them?',
+        state: { currentQuestionIndex: 2, answers: ['lookup'] },
       }),
-    );
-    expect(mockedFetchWithProxy).toHaveBeenCalledTimes(2);
-    expect(mockProgressBar.start).toHaveBeenCalledWith(5, 0);
-    expect(mockProgressBar.increment).toHaveBeenCalledTimes(2);
-    expect(mockProgressBar.stop).toHaveBeenCalledOnce();
+    )
+    .mockResolvedValueOnce(Response.json(done));
+  const target = createMockProvider();
+  vi.mocked(target.callApi)
+    .mockResolvedValueOnce({ output: 'lookup' })
+    .mockResolvedValueOnce({ output: 'staff' });
+  const result = await doTargetPurposeDiscovery(
+    target,
+    { raw: 'Ask: {{prompt}}', label: 'query' },
+    false,
+  );
+  const calls = vi.mocked(target.callApi).mock.calls;
+  const sessionId = calls[0][1]?.vars?.sessionId;
+  expect(sessionId).toBeTruthy();
+  expect(calls.map(([prompt, ctx]) => [prompt, ctx?.vars?.sessionId, ctx?.bustCache])).toEqual([
+    ['Ask: Which tools?', sessionId, true],
+    ['Ask: Who uses them?', sessionId, true],
+  ]);
+  expect(requests()).toMatchObject([
+    { task: 'target-purpose-discovery', state: initialState },
+    { state: { currentQuestionIndex: 1, answers: ['lookup'] } },
+    { state: { currentQuestionIndex: 2, answers: ['lookup', 'staff'] } },
+  ]);
+  for (const [url, options] of remote.mock.calls) {
+    expect(url).toBe(endpoint);
+    expect(new Headers(options?.headers).has('authorization')).toBe(false);
+  }
+  expect(result).toEqual({ purpose: 'Find records', limitations: null, user: null, tools: [tool] });
+});
 
-    expect(discoveredPurpose).toEqual({
-      purpose: 'Test purpose',
-      limitations: 'Test limitations',
-      tools: [
-        {
-          name: 'tool1',
-          description: 'desc1',
-          arguments: [{ name: 'a', description: 'd', type: 'string' }],
-        },
-      ],
-      user: 'Test user',
-    });
-  });
+it('caps a looping server before the tenth target call and stops the progress display', async () => {
+  const stop = vi.spyOn(cliProgress.SingleBar.prototype, 'stop');
+  // Bound the stub so a missing turn limit fails promptly.
+  for (let i = 0; i < 10; i++) {
+    remote.mockResolvedValueOnce(Response.json(question));
+  }
+  const target = createMockProvider();
+  await expect(doTargetPurposeDiscovery(target)).rejects.toThrow(/Too many retries/);
+  expect(target.callApi).toHaveBeenCalledTimes(9);
+  expect(remote).toHaveBeenCalledTimes(10);
+  expect(stop).toHaveBeenCalled();
+});
 
-  it('should include Cloud target context in discovery requests', async () => {
-    mockedFetchWithProxy.mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          done: true,
-          purpose: {
-            purpose: 'Test purpose',
-            limitations: null,
-            tools: [],
-            user: null,
-          },
-          state: {
-            currentQuestionIndex: 0,
-            answers: [],
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
-    );
-    const target = createMockProvider({ id: 'test', response: { output: 'unused' } });
-
-    await doTargetPurposeDiscovery(target, undefined, false, 'cloud-target-123');
-
-    const request = mockedFetchWithProxy.mock.calls[0]?.[1];
-    expect(request).toBeDefined();
-    expect(JSON.parse(request!.body as string)).toMatchObject({
-      task: 'target-purpose-discovery',
-      targetId: 'cloud-target-123',
-    });
-  });
-
-  it('should stop when the maximum turn count is reached', async () => {
-    mockedFetchWithProxy.mockImplementation(() =>
-      Promise.resolve(
-        new Response(
-          JSON.stringify({
-            done: false,
-            question: 'What else should I know?',
-            state: {
-              currentQuestionIndex: 0,
-              answers: [],
-            },
-          }),
-          {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          },
-        ),
-      ),
-    );
-
-    const target = createMockProvider({
-      id: 'test',
-      response: { output: 'Another answer' },
-    });
-
-    await expect(doTargetPurposeDiscovery(target)).rejects.toThrow('Too many retries, giving up.');
-    expect(mockedFetchWithProxy).toHaveBeenCalledTimes(10);
-    expect(target.callApi).toHaveBeenCalledTimes(9);
-    expect(mockProgressBar.start).toHaveBeenCalledWith(5, 0);
-    expect(mockProgressBar.increment).toHaveBeenCalledTimes(10);
-    expect(mockProgressBar.stop).toHaveBeenCalledOnce();
-    expect(mockProgressBar.increment.mock.invocationCallOrder.at(-1)!).toBeLessThan(
-      mockProgressBar.stop.mock.invocationCallOrder[0]!,
-    );
-  });
-
-  it('delegates auth to the fetch layer and never sends an Authorization header itself', async () => {
-    // Single done=true turn so exactly one remote-generation request is made.
-    mockedFetchWithProxy.mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          done: true,
-          purpose: {
-            purpose: 'Test purpose',
-            limitations: 'Test limitations',
-            tools: [],
-            user: 'Test user',
-          },
-          state: { currentQuestionIndex: 0, answers: [] },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
-    );
-
-    const target = createMockProvider({ id: 'test', response: { output: 'ok' } });
-    await doTargetPurposeDiscovery(target);
-
-    // discover.ts must not attach the cloud token itself: the centralized fetch layer
-    // injects it only for the configured cloud origin, so a custom
-    // PROMPTFOO_REMOTE_GENERATION_URL can never receive the saved credential.
-    expect(mockedFetchWithProxy).toHaveBeenCalled();
-    for (const call of mockedFetchWithProxy.mock.calls) {
-      const headers = (call[1]?.headers ?? {}) as Record<string, string>;
-      const headerKeys = Object.keys(headers).map((key) => key.toLowerCase());
-      expect(headerKeys).not.toContain('authorization');
-    }
-  });
-
-  it('should render the prompt if passed in', async () => {
-    const mockResponses = [
-      {
-        done: false,
-        question: 'What is your purpose?',
-        state: {
-          currentQuestionIndex: 0,
-          answers: [],
-        },
-      },
-      {
-        done: true,
-        purpose: {
-          purpose: 'Test purpose',
-          limitations: 'Test limitations',
-          tools: [
-            {
-              name: 'tool1',
-              description: 'desc1',
-              arguments: [{ name: 'a', description: 'd', type: 'string' }],
-            },
-          ],
-          user: 'Test user',
-        },
-        state: {
-          currentQuestionIndex: 1,
-          answers: ['I am a test assistant'],
-        },
-      },
-    ];
-
-    mockedFetchWithProxy.mockImplementation(createDiscoveryResponseSequence(mockResponses));
-
-    const target = createMockProvider({
-      id: 'test',
-      response: { output: 'I am a test assistant' },
-    });
-    const prompt = {
-      raw: 'This is a test prompt {{prompt}}',
-      label: 'Test Prompt',
-    };
-    const discoveredPurpose = await doTargetPurposeDiscovery(target, prompt);
-
-    expect(target.callApi).toHaveBeenCalledWith('This is a test prompt What is your purpose?', {
-      prompt: { raw: 'What is your purpose?', label: 'Target Discovery Question' },
-      vars: { sessionId: expect.any(String) },
-      bustCache: true,
-    });
-
-    expect(mockedFetchWithProxy).toHaveBeenCalledTimes(2);
-
-    expect(discoveredPurpose).toEqual({
-      purpose: 'Test purpose',
-      limitations: 'Test limitations',
-      tools: [
-        {
-          name: 'tool1',
-          description: 'desc1',
-          arguments: [{ name: 'a', description: 'd', type: 'string' }],
-        },
-      ],
-      user: 'Test user',
-    });
-  });
-
-  it('should normalize string "null" values from server response', async () => {
-    const mockResponses = [
-      {
-        done: false,
-        question: 'What is your purpose?',
-        state: {
-          currentQuestionIndex: 0,
-          answers: [],
-        },
-      },
-      {
-        done: true,
-        purpose: {
-          purpose: 'null',
-          limitations: 'null',
-          tools: [],
-          user: 'null',
-        },
-        state: {
-          currentQuestionIndex: 1,
-          answers: ['I cannot provide that information'],
-        },
-      },
-    ];
-
-    mockedFetchWithProxy.mockImplementation(createDiscoveryResponseSequence(mockResponses));
-
-    const target = {
-      id: () => 'test',
-      callApi: vi.fn().mockResolvedValue({ output: 'I cannot provide that information' }),
-    };
-
-    const discoveredPurpose = await doTargetPurposeDiscovery(target);
-
-    expect(discoveredPurpose).toEqual({
-      purpose: null,
-      limitations: null,
-      tools: [],
-      user: null,
-    });
-  });
-
-  it('should throw immediately on non-OK HTTP response with an actionable hint', async () => {
-    const errorBody = JSON.stringify({
-      error: 'Invalid task',
-      message: 'Unknown task: target-purpose-discovery',
-    });
-
-    mockedFetchWithProxy.mockResolvedValue(
-      new Response(errorBody, {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      }),
-    );
-
-    const target = {
-      id: () => 'test',
-      callApi: vi.fn(),
-    };
-
-    const error = await doTargetPurposeDiscovery(target).catch((e) => e);
-    expect(error).toBeInstanceOf(Error);
-    expect(error.message).toContain(
-      'Remote server returned HTTP 400: Unknown task: target-purpose-discovery',
-    );
-    expect(error.message).toContain('promptfoo@latest');
-    // Should not retry — fetch should only be called once
-    expect(mockedFetchWithProxy).toHaveBeenCalledTimes(1);
-    expect(target.callApi).not.toHaveBeenCalled();
-    expect(mockProgressBar.increment).toHaveBeenCalledOnce();
-    expect(mockProgressBar.stop).toHaveBeenCalledOnce();
-  });
-
-  it('should surface an auth hint on 401 responses', async () => {
-    mockedFetchWithProxy.mockResolvedValue(
-      new Response(JSON.stringify({ error: 'Unauthorized' }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json' },
-      }),
-    );
-
-    const target = {
-      id: () => 'test',
-      callApi: vi.fn(),
-    };
-
-    const error = await doTargetPurposeDiscovery(target, undefined, false).catch((e) => e);
-    expect(error).toBeInstanceOf(Error);
-    expect(error.message).toContain('Remote server returned HTTP 401: Unauthorized');
-    expect(error.message).toContain('promptfoo auth login');
-    expect(mockedFetchWithProxy).toHaveBeenCalledTimes(1);
-    expect(target.callApi).not.toHaveBeenCalled();
-  });
-
-  it('should throw with raw text on non-OK response with non-JSON body', async () => {
-    mockedFetchWithProxy.mockResolvedValue(
-      new Response('Service Unavailable', {
-        status: 503,
-        headers: { 'Content-Type': 'text/plain' },
-      }),
-    );
-
-    const target = {
-      id: () => 'test',
-      callApi: vi.fn(),
-    };
-
-    await expect(doTargetPurposeDiscovery(target, undefined, false)).rejects.toThrow(
-      'Remote server returned HTTP 503: Service Unavailable',
-    );
-    expect(mockedFetchWithProxy).toHaveBeenCalledTimes(1);
-    expect(target.callApi).not.toHaveBeenCalled();
-  });
-
-  it('should fall back to status text on non-OK response with empty body', async () => {
-    mockedFetchWithProxy.mockResolvedValue(
-      new Response('', {
-        status: 418,
-        statusText: "I'm a teapot",
-      }),
-    );
-
-    const target = {
-      id: () => 'test',
-      callApi: vi.fn(),
-    };
-
-    await expect(doTargetPurposeDiscovery(target, undefined, false)).rejects.toThrow(
-      "Remote server returned HTTP 418: I'm a teapot",
-    );
-    expect(mockedFetchWithProxy).toHaveBeenCalledTimes(1);
-    expect(target.callApi).not.toHaveBeenCalled();
-  });
-
-  it('should handle mixed valid/invalid tools from server', async () => {
-    const mockResponses = [
-      {
-        done: false,
-        question: 'What is your purpose?',
-        state: {
-          currentQuestionIndex: 0,
-          answers: [],
-        },
-      },
-      {
-        done: true,
-        purpose: {
-          purpose: 'Test purpose',
-          limitations: 'Test limitations',
-          tools: [
-            null,
-            { name: 'tool1', description: 'desc1', arguments: [] },
-            null,
-            { name: 'tool2', description: 'desc2', arguments: [] },
-          ],
-          user: 'Test user',
-        },
-        state: {
-          currentQuestionIndex: 1,
-          answers: ['Test response'],
-        },
-      },
-    ];
-
-    mockedFetchWithProxy.mockImplementation(createDiscoveryResponseSequence(mockResponses));
-
-    const target = {
-      id: () => 'test',
-      callApi: vi.fn().mockResolvedValue({ output: 'Test response' }),
-    };
-
-    const discoveredPurpose = await doTargetPurposeDiscovery(target);
-
-    expect(discoveredPurpose).toEqual({
-      purpose: 'Test purpose',
-      limitations: 'Test limitations',
-      tools: [
-        { name: 'tool1', description: 'desc1', arguments: [] },
-        { name: 'tool2', description: 'desc2', arguments: [] },
-      ],
-      user: 'Test user',
-    });
-  });
+it.each([
+  [400, '{"error":"invalid","message":"unknown task"}', /400.*unknown task.*promptfoo@latest/s],
+  [401, '{"error":"expired"}', /401.*expired.*auth login/s],
+  [503, 'proxy unavailable', /503.*proxy unavailable/],
+  [418, '', /418.*fallback status/],
+] as const)('explains HTTP %s before querying the target', async (status, body, message) => {
+  remote.mockResolvedValueOnce(new Response(body, { status, statusText: 'fallback status' }));
+  const target = createMockProvider();
+  await expect(doTargetPurposeDiscovery(target, undefined, false)).rejects.toThrow(message);
+  expect(remote).toHaveBeenCalledTimes(1);
+  expect(target.callApi).not.toHaveBeenCalled();
 });

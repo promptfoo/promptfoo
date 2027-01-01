@@ -10,79 +10,32 @@
  *
  * @see docs/plans/smoke-tests.md for the full bug documentation
  */
-import { spawnSync } from 'child_process';
+import { createRequire } from 'node:module';
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import {
+  CONFIGS_DIR,
+  FIXTURES_DIR,
+  ROOT_DIR,
+  runCli,
+  runEvalFixture,
+  setupOutputDir,
+} from './runCli';
 
-// Path to the built CLI binary
-const CLI_PATH = path.resolve(__dirname, '../../dist/src/main.js');
-const ROOT_DIR = path.resolve(__dirname, '../..');
-const FIXTURES_DIR = path.resolve(__dirname, 'fixtures');
-const OUTPUT_DIR = path.resolve(__dirname, '.temp-output-recent');
-
-/**
- * Helper to run the CLI and capture output
- */
-function runCli(
-  args: string[],
-  options: { cwd?: string; expectError?: boolean; env?: NodeJS.ProcessEnv; timeout?: number } = {},
-): { stdout: string; stderr: string; exitCode: number } {
-  const result = spawnSync('node', [CLI_PATH, ...args], {
-    cwd: options.cwd || ROOT_DIR,
-    encoding: 'utf-8',
-    env: { ...process.env, ...options.env, NO_COLOR: '1' },
-    timeout: options.timeout || 60000,
-  });
-
-  return {
-    stdout: result.stdout || '',
-    stderr: result.stderr || '',
-    exitCode: result.status ?? 1,
-  };
-}
+const OUTPUT_DIR = setupOutputDir();
 
 describe('Recent Bug Regression Tests', () => {
-  beforeAll(() => {
-    // Verify the built binary exists
-    if (!fs.existsSync(CLI_PATH)) {
-      throw new Error(`Built CLI not found at ${CLI_PATH}. Run 'npm run build' first.`);
-    }
-
-    // Create output directory for test artifacts
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  });
-
-  afterAll(() => {
-    // Clean up output directory
-    if (fs.existsSync(OUTPUT_DIR)) {
-      fs.rmSync(OUTPUT_DIR, { recursive: true, force: true });
-    }
-  });
-
   describe('File Reference Handling', () => {
     describe('#6253 - file:// references in assertion values', () => {
       it('uses script output for file:// references in assertion values', () => {
         // Bug #6253: file:// references in assertion values should execute
         // the script and use its return value
-        const configPath = path.join(FIXTURES_DIR, 'configs/file-ref-assertion-value.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'file-ref-assertion-output.json');
-
-        const { exitCode, stderr } = runCli([
-          'eval',
-          '-c',
-          configPath,
-          '-o',
-          outputPath,
-          '--no-cache',
-        ]);
-
-        expect(exitCode).toBe(0);
-        expect(stderr).not.toContain('Error loading');
-
-        const content = fs.readFileSync(outputPath, 'utf-8');
-        const parsed = JSON.parse(content);
+        const parsed = runEvalFixture('file-ref-assertion-value.yaml', outputPath, {
+          rejectStderr: ['Error loading'],
+        });
 
         const results = parsed.results.results as Array<{
           response: { output: string };
@@ -107,23 +60,10 @@ describe('Recent Bug Regression Tests', () => {
     describe('#6393 - file:// references for tests loading', () => {
       it('loads tests from external YAML file with vars', () => {
         // Bug #6393: file:// references should be preserved for runtime loading
-        const configPath = path.join(FIXTURES_DIR, 'configs/file-ref-vars.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'file-ref-vars-output.json');
-
-        const { exitCode, stderr } = runCli([
-          'eval',
-          '-c',
-          configPath,
-          '-o',
-          outputPath,
-          '--no-cache',
-        ]);
-
-        expect(exitCode).toBe(0);
-        expect(stderr).not.toContain('Error loading');
-
-        const content = fs.readFileSync(outputPath, 'utf-8');
-        const parsed = JSON.parse(content);
+        const parsed = runEvalFixture('file-ref-vars.yaml', outputPath, {
+          rejectStderr: ['Error loading'],
+        });
 
         expect(parsed.results.results[0].success).toBe(true);
         expect(parsed.results.results[0].response.output).toContain('LoadedFromExternalFile');
@@ -135,23 +75,10 @@ describe('Recent Bug Regression Tests', () => {
         // Bug #7334: Dynamic variables with file:// prefix were resolved in prompts
         // but when passed to JavaScript assertion functions via context.vars,
         // they contained the raw file path instead of the resolved value.
-        const configPath = path.join(FIXTURES_DIR, 'configs/dynamic-var-assertion-7334.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'dynamic-var-assertion-output.json');
-
-        const { exitCode, stderr } = runCli([
-          'eval',
-          '-c',
-          configPath,
-          '-o',
-          outputPath,
-          '--no-cache',
-        ]);
-
-        expect(exitCode).toBe(0);
-        expect(stderr).not.toContain('Error');
-
-        const content = fs.readFileSync(outputPath, 'utf-8');
-        const parsed = JSON.parse(content);
+        const parsed = runEvalFixture('dynamic-var-assertion-7334.yaml', outputPath, {
+          rejectStderr: ['Error'],
+        });
 
         // The assertion should pass because context.vars.DYNAMIC_VAR
         // contains the resolved ISO date, not the file:// path
@@ -166,23 +93,10 @@ describe('Recent Bug Regression Tests', () => {
 
     describe('#7861 - llm-rubric in defaultTest resolves test vars', () => {
       it('renders defaultTest llm-rubric templates with each test case vars before grading', () => {
-        const configPath = path.join(FIXTURES_DIR, 'configs/defaulttest-llm-rubric-vars.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'defaulttest-llm-rubric-vars-output.json');
-
-        const { exitCode, stderr } = runCli([
-          'eval',
-          '-c',
-          configPath,
-          '-o',
-          outputPath,
-          '--no-cache',
-        ]);
-
-        expect(exitCode).toBe(0);
-        expect(stderr).not.toContain('Error');
-
-        const content = fs.readFileSync(outputPath, 'utf-8');
-        const parsed = JSON.parse(content);
+        const parsed = runEvalFixture('defaulttest-llm-rubric-vars.yaml', outputPath, {
+          rejectStderr: ['Error'],
+        });
         const results = parsed.results.results;
 
         expect(results).toHaveLength(2);
@@ -208,29 +122,36 @@ describe('Recent Bug Regression Tests', () => {
   });
 
   describe('Provider Support', () => {
-    describe('#6174 - function providers in defaultTest', () => {
-      it('supports function providers in defaultTest.options.provider', () => {
-        // Bug #6174: function providers should work in defaultTest
-        const configPath = path.join(FIXTURES_DIR, 'configs/function-provider-defaulttest.yaml');
-        const outputPath = path.join(OUTPUT_DIR, 'function-provider-output.json');
-
-        const { exitCode, stderr } = runCli([
-          'eval',
-          '-c',
-          configPath,
-          '-o',
-          outputPath,
-          '--no-cache',
-        ]);
-
-        expect(exitCode).toBe(0);
-        expect(stderr).not.toContain('is not a function');
-
-        const content = fs.readFileSync(outputPath, 'utf-8');
-        const parsed = JSON.parse(content);
-
-        expect(parsed.results.results[0].success).toBe(true);
+    it('runs a defaultTest function grader through the built Node API (#6174)', async () => {
+      const { evaluate }: typeof import('../../src/index') = createRequire(import.meta.url)(
+        'promptfoo',
+      );
+      const grade = async (prompt: string) => ({
+        output: JSON.stringify({
+          pass: prompt.includes('Test FunctionProvider'),
+          reason: 'custom grader',
+        }),
       });
+      const { results } = await evaluate(
+        {
+          providers: ['echo'],
+          prompts: ['Test {{name}}'],
+          defaultTest: {
+            options: { provider: grade },
+            assert: [
+              { type: 'contains', value: 'Test' },
+              { type: 'llm-rubric', value: 'Includes the supplied name' },
+            ],
+          },
+          tests: [{ vars: { name: 'FunctionProvider' } }],
+        },
+        { cache: false },
+      );
+      expect(results[0].success).toBe(true);
+      expect(results[0].gradingResult?.componentResults).toMatchObject([
+        { pass: true },
+        { pass: true, reason: 'custom grader' },
+      ]);
     });
 
     describe('#9383 - multiple CallApiFunction providers collapsed by dedupe', () => {
@@ -238,22 +159,10 @@ describe('Recent Bug Regression Tests', () => {
         // Bug #9383: JSON.stringify(fn) returns undefined, so combineConfigs dedupe
         // collapsed every function provider into a single entry. The eval should
         // produce one result row per function provider (a, b, c).
-        const configPath = path.join(FIXTURES_DIR, 'configs/function-providers-9383.ts');
         const outputPath = path.join(OUTPUT_DIR, 'function-providers-9383-output.json');
-
-        const { exitCode, stderr } = runCli([
-          'eval',
-          '-c',
-          configPath,
-          '-o',
-          outputPath,
-          '--no-cache',
-        ]);
-
-        expect(exitCode).toBe(0);
-        expect(stderr).not.toContain('Error');
-
-        const parsed = JSON.parse(fs.readFileSync(outputPath, 'utf-8'));
+        const parsed = runEvalFixture('function-providers-9383.ts', outputPath, {
+          rejectStderr: ['Error'],
+        });
         const outputs = parsed.results.results.map((r: { response: { output: string } }) =>
           r.response.output.trim(),
         );
@@ -263,57 +172,37 @@ describe('Recent Bug Regression Tests', () => {
     });
   });
 
-  describe('Config Extends Feature', () => {
-    describe('Config inheritance', () => {
-      it('extends base config with additional settings', () => {
-        // Test that config extends feature works
-        const configPath = path.join(FIXTURES_DIR, 'configs/basic.yaml');
-        const outputPath = path.join(OUTPUT_DIR, 'config-extends-output.json');
-
-        const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-        expect(exitCode).toBe(0);
-
-        const content = fs.readFileSync(outputPath, 'utf-8');
-        const parsed = JSON.parse(content);
-
-        expect(parsed.results.results[0].success).toBe(true);
-      });
-    });
+  it('combines test cases across two configs sharing a prompt and provider', () => {
+    const base = path.join(CONFIGS_DIR, 'basic.yaml');
+    const extra = path.join(OUTPUT_DIR, 'extra-tests.yaml');
+    const output = path.join(OUTPUT_DIR, 'combined.json');
+    fs.writeFileSync(
+      extra,
+      "providers: [echo]\nprompts: ['Hello {{name}}']\ntests: [{vars: {name: Moon}, assert: [{type: equals, value: Hello Moon}]}]",
+    );
+    const result = runCli(['eval', '-c', base, '-c', extra, '-o', output, '--no-cache']);
+    expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+    const { results } = JSON.parse(fs.readFileSync(output, 'utf8'));
+    expect(results.results).toHaveLength(2);
+    expect(results.results).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          success: true,
+          response: expect.objectContaining({ output: 'Hello World' }),
+        }),
+        expect.objectContaining({
+          success: true,
+          response: expect.objectContaining({ output: 'Hello Moon' }),
+        }),
+      ]),
+    );
   });
 
   describe('Assertion Edge Cases', () => {
     describe('Multiple assertion types combined', () => {
       it('handles multiple different assertion types in single test', () => {
-        const configPath = path.join(FIXTURES_DIR, 'configs/multi-assertion.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'multi-assertion-output.json');
-
-        // Create a temporary config with multiple assertion types
-        const tempConfig = `
-description: 'Test multiple assertion types'
-providers:
-  - echo
-prompts:
-  - 'Hello World 123'
-tests:
-  - assert:
-      - type: contains
-        value: Hello
-      - type: contains
-        value: World
-      - type: regex
-        value: '\\d+'
-      - type: javascript
-        value: output.length > 5
-`;
-        fs.writeFileSync(configPath, tempConfig);
-
-        const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-        expect(exitCode).toBe(0);
-
-        const content = fs.readFileSync(outputPath, 'utf-8');
-        const parsed = JSON.parse(content);
+        const parsed = runEvalFixture('multi-assertion.yaml', outputPath);
 
         expect(parsed.results.results[0].success).toBe(true);
         // Should have 4 component results
@@ -323,30 +212,8 @@ tests:
 
     describe('Empty and null value handling', () => {
       it('handles tests with empty vars gracefully', () => {
-        const configPath = path.join(FIXTURES_DIR, 'configs/empty-vars.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'empty-vars-output.json');
-
-        // Create a temporary config with empty vars
-        const tempConfig = `
-description: 'Test empty vars handling'
-providers:
-  - echo
-prompts:
-  - 'Static prompt'
-tests:
-  - vars: {}
-    assert:
-      - type: contains
-        value: Static
-`;
-        fs.writeFileSync(configPath, tempConfig);
-
-        const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-        expect(exitCode).toBe(0);
-
-        const content = fs.readFileSync(outputPath, 'utf-8');
-        const parsed = JSON.parse(content);
+        const parsed = runEvalFixture('empty-vars.yaml', outputPath);
 
         expect(parsed.results.results[0].success).toBe(true);
       });
@@ -356,30 +223,8 @@ tests:
   describe('Transform Features', () => {
     describe('Response transform with JSON path', () => {
       it('extracts nested JSON values with transform', () => {
-        const configPath = path.join(FIXTURES_DIR, 'configs/transform-json-path.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'transform-json-path-output.json');
-
-        // Create config that tests JSON path extraction
-        const tempConfig = `
-description: 'Test JSON path transform'
-providers:
-  - id: echo
-    transform: 'JSON.parse(output).value'
-prompts:
-  - '{"value": "extracted", "other": "ignored"}'
-tests:
-  - assert:
-      - type: equals
-        value: extracted
-`;
-        fs.writeFileSync(configPath, tempConfig);
-
-        const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-        expect(exitCode).toBe(0);
-
-        const content = fs.readFileSync(outputPath, 'utf-8');
-        const parsed = JSON.parse(content);
+        const parsed = runEvalFixture('transform-json-path.yaml', outputPath);
 
         expect(parsed.results.results[0].success).toBe(true);
       });
@@ -389,31 +234,8 @@ tests:
   describe('Nunjucks Template Features', () => {
     describe('Nunjucks filters in prompts', () => {
       it('supports built-in Nunjucks filters', () => {
-        const configPath = path.join(FIXTURES_DIR, 'configs/nunjucks-filters.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'nunjucks-filters-output.json');
-
-        // Create config that tests Nunjucks filters
-        const tempConfig = `
-description: 'Test Nunjucks filters'
-providers:
-  - echo
-prompts:
-  - 'Hello {{ name | upper }}'
-tests:
-  - vars:
-      name: world
-    assert:
-      - type: contains
-        value: WORLD
-`;
-        fs.writeFileSync(configPath, tempConfig);
-
-        const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-        expect(exitCode).toBe(0);
-
-        const content = fs.readFileSync(outputPath, 'utf-8');
-        const parsed = JSON.parse(content);
+        const parsed = runEvalFixture('nunjucks-filters.yaml', outputPath);
 
         expect(parsed.results.results[0].success).toBe(true);
         expect(parsed.results.results[0].response.output).toContain('WORLD');
@@ -422,36 +244,8 @@ tests:
 
     describe('Nunjucks conditionals', () => {
       it('supports Nunjucks if/else in prompts', () => {
-        const configPath = path.join(FIXTURES_DIR, 'configs/nunjucks-conditionals.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'nunjucks-conditionals-output.json');
-
-        // Create config that tests Nunjucks conditionals
-        const tempConfig = `
-description: 'Test Nunjucks conditionals'
-providers:
-  - echo
-prompts:
-  - '{% if premium %}Premium user{% else %}Free user{% endif %}'
-tests:
-  - vars:
-      premium: true
-    assert:
-      - type: contains
-        value: Premium
-  - vars:
-      premium: false
-    assert:
-      - type: contains
-        value: Free
-`;
-        fs.writeFileSync(configPath, tempConfig);
-
-        const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-        expect(exitCode).toBe(0);
-
-        const content = fs.readFileSync(outputPath, 'utf-8');
-        const parsed = JSON.parse(content);
+        const parsed = runEvalFixture('nunjucks-conditionals.yaml', outputPath);
 
         expect(parsed.results.results.length).toBe(2);
         expect(parsed.results.results[0].success).toBe(true);
@@ -475,7 +269,7 @@ tests:
         // "TypeError: Converting circular structure to JSON"
         //
         // The fix adds sanitizeForDb() to strip circular references before DB insert.
-        const configPath = path.join(FIXTURES_DIR, 'configs/circular-ref-7266.yaml');
+        const configPath = path.join(CONFIGS_DIR, 'circular-ref-7266.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'circular-ref-7266-output.json');
 
         const { exitCode, stderr, stdout } = runCli(
@@ -518,15 +312,15 @@ tests:
         // Bug #7353: When wrapProviderWithRateLimiting wraps a class-based provider,
         // the spread operator doesn't copy prototype methods like id().
         // This caused "TypeError: redteamProvider.id is not a function" in redteam
-        // strategies that call TokenUsageTracker.trackUsage(provider.id(), ...).
+        // strategies that read provider.id() for usage tracking.
         //
         // The fix explicitly delegates id() to the original provider.
-        const configPath = path.join(FIXTURES_DIR, 'configs/class-provider-7353.yaml');
+        const configPath = path.join(CONFIGS_DIR, 'class-provider-7353.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'class-provider-7353-output.json');
 
         const { exitCode, stderr, stdout } = runCli(
           ['eval', '-c', configPath, '-o', outputPath, '--no-cache'],
-          { cwd: path.join(FIXTURES_DIR, 'configs') },
+          { cwd: CONFIGS_DIR },
         );
 
         if (exitCode !== 0) {
@@ -558,12 +352,20 @@ tests:
         // Note: The wrapProviderWithRateLimiting code path (where the original
         // #7353 bug manifested) is covered by the unit test in
         // test/scheduler/providerWrapper.test.ts.
-        const configPath = path.join(FIXTURES_DIR, 'configs/redteam-class-provider-7353.yaml');
+        const configPath = path.join(CONFIGS_DIR, 'redteam-class-provider-7353.yaml');
 
         const { exitCode, stderr, stdout } = runCli(
-          ['redteam', 'generate', '-c', configPath, '--no-cache'],
+          [
+            'redteam',
+            'generate',
+            '-c',
+            configPath,
+            '-o',
+            path.join(OUTPUT_DIR, 'redteam.yaml'),
+            '--no-cache',
+          ],
           {
-            cwd: path.join(FIXTURES_DIR, 'configs'),
+            cwd: CONFIGS_DIR,
             env: { PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true' },
           },
         );
@@ -591,7 +393,7 @@ tests:
         // Bug #7096: z.intersection() in Zod v4 generates allOf with additionalProperties:false
         // which caused JSON Schema validators to reject valid options like 'provider' when
         // combined with other options like 'prefix' from different sub-schemas.
-        const configPath = path.join(FIXTURES_DIR, 'configs/schema-validation-7096.yaml');
+        const configPath = path.join(CONFIGS_DIR, 'schema-validation-7096.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'schema-validation-7096-output.json');
 
         const { exitCode, stderr } = runCli([

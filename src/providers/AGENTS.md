@@ -133,7 +133,7 @@ The eligibility bar in `site/docs/contributing.md` ("Provider eligibility") appl
 
 1. Implement `ApiProvider` interface
 2. Add env vars to `ProviderEnvOverridesSchema` in `src/contracts/env.ts` (re-exported via `src/types/env.ts`)
-3. Add env vars to `src/envars.ts` (if documenting in CLI help)
+3. Document environment variables in the provider guide and any CLI settings in `site/docs/usage/command-line.md`
 4. Add tests in `test/providers/`
 5. Add docs in `site/docs/providers/<provider>.md`
 6. Add entry to `site/docs/providers/index.md` table (alphabetical order)
@@ -154,6 +154,10 @@ ls examples/myprovider/promptfooconfig.yaml
 ```
 
 **Reference existing providers** - 50+ implementations to learn from.
+
+## Tool callbacks
+
+Use `resolveCallback` for reference-aware callback loading and caching. Direct providers and Google trace the resolved callback's raw result. Direct providers format the result after the span closes. `FunctionCallbackHandler` uses `executeCallback` to include loading and output conversion inside its tool span. Keep each adapter's file-export policy and cancellation behavior.
 
 ## Creator inputs
 

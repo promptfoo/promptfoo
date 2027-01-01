@@ -1,7 +1,7 @@
 ---
 sidebar_label: Custom Strategy Scripts
 title: Custom Strategy Scripts
-description: Build custom red team strategies using JavaScript to programmatically generate, mutate, and chain sophisticated attack patterns
+description: Configure a custom strategy file to transform authored cases, and review its execution privileges, generated content, destinations, and grading behavior.
 ---
 
 # Custom Strategy Scripts
@@ -16,11 +16,12 @@ This page covers **custom strategy scripts**. For the built-in **custom strategy
 
 Use it in your `promptfooconfig.yaml` like this:
 
-```yaml title="promptfooconfig.yaml"
-strategies:
-  - id: file://custom-strategy.js
-    config:
-      optionalConfigKey: 'optionalConfigValue'
+```yaml
+redteam:
+  strategies:
+    - id: file://custom-strategy.js
+      config:
+        optionalConfigKey: 'optionalConfigValue'
 ```
 
 ## How It Works
