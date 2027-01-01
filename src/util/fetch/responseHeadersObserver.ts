@@ -47,7 +47,8 @@ type Observe = (args: HeaderArguments, alreadyObserved: boolean) => boolean;
 
 // Provenance lives on the callback, not in a registry of providers or call contexts.
 const OWNER = Symbol('rateLimitResponseHeadersObserver');
-const CALLER_ERRORS = Symbol('responseHeadersCallerErrors');
+// The scheduler and provider may be loaded from separate ESM and CommonJS bundles.
+const CALLER_ERRORS = Symbol.for('promptfoo.scheduler.responseHeadersCallerErrors.v1');
 interface ObserverOwner {
   owner: object;
   observe: Observe;

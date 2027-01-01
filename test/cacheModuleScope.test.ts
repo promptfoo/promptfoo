@@ -1,6 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as primaryCache from '../src/cache';
 import { runEval } from '../src/evaluator';
+import { wrapProviderWithRateLimiting } from '../src/scheduler/providerWrapper';
+import { RateLimitRegistry } from '../src/scheduler/rateLimitRegistry';
 import { mockHttp } from './providers/mockHttp';
 
 import type { ApiProvider } from '../src/types';
@@ -71,6 +73,33 @@ describe('cache policy across module copies', () => {
       expect(send).toHaveBeenCalledTimes(2);
     },
   );
+
+  it('does not resend a POST when a separately loaded provider fails to parse a 200 reply', async () => {
+    const { first, second } = await loadCopies();
+    expect(second.fetchWithCache).not.toBe(first.fetchWithCache);
+    const { HttpProvider } = await import('../src/providers/http');
+    const provider = new HttpProvider('https://example.test/parse', {
+      config: {
+        method: 'POST',
+        body: { q: '{{prompt}}' },
+        sessionParser: 'data.body.missing.timeout',
+      },
+    });
+    send.mockImplementation(async () => Response.json({}));
+    vi.useFakeTimers();
+    const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+    onTestFinished(() => {
+      registry.dispose();
+      vi.useRealTimers();
+    });
+    const wrapped = wrapProviderWithRateLimiting(provider, registry);
+    const failure = expect(
+      first.withCacheEnabled(true, () => wrapped.callApi('q')),
+    ).rejects.toThrow(/timeout/);
+    await vi.runAllTimersAsync();
+    await failure;
+    expect(send).toHaveBeenCalledOnce();
+  });
 
   it('disables agentic reads and writes while concurrent cached calls stay enabled', async () => {
     const { first, second, agentic } = await loadCopies();
