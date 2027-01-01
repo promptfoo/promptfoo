@@ -72,16 +72,8 @@ export function assertionFromString(expected: string): Assertion {
       value: expected.slice(expected.startsWith('grade:') ? 6 : 11),
     };
   }
-  if (
-    expected.startsWith('python:') ||
-    (expected.startsWith('file://') && (expected.endsWith('.py') || expected.includes('.py:')))
-  ) {
-    const sliceLength = expected.startsWith('python:') ? 'python:'.length : 'file://'.length;
-    const functionBody = expected.slice(sliceLength).trim();
-    return {
-      type: 'python',
-      value: functionBody,
-    };
+  if (expected.startsWith('file://') && (expected.endsWith('.py') || expected.includes('.py:'))) {
+    return { type: 'python', value: expected };
   }
 
   const regexMatch = expected.match(getAssertionRegex());
@@ -121,7 +113,6 @@ export function assertionFromString(expected: string): Assertion {
       type === 'context-relevance' ||
       type === 'cost' ||
       type === 'latency' ||
-      type === 'levenshtein' ||
       type === 'perplexity-score' ||
       type === 'perplexity' ||
       type === 'rouge-l' ||
@@ -298,7 +289,12 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
         );
       }
     } else {
-      vars[key] = value;
+      Object.defineProperty(vars, key, {
+        value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
     }
   }
 

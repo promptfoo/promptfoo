@@ -23,7 +23,10 @@ import { mockProcessEnv } from '../../util/utils';
 import type { ScanRequest } from '../../../src/types/codeScan';
 
 const { io } = vi.hoisted(() => ({ io: vi.fn() }));
-vi.mock('socket.io-client', () => ({ io }));
+vi.mock('socket.io-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('socket.io-client')>()),
+  io,
+}));
 vi.mock('../../../src/globalConfig/cloud', () => ({ cloudConfig: { getApiKey: () => undefined } }));
 
 let restoreEnv: () => void;
