@@ -49,6 +49,36 @@ afterAll(async () => {
 });
 
 describe('audio uploads', () => {
+  it.runIf(process.platform !== 'win32')(
+    'follows directory links before parent components in relative and absolute paths',
+    async () => {
+      await fs.mkdir(path.join(dir, 'album', 'part'), { recursive: true });
+      await fs.symlink('album/part', path.join(dir, 'latest'));
+      await fs.writeFile(path.join(dir, 'album', 'recording.wav'), 'linked recording');
+
+      const provider = create(whisper, { basePath: dir });
+      for (const prefix of ['', `${dir}/`]) {
+        fetchAudio.mockClear();
+        const result = await provider.callApi(`${prefix}latest/../recording.wav`);
+        expect(result.error).toBeUndefined();
+        const recording = (await request().formData()).get('file');
+        expect(recording).toBeInstanceOf(File);
+        expect(recording instanceof File && (await recording.text())).toBe('linked recording');
+      }
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')(
+    'does not upload an existing file through an invalid path',
+    async () => {
+      const provider = create(whisper, { basePath: dir });
+      for (const invalid of ['absent/../recording.wav', `${file}/`]) {
+        expect((await provider.callApi(invalid)).error).toBeDefined();
+      }
+      expect(fetchAudio).not.toHaveBeenCalled();
+    },
+  );
+
   it('uses GPT Transcribe by default and refuses unsupported speaker or timestamp requests', async () => {
     const p = await loadApiProvider('openai:transcription', { env: { OPENAI_API_KEY: 'test' } });
     for (const config of [
@@ -79,6 +109,7 @@ describe('audio uploads', () => {
       id: 'captions',
       config: {
         apiKey: 'test-key',
+        basePath: dir,
         language: 'es',
         prompt: 'A negotiation',
         temperature: 0.5,
@@ -98,7 +129,10 @@ describe('audio uploads', () => {
         segments: [{ ...segment, id: 0, tokens: [42] }],
       }),
     );
-    const result = await provider.callApi(`  ${file}  `, context({ temperature: 0 }));
+    const result = await provider.callApi(
+      `  ${path.basename(file)}  `,
+      context({ temperature: 0 }),
+    );
     const { url, method, headers } = request();
     expect(url).toBe('https://api.openai.com/v1/audio/transcriptions');
     expect(method).toBe('POST');
@@ -467,7 +501,9 @@ describe('transcription failures', () => {
   });
   it('names a missing local file and stops before upload', async () => {
     const missing = path.join(dir, 'absent.wav');
-    expect((await create(full).callApi(missing)).error).toBe(`Audio file not found: ${missing}`);
+    expect((await create(full, { basePath: path.join(dir, 'other') }).callApi(missing)).error).toBe(
+      `Audio file not found: ${missing}`,
+    );
     expect(fetchAudio).not.toHaveBeenCalled();
   });
   it('reports a missing transcript', async () => {

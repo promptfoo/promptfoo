@@ -1061,7 +1061,9 @@ The binary GPT-4o mini TTS response does not provide token usage, so Promptfoo l
 <Link id="transcription-configuration-options" />
 <Link id="diarization-example" />
 
-On OpenAI, `openai:transcription` defaults to `gpt-transcribe` for recorded audio. Compatible gateways retain the `gpt-4o-transcribe-diarize` default. The prompt is the path to an audio file. Rows loaded from remote test data, such as Hugging Face datasets or Google Sheets, cannot name an audio path. Supply expected languages and literal terms as arrays:
+On OpenAI, `openai:transcription` defaults to `gpt-transcribe` for recorded audio. Compatible gateways retain the `gpt-4o-transcribe-diarize` default. Set the prompt to an absolute audio path or one relative to the directory of the first config file. If you previously used a path relative to your working directory, update it before running the eval. For example, with `fixtures/promptfooconfig.yaml` and `fixtures/sample.wav`, use `sample.wav`.
+
+Rows loaded from remote test data, such as Hugging Face datasets or Google Sheets, cannot name an audio path. Supply expected languages and literal terms as arrays:
 
 ```yaml
 providers:
