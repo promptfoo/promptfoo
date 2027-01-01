@@ -343,6 +343,7 @@ describe('strategy validation and normalization', () => {
         'custom:variant.with.dots',
         strategy,
         'file:///absolute/strategy.ts',
+        'file://module.MTS',
         file,
       ],
     });
@@ -352,6 +353,7 @@ describe('strategy validation and normalization', () => {
         { id: 'custom:variant.with.dots' },
         strategy,
         { id: 'file:///absolute/strategy.ts' },
+        { id: 'file://module.MTS' },
         file,
       ]),
     );
@@ -371,12 +373,13 @@ describe('strategy validation and normalization', () => {
   ])('explains the invalid strategy %j at its config path', (strategy) => {
     const result = RedteamConfigSchema.safeParse({ strategies: ['basic', strategy] });
     expect(result.error?.issues[0].path.slice(0, 2)).toEqual(['strategies', 1]);
-    expect(result.error?.message).toMatch(
-      /Custom strategies must start with file:\/\/.*\.js or \.ts.*built-in strategies.*jailbreak/,
-    );
-    // What `promptfoo validate` prints: the message has to reach the top-level issue.
+    // Assert what `promptfoo validate` prints, not a nested union member's issue.
+    const message = z.prettifyError(result.error!);
     const id = typeof strategy === 'string' ? strategy : strategy.id;
-    expect(z.prettifyError(result.error!)).toContain(`Invalid strategy id ${JSON.stringify(id)}`);
+    expect(message).toContain(`Invalid strategy id ${JSON.stringify(id)}`);
+    expect(message).toMatch(
+      /file:\/\/.*JavaScript or TypeScript.*custom:.*built-in strategies.*jailbreak/,
+    );
   });
 
   it('deduplicates layers by label or, without a label, by steps (#6472)', () => {

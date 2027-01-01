@@ -151,7 +151,7 @@ export const strategyIdSchema = z.union([
         isCustomStrategy(value) || (value.startsWith('file://') && isJavascriptFile(value)),
       {
         error: ({ input }) =>
-          `Invalid strategy id ${JSON.stringify(input)}. Custom strategies must start with file:// and end with .js or .ts, or use one of the built-in strategies: ${ALL_STRATEGIES.join(', ')}`,
+          `Invalid strategy id ${JSON.stringify(input)}. Custom strategies must start with file:// for JavaScript or TypeScript files (e.g. .js or .ts) or custom: for named variants. Available built-in strategies: ${ALL_STRATEGIES.join(', ')}`,
       },
     ),
 ]);
