@@ -444,6 +444,19 @@ it.each([
   expect(result?.incurredCost).toBeCloseTo(0.004);
 });
 
+it('preserves explicit zero totals on a live retry before a replay', () => {
+  const usage = { prompt: 3, completion: 2, total: 0 };
+  const result = createProviderRateLimitOptions().finalizeResult?.(
+    { output: 'recovered', cached: true, tokenUsage: { total: 2 } },
+    [{ error: 'retry', tokenUsage: { ...usage, incurredTokenUsage: usage } }],
+  );
+  expect(result?.tokenUsage).toMatchObject({
+    total: 2,
+    cached: 2,
+    incurredTokenUsage: { total: 0 },
+  });
+});
+
 it('does not claim a zero incurred cost when a fresh success omits its price', () => {
   const result = createProviderRateLimitOptions().finalizeResult?.({ output: 'recovered' }, [
     { error: 'transient', cost: 0.01, cached: true },

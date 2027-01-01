@@ -55,6 +55,9 @@ function addSafeTokenMetric(current: number | undefined, value: unknown): number
 
 // Resolve omitted totals per attempt, before adding any other attempt's explicit total.
 function retryTokenTotal({ tokenUsage: usage, cached }: ProviderResponse): number | undefined {
+  if (!cached && isSafeTokenCount(usage?.total)) {
+    return usage.total;
+  }
   const count = (value?: number) => (isSafeTokenCount(value) ? value : 0);
   const total =
     count(usage?.total) ||
