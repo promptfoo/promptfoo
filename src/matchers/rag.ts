@@ -360,16 +360,19 @@ export async function matchesContextRelevance(
   };
 }
 
-function continuesExplanation(explanation: string, line: string): boolean {
-  if (
-    !explanation ||
-    /^(?:\d+\)|[-*+]\s+(?!\d)|verdict:|(?:yes|no)\s*(?:[:(–—]|-\s))/i.test(line)
-  ) {
+function continuesExplanation(explanation: string, line: string, entry: string): boolean {
+  if (!explanation || /^verdict:/i.test(entry)) {
     return false;
   }
-  // After "No — unsupported" a standalone "Yes" starts a vote, while
-  // quoted or lower-case words can still be part of a wrapped sentence.
-  return !(/^[:–—-]/.test(explanation) && /^(?:Yes|No)$/.test(line));
+  // A code span can quote an answer in wrapped prose, even before a dash.
+  if (line.startsWith('`')) {
+    return true;
+  }
+  if (/^(?:\d+\)|[-*+]\s+(?!\d)|(?:yes|no)\s*(?:[:(–—]|-\s))/i.test(entry)) {
+    return false;
+  }
+  // Bare votes must stand on their own without quotation or emphasis.
+  return !(/^[:–—-]/.test(explanation) && /^(?:Yes|No|YES|NO)$/.test(line));
 }
 
 // A final answer can be a numbered list, Markdown bullets or plain votes. Only
@@ -394,11 +397,11 @@ function scoreFinalVerdicts(answer: string, statements: number): number | undefi
     let explanation = '';
     for (const rawLine of sentence.split('\n')) {
       const line = rawLine.trim();
-      if (!line || continuesExplanation(explanation, line)) {
+      const entry = line.replace(/(\*{1,3}|_{1,3}|`{1,3})(verdict:|yes|no)\1/gi, '$2');
+      if (!line || continuesExplanation(explanation, line, entry)) {
         continue;
       }
 
-      const entry = line.replace(/(\*{1,3}|_{1,3}|`{1,3})(verdict:|yes|no)\1/gi, '$2');
       const vote = /^(?:(\d+)\)|[-*+]\s+)?\s*(?:verdict:\s*)?(yes|no)\b(.*)$/i.exec(entry);
       if (!vote || (numbered ? Number(vote[1]) !== count + 1 : vote[1])) {
         return undefined;
