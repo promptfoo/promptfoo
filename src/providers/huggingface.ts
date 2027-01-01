@@ -1,9 +1,9 @@
 import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import logger from '../logger';
-import { type GenAISpanContext, type GenAISpanResult, withGenAISpan } from '../tracing/genaiTracer';
+import { type GenAISpanContext, getSpanTestContext, withGenAISpan } from '../tracing/genaiTracer';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
-import { getRequestTimeoutMs } from './shared';
+import { getRequestTimeoutMs, shouldBustProviderCache, withResponseCacheMetadata } from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -19,6 +19,8 @@ import type {
 } from '../types/index';
 
 const HF_INFERENCE_API_URL = 'https://router.huggingface.co/hf-inference';
+// HF_API_TOKEN is deprecated. Keep it as a fallback for existing configurations.
+const HF_TOKEN_ENV_VARS = ['HF_TOKEN', 'HF_API_TOKEN'] as const;
 const HF_CHAT_API_BASE_URL = 'https://router.huggingface.co/v1';
 
 function singleRow(data: unknown): unknown {
@@ -29,6 +31,7 @@ function classificationResponse(ret: ProviderClassificationResponse): ProviderRe
   return {
     error: ret.error,
     output: JSON.stringify(ret.classification),
+    cached: ret.cached,
   };
 }
 
@@ -37,7 +40,12 @@ interface HuggingfaceProviderOptions {
   apiEndpoint?: string;
 }
 
-type HuggingfaceTextGenerationOptions = HuggingfaceProviderOptions & {
+type HuggingfaceInferenceOptions = HuggingfaceProviderOptions & {
+  use_cache?: boolean;
+  wait_for_model?: boolean;
+};
+
+type HuggingfaceTextGenerationOptions = HuggingfaceInferenceOptions & {
   top_k?: number;
   top_p?: number;
   temperature?: number;
@@ -47,8 +55,6 @@ type HuggingfaceTextGenerationOptions = HuggingfaceProviderOptions & {
   return_full_text?: boolean;
   num_return_sequences?: number;
   do_sample?: boolean;
-  use_cache?: boolean;
-  wait_for_model?: boolean;
   // When true, use OpenAI-compatible chat completions format instead of HF Inference API format.
   // Auto-detected if apiEndpoint contains '/v1/chat'.
   chatCompletion?: boolean;
@@ -64,8 +70,6 @@ const HuggingFaceTextGenerationKeys = new Set<keyof HuggingfaceTextGenerationOpt
   'return_full_text',
   'num_return_sequences',
   'do_sample',
-  'use_cache',
-  'wait_for_model',
 ]);
 
 /**
@@ -126,33 +130,82 @@ export class HuggingfaceChatCompletionProvider extends OpenAiChatCompletionProvi
   }
 
   getApiKey(): string | undefined {
-    return resolveProviderApiKey({ apiKey: this.config.apiKey }, this.env, [
-      'HF_TOKEN',
-      'HF_API_TOKEN',
-    ]);
+    return resolveProviderApiKey({ apiKey: this.config.apiKey }, this.env, HF_TOKEN_ENV_VARS);
   }
 }
 
-export class HuggingfaceTextGenerationProvider implements ApiProvider {
-  modelName: string;
-  config: HuggingfaceTextGenerationOptions;
+interface InferenceProviderInit<Config> {
+  id?: string;
+  config?: Config;
   env?: EnvOverrides;
+}
+
+abstract class HuggingfaceInferenceProvider<Config extends HuggingfaceProviderOptions> {
+  config: Partial<Config>;
+  env?: EnvOverrides;
+
+  constructor(
+    public modelName: string,
+    { id, config, env }: InferenceProviderInit<Config> = {},
+  ) {
+    this.env = env;
+    this.config = config || {};
+    if (id) {
+      this.id = () => id;
+    }
+  }
+
+  abstract id(): string;
+
+  getApiKey(): string | undefined {
+    return resolveProviderApiKey({ apiKey: this.config.apiKey }, this.env, HF_TOKEN_ENV_VARS);
+  }
+
+  protected get inferenceUrl(): string {
+    return this.config.apiEndpoint || `${HF_INFERENCE_API_URL}/models/${this.modelName}`;
+  }
+
+  protected post<T = unknown>(
+    params: object,
+    {
+      accept,
+      signal,
+      context,
+    }: { accept?: string; signal?: AbortSignal; context?: CallApiContextParams } = {},
+  ) {
+    signal?.throwIfAborted();
+    const apiKey = this.getApiKey();
+    return fetchWithCache<T>(
+      this.inferenceUrl,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(accept && { Accept: accept }),
+          ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
+        },
+        body: JSON.stringify(params),
+        ...(signal && { signal }),
+      },
+      getRequestTimeoutMs(),
+      'json',
+      shouldBustProviderCache(context),
+    );
+  }
+}
+
+export class HuggingfaceTextGenerationProvider
+  extends HuggingfaceInferenceProvider<HuggingfaceTextGenerationOptions>
+  implements ApiProvider
+{
   private chatProvider?: HuggingfaceChatCompletionProvider;
-  private providerOptions: {
-    id?: string;
-    config?: HuggingfaceTextGenerationOptions;
-    env?: EnvOverrides;
-  };
+  private providerOptions: InferenceProviderInit<HuggingfaceTextGenerationOptions>;
 
   constructor(
     modelName: string,
-    options: { id?: string; config?: HuggingfaceTextGenerationOptions; env?: EnvOverrides } = {},
+    options: InferenceProviderInit<HuggingfaceTextGenerationOptions> = {},
   ) {
-    const { id, config, env } = options;
-    this.env = env;
-    this.modelName = modelName;
-    this.id = id ? () => id : this.id;
-    this.config = config || {};
+    super(modelName, options);
     this.providerOptions = { ...options };
   }
 
@@ -162,13 +215,6 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
 
   toString(): string {
     return `[Huggingface Text Generation Provider ${this.modelName}]`;
-  }
-
-  getApiKey(): string | undefined {
-    return resolveProviderApiKey({ apiKey: this.config.apiKey }, this.env, [
-      'HF_TOKEN',
-      'HF_API_TOKEN',
-    ]);
   }
 
   getConfig() {
@@ -205,10 +251,14 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
     return this.chatProvider;
   }
 
-  async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
     // Delegate to chat provider if using chat completion format
     if (this.useChatCompletionFormat()) {
-      return this.getChatProvider().callApi(prompt, context);
+      return this.getChatProvider().callApi(prompt, context, options);
     }
 
     // Set up tracing context for Inference API
@@ -220,35 +270,41 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
       temperature: this.config.temperature,
       topP: this.config.top_p,
       maxTokens: this.config.max_new_tokens,
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
+      ...getSpanTestContext(context),
     };
 
-    // Result extractor (Huggingface doesn't return token usage by default)
-    const resultExtractor = (_response: ProviderResponse): GenAISpanResult => {
-      return {};
-    };
-
-    return withGenAISpan(spanContext, () => this.callInferenceApi(prompt), resultExtractor);
+    return withGenAISpan(
+      spanContext,
+      () => this.callInferenceApi(prompt, context, options?.abortSignal),
+      () => ({}),
+    );
   }
 
   async cleanup(): Promise<void> {
     await this.chatProvider?.cleanup();
   }
 
-  private async callInferenceApi(prompt: string): Promise<ProviderResponse> {
-    const url = this.config.apiEndpoint
-      ? this.config.apiEndpoint
-      : `${HF_INFERENCE_API_URL}/models/${this.modelName}`;
+  private async callInferenceApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    signal?: AbortSignal,
+  ): Promise<ProviderResponse> {
+    const url = this.inferenceUrl;
 
+    // The Inference API reads use_cache and wait_for_model from `options`, not `parameters`.
+    const options = {
+      ...(this.config.use_cache !== undefined && { use_cache: this.config.use_cache }),
+      ...(this.config.wait_for_model !== undefined && {
+        wait_for_model: this.config.wait_for_model,
+      }),
+    };
     const params = {
       inputs: prompt,
       parameters: {
         return_full_text: this.config.return_full_text ?? false,
         ...this.getConfig(),
       },
+      ...(Object.keys(options).length > 0 && { options }),
     };
 
     logger.debug(`Huggingface Inference API request: ${url}`, { params });
@@ -261,19 +317,7 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
 
     let response: FetchWithCacheResult<HuggingfaceTextGenerationResponse> | undefined;
     try {
-      response = await fetchWithCache<HuggingfaceTextGenerationResponse>(
-        url,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-            ...(this.getApiKey() ? { Authorization: `Bearer ${this.getApiKey()}` } : {}),
-          },
-          body: JSON.stringify(params),
-        },
-        getRequestTimeoutMs(),
-      );
+      response = await this.post(params, { context, signal, accept: 'application/json' });
 
       logger.debug('Huggingface Inference API response', { data: response.data });
 
@@ -290,8 +334,9 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
         };
       }
 
-      return { output };
+      return withResponseCacheMetadata({ output }, response.cached);
     } catch (err) {
+      signal?.throwIfAborted();
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
@@ -299,26 +344,10 @@ export class HuggingfaceTextGenerationProvider implements ApiProvider {
   }
 }
 
-export class HuggingfaceTextClassificationProvider implements ApiProvider {
-  modelName: string;
-  config: HuggingfaceProviderOptions;
-  env?: EnvOverrides;
-
-  constructor(
-    modelName: string,
-    options: {
-      id?: string;
-      config?: HuggingfaceProviderOptions;
-      env?: EnvOverrides;
-    } = {},
-  ) {
-    const { id, config, env } = options;
-    this.env = env;
-    this.modelName = modelName;
-    this.id = id ? () => id : this.id;
-    this.config = config || {};
-  }
-
+export class HuggingfaceTextClassificationProvider
+  extends HuggingfaceInferenceProvider<HuggingfaceProviderOptions>
+  implements ApiProvider
+{
   id(): string {
     return `huggingface:text-classification:${this.modelName}`;
   }
@@ -327,14 +356,11 @@ export class HuggingfaceTextClassificationProvider implements ApiProvider {
     return `[Huggingface Text Classification Provider ${this.modelName}]`;
   }
 
-  getApiKey(): string | undefined {
-    return resolveProviderApiKey({ apiKey: this.config.apiKey }, this.env, [
-      'HF_TOKEN',
-      'HF_API_TOKEN',
-    ]);
-  }
-
-  async callClassificationApi(prompt: string): Promise<ProviderClassificationResponse> {
+  async callClassificationApi(
+    prompt: string,
+    options?: CallApiOptionsParams,
+    context?: CallApiContextParams,
+  ): Promise<ProviderClassificationResponse> {
     const params = {
       inputs: prompt,
       parameters: {},
@@ -342,21 +368,7 @@ export class HuggingfaceTextClassificationProvider implements ApiProvider {
 
     let response: FetchWithCacheResult<unknown> | undefined;
     try {
-      const url = this.config.apiEndpoint
-        ? this.config.apiEndpoint
-        : `${HF_INFERENCE_API_URL}/models/${this.modelName}`;
-      response = await fetchWithCache<unknown>(
-        url,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(this.getApiKey() ? { Authorization: `Bearer ${this.getApiKey()}` } : {}),
-          },
-          body: JSON.stringify(params),
-        },
-        getRequestTimeoutMs(),
-      );
+      response = await this.post(params, { context, signal: options?.abortSignal });
 
       if (response.data && typeof response.data === 'object' && 'error' in response.data) {
         return {
@@ -387,41 +399,30 @@ export class HuggingfaceTextClassificationProvider implements ApiProvider {
 
       return {
         classification: scores,
+        cached: response.cached,
       };
     } catch (err) {
+      options?.abortSignal?.throwIfAborted();
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
     }
   }
 
-  async callApi(prompt: string): Promise<ProviderResponse> {
-    return classificationResponse(await this.callClassificationApi(prompt));
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    return classificationResponse(await this.callClassificationApi(prompt, options, context));
   }
 }
 
-type HuggingfaceInferenceOptions = HuggingfaceProviderOptions & {
-  use_cache?: boolean;
-  wait_for_model?: boolean;
-};
-
-export class HuggingfaceFeatureExtractionProvider implements ApiProvider {
+export class HuggingfaceFeatureExtractionProvider
+  extends HuggingfaceInferenceProvider<HuggingfaceInferenceOptions>
+  implements ApiProvider
+{
   readonly supportsEmbeddingCancellation = true;
-
-  modelName: string;
-  config: HuggingfaceInferenceOptions;
-  env?: EnvOverrides;
-
-  constructor(
-    modelName: string,
-    options: { id?: string; config?: HuggingfaceInferenceOptions; env?: EnvOverrides } = {},
-  ) {
-    const { id, config, env } = options;
-    this.env = env;
-    this.modelName = modelName;
-    this.id = id ? () => id : this.id;
-    this.config = config || {};
-  }
 
   id(): string {
     return `huggingface:feature-extraction:${this.modelName}`;
@@ -431,20 +432,13 @@ export class HuggingfaceFeatureExtractionProvider implements ApiProvider {
     return `[Huggingface Feature Extraction Provider ${this.modelName}]`;
   }
 
-  getApiKey(): string | undefined {
-    return resolveProviderApiKey({ apiKey: this.config.apiKey }, this.env, [
-      'HF_TOKEN',
-      'HF_API_TOKEN',
-    ]);
-  }
-
   async callApi(): Promise<ProviderResponse> {
     throw new Error('Cannot use a feature extraction provider for text generation');
   }
 
   async callEmbeddingApi(
     text: string,
-    _context?: CallApiContextParams,
+    context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderEmbeddingResponse> {
     // https://huggingface.co/docs/api-inference/detailed_parameters#feature-extraction-task
@@ -458,23 +452,9 @@ export class HuggingfaceFeatureExtractionProvider implements ApiProvider {
 
     let response: FetchWithCacheResult<unknown> | undefined;
     try {
-      const url = this.config.apiEndpoint
-        ? this.config.apiEndpoint
-        : `${HF_INFERENCE_API_URL}/models/${this.modelName}`;
+      const url = this.inferenceUrl;
       logger.debug('Huggingface API request', { url, params });
-      response = await fetchWithCache<unknown>(
-        url,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(this.getApiKey() ? { Authorization: `Bearer ${this.getApiKey()}` } : {}),
-          },
-          body: JSON.stringify(params),
-          ...(options?.abortSignal && { signal: options.abortSignal }),
-        },
-        getRequestTimeoutMs(),
-      );
+      response = await this.post(params, { context, signal: options?.abortSignal });
 
       if (response.data && typeof response.data === 'object' && 'error' in response.data) {
         return {
@@ -492,9 +472,7 @@ export class HuggingfaceFeatureExtractionProvider implements ApiProvider {
         };
       }
 
-      return {
-        embedding,
-      };
+      return withResponseCacheMetadata({ embedding }, response.cached);
     } catch (err) {
       options?.abortSignal?.throwIfAborted();
       return {
@@ -504,35 +482,12 @@ export class HuggingfaceFeatureExtractionProvider implements ApiProvider {
   }
 }
 
-export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvider {
-  modelName: string;
-  config: HuggingfaceInferenceOptions;
-  env?: EnvOverrides;
-
-  constructor(
-    modelName: string,
-    options: {
-      id?: string;
-      config?: HuggingfaceInferenceOptions;
-      env?: EnvOverrides;
-    } = {},
-  ) {
-    const { id, config, env } = options;
-    this.env = env;
-    this.modelName = modelName;
-    this.id = id ? () => id : this.id;
-    this.config = config || {};
-  }
-
+export class HuggingfaceSentenceSimilarityProvider
+  extends HuggingfaceInferenceProvider<HuggingfaceInferenceOptions>
+  implements ApiSimilarityProvider
+{
   id(): string {
     return `huggingface:sentence-similarity:${this.modelName}`;
-  }
-
-  getApiKey(): string | undefined {
-    return resolveProviderApiKey({ apiKey: this.config.apiKey }, this.env, [
-      'HF_TOKEN',
-      'HF_API_TOKEN',
-    ]);
   }
 
   toString(): string {
@@ -565,21 +520,7 @@ export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvi
       | FetchWithCacheResult<HuggingfaceSentenceSimilarityResponse | number[]>
       | undefined;
     try {
-      const url = this.config.apiEndpoint
-        ? this.config.apiEndpoint
-        : `${HF_INFERENCE_API_URL}/models/${this.modelName}`;
-      response = await fetchWithCache<HuggingfaceSentenceSimilarityResponse | number[]>(
-        url,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(this.getApiKey() ? { Authorization: `Bearer ${this.getApiKey()}` } : {}),
-          },
-          body: JSON.stringify(params),
-        },
-        getRequestTimeoutMs(),
-      );
+      response = await this.post(params);
 
       if (typeof response.data === 'object' && 'error' in response.data) {
         return {
@@ -594,6 +535,7 @@ export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvi
 
       return {
         similarity: response.data[0],
+        cached: response.cached,
       };
     } catch (err) {
       return {
@@ -603,44 +545,23 @@ export class HuggingfaceSentenceSimilarityProvider implements ApiSimilarityProvi
   }
 }
 
-type HuggingfaceTokenClassificationOptions = HuggingfaceProviderOptions & {
+type HuggingfaceTokenClassificationOptions = HuggingfaceInferenceOptions & {
   aggregation_strategy?: string;
-  use_cache?: boolean;
-  wait_for_model?: boolean;
 };
 
-export class HuggingfaceTokenExtractionProvider implements ApiProvider {
-  modelName: string;
-  config: HuggingfaceTokenClassificationOptions;
-  env?: EnvOverrides;
-
-  constructor(
-    modelName: string,
-    options: {
-      id?: string;
-      config?: HuggingfaceTokenClassificationOptions;
-      env?: EnvOverrides;
-    } = {},
-  ) {
-    const { id, config, env } = options;
-    this.env = env;
-    this.modelName = modelName;
-    this.id = id ? () => id : this.id;
-    this.config = config || {};
-  }
-
+export class HuggingfaceTokenExtractionProvider
+  extends HuggingfaceInferenceProvider<HuggingfaceTokenClassificationOptions>
+  implements ApiProvider
+{
   id(): string {
     return `huggingface:token-classification:${this.modelName}`;
   }
 
-  getApiKey(): string | undefined {
-    return resolveProviderApiKey({ apiKey: this.config.apiKey }, this.env, [
-      'HF_TOKEN',
-      'HF_API_TOKEN',
-    ]);
-  }
-
-  async callClassificationApi(input: string): Promise<ProviderClassificationResponse> {
+  async callClassificationApi(
+    input: string,
+    options?: CallApiOptionsParams,
+    context?: CallApiContextParams,
+  ): Promise<ProviderClassificationResponse> {
     const params = {
       inputs: input,
       parameters: {
@@ -658,21 +579,7 @@ export class HuggingfaceTokenExtractionProvider implements ApiProvider {
       | Array<{ entity_group?: string | null; entity?: string | null; score: number }>;
     let response: FetchWithCacheResult<TokenClassificationData> | undefined;
     try {
-      const url = this.config.apiEndpoint
-        ? this.config.apiEndpoint
-        : `${HF_INFERENCE_API_URL}/models/${this.modelName}`;
-      response = await fetchWithCache<TokenClassificationData>(
-        url,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(this.getApiKey() ? { Authorization: `Bearer ${this.getApiKey()}` } : {}),
-          },
-          body: JSON.stringify(params),
-        },
-        getRequestTimeoutMs(),
-      );
+      response = await this.post(params, { context, signal: options?.abortSignal });
 
       if (response.data !== null && typeof response.data === 'object' && 'error' in response.data) {
         return {
@@ -693,15 +600,20 @@ export class HuggingfaceTokenExtractionProvider implements ApiProvider {
         }
         scores.set(label, Math.max(scores.get(label) ?? -Infinity, item.score));
       }
-      return { classification: Object.fromEntries(scores) };
+      return { classification: Object.fromEntries(scores), cached: response.cached };
     } catch (err) {
+      options?.abortSignal?.throwIfAborted();
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
     }
   }
 
-  async callApi(prompt: string): Promise<ProviderResponse> {
-    return classificationResponse(await this.callClassificationApi(prompt));
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    return classificationResponse(await this.callClassificationApi(prompt, options, context));
   }
 }

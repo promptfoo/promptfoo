@@ -280,3 +280,14 @@ describe('replaying a saved provider', () => {
     },
   );
 });
+
+it('validates before updating and distinguishes a missing eval from a saved one', async () => {
+  const payload = { config: { description: 'Updated' } };
+  expect((await api.patch(base + '/missing-id').send({ table: 'not-a-table' })).status).toBe(400);
+  const missing = await api.patch(base + '/missing-id').send(payload);
+  expect(missing.status).toBe(404);
+  expect(missing.body).toEqual({ error: 'Eval not found' });
+  const record = await EvalFactory.create();
+  expect((await api.patch(base + '/' + record.id).send(payload)).status).toBe(200);
+  expect((await Eval.findById(record.id))?.config.description).toBe('Updated');
+});
