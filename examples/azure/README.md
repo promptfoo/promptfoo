@@ -8,7 +8,7 @@ This directory contains examples for using Azure AI services with promptfoo, inc
 
 | Example                           | Description                                     |
 | --------------------------------- | ----------------------------------------------- |
-| [openai](./openai/)               | Azure OpenAI chat and vision models             |
+| [openai](./openai/)               | Azure OpenAI Responses for text and vision      |
 | [assistant](./assistant/)         | Archived Azure OpenAI Assistants configurations |
 | [foundry-agent](./foundry-agent/) | Azure AI Foundry Agents                         |
 

@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
 import { createMockProvider } from '../factories/provider';
 
-import type { Assertion, ProviderResponse } from '../../src/types/index';
+import type { ApiProvider, Assertion, ProviderResponse } from '../../src/types/index';
 
 const criteria = 'Names a bird';
 const steps = { output: '{"steps":["Check the species","Check its color"]}' };
@@ -25,7 +25,7 @@ function judge(...responses: ProviderResponse[]) {
   }
   const grade = (
     assertion: Partial<Assertion> = {},
-    input: { prompt?: string } = { prompt: 'Name a bird.' },
+    input: { prompt?: string; provider?: ApiProvider } = { prompt: 'Name a bird.' },
   ) =>
     runAssertion({
       assertion: { type: 'g-eval', value: criteria, ...assertion },
@@ -56,15 +56,19 @@ it('renders the criterion and generated steps in their respective custom prompts
     steps: 'Plan {{criteria}}',
     evaluate: 'Evaluate {{criteria}} with {{steps}}',
   };
+  const target = createMockProvider({ id: 'target' });
   // @ts-expect-error G-Eval also accepts per-phase templates at runtime.
-  const result = await grade({ rubricPrompt });
+  const result = await grade({ rubricPrompt }, { prompt: 'Name a bird.', provider: target });
   expect(result).toMatchObject({
     pass: true,
     score: 0.8,
     tokensUsed: both,
     assertion: { rubricPrompt, value: criteria },
   });
+  expect(calls).toHaveLength(2);
   const [[plan, planContext], [score, scoreContext]] = calls;
+  expect(planContext?.originalProvider).toBe(target);
+  expect(scoreContext?.originalProvider).toBe(target);
   expect(plan).toBe('Plan Names a bird');
   expect(planContext).toMatchObject({ prompt: { label: 'g-eval-steps' }, vars: { criteria } });
   const generated = /Check the species[\s\S]*Check its color/;
@@ -95,21 +99,29 @@ it.each([
     ...evaluation(6, 'partial'),
     tokenUsage: { total: 12, prompt: 8, completion: 4, numRequests: 1 },
   });
-  expect(await grade({ value, type, threshold })).toMatchObject({
+  const target = createMockProvider({ id: 'target' });
+  const result = await grade(
+    { value, type, threshold },
+    { prompt: 'Name a bird.', provider: target },
+  );
+  expect(result).toMatchObject({
     pass,
     score: expect.closeTo(score, 5),
     reason: 'observed\n\npartial',
     tokensUsed: { total: 22, prompt: 12, completion: 10, numRequests: 5 },
   });
-  expect(calls.map(([, context]) => context?.vars.criteria)).toEqual([
-    value[0],
-    value[0],
-    value[1],
-    value[1],
-  ]);
+  expect(calls).toHaveLength(4);
   for (const [index, criterion] of value.entries()) {
-    const [plan] = calls[index * 2];
-    const [evaluate] = calls[index * 2 + 1];
+    const [plan, planContext] = calls[index * 2];
+    const [evaluate, scoreContext] = calls[index * 2 + 1];
+    expect(planContext?.originalProvider).toBe(target);
+    expect(scoreContext?.originalProvider).toBe(target);
+    expect(planContext?.vars.criteria).toBe(criterion);
+    expect(scoreContext?.vars).toMatchObject({
+      criteria: criterion,
+      input: 'Name a bird.',
+      output: 'A robin.',
+    });
     expect(plan).toContain(criterion);
     expect(plan).toContain('generate 3-4 concise evaluation steps');
     expect(evaluate).toContain(criterion);
