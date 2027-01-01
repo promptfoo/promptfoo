@@ -24,7 +24,7 @@ const prompts: EvaluateTestSuite['prompts'] = [
 
   // Or functions
   (vars) => {
-    const genres = ['fantasy', 'sci-fi', 'mystery', 'horror'];
+    const genres = ['fantasy', 'sci-fi', 'mystery', 'horror'] as const;
     const characters = {
       fantasy: 'wizard',
       'sci-fi': 'alien',
@@ -72,7 +72,7 @@ const tests = [
     assert: [
       {
         type: 'javascript' as const,
-        value: (output) => {
+        value: (output: string) => {
           // Logic for checking LLM output goes here...
           const pass = output.includes('foo bar');
           return {
