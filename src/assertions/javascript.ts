@@ -204,11 +204,6 @@ function normalizeJavascriptAssertionResult(
       'Custom function must return a GradingResult object with a finite score.',
     );
   }
-  // A GradingResult reason is explanatory prose, including an intentional empty string.
-  // Preserve it for both inverse outcomes; primitive results keep their generated reasons.
-  if (inverse && typeof result === 'object') {
-    normalizedResult.reason = result.reason;
-  }
   return normalizedResult;
 }
 

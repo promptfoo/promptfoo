@@ -234,7 +234,9 @@ describe('JavaScript verdicts and scores', () => {
 
   it('preserves the fields and nested assertion of a frozen custom grade', async () => {
     class CustomGrade {
-      score = 0.4;
+      get score() {
+        return 0.4;
+      }
       namedScores = { safety: 0.7 };
       tokensUsed = { total: 3 };
       get pass() {
@@ -338,6 +340,21 @@ describe('JavaScript verdicts and scores', () => {
         threshold: 0.8,
       });
       expect(result).toMatchObject({ pass, score, reason });
+    });
+
+    it('keeps the reason from the graded snapshot when inverting', async () => {
+      let reads = 0;
+      const result = await grade(
+        () => ({
+          pass: true,
+          score: 0.4,
+          get reason() {
+            return ++reads <= 2 ? 'partial' : 'changed after grading';
+          },
+        }),
+        { type: 'not-javascript', threshold: 0.8 },
+      );
+      expect(result).toMatchObject({ pass: true, score: 0.4, reason: 'partial' });
     });
 
     it('records score and threshold reason without failing when weight is zero', async () => {

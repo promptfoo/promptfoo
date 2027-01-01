@@ -171,13 +171,9 @@ export function normalizeScriptAssertionResult(
     };
   }
 
-  // Grade the same snapshot that is returned, without mutating a custom grader's result.
-  const grade = {
-    ...result,
-    pass: result.pass,
-    reason: result.reason,
-    assertion: result.assertion ?? assertion,
-  };
+  // Snapshot the grade once, including inherited or non-enumerable fields.
+  const { pass, score, reason, assertion: nested, ...metadata } = result;
+  const grade = { ...metadata, pass, score, reason, assertion: nested ?? assertion };
   const { threshold } = assertion;
   if (threshold !== undefined && grade.score < threshold) {
     grade.pass = false;
@@ -187,7 +183,10 @@ export function normalizeScriptAssertionResult(
 
   if (inverse) {
     grade.pass = !grade.pass;
-    if (grade.pass) {
+    if (labels.language === 'JavaScript') {
+      // Custom JavaScript explanations, even empty ones, survive both inverse outcomes.
+      grade.reason = reason;
+    } else if (grade.pass) {
       grade.reason = 'Assertion passed';
     } else if (!grade.reason || grade.reason === 'Assertion passed') {
       grade.reason = `${labels.code} returned true`;
