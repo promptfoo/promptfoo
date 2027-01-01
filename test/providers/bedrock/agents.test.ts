@@ -45,6 +45,7 @@ async function reply() {
   };
 }
 
+const handleRequest = NodeHttpHandler.prototype.handle;
 const send = vi.fn<NodeHttpHandler['handle']>();
 aroundEach(withCompletedCache);
 beforeEach(() => {
@@ -190,17 +191,21 @@ it('starts distinct sessions for invocations without a session ID', async () => 
 it('installs a proxy agent and five-minute request timeout for HTTPS_PROXY', async () => {
   mockProcessEnv({ HTTPS_PROXY: 'http://proxy.example' });
   const client = await provider().getAgentRuntimeClient();
-  // An aborted request resolves the handler settings without opening a socket.
-  vi.mocked(NodeHttpHandler.prototype.handle).mockRestore();
+  // Abort at the transport so the SDK reaches the handler's lazy configuration
+  // without opening a socket. A pre-aborted command can skip the handler entirely.
+  const handler = client.config.requestHandler as NodeHttpHandler;
+  send.mockImplementationOnce((request) =>
+    handleRequest.call(handler, request, { abortSignal: AbortSignal.abort() }),
+  );
   const command = new InvokeAgentCommand({
     agentId: 'agent',
     agentAliasId: 'alias',
     sessionId: 'session',
   });
-  await expect(client.send(command, { abortSignal: AbortSignal.abort() })).rejects.toMatchObject({
+  await expect(client.send(command)).rejects.toMatchObject({
     name: 'AbortError',
   });
-  expect((client.config.requestHandler as NodeHttpHandler).httpHandlerConfigs()).toMatchObject({
+  expect(handler.httpHandlerConfigs()).toMatchObject({
     httpsAgent: expect.any(ProxyAgent),
     requestTimeout: 300_000,
   });
@@ -360,7 +365,7 @@ it('keeps credentials selected during asynchronous client construction out of ca
   delete agent.config.accessKeyId;
   delete agent.config.secretAccessKey;
   expect((await agent.callApi(question)).output).toBe('café');
-  expect(send.mock.lastCall![0].headers.authorization).toContain('Credential=explicit/');
+  expect(send.mock.lastCall![0].headers.authorization).toContain('Credential=local-key/');
   expect(load).not.toHaveBeenCalled();
   expect(save).not.toHaveBeenCalled();
 });

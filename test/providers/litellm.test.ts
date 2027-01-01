@@ -214,8 +214,10 @@ it('sends a target parsed by the portable schema to the configured proxy', async
   });
 });
 
-describe('GPT-6.2 chat tool routing', () => {
+describe('GPT-6 chat tool routing', () => {
   it.each([
+    ['litellm:gpt-6.3-astra', 'gpt-6.3-astra'],
+    ['litellm:chat:openai/gpt-6.3-astra-healthcare', 'openai/gpt-6.3-astra-healthcare'],
     ['litellm:gpt-6.2-astra', 'gpt-6.2-astra'],
     ['litellm:chat:openai/gpt-6.2-sol', 'openai/gpt-6.2-sol'],
   ])('sends %s tool calls to the proxy', async (id, model) => {

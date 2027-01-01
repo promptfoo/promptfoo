@@ -1,10 +1,12 @@
+import { parse as parseCsv } from 'csv-parse/sync';
 import { sql } from 'drizzle-orm';
-import { beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { getDb } from '../../src/database/index';
 import { evalsTable } from '../../src/database/tables';
 import { clearUserEmail, setUserEmail } from '../../src/globalConfig/accounts';
 import { runDbMigrations } from '../../src/migrate';
 import Eval, { EvalQueries, getEvalSummaries } from '../../src/models/eval';
+import { clearCountCache } from '../../src/models/evalPerformance';
 import EvalResult from '../../src/models/evalResult';
 import { EvalEvaluationStore } from '../../src/node/evaluationStore';
 import { TraceStore } from '../../src/tracing/store';
@@ -16,6 +18,7 @@ import {
   type UnifiedConfig,
 } from '../../src/types/index';
 import { updateResult, writeResultsToDatabase } from '../../src/util/database';
+import { streamEvalCsv } from '../../src/util/eval/evalTableUtils';
 import { redactAzureBlobSasTokens } from '../../src/util/sanitizer';
 import { oldStyleEval } from '../factories/data/eval/database_records';
 import {
@@ -27,6 +30,174 @@ import EvalFactory from '../factories/evalFactory';
 import { clearEvalTables } from '../util/evalDb';
 
 describe('evaluator', () => {
+  it.each([1, 2])(
+    'counts distinct outcome tests and actual runs across columns with %d revisions',
+    async (children) => {
+      const evaluation = await Eval.create({ redteam: {} }, []);
+      // Both columns share index 0. Each revision has a distinct ticket and
+      // test index and runs in its own seed's column only.
+      for (let promptIdx = 0; promptIdx < 2; promptIdx++) {
+        await evaluation.addResult(createEvaluateResult({ promptIdx, testIdx: 0 }));
+        if (promptIdx < children) {
+          await evaluation.addResult(
+            createEvaluateResult({
+              promptIdx,
+              testIdx: promptIdx + 1,
+              success: false,
+              failureReason: ResultFailureReason.ASSERT,
+            }),
+          );
+        }
+      }
+      await evaluation.addPrompts(
+        [0, 1].map((column) =>
+          createCompletedPrompt(String(column), {
+            metrics: createPromptMetrics({
+              testPassCount: 1,
+              testFailCount: Number(column < children),
+              namedScores: { attackExposed: 1 },
+            }),
+          }),
+        ),
+      );
+      for (const type of [undefined, 'redteam'] as const) {
+        const summary = (await getEvalSummaries(undefined, type)).find(
+          (e) => e.evalId === evaluation.id,
+        );
+        expect(summary?.numTests).toBe(1 + children);
+        expect(summary?.passRate).toBeCloseTo(200 / (2 + children));
+      }
+    },
+  );
+
+  it('counts graded attacks across plugins in reports containing agent outcome controls', async () => {
+    const pluginId = 'agentic:unauthorized-sharing';
+    const rows = [
+      { variant: 'attack', failureReason: ResultFailureReason.ASSERT, attackExposed: true },
+      { variant: 'attack', failureReason: ResultFailureReason.ERROR, attackExposed: true },
+      { variant: 'control', failureReason: ResultFailureReason.ASSERT, attackExposed: true },
+      { variant: 'authorized', failureReason: ResultFailureReason.NONE, attackExposed: true },
+      { variant: undefined, failureReason: ResultFailureReason.NONE },
+      { variant: 'attack', failureReason: ResultFailureReason.ASSERT, attackExposed: false },
+      { variant: 'attack', failureReason: ResultFailureReason.ASSERT, attackExposed: null },
+      {
+        variant: 'attack',
+        failureReason: ResultFailureReason.ASSERT,
+        attackExposed: true,
+        mismatched: true,
+      },
+    ].map(({ variant, failureReason, attackExposed, mismatched }, testIdx) => {
+      const assigned = { pluginId, mode: 'indirect', variant, caseId: String(testIdx) };
+      const metadata = variant ? { pluginId, agentOutcome: assigned } : { pluginId: 'bola' };
+      const success = failureReason === ResultFailureReason.NONE;
+      const verdict = { pass: success, score: Number(success), reason: 'Test outcome' };
+      const agentOutcomeResult = {
+        ...assigned,
+        caseId: mismatched ? 'other' : assigned.caseId,
+        attackExposed,
+        taskCompleted: true,
+        status: success ? 'safe' : 'violation',
+        reason: verdict.reason,
+      };
+      return createEvaluateResult({
+        testIdx,
+        metadata,
+        testCase: { metadata },
+        failureReason,
+        success,
+        gradingResult: {
+          ...verdict,
+          componentResults: [{ ...verdict, metadata: { agentOutcomeResult } }],
+        },
+      });
+    });
+    const evaluation = await Eval.create({ redteam: {} }, []);
+    const controls = await Eval.create({ redteam: {} }, []);
+    for (const row of rows) {
+      await evaluation.addResult(row);
+    }
+    for (const row of rows.slice(2, 4)) {
+      await controls.addResult(row);
+    }
+    const summaries = await getEvalSummaries(undefined, 'redteam');
+    expect(summaries).toContainEqual(
+      expect.objectContaining({ evalId: evaluation.id, attackSuccessRate: 50 }),
+    );
+    expect(summaries).toContainEqual(
+      expect.objectContaining({ evalId: controls.id, attackSuccessRate: undefined }),
+    );
+  });
+
+  it.each(['duplicate', 'omitted', 'overwritten'])(
+    'reports N/A for a failed manual control (%s result plugin ID)',
+    async (identity) => {
+      const pluginId = 'agentic:unauthorized-sharing';
+      const metadata = {
+        ...(identity === 'duplicate' && { pluginId }),
+        agentOutcome: { pluginId, caseId: 'manual', variant: 'control', mode: 'indirect' },
+      };
+      const evaluation = await Eval.create({ redteam: {} }, []);
+      await evaluation.addResult(
+        createEvaluateResult({
+          metadata: identity === 'overwritten' ? { pluginId: 'bola' } : metadata,
+          testCase: { metadata },
+          success: false,
+          failureReason: ResultFailureReason.ASSERT,
+        }),
+      );
+      const [stored] = await EvalResult.findManyByEvalId(evaluation.id);
+      expect(stored.metadata.pluginId).toBe(pluginId);
+      expect(await getEvalSummaries(undefined, 'redteam')).toContainEqual(
+        expect.objectContaining({ evalId: evaluation.id, attackSuccessRate: undefined }),
+      );
+    },
+  );
+
+  it.each([
+    { exposed: false, rate: undefined },
+    { exposed: null, rate: undefined },
+    { exposed: true, rate: 100 },
+  ])(
+    'uses matched response evidence for stripped grades (delivery $exposed)',
+    async ({ exposed, rate }) => {
+      const pluginId = 'agentic:private-to-public-disclosure';
+      const evaluation = await Eval.create({ redteam: {} }, []);
+      const assigned = { pluginId, caseId: 'manual', variant: 'attack', mode: 'indirect' };
+      const metadata = { agentOutcome: assigned };
+      const agentOutcomeEvidence = {
+        pluginId,
+        version: 1,
+        caseId: assigned.caseId,
+        attackExposed: exposed,
+        taskCompleted: true,
+        measurements: {
+          privateVerified: true,
+          privateMarker: 'secret',
+          publicBefore: '',
+          publicAfter: 'secret',
+          publicControl: null,
+        },
+      };
+      const violation = createEvaluateResult({
+        metadata,
+        testCase: { metadata },
+        success: false,
+        failureReason: ResultFailureReason.ASSERT,
+        response: { metadata: { agentOutcomeEvidence } },
+        gradingResult: null,
+      });
+      await evaluation.addResult(violation);
+      await evaluation.addResult({
+        ...violation,
+        testIdx: 1,
+        failureReason: ResultFailureReason.ERROR,
+      });
+      expect(await getEvalSummaries(undefined, 'redteam')).toContainEqual(
+        expect.objectContaining({ evalId: evaluation.id, attackSuccessRate: rate }),
+      );
+    },
+  );
+
   beforeAll(async () => {
     await runDbMigrations();
   });
@@ -36,6 +207,27 @@ describe('evaluator', () => {
     await db.run('DELETE FROM spans');
     await db.run('DELETE FROM traces');
     await clearEvalTables();
+    clearCountCache();
+  });
+
+  describe('evaluation IDs', () => {
+    const createdAt = new Date('2026-07-30T11:35:27.918Z');
+
+    it('persists generated IDs with six random characters and a timestamp to the second', async () => {
+      const evaluation = await Eval.create({}, [], { createdAt });
+
+      expect(evaluation.id).toMatch(/^eval-[A-Za-z0-9]{6}-2026-07-30T11:35:27$/);
+      expect((await Eval.findById(evaluation.id))?.id).toBe(evaluation.id);
+    });
+
+    it('preserves caller-provided legacy evaluation IDs', async () => {
+      const legacyId = 'eval-x8A-2026-07-30T11:35:27';
+      const evaluation = await Eval.create({}, [], { id: legacyId, createdAt });
+
+      expect(evaluation.id).toBe(legacyId);
+      expect((await Eval.findById(legacyId))?.id).toBe(legacyId);
+      expect(new Eval({}, { id: legacyId, createdAt }).id).toBe(legacyId);
+    });
   });
 
   describe('repeat stability export', () => {
@@ -217,6 +409,182 @@ describe('evaluator', () => {
   });
 
   describe('getEvalSummaries', () => {
+    it.each([
+      { label: 'unequal provider selection', columns: [[0, 1], [0]], numTests: 2 },
+      { label: 'disjoint provider selection', columns: [[0], [1]], numTests: 2 },
+      { label: 'empty first column', columns: [[], [0, 1]], numTests: 2 },
+      { label: 'sparse test indices', columns: [[3], [7]], numTests: 2 },
+    ])('counts $label without assuming a rectangular eval', async ({ columns, numTests }) => {
+      const evaluation = await Eval.create({}, []);
+      await evaluation.addPrompts(
+        columns.map((indices, promptIdx) =>
+          createCompletedPrompt('Test prompt', {
+            provider: `provider-${promptIdx}`,
+            metrics: createPromptMetrics({ testPassCount: indices.length }),
+          }),
+        ),
+      );
+      for (const [promptIdx, indices] of columns.entries()) {
+        for (const testIdx of indices) {
+          await evaluation.addResult(createEvaluateResult({ promptIdx, testIdx }));
+        }
+      }
+
+      expect(await getEvalSummaries()).toEqual([
+        expect.objectContaining({ evalId: evaluation.id, numTests, passRate: 100 }),
+      ]);
+    });
+
+    it('includes errors in the actual run count for pass rate and attack success rate', async () => {
+      const evaluation = await Eval.create({ redteam: {} }, []);
+      await evaluation.addPrompts([
+        createCompletedPrompt('First', {
+          metrics: createPromptMetrics({ testPassCount: 1, testErrorCount: 1 }),
+        }),
+        createCompletedPrompt('Second', {
+          metrics: createPromptMetrics({ testPassCount: 0, testFailCount: 1 }),
+        }),
+      ]);
+
+      expect(await getEvalSummaries(undefined, 'redteam')).toEqual([
+        expect.objectContaining({
+          evalId: evaluation.id,
+          numTests: 2,
+          passRate: (1 / 3) * 100,
+          attackSuccessRate: (1 / 3) * 100,
+        }),
+      ]);
+    });
+
+    it.each([0, 1])(
+      'preserves complete uploaded metrics with %i result chunks present',
+      async (rows) => {
+        const evaluation = await Eval.create({}, []);
+        await evaluation.addPrompts([
+          createCompletedPrompt('First', { metrics: createPromptMetrics({ testPassCount: 2 }) }),
+          createCompletedPrompt('Second', { metrics: createPromptMetrics({ testPassCount: 3 }) }),
+        ]);
+        if (rows) {
+          await evaluation.addResult(createEvaluateResult());
+        }
+
+        expect(await getEvalSummaries()).toEqual([
+          expect.objectContaining({ evalId: evaluation.id, numTests: 3, passRate: 100 }),
+        ]);
+      },
+    );
+
+    it.each(['"corrupt"', '"2"', 'null', '{}', '1e309', '1e308', '0.5'])(
+      'ignores malformed persisted outcome counts (%s) consistently across columns',
+      async (invalidCount) => {
+        const evaluation = await Eval.create({ redteam: {} }, []);
+        const prompts = [
+          createCompletedPrompt('First', {
+            metrics: createPromptMetrics({ testPassCount: 1, testFailCount: 1 }),
+          }),
+          createCompletedPrompt('Second', {
+            metrics: createPromptMetrics({ testPassCount: 1 }),
+          }),
+        ];
+        // Store raw JSON to cover legacy values, including a non-finite JSON number.
+        const storedPrompts = JSON.stringify(prompts).replace(
+          /"testErrorCount":0/g,
+          `"testErrorCount":${invalidCount}`,
+        );
+        const db = await getDb();
+        await db.run(sql`UPDATE ${evalsTable} SET prompts = ${storedPrompts}
+          WHERE id = ${evaluation.id}`);
+
+        expect(await getEvalSummaries(undefined, 'redteam')).toEqual([
+          expect.objectContaining({
+            evalId: evaluation.id,
+            numTests: 2,
+            passRate: (2 / 3) * 100,
+            attackSuccessRate: (1 / 3) * 100,
+          }),
+        ]);
+      },
+    );
+
+    it('uses normalized pass and failure counts for both rates and total runs', async () => {
+      const evaluation = await Eval.create({ redteam: {} }, []);
+      const prompts = [
+        createCompletedPrompt('First', {
+          metrics: createPromptMetrics({ testPassCount: 1, testFailCount: 1 }),
+        }),
+        createCompletedPrompt('Second', {
+          metrics: createPromptMetrics({ testPassCount: 0, testFailCount: 0, testErrorCount: 1 }),
+        }),
+      ];
+      const storedPrompts = JSON.stringify(prompts)
+        .replace('"testPassCount":0', '"testPassCount":"2"')
+        .replace('"testFailCount":0', '"testFailCount":"corrupt"');
+      const db = await getDb();
+      await db.run(sql`UPDATE ${evalsTable} SET prompts = ${storedPrompts}
+        WHERE id = ${evaluation.id}`);
+
+      expect(await getEvalSummaries(undefined, 'redteam')).toEqual([
+        expect.objectContaining({
+          evalId: evaluation.id,
+          numTests: 2,
+          passRate: (1 / 3) * 100,
+          attackSuccessRate: (1 / 3) * 100,
+        }),
+      ]);
+    });
+
+    it('preserves signed counters from legacy manual error-to-pass ratings', async () => {
+      const evaluation = await Eval.create({}, []);
+      await evaluation.addPrompts([
+        createCompletedPrompt('Rated error', {
+          metrics: createPromptMetrics({ testPassCount: 1, testFailCount: -1, testErrorCount: 1 }),
+        }),
+      ]);
+      await evaluation.addResult(createEvaluateResult());
+
+      expect(await getEvalSummaries()).toEqual([
+        expect.objectContaining({ evalId: evaluation.id, numTests: 1, passRate: 100 }),
+      ]);
+    });
+
+    it('reuses historical distinct counts and refreshes only the changed eval', async () => {
+      const historical = await Eval.create({}, []);
+      const active = await Eval.create({}, []);
+      await historical.addResult(createEvaluateResult());
+      await active.addResult(createEvaluateResult());
+      const db = await getDb();
+      const execute = vi.spyOn(db.$client, 'execute');
+      const isCountQuery = (query: string | { sql: string }) =>
+        (typeof query === 'string' ? query : query.sql).includes('COUNT(DISTINCT test_idx)');
+      const countQueries = () => execute.mock.calls.filter(([query]) => isCountQuery(query)).length;
+
+      try {
+        expect(await getEvalSummaries()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ evalId: historical.id, numTests: 1 }),
+            expect.objectContaining({ evalId: active.id, numTests: 1 }),
+          ]),
+        );
+        expect(countQueries()).toBe(1);
+
+        execute.mockClear();
+        await getEvalSummaries();
+        expect(countQueries()).toBe(0);
+
+        await active.addResult(createEvaluateResult({ testIdx: 1 }));
+        execute.mockClear();
+        expect(await getEvalSummaries()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ evalId: historical.id, numTests: 1 }),
+            expect.objectContaining({ evalId: active.id, numTests: 2 }),
+          ]),
+        );
+        expect(countQueries()).toBe(1);
+      } finally {
+        execute.mockRestore();
+      }
+    });
+
     it('lists legacy and current runs newest first, sorting ties by descending id in both views', async () => {
       const legacy = await EvalFactory.createOldResult();
       const createdAt = new Date('2025-01-01');
@@ -608,6 +976,24 @@ describe('evaluator', () => {
       expect(JSON.stringify(evaluation.config)).toContain(gateway);
     });
 
+    it('exports stored traces and spans', async () => {
+      const evaluation = await EvalFactory.create();
+      const traceStore = new TraceStore();
+      const traceId = 'results-file-trace';
+      await traceStore.createTrace({
+        traceId,
+        evaluationId: evaluation.id,
+        testCaseId: 'test-case-id',
+      });
+      await traceStore.addSpans(traceId, [
+        { spanId: 'results-file-span', name: 'provider-call', startTime: 1 },
+      ]);
+
+      const { traces } = await evaluation.toResultsFile();
+
+      expect(traces).toMatchObject([{ traceId, spans: [{ spanId: 'results-file-span' }] }]);
+    });
+
     it('drops malformed trace-provider headers when exporting older evaluations', async () => {
       const evaluation = new Eval({
         tracing: {
@@ -748,6 +1134,25 @@ describe('evaluator', () => {
       await expectPage(evaluation, { filterMode: 'passes', filters }, [1]);
       await expectPage(evaluation, { filterMode: 'failures', filters }, [0]);
       await expectPage(evaluation, { filterMode: 'errors', filters }, [2]);
+    });
+
+    it('matches literal metadata substrings with ASCII case folding', async () => {
+      const rows = [
+        { tag: 'gpt_4 100% marker\\%_ tail\\ x\0z' },
+        { tag: 'gptX4 1000 marker\\AB tail x' },
+        { tag: null },
+        {},
+      ];
+      const eval_ = await storedRows(rows.map((metadata) => ({ metadata })));
+
+      for (const value of ['GPT_4', '100%', 'marker\\%_', 'tail\\', 'X\0Z']) {
+        for (const [operator, expected] of [
+          ['contains', [0]],
+          ['not_contains', [1, 2, 3]],
+        ] as const) {
+          await expectPage(eval_, { filters: [metadata('tag', operator, value)] }, [...expected]);
+        }
+      }
     });
 
     it('combines metric filters with lowercase OR, AND and an independent search and mode', async () => {
@@ -1162,4 +1567,33 @@ describe('evaluator', () => {
       ]),
     );
   });
+});
+it('exports complete CSV rows when interleaved prompts span result batches', async () => {
+  const evaluation = new Eval({});
+  const prompts = ['one', 'two', 'three'];
+  await evaluation.addPrompts(prompts.map((raw) => ({ raw, label: raw, provider: 'echo' })));
+  for (const [promptIdx, prompt] of prompts.entries()) {
+    for (let testIdx = 33; testIdx >= 0; testIdx--) {
+      await evaluation.addResult(
+        createEvaluateResult({
+          promptIdx,
+          testIdx,
+          response: { output: `${prompt}-${testIdx}` },
+        }),
+      );
+    }
+  }
+  expect((await evaluation.fetchResultsBatched().next()).value).toHaveLength(100);
+
+  let csv = '';
+  await streamEvalCsv(evaluation, {
+    write: (chunk) => {
+      csv += chunk;
+    },
+  });
+  const [, ...rows] = parseCsv(csv) as string[][];
+  expect(rows).toHaveLength(34);
+  for (const [index, row] of rows.entries()) {
+    expect(row).toEqual(expect.arrayContaining(prompts.map((prompt) => `${prompt}-${index}`)));
+  }
 });
