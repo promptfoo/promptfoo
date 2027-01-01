@@ -101,20 +101,10 @@ function collectBindingNames(node: unknown): string[] {
   return node.children.flatMap((child) => collectBindingNames(child));
 }
 
-function addBindingNames(scope: ReadonlySet<string>, node: unknown): Set<string> {
-  const nextScope = new Set(scope);
-  for (const name of collectBindingNames(node)) {
-    nextScope.add(name);
-  }
-  return nextScope;
-}
-
-function addNamesToScope(scope: ReadonlySet<string>, names: readonly string[]): Set<string> {
-  const nextScope = new Set(scope);
+function addNamesToScope(scope: Set<string>, names: readonly string[]) {
   for (const name of names) {
-    nextScope.add(name);
+    scope.add(name);
   }
-  return nextScope;
 }
 
 function collectFromImportBindingNames(namesNode: unknown): string[] {
@@ -148,7 +138,7 @@ function astNodeListReferencesVariable(
   parent: NunjucksParentContext,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
-  let scope = new Set(boundSymbols);
+  const scope = new Set(boundSymbols);
   for (const item of nodes) {
     if (!isNunjucksAstNode(item)) {
       continue;
@@ -157,13 +147,13 @@ function astNodeListReferencesVariable(
       return true;
     }
     if (item.typename === 'Set') {
-      scope = addBindingNames(scope, item.targets);
+      addNamesToScope(scope, collectBindingNames(item.targets));
     } else if (item.typename === 'Macro') {
-      scope = addBindingNames(scope, item.name);
+      addNamesToScope(scope, collectBindingNames(item.name));
     } else if (item.typename === 'Import') {
-      scope = addBindingNames(scope, item.target);
+      addNamesToScope(scope, collectBindingNames(item.target));
     } else if (item.typename === 'FromImport') {
-      scope = addNamesToScope(scope, collectFromImportBindingNames(item.names));
+      addNamesToScope(scope, collectFromImportBindingNames(item.names));
     }
   }
   return false;
@@ -197,7 +187,8 @@ function forLikeNodeReferencesVariable(
   matches: SymbolMatcher,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
-  const loopScope = addBindingNames(boundSymbols, node.name);
+  const loopScope = new Set(boundSymbols);
+  addNamesToScope(loopScope, collectBindingNames(node.name));
   loopScope.add('loop');
   return (
     astChildReferencesVariable(node, 'arr', matches, boundSymbols) ||
@@ -271,7 +262,8 @@ function macroNodeReferencesVariable(
   }
 
   // Walk the body with the full macro scope (outer + param names + macro name).
-  const macroScope = addNamesToScope(boundSymbols, paramNames);
+  const macroScope = new Set(boundSymbols);
+  addNamesToScope(macroScope, paramNames);
   const macroName = getSymbolName(node.name);
   if (macroName) {
     macroScope.add(macroName);
@@ -345,7 +337,8 @@ function callerNodeReferencesVariable(
     return true;
   }
 
-  const callerScope = addNamesToScope(boundSymbols, paramNames);
+  const callerScope = new Set(boundSymbols);
+  addNamesToScope(callerScope, paramNames);
   return astChildReferencesVariable(node, 'body', matches, callerScope);
 }
 
@@ -519,19 +512,27 @@ export function extractVariablesFromTemplate(template: string): string[] {
   if (/\{%-?\s*for\s/.test(template)) {
     const parsed = parseNunjucksTemplate(template);
     if (parsed.ok) {
-      const lines = template.split('\n');
-      astReferencesVariable(parsed.ast, (name, node) => {
-        // The AST represents both data.rows and data["rows"] as a lookup.
-        // Keep the source spelling of static paths for dataset column names.
-        const tail = lines[node.lineno ?? 0]?.slice((node.colno ?? 0) + name.length);
-        // Dotted names may contain any non-delimiter, including emoji.
-        const path = tail?.match(
-          /^(?:\.[^\s()[\]{}%*+~/#,:|.<>=!-]+|\[\s*(?:\d+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*\])+/u,
-        );
-        variableSet.add(name + (path?.[0] ?? ''));
-        return false;
-      });
-      return Array.from(variableSet);
+      try {
+        const lines = template.split('\n');
+        astReferencesVariable(parsed.ast, (name, node) => {
+          // The AST represents both data.rows and data["rows"] as a lookup.
+          // Keep the source spelling of static paths for dataset column names.
+          const tail = lines[node.lineno ?? 0]?.slice((node.colno ?? 0) + name.length);
+          // Dotted names may contain any non-delimiter, including emoji.
+          const path = tail?.match(
+            /^(?:\.[^\s()[\]{}%*+~/#,:|.<>=!-]+|\[\s*(?:\d+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*\])+/u,
+          );
+          variableSet.add(name + (path?.[0] ?? ''));
+          return false;
+        });
+        return Array.from(variableSet);
+      } catch (error) {
+        // Deep lookup chains can parse successfully but exhaust the recursive walker.
+        if (!(error instanceof RangeError)) {
+          throw error;
+        }
+        variableSet.clear();
+      }
     }
   }
 

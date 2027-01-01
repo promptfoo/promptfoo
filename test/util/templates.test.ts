@@ -214,3 +214,9 @@ it.each([
 ] as const)('extracts only free variables in %s', (template, expected) => {
   expect(extractVariablesFromTemplates([template])).toEqual(expected);
 });
+
+it('keeps best-effort extraction for deeply nested lookups', () => {
+  const path = 'data' + '.key'.repeat(10_000);
+  const template = `{{ ${path} }}{% for x in rows %}{{ x }}{% endfor %}`;
+  expect(extractVariablesFromTemplates([template])).toEqual([path, 'rows']);
+});
