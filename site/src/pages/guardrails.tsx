@@ -17,24 +17,24 @@ function BenefitsSection() {
       <div className="container">
         <h2 className={styles.sectionTitle}>Why choose adaptive guardrails?</h2>
         <p className={styles.sectionSubtitle}>
-          Move beyond static rules to guardrails that evolve with emerging threats
+          Use test results to decide which policies to change and verify the result.
         </p>
         <div className={styles.benefitsList}>
-          <BenefitItem icon={ShieldIcon} title="Self-improving protection">
-            Unlike static guardrails, our system continuously learns from red team findings,
-            becoming more effective against new and evolving threats over time.
+          <BenefitItem icon={ShieldIcon} title="Policy retesting">
+            Review red team findings, update the relevant guardrail policy, and rerun the cases.
+            Improvement must be measured; it is not guaranteed by a new attack attempt.
           </BenefitItem>
-          <BenefitItem icon={SecurityUpdateGoodIcon} title="Validate any guardrail system">
-            Use our red teaming capabilities to test and improve third-party guardrails you already
-            have in place, providing an independent verification layer.
+          <BenefitItem icon={SecurityUpdateGoodIcon} title="Test a configured guardrail">
+            Send authorized test cases through a third-party guardrail and inspect its decisions and
+            failure behavior. Results apply to the tested configuration and cases.
           </BenefitItem>
           <BenefitItem icon={AccountBalanceIcon} title="Fast, flexible deployment">
-            Implement in minutes with minimal code changes, on cloud or on-premises, supporting all
-            major LLM providers and custom models.
+            Choose an endpoint and integration that match your application, then test the deployment
+            and access controls.
           </BenefitItem>
           <BenefitItem icon={VerifiedUserIcon} title="Data-driven improvement">
-            Our system uses actual attack data to refine defenses, creating a feedback loop that
-            makes your guardrails stronger with every attempted breach.
+            Track a defined set of cases before and after a policy change. Review regressions, false
+            positives, and errors as well as blocked cases.
           </BenefitItem>
         </div>
       </div>
@@ -46,10 +46,9 @@ function ActionOrientedSection() {
   return (
     <section className={styles.actionOrientedSection}>
       <div className="container">
-        <h2 className={styles.sectionTitle}>Guardrails that get smarter over time</h2>
+        <h2 className={styles.sectionTitle}>Retest guardrail changes</h2>
         <p className={styles.sectionSubtitle}>
-          Our unique feedback loop between red teaming and guardrails creates a continuously
-          improving defense system.
+          Red team results can identify cases to investigate and retest after a guardrail change.
         </p>
         <div className={styles.screenshotPlaceholder}>
           <img
@@ -69,8 +68,7 @@ function ContinuousMonitoringSection() {
       <div className="container">
         <h2 className={styles.sectionTitle}>Third-Party Guardrail Validation</h2>
         <p className={styles.sectionSubtitle}>
-          Already using another guardrail system? Our platform can validate and improve any
-          guardrail solution.
+          Test a configured third-party guardrail with cases you are authorized to send through it.
         </p>
         <div className={styles.screenshotPlaceholder}>
           <img
@@ -89,7 +87,7 @@ export default function Guardrails(): React.ReactElement {
   return (
     <Layout
       title="AI Guardrails"
-      description="Comprehensive AI guardrails to ensure safe, compliant, and brand-aligned outputs. Protect against harmful content, PII exposure, prompt injections, and regulatory violations."
+      description="Configure and evaluate guardrail checks for AI application inputs and outputs."
     >
       <Head>
         <meta property="og:image" content="https://www.promptfoo.dev/img/meta/homepage.png" />
@@ -98,8 +96,8 @@ export default function Guardrails(): React.ReactElement {
       <div className={styles.pageContainer}>
         <LandingPageHeader
           styles={styles}
-          title="AI Guardrails that learn & adapt"
-          subtitle="Self-improving protection powered by continuous red teaming feedback"
+          title="AI guardrail policies and testing"
+          subtitle="Use red team findings to retest input and output checks."
           demoLabel="Request a Demo"
           secondary={null}
           image={{ src: '/img/guardrails-framed.png', alt: 'AI Guardrails' }}
@@ -118,11 +116,11 @@ export default function Guardrails(): React.ReactElement {
           <BenefitsSection />
           <ProductCallToAction
             styles={styles}
-            title="Upgrade to guardrails that learn and adapt"
+            title="Discuss guardrail testing"
             secondary={null}
-            trust="✓ Self-improving • ✓ Third-party validation • ✓ Cloud or on-premise"
+            trust="Policy checks • Test cases • Deployment options"
           >
-            Join leading enterprises using adaptive AI guardrails to stay ahead of emerging threats.
+            Ask about guardrail policies, integration, and evaluation for your application.
           </ProductCallToAction>
         </main>
       </div>
