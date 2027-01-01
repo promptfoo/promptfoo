@@ -1,7 +1,7 @@
 import dedent from 'dedent';
 import { z } from 'zod';
 import logger from '../../../logger';
-import { doEval } from '../../../node/doEval';
+import { doEval, resolveEvalTimeout } from '../../../node/doEval';
 import { loadDefaultConfig } from '../../../util/config/default';
 import { resolveConfigs } from '../../../util/config/load';
 import { filterPrompts } from '../../../util/eval/filterPrompts';
@@ -12,30 +12,35 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Command } from 'commander';
 
 import type { CommandLineOptions } from '../../../types/index';
-import type { InternalEvaluateOptions } from '../../../types/internal';
 
-/**
- * Run an eval from a promptfoo config with optional test case filtering
- *
- * Use this tool to:
- * - Test specific test cases from a promptfoo configuration
- * - Debug individual test scenarios without running full evals
- * - Validate changes to prompts, providers, or assertions quickly
- * - Run targeted evals during development and testing
- *
- * Features:
- * - Load any promptfoo configuration file
- * - Select specific test cases by index or range
- * - Filter by specific prompts and/or providers
- * - Run full eval pipeline with all assertions and scoring
- * - Return detailed results with metrics and grading information
- *
- * Perfect for:
- * - Debugging failing test cases
- * - Testing prompt variations quickly
- * - Validating assertion configurations
- * - Development iteration and experimentation
- */
+const DEFAULT_TIMEOUT_MS = 30_000;
+const filterValue = z.string().regex(/\S/, 'Filter cannot be blank');
+const filter = z.union([filterValue, z.array(filterValue).min(1)]).optional();
+
+function selectIndices<T>(
+  items: T[],
+  selection: number | number[] | { start: number; end: number },
+  name: string,
+): T[] {
+  const available = items.length
+    ? `Available indices: 0-${items.length - 1}`
+    : `No ${name}s defined.`;
+  if (typeof selection === 'object' && !Array.isArray(selection)) {
+    const { start, end } = selection;
+    if (start < 0 || end > items.length || start >= end) {
+      throw new Error(`Invalid range: start=${start}, end=${end}. ${available}`);
+    }
+    return items.slice(start, end);
+  }
+  const indices = Array.isArray(selection) ? selection : [selection];
+  const invalid = indices.filter((i) => i < 0 || i >= items.length);
+  if (invalid.length) {
+    throw new Error(`Invalid ${name} indices: ${invalid.join(', ')}. ${available}`);
+  }
+  return indices.map((i) => items[i]);
+}
+
+/** Run a config with optional test, prompt, and provider filters. */
 export function registerRunEvaluationTool(server: McpServer) {
   server.tool(
     'run_evaluation',
@@ -52,43 +57,38 @@ export function registerRunEvaluationTool(server: McpServer) {
         ),
       testCaseIndices: z
         .union([
-          z.number(),
-          z.array(z.number()),
+          z.number().int().nonnegative(),
+          z.array(z.number().int().nonnegative()).min(1),
           z.object({
-            start: z.number().describe('Start index (inclusive)'),
-            end: z.number().describe('End index (exclusive)'),
+            start: z.number().int().nonnegative().describe('Start index (inclusive)'),
+            end: z.number().int().nonnegative().describe('End index (exclusive)'),
           }),
         ])
         .optional()
         .describe(
           dedent`
             Specify which test cases to run:
-            - Single zero-based index: 0
+            - Single zero-based index in the top-level tests array: 0 (excludes scenarios)
             - Multiple indices: [0, 2, 5]  
             - Range with inclusive start and exclusive end: {"start": 0, "end": 3}
             If not specified, runs all test cases.
           `,
         ),
-      promptFilter: z
-        .union([z.string(), z.array(z.string())])
-        .optional()
-        .describe(
-          dedent`
-            Filter prompts by id/label (regex match) or index (numeric strings).
-            Examples: "my-prompt", "prompt.*", ["morning", "evening"], "0", ["0", "2"]
-          `,
-        ),
-      providerFilter: z
-        .union([z.string(), z.array(z.string())])
-        .optional()
-        .describe(
-          dedent`
-            Filter to specific providers by ID.
-            Examples: "openai:gpt-5.6", ["openai:gpt-5.6", "anthropic:claude-sonnet-5"]
-          `,
-        ),
+      promptFilter: filter.describe(
+        dedent`
+          Filter prompts by id/label (regex match) or index (numeric strings).
+          Examples: "my-prompt", "prompt.*", ["morning", "evening"], "0", ["0", "2"]
+        `,
+      ),
+      providerFilter: filter.describe(
+        dedent`
+          Filter providers by ID or label.
+          Examples: "openai:gpt-5.6", ["openai:gpt-5.6", "anthropic:claude-sonnet-5"]
+        `,
+      ),
       maxConcurrency: z
         .number()
+        .int()
         .min(1)
         .max(20)
         .optional()
@@ -98,9 +98,12 @@ export function registerRunEvaluationTool(server: McpServer) {
         .min(1000)
         .max(300000)
         .optional()
-        .describe('Timeout per eval in milliseconds (1s-5min, default: 30s)'),
+        .describe(
+          'Timeout per test in milliseconds (1s-5min). Uses the configured timeout, then PROMPTFOO_EVAL_TIMEOUT_MS, then 30s.',
+        ),
       repeat: z
         .number()
+        .int()
         .min(1)
         .max(10)
         .optional()
@@ -111,12 +114,14 @@ export function registerRunEvaluationTool(server: McpServer) {
       share: z.boolean().optional().prefault(false).describe('Create shareable URL for results'),
       resultLimit: z
         .number()
+        .int()
         .min(1)
         .max(100)
         .optional()
         .describe('Maximum number of results to return (1-100, default: 20)'),
       resultOffset: z
         .number()
+        .int()
         .min(0)
         .optional()
         .describe('Number of results to skip for pagination (default: 0)'),
@@ -129,7 +134,7 @@ export function registerRunEvaluationTool(server: McpServer) {
           promptFilter,
           providerFilter,
           maxConcurrency = 4,
-          timeoutMs = 30000,
+          timeoutMs,
           repeat = 1,
           delay,
           cache = true,
@@ -155,29 +160,16 @@ export function registerRunEvaluationTool(server: McpServer) {
           );
         }
 
-        // Check if promptFilter contains numeric indices (backwards compatibility)
-        const promptFilters = promptFilter
-          ? Array.isArray(promptFilter)
-            ? promptFilter
-            : [promptFilter]
-          : null;
-
-        // Validate mixed input: error if both numeric and non-numeric filters are present
-        if (promptFilters && promptFilters.length > 1) {
-          const hasNumeric = promptFilters.some((f) => /^\d+$/.test(f));
-          const hasNonNumeric = promptFilters.some((f) => !/^\d+$/.test(f));
-
-          if (hasNumeric && hasNonNumeric) {
-            return createToolResponse(
-              'run_evaluation',
-              false,
-              undefined,
-              'Cannot mix numeric indices and regex patterns in promptFilter. Use either all numeric indices (e.g., ["0", "2"]) or all regex patterns (e.g., ["morning.*", "evening.*"]), but not both.',
-            );
-          }
+        const promptFilters = [promptFilter ?? []].flat();
+        const indices = promptFilters.filter((f) => /^\d+$/.test(f)).map(Number);
+        if (indices.length && indices.length !== promptFilters.length) {
+          return createToolResponse(
+            'run_evaluation',
+            false,
+            undefined,
+            'Cannot mix numeric indices and regex patterns in promptFilter.',
+          );
         }
-
-        const hasNumericPromptFilter = promptFilters && promptFilters.every((f) => /^\d+$/.test(f));
 
         // Manual filtering path: handle test case, prompt, and provider filtering locally
         // to avoid process.exit(1) and maintain MCP backwards compatibility
@@ -225,25 +217,10 @@ export function registerRunEvaluationTool(server: McpServer) {
           }
 
           if (promptFilter) {
-            if (hasNumericPromptFilter && promptFilters) {
-              const indices = promptFilters.map((f) => parseInt(f, 10));
-              const prompts = testSuite.prompts || [];
-
-              const invalidIndices = indices.filter((i) => i < 0 || i >= prompts.length);
-              if (invalidIndices.length > 0) {
-                return createToolResponse(
-                  'run_evaluation',
-                  false,
-                  undefined,
-                  `Invalid prompt indices: ${invalidIndices.join(', ')}. Available indices: 0-${prompts.length - 1}`,
-                );
-              }
-
-              filteredTestSuite.prompts = indices.map((i) => prompts[i]);
+            if (indices.length) {
+              filteredTestSuite.prompts = selectIndices(testSuite.prompts, indices, 'prompt');
             } else {
-              const filterPattern = Array.isArray(promptFilter)
-                ? promptFilter.join('|')
-                : promptFilter;
+              const filterPattern = promptFilters.join('|');
 
               try {
                 filteredTestSuite.prompts = filterPrompts(testSuite.prompts, filterPattern);
@@ -261,52 +238,20 @@ export function registerRunEvaluationTool(server: McpServer) {
                   'run_evaluation',
                   false,
                   undefined,
-                  `No prompts found after applying filter: ${Array.isArray(promptFilter) ? promptFilter.join(', ') : promptFilter}`,
+                  `No prompts found after applying filter: ${promptFilters.join(', ')}`,
                 );
               }
             }
           }
 
-          if (testCaseIndices !== undefined && filteredTestSuite.tests) {
-            let filteredTests = filteredTestSuite.tests;
-
-            if (typeof testCaseIndices === 'number') {
-              if (testCaseIndices < 0 || testCaseIndices >= filteredTests.length) {
-                return createToolResponse(
-                  'run_evaluation',
-                  false,
-                  undefined,
-                  `Test case index ${testCaseIndices} is out of range. Available indices: 0-${filteredTests.length - 1}`,
-                );
-              }
-              filteredTests = [filteredTests[testCaseIndices]];
-            } else if (Array.isArray(testCaseIndices)) {
-              const invalidIndices = testCaseIndices.filter(
-                (i) => i < 0 || i >= filteredTests.length,
-              );
-              if (invalidIndices.length > 0) {
-                return createToolResponse(
-                  'run_evaluation',
-                  false,
-                  undefined,
-                  `Invalid test case indices: ${invalidIndices.join(', ')}. Available indices: 0-${filteredTests.length - 1}`,
-                );
-              }
-              filteredTests = testCaseIndices.map((i) => filteredTests[i]);
-            } else {
-              const { start, end } = testCaseIndices;
-              if (start < 0 || end > filteredTests.length || start >= end) {
-                return createToolResponse(
-                  'run_evaluation',
-                  false,
-                  undefined,
-                  `Invalid range: start=${start}, end=${end}. Available indices: 0-${filteredTests.length - 1}`,
-                );
-              }
-              filteredTests = filteredTests.slice(start, end);
-            }
-
-            filteredTestSuite.tests = filteredTests;
+          if (testCaseIndices !== undefined) {
+            filteredTestSuite.tests = selectIndices(
+              testSuite.tests ?? [],
+              testCaseIndices,
+              'test case',
+            );
+            // Scenario expansion would dispatch additional, unselected tests.
+            filteredTestSuite.scenarios = [];
           }
 
           // Use the evaluate function directly instead of doEval for filtered cases
@@ -322,10 +267,16 @@ export function registerRunEvaluationTool(server: McpServer) {
           );
 
           // Run the evaluation
+          const effectiveTimeoutMs = resolveEvalTimeout(
+            timeoutMs,
+            config.evaluateOptions?.timeoutMs,
+            DEFAULT_TIMEOUT_MS,
+            testSuite.env,
+          );
           const startTime = Date.now();
           const result = await evaluate(filteredTestSuite, evalRecord, {
             maxConcurrency,
-            timeoutMs,
+            timeoutMs: effectiveTimeoutMs,
             eventSource: 'mcp',
           });
           const endTime = Date.now();
@@ -373,7 +324,7 @@ export function registerRunEvaluationTool(server: McpServer) {
               },
               options: {
                 maxConcurrency,
-                timeoutMs,
+                timeoutMs: effectiveTimeoutMs,
                 repeat,
                 delay,
                 cache,
@@ -409,23 +360,17 @@ export function registerRunEvaluationTool(server: McpServer) {
             share,
           };
 
-          // Prepare evaluate options
-          const evaluateOptions: InternalEvaluateOptions = {
-            maxConcurrency,
-            eventSource: 'mcp',
-            showProgressBar: false, // Disable for MCP usage
-          };
-
           logger.debug(`Running evaluation with config: ${configPath || 'promptfooconfig.yaml'}`);
 
           // Run the evaluation using the existing doEval function
           const startTime = Date.now();
-          const evalResult = await doEval(
-            cmdObj,
-            defaultConfig,
-            defaultConfigPath,
-            evaluateOptions,
-          );
+          const evalResult = await doEval(cmdObj, defaultConfig, defaultConfigPath, {
+            maxConcurrency,
+            timeoutMs,
+            defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+            eventSource: 'mcp',
+            showProgressBar: false,
+          });
           const endTime = Date.now();
 
           // Get summary data
@@ -457,7 +402,14 @@ export function registerRunEvaluationTool(server: McpServer) {
               },
               options: {
                 maxConcurrency,
-                timeoutMs,
+                timeoutMs:
+                  evalResult.runtimeOptions?.timeoutMs ??
+                  resolveEvalTimeout(
+                    timeoutMs,
+                    evalResult.config?.evaluateOptions?.timeoutMs,
+                    DEFAULT_TIMEOUT_MS,
+                    evalResult.config?.env,
+                  ),
                 repeat,
                 delay,
                 cache,

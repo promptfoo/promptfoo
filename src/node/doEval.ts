@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { disableCache } from '../cache';
 import cliState from '../cliState';
 import { DEFAULT_MAX_CONCURRENCY } from '../constants';
-import { getEnvBool, getEnvFloat, getEnvInt, isCI } from '../envars';
+import { getEnvBool, getEnvFloat, getEnvInt, getEvalTimeoutMs, isCI } from '../envars';
 import { clearCjsModuleCache } from '../esm';
 import { evaluate, PromptSuggestionsRejectedError } from '../evaluator';
 import { EvalRunError, ticketRevisionRetryError } from '../evaluator/errors';
@@ -305,11 +305,26 @@ export function showRedteamProviderLabelMissingWarning(testSuite: TestSuite) {
   }
 }
 
+/** Resolve the timeout in the active run environment or a filtered suite's environment. */
+export function resolveEvalTimeout(
+  caller?: number,
+  configured?: number,
+  fallback?: number,
+  env?: EnvOverrides,
+) {
+  if (caller !== undefined || configured !== undefined || fallback === undefined) {
+    return caller ?? configured;
+  }
+  return env ? cliState.withEnv(env, () => getEvalTimeoutMs(fallback)) : getEvalTimeoutMs(fallback);
+}
+
+type EvalInvocationOptions = InternalEvaluateOptions & { defaultTimeoutMs?: number };
+
 export async function doEval(
   cmdObj: Partial<CommandLineOptions & Command>,
   defaultConfig: Partial<UnifiedConfig>,
   defaultConfigPath: string | undefined,
-  evaluateOptions: InternalEvaluateOptions,
+  evaluateOptions: EvalInvocationOptions,
   useEnvironmentDelay = false,
 ): Promise<Eval> {
   const envFileOverrides = isCliEventSource(evaluateOptions) ? undefined : {};
@@ -330,11 +345,12 @@ async function doEvalWithEnv(
   cmdObj: Partial<CommandLineOptions & Command>,
   defaultConfig: Partial<UnifiedConfig>,
   defaultConfigPath: string | undefined,
-  evaluateOptions: InternalEvaluateOptions,
+  { defaultTimeoutMs, ...evaluateOptions }: EvalInvocationOptions,
   envFileOverrides: EnvOverrides | undefined,
   useEnvironmentDelay: boolean,
 ): Promise<Eval> {
   const isCliInvocation = isCliEventSource(evaluateOptions);
+  const callerTimeoutMs = evaluateOptions.timeoutMs;
   const inputCommand = cmdObj;
   const initialEnvFileOverrides = envFileOverrides && { ...envFileOverrides };
   // CLI watch iterations share process.env even when a later config removes envPath.
@@ -834,6 +850,11 @@ async function doEvalWithEnv(
     } = evaluateOptions as InternalEvaluateOptions & { providerFilter?: unknown };
     const options: InternalEvaluateOptions = {
       ...safeEvaluateOptions,
+      timeoutMs: resolveEvalTimeout(
+        callerTimeoutMs,
+        config.evaluateOptions?.timeoutMs,
+        defaultTimeoutMs,
+      ),
       showProgressBar:
         getLogLevel() === 'debug'
           ? false
