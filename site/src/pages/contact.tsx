@@ -98,7 +98,9 @@ function Contact(): React.ReactElement {
                   Request a demo
                 </Typography>
                 <Typography variant="body1" color="text.secondary">
-                  Tell us about your environment and what you want to accomplish.
+                  Formspark receives the details you submit. Cloudflare Turnstile handles
+                  verification. Leave out secrets and sensitive data. See our{' '}
+                  <Link to="/privacy/">privacy policy</Link>.
                 </Typography>
               </Box>
 
