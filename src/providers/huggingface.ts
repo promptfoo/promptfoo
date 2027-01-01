@@ -510,7 +510,6 @@ export class HuggingfaceSentenceSimilarityProvider
     options?: CallApiOptionsParams,
   ): Promise<ProviderSimilarityResponse> {
     const signal = options?.abortSignal;
-    throwIfAborted(signal);
     // https://huggingface.co/docs/api-inference/detailed_parameters#sentence-similarity-task
     const params = {
       inputs: {

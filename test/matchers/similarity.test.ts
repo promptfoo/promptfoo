@@ -412,15 +412,12 @@ it.each([
 });
 
 it('passes caller cancellation to native similarity graders', async () => {
-  const controller = new AbortController();
+  const abortSignal = new AbortController().signal;
   const callSimilarityApi = vi.fn().mockResolvedValue({ similarity: 0.9 });
-  const provider = Object.assign(createMockProvider({ id: 'native-similarity' }), {
-    callSimilarityApi,
-  });
-  await withProviderCallExecutionContext({ abortSignal: controller.signal }, () =>
+  const provider = { ...createMockProvider(), callSimilarityApi };
+  const result = await withProviderCallExecutionContext({ abortSignal }, () =>
     matchesSimilarity('expected', 'output', 0.8, false, { provider }),
   );
-  expect(callSimilarityApi).toHaveBeenCalledWith('expected', 'output', {
-    abortSignal: controller.signal,
-  });
+  expect(result).toMatchObject({ pass: true, score: 0.9 });
+  expect(callSimilarityApi).toHaveBeenCalledWith('expected', 'output', { abortSignal });
 });
