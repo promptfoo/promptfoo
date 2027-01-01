@@ -620,6 +620,30 @@ describe('structured test files', () => {
     ]);
   });
 
+  it('keeps imported choices when beforeAll replaces the row metadata', async () => {
+    await runDbMigrations();
+    write('languages.json', '["French","German"]');
+    write('vars.yaml', 'language: file://languages.json');
+    vi.spyOn(esm, 'importModule').mockResolvedValue({
+      beforeAll: ({ suite }: { suite: { tests: object[] } }) => ({
+        suite: {
+          ...suite,
+          tests: suite.tests.map((row) => ({ ...row, metadata: { group: 'x' } })),
+        },
+      }),
+    });
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ language }}')],
+      extensions: ['file://metadata.js:beforeAll'],
+      tests: [await readTest({ vars: 'vars.yaml' }, base)],
+    });
+    expect((await record.toEvaluateSummary()).results.map((row) => row.response?.output)).toEqual([
+      'French',
+      'German',
+    ]);
+  });
+
   it('expands imported defaults beside a remote payload but keeps remote arrays intact', async () => {
     await runDbMigrations();
     write('languages.json', '["French","German"]');

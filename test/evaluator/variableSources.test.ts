@@ -402,26 +402,43 @@ it.each(['vars', 'inputVars'])(
   },
 );
 
-it.each([true, false])(
-  'keeps an alias of a nested conversation message literal (alias first: %s)',
-  async (aliasFirst) => {
+it.each([
+  { aliasFirst: true, removeHistory: false },
+  { aliasFirst: false, removeHistory: false },
+  { aliasFirst: true, removeHistory: true },
+  { aliasFirst: false, removeHistory: true },
+])(
+  'keeps an alias of a nested conversation message literal (%o)',
+  async ({ aliasFirst, removeHistory }) => {
+    vi.spyOn(esm, 'importModule').mockResolvedValue({
+      beforeEach: ({ test }: { test: { vars: Record<string, unknown> } }) => {
+        delete test.vars.history;
+        return { test };
+      },
+    });
     const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
     const selected = { file, text: '{{ name }}' };
-    const history = { _conversation: [selected] };
+    const other = { file };
+    const history = { _conversation: [selected, other] };
     const vars = {
       name: 'Ada',
       greeting: file,
+      wrapped: { child: other },
       ...(aliasFirst ? { selected, history } : { history, selected }),
     };
     const record = await evaluateSuite({
       providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
       prompts: [
-        { raw: '{{ selected.file }} | {{ selected.text }} | {{ greeting }}', label: 'echo' },
+        {
+          raw: '{{ selected.file }} | {{ selected.text }} | {{ greeting }} | {{ wrapped.child.file }}',
+          label: 'echo',
+        },
       ],
+      extensions: removeHistory ? ['file://remove.js:beforeEach'] : [],
       tests: [{ vars }],
     });
     expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
-      file + ' | {{ name }} | Hello Ada, welcome!',
+      file + ' | {{ name }} | Hello Ada, welcome! | ' + file,
     );
   },
 );

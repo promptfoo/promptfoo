@@ -312,7 +312,7 @@ function createRunEvalState({
   promptIndex: number;
 }): RunEvalState {
   const vars = structuredClone(test.vars || {});
-  carryRuntimeVars(runtimeVarKeys(test.vars), vars);
+  carryRuntimeVars(runtimeVarKeys(test.vars), vars, test.vars);
   const fileMetadata = collectFileMetadata(vars);
   // Provider identifiers and prompt ids can both collide, but every result-table
   // column has a unique index. Encode the components as a tuple because identifiers

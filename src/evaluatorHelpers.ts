@@ -194,7 +194,11 @@ function isExternalRow(test: VariableCase): boolean {
 export function preserveLiteralVars(
   test: VariableCase,
   external = isExternalRow(test),
-  previous?: { vars: NonNullable<TestCase['vars']>; registers: ReadonlySet<string> },
+  previous?: {
+    vars: NonNullable<TestCase['vars']>;
+    registers: ReadonlySet<string>;
+    imports: ReadonlySet<string>;
+  },
 ): void {
   const origin = test.metadata?.__promptfoo;
   const vars = (test.vars ?? {}) as Record<string, VarValue>;
@@ -207,6 +211,9 @@ export function preserveLiteralVars(
     for (const [key, value] of Object.entries(vars)) {
       if (previous.registers.has(key)) {
         keys.add(key);
+        if (previous.imports.has(key) && isDeepStrictEqual(previous.vars[key], value)) {
+          imports.add(key);
+        }
       } else if (!keys.has(key) && !isDeepStrictEqual(previous.vars[key], value)) {
         keys.add(key);
         // Data added by a local hook follows the same rules as a vars
@@ -365,10 +372,18 @@ function captureHookSources(input: BeforeHookContext) {
   // Even a fully local suite can receive data from a hook. Keep the
   // originals before detaching the hook's maps. A later transform may
   // turn plain JSON or fragments into a file or template reference.
-  const original = rows.map((row) => ({
-    vars: row.vars ?? {},
-    registers: sourceScope(row).registers,
-  }));
+  const original = rows.map((row) => {
+    const vars = row.vars ?? {};
+    const imports = row.metadata?.__promptfoo?.importedVars;
+    return {
+      vars,
+      registers: sourceScope(row).registers,
+      imports: new Set<string>(Array.isArray(imports) ? imports : []),
+      // The scan can tag earlier aliases of a later conversation. Save
+      // those tags before structuredClone drops object identity.
+      restore: snapshotDescendants(vars),
+    };
+  });
   const marker = input.suite ? `__promptfoo_source_${crypto.randomUUID()}` : undefined;
   for (const [index, row] of rows.entries()) {
     if (marker) {
@@ -388,6 +403,7 @@ function captureHookSources(input: BeforeHookContext) {
       // New external rows need classification even if the input was all local.
       const previous = Number.isInteger(index) ? original[index] : undefined;
       const external = !previous || (!hadExternalTest && isExternalRow(row));
+      previous?.restore(row.vars);
       preserveLiteralVars(row, external, previous);
     }
   };
@@ -790,7 +806,11 @@ export function runtimeVarKeys(vars: Record<string, VarValue> | undefined): stri
 }
 
 // Snapshot register names before a transform can replace or clone the original values.
-export function carryRuntimeVars(keys: string[], to: Record<string, VarValue> | undefined): void {
+export function carryRuntimeVars(
+  keys: string[],
+  to: Record<string, VarValue> | undefined,
+  from?: Record<string, VarValue>,
+): void {
   if (!to) {
     return;
   }
@@ -799,15 +819,70 @@ export function carryRuntimeVars(keys: string[], to: Record<string, VarValue> | 
       markRuntimeVar(to[key]);
     }
   }
+  if (from && variableSources.getStore()?.hasNestedInput) {
+    snapshotDescendants(from)(to);
+  }
+}
+
+// Save only the container graph and its protection flags. An in-place edit
+// can disconnect a descendant even when its top-level parent never changes.
+function snapshotDescendants(root: object) {
+  type Snapshot = {
+    runtime: boolean;
+    children: Map<string, Snapshot>;
+    copies: WeakSet<object>;
+  };
+  const captured = new WeakMap<object, Snapshot>();
+  function capture(value: object): Snapshot {
+    const existing = captured.get(value);
+    if (existing) {
+      return existing;
+    }
+    const node: Snapshot = {
+      runtime: isRuntimeVarTagged(value),
+      children: new Map(),
+      copies: new WeakSet(),
+    };
+    captured.set(value, node);
+    if (!node.runtime) {
+      for (const [key, child] of Object.entries(value)) {
+        if (isPlainContainer(child)) {
+          node.children.set(key, capture(child));
+        }
+      }
+    }
+    return node;
+  }
+
+  const snapshot = capture(root);
+  function restore(node: Snapshot, target: VarValue | undefined): void {
+    if (!isPlainContainer(target) || node.copies.has(target)) {
+      return;
+    }
+    node.copies.add(target);
+    if (node.runtime) {
+      markRuntimeVar(target);
+      return;
+    }
+    for (const [key, child] of node.children) {
+      if (Object.prototype.hasOwnProperty.call(target, key)) {
+        restore(child, (target as Record<string, VarValue>)[key]);
+      }
+    }
+  }
+  return (target: VarValue | undefined) => restore(snapshot, target);
 }
 
 // A transform may replace a register in place or return a JSON copy. Protect
 // both the current result and the input reused on the next turn.
 export function snapshotRuntimeVars(vars: Record<string, VarValue>) {
   const keys = runtimeVarKeys(vars);
+  const restore = snapshotDescendants(vars);
   return (transformed?: Record<string, VarValue>) => {
     carryRuntimeVars(keys, vars);
     carryRuntimeVars(keys, transformed);
+    restore(vars);
+    restore(transformed);
   };
 }
 
@@ -1000,9 +1075,15 @@ export async function renderPrompt(
   // Snapshot their configured sources before scripts can copy runtime values.
   const scope = variableSources.getStore();
   if (!scope) {
-    const runtime = [...(skipRenderVars ?? []), ...runtimeVarKeys(vars)];
-    if (runtime.length) {
-      return withVariableSources({ vars }, [], () =>
+    const direct = sourceScope({ vars });
+    const runtime = [...(skipRenderVars ?? [])];
+    for (const [key, value] of Object.entries(vars)) {
+      if (isRuntimeVar(key) || isRuntimeVarTagged(value)) {
+        runtime.push(key);
+      }
+    }
+    if (runtime.length || direct.registers.size || direct.hasNestedInput) {
+      return variableSources.run(direct, () =>
         renderPrompt(prompt, vars, nunjucksFilters, provider, runtime, options),
       );
     }
