@@ -17,6 +17,8 @@ export type CacheOptions = {
   repeatIndex?: number;
   /** Precomputed, credential-free cache identity for callers with tenant-scoped keys. */
   cacheKey?: string;
+  /** Mark body fulfillment for an owned transport before asynchronous cache publication. */
+  onBodyRead?: () => void;
   /** Validate the fresh successful body before a shared write. Use one policy per cache key. */
   canCacheResponse?: (data: unknown) => boolean;
   /**

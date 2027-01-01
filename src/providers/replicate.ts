@@ -18,6 +18,7 @@ import {
   withGenAISpan,
 } from '../tracing/genaiTracer';
 import { getAbortError, isAbortError } from '../util/fetch/errors';
+import { waitForPromiseWithAbort } from '../util/fetch/requestSignal';
 import { safeJsonStringify } from '../util/json';
 import { sleep, sleepWithAbort } from '../util/time';
 import { createEmptyTokenUsage } from '../util/tokenUsageUtils';
@@ -85,6 +86,7 @@ const pendingPredictions = new Map<
     controller: AbortController;
     subscribers: number;
     claimed: boolean;
+    delivery: ReturnType<typeof trackDelivery>;
   }
 >();
 
@@ -101,34 +103,67 @@ function predictionText(output: unknown): string | undefined {
   return typeof output === 'string' ? output : undefined;
 }
 
-function completedSubmission(
-  creation: FetchWithCacheResult<unknown>,
-): ProviderResponse | undefined {
-  const prediction = creation.data as ReplicatePrediction;
-  if (
-    creation.cached ||
-    creation.bodyCompletedAfterAbort ||
-    creation.status < 200 ||
-    creation.status >= 300 ||
-    prediction?.status !== 'succeeded'
-  ) {
-    return undefined;
-  }
-  const output = predictionText(prediction.output);
-  if (output !== undefined) {
-    return { output, tokenUsage: { ...createEmptyTokenUsage(), numRequests: 1 } };
-  }
-  return undefined;
+function isFreshSubmission(creation: FetchWithCacheResult<unknown>): boolean {
+  return (
+    !creation.cached &&
+    !creation.bodyCompletedAfterAbort &&
+    creation.status >= 200 &&
+    creation.status < 300
+  );
 }
 
-function awaitPrediction<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) {
-    return promise;
+async function cachePrediction(
+  cache: ReturnType<typeof getCache>,
+  key: string,
+  result: ProviderResponse,
+  signal?: AbortSignal,
+) {
+  try {
+    await waitForPromiseWithAbort(cache.set(key, JSON.stringify(result)), signal);
+  } catch (err) {
+    if (!signal?.aborted) {
+      logger.error(`Failed to cache response: ${String(err)}`);
+    }
+  }
+}
+
+function trackDelivery() {
+  let read = false;
+  let resolvePrepared!: (result: FetchWithCacheResult<unknown>) => void;
+  const prepared = new Promise<FetchWithCacheResult<unknown>>((resolve) => {
+    resolvePrepared = resolve;
+  });
+  return {
+    onBodyRead() {
+      read = true;
+    },
+    onPrepared: resolvePrepared,
+    get read() {
+      return read;
+    },
+    prepared,
+  };
+}
+
+function awaitPrediction(
+  promise: ReturnType<typeof fetchWithCache>,
+  signal?: AbortSignal,
+  delivery?: ReturnType<typeof trackDelivery>,
+): ReturnType<typeof fetchWithCache> {
+  if (!signal || !delivery) {
+    return waitForPromiseWithAbort(promise, signal);
   }
   return new Promise((resolve, reject) => {
     const onAbort = () => {
-      signal.removeEventListener('abort', onAbort);
-      reject(signal.reason);
+      // Compare the subscriber's pause with the original body promise in
+      // reaction order. Only finish parsing a body that already arrived.
+      queueMicrotask(() => {
+        if (delivery.read) {
+          delivery.prepared.then(resolve, reject);
+        } else {
+          reject(signal.reason);
+        }
+      });
     };
     signal.addEventListener('abort', onAbort, { once: true });
     promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
@@ -200,13 +235,17 @@ async function createPrediction(
   const shared = pending !== undefined;
   if (!pending) {
     const controller = new AbortController();
+    const delivery = trackDelivery();
     const promise = fetchWithCache(
       url,
       { ...request, signal: key ? controller.signal : signal },
       getRequestTimeoutMs(),
       'json',
+      { onBodyRead: delivery.onBodyRead },
+      undefined,
+      delivery.onPrepared,
     );
-    pending = { promise, controller, subscribers: 0, claimed: false };
+    pending = { promise, controller, delivery, subscribers: 0, claimed: false };
     if (key) {
       pendingPredictions.set(key, pending);
     }
@@ -230,7 +269,11 @@ async function createPrediction(
       // Shared requests still need independent subscriber cancellation.
       creation: await (!key && observeDelivery
         ? pendingRequest.promise
-        : awaitPrediction(pendingRequest.promise, signal)),
+        : awaitPrediction(
+            pendingRequest.promise,
+            signal,
+            observeDelivery ? pendingRequest.delivery : undefined,
+          )),
       shared,
       release,
       claim: () => {
@@ -419,6 +462,7 @@ export class ReplicateProvider implements ApiProvider {
 
     logger.debug('Calling Replicate', { modelName: this.modelName, promptLength: prompt.length });
     let response;
+    let delivered = false;
     let cached = false;
     try {
       // Create prediction with sync mode (wait up to 60 seconds)
@@ -433,14 +477,6 @@ export class ReplicateProvider implements ApiProvider {
       retainPrediction?.(release);
       cached = creation.cached || shared;
       response = creation.data as ReplicatePrediction;
-      if (publish && options?.abortSignal?.aborted && !cacheKey) {
-        const completed = completedSubmission(creation);
-        if (completed) {
-          publish(targetPrompt, completed);
-        }
-        throwIfAborted(options.abortSignal);
-      }
-
       // If still processing, poll for completion
       const polled = response.status === 'starting' || response.status === 'processing';
       if (polled) {
@@ -452,6 +488,10 @@ export class ReplicateProvider implements ApiProvider {
         throw new Error(response.error || 'Prediction failed');
       }
 
+      delivered = response.status === 'succeeded' && (polled || isFreshSubmission(creation));
+      if (!publish || !delivered) {
+        throwIfAborted(options?.abortSignal);
+      }
       response = predictionText(response.output) ?? response.output;
       if (typeof response === 'string') {
         cached = (!polled && creation.cached) || !claim();
@@ -481,16 +521,18 @@ export class ReplicateProvider implements ApiProvider {
         output: response,
         ...responseMetadata,
       };
-      if (cache && cacheKey) {
-        try {
-          await cache.set(cacheKey, JSON.stringify(ret));
-        } catch (err) {
-          logger.error(`Failed to cache response: ${String(err)}`);
-        }
+      const signal = options?.abortSignal;
+      if (cache && cacheKey && !signal?.aborted) {
+        await cachePrediction(cache, cacheKey, ret, publish ? signal : undefined);
       }
+      if (signal?.aborted && delivered && publish) {
+        publish(targetPrompt, ret);
+      }
+      throwIfAborted(signal);
       return ret;
     }
 
+    throwIfAborted(options?.abortSignal);
     logger.error('Unsupported response from Replicate: ' + JSON.stringify(response));
     return {
       error: 'Unsupported response from Replicate: ' + JSON.stringify(response),
@@ -521,6 +563,9 @@ export class ReplicateProvider implements ApiProvider {
         true, // Don't cache polling requests
       );
 
+      if (pollResponse.bodyCompletedAfterAbort) {
+        throwIfAborted(signal);
+      }
       const prediction = pollResponse.data as ReplicatePrediction;
 
       if (

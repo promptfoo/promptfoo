@@ -736,7 +736,11 @@ export class FetchResponseError extends Error {
   }
 }
 
-async function readResponseBody(response: Response, signal?: AbortSignal | null) {
+async function readResponseBody(
+  response: Response,
+  signal?: AbortSignal | null,
+  onBodyRead?: () => void,
+) {
   // Compare cancellation with the original body promise in reaction order.
   // Both can settle in one turn before the cache consumer gets to run.
   let bodyCompletedAfterAbort = signal?.aborted === true;
@@ -748,6 +752,7 @@ async function readResponseBody(response: Response, signal?: AbortSignal | null)
   try {
     return await readWithResponseDeadline(response, async () => {
       const respText = await response.text();
+      onBodyRead?.();
       return { respText, bodyCompletedAfterAbort };
     });
   } finally {
@@ -763,6 +768,7 @@ async function fetchAndReadBody(
   isIdempotent: boolean,
   logEnabled: boolean,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
+  onBodyRead?: () => void,
 ) {
   const retryBudget = Math.max(0, getFetchRetryContextMaxRetries(maxRetries) ?? 2);
   const body = options.body ?? (url instanceof Request ? url.body : null);
@@ -775,7 +781,7 @@ async function fetchAndReadBody(
     const receivedAt = Date.now();
 
     try {
-      const body = await readResponseBody(resp, options.signal);
+      const body = await readResponseBody(resp, options.signal, onBodyRead);
       return { ...body, resp, receivedAt, fetchLatencyMs: receivedAt - fetchStart };
     } catch (err) {
       if (
@@ -851,7 +857,7 @@ async function prepareFetchResponse(
   isIdempotent: boolean,
   format: 'json' | 'text',
   logEnabled: boolean,
-  { sanitizeResponse, canCacheResponse }: CacheOptions,
+  { sanitizeResponse, canCacheResponse, onBodyRead }: CacheOptions,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<PreparedFetchResponse> {
   const result = await fetchAndReadBody(
@@ -862,6 +868,7 @@ async function prepareFetchResponse(
     isIdempotent,
     logEnabled,
     onRateLimitBackoff,
+    onBodyRead,
   );
   const response = result.resp;
   const responseText = result.respText;
@@ -1049,6 +1056,7 @@ async function fetchWithCacheInternal<T>(
       isIdempotent,
       logEnabled,
       notifyRateLimitBackoff,
+      cacheOptions.onBodyRead,
     );
     const { respText, resp, fetchLatencyMs, receivedAt, bodyCompletedAfterAbort } =
       await (observerFailure ? Promise.race([response, observerFailure]) : response);
