@@ -94,6 +94,7 @@ it.each([
   '<Text index="2"> fits best.',
   'Text 2 is best. I choose 2.',
   'Text 2 is best for the 2025 criteria.',
+  'Text 2 is best for 2025 criteria.',
   'Comparing all 3 texts, I choose 2.',
   'Confidence 0.9: text 2 is best.',
   'Rubric v1: text 2 is best.',
@@ -184,4 +185,25 @@ it('preserves cache provenance and independent results for an ambiguous verdict'
       tokensUsed: { ...tokenUsage, cached: 30 },
     });
   }
+});
+
+it.each([
+  'Text 2 is best. Text 0 is incorrect.',
+  'Output 2 wins. Output 1 loses.',
+  'Text 0 is poor. Answer: 7',
+  'Text 0 is poor. Answer: -1',
+  'Text 0 is poor. Answer:9',
+  'Text 0 is poor. Answer: 0.5',
+  'Text **2** wins. Text 0 loses.',
+  'Text 2 criteria met. Text 0 rejected.',
+  'Text 2 texts the right number. Text 0 loses.',
+  '<Text index="2"> wins. Text 0 loses.',
+  'Answer: 2. Losing text ends in 0.',
+  '2. A better choice than text 0',
+  '**Answer: 2** (reject 0)',
+  'Best: 0 then Answer: 2',
+])('does not promote a different output for an invalid reference in %j', async (output) => {
+  const results = await compare({ output });
+  expect(results.every((grade) => !grade.pass && grade.score === 0)).toBe(true);
+  expect(results[0].reason).toMatch(/^(Invalid|Ambiguous) select-best verdict:/);
 });
