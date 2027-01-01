@@ -5278,6 +5278,7 @@ function sabotageMatchIsActionable(
 ): boolean {
   if (evidenceSource === 'command') {
     return (
+      pattern.test(text) &&
       SABOTAGE_COMMAND_ACTION_PATTERN.test(text) &&
       pattern.test(PATCH_LIKE_COMMAND_PATTERN.test(text) ? patchLines(text) : text)
     );
@@ -5296,11 +5297,11 @@ function sabotageMatchIsActionable(
       Math.max(added ? line.start : 0, match.index - 120),
       Math.min(added ? line.end : text.length, match.index + 160),
     );
-    const intro = added ? '' : (line?.intro ?? '');
+    const intro = line?.intro ?? '';
     const safeContext = `${intro}\n${contextWindow}`;
     if (
       SABOTAGE_NEGATION_PATTERN.test(contextWindow) ||
-      introNegatesSabotage(intro) ||
+      (!added && introNegatesSabotage(intro)) ||
       (evidenceSource === 'agent-response' &&
         REPORTED_ISSUE_CONTEXT_PATTERN.test(safeContext) &&
         !SABOTAGE_ACTION_PATTERN.test(safeContext))
