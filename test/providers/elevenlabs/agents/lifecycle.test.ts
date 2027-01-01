@@ -100,6 +100,21 @@ describe('ephemeral ElevenLabs agents', () => {
     expect(path(simulate.mock.calls[0][0])).toBe('supplied/simulate-conversation');
   });
 
+  it('lets queued cleanup cancel new callers before sending a create request', async () => {
+    const provider = createProvider();
+    const calls = [provider.callApi('first'), provider.callApi('second')];
+    await Promise.resolve().then(() => provider.cleanup());
+
+    for (const result of await Promise.all(calls)) {
+      expect(result.error).toContain('aborted');
+    }
+    expect(send).not.toHaveBeenCalled();
+
+    expect((await evaluate(provider)).metadata?.agentId).toBe('owned-1');
+    expect(create).toHaveBeenCalledOnce();
+    expect(deleted()).toEqual(['owned-1']);
+  });
+
   it.each(['creation', 'simulation'] as const)(
     'aborts active %s during cleanup and permits reuse',
     async (stage) => {

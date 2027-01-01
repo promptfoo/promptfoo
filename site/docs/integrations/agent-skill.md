@@ -9,7 +9,7 @@ sidebar_position: 99
 
 AI coding agents can write promptfoo configs, but can miss details that make the results useful: correct environment-variable syntax, source evidence for graders, assertions that reject wrong answers, and red-team inputs that preserve the app's trust boundaries.
 
-Promptfoo ships one agent-skill bundle with seven focused skills covering Enterprise connection setup, saved targets, Cloud scan templates, eval authoring, provider setup, red-team setup, and scan triage. The repository includes marketplace catalogs for [Claude Code](https://code.claude.com) and [OpenAI Codex](https://openai.com/index/codex). These Promptfoo-managed catalogs are separate from OpenAI's public plugin directory.
+Promptfoo ships one agent-skill bundle with seven focused skills covering Enterprise connection setup, saved targets, Cloud scan templates, eval authoring, provider setup, red-team setup, and scan triage. The repository includes marketplace catalogs for [Claude Code](https://code.claude.com) and [OpenAI Codex](https://openai.com/codex). These Promptfoo-managed catalogs are separate from OpenAI's public plugin directory.
 
 It follows the open [Agent Skills](https://agentskills.io) standard, so the skills should also work with other compatible tools.
 
@@ -52,16 +52,18 @@ future updates.
 
 ### Via Codex plugin bundle
 
-Add Promptfoo's Git marketplace with the Codex CLI:
+Add Promptfoo's Git marketplace with the Codex CLI, then install the plugin:
 
 ```bash
 codex plugin marketplace add promptfoo/promptfoo
+codex plugin add promptfoo@promptfoo
 ```
 
-Then open **Plugins** in the Codex app, find **Promptfoo** from the Promptfoo
-marketplace, and install it. Codex fetches the repository; no manual clone is
-required. The catalog at `.agents/plugins/marketplace.json` points to the shared
-`plugins/promptfoo` bundle. Workspace policy may restrict available marketplaces.
+Instead of the second command, you can open **Plugins** in the Codex app, find
+**Promptfoo** from the Promptfoo marketplace, and install it. Codex fetches the
+repository; no manual clone is required. The catalog at
+`.agents/plugins/marketplace.json` points to the shared `plugins/promptfoo`
+bundle. Workspace policy may restrict available marketplaces.
 
 For updates, run `codex plugin marketplace upgrade promptfoo`, then apply any
 available plugin update in Codex. See the [Codex plugin documentation](https://developers.openai.com/plugins/build/plugins).
@@ -81,7 +83,7 @@ Both marketplaces install the same bundle at `plugins/promptfoo`, exposed by
 | `promptfoo-enterprise-setup`         | Connect Codex to an existing Promptfoo Enterprise deployment using OAuth and MCP                |
 | `promptfoo-enterprise-target`        | Create, find, inspect, and update saved Enterprise team targets through Enterprise MCP          |
 | `promptfoo-enterprise-scan-template` | Design reusable Cloud scan templates from the target’s purpose, source, and available test data |
-| `promptfoo-evals`                    | Non-redteam eval suites, assertions, test cases, and result inspection                          |
+| `promptfoo-evals`                    | Non-redteam eval suites, including agent skill selection, answers, and traces                   |
 | `promptfoo-provider-setup`           | HTTP targets plus JavaScript or Python `file://` providers and wrappers                         |
 | `promptfoo-redteam-setup`            | Focused redteam configs from live endpoints, OpenAPI specs, or static code                      |
 | `promptfoo-redteam-run`              | Running generated scans, triaging failures, and filtered reruns                                 |
@@ -163,13 +165,14 @@ Each skill consists of a `SKILL.md` with workflow instructions plus a
 `references/` directory of assertion types, provider patterns, and config
 examples (provider and redteam setup also include a `scripts/` directory).
 
-The bundled skills share a prerequisite check for supported Node.js, npm,
-and the Promptfoo CLI. It preserves existing project installations and helps
+Before running a local eval or scan, the skills check for supported Node.js, npm,
+and the Promptfoo CLI. The check preserves existing project installations and helps
 install the latest Promptfoo when absent. If Node.js needs installation, the
 agent provides steps for your operating system and a reminder to check with
 your IT team for enterprise-specific instructions. See [installation](../installation.md)
-for runtime requirements. Local CLI readiness is separate from Enterprise MCP authentication.
-Managing saved targets through MCP alone does not require installing the CLI.
+for runtime requirements. The bundled OpenAPI helpers need only Node.js.
+Drafting YAML and connecting to or managing Promptfoo Enterprise through MCP
+require no local Promptfoo installation.
 
 ## Usage
 
@@ -254,7 +257,8 @@ New to promptfoo? See [Getting Started](/docs/getting-started) for an overview o
 - **Calibrated grading.** Set an explicit grader provider, supply source evidence, and verify that known-good answers pass and known-bad answers fail. Record model versions/settings for comparisons.
 - **Environment variables.** Use Nunjucks syntax `'{{env.API_KEY}}'` in YAML configs, not shell syntax.
 - **CI-friendly runs.** Use `npx promptfoo eval -o output.json --no-cache --no-share` and inspect `success`, `score`, and `error`.
-- **Evidence before scores.** Require nonzero tested coverage; a missing or failed grader is an error, and mock graders are only for fixture checks.
+- **Agent skill evals.** Pair `skill-used` and `not-skill-used` on related requests, assert the results, and [inspect how the agent used the skill](/docs/guides/test-agent-skills/).
+- **Evidence before scores.** Verify that every expected case ran. Inspect grading reasons because invalid grades can appear as failed assertions. Mock graders test fixture wiring only.
 
 The provider and red-team skills also teach the agent to:
 
@@ -277,8 +281,9 @@ prompts:
   - file://prompts/chat.json
 
 providers:
-  - id: openai:chat:gpt-4.1-mini
+  - id: openai:chat:gpt-6-luna
     config:
+      reasoning_effort: none
       temperature: 0
       response_format:
         type: json_object
