@@ -1,3 +1,4 @@
+import { resolveDirectTestVariable } from '../providers/shared';
 import invariant from '../util/invariant';
 import { parseCommaSeparatedValues as parseValues } from '../validation/parseCommaSeparatedValues';
 import { normalizeForComparison } from './normalize';
@@ -16,7 +17,7 @@ function isContainsValue(value: unknown): value is string | number {
 }
 
 function handleContainsValue(
-  { assertion, renderedValue, valueFromScript, outputString, inverse }: AssertionParams,
+  { assertion, renderedValue, valueFromScript, outputString, inverse, test }: AssertionParams,
   mode: 'single' | 'any' | 'all',
   ignoreCase = false,
 ): GradingResult {
@@ -40,7 +41,18 @@ function handleContainsValue(
   } else {
     invariant(value, `"${type}" assertion type must have a value`);
     if (typeof value === 'string') {
-      value = parseCommaSeparatedValues(value);
+      // `{{ var }}` renders an array var as comma-joined text, so read the array itself.
+      const listVar = resolveDirectTestVariable(assertion.value, test.vars);
+      if (
+        Array.isArray(listVar) &&
+        listVar.every((item) => typeof item === 'string' || typeof item === 'number') &&
+        listVar.join(',') === value
+      ) {
+        invariant(!listVar.includes(''), `"${type}" assertion type must not have an empty value`);
+        value = listVar;
+      } else {
+        value = parseCommaSeparatedValues(value);
+      }
     }
     invariant(Array.isArray(value), `"${type}" assertion type must have an array value`);
     const values = value;

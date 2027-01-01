@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions';
 
-import type { Assertion } from '../../src/types';
+import type { Assertion, Vars } from '../../src/types';
 
-function grade(type: Assertion['type'], value: Assertion['value'], output: string) {
-  return runAssertion({ assertion: { type, value }, test: {}, providerResponse: { output } });
+function grade(type: Assertion['type'], value: Assertion['value'], output: string, vars?: Vars) {
+  return runAssertion({ assertion: { type, value }, test: { vars }, providerResponse: { output } });
 }
 
 describe.each(['contains', 'icontains'] as const)('%s numbers', (type) => {
@@ -32,6 +32,58 @@ it.each(['', undefined])('rejects an empty or missing scalar value (%j)', async 
   await expect(grade('contains', value, 'hello')).rejects.toThrow(
     '"contains" assertion type must have a string or number value',
   );
+});
+
+it.each([
+  ['contains-any', 'I have never been to France.', false],
+  ['contains-all', 'France, Paris and Lyon', false],
+  ['not-contains-any', 'France', true],
+  ['contains-any', 'I live in Lyon, France.', true],
+] as const)('%s keeps commas inside array var items for %j', async (type, output, pass) => {
+  const cities = ['Paris, France', 'Lyon, France'];
+  expect((await grade(type, '{{ cities }}', output, { cities })).pass).toBe(pass);
+});
+
+it('keeps numeric and text terms intact in a mixed array variable', async () => {
+  const cities = [0, 'Paris, France'];
+  expect((await grade('contains-any', '{{ cities }}', 'France', { cities })).pass).toBe(false);
+  const result = await grade('contains-all', '{{ cities }}', '0 Paris, France', { cities });
+  expect(result.pass).toBe(true);
+});
+
+it('does not let a nested empty array match any output', async () => {
+  for (const cities of [
+    [[], 'Paris'],
+    [[''], 'Paris'],
+  ]) {
+    expect((await grade('contains-any', '{{ cities }}', 'London', { cities })).pass).toBe(false);
+  }
+});
+
+it('respects a template literal even if an array variable has the same name', async () => {
+  const vars = { true: ['Paris'] };
+  expect((await grade('contains-any', '{{ true }}', 'Paris', vars)).pass).toBe(false);
+  expect((await grade('contains-any', '{{ true }}', 'true', vars)).pass).toBe(true);
+});
+
+it('keeps quotes inside array var items', async () => {
+  const phrases = ['"yes" loudly', 'no thanks'];
+  const result = await grade('icontains-any', '{{ phrases }}', 'She said "YES" loudly', {
+    phrases,
+  });
+  expect(result.pass).toBe(true);
+});
+
+it('rejects an empty array variable item instead of matching every output', async () => {
+  const cities = ['', 'Paris, France'];
+  await expect(grade('contains-any', '{{ cities }}', 'London', { cities })).rejects.toThrow(
+    'empty value',
+  );
+});
+
+it('still splits a string variable into comma-separated values', async () => {
+  const result = await grade('contains-any', '{{ cities }}', 'Paris', { cities: 'Paris,Lyon' });
+  expect(result.pass).toBe(true);
 });
 
 describe('contains lists supplied as text', () => {

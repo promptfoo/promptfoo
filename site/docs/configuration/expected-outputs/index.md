@@ -474,6 +474,8 @@ The general format is `type:value` or `type(threshold):value`. Values without a 
 | `not-type:value`             | Negated         | `not-contains:error`                        |
 | `levenshtein(N):value`       | `levenshtein`   | `levenshtein(5):expected text`              |
 
+The CSV forms of `contains-any` and `contains-all` parse comma-separated values. In YAML, [pass a flat array variable of strings or numbers](/docs/configuration/test-cases#passing-arrays-to-assertions) to preserve commas and quotes in each item. Each item in the array variable must be nonempty.
+
 When the `__expected` field is provided, the success and failure statistics in the evaluation summary will be based on whether the expected criteria are met.
 
 To run multiple assertions, use column names `__expected1`, `__expected2`, `__expected3`, etc.
