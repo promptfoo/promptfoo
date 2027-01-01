@@ -204,7 +204,7 @@ Similarity assertions require non-empty embedding vectors containing only finite
 | [llm-rubric](/docs/configuration/expected-outputs/model-graded)                                      | Grade text, images, or audio against a rubric with a compatible model            |
 | [agent-rubric](/docs/configuration/expected-outputs/model-graded/agent-rubric)                       | Grade with a coding agent that can inspect files and run tools                   |
 | [search-rubric](/docs/configuration/expected-outputs/model-graded/search-rubric)                     | Grade against a rubric using web search                                          |
-| [g-eval](/docs/configuration/expected-outputs/model-graded/g-eval)                                   | Chain-of-thought evaluation based on custom criteria using the G-Eval framework  |
+| [g-eval](/docs/configuration/expected-outputs/model-graded/g-eval)                                   | Grades custom criteria in two steps using JSON from a model grader               |
 | [answer-relevance](/docs/configuration/expected-outputs/model-graded)                                | estimate query relevance from judge-generated questions and embeddings           |
 | [context-faithfulness](/docs/configuration/expected-outputs/model-graded)                            | ask a judge which response statements are supported by context                   |
 | [context-recall](/docs/configuration/expected-outputs/model-graded)                                  | ask a judge which expected-answer statements are supported by context            |
