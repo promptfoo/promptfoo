@@ -29,6 +29,23 @@ export function preserveResponseHeadersObserverErrorResponse<T extends object>(
   return response;
 }
 
+// A sequence or retry may include live work but end with headers from a replay.
+const REPLAYED_HEADERS = Symbol.for('promptfoo.scheduler.replayedHeaders.v1');
+
+export function hasReplayedHeaders(response: object): boolean {
+  return Object.prototype.hasOwnProperty.call(response, REPLAYED_HEADERS);
+}
+
+export function preserveResponseHeaderState<T extends object>(
+  terminal: { cached?: boolean },
+  aggregate: T,
+): T {
+  if (terminal.cached || hasReplayedHeaders(terminal)) {
+    Object.defineProperty(aggregate, REPLAYED_HEADERS, { value: true });
+  }
+  return preserveResponseHeadersObserverErrorResponse(terminal, aggregate);
+}
+
 // Receipt time belongs to the original wire headers. Keep it out of serialized
 // cache entries and provider metadata while sharing it with fresh observers.
 export const headerReceiptTimes = new WeakMap<Record<string, string>, number>();

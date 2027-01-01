@@ -5,8 +5,12 @@
  * code paths that bypass the main evaluator.
  */
 
-import { composeResponseHeadersObservers } from '../util/fetch/responseHeadersObserver';
-import { isSafeCost, isSafeTokenCount } from '../util/numeric';
+import {
+  composeResponseHeadersObservers,
+  preserveResponseHeaderState,
+} from '../util/fetch/responseHeadersObserver';
+import { isSafeTokenCount } from '../util/numeric';
+import { ProviderCosts } from '../util/providerCosts';
 import { parseProviderRetryAfter } from './headerParser';
 import {
   getProviderResponseHeaders,
@@ -52,8 +56,24 @@ function addSafeTokenMetric(current: number | undefined, value: unknown): number
   return Number.isSafeInteger(total) ? total : undefined;
 }
 
+// Resolve omitted totals per attempt, before adding any other attempt's explicit total.
+function retryTokenTotal({ tokenUsage: usage, cached }: ProviderResponse): number | undefined {
+  if (!cached && isSafeTokenCount(usage?.total)) {
+    return usage.total;
+  }
+  const count = (value?: number) => (isSafeTokenCount(value) ? value : 0);
+  const total =
+    count(usage?.total) ||
+    count(usage?.prompt) + count(usage?.completion) ||
+    (cached ? count(usage?.cached) : 0);
+  return total && isSafeTokenCount(total) ? total : undefined;
+}
+
 function accumulateRetryTokenUsage(target: Partial<TokenUsage>, response: ProviderResponse): void {
-  const usage = response.tokenUsage;
+  const reported = retryTokenTotal(response);
+  const usage = reported
+    ? { ...response.tokenUsage, total: reported, ...(response.cached && { cached: reported }) }
+    : response.tokenUsage;
   for (const field of TOKEN_USAGE_FIELDS) {
     const total = addSafeTokenMetric(target[field], usage?.[field]);
     if (total !== undefined) {
@@ -70,11 +90,13 @@ function accumulateRetryTokenUsage(target: Partial<TokenUsage>, response: Provid
     }
   }
 
-  const requests = response.cached
-    ? 0
-    : isSafeTokenCount(usage?.numRequests)
-      ? usage.numRequests
-      : 1;
+  // Aggregates with separate incurred usage already report logical requests.
+  const requests =
+    response.cached && !usage?.incurredTokenUsage
+      ? 0
+      : isSafeTokenCount(usage?.numRequests)
+        ? usage.numRequests
+        : 1;
   const totalRequests = addSafeTokenMetric(target.numRequests, requests);
   if (totalRequests !== undefined) {
     target.numRequests = totalRequests;
@@ -148,22 +170,35 @@ export function createProviderRateLimitOptions(
         return result;
       }
       const tokenUsage: Partial<TokenUsage> = {};
-      let combinedCost = 0;
-      let hasCost = false;
-      for (const response of [...retryResults, result]) {
-        accumulateRetryTokenUsage(tokenUsage, response);
-        if (isSafeCost(response.cost)) {
-          combinedCost += response.cost;
-          hasCost = true;
-        }
+      const costs = new ProviderCosts();
+      const attempts = [...retryResults, result];
+      if (
+        attempts.some(
+          (attempt) =>
+            attempt.tokenUsage?.incurredTokenUsage || (attempt.cached && retryTokenTotal(attempt)),
+        )
+      ) {
+        tokenUsage.incurredTokenUsage = {};
       }
-      const resultWithoutCost = { ...result };
-      delete resultWithoutCost.cost;
-      return {
-        ...resultWithoutCost,
-        tokenUsage,
-        ...(hasCost && Number.isFinite(combinedCost) && { cost: combinedCost }),
-      };
+      for (const response of attempts) {
+        accumulateRetryTokenUsage(tokenUsage, response);
+        if (tokenUsage.incurredTokenUsage && !response.cached) {
+          accumulateRetryTokenUsage(tokenUsage.incurredTokenUsage, {
+            tokenUsage: response.tokenUsage?.incurredTokenUsage ?? response.tokenUsage,
+          });
+        }
+        costs.add(response);
+      }
+      const combined = costs.apply({ ...result, tokenUsage });
+      // A cached final attempt does not turn earlier live requests into replays.
+      if (combined.cached && retryResults.some((attempt) => !attempt.cached)) {
+        combined.cached = false;
+      }
+      // Ordinary uncached providers omit the redundant incurred-cost field.
+      if (!combined.cached && combined.incurredCost === combined.cost) {
+        delete combined.incurredCost;
+      }
+      return preserveResponseHeaderState(result, combined);
     },
   };
 }

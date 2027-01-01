@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
+  createProviderRateLimitOptions,
   isRateLimitWrapped,
   wrapProvidersWithRateLimiting,
   wrapProviderWithRateLimiting,
@@ -404,4 +405,64 @@ it('dispatches the next request after the retry delay on the thrown error', asyn
   await vi.advanceTimersByTimeAsync(1);
   expect(call).toHaveBeenCalledTimes(2);
   await expect(pending).resolves.toMatchObject({ output: 'ready' });
+});
+
+it.each([
+  { total: 2 },
+  { total: 2, cached: 1 },
+  { total: 2, cached: -1 },
+  { prompt: 1, completion: 1 },
+  { cached: 2 },
+  { total: 2, cached: 2, incurredTokenUsage: { total: 0 } },
+])('retains retry charges without billing a replay (%j)', (tokenUsage) => {
+  const options = createProviderRateLimitOptions();
+
+  const result = options.finalizeResult?.(
+    {
+      output: 'Recovered',
+      cost: 0.02,
+      cached: true,
+      tokenUsage,
+    },
+    [
+      {
+        error: 'temporary failure',
+        cost: 0.01,
+        incurredCost: 0.004,
+        tokenUsage: { prompt: 3, completion: 2 },
+      },
+    ],
+  );
+
+  expect(result?.cached).toBe(false);
+  expect(result?.tokenUsage).toMatchObject({
+    total: 7,
+    cached: 2,
+    incurredTokenUsage: { total: 5 },
+  });
+  expect(result?.cost).toBeCloseTo(0.03);
+  expect(result?.incurredCost).toBeCloseTo(0.004);
+});
+
+it('preserves explicit zero totals on a live retry before a replay', () => {
+  const usage = { prompt: 3, completion: 2, total: 0 };
+  const result = createProviderRateLimitOptions().finalizeResult?.(
+    { output: 'recovered', cached: true, tokenUsage: { total: 2 } },
+    [{ error: 'retry', tokenUsage: { ...usage, incurredTokenUsage: usage } }],
+  );
+  expect(result?.tokenUsage).toMatchObject({
+    total: 2,
+    cached: 2,
+    incurredTokenUsage: { total: 0 },
+  });
+});
+
+it('does not claim a zero incurred cost when a fresh success omits its price', () => {
+  const result = createProviderRateLimitOptions().finalizeResult?.({ output: 'recovered' }, [
+    { error: 'transient', cost: 0.01, cached: true },
+  ]);
+
+  expect(result?.cost).toBeUndefined();
+  expect(result?.incurredCost).toBeUndefined();
+  expect(result?.metadata).toMatchObject({ costIncomplete: true, knownCost: 0.01 });
 });

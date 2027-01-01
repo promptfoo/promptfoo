@@ -1,4 +1,7 @@
-import { isResponseHeadersObserverErrorResponse } from '../util/fetch/responseHeadersObserver';
+import {
+  hasReplayedHeaders,
+  isResponseHeadersObserverErrorResponse,
+} from '../util/fetch/responseHeadersObserver';
 /**
  * Shared types for the scheduler module.
  */
@@ -54,7 +57,11 @@ export function isProviderResponseRateLimited(
   result: ProviderResponse | undefined,
   error: Error | undefined,
 ): boolean {
-  if (isResponseHeadersObserverErrorResponse(result)) {
+  // Keep a replayed diagnostic terminal. Status-only failures still need an error.
+  if (
+    isResponseHeadersObserverErrorResponse(result) ||
+    (result?.error && (result.cached || hasReplayedHeaders(result)))
+  ) {
     return false;
   }
   // Tool diagnostics may mention their own quota without describing the model request.
@@ -106,7 +113,10 @@ export { isTransientConnectionError } from '../util/fetch/errors';
 export function getProviderResponseHeaders(
   result: ProviderResponse | undefined,
 ): Record<string, string> | undefined {
-  return (result?.metadata?.http?.headers || result?.metadata?.headers) as
+  if (!result || hasReplayedHeaders(result) || (result.cached && result.error)) {
+    return undefined;
+  }
+  return (result.metadata?.http?.headers || result.metadata?.headers) as
     | Record<string, string>
     | undefined;
 }

@@ -1,5 +1,7 @@
 import logger from '../logger';
+import { preserveResponseHeaderState } from '../util/fetch/responseHeadersObserver';
 import invariant from '../util/invariant';
+import { ProviderCosts } from '../util/providerCosts';
 import { getNunjucksEngine } from '../util/templates';
 import { accumulateResponseTokenUsage, createEmptyTokenUsage } from '../util/tokenUsageUtils';
 
@@ -48,6 +50,8 @@ export class SequenceProvider implements ApiProvider {
     const nunjucks = getNunjucksEngine(context.filters);
     const responses: string[] = [];
     const accumulatedTokenUsage = createEmptyTokenUsage();
+    let cached = this.sequenceInputs.length > 0;
+    const costs = new ProviderCosts();
 
     // Send each input to the original provider
     for (const input of this.sequenceInputs) {
@@ -60,19 +64,22 @@ export class SequenceProvider implements ApiProvider {
 
       const response = await context.originalProvider.callApi(renderedInput, context, options);
 
-      if (response.error) {
-        return response;
-      }
-
-      responses.push(response.output);
-
       accumulateResponseTokenUsage(accumulatedTokenUsage, response);
+      cached &&= response.cached === true;
+
+      costs.add(response);
+      if (response.error) {
+        const result = costs.apply({ ...response, cached, tokenUsage: accumulatedTokenUsage });
+        return preserveResponseHeaderState(response, result);
+      }
+      responses.push(response.output);
     }
 
-    return {
+    return costs.apply({
       output: responses.join(this.separator),
+      cached,
       tokenUsage: accumulatedTokenUsage,
-    };
+    });
   }
 
   toString() {
