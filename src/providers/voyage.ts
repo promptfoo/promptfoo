@@ -1,6 +1,6 @@
 import { fetchWithCache } from '../cache';
-import { type EnvVarKey, getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
+import { resolveApiKeyWithFallback } from './credentials';
 import { resolveProviderEnv } from './env';
 import { getRequestTimeoutMs } from './shared';
 
@@ -47,16 +47,7 @@ export class VoyageEmbeddingProvider implements ApiEmbeddingProvider {
   }
 
   getApiKey(): string | undefined {
-    const namedKey = this.config.apiKeyEnvar
-      ? (getProviderEnvString(this.env, this.config.apiKeyEnvar) ??
-        getEnvString(this.config.apiKeyEnvar as EnvVarKey))
-      : undefined;
-    return (
-      this.config.apiKey ||
-      (namedKey ??
-        getProviderEnvString(this.env, 'VOYAGE_API_KEY') ??
-        getEnvString('VOYAGE_API_KEY'))
-    );
+    return resolveApiKeyWithFallback(this, 'VOYAGE_API_KEY');
   }
 
   getApiUrl(): string {

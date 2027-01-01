@@ -5,7 +5,7 @@ description: OpenAI HTTP provider streaming example
 # approach is NOT RECOMMENDED. Promptfoo tool waits for the
 # entire response to complete anyway, so you get no streaming benefits.
 #
-# 🎯 RECOMMENDED: Use the built-in OpenAI provider instead: openai:responses:gpt-5-mini
+# 🎯 RECOMMENDED: Use the built-in OpenAI provider instead: openai:responses:gpt-6-luna
 # - Simpler configuration
 # - Automatic environment variable handling
 # - Better error handling
@@ -23,7 +23,7 @@ providers:
         'Content-Type': 'application/json'
         'Authorization': 'Bearer {{env.OPENAI_API_KEY}}'
       body:
-        model: 'gpt-5-nano'
+        model: 'gpt-6-luna'
         input:
           - role: 'user'
             content: '{{prompt}}'
