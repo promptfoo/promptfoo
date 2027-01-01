@@ -12,11 +12,11 @@ tests: file://vars.csv
 # To compare two of the same provider, you can do the following:
 #
 # providers:
-#   - id: customProvider.js
+#   - id: file://customProvider.ts
 #     label: custom-provider-hightemp
 #     config:
 #       temperature: 1.0
-#   - id: customProvider.js
+#   - id: file://customProvider.ts
 #     label: custom-provider-lowtemp
 #     config:
 #       temperature: 0
