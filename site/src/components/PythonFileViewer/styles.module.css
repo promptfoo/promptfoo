@@ -100,10 +100,7 @@
   border-bottom-color: var(--ifm-color-emphasis-400);
 }
 
-[data-theme='dark'] .headerLabel {
-  color: var(--ifm-color-emphasis-600);
-}
-
+[data-theme='dark'] .headerLabel,
 [data-theme='dark'] .tab {
   color: var(--ifm-color-emphasis-600);
 }

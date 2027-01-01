@@ -30,7 +30,7 @@ export OPENAI_API_KEY=your_api_key_here
 npx promptfoo@latest eval -c promptfooconfig.yaml --no-cache
 
 # Optional: also emit a provider-level Python OpenTelemetry span
-python -m pip install "opentelemetry-api>=1.44,<2" "opentelemetry-sdk>=1.44,<2" "opentelemetry-exporter-otlp-proto-http>=1.44,<2"
+python -m pip install "opentelemetry-api>=1.45.2,<2" "opentelemetry-sdk>=1.45.2,<2" "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2"
 PROMPTFOO_ENABLE_OTEL=true npx promptfoo@latest eval -c promptfooconfig.yaml --no-cache
 npx promptfoo@latest view
 ```

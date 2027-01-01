@@ -3,11 +3,11 @@ import path from 'node:path';
 
 import { Command } from 'commander';
 import { sql } from 'drizzle-orm';
-import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { importCommand } from '../../src/commands/import';
 import { getDb } from '../../src/database/index';
 import { runDbMigrations } from '../../src/migrate';
-import Eval from '../../src/models/eval';
+import Eval, { EvalQueries } from '../../src/models/eval';
 import { generateIdFromPrompt } from '../../src/models/prompt';
 import * as ids from '../../src/util/createHash';
 import {
@@ -15,7 +15,11 @@ import {
   getStandaloneEvals,
   writeResultsToDatabase,
 } from '../../src/util/database';
-import { createCompletedPrompt, createEvaluateSummaryV2 } from '../factories/eval';
+import {
+  createCompletedPrompt,
+  createEvaluateResult,
+  createEvaluateSummaryV2,
+} from '../factories/eval';
 import { createTempDir, removeTempDir } from '../util/utils';
 
 const first = new Date('2026-01-01T00:00:00.001Z');
@@ -25,13 +29,12 @@ const newConfig = { description: 'new', tests: [{ vars: { input: 'new' } }] };
 
 beforeAll(() => runDbMigrations());
 
-beforeEach(() => {
+function forceIdCollision() {
   vi.spyOn(ids, 'randomSequence')
-    .mockReset()
     .mockReturnValueOnce('Ab1')
     .mockReturnValueOnce('Ab1')
     .mockReturnValue('Cd2');
-});
+}
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -45,6 +48,7 @@ it.each([
 ] as const)(
   'keeps concurrent evals and their datasets distinct in %s after an ID collision',
   async (_, save) => {
+    forceIdCollision();
     const [original, id] = await Promise.all([
       Eval.create(originalConfig, [], { createdAt: first }),
       save(),
@@ -65,6 +69,7 @@ it.each([
 );
 
 it('retries a generated ID collision on import --new-id for a legacy table', async () => {
+  forceIdCollision();
   const dir = createTempDir();
   const exitCode = process.exitCode;
   onTestFinished(() => {
@@ -100,6 +105,7 @@ it('copies only the 17,000 prompt links belonging to the source evaluation', asy
   );
 
   const copy = await source.copy();
+  expect(copy.description).toBe('Evaluation (Copy)');
   const links = await db.all<{ id: string }>(
     sql`SELECT prompt_id AS id FROM evals_to_prompts WHERE eval_id = ${copy.id} ORDER BY prompt_id`,
   );
@@ -107,15 +113,19 @@ it('copies only the 17,000 prompt links belonging to the source evaluation', asy
 });
 
 it('links a copy to the original prompt, dataset and tag after a generated ID collision', async () => {
+  forceIdCollision();
   vi.useFakeTimers({ toFake: ['Date'], now: first });
   const prompt = createCompletedPrompt();
   const config = { ...originalConfig, tags: { suite: 'sample' } };
   const durations = { durationMs: 30, generationDurationMs: 10, evaluationDurationMs: 20 };
   const original = await Eval.create(config, [prompt], durations);
   await original.addPrompts([prompt]);
+  original.config.description = 'Renamed';
   const copy = await original.copy('copied');
   expect(copy.id).not.toBe(original.id);
-  expect(copy.config.description).toBe('copied');
+  expect(copy.description).toBe('copied');
+  expect(await getStandaloneEvals({ description: 'copied' })).toMatchObject([{ evalId: copy.id }]);
+  expect((await Eval.findById(original.id))?.description).toBe('original');
   expect((await copy.toEvaluateSummary()).stats).toMatchObject(durations);
   const tagged = await getStandaloneEvals({ tag: { key: 'suite', value: 'sample' } });
   expect(tagged).toHaveLength(2);
@@ -128,6 +138,7 @@ it('links a copy to the original prompt, dataset and tag after a generated ID co
 });
 
 it('keeps an exported legacy summary intact after copying and deleting its source', async () => {
+  forceIdCollision();
   vi.useFakeTimers({ toFake: ['Date'], now: first });
   const sourceId = await writeResultsToDatabase(createEvaluateSummaryV2(), originalConfig, first);
   const source = (await Eval.findById(sourceId))!;
@@ -149,10 +160,68 @@ it('rejects a duplicate caller-supplied ID without renaming either record', asyn
 });
 
 it('fails without changing the original when the ID generator keeps colliding', async () => {
-  vi.mocked(ids.randomSequence).mockReset().mockReturnValue('Ab1');
+  vi.spyOn(ids, 'randomSequence').mockReturnValue('Ab1');
   const original = await Eval.create(originalConfig, [], { createdAt: first });
   await expect(Eval.create(newConfig, [], { createdAt: next })).rejects.toThrow(
     'unique evaluation ID',
   );
   expect(await Eval.getMany()).toMatchObject([{ id: original.id, config: originalConfig }]);
+});
+
+it('names a copy after the current source without renaming the stored original', async () => {
+  const source = await Eval.create({ description: 'Original' }, [], { id: 'source' });
+  source.config.description = 'Renamed';
+  const copy = await source.copy();
+  expect(copy.description).toBe('Renamed (Copy)');
+  expect(copy.config.description).toBe('Renamed (Copy)');
+  expect((await Eval.findById(source.id))?.description).toBe('Original');
+});
+
+it('recovers a column-only description on legacy rows and persists later edits', async () => {
+  const { id } = await Eval.create({ description: 'Archived' }, [], { id: 'legacy' });
+  const db = await getDb();
+  await db.run(sql`UPDATE evals SET config = '{}' WHERE id = ${id}`);
+  const [entry] = await Eval.getMany();
+  expect(entry.description).toBe('Archived');
+  const source = (await Eval.findById(id))!;
+  expect((await source.copy()).config.description).toBe('Archived (Copy)');
+
+  source.description = 'Updated';
+  await source.save();
+  expect((await Eval.findById(id))?.config.description).toBe('Updated');
+  source.description = undefined;
+  await source.save();
+  expect((await Eval.findById(id))?.description).toBeUndefined();
+});
+
+type ImportedVars = Record<string, string> | string | string[];
+async function createEval(id: string, ...rows: ImportedVars[]) {
+  const record = await Eval.create({}, [], { id });
+  for (const [testIdx, vars] of rows.entries()) {
+    // @ts-expect-error Imports can store unresolved file refs or serialized vars.
+    await record.addResult(createEvaluateResult({ testIdx, testCase: { vars } }));
+  }
+  return record;
+}
+
+it('lists variables for imported evaluation IDs that match Object.prototype keys', async () => {
+  const populated = await createEval('constructor', { name: 'Ada' });
+  const empty = await createEval('__proto__', {});
+  const vars = await EvalQueries.getVarsFromEvals([populated, empty]);
+  expect(vars[populated.id]).toEqual(['name']);
+  expect(vars[empty.id]).toBeUndefined();
+});
+
+it('lists and backfills usable variable names across mixed imported test cases', async () => {
+  const record = await createEval(
+    'imported-\ud800',
+    { zulu: 'z' },
+    '{"alpha":"a","zulu":"z"}',
+    'file://vars.yaml',
+    ['vars.yaml'],
+  );
+  expect((await Eval.findById(record.id))?.vars).toEqual(['alpha', 'zulu']);
+  expect(await EvalQueries.getVarsFromEvals([record])).toEqual({
+    'imported-\ufffd': ['alpha', 'zulu'],
+  });
 });
