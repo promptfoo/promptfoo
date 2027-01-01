@@ -5,7 +5,7 @@ import { isJavascriptFile } from './util/fileExtensions';
 import invariant from './util/invariant';
 import { parseCommaSeparatedValues } from './validation/parseCommaSeparatedValues';
 
-import type { Assertion, AssertionType, BaseAssertionTypes, CsvRow, TestCase } from './types/index';
+import type { Assertion, AssertionType, CsvRow, TestCase } from './types/index';
 
 const DEFAULT_SEMANTIC_SIMILARITY_THRESHOLD = 0.8;
 
@@ -21,14 +21,11 @@ function getAssertionRegex(): RegExp {
       .map((name) => (name.startsWith('similar:') ? name + '(?=[^:]*:)' : name))
       .join('|');
     _assertionRegex = new RegExp(
-      `^(not-)?(${assertionTypesRegex})(?:\\(\\s*(${NUMBER_PATTERN})\\s*\\))?(?::([\\s\\S]*))?$`,
+      `^(not-)?(${assertionTypesRegex})(?:\\(([^)]*)\\))?(?::([\\s\\S]*))?$`,
     );
   }
   return _assertionRegex;
 }
-
-const NUMBER_PATTERN = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`;
-const NUMBER_REGEX = new RegExp(`^${NUMBER_PATTERN}$`);
 
 /**
  * Parse a CSV cell into a finite number, returning `undefined` when the cell is empty
@@ -38,7 +35,7 @@ const NUMBER_REGEX = new RegExp(`^${NUMBER_PATTERN}$`);
  */
 function parseFiniteNumber(value: string | undefined): number | undefined {
   const trimmed = value?.trim() ?? '';
-  if (!NUMBER_REGEX.test(trimmed)) {
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) {
     return undefined;
   }
   const parsed = Number(trimmed);
@@ -81,13 +78,14 @@ export function assertionFromString(expected: string): Assertion {
     return { type: 'python', value: expected };
   }
 
-  const regexMatch = expected.match(getAssertionRegex());
+  const [, notPrefix, name, limit, text] = expected.match(getAssertionRegex()) ?? [];
+  const threshold = parseFiniteNumber(limit);
+  const invalidThreshold = limit !== undefined && threshold === undefined;
 
-  // The grammar accepts arbitrarily large exponents, which can overflow to Infinity.
-  const threshold = regexMatch?.[3] === undefined ? undefined : Number(regexMatch[3]);
-  if (regexMatch && (threshold === undefined || Number.isFinite(threshold))) {
-    const [, notPrefix, name, , value] = regexMatch;
-    const type = name as BaseAssertionTypes;
+  // A malformed metric can still be similarity text, e.g. "similar:cosine(x):answer".
+  if (name && (!invalidThreshold || name.startsWith('similar:'))) {
+    const type = invalidThreshold ? 'similar' : name;
+    const value = invalidThreshold ? expected.slice(expected.indexOf(':') + 1) : text;
     const fullType = notPrefix ? `not-${type}` : type;
 
     if (
@@ -138,11 +136,9 @@ export function assertionFromString(expected: string): Assertion {
     }
   }
 
-  const candidate = /^(?:not-)?([\w:-]+)\([^)]*\)(?::|$)/.exec(expected)?.[1];
-  const type = candidate && BaseAssertionTypesSchema.safeParse(candidate).data;
-  if (type && !warnedThresholds.has(type)) {
-    warnedThresholds.add(type);
-    logger.warn('Invalid assertion threshold. Treating the cell as literal text.', { type });
+  if (name && !warnedThresholds.has(name)) {
+    warnedThresholds.add(name);
+    logger.warn('Invalid assertion threshold. Treating the cell as literal text.', { type: name });
   }
 
   // Default to equality
@@ -152,7 +148,7 @@ export function assertionFromString(expected: string): Assertion {
   };
 }
 
-const warnedThresholds = new Set<BaseAssertionTypes>();
+const warnedThresholds = new Set<string>();
 const uniqueErrorMessages = new Set<string>();
 
 export function testCaseFromCsvRow(row: CsvRow): TestCase {
