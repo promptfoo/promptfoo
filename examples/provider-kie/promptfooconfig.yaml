@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: 'Kie AI multi-protocol evaluation (OpenAI Responses & Anthropic Messages)'
+
+prompts:
+  - 'Answer clearly and concisely: {{question}}'
+
+providers:
+  - id: kie:gpt-5.4
+    config:
+      max_output_tokens: 256
+  - id: kie:claude-sonnet-4-6
+    config:
+      max_tokens: 256
+
+tests:
+  - vars:
+      question: 'What is the capital of France?'
+    assert:
+      - type: icontains
+        value: 'Paris'
+  - vars:
+      question: 'Name the HTTP status code for Unauthorized.'
+    assert:
+      - type: contains
+        value: '401'

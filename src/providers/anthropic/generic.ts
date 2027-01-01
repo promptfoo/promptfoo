@@ -522,13 +522,15 @@ export class AnthropicGenericProvider implements ApiProvider {
     );
   }
 
+  protected getPersistentCacheLabel(): string | undefined {
+    // Adapters whose labels do not identify a tenant can opt into instance-only caching.
+    return this.label;
+  }
+
   protected getCacheNamespace(): string {
-    // Provider aliases are stable, non-secret tenant namespaces. Credentials
-    // must never contribute a persistent cache fingerprint. An unlabeled
-    // provider can safely reuse responses only within its own process lifetime.
     return hashAnthropicCacheValue({
       providerId: this.id(),
-      providerLabel: this.label || this.ephemeralCacheNamespace,
+      providerLabel: this.getPersistentCacheLabel() || this.ephemeralCacheNamespace,
     });
   }
 
@@ -538,7 +540,7 @@ export class AnthropicGenericProvider implements ApiProvider {
     ephemeralCacheKey: string,
     clearGeneration: number,
   ): Promise<string | undefined> {
-    if (this.label) {
+    if (this.getPersistentCacheLabel()) {
       return cache.get<string | undefined>(cacheKey);
     }
 
@@ -562,7 +564,7 @@ export class AnthropicGenericProvider implements ApiProvider {
     ttlMs: number,
     response: string,
   ): Promise<void> {
-    if (this.label) {
+    if (this.getPersistentCacheLabel()) {
       await cache.set(cacheKey, response);
       return;
     }
