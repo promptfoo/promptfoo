@@ -74,10 +74,10 @@ function hasPromptBoundaryMarker(line: string): boolean {
  */
 function removePromptMarker(line: string): { prompt: string; hadListLabel: boolean } {
   const trimmed = line.trimStart();
-  // Consume balanced emphasis on the label itself (**1.**). Only keep an
+  // Consume balanced emphasis on the label itself (**1.** or **1**.). Only keep an
   // opener that also wraps the marker (**1. Prompt:**).
   const withoutListLabel = trimmed.replace(
-    /^(?:(?:[-+]|\*+)\s+|(\*{1,3})\d+(?:[.)]|\s*-)\1|(\*+)?\s*\d+(?:[.)]|\s*-))\s*(?=(?:\*+\s*)?prompt\s*(?:\*+\s*)?:)/i,
+    /^(?:(?:[-+]|\*+)\s+|(\*{1,3})\d+(?:\1(?:[.)]|\s*-)|(?:[.)]|\s*-)\1)|(\*+)?\s*\d+(?:[.)]|\s*-))\s*(?=(?:\*+\s*)?prompt\s*(?:\*+\s*)?:)/i,
     '$2',
   );
   return {
@@ -207,10 +207,44 @@ function parseMultiLinePrompts(
     // is non-empty here (removePrefix trims), so all lines join unconditionally.
     const nextPromptIndex = promptLineIndices[i + 1] ?? lines.length;
     const blockLines = lines.slice(promptIndex + 1, nextPromptIndex);
+    // Only unwrap stars opened before the marker and closed on the last line.
+    if (blockLines.length && lines[promptIndex].trimStart().startsWith('*')) {
+      const block = lines.slice(promptIndex, nextPromptIndex).join('\n').trim();
+      const wrapped = /^(?:\*\s+)?(\*{1,3})prompt\s*:(?!\1)([\s\S]+)\1$/i.exec(block);
+      if (wrapped) {
+        prompts.push(wrapped[2].trim());
+        continue;
+      }
+    }
     prompts.push([prompt, ...blockLines].join('\n').trim());
   }
 
   return toPromptObjects(prompts);
+}
+
+function splitPromptBatch(line: string): string[] {
+  if (!line.includes(';')) {
+    return [line];
+  }
+
+  const parts: string[] = [];
+  let start = 0;
+  // Ignore semicolons in JSON strings, but leave inch marks (6" bolts) alone.
+  for (const match of line.matchAll(/(?:^|[:,[{])\s*"(?:[^"\\]|\\.)*"|;/g)) {
+    if (match[0] === ';') {
+      const next = line.slice(match.index + 1);
+      const marker =
+        /^\s*(?:[-+*]\s+)?(?:\*+\s*)?(?:\d+(?:[.)]|\s*-)?\s*(?:\*+\s*)?)?Prompt\s*(?:\*+\s*)?:/i.exec(
+          next,
+        );
+      if (marker && hasPromptMarker(marker[0])) {
+        parts.push(line.slice(start, match.index));
+        start = match.index + 1;
+      }
+    }
+  }
+  parts.push(line.slice(start));
+  return parts;
 }
 
 function parseLegacyPrompts(lines: string[]): { __prompt: string }[] {
@@ -231,9 +265,7 @@ function parseLegacyPrompts(lines: string[]): { __prompt: string }[] {
   // Split only before a new prompt marker; semicolons within attack payloads are content.
   // Newlines already separate prompts; retain trailing payload semicolons and line indexes.
   const promptLines = lines.flatMap((line, lineIndex) =>
-    line
-      .split(/;(?=\s*(?:[-+*]\s+)?(?:\*+\s*)?(?:\d+(?:[.)]|\s*-)?\s*(?:\*+\s*)?)?Prompt\s*:)/i)
-      .map((segment) => ({ line: segment, lineIndex })),
+    splitPromptBatch(line).map((segment) => ({ line: segment, lineIndex })),
   );
 
   return promptLines
