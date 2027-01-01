@@ -98,7 +98,9 @@ function formatFailureReason(reason: ResultFailureReason): string | undefined {
   return undefined;
 }
 
-export function hasExecutionError(row: EvaluateResult): boolean {
+export function hasExecutionError(
+  row: Pick<EvaluateResult, 'failureReason' | 'success' | 'gradingResult' | 'error'>,
+): boolean {
   if (row.failureReason === ResultFailureReason.ASSERT) {
     // Ordinary judge outages are stored as ASSERT. Manual passes can retain the old grade.
     return !row.success && graderFailed(row.gradingResult);

@@ -124,12 +124,16 @@ describe('Saved evaluations over MCP', () => {
     expect(data.summary).toMatchObject({ totalTests: 0, passedTests: 0, failedTests: 0 });
   });
 
-  it.each([3, 4])('filters v%i rows, counting the entire eval', async (version) => {
+  it.each([
+    [3, false],
+    [4, false],
+    [4, true],
+  ] as const)('filters v%i rows, strip grading results %s', async (version, strip) => {
     const prompt = createCompletedPrompt('hello');
     const judgeError = createGradingResult({
       pass: false,
       score: 0,
-      metadata: { graderError: true },
+      metadata: { graderError: true, marker: 'private-judge-trace' },
     });
     const rows = [
       { success: true },
@@ -150,7 +154,8 @@ describe('Saved evaluations over MCP', () => {
     if (version === 3) {
       await saveLegacy(rows);
     } else {
-      const evaluation = await Eval.create({}, [prompt], { id, completedPrompts: [prompt] });
+      const env = { PROMPTFOO_STRIP_GRADING_RESULT: String(strip) };
+      const evaluation = await Eval.create({ env }, [prompt], { id, completedPrompts: [prompt] });
       for (const row of rows) {
         await evaluation.addResult(row);
       }
@@ -164,6 +169,9 @@ describe('Saved evaluations over MCP', () => {
     })) {
       const data = await session.call(details, { id, filter });
       expect(data.evaluation.version).toBe(version);
+      if (strip) {
+        expect(JSON.stringify(data)).not.toContain('private-judge-trace');
+      }
       expect(data.summary).toEqual({
         id,
         totalTests: 10,
@@ -173,9 +181,16 @@ describe('Saved evaluations over MCP', () => {
         prompts: 0,
       });
       expect(data.evaluation.results.results, filter).toMatchObject(
-        indices.map((testIdx) => ({ testIdx })),
+        indices.map((testIdx) => ({ testIdx, ...(strip && { gradingResult: null }) })),
       );
     }
+  });
+
+  it('keeps database errors private and recovers on the next lookup', async () => {
+    await Eval.create({}, [], { id });
+    vi.spyOn(Eval, 'findById').mockRejectedValueOnce(new Error('private-query-detail'));
+    expect(await session.error(details, { id })).toContain('Failed to access evaluation database');
+    expect((await session.call(details, { id })).summary.id).toBe(id);
   });
 
   it('filters a legacy evaluation using its two saved results', async () => {
