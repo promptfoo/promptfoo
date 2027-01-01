@@ -47,7 +47,7 @@ Demonstrates OpenAI-compatible parameters with Cloudflare AI:
 Shows embedding generation and similarity testing:
 
 - Chat: `@cf/meta/llama-3.3-70b-instruct-fp8-fast` (optimized 70B model with fp8 quantization)
-- Embedding: `@cf/google/embeddinggemma-300m` (state-of-the-art embedding model trained on 100+ languages)
+- Embedding: `@cf/google/embeddinggemma-2` (state-of-the-art embedding model trained on 100+ languages)
 - Similarity assertion testing with configurable thresholds
 
 ## Provider Types
@@ -66,7 +66,7 @@ This example showcases the latest flagship models:
 - **Meta Llama 4 Scout** (`@cf/meta/llama-4-scout-17b-16e-instruct`) - Multimodal with mixture-of-experts
 - **Meta Llama 3.3 70B Fast** (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`) - Speed-optimized 70B model
 - **Mistral Small 3.1** (`@cf/mistralai/mistral-small-3.1-24b-instruct`) - Enhanced vision and 128K context
-- **EmbeddingGemma-300M** (`@cf/google/embeddinggemma-300m`) - Multilingual embeddings (100+ languages)
+- **EmbeddingGemma 2** (`@cf/google/embeddinggemma-2`) - Multilingual embeddings
 
 ## OpenAI Compatibility
 
