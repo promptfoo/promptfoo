@@ -13,32 +13,36 @@ export interface NavMenuCardItem {
   sectionTitle?: string;
 }
 
-interface NavMenuCardProps {
+type NavMenuCardProps = {
   label: string;
   items: NavMenuCardItem[];
   position?: 'left' | 'right';
-}
+  onClick?: () => void;
+};
 
-export default function NavMenuCard({
-  label,
-  items,
-  position = 'left',
-}: NavMenuCardProps): React.ReactElement {
-  const [isOpen, setIsOpen] = useState(false);
+export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement {
+  const { label, items } = props;
+
+  const [openMode, setOpenMode] = useState<'hover' | 'click' | null>(null);
+  const isOpen = openMode !== null;
   const menuRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const dropdownId = useId();
 
   // Close dropdown when clicking outside
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
+        setOpenMode(null);
       }
     }
 
     function handleEscape(event: KeyboardEvent) {
       if (event.key === 'Escape') {
-        setIsOpen(false);
+        if (menuRef.current?.contains(document.activeElement)) {
+          buttonRef.current?.focus();
+        }
+        setOpenMode(null);
       }
     }
 
@@ -55,13 +59,16 @@ export default function NavMenuCard({
   const canHover = () => window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 
   const handleToggle = () => {
-    if (canHover()) {
-      setIsOpen(true);
-      return;
-    }
-
-    setIsOpen(!isOpen);
+    // A mouse click follows mouseenter. Keep the menu open on the first click.
+    setOpenMode((mode) => (mode === 'click' ? null : 'click'));
   };
+
+  const handleLinkClick = () => {
+    setOpenMode(null);
+    // Docusaurus passes a callback to close the mobile sidebar.
+    props.onClick?.();
+  };
+
   // Group items by section
   const sections: { title?: string; items: NavMenuCardItem[] }[] = [];
   let currentSection: { title?: string; items: NavMenuCardItem[] } = { items: [] };
@@ -100,27 +107,27 @@ export default function NavMenuCard({
       ref={menuRef}
       onMouseEnter={() => {
         if (canHover()) {
-          setIsOpen(true);
+          setOpenMode((mode) => mode ?? 'hover');
         }
       }}
       onMouseLeave={() => {
         if (canHover()) {
-          setIsOpen(false);
+          setOpenMode(null);
         }
       }}
       onBlurCapture={(event) => {
         if (!menuRef.current?.contains(event.relatedTarget as Node)) {
-          setIsOpen(false);
+          setOpenMode(null);
         }
       }}
     >
       <button
+        ref={buttonRef}
         type="button"
         className={`${styles.navMenuCardButton} ${isOpen ? styles.navMenuCardButtonOpen : ''} navbar__link`}
         onClick={handleToggle}
         aria-controls={dropdownId}
         aria-expanded={isOpen}
-        aria-haspopup="true"
       >
         {label}
         <svg
@@ -141,6 +148,7 @@ export default function NavMenuCard({
 
       <div
         id={dropdownId}
+        inert={!isOpen}
         className={`${styles.navMenuCardDropdown} ${isOpen ? styles.navMenuCardDropdownOpen : ''}`}
       >
         <div className={styles.navMenuCardContainer}>
@@ -158,6 +166,7 @@ export default function NavMenuCard({
                     to: item.to,
                     href: item.href,
                     className: styles.navMenuCardItem,
+                    onClick: handleLinkClick,
                     ...(isExternal && { target: '_blank', rel: 'noopener noreferrer' }),
                   };
 

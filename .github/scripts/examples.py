@@ -11,18 +11,13 @@ import tempfile
 import time
 import unittest
 import venv
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# Pull the official mirror in CI while retaining the image name used by the example.
-DOCKER_IMAGE_MIRRORS = {
-    "python:3.9-alpine": (
-        "public.ecr.aws/docker/library/python"
-        "@sha256:c99b6eb43b3ac4d750db3d6e8b22268d5ea9a99deead7218ce3deda7f2ca029c"
-    ),
-}
+# Both registries serve the same official image digest.
+DOCKER_REGISTRIES = ("public.ecr.aws/docker/library/", "docker.io/library/")
 
 
 @dataclass(frozen=True)
@@ -31,12 +26,29 @@ class Example:
     python_versions: tuple[str, ...]
     suites: tuple[tuple[str, str], ...]
     node: bool = False
-    docker_images: tuple[str, ...] = ()
+    docker: bool = False
     minimums: bool = False
     seed: tuple[str, ...] = ()
     check_dependencies: bool = True
     extra_requirements: tuple[str, ...] = ()
 
+
+OPENAI_AGENTS = Example(
+    "examples/openai-agents",
+    ("3.12", "3.14"),
+    (
+        ("tests", "test_sdk.py"),
+        (".", "*_test.py"),
+        ("../../.github/scripts/tests/openai_agents", "test_cli.py"),
+    ),
+    node=True,
+)
+GOOGLE_ADK = Example(
+    "examples/integration-google-adk",
+    ("3.12", "3.14"),
+    ((".", "*_test.py"), ("../../.github/scripts/tests/google_adk", "test_cli.py")),
+    node=True,
+)
 
 # Keep small helpers beside examples and larger CLI harnesses under scripts/tests.
 EXAMPLES = {
@@ -45,7 +57,7 @@ EXAMPLES = {
         ("3.10", "3.14"),
         ((".", "test_*.py"), ("tests", "test_*.py")),
         node=True,
-        docker_images=("python:3.9-alpine",),
+        docker=True,
     ),
     "e2b": Example(
         "examples/integration-e2b",
@@ -80,42 +92,21 @@ EXAMPLES = {
         ("3.10", "3.14"),
         ((".", "*_test.py"),),
     ),
-    "openai-agents": Example(
-        "examples/openai-agents",
-        ("3.12", "3.14"),
-        (
-            ("tests", "test_sdk.py"),
-            (".", "*_test.py"),
-            ("../../.github/scripts/tests/openai_agents", "test_cli.py"),
-        ),
-        node=True,
-    ),
-    "openai-agents-minimums": Example(
-        "examples/openai-agents",
-        ("3.10",),
-        (
-            ("tests", "test_sdk.py"),
-            (".", "*_test.py"),
-            ("../../.github/scripts/tests/openai_agents", "test_cli.py"),
-        ),
-        node=True,
+    "openai-agents": OPENAI_AGENTS,
+    "openai-agents-minimums": replace(
+        OPENAI_AGENTS,
+        python_versions=("3.10",),
         minimums=True,
         extra_requirements=("openai>=3.0,<4",),
     ),
-    "openai-agents-otel": Example(
-        "examples/openai-agents",
-        ("3.12",),
-        (
-            ("tests", "test_sdk.py"),
-            (".", "*_test.py"),
-            ("../../.github/scripts/tests/openai_agents", "test_cli.py"),
-        ),
-        node=True,
+    "openai-agents-otel": replace(
+        OPENAI_AGENTS,
+        python_versions=("3.12",),
         minimums=True,
         extra_requirements=(
-            "opentelemetry-api>=1.44,<2",
-            "opentelemetry-sdk>=1.44,<2",
-            "opentelemetry-exporter-otlp-proto-http>=1.44,<2",
+            "opentelemetry-api>=1.45.2,<2",
+            "opentelemetry-sdk>=1.45.2,<2",
+            "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2",
         ),
     ),
     "langgraph": Example(
@@ -134,33 +125,31 @@ EXAMPLES = {
         (("tests", "test_*.py"), ("tests", "smoke_cli.py")),
         node=True,
     ),
+    "image-classification": Example(
+        "examples/eval-image-classification",
+        ("3.11", "3.14"),
+        ((".", "test_dataset_gen.py"),),
+    ),
     "f-score": Example(
         "examples/eval-f-score",
         ("3.10", "3.14"),
         ((".", "dependencies_test.py"),),
     ),
-    "google-adk": Example(
-        "examples/integration-google-adk",
-        ("3.12", "3.14"),
-        ((".", "*_test.py"), ("../../.github/scripts/tests/google_adk", "test_cli.py")),
-        node=True,
-    ),
-    "google-adk-minimums": Example(
-        "examples/integration-google-adk",
-        ("3.10",),
-        ((".", "*_test.py"), ("../../.github/scripts/tests/google_adk", "test_cli.py")),
-        node=True,
+    "google-adk": GOOGLE_ADK,
+    "google-adk-minimums": replace(
+        GOOGLE_ADK,
+        python_versions=("3.10",),
         minimums=True,
     ),
-    "google-adk-litellm": Example(
-        "examples/integration-google-adk",
-        ("3.12",),
-        (
+    "google-adk-litellm": replace(
+        GOOGLE_ADK,
+        python_versions=("3.12",),
+        suites=(
             (".", "*_test.py"),
             ("../../.github/scripts/tests/google_adk", "test_litellm.py"),
         ),
-        node=True,
-        extra_requirements=("litellm>=1.101,<2",),
+        # LiteLLM imports MCP types for ordinary function-tool completions too.
+        extra_requirements=("litellm[mcp]>=1.101,<2",),
     ),
 }
 
@@ -237,16 +226,19 @@ def select_examples(paths: list[str] | None) -> list[dict]:
 
 
 def minimum_constraints(requirements: str) -> str:
-    """Pin simple lower bounds while retaining the original requirements in pip."""
+    """Pin direct lower bounds and let pip evaluate their environment markers."""
     constraints = []
     for line in requirements.splitlines():
         line = line.split("#", 1)[0].strip()
         if not line:
             continue
-        match = re.fullmatch(r"([A-Za-z0-9_.-]+)>=([^,;\s]+)(?:,[^;]+)?", line)
-        if not match:
+        requirement, separator, marker = line.partition(";")
+        match = re.fullmatch(
+            r"([A-Za-z0-9_.-]+)>=([^,;\s]+)(?:,[^;]+)?", requirement.rstrip()
+        )
+        if not match or (separator and not marker.strip()):
             raise ValueError(f"Unsupported minimum requirement: {line}")
-        constraints.append(f"{match[1]}=={match[2]}")
+        constraints.append(f"{match[1]}=={match[2]}{separator}{marker}")
     if not constraints:
         raise ValueError("No minimum requirements found")
     return "\n".join(constraints) + "\n"
@@ -260,11 +252,14 @@ def check_gate(selection: str, selected: str, tests: str) -> None:
         )
 
 
-def pull_docker_image(image: str, env: dict[str, str]) -> None:
-    """Retry registry throttling without retrying example execution."""
+def pull_docker_image(
+    image: str, env: dict[str, str], *, has_mirror: bool = False
+) -> bool:
+    """Return False if throttling warrants trying the next pinned mirror."""
     command = ("docker", "pull", image)
     delays = (10, 30, 60)
-    for attempt in range(len(delays) + 1):
+    attempt = 0
+    while True:
         print(f"+ {shlex.join(command)}", flush=True)
         try:
             result = subprocess.run(
@@ -278,18 +273,24 @@ def pull_docker_image(image: str, env: dict[str, str]) -> None:
         except subprocess.CalledProcessError as error:
             if error.stderr:
                 print(error.stderr, file=sys.stderr, end="", flush=True)
-            if (
-                attempt == len(delays)
-                or "toomanyrequests" not in (error.stderr or "").lower()
-            ):
+            diagnostic = (error.stderr or "").lower()
+            rate_limited = (
+                "toomanyrequests" in diagnostic
+                or "error from registry: data limit exceeded" in diagnostic
+            )
+            if attempt == len(delays) or not rate_limited:
+                # Only a quota error can have triggered an earlier retry.
+                if has_mirror and (attempt > 0 or rate_limited):
+                    return False
                 raise
             delay = delays[attempt]
+            attempt += 1
             print(f"Registry throttled Docker pull; retrying in {delay}s", flush=True)
             time.sleep(delay)
         else:
             if result.stderr:
                 print(result.stderr, file=sys.stderr, end="", flush=True)
-            return
+            return True
 
 
 def run_example(name: str) -> None:
@@ -335,11 +336,23 @@ def run_example(name: str) -> None:
         run(*install)
         if example.check_dependencies:
             run(str(python), "-m", "pip", "check")
-        for image in example.docker_images:
-            source = DOCKER_IMAGE_MIRRORS.get(image, image)
-            pull_docker_image(source, env)
-            if source != image:
-                run("docker", "tag", source, image)
+        if example.docker:
+            image = (
+                (ROOT / example.directory / "Dockerfile")
+                .read_text()
+                .strip()
+                .removeprefix("FROM ")
+            )
+            for index, registry in enumerate(DOCKER_REGISTRIES):
+                if pull_docker_image(
+                    registry + image, env, has_mirror=index + 1 < len(DOCKER_REGISTRIES)
+                ):
+                    env["PROMPTFOO_SANDBOX_REGISTRY"] = registry
+                    break
+                print(
+                    "Docker pull encountered throttling; trying the next pinned mirror",
+                    flush=True,
+                )
         for relative, pattern in example.suites:
             run(
                 str(python),

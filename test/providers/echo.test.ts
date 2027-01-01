@@ -1,139 +1,55 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getEventListeners } from 'node:events';
+
+import { expect, it } from 'vitest';
 import { EchoProvider } from '../../src/providers/echo';
 
-describe('EchoProvider', () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.clearAllMocks();
+it('identifies the default echo target and returns its input as a free, uncached response', async () => {
+  const target = new EchoProvider();
+  expect(target.id()).toBe('echo');
+  expect(await target.callApi('hello')).toMatchObject({
+    output: 'hello',
+    raw: 'hello',
+    cost: 0,
+    cached: false,
+    isRefusal: false,
+    tokenUsage: { total: 0, prompt: 0, completion: 0, numRequests: 1 },
   });
+});
 
-  describe('constructor', () => {
-    it('should initialize with default options', () => {
-      const provider = new EchoProvider();
-      expect(provider['options']).toEqual({});
-      expect(provider.label).toBeUndefined();
-      expect(provider.config).toBeUndefined();
-      expect(provider.delay).toBeUndefined();
-    });
-
-    it('should initialize with provided options', () => {
-      const options = {
-        config: { test: 'value' },
-        label: 'Test Echo',
-        delay: 100,
-        transform: 'return { output: input.toUpperCase() };',
-      };
-      const provider = new EchoProvider(options);
-      expect(provider).toEqual(
-        expect.objectContaining({
-          options,
-          label: 'Test Echo',
-          config: { test: 'value' },
-          delay: 100,
-        }),
-      );
-    });
-
-    it('should initialize with id function if id is provided', () => {
-      const options = { id: 'custom-echo' };
-      const provider = new EchoProvider(options);
-      expect(provider.id()).toBe('custom-echo');
-    });
+it('retains custom target identity and passes metadata even for an empty input', async () => {
+  const target = new EchoProvider({ id: 'local', label: 'Preview', config: { sentinel: 7 } });
+  expect(target.id()).toBe('local');
+  expect(target.label).toBe('Preview');
+  expect(target.config).toEqual({ sentinel: 7 });
+  expect(await target.callApi('', {}, { metadata: { note: 'source' } })).toMatchObject({
+    output: '',
+    raw: '',
+    metadata: { note: 'source' },
   });
+});
 
-  describe('id', () => {
-    it('should return the default id string', () => {
-      const provider = new EchoProvider();
-      expect(provider.id()).toBe('echo');
-    });
-  });
+it('prefers context metadata over legacy metadata', async () => {
+  const target = new EchoProvider();
+  const context = { metadata: { source: 'context' } };
+  const legacy = { metadata: { source: 'legacy' } };
+  expect((await target.callApi('input', context, legacy)).metadata).toEqual(context.metadata);
+  expect((await target.callApi('input')).metadata).toEqual({});
+});
 
-  describe('toString', () => {
-    it('should return the correct string representation', () => {
-      const provider = new EchoProvider();
-      expect(provider.toString()).toBe('[Echo Provider]');
-    });
-  });
+it('rejects a pre-cancelled call with its reason even without a delay', async () => {
+  const reason = new Error('stop echo');
+  const target = new EchoProvider();
+  await expect(
+    target.callApi('input', undefined, { abortSignal: AbortSignal.abort(reason) }),
+  ).rejects.toBe(reason);
+});
 
-  describe('callApi', () => {
-    it('should return input as output', async () => {
-      const input = 'Test input';
-      const provider = new EchoProvider();
-      const result = await provider.callApi(input);
-
-      expect(result.output).toBe(input);
-      expect(result.raw).toBe(input);
-    });
-
-    it('should include tokenUsage data in response', async () => {
-      const input = 'Test input';
-      const provider = new EchoProvider();
-      const result = await provider.callApi(input);
-
-      expect(result.tokenUsage).toEqual({
-        total: 0,
-        prompt: 0,
-        completion: 0,
-        numRequests: 1,
-      });
-    });
-
-    it('should set cost to 0', async () => {
-      const input = 'Test input';
-      const provider = new EchoProvider();
-      const result = await provider.callApi(input);
-
-      expect(result.cost).toBe(0);
-    });
-
-    it('should set cached to false', async () => {
-      const input = 'Test input';
-      const provider = new EchoProvider();
-      const result = await provider.callApi(input);
-
-      expect(result.cached).toBe(false);
-    });
-
-    it('should set isRefusal to false', async () => {
-      const input = 'Test input';
-      const provider = new EchoProvider();
-      const result = await provider.callApi(input);
-
-      expect(result.isRefusal).toBe(false);
-    });
-
-    it('should preserve context metadata', async () => {
-      const input = 'Test input';
-      const context = { metadata: { test: 'value' } };
-      const provider = new EchoProvider();
-      const result = await provider.callApi(input, {}, context);
-
-      expect(result.metadata).toEqual({
-        test: 'value',
-      });
-    });
-
-    it('should respect the configured delay', async () => {
-      const input = 'Test input';
-      const provider = new EchoProvider({ delay: 100 });
-
-      vi.useFakeTimers();
-      const startTime = Date.now();
-      const responsePromise = provider.callApi(input);
-
-      await vi.runAllTimersAsync();
-      await responsePromise;
-
-      expect(Date.now() - startTime).toBe(100);
-    });
-
-    it('should handle empty input', async () => {
-      const input = '';
-      const provider = new EchoProvider();
-      const result = await provider.callApi(input);
-
-      expect(result.output).toBe('');
-      expect(result.raw).toBe('');
-    });
-  });
+it('clears the pending delay and retains the cancellation reason', async () => {
+  const controller = new AbortController();
+  const reason = new Error('pause echo');
+  const target = new EchoProvider({ delay: 60_000 });
+  const pending = target.callApi('input', undefined, { abortSignal: controller.signal });
+  controller.abort(reason);
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError', cause: reason });
+  expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
 });

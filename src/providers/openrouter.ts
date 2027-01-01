@@ -1,17 +1,23 @@
-import { fetchWithCache } from '../cache';
 import logger from '../logger';
-import { extractGenAIResponse, type GenAISpanContext, withGenAISpan } from '../tracing/genaiTracer';
+import {
+  extractGenAIResponse,
+  type GenAISpanContext,
+  getSpanTestContext,
+  withGenAISpan,
+} from '../tracing/genaiTracer';
 import { isCallerAbortError } from '../util/fetch/requestSignal';
 import {
   isResponseHeadersObserverError,
   preserveResponseHeadersObserverError,
 } from '../util/fetch/responseHeadersObserver';
 import { FINISH_REASON_MAP, normalizeFinishReason } from '../util/finishReason';
+import { fetchProviderApi } from './fetch';
 import {
   getOpenAiGatewayRateLimitKind,
   getOpenAiRateLimitResponse,
   OpenAiChatCompletionProvider,
 } from './openai/chat';
+import { isOpenAiJsonSchemaFormat } from './openai/prepare';
 import {
   appendOpenAiApiPath,
   formatOpenAiError,
@@ -35,7 +41,7 @@ import type {
   ProviderResponse,
 } from '../types/providers';
 import type { OpenAiChatCompletionCostData } from './openai/chat';
-import type { OpenAiCompletionOptions } from './openai/types';
+import type { OpenAiBillingConfig } from './openai/config';
 
 // OpenRouter's canonical error_type vocabulary (see
 // https://openrouter.ai/docs/api_reference/errors-and-debugging). The
@@ -138,8 +144,6 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
           ...(providerOptions.config?.transforms && {
             transforms: providerOptions.config.transforms,
           }),
-          ...(providerOptions.config?.models && { models: providerOptions.config.models }),
-          ...(providerOptions.config?.route && { route: providerOptions.config.route }),
           ...(providerOptions.config?.provider && { provider: providerOptions.config.provider }),
           ...(providerOptions.config?.passthrough || {}),
         },
@@ -161,7 +165,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
 
   protected override calculateResponseCost(
     data: OpenAiChatCompletionCostData,
-    config: OpenAiCompletionOptions,
+    config: OpenAiBillingConfig,
   ): number | undefined {
     return calculateOpenRouterResponseCost(data, config);
   }
@@ -178,10 +182,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       operationName: 'chat',
       model: this.modelName,
       providerId: this.id(),
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
+      ...getSpanTestContext(context),
     };
 
     let prepared: Awaited<ReturnType<OpenAiChatCompletionProvider['getOpenAiBody']>>;
@@ -250,7 +251,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
         statusText,
         deleteFromCache,
         headers: responseHeaders,
-      } = await fetchWithCache<OpenRouterChatCompletionResponse>(
+      } = await fetchProviderApi<OpenRouterChatCompletionResponse>(
         appendOpenAiApiPath(this.getApiUrl(), 'chat/completions'),
         {
           method: 'POST',
@@ -290,7 +291,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
               ? policy.message
               : getOpenAiPartialOutput(
                   policy.partialOutput,
-                  config.response_format?.type === 'json_schema',
+                  isOpenAiJsonSchemaFormat(body.response_format),
                 ),
           ...(data.usage ? { tokenUsage: getTokenUsageWithRequestCount(data, cached) } : {}),
           cached,
@@ -446,7 +447,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
           : message.content
             ? getOpenAiPartialOutput(
                 message.content,
-                config.response_format?.type === 'json_schema',
+                isOpenAiJsonSchemaFormat(body.response_format),
               )
             : message.refusal || 'Content filtered by the model provider.',
         tokenUsage: getTokenUsageWithRequestCount(data, cached),
@@ -500,7 +501,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       output = message.reasoning;
     }
     // Handle structured output
-    if (config.response_format?.type === 'json_schema') {
+    if (isOpenAiJsonSchemaFormat(body.response_format)) {
       // Prefer parsing the raw content to avoid the "Thinking:" prefix breaking JSON
       const jsonCandidate =
         typeof message?.content === 'string'
