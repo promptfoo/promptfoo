@@ -461,6 +461,16 @@ it.each([
   ['async callback', 'async (a, b) => { throw new Error("broken") }', /synchronously/],
   ['resolved promise', 'async (a, b) => [a, true]', /synchronously/],
   ['returned callback value', '(() => [() => [{ output: "bad" }, true]][0])()', /streamResponse/],
+  [
+    'named call result',
+    'function get() { return () => [{ output: "bad" }, true]; }.call(null)',
+    /streamResponse/,
+  ],
+  [
+    'multiline method',
+    '((o\n) => o)({ read() { return [{ output: "bad" }, true]; } }).read',
+    /streamResponse/,
+  ],
   ['computed callback', '[() => [{ output: "bad" }, true]][0]', /streamResponse/],
   ['returned callback', 'return () => [{ output: "bad" }, true]', /streamResponse/],
   ['bound callback value', '[() => [{ output: "bad" }, true]][0].bind(null)', /streamResponse/],

@@ -135,12 +135,19 @@ export function createTransformResponse(parser: any): (data: any) => ProviderRes
   return (data) => ({ output: data });
 }
 
-function isInlineHandler(expression: Expression | Super | null | undefined): boolean {
+function isInlineHandler(expression: Expression | Super | null | undefined, legacy: boolean): boolean {
   // Follow factories and bound inline handlers to their source. A callback
   // selected from a tuple or supplied by the caller is not itself a handler.
   while (expression?.type === 'CallExpression') {
     const callee: Expression | Super = expression.callee;
     if (callee.type === 'MemberExpression') {
+      const { computed, property } = callee;
+      const bind = computed
+        ? legacy || (property.type === 'Literal' && property.value === 'bind')
+        : property.type === 'Identifier' && property.name === 'bind';
+      if (!bind) {
+        return false;
+      }
       expression = callee.object;
     } else if (callee.type === 'ArrowFunctionExpression' && callee.body.type !== 'BlockStatement') {
       expression = callee.body;
@@ -165,17 +172,14 @@ function compileStreamResponse(source: string) {
     });
     const first = fn.type === 'FunctionExpression' && fn.body.body[0];
     const value = first && first.type === 'ReturnStatement' ? first.argument : null;
-    // Keep the receiver when selecting a method on an inline factory result.
-    if (
-      value?.type === 'MemberExpression' &&
-      !value.computed &&
-      value.object.type === 'CallExpression' &&
-      value.object.callee.type === 'ArrowFunctionExpression'
-    ) {
+    // Preserve existing receivers and computed bindings without extending
+    // implicit method calls to previously unrecognized expressions.
+    const legacy = /^(\(.*?\)\s*=>|function\s*\(.*?\))/.test(source);
+    if (legacy && value?.type === 'MemberExpression' && !value.computed) {
       return new Function(...params, `return ${expression}(accumulator, data, context);`);
     }
     // An immediately invoked function may already have produced the tuple.
-    const result = isInlineHandler(value)
+    const result = isInlineHandler(value, legacy)
       ? `(fn => typeof fn === "function" ? fn(accumulator, data, context) : fn)(${expression})`
       : expression;
     return new Function(...params, `return ${result};`);
