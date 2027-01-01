@@ -25,7 +25,7 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "esbuild": "^0.28.0",
-    "typescript": "^7.0.0"
+    "typescript": "^7.1.2"
   },
   "overrides": {
     "undici": ">=7.30.2 <8"
