@@ -78,6 +78,15 @@ describe('local server OpenAPI contract', () => {
     expect(filename('A'.repeat(64))).toBe(true);
     expect(filename('A'.repeat(63))).toBe(false);
     expect(filename('file.png')).toBe(false);
+    for (const path of ['/api/media/{type}/{filename}', '/api/blobs/{hash}']) {
+      const responses = paths[path]?.get?.responses;
+      expect(mediaSchema(responses?.[206], 'application/octet-stream')).toMatchObject({
+        format: 'binary',
+      });
+      for (const code of [206, 416]) {
+        expect(responses?.[code]).toHaveProperty('headers.Content-Range');
+      }
+    }
     const bytes = paths['/api/media/{type}/{filename}']?.get?.responses?.[200];
     expect(mediaSchema(bytes, 'application/octet-stream')).toMatchObject({
       format: 'binary',

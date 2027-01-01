@@ -9,8 +9,25 @@ import { isSafeInlineBlobMimeType } from '../../blobs';
 import logger from '../../logger';
 import { getMediaStorage, mediaExists, retrieveMedia } from '../../storage';
 import { MediaRouteParamsSchema, MediaSchemas } from '../../types/api/media';
+import { sendMediaBytes } from '../utils/downloadHelpers';
 import { replyValidationError } from '../utils/errors';
 import type { Request, Response } from 'express';
+
+const legacyTypes = new Map(
+  Object.entries({
+    wav: 'audio/wav',
+    mp3: 'audio/mpeg',
+    ogg: 'audio/ogg',
+    webm: 'audio/webm',
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    gif: 'image/gif',
+    webp: 'image/webp',
+    mp4: 'video/mp4',
+    ogv: 'video/ogg',
+  }),
+);
 
 export const mediaRouter = express.Router();
 
@@ -110,55 +127,27 @@ mediaRouter.get('/:type/:filename', async (req: Request, res: Response): Promise
       return;
     }
 
-    if (type === 'blob') {
-      const storage = getMediaStorage();
-      const { data, contentType } = storage.retrieveWithMetadata
+    const storage = getMediaStorage();
+    const { data, contentType } =
+      type === 'blob' && storage.retrieveWithMetadata
         ? await storage.retrieveWithMetadata(key)
-        : { data: await storage.retrieve(key), contentType: undefined };
-      const mimeType =
-        typeof contentType === 'string' && /^[a-z]+\/[a-z0-9_+-]+$/i.test(contentType)
-          ? contentType
-          : 'application/octet-stream';
-      res.setHeader('Content-Type', mimeType);
-      if (!isSafeInlineBlobMimeType(mimeType)) {
-        res.setHeader('Content-Disposition', 'attachment');
-      }
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Content-Length', data.length);
-      res.setHeader(
-        'Cache-Control',
-        mimeType === 'application/octet-stream'
-          ? 'no-store'
-          : 'public, max-age=31536000, immutable',
-      );
-      res.send(data);
-      return;
+        : {
+            data: await retrieveMedia(key),
+            contentType: legacyTypes.get(filename.split('.').pop()?.toLowerCase() ?? ''),
+          };
+    const mimeType =
+      typeof contentType === 'string' && /^[a-z]+\/[a-z0-9_+-]+$/i.test(contentType)
+        ? contentType
+        : 'application/octet-stream';
+    res.setHeader('Content-Type', mimeType);
+    if (!isSafeInlineBlobMimeType(mimeType)) {
+      res.setHeader('Content-Disposition', 'attachment');
     }
-
-    const data = await retrieveMedia(key);
-
-    // Determine content type from filename
-    const extension = filename.split('.').pop()?.toLowerCase() || '';
-    const contentTypes: Record<string, string> = {
-      wav: 'audio/wav',
-      mp3: 'audio/mpeg',
-      ogg: 'audio/ogg',
-      webm: 'audio/webm',
-      png: 'image/png',
-      jpg: 'image/jpeg',
-      jpeg: 'image/jpeg',
-      gif: 'image/gif',
-      webp: 'image/webp',
-      mp4: 'video/mp4',
-      ogv: 'video/ogg',
-    };
-
-    const contentType = contentTypes[extension] || 'application/octet-stream';
-
-    res.setHeader('Content-Type', contentType);
-    res.setHeader('Content-Length', data.length);
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable'); // 1 year cache (content-addressed)
-    res.send(data);
+    res.setHeader(
+      'Cache-Control',
+      mimeType === 'application/octet-stream' ? 'no-store' : 'public, max-age=31536000, immutable',
+    );
+    sendMediaBytes(req, res, data);
   } catch (error) {
     logger.error('[Media API] Error serving media', { error });
     res.status(500).json({ error: 'Failed to serve media' });
