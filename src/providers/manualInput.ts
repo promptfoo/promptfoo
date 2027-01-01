@@ -50,7 +50,7 @@ export class ManualInputProvider implements ApiProvider {
       return { output };
     } catch (error) {
       // Inquirer wraps the abort reason. Preserve it for evaluation pause handling.
-      if (error instanceof Error && error.cause === signal?.reason) {
+      if (error instanceof Error && Object.is(error.cause, signal?.reason)) {
         signal?.throwIfAborted();
       }
       throw error;

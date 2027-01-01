@@ -12,36 +12,39 @@ afterEach(() => {
 });
 
 describe('ManualInputProvider', () => {
+  const abort = new DOMException('Evaluation cancelled', 'AbortError');
   it.each([
-    { multiline: false, prompt: input },
-    { multiline: true, prompt: editor },
-  ])('cancels a pending prompt when multiline is $multiline', async ({ multiline, prompt }) => {
-    vi.spyOn(console, 'log').mockImplementation(() => {});
-    const controller = new AbortController();
-    const reason = new DOMException('Evaluation cancelled', 'AbortError');
-    vi.mocked(prompt).mockImplementation((_config, context) => {
-      const signal = context?.signal;
-      const answer = signal
-        ? new Promise<string>((_resolve, reject) => {
-            signal.addEventListener(
-              'abort',
-              () => reject(new Error('Prompt was aborted', { cause: signal.reason })),
-              { once: true },
-            );
-          })
-        : Promise.resolve('prompt was not cancelled');
-      return Object.assign(answer, { cancel: vi.fn() });
-    });
+    { multiline: false, prompt: input, reason: abort },
+    { multiline: true, prompt: editor, reason: abort },
+    { multiline: false, prompt: input, reason: Number.NaN },
+  ])(
+    'cancels a pending prompt for $reason (multiline=$multiline)',
+    async ({ multiline, prompt, reason }) => {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      const controller = new AbortController();
+      vi.mocked(prompt).mockImplementation((_config, context) => {
+        const { signal } = controller;
+        expect(context?.signal).toBe(signal);
+        const answer = new Promise<string>((_resolve, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => reject(new Error('Prompt was aborted', { cause: signal.reason })),
+            { once: true },
+          );
+        });
+        return Object.assign(answer, { cancel: vi.fn() });
+      });
 
-    const pending = new ManualInputProvider({ config: { multiline } }).callApi(
-      'Write a response',
-      undefined,
-      { abortSignal: controller.signal },
-    );
-    controller.abort(reason);
+      const pending = new ManualInputProvider({ config: { multiline } }).callApi(
+        'Write a response',
+        undefined,
+        { abortSignal: controller.signal },
+      );
+      controller.abort(reason);
 
-    await expect(pending).rejects.toBe(reason);
-  });
+      await expect(pending).rejects.toBe(reason);
+    },
+  );
 });
 
 it('does not display a prompt when the caller already cancelled', async () => {
