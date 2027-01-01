@@ -396,6 +396,17 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         cacheOptions,
       );
       signal?.throwIfAborted();
+      // GenerateContent can return billing advice without an error code in the JSON body.
+      if (response.status === 402) {
+        return {
+          error: `Gemini HTTP 402: ${JSON.stringify(response.data)}`,
+          metadata: {
+            http: { status: response.status, statusText: response.statusText },
+            rateLimitKind: 'quota',
+            rateLimitRetryable: false,
+          },
+        };
+      }
       // Cached headers retain the original response date for historical pricing.
       responseTimestamp = Date.parse(response.headers?.date ?? '');
       if (interaction) {

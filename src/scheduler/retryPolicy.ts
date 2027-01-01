@@ -1,4 +1,8 @@
-import { isHttpRateLimitError, isTransientConnectionError } from '../util/fetch/errors';
+import {
+  isHttpRateLimitError,
+  isPaymentRequiredError,
+  isTransientConnectionError,
+} from '../util/fetch/errors';
 
 export interface RetryPolicy {
   maxRetries: number;
@@ -57,7 +61,7 @@ export function shouldRetry(
   // account. The transport already fails fast, but isRateLimited may
   // still be true via substring match, so check the structured signal
   // before the rate-limit retry path.
-  if (isHttpRateLimitError(error) && error.kind === 'quota') {
+  if (isPaymentRequiredError(error) || (isHttpRateLimitError(error) && error.kind === 'quota')) {
     return false;
   }
 

@@ -10,6 +10,7 @@ import { isSafeCost, isSafeTokenCount } from '../util/numeric';
 import { parseProviderRetryAfter } from './headerParser';
 import {
   getProviderResponseHeaders,
+  isNonRetryableQuota,
   isProviderResponseRateLimited,
   type RateLimitExecuteOptions,
 } from './types';
@@ -104,13 +105,12 @@ export function createProviderRateLimitOptions(
     // Cached headers describe a past window. Billing failures are terminal,
     // not a reason to put other calls in the pool on hold.
     getHeaders: (result: ProviderResponse | undefined) =>
-      result?.cached ||
-      result?.metadata?.rateLimitRetryable === false ||
-      result?.metadata?.rateLimitKind === 'quota'
+      result?.cached || isNonRetryableQuota(result)
         ? undefined
         : getProviderResponseHeaders(result),
     isRateLimited: isProviderResponseRateLimited,
     getRetryAfter: (result: ProviderResponse | undefined, error: Error | undefined) => {
+      // Classifiers expose a 429 delay for diagnostics even when quota prevents a retry.
       if (result?.metadata?.rateLimitRetryable === false) {
         return undefined;
       }
@@ -141,7 +141,10 @@ export function createProviderRateLimitOptions(
       return undefined;
     },
     isRetryableResult: (result) => {
-      return result.metadata?.retryableErrorKind === 'transient_availability';
+      return (
+        result.metadata?.retryableErrorKind === 'transient_availability' &&
+        !isNonRetryableQuota(result)
+      );
     },
     finalizeResult: (result, retryResults) => {
       if (retryResults.length === 0) {

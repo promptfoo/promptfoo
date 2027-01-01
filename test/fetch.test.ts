@@ -484,6 +484,18 @@ describe('fetchWithRetries', () => {
       },
     );
 
+    it('returns a 402 immediately without retrying or publishing a backoff', async () => {
+      const response = Response.json(
+        { error: { code: 'payment_required' } },
+        { status: 402, headers },
+      );
+      transport.mockResolvedValueOnce(response);
+      const observe = vi.fn();
+      expect(await fetchWithRetries(endpoint, {}, 1000, 1, observe)).toBe(response);
+      expect(transport).toHaveBeenCalledOnce();
+      expect(observe).not.toHaveBeenCalled();
+    });
+
     it('recovers from a 403 without reading the error body or replaying the success', async () => {
       const blocked = new Response('limited', { status: 403, headers });
       const clone = vi.spyOn(blocked, 'clone');
@@ -746,6 +758,7 @@ describe('429 classification in fetchWithRetries', () => {
       undefined,
       short,
     ],
+    [{ error: { code: 'payment_required' } }, 'payment_required', undefined, short],
     [
       { error: { code: throttle, metadata: { provider_code: 'CREDIT_BALANCE_EXHAUSTED' } } },
       credit,

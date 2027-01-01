@@ -9,6 +9,9 @@ import { getCache, withCacheEnabled } from '../../../src/cache';
 import cliState from '../../../src/cliState';
 import { loadApiProvider } from '../../../src/providers';
 import { GoogleInteractionsProvider } from '../../../src/providers/google/interactions';
+import { wrapProviderWithRateLimiting } from '../../../src/scheduler/providerWrapper';
+import { RateLimitRegistry } from '../../../src/scheduler/rateLimitRegistry';
+import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
 import { createTempDir, removeTempDir } from '../../util/utils';
 import {
   bytes,
@@ -1707,6 +1710,53 @@ describe('polling and cache policy', () => {
       }
     },
   );
+
+  it.each(['submit', 'poll'])('stops on a 402 without throttling during %s', async (stage) => {
+    if (stage === 'poll') {
+      reply(pending);
+    }
+    const data = {
+      error: {
+        message: 'Your prepayment credits are depleted. Adding funds gives higher rate limits.',
+        code: 'payment_required',
+      },
+    };
+    http.mockImplementation(async () =>
+      Response.json(data, { status: 402, statusText: 'Payment Required' }),
+    );
+    vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
+    const registry = new RateLimitRegistry({ maxConcurrency: 4 });
+    try {
+      const wrapped = wrapProviderWithRateLimiting(provider('gemini-4-hydrogen'), registry);
+      const result = await wrapped.callApi('hello');
+      expect(result.error).toContain(data.error.message);
+      expect(result.metadata).toMatchObject({
+        http: { status: 402, statusText: 'Payment Required' },
+        rateLimitKind: 'quota',
+        rateLimitRetryable: false,
+      });
+      expect(result.raw).toEqual(stage === 'poll' ? data : undefined);
+      expect(isProviderResponseRateLimited(result, undefined)).toBe(false);
+      expect(http).toHaveBeenCalledTimes(stage === 'poll' ? 2 : 1);
+      expect(Object.values(registry.getMetrics())).toMatchObject([
+        { rateLimitHits: 0, retriedRequests: 0 },
+      ]);
+    } finally {
+      registry.dispose();
+    }
+  });
+
+  it.each([
+    [402, null],
+    [200, { error: { code: '402', message: 'Add credits for higher rate limits' } }],
+  ] as const)('preserves a billing denial from HTTP %i with body %j', async (status, data) => {
+    http.mockResolvedValueOnce(Response.json(data, { status }));
+    const result = await robot().callApi('move');
+    expect(result).toMatchObject({
+      error: expect.stringContaining(status === 402 ? 'HTTP 402' : 'Add credits'),
+      metadata: { http: { status }, rateLimitKind: 'quota', rateLimitRetryable: false },
+    });
+  });
 
   it('reports a failed interaction without saving its partial video', async () => {
     const data = { ...complete(output(video)), status: 'failed' };
