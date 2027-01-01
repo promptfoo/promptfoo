@@ -29,7 +29,7 @@ providers:
       apiKeyEnvar: RUNAIAPI_API_KEY
       headers:
         OpenAI-Organization: ''
-      omitDefaults: true # Omit Promptfoo's default temperature for Claude 5.6
+      showThinking: false
       max_tokens: 512
   - id: openai:chat:gpt-5.4
     config:
@@ -37,6 +37,7 @@ providers:
       apiKeyEnvar: RUNAIAPI_API_KEY
       headers:
         OpenAI-Organization: ''
+      showThinking: false
       max_completion_tokens: 512
 ```
 
