@@ -6,7 +6,7 @@ prompts:
 
 providers:
   - google:gemini-nano-banana-2.1
-  - google:gemini-3-pro-image
+  - google:gemini-nano-banana-3
 
 tests:
   - assert:
