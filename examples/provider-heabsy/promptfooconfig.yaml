@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Heabsy chat models
+
+prompts:
+  - 'Answer in one short sentence: {{question}}'
+
+providers:
+  - id: openai:chat:qwen38
+    label: 'Qwen3.8 27B (low reasoning)'
+    config: &heabsy
+      apiBaseUrl: https://api.heabsy.com/v1
+      apiKeyEnvar: HEABSY_API_KEY
+      headers:
+        OpenAI-Organization: ''
+      temperature: 0
+      max_tokens: 4096
+      showThinking: false
+      passthrough:
+        reasoning_effort: low
+  - id: openai:chat:deepseek-v4.1-flash
+    label: 'DeepSeek V4.1 Flash (low reasoning)'
+    config: *heabsy
+
+tests:
+  - vars:
+      question: What is the chemical symbol for gold?
+    assert:
+      - type: regex
+        value: \bAu\b
+  - vars:
+      question: Why does ice float on liquid water?
+    assert:
+      - type: icontains-any
+        value: [less dense, lower density]
