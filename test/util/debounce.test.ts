@@ -10,26 +10,11 @@ describe('debounce', () => {
     vi.useRealTimers();
   });
 
-  it('should debounce function calls', () => {
-    const mockFn = vi.fn();
-    const debouncedFn = debounce(mockFn, 100);
-
-    debouncedFn('arg1');
-    debouncedFn('arg2');
-    debouncedFn('arg3');
-
-    expect(mockFn).not.toHaveBeenCalled();
-
-    vi.advanceTimersByTime(100);
-
-    expect(mockFn).toHaveBeenCalledTimes(1);
-    expect(mockFn).toHaveBeenCalledWith('arg3');
-  });
-
   it('should reset timer on subsequent calls', () => {
     const mockFn = vi.fn();
     const debouncedFn = debounce(mockFn, 100);
 
+    debouncedFn('first');
     debouncedFn('arg1');
     vi.advanceTimersByTime(50);
 

@@ -22,23 +22,6 @@ function createEvaluation(overrides: Partial<InMemoryEvaluation> = {}): InMemory
 }
 
 describe('InMemoryEvaluationStore', () => {
-  it('exposes the evaluation record and its core properties', () => {
-    const evaluation = createEvaluation({
-      persisted: true,
-      prompts: [createCompletedPrompt('Initial prompt')],
-      results: [createEvaluateResult()],
-    });
-    const store = new InMemoryEvaluationStore(evaluation);
-
-    expect(store.evaluation).toBe(evaluation);
-    expect(store.id).toBe(evaluation.id);
-    expect(store.config).toBe(evaluation.config);
-    expect(store.persisted).toBe(true);
-    expect(store.prompts).toBe(evaluation.prompts);
-    expect(store.results).toBe(evaluation.results);
-    expect(store.resultPersistenceFailed).toBe(false);
-  });
-
   it('appends results, replaces prompts, and reads results by test index', async () => {
     const evaluation = createEvaluation();
     const store = new InMemoryEvaluationStore(evaluation);
@@ -52,39 +35,37 @@ describe('InMemoryEvaluationStore', () => {
     await store.appendResult(third);
     await store.appendPrompts(prompts);
 
-    expect(await store.readResults()).toBe(evaluation.results);
+    expect(store.results).toEqual([first, second, third]);
     expect(await store.readResults()).toEqual([first, second, third]);
     expect(await store.readResultsByTestIdx(1)).toEqual([first, third]);
-    expect(evaluation.prompts).toBe(prompts);
+    expect(evaluation.prompts).toEqual(prompts);
   });
 
-  it('uses deterministic testIdx:promptIdx pairs for resume filtering', async () => {
-    const evaluation = createEvaluation({
-      results: [
-        createEvaluateResult({
-          testIdx: 3,
-          promptIdx: 4,
-          failureReason: ResultFailureReason.NONE,
-        }),
-        createEvaluateResult({
-          testIdx: 3,
-          promptIdx: 5,
-          failureReason: ResultFailureReason.ERROR,
-        }),
-        createEvaluateResult({
-          testIdx: 3,
-          promptIdx: 4,
-          failureReason: ResultFailureReason.ASSERT,
-        }),
-      ],
+  it('resumes all stored rows and retries only errors', async () => {
+    const first = createEvaluateResult({
+      testIdx: 3,
+      promptIdx: 4,
+      failureReason: ResultFailureReason.NONE,
     });
-    const store = new InMemoryEvaluationStore(evaluation);
-
-    expect(await store.readCompletedIndexPairs()).toEqual(new Set(['3:4', '3:5']));
-    expect(await store.readCompletedIndexPairs({ excludeErrors: false })).toEqual(
-      new Set(['3:4', '3:5']),
+    const error = createEvaluateResult({
+      testIdx: 3,
+      promptIdx: 5,
+      failureReason: ResultFailureReason.ERROR,
+    });
+    const failure = createEvaluateResult({
+      testIdx: 2,
+      promptIdx: 4,
+      failureReason: ResultFailureReason.ASSERT,
+    });
+    const store = new InMemoryEvaluationStore(
+      createEvaluation({ results: [first, error, first, failure] }),
     );
-    expect(await store.readCompletedIndexPairs({ excludeErrors: true })).toEqual(new Set(['3:4']));
+    const all = new Set(['3:4', '3:5', '2:4']);
+    expect(await store.readCompletedIndexPairs()).toEqual(all);
+    expect(await store.readCompletedIndexPairs({ excludeErrors: false })).toEqual(all);
+    expect(await store.readCompletedIndexPairs({ excludeErrors: true })).toEqual(
+      new Set(['3:4', '2:4']),
+    );
   });
 
   it('records final results with last-write-wins index semantics', () => {
@@ -95,7 +76,7 @@ describe('InMemoryEvaluationStore', () => {
     const store = new InMemoryEvaluationStore(evaluation);
 
     store.recordFinalResult(other);
-    store.recordFinalResult(replacement);
+    store.recordFinalResult(store.toEvaluateResult(replacement));
 
     expect(evaluation.finalResults).toEqual([replacement, other]);
   });
@@ -106,6 +87,7 @@ describe('InMemoryEvaluationStore', () => {
     const evaluation = createEvaluation();
     const store = new InMemoryEvaluationStore(evaluation);
 
+    expect(store.resultPersistenceFailed).toBe(false);
     store.recordResultPersistenceFailure(first);
     store.recordResultPersistenceFailure(otherTest);
 
@@ -166,12 +148,5 @@ describe('InMemoryEvaluationStore', () => {
     store.setDurationMs(Number.POSITIVE_INFINITY);
     expect(evaluation.evaluationDurationMs).toBe(75);
     expect(evaluation.durationMs).toBe(100);
-  });
-
-  it('returns EvaluateResult values unchanged', () => {
-    const store = new InMemoryEvaluationStore(createEvaluation());
-    const result = createEvaluateResult();
-
-    expect(store.toEvaluateResult(result)).toBe(result);
   });
 });

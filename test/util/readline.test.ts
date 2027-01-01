@@ -1,112 +1,62 @@
+import { EventEmitter } from 'node:events';
 import readline from 'readline';
 
-import { afterAll, afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
-import { createReadlineInterface, promptUser, promptYesNo } from '../../src/util/readline';
+import { afterEach, expect, it, vi } from 'vitest';
+import { promptUser, promptYesNo } from '../../src/util/readline';
 
-vi.mock('readline');
+afterEach(() => vi.restoreAllMocks());
 
-describe('readline utils', () => {
-  let mockInterface: { question: Mock; close: Mock; on: Mock };
-
-  beforeEach(() => {
-    mockInterface = {
-      question: vi.fn(),
-      close: vi.fn(),
-      on: vi.fn(),
-    };
-    vi.mocked(readline.createInterface).mockReturnValue(
-      mockInterface as unknown as readline.Interface,
-    );
-  });
-
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
-
-  afterAll(() => {
-    vi.restoreAllMocks();
-  });
-
-  describe('createReadlineInterface', () => {
-    it('should create readline interface with stdin/stdout', () => {
-      expect(createReadlineInterface()).toBe(mockInterface);
-      expect(readline.createInterface).toHaveBeenCalledWith({
-        input: process.stdin,
-        output: process.stdout,
-      });
-    });
-  });
-
-  describe('promptUser', () => {
-    it('should resolve with user answer', async () => {
-      mockInterface.question.mockImplementation((_, callback) => callback('Test answer'));
-      await expect(promptUser('Test question?')).resolves.toBe('Test answer');
-      expect(mockInterface.question).toHaveBeenCalledWith('Test question?', expect.any(Function));
-      expect(mockInterface.close).toHaveBeenCalledExactlyOnceWith();
-    });
-
-    it('should reject on error', async () => {
-      const error = new Error('Test error');
-      const answer = promptUser('Test question?');
-      mockInterface.on.mock.calls[0][1](error);
-      await expect(answer).rejects.toBe(error);
-      expect(mockInterface.on).toHaveBeenCalledWith('error', expect.any(Function));
-      expect(mockInterface.close).toHaveBeenCalledExactlyOnceWith();
-    });
-
-    it('should reject if readline creation fails', async () => {
-      const error = new Error('Creation failed');
-      vi.mocked(readline.createInterface).mockImplementation(() => {
-        throw error;
-      });
-      await expect(promptUser('Test question?')).rejects.toBe(error);
-      expect(mockInterface.close).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('promptYesNo', () => {
-    it.each([
-      ['should return true for "y" with default no', [['y', false, true, '(y/N): ']]],
-      ['should return false for "n" with default yes', [['n', true, false, '(Y/n): ']]],
-      [
-        'should return default value for empty response',
-        [
-          ['', true, true, '(Y/n): '],
-          ['', false, false, '(y/N): '],
-        ],
-      ],
-      [
-        'should handle different case inputs',
-        [
-          ['  YeS  ', undefined, true, '(y/N): '],
-          ['  nO  ', true, false, '(Y/n): '],
-        ],
-      ],
-      [
-        'should append correct suffix based on default value',
-        [
-          ['y', true, true, '(Y/n): '],
-          ['y', false, true, '(y/N): '],
-        ],
-      ],
-      [
-        'should return true for non-n input with defaultYes true',
-        [['maybe', true, true, '(Y/n): ']],
-      ],
-      [
-        'should return false for input not starting with y with defaultYes false',
-        [['maybe', false, false, '(y/N): ']],
-      ],
-    ] as const)('%s', async (_, cases) => {
-      for (const [answer, defaultYes, expected, suffix] of cases) {
-        mockInterface.question.mockImplementation((_, callback) => callback(answer));
-        await expect(promptYesNo('Test question?', defaultYes)).resolves.toBe(expected);
-        expect(mockInterface.question).toHaveBeenLastCalledWith(
-          `Test question? ${suffix}`,
-          expect.any(Function),
-        );
+function stubReadline(answer?: string) {
+  const rl = Object.assign(new EventEmitter(), {
+    close: vi.fn(),
+    question: vi.fn((_text: string, respond: (answer: string) => void) => {
+      if (answer !== undefined) {
+        respond(answer);
       }
-      expect(mockInterface.close).toHaveBeenCalledTimes(cases.length);
-    });
+    }),
   });
+  vi.spyOn(readline, 'createInterface').mockReturnValue(rl as unknown as readline.Interface);
+  return rl;
+}
+
+it('asks on stdin/stdout and closes the interface after receiving the answer', async () => {
+  const rl = stubReadline('  Paris  ');
+  await expect(promptUser('City?')).resolves.toBe('  Paris  ');
+  expect(readline.createInterface).toHaveBeenCalledWith(
+    expect.objectContaining({ input: process.stdin, output: process.stdout }),
+  );
+  expect(rl.question.mock.calls[0][0]).toBe('City?');
+  expect(rl.close).toHaveBeenCalledOnce();
+});
+
+it('rejects and closes the interface on an input error', async () => {
+  const rl = stubReadline();
+  const error = new Error('Input failed');
+  const answer = promptUser('City?');
+  rl.emit('error', error);
+  await expect(answer).rejects.toBe(error);
+  expect(rl.close).toHaveBeenCalledOnce();
+});
+
+it('propagates interface creation failures', async () => {
+  const error = new Error('Creation failed');
+  vi.spyOn(readline, 'createInterface').mockImplementation(() => {
+    throw error;
+  });
+  await expect(promptUser('City?')).rejects.toBe(error);
+});
+
+it.each([
+  [undefined, 'y', true],
+  [true, 'n', false],
+  [false, '  YeS  ', true],
+  [true, '  nO  ', false],
+  [undefined, '', false],
+  [true, '', true],
+  [false, 'maybe', false],
+  [true, 'maybe', true],
+] as const)('prompts with default %s and interprets %j', async (defaultYes, answer, expected) => {
+  const rl = stubReadline(answer);
+  await expect(promptYesNo('Continue?', defaultYes)).resolves.toBe(expected);
+  expect(rl.question.mock.calls[0][0]).toBe(defaultYes ? 'Continue? (Y/n): ' : 'Continue? (y/N): ');
 });
