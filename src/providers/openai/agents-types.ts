@@ -344,10 +344,7 @@ export type OpenAiAgentsSessionDefinition =
   | OpenAiAgentsResponsesCompactionSessionDefinition;
 
 export type OpenAiAgentsSessionConfig =
-  | Session
-  | string
-  | OpenAiAgentsSessionFactory
-  | OpenAiAgentsSessionDefinition;
+  Session | string | OpenAiAgentsSessionFactory | OpenAiAgentsSessionDefinition;
 
 export type OpenAiAgentsSandboxFactory = (
   context?: any,
@@ -368,14 +365,10 @@ export type OpenAiAgentsDockerSandboxDefinition = OpenAiAgentsSandboxDefinitionB
 };
 
 export type OpenAiAgentsSandboxDefinition =
-  | OpenAiAgentsUnixLocalSandboxDefinition
-  | OpenAiAgentsDockerSandboxDefinition;
+  OpenAiAgentsUnixLocalSandboxDefinition | OpenAiAgentsDockerSandboxDefinition;
 
 export type OpenAiAgentsSandboxConfig =
-  | SandboxRunConfig<any, any>
-  | string
-  | OpenAiAgentsSandboxFactory
-  | OpenAiAgentsSandboxDefinition;
+  SandboxRunConfig<any, any> | string | OpenAiAgentsSandboxFactory | OpenAiAgentsSandboxDefinition;
 
 export type OpenAiAgentsRunOptions = Omit<
   NonStreamRunOptions<any, any>,
