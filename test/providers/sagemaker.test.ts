@@ -212,6 +212,53 @@ describe('SageMaker completion endpoints', () => {
     expect(await client.config.credentials()).toMatchObject(credentials);
   });
 
+  describe.each([
+    ['huggingface', 'json[0].generated_text', true],
+    ['huggingface', 'json.generated_text', false],
+    ['jumpstart', 'json.generated_text', false],
+  ] as const)('%s using %s', (modelType, path, array) => {
+    it.each(['', 'reply', undefined, null, false, 0])(
+      'extracts generated_text=%j or preserves the record',
+      async (generated_text) => {
+        const record = { generated_text, metadata: { model_version: '1.0' } };
+        const data = array ? [record] : record;
+        send.mockResolvedValue(response(data));
+        const result = await completion({ modelType }).callApi(prompt);
+        expect(result.error).toBeUndefined();
+        expect(result.raw).toBe(JSON.stringify(data));
+        expect(result.output).toEqual(typeof generated_text === 'string' ? generated_text : record);
+        if (generated_text === '') {
+          const explicit = completion({ modelType, responseFormat: { path } });
+          expect((await explicit.callApi(prompt)).output).toBe('');
+        }
+      },
+    );
+
+    it('keeps a 424 error visible despite an empty generated_text', async () => {
+      const error = { generated_text: '', code: 424, message: 'invalid input' };
+      send.mockResolvedValue(response(array ? [error] : error));
+      expect((await completion({ modelType }).callApi(prompt)).error).toContain(
+        '424 invalid input',
+      );
+    });
+  });
+
+  it.each([
+    ['openai', 'choice'],
+    ['custom', 'output'],
+    ['llama', 'generation'],
+  ] as const)('prefers a valid %s answer over empty generated_text', async (modelType, value) => {
+    send.mockResolvedValue(
+      response({
+        generated_text: '',
+        output: 'output',
+        generation: 'generation',
+        choices: [{ message: { content: 'choice' } }],
+      }),
+    );
+    expect((await completion({ modelType }).callApi(prompt)).output).toBe(value);
+  });
+
   it('prefers generated_text over a competing OpenAI choice', async () => {
     send.mockResolvedValue(
       response({ generated_text: 'jumpstart', choices: [{ message: { content: 'other' } }] }),

@@ -570,11 +570,15 @@ export class SageMakerCompletionProvider extends SageMakerGenericProvider implem
       }
     }
 
-    // Check for JumpStart Llama format first since that's common
-    if (responseJson.generated_text || responseJson.generated_text === '') {
-      logger.debug('Detected JumpStart model response format with generated_text field');
+    if (responseJson.generated_text) {
       return responseJson.generated_text;
     }
+    const record =
+      this.modelType === 'huggingface' && Array.isArray(responseJson)
+        ? responseJson[0]
+        : responseJson;
+    // Keep model-specific answers and 424 errors ahead of an empty generation.
+    const fallback = record?.generated_text === '' && record.code !== 424 ? '' : record;
 
     switch (this.modelType) {
       case 'openai':
@@ -582,7 +586,7 @@ export class SageMakerCompletionProvider extends SageMakerGenericProvider implem
           responseJson.choices?.[0]?.message?.content ||
           responseJson.choices?.[0]?.text ||
           responseJson.generation ||
-          responseJson
+          fallback
         );
 
       case 'llama':
@@ -590,19 +594,12 @@ export class SageMakerCompletionProvider extends SageMakerGenericProvider implem
           responseJson.generation ||
           responseJson.choices?.[0]?.message?.content ||
           responseJson.choices?.[0]?.text ||
-          responseJson
+          fallback
         );
 
       case 'huggingface':
-        if (Array.isArray(responseJson)) {
-          const generatedText = responseJson[0]?.generated_text;
-          return generatedText === '' ? '' : generatedText || responseJson[0];
-        }
-        return responseJson.generated_text || responseJson;
-
       case 'jumpstart':
-        // For AWS JumpStart models
-        return responseJson.generated_text || responseJson;
+        return record?.generated_text || fallback;
 
       case 'custom':
       default:
@@ -612,10 +609,9 @@ export class SageMakerCompletionProvider extends SageMakerGenericProvider implem
           responseJson.generation ||
           responseJson.response ||
           responseJson.text ||
-          responseJson.generated_text ||
           responseJson.choices?.[0]?.message?.content ||
           responseJson.choices?.[0]?.text ||
-          responseJson
+          fallback
         );
     }
   }
