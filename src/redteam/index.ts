@@ -1384,6 +1384,7 @@ async function synthesizeTestCases({
     (await extractSystemPurpose(redteamProvider, prompts, redteamGenerationContext)) ||
     DEFAULT_PURPOSE;
 
+  checkAbort();
   if (showProgressBar) {
     progressBar?.update({ task: 'Extracting entities' });
   } else {
