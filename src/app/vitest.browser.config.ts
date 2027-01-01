@@ -1,5 +1,5 @@
 import { playwright } from '@vitest/browser-playwright';
-import appConfig from './vite.config';
+import appConfig from './vite.config.ts';
 
 // Chromium retains a non-hovering pointer after CDP touch emulation is disabled.
 const touchSuite = 'src/pages/media/Media.browser.tsx';

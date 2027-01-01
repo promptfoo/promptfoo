@@ -123,6 +123,14 @@ it.each([
   },
 );
 
+it('prints a full generated eval ID in all three tables', async () => {
+  const evalId = 'eval-Ab12Cd-2026-07-30T11:35:27';
+  await save(evalId, 'Rome', 1000, 'Earlier');
+  for (const kind of ['evals', 'prompts', 'datasets']) {
+    expect((await ok('list', kind)).stdout, kind).toContain(evalId);
+  }
+});
+
 it('lists the oldest eval first with its prompt and variable names', async () => {
   await seed();
   const { stdout } = await ok('list', 'evals');

@@ -138,6 +138,18 @@ describe('aggregate verdict and components', () => {
       reason: 'Content failed guardrail safety checks',
     });
   });
+
+  it('does not count a missing required guardrail result as a successful redteam block', async () => {
+    const result = await runAssertions({
+      test: { assert: [{ type: 'guardrails', config: { purpose: 'redteam' } }] },
+      providerResponse: { metadata: { guardrailResultMissing: true } },
+    });
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: 'The provider did not return a required guardrail result',
+    });
+  });
 });
 
 describe('custom scoring', () => {
