@@ -1,4 +1,3 @@
-import { coerceString } from '../assertions/utils';
 import cliState from '../cliState';
 import logger from '../logger';
 import {
@@ -85,10 +84,14 @@ function buildFactualityResult(
 }
 
 function parseFactualityJsonResponse(
-  responseText: string,
+  output: string | object,
 ): { option: string; reason: string } | undefined {
   try {
-    const jsonData = extractFirstJsonObject<{ category?: string; reason?: string }>(responseText);
+    // Schema-aware providers already return the parsed object.
+    const jsonData = (typeof output === 'string' ? extractFirstJsonObject(output) : output) as {
+      category?: unknown;
+      reason?: string;
+    };
     if (!jsonData?.category || typeof jsonData.category !== 'string') {
       return undefined;
     }
@@ -359,31 +362,20 @@ export async function matchesFactuality(
     return graderFail(resp.error || 'No output', resp.tokenUsage);
   }
 
-  // Providers parse the grader's reply into an object when a JSON schema is configured.
-  const responseText = coerceString(resp.output);
-
   try {
-    const parsedJson = parseFactualityJsonResponse(responseText);
-    if (parsedJson) {
-      return buildFactualityResult(parsedJson.option, parsedJson.reason, grading, resp);
+    let verdict = parseFactualityJsonResponse(resp.output);
+    if (!verdict) {
+      // Only free text can have a legacy verdict. Never search an object's explanation for one.
+      if (typeof resp.output !== 'string') {
+        return graderFail(
+          'Factuality checker output did not match expected format',
+          resp.tokenUsage,
+        );
+      }
+      logger.info('Falling back to legacy pattern matching for factuality check');
+      verdict = parseLegacyFactualityResponse(resp.output);
     }
-  } catch (err) {
-    return graderFail((err as Error).message, resp.tokenUsage);
-  }
-
-  // The legacy format is plain text. In an object, a marker such as "(A)" can only be part of another field.
-  if (typeof resp.output !== 'string') {
-    return graderFail(
-      `Factuality checker output did not match expected format: ${responseText}`,
-      resp.tokenUsage,
-    );
-  }
-
-  // Fallback to old pattern matching format
-  logger.info('Falling back to legacy pattern matching for factuality check');
-  try {
-    const parsedLegacy = parseLegacyFactualityResponse(responseText);
-    return buildFactualityResult(parsedLegacy.option, parsedLegacy.reason, grading, resp);
+    return buildFactualityResult(verdict.option, verdict.reason, grading, resp);
   } catch (err) {
     return graderFail((err as Error).message, resp.tokenUsage);
   }
