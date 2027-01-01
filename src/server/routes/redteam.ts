@@ -30,6 +30,7 @@ import {
   getPluginConfigurationError,
   RemoteGenerationDisabledError,
 } from '../services/redteamTestCaseGenerationService';
+import { replyValidationError } from '../utils/errors';
 import type { Request, Response } from 'express';
 
 import type { RedteamFileConfig, TestCase, TestCaseWithPlugin } from '../../types';
@@ -227,15 +228,15 @@ redteamRouter.post('/run', async (req: Request, res: Response): Promise<void> =>
     return;
   }
 
-  // If there's a current job running, abort it
   if (currentJobId) {
-    if (currentAbortController) {
-      currentAbortController.abort();
-    }
-    evalJobService.fail(currentJobId, ['Job cancelled - new job started'], {
-      append: true,
-      resetResult: false,
-    });
+    res.status(409).json(
+      RedteamSchemas.Run.Conflict.parse({
+        success: false,
+        error: 'A red team job is already running. Cancel it before starting a new one.',
+        jobId: currentJobId,
+      }),
+    );
+    return;
   }
 
   const { config, force, verbose, delay, maxConcurrency } = bodyResult.data;
@@ -293,7 +294,18 @@ redteamRouter.post('/run', async (req: Request, res: Response): Promise<void> =>
   res.json(RedteamSchemas.Run.Response.parse({ id }));
 });
 
-redteamRouter.post('/cancel', async (_req: Request, res: Response): Promise<void> => {
+redteamRouter.post('/cancel', async (req: Request, res: Response): Promise<void> => {
+  // A legacy empty request cancels the current job. Never treat an unparsed body as empty.
+  const hasBody = Number(req.get('content-length')) > 0 || req.get('transfer-encoding');
+  const body = RedteamSchemas.Cancel.Request.safeParse(hasBody ? req.body : {});
+  if (!body.success) {
+    replyValidationError(res, body.error);
+    return;
+  }
+  if (body.data.jobId && currentJobId !== body.data.jobId) {
+    res.status(409).json({ error: 'The selected job is no longer running.' });
+    return;
+  }
   if (!currentJobId) {
     res.status(400).json({ error: 'No job currently running' });
     return;

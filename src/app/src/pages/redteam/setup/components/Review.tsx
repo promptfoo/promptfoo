@@ -74,7 +74,20 @@ interface JobStatusResponse {
   jobId?: string;
 }
 
-async function startRun(config: Config): Promise<string> {
+type RunResult = { id: string } | { conflictingJobId: string };
+
+function runConflict(jobId: unknown) {
+  if (typeof jobId !== 'string' || !jobId) {
+    throw new Error('The server did not identify the running job.');
+  }
+  return { conflictingJobId: jobId };
+}
+
+async function requestRun(config: Config, status: JobStatusResponse): Promise<RunResult> {
+  if (status.hasRunningJob) {
+    return runConflict(status.jobId);
+  }
+
   const response = await callApi('/redteam/run', {
     method: 'POST',
     headers: {
@@ -89,11 +102,14 @@ async function startRun(config: Config): Promise<string> {
     }),
   });
 
-  const { id, error } = await response.json();
+  const { id, error, jobId } = await response.json();
+  if (response.status === 409) {
+    return runConflict(jobId);
+  }
   if (!response.ok || typeof id !== 'string' || !id) {
     throw new Error(error || 'No job ID returned');
   }
-  return id;
+  return { id };
 }
 
 const getRunTargetValidationError = (
@@ -202,11 +218,12 @@ export default function Review({
   const [isYamlDialogOpen, setIsYamlDialogOpen] = React.useState(false);
   const yamlContent = useMemo(() => generateOrderedYaml(config), [config]);
 
+  const [isStarting, setIsStarting] = useState(false);
   const [isRunning, setIsRunning] = React.useState(false);
   const [logs, setLogs] = React.useState<string[]>([]);
   const [evalId, setEvalId] = React.useState<string | null>(null);
   const { showToast } = useToast();
-  const [isJobStatusDialogOpen, setIsJobStatusDialogOpen] = useState(false);
+  const [conflictingJobId, setConflictingJobId] = useState<string | null>(null);
   const [isEmailDialogOpen, setIsEmailDialogOpen] = useState(false);
   const confirmedRunTargetRef = useRef<ProviderOptions | null>(null);
   const [emailVerificationMessage, setEmailVerificationMessage] = useState('');
@@ -418,10 +435,11 @@ export default function Review({
   const isRunNowDisabled = useMemo(() => {
     return (
       isRunning ||
+      isStarting ||
       Boolean(targetConfigError) ||
       ['blocked', 'disabled', 'unknown'].includes(apiHealthStatus)
     );
-  }, [isRunning, apiHealthStatus, targetConfigError]);
+  }, [isRunning, isStarting, apiHealthStatus, targetConfigError]);
 
   const runNowTooltipMessage = useMemo((): string | undefined => {
     if (isRunning) {
@@ -519,14 +537,31 @@ export default function Review({
     [clearJob, recordEvent, showToast],
   );
 
-  const handleRunWithSettings = async () => {
+  const handleRunWithSettings = async (cancelId?: string) => {
+    if (isStarting || (cancelId && !confirmedRunTargetRef.current)) {
+      return;
+    }
+    setConflictingJobId(null);
     if (targetConfigError) {
       confirmedRunTargetRef.current = null;
       showToast(targetConfigError, 'error');
       return;
     }
+    setIsStarting(true);
+    try {
+      await startRun(cancelId);
+    } finally {
+      setIsStarting(false);
+    }
+  };
+
+  const startRun = async (cancelId?: string) => {
     const confirmedTarget =
       confirmedRunTargetRef.current ?? structuredClone(useRedTeamConfig.getState().config.target);
+    if (cancelId && !(await handleCancel(cancelId))) {
+      confirmedRunTargetRef.current = null;
+      return;
+    }
     confirmedRunTargetRef.current = confirmedTarget;
 
     // Check email verification first
@@ -552,7 +587,7 @@ export default function Review({
       showToast(emailResult.status.message, 'warning');
     }
 
-    const { hasRunningJob } = await checkForRunningJob();
+    const status = await checkForRunningJob();
 
     const { config: latestConfig } = useRedTeamConfig.getState();
     const { targetConfigError: latestTargetConfigError } =
@@ -570,17 +605,24 @@ export default function Review({
       return;
     }
 
-    if (hasRunningJob) {
-      setIsJobStatusDialogOpen(true);
+    let result: RunResult;
+    try {
+      result = await requestRun(latestConfig, status);
+    } catch (error) {
+      console.error('Error running redteam:', error);
+      confirmedRunTargetRef.current = null;
+      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+      showToast(
+        `An error occurred while starting the evaluation: ${errorMessage}. Please try again.`,
+        'error',
+      );
+      return;
+    }
+    if ('conflictingJobId' in result) {
+      setConflictingJobId(result.conflictingJobId);
       return;
     }
     confirmedRunTargetRef.current = null;
-
-    // Clear any existing polling interval before starting a new job
-    if (pollIntervalRef.current) {
-      window.clearInterval(pollIntervalRef.current);
-      pollIntervalRef.current = null;
-    }
 
     recordEvent('feature_used', {
       feature: 'redteam_config_run',
@@ -611,28 +653,25 @@ export default function Review({
     setIsRunning(true);
     setLogs([]);
     setEvalId(null);
-
-    try {
-      const id = await startRun(latestConfig);
-      // Save job ID to persistent store and start polling
-      setJob(id);
-      startPolling(id);
-    } catch (error) {
-      console.error('Error running redteam:', error);
-      setIsRunning(false);
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-      showToast(
-        `An error occurred while starting the evaluation: ${errorMessage}. Please try again.`,
-        'error',
-      );
-    }
+    setJob(result.id);
+    startPolling(result.id);
   };
 
-  const handleCancel = async () => {
+  const handleCancel = async (jobId: string) => {
     try {
-      const response = await callApi('/redteam/cancel', { method: 'POST' });
+      const response = await callApi('/redteam/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId }),
+      });
       if (!response.ok) {
-        throw new Error(response.statusText);
+        showToast(
+          response.status === 409
+            ? 'The selected job is no longer running.'
+            : 'Failed to cancel job',
+          'error',
+        );
+        return false;
       }
 
       if (pollIntervalRef.current) {
@@ -643,22 +682,11 @@ export default function Review({
       setIsRunning(false);
       clearJob();
       showToast('Cancel request submitted', 'success');
+      return true;
     } catch (error) {
       console.error('Error cancelling job:', error);
       showToast('Failed to cancel job', 'error');
-    }
-  };
-
-  const handleCancelExistingAndRun = async () => {
-    try {
-      await handleCancel();
-      setIsJobStatusDialogOpen(false);
-      setTimeout(() => {
-        handleRunWithSettings();
-      }, 500);
-    } catch (error) {
-      console.error('Error canceling existing job:', error);
-      showToast('Failed to cancel existing job', 'error');
+      return false;
     }
   };
 
@@ -1214,7 +1242,12 @@ export default function Review({
                   {runNowTooltipMessage && <TooltipContent>{runNowTooltipMessage}</TooltipContent>}
                 </Tooltip>
                 {isRunning && (
-                  <Button variant="destructive" onClick={handleCancel} className="gap-2">
+                  <Button
+                    variant="destructive"
+                    disabled={!savedJobId}
+                    onClick={() => savedJobId && handleCancel(savedJobId)}
+                    className="gap-2"
+                  >
                     <X className="size-4" />
                     Cancel
                   </Button>
@@ -1255,10 +1288,10 @@ export default function Review({
 
         {/* Job Status Dialog */}
         <Dialog
-          open={isJobStatusDialogOpen}
+          open={Boolean(conflictingJobId)}
           onOpenChange={(open) => {
-            setIsJobStatusDialogOpen(open);
             if (!open) {
+              setConflictingJobId(null);
               confirmedRunTargetRef.current = null;
             }
           }}
@@ -1275,13 +1308,15 @@ export default function Review({
               <Button
                 variant="outline"
                 onClick={() => {
-                  setIsJobStatusDialogOpen(false);
+                  setConflictingJobId(null);
                   confirmedRunTargetRef.current = null;
                 }}
               >
                 Cancel
               </Button>
-              <Button onClick={handleCancelExistingAndRun}>Cancel Existing & Run New</Button>
+              <Button onClick={() => conflictingJobId && handleRunWithSettings(conflictingJobId)}>
+                Cancel Existing & Run New
+              </Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
