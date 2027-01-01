@@ -795,13 +795,13 @@ Lower holdout agreement can indicate overfitting or a difference between the two
 
 Suppose the judge passed 20 answers. Reviewers checked 10 and found one error. The other 10 could contain zero to 10 more errors, so **5% to 55%** of the 20 passes could be wrong. A 10% error limit is still unresolved.
 
-Use one result per test and one rubric per result. Before running the eval, give each test a unique string in `metadata.case_id`. Save human verdicts for reviewed passes in `reviews.json`, for example `{"case-1": "fail", "case-2": "pass"}`. Omit pending IDs. Run this alongside the JSON export from [Step 4](#step-4-run-and-measure-agreement):
+Use one result per test and one rubric per result. Before running the eval, give each test a unique string in `metadata.case_id`. Save human verdicts for reviewed passes in `reviews.json`, for example `{"case-1": "fail", "case-2": "pass"}`. Omit pending IDs. For the [Step 4 export](#step-4-run-and-measure-agreement), save both files in the same directory and run this Python script there.
 
 ```python
 import json
 from pathlib import Path
 
-rows = json.loads(Path("results.json").read_text())["results"]["results"]
+rows = json.loads(Path("golden-results.json").read_text())["results"]["results"]
 reviews = json.loads(Path("reviews.json").read_text())
 case_ids = set()
 passes = set()
@@ -824,14 +824,15 @@ for row in rows:
 
 if reviews.keys() - passes or set(reviews.values()) - {"pass", "fail"}:
     raise ValueError("Expected pass/fail reviews for judge passes in this run")
-errors = list(reviews.values()).count("fail")
+errors = sum(label == "fail" for label in reviews.values())
 pending = len(passes) - len(reviews)
 print(f"{unjudged} unjudged, {len(passes)} passes, {pending} pending")
 if passes:
+    print(f"Errors: {errors} to {errors + pending} out of {len(passes)}")
     print(f"Error range: {errors / len(passes):.1%} to {(errors + pending) / len(passes):.1%}")
 ```
 
-These bounds cover this batch only. Each additional review narrows the range by one answer.
+Each additional review narrows the range by one answer for this batch. Use the exact counts to check a limit because rounding can hide a small overrun.
 
 ## Multi-judge voting
 
