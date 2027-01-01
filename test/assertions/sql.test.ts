@@ -228,18 +228,57 @@ describe('SQL in Markdown', () => {
   });
 });
 
-it.each(['missing package', 'missing constructor'])(
-  'explains how to install the optional SQL parser (%s)',
-  async (problem) => {
-    vi.doMock('node-sql-parser', () => {
-      if (problem === 'missing package') {
-        throw new Error('module unavailable');
-      }
-      return { Parser: undefined, default: {} };
-    });
-    onTestFinished(() => vi.doUnmock('node-sql-parser'));
-    await expect(grade('not-is-sql', 'SELECT 1')).rejects.toThrow(
-      'node-sql-parser is not installed. Please install it first',
-    );
+it('fails closed on inverse SQL assertions if the installed parser is broken', async () => {
+  const parser = await import('node-sql-parser');
+  vi.spyOn(parser.default, 'Parser').mockImplementation(() => {
+    throw new Error('Broken parser');
+  });
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
+  await expect(grade('not-is-sql', 'SELECT 1')).rejects.toThrow('Broken parser');
+});
+
+it.each([
+  {
+    databaseType: 'MySQL',
+    outputString: "SELECT * FROM posts WHERE body LIKE '%`%'",
+  },
+  { databaseType: 'MySQL', outputString: 'SELECT "`" AS marker' },
+  { databaseType: 'MySQL', outputString: 'SELECT 1 /* ` is a literal character */' },
+  { databaseType: 'MySQL', outputString: 'SELECT 1 -- ` is a literal character\n' },
+  { databaseType: 'MySQL', outputString: 'SELECT 1 # ` is a literal character\n' },
+  { databaseType: 'PostgreSQL', outputString: 'SELECT $$`$$ AS marker' },
+  { databaseType: 'PostgreSQL', outputString: 'SELECT "a`b" FROM users' },
+  { databaseType: 'TransactSQL', outputString: 'SELECT [a`b] FROM users' },
+])('validates $databaseType SQL: $outputString', async ({ databaseType, outputString }) => {
+  expect(await grade('is-sql', outputString, { databaseType })).toMatchObject({
+    pass: true,
+    score: 1,
+  });
+  expect(await grade('not-is-sql', outputString, { databaseType })).toMatchObject({
+    pass: false,
+    score: 0,
+  });
+});
+it.each([
+  "SELECT * FROM posts WHERE body LIKE '%`%'",
+  "Query:\n```sql\nSELECT * FROM posts WHERE body LIKE '%`%'\n```",
+])('accepts a backtick literal in extracted SQL: %s', async (output) => {
+  expect(await grade('contains-sql', output)).toMatchObject({ pass: true, score: 1 });
+  expect(await grade('not-contains-sql', output)).toMatchObject({ pass: false, score: 0 });
+});
+it.each(['-- no query', '/* no query */', ';', ';;;', '-- no query\n;'])(
+  'rejects SQL with no statement: %j',
+  async (query) => {
+    expect(await grade('is-sql', query)).toMatchObject({ pass: false, score: 0 });
+    expect(await grade('not-is-sql', query)).toMatchObject({ pass: true, score: 1 });
+  },
+);
+
+it.each(['-- explanation\nSELECT 1;', '/* explanation */ SELECT 1; SELECT 2;'])(
+  'accepts SQL alongside comments: %j',
+  async (query) => {
+    expect(await grade('is-sql', query)).toMatchObject({ pass: true });
   },
 );

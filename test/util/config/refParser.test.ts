@@ -14,6 +14,7 @@ import type { AddressInfo, Socket } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { dereferenceConfig } from '../../../src/util/config/load';
 import { loadTestsFromGlob } from '../../../src/util/testCaseReader';
+import { createDeferred } from '../utils';
 
 import type { UnifiedConfig } from '../../../src/types/index';
 
@@ -169,6 +170,69 @@ it('resolves merged external pointers against their respective source documents'
     { source: 'source scope', target: 'target scope' },
   ]);
 });
+
+it.each([
+  ['present', 200],
+  ['missing', 404],
+] as const)(
+  'awaits a %s shared nested document and loads each document once',
+  async (_, status) => {
+    const nestedRequested = createDeferred<void>();
+    const releaseNested = createDeferred<void>();
+    onTestFinished(() => releaseNested.resolve());
+    const reads: Record<string, number> = {};
+    const docs: Record<string, object> = {
+      '/left.json': { prompt: { $ref: 'shared.json#/prompt' } },
+      '/right.json': { prompt: { $ref: 'shared.json#/prompt' } },
+      '/shared.json': { prompt: { $ref: 'nested.json#/prompt' } },
+    };
+    const { host } = await serve((req, res) => {
+      const url = req.url!;
+      reads[url] = (reads[url] ?? 0) + 1;
+      if (url === '/nested.json') {
+        nestedRequested.resolve();
+        void releaseNested.promise.then(() => {
+          res.writeHead(status, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ prompt: 'fully resolved nested prompt' }));
+        });
+        return;
+      }
+      const doc = docs[url];
+      res.writeHead(doc ? 200 : 404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(doc));
+    });
+    const refs = Array.from(
+      { length: 20 },
+      (_, index) => `http://${host}/${index % 2 ? 'left' : 'right'}.json#/prompt`,
+    );
+    const loading = prompts(refs);
+    // Catch premature resolution or rejection instead of waiting for a request that never arrives.
+    await Promise.race([
+      nestedRequested.promise,
+      loading.then(
+        () => {
+          throw new Error('Dereferencing completed before the nested document was requested');
+        },
+        (error) => {
+          throw error;
+        },
+      ),
+    ]);
+    releaseNested.resolve();
+
+    if (status === 200) {
+      await expect(loading).resolves.toEqual(Array(20).fill('fully resolved nested prompt'));
+    } else {
+      await expect(loading).rejects.toMatchObject({ code: 'ERESOLVER' });
+    }
+    expect(reads).toEqual({
+      '/left.json': 1,
+      '/right.json': 1,
+      '/shared.json': 1,
+      '/nested.json': 1,
+    });
+  },
+);
 
 it('rejects HTTP upgrades and closes the upgraded socket', async () => {
   let socket: Socket | undefined;

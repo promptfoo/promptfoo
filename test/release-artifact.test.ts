@@ -80,7 +80,6 @@ const bash =
 
 const shellPath = (file: string) => file.replaceAll('\\', '/');
 const sha512 = (file: string) => createHash('sha512').update(fs.readFileSync(file)).digest('hex');
-const realNpm = directNpm ? 'npm() { "$NODE_BINARY" "$NPM_CLI" "$@"; }' : '';
 
 function npmEnv(root: string) {
   return {
@@ -124,7 +123,115 @@ function archive(root: string, source: string, destination: string) {
   });
 }
 
+function diagnosticRead<T>(read: () => T) {
+  try {
+    return { status: 'ok' as const, value: read() };
+  } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+    return {
+      status: 'error' as const,
+      code:
+        typeof code === 'string' &&
+        ['ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'EIO', 'EBADF'].includes(code)
+          ? code
+          : 'UNAVAILABLE',
+    };
+  }
+}
+
+// Only retain fixed fixture events, never environment values, argv or npm debug logs.
+function fixtureJournal(file: string, allowed: RegExp) {
+  return diagnosticRead(() => {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buffer = Buffer.alloc(4096);
+      const bytes = fs.readSync(fd, buffer, 0, buffer.length, 0);
+      const text = buffer.subarray(0, bytes).toString('utf8');
+      const entries = text
+        .slice(0, text.lastIndexOf('\n') + 1)
+        .split(/\r?\n/)
+        .filter((line) => allowed.test(line));
+      return {
+        bytesRead: bytes,
+        truncated: fs.fstatSync(fd).size > bytes || entries.length > 32,
+        entries: entries.slice(0, 32),
+      };
+    } finally {
+      fs.closeSync(fd);
+    }
+  });
+}
+
+function npmProvenance(cli: string | undefined) {
+  if (!cli) {
+    // A new probe could fail independently, or resolve differently from Git Bash.
+    return { mode: 'PATH', verified: false };
+  }
+  return diagnosticRead(() => {
+    const resolved = fs.realpathSync(cli);
+    const version = JSON.parse(
+      fs.readFileSync(path.resolve(path.dirname(resolved), '../package.json'), 'utf8'),
+    ).version;
+    return { mode: 'direct', cli: resolved.slice(0, 1024), version: String(version).slice(0, 80) };
+  });
+}
+
+function fixtureArtifacts(root: string, tarball: string, nativeTarball: string) {
+  return diagnosticRead(() => ({
+    tarball: fs.existsSync(tarball),
+    nativeTarball: fs.existsSync(nativeTarball),
+    consumers: fs
+      .readdirSync(root)
+      .filter((name) => name.startsWith('promptfoo-backfill-consumer.'))
+      .slice(0, 4)
+      .map((name) => ({
+        manifest: fs.existsSync(path.join(root, name, 'node_modules/promptfoo/package.json')),
+        nativeBinding: fs.existsSync(
+          path.join(root, name, 'node_modules/better-sqlite3/binding.cjs'),
+        ),
+        config: fs.existsSync(path.join(root, name, 'config.json')),
+        results: fs.existsSync(path.join(root, name, 'results.json')),
+      })),
+  }));
+}
+
 describe('exact artifact release', () => {
+  it('keeps missing and unreadable diagnostic evidence from replacing a failure', () => {
+    const root = tempDir();
+    const missing = path.join(root, 'missing');
+    expect(fixtureJournal(missing, /^eval$/)).toEqual({ status: 'error', code: 'ENOENT' });
+    const unreadable = fixtureJournal(root, /^eval$/);
+    expect(unreadable.status).toBe('error');
+    if (unreadable.status === 'error') {
+      expect(['EISDIR', 'EACCES', 'EPERM']).toContain(unreadable.code);
+    }
+    expect(fixtureArtifacts(missing, missing, missing)).toEqual({
+      status: 'error',
+      code: 'ENOENT',
+    });
+    expect(npmProvenance(missing)).toEqual({ status: 'error', code: 'ENOENT' });
+    expect(npmProvenance(undefined)).toEqual({ mode: 'PATH', verified: false });
+    expect(
+      diagnosticRead(() => {
+        throw Object.assign(new Error('private error detail'), { code: 'private error code' });
+      }),
+    ).toEqual({ status: 'error', code: 'UNAVAILABLE' });
+  });
+
+  it('bounds fixture journals and excludes unrecognized content', () => {
+    const journal = path.join(tempDir(), 'journal');
+    fs.writeFileSync(
+      journal,
+      'private environment or argv\n' + 'eval\n'.repeat(40) + 'x'.repeat(5000),
+    );
+    const observed = fixtureJournal(journal, /^(--version|eval)$/);
+    expect(observed).toEqual({
+      status: 'ok',
+      value: { bytesRead: 4096, truncated: true, entries: Array(32).fill('eval') },
+    });
+    expect(JSON.stringify(observed)).not.toContain('private');
+  });
+
   it('runs source smoke examples after each build', () => {
     const smoke = 'npm run test:smoke -- test/smoke/agent-skill-examples.test.ts';
     for (const name of ['build', 'package-build']) {
@@ -384,52 +491,83 @@ describe('exact artifact release', () => {
     ]);
   });
 
-  it.each(['none', 'rebuild', 'result', 'version', 'blank-version'])(
-    'runs legacy backfill acceptance with %s failure',
-    async (failure) => {
-      const root = tempDir();
-      const needsNative = failure === 'none' || failure === 'rebuild';
-      const fixture = path.join(root, 'fixture', 'package');
-      const native = path.join(root, 'native', 'package');
-      const packageDir = path.join(root, 'artifact');
-      const tarball = path.join(packageDir, 'promptfoo-0.0.0.tgz').replaceAll('\\', '/');
-      const nativeTarball = path.join(root, 'better-sqlite3-0.0.0.tgz').replaceAll('\\', '/');
-      fs.mkdirSync(fixture, { recursive: true });
-      fs.mkdirSync(native, { recursive: true });
-      fs.mkdirSync(packageDir);
-      // Newer npm requires explicit approval even for these local test lifecycle scripts.
-      fs.writeFileSync(
-        path.join(root, 'fixtures.npmrc'),
-        `allow-scripts=file:${tarball},file:${nativeTarball}\n`,
-      );
-      writeManifest(fixture, {
-        name: 'promptfoo',
-        version: '0.0.0',
-        bin: { promptfoo: 'cli.cjs' },
-        [needsNative ? 'dependencies' : 'devDependencies']: {
-          'better-sqlite3': `file:${nativeTarball}`,
-        },
-        scripts: { install: 'node -e "process.exit(99)"' },
-      });
-      writeManifest(native, {
-        name: 'better-sqlite3',
-        version: '0.0.0',
-        main: 'binding.cjs',
-        scripts: { install: 'node install.cjs' },
-      });
-      fs.writeFileSync(
-        path.join(native, 'install.cjs'),
-        `const fs = require('node:fs');
+  it.each([
+    ...['none', 'rebuild', 'result', 'version', 'blank-version'].map((failure) => ({
+      name: `runs legacy backfill acceptance with ${failure} failure`,
+      failure,
+      journal: 'best-effort',
+    })),
+    { name: 'records completed fixture phases', failure: 'none', journal: 'verify' },
+    {
+      name: 'preserves acceptance success when the journal cannot be written',
+      failure: 'none',
+      journal: 'unavailable',
+    },
+    {
+      name: 'preserves native rebuild failure when the journal cannot be written',
+      failure: 'rebuild',
+      journal: 'unavailable',
+    },
+  ])('$name', async ({ failure, journal }) => {
+    const root = tempDir();
+    const phases = journal === 'unavailable' ? root : path.join(root, 'fixture-phases');
+    // Inspect known metadata before the deadline; never probe the PATH fallback.
+    const npmIdentity = npmProvenance(directNpm ? npmCli : undefined);
+    const needsNative = failure === 'none' || failure === 'rebuild';
+    const fixture = path.join(root, 'fixture', 'package');
+    const native = path.join(root, 'native', 'package');
+    const packageDir = path.join(root, 'artifact');
+    const tarball = path.join(packageDir, 'promptfoo-0.0.0.tgz').replaceAll('\\', '/');
+    const nativeTarball = path.join(root, 'better-sqlite3-0.0.0.tgz').replaceAll('\\', '/');
+    fs.mkdirSync(fixture, { recursive: true });
+    fs.mkdirSync(native, { recursive: true });
+    fs.mkdirSync(packageDir);
+    // Newer npm requires explicit approval even for these local test lifecycle scripts.
+    fs.writeFileSync(
+      path.join(root, 'fixtures.npmrc'),
+      `allow-scripts=file:${tarball},file:${nativeTarball}\n`,
+    );
+    writeManifest(fixture, {
+      name: 'promptfoo',
+      version: '0.0.0',
+      bin: { promptfoo: 'cli.cjs' },
+      [needsNative ? 'dependencies' : 'devDependencies']: {
+        'better-sqlite3': `file:${nativeTarball}`,
+      },
+      scripts: { install: 'node -e "process.exit(99)"' },
+    });
+    writeManifest(native, {
+      name: 'better-sqlite3',
+      version: '0.0.0',
+      main: 'binding.cjs',
+      scripts: { install: 'node install.cjs' },
+    });
+    fs.writeFileSync(
+      path.join(native, 'install.cjs'),
+      `const fs = require('node:fs');
+const recordPhase = (event) => {
+  try { fs.appendFileSync(process.env.BACKFILL_PHASES, event + '\\n'); }
+  catch { /* Diagnostic writes must not alter fixture work or exit status. */ }
+};
+recordPhase('native-install:begin');
+process.on('exit', (code) => recordPhase('native-install:end:' + code));
 require('node:assert/strict').equal(fs.existsSync('binding.cjs'), false);
 if (process.env.BACKFILL_FAILURE === 'rebuild') throw new Error('fixture native rebuild failed');
 fs.writeFileSync('binding.cjs', 'module.exports = true;');
 `,
-      );
-      fs.writeFileSync(
-        path.join(fixture, 'cli.cjs'),
-        `#!/usr/bin/env node
+    );
+    fs.writeFileSync(
+      path.join(fixture, 'cli.cjs'),
+      `#!/usr/bin/env node
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
+const phase = process.argv[2] === '--version' ? 'cli-version' : 'cli-eval';
+const recordPhase = (event) => {
+  try { fs.appendFileSync(process.env.BACKFILL_PHASES, event + '\\n'); }
+  catch { /* Diagnostic writes must not alter fixture work or exit status. */ }
+};
+recordPhase(phase + ':begin');
+process.on('exit', (code) => recordPhase(phase + ':end:' + code));
 if (process.env.NEEDS_NATIVE === 'true') assert.equal(require('better-sqlite3'), true);
 fs.appendFileSync(process.env.BACKFILL_EVIDENCE, process.argv[2] + '\\n');
 if (process.argv[2] === '--version') {
@@ -451,27 +589,57 @@ else {
   }));
 }
 `,
-      );
-      // Keep archive creation and checksum setup outside the release workflow's deadline.
-      archive(root, 'native', 'better-sqlite3-0.0.0.tgz');
-      archive(root, 'fixture', 'artifact/promptfoo-0.0.0.tgz');
-      const evidence = path.join(root, 'cli-calls');
-      // Real npm covers install and native rebuild. For tags with a dev-only
-      // native dependency, install the CLI fixture and reject any rebuild.
-      const installCli = `npm() {
+    );
+    // Keep archive creation and checksum setup outside the release workflow's deadline.
+    archive(root, 'native', 'better-sqlite3-0.0.0.tgz');
+    archive(root, 'fixture', 'artifact/promptfoo-0.0.0.tgz');
+    const evidence = path.join(root, 'cli-calls');
+    // Real npm covers install and native rebuild. For tags with a dev-only
+    // native dependency, install the CLI fixture and reject any rebuild.
+    const installCli = `npm() {
         [[ "$1" == install ]] || return 99
+        printf '%s\\n' 'npm-install:begin' 2>/dev/null >> "$BACKFILL_PHASES" || :
         while [[ "$1" != --prefix ]]; do shift || return 99; done
         local modules="$2/node_modules"
         mkdir -p "$modules/promptfoo" "$modules/.bin"
         cp "$BACKFILL_PACKAGE_SOURCE/package.json" "$modules/promptfoo/"
         cp "$BACKFILL_PACKAGE_SOURCE/cli.cjs" "$modules/.bin/promptfoo"
         chmod +x "$modules/.bin/promptfoo"
+        printf '%s\\n' 'npm-install:end:0' 2>/dev/null >> "$BACKFILL_PHASES" || :
       }`;
-      const script = path.join(root, 'acceptance.sh');
-      fs.writeFileSync(script, (needsNative ? realNpm : installCli) + '\n' + validate.run);
-      // The process-tree runner retains the same deadline and waits for close after
-      // terminating descendants, before afterEach removes the fixture directory.
-      const result = await runInstallProfileCommand(
+    const tracedNpm = `npm() {
+        local phase
+        case "$1" in
+          install) phase=npm-install ;;
+          rebuild) phase=npm-rebuild ;;
+          *) return 99 ;;
+        esac
+        printf '%s:begin\\n' "$phase" 2>/dev/null >> "$BACKFILL_PHASES" || :
+        local status=0
+        ${directNpm ? '"$NODE_BINARY" "$NPM_CLI" "$@"' : 'command npm "$@"'} || status=$?
+        printf '%s:end:%s\\n' "$phase" "$status" 2>/dev/null >> "$BACKFILL_PHASES" || :
+        return "$status"
+      }`;
+    const script = path.join(root, 'acceptance.sh');
+    fs.writeFileSync(script, (needsNative ? tracedNpm : installCli) + '\n' + validate.run);
+    const diagnostic = (supervisor: object) => ({
+      failure,
+      supervisor,
+      node: process.version,
+      npm: npmIdentity,
+      cliCalls: fixtureJournal(evidence, /^(--version|eval)$/),
+      phases: fixtureJournal(
+        phases,
+        /^(npm-install|npm-rebuild|native-install|cli-version|cli-eval):(begin|end:\d{1,3})$/,
+      ),
+      artifacts: fixtureArtifacts(root, tarball, nativeTarball),
+    });
+    // The process-tree runner retains the same deadline and waits for close after
+    // terminating descendants, before afterEach removes the fixture directory.
+    const started = performance.now();
+    let result: Awaited<ReturnType<typeof runInstallProfileCommand>>;
+    try {
+      result = await runInstallProfileCommand(
         bash,
         ['-e', '-o', 'pipefail', path.relative(fixture, script).replaceAll('\\', '/')],
         fixture,
@@ -486,34 +654,72 @@ else {
           EXPECTED_SHA512: sha512(tarball),
           TAG_NAME: '0.0.0',
           BACKFILL_EVIDENCE: evidence,
+          BACKFILL_PHASES: shellPath(phases),
           BACKFILL_FAILURE: failure,
         },
         path.join(root, 'acceptance'),
         15_000,
       );
-      const stdout = fs.readFileSync(result.stdout, 'utf8');
-      const stderr = fs.readFileSync(result.stderr, 'utf8');
-      const output = `${stdout}\n${stderr}`;
-      expect(result.timedOut, output).toBe(false);
-      expect(result.signal, output).toBeNull();
-      expect(result.code === 0, output).toBe(failure === 'none');
-      expect(fs.existsSync(evidence)).toBe(failure !== 'rebuild');
-      if (failure === 'rebuild') {
-        expect(stderr).toContain('fixture native rebuild failed');
-      } else if (failure.endsWith('version')) {
-        expect(stderr).toContain('Installed CLI version does not match tag');
-        expect(fs.readFileSync(evidence, 'utf8')).toBe('--version\n');
-      } else {
-        expect(fs.readFileSync(evidence, 'utf8')).toBe('--version\neval\n');
-        if (failure === 'result') {
-          expect(stderr).toContain('0 !== 1');
-        }
+    } catch (error) {
+      // Preserve bounded evidence before onTestFinished removes the owned fixture.
+      console.error(
+        'Legacy backfill diagnostic:',
+        JSON.stringify(diagnostic({ state: 'rejected', elapsedMs: performance.now() - started })),
+      );
+      throw error;
+    }
+    const stdout = fs.readFileSync(result.stdout, 'utf8');
+    const stderr = fs.readFileSync(result.stderr, 'utf8');
+    const snapshot = diagnostic({
+      state: 'closed',
+      code: result.code,
+      signal: result.signal,
+      timedOut: result.timedOut,
+      elapsedMs: result.elapsedMs,
+    });
+    const output = `${stdout.slice(-8192)}\n${stderr.slice(-8192)}\nLegacy backfill diagnostic: ${JSON.stringify(snapshot)}`;
+    expect(result.timedOut, output).toBe(false);
+    expect(result.signal, output).toBeNull();
+    expect(result.code === 0, output).toBe(failure === 'none');
+    expect(fs.existsSync(evidence)).toBe(failure !== 'rebuild');
+    if (failure === 'rebuild') {
+      expect(stderr).toContain('fixture native rebuild failed');
+    } else if (failure.endsWith('version')) {
+      expect(stderr).toContain('Installed CLI version does not match tag');
+      expect(fs.readFileSync(evidence, 'utf8')).toBe('--version\n');
+    } else {
+      expect(fs.readFileSync(evidence, 'utf8')).toBe('--version\neval\n');
+      if (failure === 'result') {
+        expect(stderr).toContain('0 !== 1');
       }
-      expect(
-        fs.readdirSync(root).some((name) => name.startsWith('promptfoo-backfill-consumer.')),
-      ).toBe(false);
-    },
-  );
+    }
+    expect(
+      fs.readdirSync(root).some((name) => name.startsWith('promptfoo-backfill-consumer.')),
+    ).toBe(false);
+    // Only this instrumentation case requires complete diagnostics. The original
+    // acceptance cases keep their assertions independent of journal availability.
+    if (journal === 'verify') {
+      expect(snapshot.phases, output).toEqual({
+        status: 'ok',
+        value: {
+          bytesRead: expect.any(Number),
+          truncated: false,
+          entries: [
+            'npm-install:begin',
+            'npm-install:end:0',
+            'npm-rebuild:begin',
+            'native-install:begin',
+            'native-install:end:0',
+            'npm-rebuild:end:0',
+            'cli-version:begin',
+            'cli-version:end:0',
+            'cli-eval:begin',
+            'cli-eval:end:0',
+          ],
+        },
+      });
+    }
+  });
 
   it('refuses unexpected downloads before passing bytes to npm', () => {
     const root = tempDir();

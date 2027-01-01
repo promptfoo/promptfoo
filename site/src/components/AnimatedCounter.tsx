@@ -1,14 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 
-export default function AnimatedCounter({
-  target,
-  suffix = '',
-  className,
-}: {
-  target: string;
-  suffix?: string;
-  className?: string;
-}) {
+type AnimatedCounterProps = { target: string; suffix?: string; className?: string };
+
+export default function AnimatedCounter({ target, suffix = '', className }: AnimatedCounterProps) {
   const elementRef = useRef<HTMLDivElement>(null);
   const [count, setCount] = useState(0);
 

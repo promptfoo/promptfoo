@@ -89,6 +89,74 @@ describe('Azure Responses', () => {
     expectTypeOf<FileConfig>().toExtend<ChatConfig>();
   });
 
+  it.each([
+    ['', undefined, '?api-version=preview'],
+    ['/openai/v1/', undefined, ''],
+    ['/openai/v1', 'preview', '?api-version=preview'],
+  ])('accepts Azure base path %s and version %s', async (path, apiVersion, query) => {
+    const p = new AzureResponsesProvider('gpt-4.1-test', {
+      config: {
+        apiKey: 'test-key',
+        apiBaseUrl: 'https://test.openai.azure.com' + path,
+        apiVersion,
+      },
+    });
+    await request(p);
+    expect(http.mock.calls[0][0].url).toBe(
+      'https://test.openai.azure.com/openai/v1/responses' + query,
+    );
+  });
+  it.each([
+    {
+      scenario: 'filtered input',
+      status: 400,
+      data: { error: { code: 'content_filter', message: 'Filtered input' } },
+      result: { output: 'Filtered input', finishReason: 'content_filter' },
+      flaggedInput: true,
+      flaggedOutput: false,
+    },
+    {
+      scenario: 'filtered output',
+      status: 200,
+      data: {
+        status: 'incomplete',
+        incomplete_details: { reason: 'content_filter' },
+        output: [],
+      },
+      result: { output: '', finishReason: 'content_filter' },
+      flaggedInput: false,
+      flaggedOutput: true,
+    },
+    {
+      scenario: 'refusal',
+      status: 200,
+      data: {
+        status: 'completed',
+        output: [
+          {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'refusal', refusal: 'Refused' }],
+          },
+        ],
+      },
+      result: { output: 'Refused', isRefusal: true },
+      flaggedInput: false,
+      flaggedOutput: false,
+    },
+  ])(
+    'exposes guardrails on $scenario',
+    async ({ status, data, flaggedInput, flaggedOutput, result }) => {
+      http.mockResolvedValueOnce(Response.json(data, { status }));
+      const response = await provider('gpt-4.1-test').callApi('Hello');
+      expect(response.error).toBeUndefined();
+      expect(response).toMatchObject({
+        ...result,
+        guardrails: { flagged: true, flaggedInput, flaggedOutput },
+      });
+    },
+  );
+
   it('posts to the preview endpoint and returns the partial result on a length limit', async () => {
     const partial = {
       ...answer,
@@ -315,6 +383,26 @@ describe('Azure Responses', () => {
 describe('Azure Responses billing', () => {
   aroundEach(withCompletedCache);
 
+  it.each([
+    ['conv_1', false, 2],
+    [undefined, false, 1],
+    [undefined, true, 2],
+  ] as const)(
+    'selects the local cache for conversation %s and bustCache=%s',
+    async (conversation, bustCache, count) => {
+      const p = provider('gpt-4.1');
+      const context = {
+        vars: {},
+        prompt: { raw: 'Hello', label: 'test', config: { passthrough: { conversation } } },
+        bustCache,
+      };
+      http.mockImplementation(async () => Response.json(answer));
+      for (let i = 0; i < 2; i++) {
+        expect((await p.callApi('Hello', context)).output).toBe('4');
+      }
+      expect(http).toHaveBeenCalledTimes(count);
+    },
+  );
   it('separates discounted upstream reads from replayed usage', async () => {
     http.mockResolvedValueOnce(Response.json(answer));
     const p = provider('gpt-5.6');
@@ -378,14 +466,14 @@ describe('Azure Responses billing', () => {
     expect(result.cost).toBeCloseTo(0.014, 10);
   });
 
-  it('omits the estimate when Azure also bills for a hosted tool', async () => {
+  it.each(['gpt-6.2-astra', 'gpt-6.3-astra'])('omits %s hosted tool costs', async (model) => {
     http.mockResolvedValueOnce(
       Response.json({
         ...answer,
         tool_usage: { web_search: { num_requests: 1 } },
       }),
     );
-    const result = await provider('gpt-6.2-astra', { cost: 1e-5 }).callApi('Search the web.');
+    const result = await provider(model, { cost: 1e-5 }).callApi('Search the web.');
     expect(result.output).toBe('4');
     expect(result.cost).toBeUndefined();
   });
