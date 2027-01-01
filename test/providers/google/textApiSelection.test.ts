@@ -109,6 +109,12 @@ describe('Gemini text API selection', () => {
 
   it.each([
     'google:gemini-3.8-flash',
+    'google:gemini-helium',
+    'vertex:gemini-helium',
+    'google:gemini-4-carbon',
+    'google:gemini-4-neon',
+    'vertex:gemini-4-carbon',
+    'vertex:gemini-4-neon',
     'palm:gemini-4-argon',
     'vertex:gemini-4-hydrogen',
     'google:interactions:gemini-3.8-flash',
