@@ -5,7 +5,7 @@ prompts:
   - file://prompts.txt
 
 providers:
-  # Llama 4 Scout - 17B parameter model with mixture-of-experts architecture
+  # Replace this ID with your Scout deployment and version. Public access is unverified.
   - id: replicate:meta/llama-4-scout-instruct
     config:
       temperature: 0.7
