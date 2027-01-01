@@ -317,9 +317,10 @@ export class ReplicateProvider implements ApiProvider {
       prompt = prompt + this.config.prompt.suffix;
     }
 
-    const messages = parseChatPrompt(prompt, [{ role: 'user', content: prompt }]);
+    // Replicate picks the conversation turns it recognizes and skips other list items.
+    const messages = parseChatPrompt(prompt, [{ role: 'user', content: prompt }], Array.isArray);
     const systemPrompt =
-      messages.find((message) => message.role === 'system')?.content ||
+      messages.find((message) => message?.role === 'system')?.content ||
       this.config.system_prompt ||
       getEnvString('REPLICATE_SYSTEM_PROMPT');
     const turns = messages.filter(
