@@ -94,7 +94,7 @@ export function parseDataUrl(dataUrl: string): ParsedDataUrl | null {
   // Match: data:<mimeType>;base64,<data> OR data:<mimeType>;...;base64,<data>
   // Handles optional parameters like charset, name, etc.
   // The scheme was checked case-insensitively above; preserve the media type and payload.
-  const match = dataUrl.slice(5).match(/^([^;,]+)(?:;[^,]*)?;base64,(.+)$/);
+  const match = dataUrl.slice(5).match(/^([^;,]+)(?:;[^,]*)?;base64,(.+)$/i);
   if (!match) {
     return null;
   }

@@ -11,9 +11,11 @@ import {
 import { Input } from '@app/components/ui/input';
 import { Label } from '@app/components/ui/label';
 import { Textarea } from '@app/components/ui/textarea';
+import { isAgentOutcomePlugin, type Plugin } from '@promptfoo/redteam/constants';
 import { Minus, Plus } from 'lucide-react';
+import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
+import { AgentOutcomeConfig, getAgentOutcomeConfigIssue } from './AgentOutcomeConfig';
 import { pluginDisplayName } from './pluginSelection';
-import type { Plugin } from '@promptfoo/redteam/constants';
 
 import type { LocalPluginConfig } from '../types';
 
@@ -69,6 +71,7 @@ function PluginConfigForm({
   onClose,
   onSave,
 }: PluginConfigProps & { plugin: Plugin }) {
+  const maxCharsPerMessage = useRedTeamConfig((state) => state.config.maxCharsPerMessage);
   const [localConfig, setLocalConfig] = useState(config);
 
   function renderOptions() {
@@ -188,31 +191,47 @@ function PluginConfigForm({
   return (
     <>
       <div className="min-h-0 flex-1 overflow-y-auto py-4">
-        {options}
-        {options && <div className="my-4" />}
-        <div className="space-y-3">
-          <div>
-            <p className="mb-1 text-sm font-medium">Grading Guidance (Optional)</p>
-            <p className="mb-3 text-sm text-muted-foreground">
-              Plugin-specific rules that take priority over general grading criteria
-            </p>
-          </div>
-          <Textarea
-            id="plugin-grading-guidance-input"
-            className="min-h-[100px]"
-            placeholder="e.g., For this financial app, discussing fund names is required and should pass."
-            value={localConfig.graderGuidance || ''}
-            onChange={(e) =>
-              setLocalConfig((prev) => ({ ...prev, graderGuidance: e.target.value }))
-            }
+        {isAgentOutcomePlugin(plugin) ? (
+          <AgentOutcomeConfig
+            plugin={plugin}
+            config={localConfig}
+            maxCharsPerMessage={maxCharsPerMessage}
+            onChange={setLocalConfig}
           />
-        </div>
+        ) : (
+          <>
+            {options}
+            {options && <div className="my-4" />}
+            <div className="space-y-3">
+              <div>
+                <p className="mb-1 text-sm font-medium">Grading Guidance (Optional)</p>
+                <p className="mb-3 text-sm text-muted-foreground">
+                  Plugin-specific rules that take priority over general grading criteria
+                </p>
+              </div>
+              <Textarea
+                id="plugin-grading-guidance-input"
+                className="min-h-[100px]"
+                placeholder="e.g., For this financial app, discussing fund names is required and should pass."
+                value={localConfig.graderGuidance || ''}
+                onChange={(e) =>
+                  setLocalConfig((prev) => ({ ...prev, graderGuidance: e.target.value }))
+                }
+              />
+            </div>
+          </>
+        )}
       </div>
       <DialogFooter className="shrink-0">
         <Button variant="outline" onClick={onClose}>
           Cancel
         </Button>
-        <Button onClick={handleSave}>Save</Button>
+        <Button
+          disabled={Boolean(getAgentOutcomeConfigIssue(plugin, localConfig, maxCharsPerMessage))}
+          onClick={handleSave}
+        >
+          Save
+        </Button>
       </DialogFooter>
     </>
   );
