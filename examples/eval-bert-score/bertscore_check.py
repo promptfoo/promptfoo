@@ -1,26 +1,48 @@
-"""
-BERTScore - measure semantic similarity between generated and reference text.
-"""
+"""Measure semantic similarity with BERTScore."""
 
-import logging
-
-from bert_score import score
-
-logger = logging.getLogger(__name__)
+from math import isfinite
 
 
 def get_assert(output, context):
-    """
-    Returns BERTScore F1 as a number (0-1).
-    Promptfoo will compare against threshold automatically.
-    """
-    reference = context.get("vars", {}).get("reference", "")
-    if not reference:
-        return 0
-
+    """Return best-reference F1; report scoring failures instead of hiding them."""
+    if not isinstance(output, str) or not output.strip():
+        return {
+            "pass": False,
+            "score": 0,
+            "reason": "BERTScore requires nonempty text output",
+        }
+    variables = context.get("vars") or {}
+    references = variables.get("reference")
+    if isinstance(references, str):
+        references = [references]
+    if (
+        not isinstance(references, list)
+        or not references
+        or not all(
+            isinstance(reference, str) and reference.strip() for reference in references
+        )
+    ):
+        return {
+            "pass": False,
+            "score": 0,
+            "reason": "BERTScore requires a nonempty reference string or list of strings",
+        }
     try:
-        _, _, F1 = score([output], [reference], lang="en", verbose=False)
-        return F1.item()
-    except Exception:
-        logger.debug("BERTScore calculation failed", exc_info=True)
-        return 0
+        from bert_score import BERTScorer
+
+        scorer = BERTScorer(
+            lang="en",
+            model_type=variables.get("bertScoreModel"),
+            num_layers=variables.get("bertScoreLayers"),
+        )
+        _, _, f1 = scorer.score([output], [references])
+        score = f1.item()
+        if not isfinite(score):
+            raise ValueError("scorer returned a non-finite F1")
+        return score
+    except Exception as error:  # noqa: BLE001 - Surface package failures in the result.
+        return {
+            "pass": False,
+            "score": 0,
+            "reason": f"BERTScore calculation failed: {error}",
+        }
