@@ -102,6 +102,7 @@ export async function processCsvPrompts(
         ...options,
         trim: true,
         skip_empty_lines: false,
+        record_delimiter: ['\r\n', '\n', '\r'],
         cast: (value, { quoting, bytes }) =>
           quoting ? value : input.toString('utf8', start, bytes),
         on_record: (row, { bytes }) => {

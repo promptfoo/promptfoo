@@ -147,3 +147,8 @@ it('keeps Unicode indentation and ignores blank rows around a padded quoted fiel
   const rows = await csv('\uFEFF\u00a0\n\u00a0"café"\n\u2002日本語');
   expect(rows.map((row) => row.raw)).toEqual(['café', '\u2002日本語']);
 });
+
+it('excludes mixed line endings from plain prompts while keeping quoted newlines', async () => {
+  const rows = await csv('prompt\n"A,\r\nB"\r\n  x  \r\n');
+  expect(rows.map((row) => row.raw)).toEqual(['A,\r\nB', '  x  ']);
+});
