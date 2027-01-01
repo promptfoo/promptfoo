@@ -35,14 +35,58 @@ it('distinguishes authored nested files and remote data with the same path', asy
   for (const remote of [true, false]) {
     const [result] = await runEval({
       ...options,
-      prompt: toPrompt('{{ doc._conversation.file }}'),
+      prompt: toPrompt('{{ doc.details.file }}'),
       test: {
-        vars: { doc: { _conversation: { file: input } } },
+        vars: { doc: { details: { file: input } } },
         metadata: { __promptfoo: { remote } },
       },
     });
     expect(result.response?.output).toBe(remote ? input : 'fixture body');
   }
+});
+
+it('preserves Buffer values and isolates JavaScript beforeEach mutations', async () => {
+  const hook = path.join(dir, 'buffer.cjs');
+  writeFileSync(
+    hook,
+    `exports.beforeEach = ({test}) => {
+    const buf = test.vars.input;
+    test.vars.input = buf.toString('base64');
+    buf[0] = 0;
+    return {test};
+  }`,
+  );
+  const input = Buffer.from('Ada');
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{input}}')],
+    extensions: ['file://' + hook + ':beforeEach'],
+    tests: [{ vars: { input } }],
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results[0].response?.output).toBe('QWRh');
+  expect(input.toString()).toBe('Ada');
+});
+
+it('keeps nested conversation values opaque when transformed to paths', async () => {
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{context.path}}')],
+    tests: [
+      {
+        vars: { history: { _conversation: [{ content: input }] } },
+        options: { transformVars: '({context:{path:vars.history._conversation[0].content}})' },
+      },
+      {
+        vars: { history: { _conversation: [{ content: JSON.stringify({ path: input }) }] } },
+        options: {
+          transformVars: '({context: JSON.parse(vars.history._conversation[0].content)})',
+        },
+      },
+    ],
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results.map((r) => r.response?.output)).toEqual([input, input]);
 });
 
 it('keeps a register literal through a root alias created by a hook', async () => {
@@ -394,7 +438,17 @@ it('substitutes a structured red-team placeholder once across strategy renders',
 
 it('fills both remote columns once without running expressions from their values', async () => {
   const metadata = { __promptfoo: { remote: true } };
-  for (const query of ['question', 'question {{context}} $&']) {
+  const messages = (system: string, user: string) => [
+    { role: 'system', content: system },
+    { role: 'user', content: user },
+  ];
+  for (const query of ['question', 'ask "me"\n{{context}} $&']) {
+    const [chat] = await runEval({
+      ...options,
+      prompt: { ...toPrompt('chat'), function: async () => messages('{{context}}', '{{query}}') },
+      test: { vars: { query, context: 'background' }, metadata },
+    });
+    expect(JSON.parse(String(chat.response?.output))).toEqual(messages('background', query));
     const [result] = await runEval({
       ...options,
       prompt: { ...toPrompt('source'), function: async () => '{{context}}: {{query}}' },
@@ -681,6 +735,21 @@ it('keeps local file defaults and scenario overrides separate from remote data',
     'fixture body|local',
     'fixture body|' + input,
   ]);
+});
+
+it('does not authorize paths decoded by a transform from a flat text cell', async () => {
+  writeFileSync(path.join(dir, 'payload.txt'), JSON.stringify({ path: input }));
+  writeFileSync(path.join(dir, 'payload.yaml'), '- raw: file://payload.txt');
+  const tests = await readTests({ path: 'payload.yaml' }, dir);
+  const config = sanitizeConfigForOutput({ tests }, { shouldStripMetadata: true });
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{context.path}}')],
+    defaultTest: { options: { transformVars: '({context: JSON.parse(vars.raw)})' } },
+    tests: [...tests, ...JSON.parse(JSON.stringify(config.tests))],
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results.map((row) => row.response?.output)).toEqual([input, input]);
 });
 
 it('reads flat YAML cells once without following paths inside decoded JSON', async () => {

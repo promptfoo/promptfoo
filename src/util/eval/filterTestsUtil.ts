@@ -58,6 +58,17 @@ function matchConfiguredSource(
   // template, package or file reference in testCase. Match the whole row.
   const hasSource = containsFileReference(saved) || Object.values(saved).some(isVariableSource);
   const strategy = result.testCase?.metadata?.strategyId || 'none';
+  const runtime = extractRuntimeVars(result.vars);
+  const origin = result.testCase?.metadata?.__promptfoo;
+  const savedTransform =
+    runtime ||
+    extractRuntimeVars(result.testCase?.vars) ||
+    origin?.remote ||
+    origin?.hasTextFileInputs ||
+    origin?.literalVars?.length ||
+    origin?.varsFileKeys?.length
+      ? undefined
+      : result.testCase?.options?.transformVars;
   const matches: TestCase[] = [];
   for (const test of tests) {
     if ((test.metadata?.strategyId ?? defaults?.metadata?.strategyId ?? 'none') !== strategy) {
@@ -80,9 +91,23 @@ function matchConfiguredSource(
     }
     const row = {
       ...test,
-      vars: { ...test.vars, ...choices, ...extractRuntimeVars(result.vars) },
+      vars: { ...test.vars, ...choices, ...runtime },
     };
-    if (resultIsForTestCase({ ...result, vars: saved }, mergeDefaultVars(row, defaults))) {
+    const configured = mergeDefaultVars(row, defaults);
+    // The stored test case is post-transform. For an unchanged additive transform
+    // compare every configured input, discarding all report-only output fields.
+    // The evaluator runs only the current transform, once, on the current inputs.
+    const transform = test.options?.transformVars || defaults?.options?.transformVars;
+    const matchInputs =
+      !expanded && typeof transform === 'string' && transform && transform === savedTransform;
+    const inputs = matchInputs
+      ? Object.fromEntries(
+          Object.entries(saved).filter(([name]) =>
+            Object.prototype.hasOwnProperty.call(configured.vars ?? {}, name),
+          ),
+        )
+      : saved;
+    if (resultIsForTestCase({ ...result, vars: inputs }, configured)) {
       // This is already an atomic choice. A filename can itself contain glob syntax.
       if (expanded) {
         row.options = { ...test.options, disableVarExpansion: true };
@@ -315,6 +340,7 @@ export async function filterTestsByResults(
 
     // Extract test case, filtering runtime vars and omitting provider (security)
     const vars = filterRuntimeVars(result.testCase.vars) || {};
+    const options = result.testCase.options;
     const extractedTest: TestCase = {
       description: result.testCase.description,
       vars,
@@ -323,7 +349,11 @@ export async function filterTestsByResults(
         ...result.testCase.metadata,
         __promptfoo: { ...result.testCase.metadata?.__promptfoo, literalVars: Object.keys(vars) },
       },
-      options: result.testCase.options,
+      // A saved transform already ran. Drop it, using the identity transform
+      // only if needed to prevent a default from transforming the result again.
+      options: options?.transformVars
+        ? { ...options, transformVars: defaults?.options?.transformVars ? 'vars' : undefined }
+        : options,
       // Intentionally omit: provider (security - may contain stale credentials)
     };
     extractedTests.push(extractedTest);

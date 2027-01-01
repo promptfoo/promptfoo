@@ -318,15 +318,24 @@ async function readLocalStandaloneTestsFile(
     const rawContent = loadYaml(await fsPromises.readFile(resolvedVarsPath, 'utf-8'));
     const rows = maybeLoadConfigFromExternalFile(rawContent) as unknown as CsvRow[];
     const tests = csvRowsToTestCases(rows);
-    // Flat YAML cells have already been decoded here. A structured result can
-    // contain file URLs from the data, which must not trigger a second read.
+    // File cells have already been decoded. Text retains its normal template
+    // behavior, but a transform decoding it must not authorize a second read.
     for (const [index, test] of tests.entries()) {
       const raw = Array.isArray(rawContent) ? rawContent[index] : rawContent;
-      const loaded = Object.entries(rows[index]).flatMap(([key, value]) => {
+      const loaded: string[] = [];
+      let hasTextFileInputs = false;
+      for (const [key, value] of Object.entries(rows[index])) {
         const source = typeof raw === 'string' ? raw : raw?.[key];
-        return isDecodedCell(source, value) ? [key.trim()] : [];
-      });
-      markLoadedVars(test, loaded);
+        if (!containsFileReference(source)) {
+          continue;
+        }
+        if (isStructuredCell(source, value)) {
+          loaded.push(key.trim());
+        } else {
+          hasTextFileInputs = true;
+        }
+      }
+      markLoadedVars(test, loaded, hasTextFileInputs);
     }
     return tests;
   }
@@ -536,24 +545,20 @@ function parseYamlTestCases(fileContent: string): TestCase[] {
   return testCases.map(withDefaultDescription);
 }
 
-function isDecodedCell(source: unknown, value: unknown): boolean {
-  if (!isFileContainer(value)) {
-    return false;
-  }
-  // Text alternatives retain their regular scalar template behavior.
-  if (
-    Array.isArray(source) &&
-    Array.isArray(value) &&
-    value.every((item) => typeof item === 'string')
-  ) {
-    return false;
-  }
-  // A file can contain its own relative URL. Its source still identifies it as data.
-  return containsFileReference(source);
+function isStructuredCell(source: unknown, value: unknown): boolean {
+  // A list of text alternatives behaves like its individual scalar cells.
+  return (
+    isFileContainer(value) &&
+    !(
+      Array.isArray(source) &&
+      Array.isArray(value) &&
+      value.every((item) => typeof item === 'string')
+    )
+  );
 }
 
-function markLoadedVars(test: TestCase, keys: string[]) {
-  if (!keys.length) {
+function markLoadedVars(test: TestCase, keys: string[], hasTextFileInputs = false) {
+  if (!keys.length && !hasTextFileInputs) {
     return;
   }
   const templates: string[] = [];
@@ -572,7 +577,8 @@ function markLoadedVars(test: TestCase, keys: string[]) {
     ...test.metadata,
     __promptfoo: {
       ...test.metadata?.__promptfoo,
-      varsFileKeys: keys,
+      ...(keys.length && { varsFileKeys: keys }),
+      ...(hasTextFileInputs && { hasTextFileInputs }),
       ...(templates.length && { varsFileTemplates: templates }),
     },
   };

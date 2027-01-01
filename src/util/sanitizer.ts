@@ -865,15 +865,17 @@ export function projectOperationalMetadata(
       }
     }
   }
-  if (!origin && !literalVars && !varsFileKeys && !agentOutcome) {
+  const hasTextFileInputs = Boolean(retainedVars && internal?.hasTextFileInputs === true);
+  if (!origin && !literalVars && !varsFileKeys && !hasTextFileInputs && !agentOutcome) {
     return undefined;
   }
   return {
-    ...((origin || literalVars || varsFileKeys) && {
+    ...((origin || literalVars || varsFileKeys || hasTextFileInputs) && {
       __promptfoo: {
         ...origin,
         ...(literalVars && { literalVars }),
         ...(varsFileKeys && { varsFileKeys }),
+        ...(hasTextFileInputs && { hasTextFileInputs }),
         ...(templates.length && { varsFileTemplates: templates }),
       },
     }),

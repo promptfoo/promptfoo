@@ -389,6 +389,35 @@ it.each(['Hi {{name}}', 'package:@fixture/vars:getVariable'])(
   },
 );
 
+it('replays additive file transforms only from matching configured inputs', async () => {
+  const options = { transformVars: '({doc: "file://report.txt"})' };
+  const current = { vars: { name: 'Ada' }, options };
+  const vars = { ...current.vars, doc: 'file://untrusted.txt' };
+  const failing = resultsFile([{ success: false, vars, testCase: { vars, options } }]);
+  expect(await filterTests({ ...suite, tests: [current] }, { failing })).toEqual([current]);
+  expect(
+    await filterTests(
+      { ...suite, defaultTest: { options }, tests: [{ vars: current.vars }] },
+      { failing },
+    ),
+  ).toEqual([{ vars: current.vars }]);
+
+  for (const test of [
+    { ...current, vars: { name: 'Grace' } },
+    { ...current, options: { transformVars: '({doc: "file://other.txt"})' } },
+  ]) {
+    const [saved] = await filterTests({ ...suite, tests: [test] }, { failing });
+    expect(saved.metadata?.__promptfoo?.literalVars).toEqual(['name', 'doc']);
+    expect(saved.options?.transformVars).toBeUndefined();
+  }
+  const [unmatched] = await filterTests(
+    { ...suite, defaultTest: { options: { transformVars: 'JSON.parse(vars.name)' } } },
+    { failing },
+  );
+  expect(unmatched.options?.transformVars).toBe('vars');
+  expect(unmatched.vars).toEqual(vars);
+});
+
 it('keeps different configured files whose rendered text happens to match', async () => {
   const tests = ['file://one.txt', 'file://two.txt'].map((doc) => ({ vars: { doc } }));
   const failing = resultsFile(
