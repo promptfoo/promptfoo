@@ -811,6 +811,74 @@ describe('evaluator execution control', () => {
     },
   );
 
+  it.each(['afterEach', 'progress'] as const)(
+    'keeps one row per test when the suite deadline interrupts concurrent work during %s',
+    async (phase) => {
+      useEvaluationTimers();
+      const releaseHook = createDeferred<void>();
+      const provider = {
+        id: () => 'slow-provider',
+        callApi: vi.fn<ApiProvider['callApi']>(
+          (_prompt, _context, options) =>
+            new Promise((_resolve, reject) => {
+              options?.abortSignal?.addEventListener('abort', () => reject(new Error('stopped')), {
+                once: true,
+              });
+            }),
+        ),
+      };
+      const snapshots: number[][] = [];
+      vi.spyOn(esm, 'importModule').mockResolvedValue({
+        afterEach: async ({ result }: { result: EvaluateResult }) => {
+          if (phase === 'afterEach' && result.testIdx === 1) {
+            // This extension will only finish after the suite has returned.
+            await releaseHook.promise;
+          }
+        },
+        afterAll: ({ results }: { results: EvaluateResult[] }) => {
+          snapshots.push(results.map((row) => row.testIdx).sort());
+        },
+      });
+      const progressCallback = vi.fn((_done: number, _total: number, index: number) => {
+        if (phase === 'progress' && index === 0) {
+          throw new Error('progress failed after persistence');
+        }
+      });
+      const record = new Eval({});
+      const pending = evaluate(
+        {
+          ...singleStep(provider),
+          tests: [{}, {}, {}],
+          extensions: ['file://extension.js:afterEach', 'file://extension.js:afterAll'],
+        },
+        record,
+        { maxConcurrency: 2, maxEvalTimeMs: 100, progressCallback },
+      );
+      await vi.advanceTimersByTimeAsync(99);
+      expect(provider.callApi).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      try {
+        await pending;
+      } finally {
+        releaseHook.resolve();
+      }
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(provider.callApi).toHaveBeenCalledTimes(2);
+      expect(snapshots).toEqual([[0, 1, 2]]);
+      const summary = await record.toEvaluateSummary();
+      expect(summary.results.map((row) => row.testIdx).sort()).toEqual([0, 1, 2]);
+      expect(summary.results.every((row) => row.failureReason === ResultFailureReason.ERROR)).toBe(
+        true,
+      );
+      expect(summary.results.find((row) => row.testIdx === 2)?.error).toBe(
+        'Evaluation exceeded max duration of 100ms',
+      );
+      expect(summary.stats.errors).toBe(3);
+      expect(record.prompts[0].metrics?.testErrorCount).toBe(3);
+    },
+  );
+
   it('appends resumed results to an existing JSONL output file', async () => {
     const dir = createTempDir();
     onTestFinished(() => removeTempDir(dir));

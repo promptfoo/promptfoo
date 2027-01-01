@@ -1988,6 +1988,11 @@ interface GroupedRows {
 interface EvalProcessingContext {
   assertionTypes: Set<string>;
   concurrency: number;
+  deadline?: {
+    finalizing: boolean;
+    pendingWrites: Set<Promise<void>>;
+    processedIndices: Set<number>;
+  };
   deferredGradingAbortSignal?: AbortSignal;
   derivedMetrics: PreparedDerivedMetrics;
   metaTicketRevisions?: MetaTicketRevisions;
@@ -2585,6 +2590,15 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     return rows;
   }
 
+  private async trackPendingWrite(pendingWrites: Set<Promise<void>>, pending: Promise<void>) {
+    pendingWrites.add(pending);
+    try {
+      await pending;
+    } finally {
+      pendingWrites.delete(pending);
+    }
+  }
+
   private async processEvalRows(
     evalStep: RunEvalOptions,
     index: number,
@@ -2593,15 +2607,14 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     context: EvalProcessingContext,
   ) {
     for (const row of rows) {
-      if (shouldSkipStaleRows?.()) {
+      if (context.deadline?.finalizing || shouldSkipStaleRows?.()) {
         return;
       }
 
-      // NOTE: trackCompletedRow runs before afterEach hooks intentionally. It only
-      // reads success/failureReason/tokenUsage — not namedScores or metadata — so
-      // the hook's mutations don't need to be applied first. If future changes add
-      // namedScores tracking here, move afterEach above this call.
-      this.trackCompletedRow(evalStep, row, context);
+      // With a suite deadline, defer accounting until the row can still be saved.
+      if (!context.deadline) {
+        this.trackCompletedRow(evalStep, row, context);
+      }
 
       // Apply afterEach hook mutations before persisting. Pass a shallow copy
       // so in-place mutations don't corrupt the row on hook failure.
@@ -2650,7 +2663,20 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       const proposed =
         context.metaTicketRevisions &&
         (await context.metaTicketRevisions.decide(index, evalStep, row, rows.length === 1));
-      await this.persistEvalRow(row);
+      // Another worker may have stopped the queue while this row was in a hook.
+      // Once deadline finalization starts, the timeout placeholder owns this index.
+      if (context.deadline?.finalizing) {
+        return;
+      }
+      if (context.deadline) {
+        this.trackCompletedRow(evalStep, row, context);
+        // persistEvalRow handles store failures. A later writer or progress error
+        // must not make an accounted row eligible for backfill.
+        context.deadline.processedIndices.add(index);
+        await this.trackPendingWrite(context.deadline.pendingWrites, this.persistEvalRow(row));
+      } else {
+        await this.persistEvalRow(row);
+      }
       context.numComplete++;
       if (proposed && !this.store.hasResultPersistenceFailure(row)) {
         context.runEvalOptionsLength++;
@@ -2824,8 +2850,18 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       evalStep.test.assert?.some((assertion) => assertion.type === 'select-best')
     );
     retainTimedOutWork(timeoutResult, completedWork, preservePayload);
+    if (context.deadline?.finalizing) {
+      return;
+    }
     this.trackFinalJsonlResult(timeoutResult);
-    await this.store.appendResult(timeoutResult);
+    const pending = this.store.appendResult(timeoutResult);
+    if (context.deadline) {
+      // Direct appends can reject before storing anything. Only claim a successful write.
+      await this.trackPendingWrite(context.deadline.pendingWrites, pending);
+      context.deadline.processedIndices.add(index);
+    } else {
+      await pending;
+    }
     this.trackRowStats(timeoutResult);
 
     const { metrics } = context.prompts[evalStep.promptIdx];
@@ -2938,6 +2974,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       }
 
       if (isEvalTimedOut()) {
+        // forEachOfLimit can reject before its other workers have settled. Wait only
+        // for rows already publishing, never for an unfinished provider or extension.
+        if (processingContext.deadline) {
+          processingContext.deadline.finalizing = true;
+          await Promise.allSettled(processingContext.deadline.pendingWrites);
+        }
         logger.warn(`Evaluation stopped after reaching max duration (${maxEvalTimeMs}ms)`);
       } else if (!processingContext.targetUnavailable) {
         return this.saveInterruptedEval({
@@ -4163,6 +4205,10 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     const processingContext: EvalProcessingContext = {
       assertionTypes,
       concurrency,
+      deadline:
+        maxEvalTimeMs > 0
+          ? { finalizing: false, pendingWrites: new Set(), processedIndices }
+          : undefined,
       deferredGradingAbortSignal,
       derivedMetrics,
       metaTicketRevisions: revisions.enabled ? revisions : undefined,

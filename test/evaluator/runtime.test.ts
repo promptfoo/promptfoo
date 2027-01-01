@@ -659,6 +659,37 @@ it('persists per-call timeout rows without streaming them', async () => {
   expect(writer.close).toHaveBeenCalledOnce();
 });
 
+it('backfills a per-call timeout if its storage write fails at the suite deadline', async () => {
+  vi.useFakeTimers();
+  const { evaluation, store, runtime } = memory([], false);
+  const append = vi.spyOn(store, 'appendResult').mockImplementationOnce(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    throw new Error('first write failed');
+  });
+  target.callApi.mockImplementationOnce(
+    (_prompt, _ctx, options) =>
+      new Promise((_resolve, reject) => {
+        options?.abortSignal?.addEventListener('abort', () => reject(options.abortSignal?.reason), {
+          once: true,
+        });
+      }),
+  );
+
+  const pending = evaluate(
+    singleStep(),
+    evaluation,
+    { timeoutMs: 10, maxEvalTimeMs: 100 },
+    runtime,
+  );
+  await vi.advanceTimersByTimeAsync(110);
+  await pending;
+
+  expect(append).toHaveBeenCalledTimes(2);
+  expect(evaluation.results).toMatchObject([
+    { testIdx: 0, error: 'Evaluation exceeded max duration of 100ms' },
+  ]);
+});
+
 it('does not inherit Node suite resolution when an explicit runtime omits it', async () => {
   const resolver = vi
     .spyOn(nodeEvaluatorRuntime, 'resolveRuntimeTestSuite')
