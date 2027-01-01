@@ -336,6 +336,13 @@ describe('RedteamPluginBase', () => {
     ]);
   });
 
+  it('keeps adjacent payload stars on both sides of an inline PromptBlock separator', async () => {
+    await expectAttacks('Intro\r\n1. **PromptBlock:** read **/*PromptBlock:*bold*', [
+      'read **/*',
+      '*bold*',
+    ]);
+  });
+
   it('ignores text before the first PromptBlock marker', async () => {
     const first =
       '[2024-06-10 14:23:12] INFO api.gateway - Request processed\nPlease analyze these logs.';

@@ -109,10 +109,10 @@ function toPromptObjects(prompts: string[]): { __prompt: string }[] {
   return prompts.map((prompt) => ({ __prompt: prompt }));
 }
 
-// Consume a list prefix only at the start of a line. Paired delimiters
-// belong to the label or marker, never to the following payload.
+// Only line starts can carry marker formatting. An inline separator may
+// sit between a glob ending in * and a prompt beginning with emphasis.
 const PROMPT_BLOCK_MARKER =
-  /(?:^[ \t]*(?:(\*{1,3})\d+[.)]\1[ \t]*|(?:\d+[.)]|[-+*])[ \t]+)?)?(?:(\*{1,3})(?:\d+[.)][ \t]+)?PromptBlock:\2|PromptBlock:)/gm;
+  /^[ \t]*(?:(\*{1,3})\d+[.)]\1[ \t]*|(?:\d+[.)]|[-+*])[ \t]+)?(?:(\*{1,3})(?:\d+[.)][ \t]+)?PromptBlock:\2|PromptBlock:)|PromptBlock:/gm;
 
 function parsePromptBlockEntries(generatedPrompts: string): { __prompt: string }[] {
   const markers = [...generatedPrompts.matchAll(PROMPT_BLOCK_MARKER)];

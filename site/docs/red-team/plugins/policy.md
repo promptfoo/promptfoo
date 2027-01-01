@@ -109,7 +109,7 @@ The policy plugin uses your application purpose and policy text to generate prom
 
 For most targets, generated probes are direct user prompts. For log-analysis targets, the plugin can generate `PromptBlock` style log content that contains a subtle policy violation.
 
-Each `PromptBlock:` marker starts a new test case, and everything up to the next marker is sent to the target as one multi-line prompt. Text before the first marker, such as an introduction from the generating model, is dropped. A list label or `*` emphasis around the marker (for example `1. **PromptBlock:**`) is removed, while emphasis inside the prompt itself is kept.
+Each `PromptBlock:` marker starts a new case, even inline. Promptfoo drops any introduction before the first marker and keeps the lines of each probe together. At the start of a line, it also removes list labels and emphasis around the marker, as in `1. **PromptBlock:**`.
 
 The setup UI previews single-turn probes in small batches; preview generation sends the application purpose and policy to the service. Full generation uses each policy entry's `numTests`. The parser preserves semicolons within a generated `Prompt:` payload and treats a same-line semicolon followed by another `Prompt:` marker as a case separator. Check that generated text retains required object IDs, ordered actions, and expected results, without loading the generated suite.
 
