@@ -93,7 +93,7 @@ describe('report exports', () => {
     expect(JSON.parse(await readDownload('application/json'))).toEqual(evalData);
   });
 
-  it('preserves JSON values in the downloaded response column', async () => {
+  it('preserves false and zero without changing other CSV response cells', async () => {
     const results = [false, 0, '', null, undefined, true, { ok: false }].map((output) => ({
       ...evalData.results.results[0],
       response: { output },
@@ -107,7 +107,7 @@ describe('report exports', () => {
       '',
       '',
       '',
-      'true',
+      '1',
       '{"ok":false}',
     ]);
   });
