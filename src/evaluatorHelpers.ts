@@ -305,7 +305,11 @@ function watchInputVars(
   const restore: Array<() => void> = [];
   for (const key of keys) {
     const original = Object.getOwnPropertyDescriptor(vars, key);
-    if (!original?.configurable || !original.writable) {
+    if (!original) {
+      // A transform can delete a variable without removing its literal marker.
+      continue;
+    }
+    if (!original.configurable || !original.writable) {
       scope.unusedInputs = false;
       continue;
     }

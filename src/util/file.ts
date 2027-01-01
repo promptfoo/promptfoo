@@ -207,11 +207,13 @@ export function getNunjucksEngineForFilePath(): nunjucks.Environment {
 }
 
 /** Decode external data consistently for literal paths and glob matches. */
-function parseExternalFileContents(contents: string, filePath: string) {
+function parseExternalFileContents(contents: string, filePath: string, onDecode?: () => void) {
   if (filePath.endsWith('.json')) {
+    onDecode?.();
     return JSON.parse(contents.replace(/^\uFEFF/, ''));
   }
   if (filePath.endsWith('.yaml') || filePath.endsWith('.yml')) {
+    onDecode?.();
     return loadYaml(contents);
   }
   if (filePath.endsWith('.csv')) {
@@ -256,6 +258,8 @@ function readExternalGlob(basePath: string, resolvedPath: string): unknown[] {
 interface ExternalFileLoadOptions {
   /** The caller already rendered the path; do not evaluate templates introduced by its values. */
   skipPathRendering?: boolean;
+  /** Record original references decoded as JSON or YAML, including string scalars. */
+  decodedSources?: Set<string>;
 }
 
 /**
@@ -340,7 +344,9 @@ export function maybeLoadFromExternalFile(
     throw new Error(`Failed to read file ${resolvedPath}: ${error}`);
   }
   try {
-    return parseExternalFileContents(contents, resolvedPath);
+    return parseExternalFileContents(contents, resolvedPath, () =>
+      options?.decodedSources?.add(filePath),
+    );
   } catch (error) {
     if (resolvedPath.endsWith('.json')) {
       throw new Error(`Failed to parse JSON file ${resolvedPath}: ${error}`);
@@ -375,19 +381,23 @@ export function getResolvedRelativePath(filePath: string, isCloudConfig?: boolea
  *
  * @param config - The configuration object to process
  * @param context - Optional context to control file loading behavior
- * @param basePath - Optional file resolution scope; inherits the caller scope when omitted
+ * @param basePath - Optional file resolution scope inherited from the caller when omitted
+ * @param options - Controls path rendering and records decoded references when requested.
  * @returns The configuration with external file references resolved
  */
 export function maybeLoadConfigFromExternalFile(
   config: any,
   context?: 'assertion' | 'general' | 'vars',
   basePath?: string,
+  options?: ExternalFileLoadOptions,
 ): any {
   if (basePath !== undefined) {
-    return cliState.withBasePath(basePath, () => maybeLoadConfigFromExternalFile(config, context));
+    return cliState.withBasePath(basePath, () =>
+      maybeLoadConfigFromExternalFile(config, context, undefined, options),
+    );
   }
   if (Array.isArray(config)) {
-    return config.map((item) => maybeLoadConfigFromExternalFile(item, context));
+    return config.map((item) => maybeLoadConfigFromExternalFile(item, context, undefined, options));
   }
   if (typeof config === 'object' && config !== null) {
     const result: Record<string, any> = {};
@@ -406,7 +416,7 @@ export function maybeLoadConfigFromExternalFile(
 
       const childContext = isAssertionValue ? 'assertion' : isVarsField ? 'vars' : context;
       const value = processConfigField(config, key, config[key], (child) =>
-        maybeLoadConfigFromExternalFile(child, childContext),
+        maybeLoadConfigFromExternalFile(child, childContext, undefined, options),
       );
 
       if (key === '__proto__') {
@@ -422,7 +432,7 @@ export function maybeLoadConfigFromExternalFile(
     }
     return result;
   }
-  return maybeLoadFromExternalFile(config, context);
+  return maybeLoadFromExternalFile(config, context, options);
 }
 
 /**
