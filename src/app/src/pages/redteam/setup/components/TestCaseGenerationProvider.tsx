@@ -90,7 +90,7 @@ function getHistory(
     const response = targetResponses[i];
     if (testCase) {
       history.push({ role: 'user', content: testCase.prompt });
-      if (response?.output) {
+      if (response?.output != null) {
         history.push({ role: 'assistant', content: response.output });
       }
     }
@@ -333,10 +333,11 @@ export const TestCaseGenerationProvider: React.FC<{
           return;
         }
 
+        const output = providerResponse?.output ?? null;
         setTargetResponses((prev) => [
           ...prev,
           {
-            output: providerResponse?.output ?? null,
+            output: output === null || typeof output === 'string' ? output : JSON.stringify(output),
             error: providerResponse?.error ?? null,
           },
         ]);
