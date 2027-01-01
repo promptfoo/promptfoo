@@ -35,6 +35,8 @@ describe('a file script as the expected value', () => {
   it.each([
     ['file://group:one/../checks.mjs:test:grade', '() => false'],
     ['file://checks.mjs:length', '() => false'],
+    ['file://checks.mjs:length', '{ length: null }'],
+    ['file://checks.mjs:length', '{ length: {} }'],
     ['file://checks.mjs:toString', '() => false'],
     ['file://checks.mjs:caller', '() => false'],
     ['javascript:file://checks.mjs:metrics', '{ metrics: { metrics: () => true } }'],

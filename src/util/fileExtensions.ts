@@ -5,5 +5,4 @@ export {
   isJavascriptFile,
   isVideoFile,
   JAVASCRIPT_EXTENSIONS,
-  splitAssertionReference,
 } from '../validation/fileExtensions';

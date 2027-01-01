@@ -1,8 +1,8 @@
 // Helpers for parsing CSV eval files, shared by frontend and backend. Cannot import native modules.
 import logger from './logger';
 import { BaseAssertionTypesSchema } from './types/index';
-import { isJavascriptFile, splitAssertionReference } from './util/fileExtensions';
 import invariant from './util/invariant';
+import { isJavascriptFile, splitAssertionReference } from './validation/fileExtensions';
 import { parseCommaSeparatedValues } from './validation/parseCommaSeparatedValues';
 
 import type { Assertion, AssertionType, BaseAssertionTypes, CsvRow, TestCase } from './types/index';
@@ -43,9 +43,10 @@ function parseFiniteNumber(value: string | undefined): number | undefined {
 export function assertionFromString(expected: string): Assertion {
   if (expected.startsWith('file://')) {
     const { filePath } = splitAssertionReference(expected);
-    if (!filePath.endsWith('.py')) {
-      return { type: isJavascriptFile(filePath) ? 'javascript' : 'equals', value: expected };
+    if (filePath.endsWith('.py')) {
+      return { type: 'python', value: expected };
     }
+    return { type: isJavascriptFile(filePath) ? 'javascript' : 'equals', value: expected };
   }
 
   // Legacy JavaScript aliases. The regular assertion parser handles javascript:.
@@ -57,9 +58,6 @@ export function assertionFromString(expected: string): Assertion {
       type: 'llm-rubric',
       value: expected.slice(expected.startsWith('grade:') ? 6 : 11),
     };
-  }
-  if (expected.startsWith('file://') && (expected.endsWith('.py') || expected.includes('.py:'))) {
-    return { type: 'python', value: expected };
   }
 
   const regexMatch = expected.match(getAssertionRegex());
