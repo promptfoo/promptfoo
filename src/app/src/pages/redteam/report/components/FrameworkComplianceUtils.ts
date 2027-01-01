@@ -125,11 +125,19 @@ export function getCategoryLabel(framework: string, categoryId: string) {
   return `${number}. ${label}`;
 }
 
+export function requiresFullCoverage(framework: string) {
+  return framework === 'aiuc:1' || framework === 'sdaia:ai:ethics';
+}
+
 // A missing control (including one without a built-in plugin) is not a pass.
-export function getAiucCoverageGap(
+export function getFrameworkCoverageGap(
+  framework: string,
   stats: CategoryStats,
 ): 'Not tested' | 'Partial coverage' | undefined {
-  const controls = Object.values(ALIASED_PLUGIN_MAPPINGS['aiuc:1']);
+  if (!requiresFullCoverage(framework)) {
+    return;
+  }
+  const controls = Object.values(ALIASED_PLUGIN_MAPPINGS[framework]);
   const tested = (id: string) => stats[id]?.total > 0;
   if (!controls.some(({ plugins }) => plugins.some(tested))) {
     return 'Not tested';

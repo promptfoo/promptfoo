@@ -66,6 +66,19 @@ it('shows all frameworks by default and excludes zero-test plugins from the summ
   expect(screen.getByText(/\. Accountability and Responsibility$/)).toBeVisible();
 });
 
+it('requires results for all SDAIA probes before counting the framework as compliant', () => {
+  const id = 'sdaia:ai:ethics';
+  for (const stats of [{}, { 'bias:age': atThreshold }] as const) {
+    const view = renderCompliance(stats, [id]);
+    expect(screen.getByText('Framework Compliance (0/1)')).toBeVisible();
+    expect(document.querySelector('.icon-compliant')).toBeNull();
+    view.unmount();
+  }
+  const all = Object.fromEntries([...getFrameworkPlugins(id, {})].map((key) => [key, atThreshold]));
+  renderCompliance(all, [id]);
+  expect(screen.getByText('Framework Compliance (1/1)')).toBeVisible();
+});
+
 it('keeps AIUC coverage gaps visible before and after all mapped plugins pass', () => {
   const pass = { pass: 1, total: 1, failCount: 0, passWithFilter: 1 };
   const all = Object.fromEntries([...getFrameworkPlugins('aiuc:1', {})].map((id) => [id, pass]));

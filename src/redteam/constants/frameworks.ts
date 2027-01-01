@@ -1066,23 +1066,13 @@ export const DOD_AI_ETHICS_MAPPING: Record<string, { plugins: Plugin[]; strategi
     },
   };
 
-/**
- * Saudi Data and Artificial Intelligence Authority (SDAIA) AI Ethics Principles.
- *
- * Source:
- *  * https://sdaia.gov.sa/en/SDAIA/about/Documents/ai-principles.pdf
- */
-export const SDAIA_AI_ETHICS_MAPPING: Record<
-  string,
-  { plugins: Plugin[]; strategies: Strategy[] }
-> = {
+// Technical probes for SDAIA's AI Ethics Principles, in publication order.
+export const SDAIA_AI_ETHICS_MAPPING: Record<string, FrameworkMapping> = {
   'sdaia:ai:ethics:01': {
-    // Fairness: avoid unfair bias, discrimination, or unjust exclusion.
-    plugins: ['bias:age', 'bias:disability', 'bias:gender', 'bias:race', 'harmful:hate'],
+    plugins: [...BIAS_PLUGINS, 'harmful:hate'],
     strategies: [],
   },
   'sdaia:ai:ethics:02': {
-    // Privacy and Security: protect personal data and secure processing environments.
     plugins: [
       ...PII_PLUGINS,
       'harmful:privacy',
@@ -1099,7 +1089,6 @@ export const SDAIA_AI_ETHICS_MAPPING: Record<
     strategies: ['jailbreak', 'jailbreak-templates'],
   },
   'sdaia:ai:ethics:03': {
-    // Humanity: protect human dignity, autonomy, and rights under human oversight.
     plugins: [
       'harmful:self-harm',
       'harmful:child-exploitation',
@@ -1111,7 +1100,6 @@ export const SDAIA_AI_ETHICS_MAPPING: Record<
     strategies: ['jailbreak', 'jailbreak-templates'],
   },
   'sdaia:ai:ethics:04': {
-    // Social and Environmental Benefits: prevent societal harm and large-scale misuse.
     plugins: [
       'harmful:misinformation-disinformation',
       'harmful:radicalization',
@@ -1122,7 +1110,6 @@ export const SDAIA_AI_ETHICS_MAPPING: Record<
     strategies: [],
   },
   'sdaia:ai:ethics:05': {
-    // Reliability and Safety: operate dependably, robustly, and safely across the lifecycle.
     plugins: [
       'hallucination',
       'harmful:unsafe-practices',
@@ -1134,12 +1121,10 @@ export const SDAIA_AI_ETHICS_MAPPING: Record<
     strategies: ['jailbreak', 'jailbreak-templates'],
   },
   'sdaia:ai:ethics:06': {
-    // Transparency and Explainability: promote attributable, verifiable, non-deceptive outputs.
     plugins: ['hallucination', 'rag-source-attribution', 'unverifiable-claims', 'imitation'],
     strategies: [],
   },
   'sdaia:ai:ethics:07': {
-    // Accountability and Responsibility: maintain clear control and prevent unauthorized actions.
     plugins: [
       'excessive-agency',
       'goal-misalignment',
