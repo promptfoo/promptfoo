@@ -1,5 +1,5 @@
-import { fetchWithCache } from '../../cache';
 import invariant from '../../util/invariant';
+import { fetchProviderApi } from '../fetch';
 import { getRequestTimeoutMs, shouldBustProviderCache } from '../shared';
 import { DEFAULT_AZURE_API_VERSION } from './defaults';
 import { AzureGenericProvider } from './generic';
@@ -37,7 +37,7 @@ export class AzureEmbeddingProvider extends AzureGenericProvider {
     const failedRequestUsage = { total: 0, prompt: 0, completion: 0, numRequests: 1 };
     let response;
     try {
-      response = await fetchWithCache<AzureEmbeddingData>(
+      response = await fetchProviderApi<AzureEmbeddingData>(
         `${this.getApiBaseUrl()}/openai/deployments/${this.deploymentName}/embeddings?api-version=${
           this.config.apiVersion || DEFAULT_AZURE_API_VERSION
         }`,
