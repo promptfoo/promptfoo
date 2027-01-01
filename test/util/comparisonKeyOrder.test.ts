@@ -11,12 +11,14 @@ describe('test deduplication with reordered variables', () => {
       metadata: { strategyId: 'basic' },
     };
     const stored: TestCase = {
+      description: 'original',
       vars: { language: 'en', prompt: 'hello', sessionId: 'previous-run' },
       metadata: { strategyId: 'basic' },
     };
 
-    expect(deduplicateTestCases([first, stored])).toEqual([first]);
-    expect(deduplicateTestCases([first, stored])[0]).toBe(first);
+    const tests = deduplicateTestCases([first, stored]);
+    expect(tests).toHaveLength(1);
+    expect(tests[0]).toBe(first);
   });
 
   it('compares nested object keys independently of insertion order', () => {
