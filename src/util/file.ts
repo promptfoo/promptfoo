@@ -448,25 +448,21 @@ export function maybeLoadResponseFormatFromExternalFile(
     return responseFormat;
   }
 
+  // First, render variables and load the outer response_format
   const rendered = renderVarsInObject(responseFormat, vars);
-  const resolved = maybeLoadFromExternalFile(rendered);
+  const loaded = maybeLoadFromExternalFile(rendered);
 
-  if (!resolved || typeof resolved !== 'object') {
-    return resolved;
+  if (!loaded || typeof loaded !== 'object') {
+    return loaded;
   }
-
-  // An external format is authored input. Inline formats already rendered above.
-  const loaded =
-    typeof rendered === 'string' && rendered.startsWith('file://')
-      ? renderVarsInObject(resolved, vars)
-      : resolved;
 
   // For json_schema type, check if the nested schema is a file reference
   if (loaded.type === 'json_schema') {
     const nestedSchema = loaded.schema || loaded.json_schema?.schema;
 
     if (nestedSchema) {
-      const loadedSchema = maybeLoadFromExternalFile(nestedSchema);
+      // Render and load the nested schema
+      const loadedSchema = maybeLoadFromExternalFile(renderVarsInObject(nestedSchema, vars));
 
       // Return with the loaded schema in place
       if (loaded.schema !== undefined) {

@@ -1,16 +1,12 @@
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
-import {
-  maybeLoadResponseFormatFromExternalFile,
-  maybeLoadToolsFromExternalFile,
-  renderVarsInObject,
-} from '../../util/index';
+import { maybeLoadToolsFromExternalFile, renderVarsInObject } from '../../util/index';
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { hasResponsesSearchTool } from '../nativeSearch';
-import { getResponsesTextFormat } from '../openai/prepare';
+import { getResponsesTextFormat, prepareOpenAiResponseFormat } from '../openai/prepare';
 import { appendOpenAiApiPath, getOpenAiEffectiveServiceTier } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
 import { parseResponsesPrompt } from '../responses/input';
@@ -263,10 +259,7 @@ export class XAIResponsesProvider implements ApiProvider {
     const temperature = config.temperature ?? 0.7;
 
     // Load response_format from external file if needed (handles nested schema loading)
-    const responseFormat = maybeLoadResponseFormatFromExternalFile(
-      config.response_format,
-      context?.vars,
-    );
+    const responseFormat = prepareOpenAiResponseFormat(config.response_format, context?.vars);
 
     // Load tools from external file if needed
     const loadedTools = config.tools
@@ -285,9 +278,7 @@ export class XAIResponsesProvider implements ApiProvider {
       ...(config.tool_choice ? { tool_choice: config.tool_choice } : {}),
       ...(config.max_tool_calls ? { max_tool_calls: config.max_tool_calls } : {}),
       ...(config.previous_response_id ? { previous_response_id: config.previous_response_id } : {}),
-      text: {
-        format: getResponsesTextFormat(responseFormat, false, context?.vars === undefined),
-      },
+      text: { format: getResponsesTextFormat(responseFormat) },
       ...(config.include?.length ? { include: config.include } : {}),
       ...(config.reasoning ? { reasoning: config.reasoning } : {}),
       ...('parallel_tool_calls' in config

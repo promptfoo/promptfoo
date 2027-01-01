@@ -30,14 +30,16 @@ describe('Responses text format', () => {
   });
 });
 
-it('retains flat false and prefers a nested false over a top-level true', async () => {
+it.each([
+  [false, undefined, false],
+  [false, true, true],
+  [true, false, false],
+  [false, null, false],
+] as const)('uses flat strict %j unless nested strict is %j', async (strict, nested, expected) => {
   const schema = { type: 'object' };
-  for (const fields of [
-    { schema, strict: false },
-    { strict: true, json_schema: { name: 'x', schema, strict: false } },
-  ]) {
-    expect(await text({ type: 'json_schema', ...fields })).toMatchObject({
-      format: { strict: false },
-    });
-  }
+  const fields =
+    nested === undefined ? { schema } : { json_schema: { name: 'x', schema, strict: nested } };
+  expect(await text({ type: 'json_schema', strict, ...fields })).toMatchObject({
+    format: { strict: expected },
+  });
 });

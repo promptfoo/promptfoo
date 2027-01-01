@@ -1,10 +1,6 @@
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
-import {
-  maybeLoadResponseFormatFromExternalFile,
-  maybeLoadToolsFromExternalFile,
-  renderVarsInObject,
-} from '../../util/index';
+import { maybeLoadToolsFromExternalFile, renderVarsInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { fetchProviderApi } from '../fetch';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
@@ -22,7 +18,7 @@ import {
   OPENAI_SHORTHAND_TOKEN_LIMIT_FIELDS,
   resolveShorthandOutputLimit,
 } from '../openai/outputLimit';
-import { getResponsesTextFormat } from '../openai/prepare';
+import { getResponsesTextFormat, prepareOpenAiResponseFormat } from '../openai/prepare';
 import { flattenResponseTool } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
 import { parseJsonOrText, parseResponsesPrompt } from '../responses/input';
@@ -224,10 +220,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     // Load response_format from external file if needed (handles nested schema loading)
     let responseFormat;
     try {
-      responseFormat = maybeLoadResponseFormatFromExternalFile(
-        config.response_format,
-        context?.vars,
-      );
+      responseFormat = prepareOpenAiResponseFormat(config.response_format, context?.vars);
     } catch (error) {
       const file =
         typeof config.response_format === 'string' ? ` file: ${config.response_format}` : '';
@@ -258,11 +251,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
       ...(config.max_tool_calls ? { max_tool_calls: config.max_tool_calls } : {}),
       ...(config.previous_response_id ? { previous_response_id: config.previous_response_id } : {}),
       text: {
-        format: getResponsesTextFormat(
-          responseFormat,
-          this.isDefaultTextProvider,
-          context?.vars === undefined,
-        ),
+        format: getResponsesTextFormat(responseFormat, this.isDefaultTextProvider),
         ...(isReasoningModel && config.verbosity ? { verbosity: config.verbosity } : {}),
       },
       ...(config.truncation ? { truncation: config.truncation } : {}),
