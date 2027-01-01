@@ -877,6 +877,8 @@ export class GraderCalibrationCalculator {
         return (
           !current.assertion &&
           pathContext?.assertion?.type === 'classifier' &&
+          scoreComponent(current, pathContext.assertion, pathContext.renderedAssertionValue) !==
+            undefined &&
           calibrationKey(current, context) === rootKey
         );
       }
@@ -931,6 +933,11 @@ export class GraderCalibrationCalculator {
         calibrationKey(component, componentContext) === rootKey ||
         (!component.assertion &&
           componentContext?.assertion?.type === 'classifier' &&
+          scoreComponent(
+            component,
+            componentContext.assertion,
+            componentContext.renderedAssertionValue,
+          ) !== undefined &&
           calibrationKey(component, context) === rootKey)
       ) {
         return true;

@@ -11427,6 +11427,7 @@ function stampComponentProvenance(
       // entry below.
       const returnedParent: (GradingResult | undefined)[] = [];
       const returnedSlot: number[] = [];
+      const returnedInherited: (InheritedAssertionContext | undefined)[] = [];
       const isCopyNode = (node: GradingResult): boolean => {
         if (flattenedCopyOriginals.has(node) || isSavedCopyEntry(node, savedCopyOriginals)) {
           return true;
@@ -11447,12 +11448,14 @@ function stampComponentProvenance(
       const walkRoot: boolean[] = [];
       const walkParent: (GradingResult | undefined)[] = [];
       const walkSlot: number[] = [];
+      const walkInherited: (InheritedAssertionContext | undefined)[] = [];
       for (let index = returnedRoots.length - 1; index >= 0; index--) {
         walkNodes.push(returnedRoots[index]);
         walkUnder.push(false);
         walkRoot.push(true);
         walkParent.push(undefined);
         walkSlot.push(-1);
+        walkInherited.push(undefined);
       }
       while (walkNodes.length > 0) {
         const node = walkNodes.pop()!;
@@ -11460,6 +11463,7 @@ function stampComponentProvenance(
         const isRoot = walkRoot.pop()!;
         const parent = walkParent.pop();
         const slot = walkSlot.pop()!;
+        const inherited = walkInherited.pop();
         if (!node || typeof node !== 'object') {
           continue;
         }
@@ -11474,6 +11478,7 @@ function stampComponentProvenance(
         returnedUnderCopy.push(under);
         returnedParent.push(parent);
         returnedSlot.push(slot);
+        returnedInherited.push(inherited);
         if (Array.isArray(node.componentResults)) {
           const childUnder = under || isCopyNode(node);
           for (let index = node.componentResults.length - 1; index >= 0; index--) {
@@ -11482,6 +11487,7 @@ function stampComponentProvenance(
             walkRoot.push(false);
             walkParent.push(node);
             walkSlot.push(index);
+            walkInherited.push(childAssertionContext(node, inherited));
           }
         }
       }
@@ -11916,11 +11922,25 @@ function stampComponentProvenance(
       const supportedCopyClone = new Set<GradingResult>();
       const supportingOriginalClone = new Set<GradingResult>();
       {
-        const genuineKeysByParent = new Map<GradingResult, Set<GradingResult>>();
-        const genuineKeysOf = (parent: GradingResult): Set<GradingResult> => {
+        // Support keys carry the effective assertion and
+        // rendered label beside the canonical entry: the
+        // same original under a dog wrapper and a cat
+        // wrapper is two observations, and canonical-only
+        // reservation gave the first the sole stamp
+        // allowance, leaving the matching-context original
+        // unresolved and its copy counted again.
+        const inheritedByNode = new Map<GradingResult, InheritedAssertionContext | undefined>();
+        returned.forEach((node, position) => {
+          if (!inheritedByNode.has(node)) {
+            inheritedByNode.set(node, returnedInherited[position]);
+          }
+        });
+        const genuineKeysByParent = new Map<GradingResult, Map<GradingResult, Set<string>>>();
+        const genuineKeysOf = (parent: GradingResult): Map<GradingResult, Set<string>> => {
           let keys = genuineKeysByParent.get(parent);
           if (!keys) {
-            keys = new Set();
+            keys = new Map();
+            const childInherited = childAssertionContext(parent, inheritedByNode.get(parent));
             for (const entry of parent.componentResults ?? []) {
               if (!entry || typeof entry !== 'object' || isCopyNode(entry)) {
                 continue;
@@ -11932,15 +11952,21 @@ function stampComponentProvenance(
                   ? undefined
                   : issued.get(entryId);
               if (issuedEntry) {
-                keys.add(entryCanonicalSurrogate(issuedEntry));
+                const surrogate = entryCanonicalSurrogate(issuedEntry);
+                let assertionKeys = keys.get(surrogate);
+                if (!assertionKeys) {
+                  assertionKeys = new Set();
+                  keys.set(surrogate, assertionKeys);
+                }
+                assertionKeys.add(occurrenceAssertionKey(entry, childInherited));
               }
             }
             genuineKeysByParent.set(parent, keys);
           }
           return keys;
         };
-        const copyClonesByKey = new Map<GradingResult, number>();
-        const copyKeysByParent = new Map<GradingResult, Set<GradingResult>>();
+        const copyClonesByKey = new Map<GradingResult, Map<string, number>>();
+        const copyKeysByParent = new Map<GradingResult, Map<GradingResult, Set<string>>>();
         for (let position = 0; position < returned.length; position++) {
           const node = returned[position];
           const parent = returnedParent[position];
@@ -11963,19 +11989,30 @@ function stampComponentProvenance(
             savedOriginal && savedOriginal !== issuedCopy
               ? entryCanonicalSurrogate(savedOriginal)
               : entryCanonicalSurrogate(issuedCopy);
-          copyClonesByKey.set(canonicalKey, (copyClonesByKey.get(canonicalKey) ?? 0) + 1);
+          const assertionKey = occurrenceAssertionKey(node, returnedInherited[position]);
+          let clonesByAssertion = copyClonesByKey.get(canonicalKey);
+          if (!clonesByAssertion) {
+            clonesByAssertion = new Map();
+            copyClonesByKey.set(canonicalKey, clonesByAssertion);
+          }
+          clonesByAssertion.set(assertionKey, (clonesByAssertion.get(assertionKey) ?? 0) + 1);
           let parentKeys = copyKeysByParent.get(parent);
           if (!parentKeys) {
-            parentKeys = new Set();
+            parentKeys = new Map();
             copyKeysByParent.set(parent, parentKeys);
           }
-          parentKeys.add(canonicalKey);
-          if (genuineKeysOf(parent).has(canonicalKey)) {
+          let parentAssertionKeys = parentKeys.get(canonicalKey);
+          if (!parentAssertionKeys) {
+            parentAssertionKeys = new Set();
+            parentKeys.set(canonicalKey, parentAssertionKeys);
+          }
+          parentAssertionKeys.add(assertionKey);
+          if (genuineKeysOf(parent).get(canonicalKey)?.has(assertionKey)) {
             supportedCopyClone.add(node);
           }
         }
         if (copyClonesByKey.size > 0) {
-          const reservedByKey = new Map<GradingResult, number>();
+          const reservedByKey = new Map<GradingResult, Map<string, number>>();
           for (let position = 0; position < returned.length; position++) {
             const node = returned[position];
             if (
@@ -12002,14 +12039,25 @@ function stampComponentProvenance(
                 ? [entryCanonicalSurrogate(savedOriginal), entryCanonicalSurrogate(issuedEntry)]
                 : [entryCanonicalSurrogate(issuedEntry)];
             const parent = returnedParent[position];
+            const assertionKey = occurrenceAssertionKey(node, returnedInherited[position]);
             const canonicalKey = canonicalKeys.find(
               (key) =>
                 (parent === verdictRoot ||
-                  (parent !== undefined && (copyKeysByParent.get(parent)?.has(key) ?? false))) &&
-                (reservedByKey.get(key) ?? 0) < (copyClonesByKey.get(key) ?? 0),
+                  (parent !== undefined &&
+                    (copyKeysByParent.get(parent)?.get(key)?.has(assertionKey) ?? false))) &&
+                (reservedByKey.get(key)?.get(assertionKey) ?? 0) <
+                  (copyClonesByKey.get(key)?.get(assertionKey) ?? 0),
             );
             if (canonicalKey !== undefined) {
-              reservedByKey.set(canonicalKey, (reservedByKey.get(canonicalKey) ?? 0) + 1);
+              let reservedByAssertion = reservedByKey.get(canonicalKey);
+              if (!reservedByAssertion) {
+                reservedByAssertion = new Map();
+                reservedByKey.set(canonicalKey, reservedByAssertion);
+              }
+              reservedByAssertion.set(
+                assertionKey,
+                (reservedByAssertion.get(assertionKey) ?? 0) + 1,
+              );
               supportingOriginalClone.add(node);
             }
           }
@@ -13224,11 +13272,17 @@ export class AssertionsResult {
                 resolved = false;
                 break;
               }
-              if (segmentIndex === promotedPath.length - 1) {
-                terminalIsRecordedCopy =
-                  listPath === ''
-                    ? rootCopyIndexes.has(segment)
-                    : (nestedCopyEntries[listPath] ?? []).includes(segment);
+              // Any skipped segment, not only the terminal:
+              // a path crossing a recorded group copy names
+              // a subtree traversal skips, so the stale
+              // promotion suppresses the surviving verdict
+              // against an occurrence that never scores.
+              if (
+                listPath === ''
+                  ? rootCopyIndexes.has(segment)
+                  : (nestedCopyEntries[listPath] ?? []).includes(segment)
+              ) {
+                terminalIsRecordedCopy = true;
               }
               const entry = list[segment];
               listPath = listPath ? `${listPath}.${segment}` : `${segment}`;

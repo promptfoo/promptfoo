@@ -15685,5 +15685,110 @@ describe('calculateGraderCalibration', () => {
         expect(summary!.accuracy).toBeCloseTo(2 / 3);
       }
     });
+
+    it('5115667419 requires an expected label before suppressing a promoted root', async () => {
+      const leaf: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'leaf',
+        metadata: { classification: { cat: 0.8, dog: 0.2 } },
+      };
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group',
+        assertion: { type: 'classifier' },
+        componentResults: [leaf],
+      };
+      const result = await aggregate([group, classifier('dog')], async () => ({
+        ...leaf,
+        assertion: { type: 'classifier', value: 'cat' },
+      }));
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('5115667421 matches assertion contexts when reserving original clone claims', async () => {
+      const leaf: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'a',
+        metadata: { classification: { cat: 0.8, dog: 0.2 } },
+      };
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'cat group',
+        assertion: { type: 'classifier', value: 'cat' },
+        componentResults: [leaf],
+      };
+      for (const serialize of [true, false]) {
+        const result = await aggregate([group, classifier('dog')], async (_scores, context) => {
+          const copy = context!.componentResults![1];
+          const wrap = (value: string): GradingResult => ({
+            pass: value === 'cat',
+            score: value === 'cat' ? 1 : 0,
+            reason: `${value} wrap`,
+            assertion: { type: 'classifier', value },
+            componentResults: [copy, leaf],
+          });
+          const out = [wrap('dog'), wrap('cat'), classifier('dog')];
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: serialize ? JSON.parse(JSON.stringify(out)) : out,
+          };
+        });
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(4);
+          expect(summary!.accuracy).toBeCloseTo(1 / 2);
+        }
+      }
+    });
+
+    it('5115667422 rejects external promotion paths that cross skipped copies', async () => {
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group',
+        componentResults: [classifier('cat')],
+      };
+      const inner = await aggregate(
+        [group, classifier('dog')],
+        async (_scores, context) => context!.componentResults![0].componentResults![0],
+      );
+      const outer = await aggregate([inner], async (_scores, context) => {
+        const received = context!.componentResults!;
+        const embedded = { ...received[0], componentResults: [] };
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [embedded, received[1]],
+        };
+      });
+      const embedded: GradingResult = {
+        ...outer.componentResults![0],
+        componentResults: [
+          {
+            pass: true,
+            score: 1,
+            reason: 'group',
+            componentResults: [classifier('cat')],
+          },
+        ],
+      };
+      const detached = await aggregate([embedded, classifier('dog')]);
+      for (const candidate of [detached, JSON.parse(JSON.stringify(detached))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+    });
   });
 });
