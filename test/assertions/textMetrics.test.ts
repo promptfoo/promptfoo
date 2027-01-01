@@ -409,6 +409,8 @@ describe('word count', () => {
     ['word-count', 'Infinity', 'two words'],
     ['not-word-count', NaN, 'two words'],
     ['not-word-count', Infinity, 'two words'],
+    ['word-count', -Infinity, 'two words'],
+    ['not-word-count', '-Infinity', 'two words'],
   ] as const)('%s rejects exact count %o for %j', async (type, value, output) => {
     await expect(grade({ type, value }, output)).rejects.toThrow(
       'must be a number or an object with min/max properties',

@@ -134,7 +134,7 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [contains-xml](/docs/configuration/expected-outputs/deterministic/#contains-xml)                                   | output contains valid xml fragment(s)                                           |
 | [is-refusal](/docs/configuration/expected-outputs/deterministic/#is-refusal)                                       | provider-reported or textual refusal, including common Chinese responses        |
 | [finish-reason](/docs/configuration/expected-outputs/deterministic/#finish-reason)                                 | model stopped generating for the expected reason                                |
-| [word-count](/docs/configuration/expected-outputs/deterministic/#word-count)                                       | output has an exact word count or meets finite numeric range bounds             |
+| [word-count](/docs/configuration/expected-outputs/deterministic/#word-count)                                       | output meets a finite count or range. Use `0` for zero words.                   |
 | [javascript](/docs/configuration/expected-outputs/javascript)                                                      | provided Javascript function validates the output                               |
 | [python](/docs/configuration/expected-outputs/python)                                                              | provided Python function validates the output                                   |
 | [ruby](/docs/configuration/expected-outputs/ruby)                                                                  | provided Ruby function validates the output                                     |
@@ -176,8 +176,6 @@ Python and Ruby assertions that return a score must return a finite number or a 
 
 :::tip
 Many assertion types support a `not-` form, such as `not-equals` or `not-regex`. Check the specific type's documented inverse behavior; comparison and trace assertions do not all implement a meaningful inverse.
-
-For `word-count` and `not-word-count`, a blank exact count is a configuration error. Set `value: 0` explicitly to make zero words the comparison value.
 
 For `not-bleu`, `not-meteor`, and `not-tool-call-f1`, the metric must be strictly below the threshold. For example, a BLEU score of 0.5 passes `bleu` and fails `not-bleu` at a threshold of 0.5.
 
