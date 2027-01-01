@@ -226,25 +226,16 @@ it('isolates cache entries when prompt config changes request options', async ()
   http.mockResolvedValueOnce(Response.json({ content: 'short' }));
   const provider = new LlamaProvider('model', { config: { n_predict: 256, temperature: 0.7 } });
 
-  expect(await provider.callApi('same prompt')).toMatchObject({
-    output: 'default',
-    cached: false,
-  });
-  expect(
-    await provider.callApi('same prompt', {
-      prompt: { raw: 'same prompt', label: 'same prompt', config: { n_predict: 16 } },
-      vars: {},
-    }),
-  ).toMatchObject({
+  const context = {
+    prompt: { raw: 'same prompt', label: 'same prompt', config: { n_predict: 16 } },
+    vars: {},
+  };
+  expect(await provider.callApi('same prompt')).toMatchObject({ output: 'default', cached: false });
+  expect(await provider.callApi('same prompt', context)).toMatchObject({
     output: 'short',
     cached: false,
   });
-  expect(
-    await provider.callApi('same prompt', {
-      prompt: { raw: 'same prompt', label: 'same prompt', config: { n_predict: 16 } },
-      vars: {},
-    }),
-  ).toMatchObject({
+  expect(await provider.callApi('same prompt', context)).toMatchObject({
     output: 'short',
     cached: true,
   });
