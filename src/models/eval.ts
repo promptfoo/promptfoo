@@ -65,6 +65,7 @@ import {
   notifyEvaluationsDeleted,
 } from './evalMutation';
 import {
+  buildOptimizedFilterWhereSql,
   getCachedResultsCount,
   getCachedResultsCounts,
   getTotalResultRowCount,
@@ -97,6 +98,11 @@ interface FilteredCountRow {
 /** Result from queries selecting test_idx column */
 interface TestIndexRow {
   test_idx: number;
+}
+
+/** Result from queries selecting prompt_idx column. */
+interface PromptIndexRow {
+  prompt_idx: number;
 }
 
 /** Result from queries selecting distinct metadata or variable keys */
@@ -1306,6 +1312,27 @@ export default class Eval {
       numPrompts: this.prompts.length,
       whereSql,
     });
+  }
+
+  // Match getTablePage's row selection, then include every persisted sibling output,
+  // even when its text is empty or a different prompt matched the filter.
+  async getFilteredNonEmptyPromptIndices(opts: {
+    filterMode?: EvalResultsFilterMode;
+    searchQuery?: string;
+    filters?: string[];
+  }): Promise<number[]> {
+    const whereSql = opts.filters?.length
+      ? this.buildFilterWhereSql(opts)
+      : buildOptimizedFilterWhereSql(this.id, opts);
+    const db = await getDb();
+    const rows = await db.all<PromptIndexRow>(sql`
+      SELECT DISTINCT prompt_idx
+      FROM eval_results
+      WHERE eval_id = ${this.id}
+        AND test_idx IN (SELECT test_idx FROM eval_results WHERE ${whereSql})
+      ORDER BY prompt_idx
+    `);
+    return rows.map((row) => row.prompt_idx);
   }
 
   async getTablePage(opts: {

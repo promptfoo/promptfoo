@@ -133,20 +133,13 @@ export function clearCountCache(evalId?: string) {
   }
 }
 
-// Optimized query for test indices without heavy JSON search
-export async function queryTestIndicesOptimized(
-  evalId: string,
-  opts: {
-    offset?: number;
-    limit?: number;
-    filterMode?: EvalResultsFilterMode;
-    searchQuery?: string;
-    filters?: string[];
-  },
-): Promise<{ testIndices: number[]; filteredCount: number }> {
-  const db = await getDb();
-  const offset = opts.offset ?? 0;
-  const limit = opts.limit ?? 50;
+interface FilterOptions {
+  filterMode?: EvalResultsFilterMode;
+  searchQuery?: string;
+  filters?: string[];
+}
+
+export function buildOptimizedFilterWhereSql(evalId: string, opts: FilterOptions) {
   const mode: EvalResultsFilterMode = opts.filterMode ?? 'all';
 
   // Build base query with efficient filtering
@@ -178,7 +171,18 @@ export async function queryTestIndicesOptimized(
     searchCondition = sql`response LIKE ${`%${opts.searchQuery}%`}`;
   }
 
-  const whereClause = sql`${baseQuery} AND ${searchCondition}`;
+  return sql`${baseQuery} AND ${searchCondition}`;
+}
+
+// Optimized query for test indices without heavy JSON search
+export async function queryTestIndicesOptimized(
+  evalId: string,
+  opts: FilterOptions & { offset?: number; limit?: number },
+): Promise<{ testIndices: number[]; filteredCount: number }> {
+  const db = await getDb();
+  const offset = opts.offset ?? 0;
+  const limit = opts.limit ?? 50;
+  const whereClause = buildOptimizedFilterWhereSql(evalId, opts);
 
   // Get filtered count using the composite index
   const countStart = Date.now();

@@ -139,6 +139,42 @@ const header = (...columns: Partial<PromptMetrics>[]): EvaluateTable => ({
   body: [],
 });
 
+describe('filtered prompt columns', () => {
+  const sparseHead = { ...head, prompts: [prompt, { ...prompt, provider: 'other' }] };
+  const missing = 'No output for this prompt';
+
+  it.each([false, true])('uses the column summary with comparison mode=%s', (inComparisonMode) => {
+    settings.setState({ inComparisonMode });
+    store
+      .getState()
+      .addFilter({ type: 'metric', operator: 'is_defined', field: 'quality', value: '' });
+    store.setState({ nonEmptyPromptIndices: [0], filteredResultsCount: 3, totalResultsCount: 10 });
+    const body = [0, 1, 2].map((testIdx) => ({ ...row, testIdx }));
+    renderTable({ head: sparseHead, body });
+
+    expect(screen.queryAllByLabelText(missing)).toHaveLength(inComparisonMode ? 3 : 0);
+    expect(screen.getAllByRole('button', { name: details })).toHaveLength(3);
+
+    act(() => store.getState().resetFilters());
+    expect(screen.getAllByLabelText(missing)).toHaveLength(3);
+  });
+
+  it('keeps empty-text and off-page results visible unless the user hides a column', () => {
+    store.setState({
+      nonEmptyPromptIndices: [0, 1],
+      filteredResultsCount: 2,
+      totalResultsCount: 10,
+    });
+    const body = [{ ...row, outputs: [{ ...output, text: '' }] }];
+    const view = renderTable({ head: sparseHead, body }, { filterMode: 'passes' });
+    expect(screen.getByLabelText(missing)).toBeVisible();
+    expect(screen.getAllByRole('button', { name: details })).toHaveLength(1);
+
+    view.rerender(ui({ filterMode: 'passes', columnVisibility: { 'Prompt 2': false } }));
+    expect(screen.queryByLabelText(missing)).not.toBeInTheDocument();
+  });
+});
+
 describe('prompt summaries', () => {
   it('renders a stored provider object by id and calculates statistics from the entire run', () => {
     const data = header({});

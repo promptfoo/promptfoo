@@ -363,13 +363,8 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
     }
   }
 
-  const table = await eval_.getTablePage({
-    offset,
-    limit,
-    filterMode,
-    searchQuery: searchText,
-    filters,
-  });
+  const filterOptions = { filterMode, searchQuery: searchText, filters };
+  const table = await eval_.getTablePage({ offset, limit, ...filterOptions });
 
   const indices = table.body.map((row) => row.testIdx);
 
@@ -422,15 +417,12 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
 
   // Calculate filtered metrics when filters are active
   let filteredMetrics: PromptMetrics[] | null = null;
+  let nonEmptyPromptIndices: number[] | null = null;
   const hasActiveFilters = filterMode !== 'all' || searchText !== '' || filters.length > 0;
 
   if (hasActiveFilters) {
     try {
-      filteredMetrics = await eval_.getFilteredMetrics({
-        filterMode,
-        searchQuery: searchText,
-        filters,
-      });
+      filteredMetrics = await eval_.getFilteredMetrics(filterOptions);
       logger.debug('[GET /:id/table] Calculated filtered metrics', {
         evalId: id,
         filterMode,
@@ -458,6 +450,19 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
       logger.error('[GET /:id/table] Failed to calculate filtered metrics', { error, evalId: id });
       // Don't fail the request, just return null for filteredMetrics
     }
+
+    // Comparison tables combine columns from multiple evals. Until they expose a combined
+    // full-result summary, keep all selected columns visible instead of using page data.
+    if (comparisonEvalIds.length === 0) {
+      try {
+        nonEmptyPromptIndices = await eval_.getFilteredNonEmptyPromptIndices(filterOptions);
+      } catch (error) {
+        logger.error('[GET /:id/table] Failed to calculate non-empty prompt columns', {
+          error,
+          evalId: id,
+        });
+      }
+    }
   }
 
   const responsePayload = {
@@ -465,6 +470,7 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
     totalCount: table.totalCount,
     filteredCount: table.filteredCount,
     filteredMetrics,
+    nonEmptyPromptIndices,
     config: redactAzureBlobSasTokens(eval_.config),
     author: eval_.author || null,
     version: eval_.version(),
