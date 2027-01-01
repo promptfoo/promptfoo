@@ -20,7 +20,7 @@ export const GRADING_PROVIDER_TYPE_KEYS = [
   'moderation',
 ] as const;
 
-function isTypedProviderValue(value: unknown): boolean {
+export function isTypedProviderValue(value: unknown): value is ProviderTypeValue {
   if (typeof value === 'string') {
     return value.length > 0;
   }
@@ -30,7 +30,7 @@ function isTypedProviderValue(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return false;
   }
-  const id = (value as { id?: unknown }).id;
+  const id = 'id' in value ? value.id : undefined;
   return typeof id === 'string' && id.length > 0;
 }
 
