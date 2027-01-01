@@ -424,6 +424,12 @@ it('blocks inherited reversed trajectory bounds before submitting', async () => 
   expect(screen.getByRole('alert')).toHaveTextContent(/cannot exceed/);
 });
 
+it('leaves external step count files for the runner to load', async () => {
+  await submit({
+    tests: [{ assert: [{ type: 'trajectory:step-count', value: 'file://bounds.yaml' }] }],
+  });
+});
+
 it('blocks a negated step count without either bound', async () => {
   useStore.getState().updateConfig({
     tests: [{ assert: [{ type: 'not-trajectory:step-count', value: { type: 'tool' } }] }],
