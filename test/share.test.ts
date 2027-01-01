@@ -168,12 +168,7 @@ it.each([
 it.each(['preset@example.com', null])(
   'shares the saved author %s or backfills a missing author in a terminal',
   async (author) => {
-    const original = process.stdout.isTTY;
-    process.stdout.isTTY = true;
-    onTestFinished(() => {
-      process.stdout.isTTY = original;
-    });
-    vi.spyOn(envars, 'isCI').mockReturnValue(false);
+    vi.spyOn(envars, 'isNonInteractive').mockReturnValue(false);
     setUserEmail(author ? '' : 'stored@example.com');
     vi.mocked(input).mockResolvedValue('unexpected@example.com');
     const record = await Eval.create({}, [], { id: 'saved', author });
@@ -753,12 +748,7 @@ it('shares saved traces only with their persisted evaluation, even with the same
 
 it('keeps no-write results and traces in memory when collecting a share email', async () => {
   useCloud();
-  const original = process.stdout.isTTY;
-  process.stdout.isTTY = true;
-  onTestFinished(() => {
-    process.stdout.isTTY = original;
-  });
-  vi.spyOn(envars, 'isCI').mockReturnValue(false);
+  vi.spyOn(envars, 'isNonInteractive').mockReturnValue(false);
   setUserEmail('');
   vi.mocked(input).mockResolvedValue('author@example.com');
   evaluation.author = null;
