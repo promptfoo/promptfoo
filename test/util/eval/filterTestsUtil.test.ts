@@ -333,6 +333,32 @@ it('replays only glob matches and alternatives authorized by the current config'
   expect(tests[1].metadata?.__promptfoo?.literalVars).toEqual(['report', 'lang']);
 });
 
+it('replays additive transforms only for authorized list and glob choices', async () => {
+  const dir = createTempDir();
+  onTestFinished(() => removeTempDir(dir));
+  const prefix = 'file://' + dir + path.sep;
+  writeFileSync(path.join(dir, 'report.txt'), 'report');
+  writeFileSync(path.join(dir, 'other.txt'), 'private');
+  const options = { transformVars: '({doc: "file://report.txt"})' };
+  const current = { vars: { input: ['a', 'b'], report: prefix + 'rep*.txt' }, options };
+  const selected = { input: 'a', report: prefix + 'report.txt' };
+  const failing = resultsFile(
+    [selected, { ...selected, input: 'c' }, { ...selected, report: prefix + 'other.txt' }].map(
+      (choice) => {
+        const vars = { ...choice, doc: 'file://untrusted.txt' };
+        return { success: false, vars, testCase: { vars, options } };
+      },
+    ),
+  );
+  const [matched, ...rejected] = await filterTests({ ...suite, tests: [current] }, { failing });
+  expect(matched).toEqual({ vars: selected, options: { ...options, disableVarExpansion: true } });
+  expect(rejected).toHaveLength(2);
+  for (const row of rejected) {
+    expect(row.metadata?.__promptfoo?.literalVars).toEqual(['input', 'report', 'doc']);
+    expect(row.options?.transformVars).toBeUndefined();
+  }
+});
+
 it('keeps disabled alternatives inert on replay', async () => {
   const vars = { doc: 'file://canary.js' };
   const failing = resultsFile([{ vars, testCase: { vars }, success: false }]);

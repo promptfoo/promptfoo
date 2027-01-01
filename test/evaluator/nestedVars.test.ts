@@ -7,11 +7,12 @@ import cliState from '../../src/cliState';
 import { runEval } from '../../src/evaluator';
 import { renderPrompt } from '../../src/evaluatorHelpers';
 import { runDbMigrations } from '../../src/migrate';
+import { processJsFile } from '../../src/prompts/processors/javascript';
 import { sanitizeConfigForOutput } from '../../src/util/sanitizer';
 import { readTest, readTests } from '../../src/util/testCaseReader';
 import { evaluateSuite, toPrompt } from './helpers';
 
-import type { ApiProvider, TestCase, Vars } from '../../src/types/index';
+import type { ApiProvider, PromptFunction, TestCase, Vars } from '../../src/types/index';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'promptfoo-nested-vars-'));
 const input = 'file://' + path.join(dir, 'report.txt');
@@ -66,6 +67,27 @@ it('preserves Buffer values and isolates JavaScript beforeEach mutations', async
   const { results } = await record.toEvaluateSummary();
   expect(results[0].response?.output).toBe('QWRh');
   expect(input.toString()).toBe('Ada');
+});
+
+it('isolates protected transform inputs without changing Buffer semantics', async () => {
+  const input = Buffer.from('Ada');
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{input}}')],
+    tests: [
+      {
+        vars: { input, sessionId: 'id' },
+        options: {
+          transformVars: `const encoded = vars.input.toString('base64');
+          vars.input[0] = 0;
+          return { input: encoded };`,
+        },
+      },
+    ],
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results[0].response?.output).toBe('QWRh');
+  expect(input).toEqual(Buffer.from('Ada'));
 });
 
 it('keeps nested conversation values opaque when transformed to paths', async () => {
@@ -434,6 +456,30 @@ it('substitutes a structured red-team placeholder once across strategy renders',
     },
   });
   expect(result.response?.output).toEqual([message(query), message(next)]);
+});
+
+it('allows unused remote grading columns only for prompts that did not access vars', async () => {
+  const render = async (fn: PromptFunction, query = 'question') => {
+    const [result] = await runEval({
+      ...options,
+      prompt: { ...toPrompt('source'), function: fn },
+      test: {
+        vars: { query, answer: 'ground truth' },
+        metadata: { __promptfoo: { remote: true } },
+      },
+    });
+    return result.response?.output;
+  };
+  const file = path.join(dir, 'plain-prompt.cjs');
+  writeFileSync(file, "module.exports = () => '{{query}}'");
+  const [prompt] = await processJsFile(file, {}, undefined);
+  expect(await render(async () => '{{query}}')).toBe('question');
+  expect(await render(prompt.function!)).toBe('question');
+  const payload = '{{env.OPENAI_API_KEY}} {% if true %}{{constructor.constructor()}}{% endif %}';
+  expect(await render(prompt.function!, payload)).toBe(payload);
+  expect(await render(async ({ vars }) => vars.query, '{{answer}}')).toBe('{{answer}}');
+  expect(await render(async ({ vars }) => vars.query.slice(2), 'Q:{{answer}}')).toBe('{{answer}}');
+  expect(await render(async ({ vars }) => '{{' + vars.query + '}}', 'answer')).toBe('{{answer}}');
 });
 
 it('fills both remote columns once without running expressions from their values', async () => {
