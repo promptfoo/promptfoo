@@ -1218,7 +1218,18 @@ async function resolveLoadedConfig(
           firstN: cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN,
           pattern: cmdObj.filterPattern,
           failing: cmdObj.filterFailing,
-          scenarioIndex,
+          scenario: {
+            index: scenarioIndex,
+            // The evaluator prepends suite assertions unless disabled. Scenario
+            // assertions still run before the test's own assertions.
+            assertionsFor: (test) => [
+              ...((test.options?.disableDefaultAsserts ?? data?.options?.disableDefaultAsserts)
+                ? []
+                : (parsedDefaultTest?.assert ?? [])),
+              ...(data?.assert ?? []),
+              ...(test.assert ?? []),
+            ],
+          },
           sample: filterSample,
           sampleSeed:
             filterSampleSeed === undefined

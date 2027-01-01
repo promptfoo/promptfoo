@@ -1189,6 +1189,48 @@ it.each([false, true])(
   },
 );
 
+it.each([false, true])(
+  'matches the failed scenario assertions for scalar and list files (disable defaults: %s)',
+  async (disableDefaultAsserts) => {
+    const document = 'file://' + file('body.txt', 'original');
+    const inherited = { type: 'contains', value: 'ori' };
+    const scenario = { type: 'contains', value: 'gin' };
+    const failed = { type: 'equals', value: 'wrong' };
+    const options = { disableDefaultAsserts };
+    const vars = { document };
+    const testCase = {
+      vars,
+      options,
+      assert: [...(disableDefaultAsserts ? [] : [inherited]), scenario, failed],
+    };
+    const filterFailing = file('failed.json', {
+      results: { version: 2, results: [{ success: false, vars, testCase }] },
+    });
+    for (const value of [document, [document, 'other']]) {
+      const config = file('suite.json', {
+        ...basic,
+        prompts: ['{{document}}'],
+        defaultTest: { assert: [inherited] },
+        scenarios: [
+          {
+            config: [{ assert: [scenario] }],
+            tests: [{ type: 'equals', value: 'original' }, failed].map((assert) => ({
+              vars: { document: value },
+              options,
+              assert: [assert],
+            })),
+          },
+        ],
+      });
+      const rows = await run(await resolve({ config: [config], filterFailing }, {}));
+      expect(rows).toHaveLength(1);
+      expect(rows[0].success).toBe(false);
+      expect(rows[0].response?.output).toBe('original');
+      expect(rows[0].testCase.assert).toEqual(testCase.assert);
+    }
+  },
+);
+
 it('matches a saved scenario choice against its own config and the authored list', async () => {
   file('body.txt', 'Hi {{name}}');
   file('vars.yaml', { name: 'Ada', greeting: ['file://body.txt', 'Welcome {{name}}'] });

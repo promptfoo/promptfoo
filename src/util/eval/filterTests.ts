@@ -59,8 +59,8 @@ export interface FilterOptions {
   sample?: number | string;
   /** Seed used to make random sampling repeatable */
   sampleSeed?: number;
-  /** Index of the configuration being matched during scenario loading. */
-  scenarioIndex?: number;
+  /** Effective assertions and index for matching a saved scenario row. */
+  scenario?: { index: number; assertionsFor: (test: TestCase) => TestCase['assert'] };
 }
 
 type Tests = NonNullable<TestSuite['tests']>;
@@ -125,7 +125,7 @@ async function filterFailingTests(
   testSuite: TestSuite,
   pathOrId: string,
   extractedTestFilter?: TestFilterFn,
-  scenarioIndex?: number,
+  scenario?: FilterOptions['scenario'],
 ): Promise<Tests> {
   // Scenario failures are filtered during config loading. Extracting the
   // same result as a top-level runtime row loses its configured sources.
@@ -142,16 +142,17 @@ async function filterFailingTests(
         return false;
       }
       const id = result.testCase?.metadata?.conversationId;
-      if (scenarioIndex === undefined) {
+      if (!scenario) {
         return !scenarioIds.has(id);
       }
       return (
         typeof id !== 'string' ||
         !/^__scenario_\d+__$/.test(id) ||
-        id === `__scenario_${scenarioIndex}__`
+        id === `__scenario_${scenario.index}__`
       );
     },
     extractedTestFilter,
+    scenario?.assertionsFor,
   );
 }
 
@@ -319,11 +320,11 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
       resultFilterTestSuite,
       options.failing,
       metadataFilter,
-      options.scenarioIndex,
+      options.scenario,
     );
     if (
       tests.length === 0 &&
-      options.scenarioIndex === undefined &&
+      !options.scenario &&
       !testSuite.scenarios?.some((scenario) => scenario.tests?.length)
     ) {
       logNoTestsWarning('filter-failing', options.failing, 'no failures/errors');

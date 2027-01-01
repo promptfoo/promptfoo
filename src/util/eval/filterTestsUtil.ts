@@ -26,6 +26,7 @@ export class InvalidResultsFileError extends Error {}
  */
 type ResultFilterFn = (result: EvaluateResult) => boolean;
 type TestFilterFn = (test: TestCase) => boolean;
+type ScenarioAssertions = (test: TestCase) => TestCase['assert'];
 
 /**
  * Merges defaultTest.vars into a test case's vars for comparison purposes.
@@ -51,6 +52,7 @@ function matchConfiguredSource(
   tests: Tests,
   defaults: TestCase | undefined,
   findChoice: ReturnType<typeof configuredVariableChoices>,
+  scenarioAssertions?: ScenarioAssertions,
 ): TestCase | undefined {
   // A glob match or list alternative identifies one concrete row. Only restore
   // choices authorized by the current test. Keep all other report data literal.
@@ -154,7 +156,8 @@ function matchConfiguredSource(
   // evaluator actually used, including inherited defaults. Never guess by order.
   const sameAssertions = matches.filter((row) => {
     const inherited = row.options?.disableDefaultAsserts ? [] : (defaults?.assert ?? []);
-    return isDeepStrictEqual([...inherited, ...(row.assert ?? [])], result.testCase?.assert ?? []);
+    const effective = scenarioAssertions?.(row) ?? [...inherited, ...(row.assert ?? [])];
+    return isDeepStrictEqual(effective, result.testCase?.assert ?? []);
   });
   if (sameAssertions.length === 1) {
     return sameAssertions[0];
@@ -177,6 +180,7 @@ export async function filterTestsByResults(
   pathOrId: string,
   filterFn: ResultFilterFn,
   extractedTestFilter?: TestFilterFn,
+  scenarioAssertions?: ScenarioAssertions,
 ): Promise<Tests> {
   if (!testSuite.tests) {
     logger.debug('[filterTestsByResults] No tests in test suite');
@@ -253,6 +257,11 @@ export async function filterTestsByResults(
   // When a match is found, we restore runtime variables (like _conversation, sessionId)
   // from the result into the test so they're available during re-evaluation.
   const matchedTests: Tests = [];
+  // A scalar file may also appear unchanged in result.vars. Let the
+  // source matcher disambiguate those scenario rows before deduplication.
+  const directResults = scenarioAssertions
+    ? filteredResults.filter((result) => !containsFileReference(result.testCase?.vars))
+    : filteredResults;
 
   for (const test of testSuite.tests) {
     const testWithDefaults = mergeDefaultVars(test, testSuite.defaultTest);
@@ -260,7 +269,7 @@ export async function filterTestsByResults(
     // Try matching with merged defaults first (new results)
     // Prefer results that have runtime vars to ensure we restore them when available.
     // This prevents issues when a test matches multiple results and only some have runtime vars.
-    let matchedResult = filteredResults.find(
+    let matchedResult = directResults.find(
       (result) =>
         resultIsForTestCase(result, testWithDefaults) &&
         extractRuntimeVars(result.vars) !== undefined,
@@ -268,9 +277,7 @@ export async function filterTestsByResults(
 
     // Fallback: any matching result (even without runtime vars)
     if (!matchedResult) {
-      matchedResult = filteredResults.find((result) =>
-        resultIsForTestCase(result, testWithDefaults),
-      );
+      matchedResult = directResults.find((result) => resultIsForTestCase(result, testWithDefaults));
     }
 
     // Fallback: try matching without defaults (old results that don't have defaults merged)
@@ -283,12 +290,12 @@ export async function filterTestsByResults(
 
       if (hasDefaultVars) {
         // Again, prefer results with runtime vars first
-        matchedResult = filteredResults.find(
+        matchedResult = directResults.find(
           (result) =>
             resultIsForTestCase(result, test) && extractRuntimeVars(result.vars) !== undefined,
         );
         if (!matchedResult) {
-          matchedResult = filteredResults.find((result) => resultIsForTestCase(result, test));
+          matchedResult = directResults.find((result) => resultIsForTestCase(result, test));
         }
       }
     }
@@ -331,7 +338,7 @@ export async function filterTestsByResults(
   const matchedTestsWithDefaults = matchedTests.map((test) =>
     mergeDefaultVars(test, testSuite.defaultTest),
   );
-  for (const result of filteredResults) {
+  for (const result of directResults) {
     for (const testWithDefaults of matchedTestsWithDefaults) {
       if (resultIsForTestCase(result, testWithDefaults)) {
         matchedResultKeys.add(JSON.stringify(filterRuntimeVars(result.vars)));
@@ -363,7 +370,13 @@ export async function filterTestsByResults(
 
     // Distinct source files may have identical contents. Deduplicate by the
     // matched config variables below, not by the rendered result value.
-    const configured = matchConfiguredSource(result, testSuite.tests, defaults, findChoice);
+    const configured = matchConfiguredSource(
+      result,
+      testSuite.tests,
+      defaults,
+      findChoice,
+      scenarioAssertions,
+    );
     if (configured) {
       matchedTests.push(configured);
       continue;
