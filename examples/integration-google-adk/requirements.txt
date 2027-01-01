@@ -1,6 +1,13 @@
-google-adk>=2.9.2,<3
-google-genai>=2.19,<3
-# ADK 2.9 imports MCP semantic attributes absent from OpenTelemetry 1.39.
-opentelemetry-api>=1.40,<2
-opentelemetry-sdk>=1.46.2,<2
-opentelemetry-exporter-otlp-proto-http>=1.40,<2
+# ADK 2.12 and later require Python 3.11.
+google-adk>=2.11.0,<3; python_version < "3.11"
+google-adk>=2.17.1,<3; python_version >= "3.11"
+google-genai>=2.19,<3; python_version < "3.11"
+google-genai>=2.34,<3; python_version >= "3.11"
+# The OTLP HTTP exporter requires a matching SDK, which pins the API.
+# ADK 2.11 allows up to 1.42.1 on Python 3.10 and ADK 2.17.1 allows up to 1.45.2.
+opentelemetry-api>=1.42.1,<2; python_version < "3.11"
+opentelemetry-api>=1.45.2,<2; python_version >= "3.11"
+opentelemetry-sdk>=1.42.1,<2; python_version < "3.11"
+opentelemetry-sdk>=1.45.2,<2; python_version >= "3.11"
+opentelemetry-exporter-otlp-proto-http>=1.42.1,<2; python_version < "3.11"
+opentelemetry-exporter-otlp-proto-http>=1.45.2,<2; python_version >= "3.11"
