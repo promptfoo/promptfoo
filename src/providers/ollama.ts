@@ -1,11 +1,11 @@
 import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
-import { hashRateLimitPool } from '../scheduler/rateLimitKey';
 import { extractGenAIResponse, getSpanTestContext, withGenAISpan } from '../tracing/genaiTracer';
 import { normalizeFinishReason } from '../util/finishReason';
 import { maybeLoadToolsFromExternalFile } from '../util/index';
 import { resolveProviderEnv } from './env';
+import { hashRateLimitPool } from './rateLimitPool';
 import {
   getRequestTimeoutMs,
   parseChatPrompt,

@@ -4,7 +4,6 @@ import { createHmac } from 'crypto';
 import { getCache, isCacheEnabled } from '../../cache';
 import cliState from '../../cliState';
 import logger from '../../logger';
-import { hashRateLimitPool } from '../../scheduler/rateLimitKey';
 import { extractGenAIResponse, getSpanTestContext, withGenAISpan } from '../../tracing/genaiTracer';
 import { fetchWithProxy } from '../../util/fetch/index';
 import {
@@ -33,6 +32,7 @@ import {
 } from '../anthropic/util';
 import { GEMINI_ROBOTICS_STANDARD_MODEL } from '../constants';
 import { resolveProviderEnv } from '../env';
+import { hashRateLimitPool } from '../rateLimitPool';
 import {
   getRequestTimeoutMs,
   parseChatPrompt,

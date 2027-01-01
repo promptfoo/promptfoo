@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AzureChatCompletionProvider } from '../../src/providers/azure/chat';
+import { AzureModerationProvider } from '../../src/providers/azure/moderation';
 import { BedrockMantleChatProvider } from '../../src/providers/bedrock/mantleChat';
 import { CloudflareAiChatCompletionProvider } from '../../src/providers/cloudflare-ai';
 import { VertexChatProvider, VertexEmbeddingProvider } from '../../src/providers/google/vertex';
@@ -76,6 +77,48 @@ describe('getRateLimitKey', () => {
         );
       expect(pool('a.test', 'https://ignored-a')).toBe(pool('a.test', 'https://ignored-b'));
       expect(pool('a.test', 'https://ignored-a')).not.toBe(pool('b.test', 'https://ignored-a'));
+    });
+
+    it('uses the effective authorization instead of an overridden key', () => {
+      const pool = (key: string, Authorization: string) =>
+        getRateLimitKey(
+          new OpenAiChatCompletionProvider('model', {
+            env: { OPENAI_API_KEY: key },
+            config: { headers: { Authorization } },
+          }),
+        );
+      expect(pool('one', 'Bearer shared')).toBe(pool('two', 'Bearer shared'));
+      expect(pool('one', 'Bearer shared')).not.toBe(pool('one', 'Bearer other'));
+    });
+
+    it('keeps independent API keys behind the same proxy authorization separate', () => {
+      const headers = { Authorization: 'shared-proxy' };
+      expect(poolKey({ apiKey: 'one', headers })).not.toBe(poolKey({ apiKey: 'two', headers }));
+    });
+
+    it.each<{ apiBaseUrl?: string; headers?: Record<string, string> }>([
+      { apiBaseUrl: 'https://api.openai.com/v1/' },
+      { headers: { Authorization: 'Bearer scoped' } },
+      { apiBaseUrl: 'https://api.openai.com/v1', headers: { 'openai-organization': 'dept' } },
+    ])('shares the OpenAI default route with a delegate using %o', (config) => {
+      const target = new OpenAiChatCompletionProvider('model', {
+        config: { apiKey: 'shared', ...config },
+      });
+      expect(poolKey(target.config, target.id())).toBe(getRateLimitKey(target));
+    });
+
+    it('uses the Content Safety resource and key independently of the Azure text host', () => {
+      const pool = (host: string, endpoint: string, key: string) =>
+        getRateLimitKey(
+          new AzureModerationProvider('text-content-safety', {
+            env: { AZURE_API_HOST: host, AZURE_API_KEY: 'text', AZURE_CONTENT_SAFETY_API_KEY: key },
+            config: { endpoint },
+          }),
+        );
+      const shared = pool('a.test', 'https://safety.test', 'key');
+      expect(pool('b.test', 'https://safety.test/', 'key')).toBe(shared);
+      expect(pool('a.test', 'https://other.test', 'key')).not.toBe(shared);
+      expect(pool('a.test', 'https://safety.test', 'other')).not.toBe(shared);
     });
 
     it('distinguishes scoped and named OpenAI keys without exposing the route', () => {

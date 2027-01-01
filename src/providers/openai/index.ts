@@ -1,7 +1,7 @@
 import { getEnvString } from '../../envars';
-import { hashRateLimitPool } from '../../scheduler/rateLimitKey';
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
+import { DEFAULT_OPENAI_URL, getApiRateLimitPool } from '../rateLimitPool';
 import { isOpenAiGpt5Model, isOpenAiReasoningModel } from './routing';
 
 import type { EnvOverrides } from '../../types/env';
@@ -15,7 +15,6 @@ import type { FetchOptions } from '../../util/fetch/types';
 import type { ResponseProcessingOptions } from '../responses/types';
 import type { OpenAiSharedOptions } from './types';
 
-const DEFAULT_OPENAI_URL = 'https://api.openai.com/v1';
 export const OPENAI_ORIGINATOR_HEADER = 'X-OpenAI-Originator';
 export const OPENAI_ORGANIZATION_HEADER = 'OpenAI-Organization';
 export const DEFAULT_OPENAI_ORIGINATOR = 'promptfoo';
@@ -145,21 +144,14 @@ export class OpenAiGenericProvider implements ApiProvider {
   }
 
   getRateLimitPoolId() {
-    const apiUrl = this.getApiUrl();
-    const url = URL.parse(apiUrl);
-    if (url) {
-      url.pathname = url.pathname.replace(/\/+$/, '');
-      url.hash = '';
-    }
-    const organization = Object.entries(this.getOpenAiRequestHeaders()).find(
-      ([name]) => name.toLowerCase() === OPENAI_ORGANIZATION_HEADER.toLowerCase(),
-    )?.[1];
-    return hashRateLimitPool({
-      // A delegate carrying the same id and config must reuse the default model's slot.
-      apiBaseUrl: url?.href === DEFAULT_OPENAI_URL ? undefined : (url?.href ?? apiUrl),
-      organization,
-      apiKey: this.getApiKey(),
-    });
+    return getApiRateLimitPool(
+      {
+        apiBaseUrl: this.getApiUrl(),
+        apiKey: this.getApiKey(),
+        headers: this.getOpenAiRequestHeaders(),
+      },
+      true,
+    );
   }
 
   getApiUrlDefault(): string {

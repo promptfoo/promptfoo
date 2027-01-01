@@ -1,8 +1,8 @@
 import { getEnvString, getProviderEnvString } from '../../envars';
 import logger from '../../logger';
-import { hashRateLimitPool } from '../../scheduler/rateLimitKey';
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
+import { hashRateLimitPool } from '../rateLimitPool';
 import { throwConfigurationError } from './util';
 import type { TokenCredential } from '@azure/identity';
 
