@@ -19,7 +19,7 @@ import {
 } from '@promptfoo/redteam/plugins/policy/utils';
 import { useApplyFilterFromMetric } from './hooks';
 import { useTableStore } from './store';
-import { getNamedMetricTotal } from './utils';
+import { getNamedMetricTotal, getNamedMetricValue } from './utils';
 import type { EvaluateTable } from '@promptfoo/types';
 import type { ColumnDef } from '@tanstack/react-table';
 
@@ -411,13 +411,13 @@ const MetricsTable = ({ onClose }: { onClose: () => void }) => {
 
       // Add data for each prompt
       table.head.prompts.forEach((prompt, idx) => {
-        const score = prompt.metrics?.namedScores?.[metric];
+        const score = getNamedMetricValue(prompt.metrics?.namedScores, metric);
         const total = getNamedMetricTotal(prompt.metrics, metric);
         const hasScore = score !== undefined;
 
         row[`prompt_${idx}`] = {
           score: score ?? 0,
-          total: total ?? 0,
+          total,
           hasScore,
         };
       });

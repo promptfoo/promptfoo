@@ -138,3 +138,20 @@ it('shows policy names when configured, preserving unknown metrics and filtering
   expect(onClose).toHaveBeenCalledOnce();
   expect(filters()).toMatchObject([{ type: 'policy', operator: 'equals', value: policy.id }]);
 });
+
+it.each(['__proto__', 'constructor', 'toString'])(
+  'uses only stored counts and scores for the grader %s',
+  (metric) => {
+    show(
+      {
+        metrics: {
+          namedScores: { [metric]: 1 },
+          namedScoresCount: { [metric]: 2 },
+          namedScoreWeights: {},
+        },
+      },
+      { metrics: { namedScores: {}, namedScoresCount: {} } },
+    );
+    expect(cells(metric).slice(1, 7)).toEqual(['50.00%', '1', '2', '0.00%', '0', '0']);
+  },
+);
