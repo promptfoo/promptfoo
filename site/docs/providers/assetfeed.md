@@ -38,7 +38,7 @@ tests:
       image: https://assetfeed.github.io/samples/receipt.png
     assert:
       - type: regex
-        value: '(?:^|\n)[ \t]*[Tt][Oo][Tt][Aa][Ll][ \t]*:?[ \t]*\$?7\.70[ \t]*(?:\r?\n|$)'
+        value: '(?:^|\n)[ \t]*(?:TOTAL|Total|total)[ \t]*:?[ \t]*\$?7\.70[ \t]*(?:\r?\n|$)'
 ```
 
 Run `npx promptfoo@latest eval`. The key setting and empty organization header prevent Promptfoo from forwarding inherited OpenAI credentials. `omitDefaults` omits Promptfoo’s default `temperature` and `max_tokens` values.

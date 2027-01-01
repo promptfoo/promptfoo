@@ -26,7 +26,7 @@ tests:
       image: https://assetfeed.github.io/samples/receipt.png
     assert:
       - type: regex
-        value: '(?:^|\n)[ \t]*[Tt][Oo][Tt][Aa][Ll][ \t]*:?[ \t]*\$?7\.70[ \t]*(?:\r?\n|$)'
+        value: '(?:^|\n)[ \t]*(?:TOTAL|Total|total)[ \t]*:?[ \t]*\$?7\.70[ \t]*(?:\r?\n|$)'
       - type: similar
         value: |
           CORNER CAFE
