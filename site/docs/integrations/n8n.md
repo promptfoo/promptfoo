@@ -12,7 +12,7 @@ Run a trusted Promptfoo eval from a self-hosted n8n workflow and route a small p
 
 | What                                                                                 | Why                                                   |
 | ------------------------------------------------------------------------------------ | ----------------------------------------------------- |
-| **Self‑hosted n8n ≥ v1** (Docker or bare‑metal)                                      | Gives access to the “Execute Command” node.           |
+| **Self‑hosted n8n ≥ v1** (Docker or bare‑metal)                                      | Runs the eval using the Execute Command node.         |
 | **Promptfoo CLI** available in the container/host                                    | Needed to run `promptfoo eval`.                       |
 | (Optional) **LLM provider API keys** set as environment variables or n8n credentials | Example: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, …     |
 | (Optional) **Slack / email / GitHub nodes** in the same workflow                     | For notifications or comments once the eval finishes. |
@@ -101,7 +101,7 @@ Set the working directory to `/data` (mount it with Docker volume) and set it to
 The command disables automatic report sharing and prints only a summary. Set `PROMPTFOO_EXPECTED_RESULTS` to the independently determined row count for the reviewed suite. The script rejects missing or partial coverage, rows without recorded assertions, and grader errors that carry the `graderError` marker, including marked errors inside failed assertions. Some assertion helpers, including similarity checks, can return an unmarked failure for a service error. Review the suite's assertion types and use separate service-health controls before treating `fail` as a confirmed criterion failure or `pass` as a release decision. The temporary JSON is removed, but Promptfoo may still retain results in its local database or response cache; configure those separately. The script assumes the default failed-test exit code of 100; adapt it if you set `PROMPTFOO_FAILED_TEST_EXIT_CODE`. Route `error` to a stopped or failed workflow, not to the pass path.
 
 :::info
-The **Execute Command** node that we rely on is only available in **self‑hosted** n8n. n8n Cloud does **not** expose it yet.
+The [Execute Command node](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.executecommand/) is unavailable on n8n Cloud and disabled by default in self-hosted n8n starting with version 2.0.
 :::
 
 ### Sample “Parse & alert” snippet (Code node, TypeScript)
@@ -239,7 +239,7 @@ Use an explicit failure or stop branch for both `fail` and `error` summaries. If
 
 | Symptom                                     | Likely cause / fix                                                                                    |
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| **`Execute Command node not available`**    | You’re on n8n Cloud; switch to self‑hosted.                                                           |
+| **`Execute Command node not available`**    | Check that your self-hosted n8n instance allows the Execute Command node.                             |
 | **`promptfoo: command not found`**          | Promptfoo not installed inside the container. Rebuild your Docker image or add an install step.       |
 | **Run fails with `ENOENT` on config paths** | Make sure the prompts/config volume is mounted at the same path you reference in the command.         |
 | **Large evals time‑out**                    | Increase the node’s “Timeout (s)” setting _or_ chunk your test cases and iterate inside the workflow. |
