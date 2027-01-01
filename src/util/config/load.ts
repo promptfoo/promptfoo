@@ -1,3 +1,4 @@
+import { hash } from 'node:crypto';
 import * as fsPromises from 'fs/promises';
 import * as path from 'path';
 import process from 'process';
@@ -9,6 +10,7 @@ import { globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import { z } from 'zod';
 import { validateAssertions } from '../../assertions/validateAssertions';
+import { withCacheEnabled, withCacheNamespace } from '../../cache';
 import cliState from '../../cliState';
 import { processConfigField } from '../../contracts/literalVars';
 import { getEnvBool, isCI, isTemplateProcessEnvDisabled } from '../../envars';
@@ -39,6 +41,7 @@ import { localFilePath, maybeLoadFromExternalFile, pathExists } from '../../util
 import { isJavascriptFile } from '../../util/fileExtensions';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
+import { safeJsonStringify } from '../../util/json';
 import { PromptSchema } from '../../validators/prompts';
 import { filterPrompts } from '../eval/filterPrompts';
 import {
@@ -837,6 +840,31 @@ async function readAssertions(filePath: string): Promise<Assertion[]> {
   }
 }
 
+function generationCacheEnabled(requested: boolean) {
+  return requested && getEnvBool('PROMPTFOO_CACHE_ENABLED', true);
+}
+
+export function withGenerationCache<T>(
+  requested: boolean,
+  env: TestSuite['env'],
+  generate: () => Promise<T>,
+  defaults?: unknown[],
+) {
+  return cliState.withEnv(env, () => {
+    const enabled = generationCacheEnabled(requested);
+    if (!enabled) {
+      logger.info('Cache is disabled.');
+    }
+    // --write appends to defaultTest.assert. Keep those checks in the local cache
+    // identity without copying their values into the generation prompt.
+    const namespace =
+      enabled && defaults?.length
+        ? `generate-assertions:${hash('sha256', safeJsonStringify(defaults) ?? String(defaults.length))}`
+        : undefined;
+    return withCacheEnabled(enabled, () => withCacheNamespace(namespace, generate));
+  });
+}
+
 /**
  * @param type - The type of configuration file. Incrementally implemented; currently supports `DatasetGeneration`.
  *  TODO(Optimization): Perform type-specific validation e.g. using Zod schemas for data model variants.
@@ -870,14 +898,19 @@ export async function resolveConfigs(
   const resolved = await cliState.withBasePath(undefined, () =>
     cliState.withEnv(fileConfig.env || defaultConfig.env || {}, () =>
       cliState.withConfig({ ...defaultConfig, ...fileConfig }, () =>
-        resolveLoadedConfig(
-          cmdObj,
-          fileConfig,
-          defaultConfig,
-          promptReferenceSources,
-          type,
-          testSources,
-          promptBasePaths,
+        withCacheEnabled(
+          // Remote test sources must honor the generation command's cache policy too.
+          type && cmdObj.cache !== undefined ? generationCacheEnabled(cmdObj.cache) : undefined,
+          () =>
+            resolveLoadedConfig(
+              cmdObj,
+              fileConfig,
+              defaultConfig,
+              promptReferenceSources,
+              type,
+              testSources,
+              promptBasePaths,
+            ),
         ),
       ),
     ),

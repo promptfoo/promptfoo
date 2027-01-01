@@ -2,13 +2,12 @@ import fs from 'fs/promises';
 
 import chalk from 'chalk';
 import * as yaml from 'js-yaml';
-import { disableCache } from '../../cache';
 import { serializeObjectArrayAsCSV } from '../../csv';
 import logger from '../../logger';
 import telemetry from '../../telemetry';
 import { synthesizeFromTestSuite } from '../../testCase/synthesis';
 import { type TestSuite, type UnifiedConfig } from '../../types/index';
-import { resolveConfigs } from '../../util/config/load';
+import { resolveConfigs, withGenerationCache } from '../../util/config/load';
 import { printBorder, setupEnv } from '../../util/index';
 import { promptfooCommand } from '../../util/promptfooCommand';
 import { loadYaml } from '../../util/yamlLoad';
@@ -30,10 +29,6 @@ interface DatasetGenerateOptions {
 
 export async function doGenerateDataset(options: DatasetGenerateOptions): Promise<void> {
   setupEnv(options.envFile);
-  if (!options.cache) {
-    logger.info('Cache is disabled.');
-    disableCache();
-  }
 
   let testSuite: TestSuite;
   const configPath = options.config || options.defaultConfigPath;
@@ -41,6 +36,7 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     const resolved = await resolveConfigs(
       {
         config: [configPath],
+        cache: options.cache,
       },
       options.defaultConfig,
       'DatasetGeneration',
@@ -61,12 +57,14 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     numTestsExisting: (testSuite.tests || []).length,
   });
 
-  const results = await synthesizeFromTestSuite(testSuite, {
-    instructions: options.instructions,
-    numPersonas: Number.parseInt(options.numPersonas, 10),
-    numTestCasesPerPersona: Number.parseInt(options.numTestCasesPerPersona, 10),
-    provider: options.provider,
-  });
+  const results = await withGenerationCache(options.cache, testSuite.env, () =>
+    synthesizeFromTestSuite(testSuite, {
+      instructions: options.instructions,
+      numPersonas: Number.parseInt(options.numPersonas, 10),
+      numTestCasesPerPersona: Number.parseInt(options.numTestCasesPerPersona, 10),
+      provider: options.provider,
+    }),
+  );
   const configAddition = { tests: results.map((result) => ({ vars: result })) };
   const yamlString = yaml.dump(configAddition);
   if (options.output) {
@@ -145,7 +143,7 @@ export function generateDatasetCommand(
     )
     .option('--numPersonas <number>', 'Number of personas to generate', '5')
     .option('--numTestCasesPerPersona <number>', 'Number of test cases per persona', '3')
-    .option('--no-cache', 'Do not read or write results to disk cache', false)
+    .option('--no-cache', 'Do not read or write results to disk cache')
     .option('--env-file, --env-path <path>', 'Path to .env file')
     .action((opts) => doGenerateDataset({ ...opts, defaultConfig, defaultConfigPath }));
 }

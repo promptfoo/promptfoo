@@ -42,6 +42,91 @@ describe('cache configuration and persistence', () => {
     removeTempDir(directory);
   });
 
+  it('honors a memory backend loaded after import and before the first request', async () => {
+    vi.resetModules();
+    const module = await import('../src/cache');
+    vi.stubEnv('PROMPTFOO_CACHE_TYPE', 'memory');
+    // The first suite must not opt the host into writing responses to disk.
+    const { default: cliState } = await import('../src/cliState');
+    const cache = cliState.withEnv({ PROMPTFOO_CACHE_TYPE: 'disk' }, () => module.getCache());
+    cleanup.push(() => cache.disconnect());
+    await cache.set('preview', 'response');
+    expect(await cache.get('preview')).toBe('response');
+    expect(module.claimCacheKeyOnce('preview')).toBe(true);
+    expect(fs.readdirSync(directory)).toEqual([]);
+  });
+
+  it('honors an explicit cache opt-in when an extension starts disabled', async () => {
+    vi.stubEnv('PROMPTFOO_CACHE_ENABLED', 'false');
+    vi.resetModules();
+    const module = await import('../src/cache');
+    const cache = await module.withCacheEnabled(true, async () => module.getCache());
+    cleanup.push(() => cache.disconnect());
+    await cache.set('preview', 'response');
+    expect(module.isCacheEnabled()).toBe(false);
+    vi.stubEnv('PROMPTFOO_CACHE_ENABLED', 'true');
+    expect(await (await store()).get('preview')).toBe('response');
+  });
+
+  it('keeps a memory-only suite separate from later disk writes and cleanup', async () => {
+    const seed = await open();
+    await seed.getCache().set('old', 'stale');
+    expect(seed.claimCacheKeyOnce('billing')).toBe(true);
+
+    vi.resetModules();
+    const module = await import('../src/cache');
+    const { default: cliState } = await import('../src/cliState');
+    vi.resetModules();
+    const extension = await import('../src/cache');
+    const local = await cliState.withEnv({ PROMPTFOO_CACHE_TYPE: 'memory' }, () =>
+      module.withCacheEnabled(true, () =>
+        extension.withCacheNamespace('preview', async () => extension.getCache()),
+      ),
+    );
+    cleanup.push(() => local.disconnect());
+    await local.set('answer', 'private');
+    const shared = await extension.withCacheNamespace('preview', async () => extension.getCache());
+    cleanup.push(() => shared.disconnect());
+    expect(await shared.get('answer')).toBeUndefined();
+    await shared.set('answer', 'public');
+    expect(fs.readFileSync(filename, 'utf8')).toContain('public');
+    expect(fs.readFileSync(filename, 'utf8')).not.toContain('private');
+    await extension.clearCache();
+    expect(await local.get('answer')).toBeUndefined();
+    expect(fs.existsSync(filename)).toBe(false);
+    expect(fs.existsSync(path.join(directory, 'claims'))).toBe(false);
+  });
+
+  it('remembers a memory claim on disk and clears it even after switching back', async () => {
+    const first = await open();
+    const { default: cliState } = await import('../src/cliState');
+    const claim = () => first.claimCacheKeyOnce('billing');
+    expect(cliState.withEnv({ PROMPTFOO_CACHE_TYPE: 'memory' }, claim)).toBe(true);
+    expect(claim()).toBe(false);
+    const second = await open();
+    expect(second.claimCacheKeyOnce('billing')).toBe(false);
+
+    vi.stubEnv('PROMPTFOO_CACHE_TYPE', 'memory');
+    await first.clearCache();
+    vi.stubEnv('PROMPTFOO_CACHE_TYPE', 'disk');
+    expect(first.claimCacheKeyOnce('billing')).toBe(true);
+  });
+
+  it('clears disk entries written by a separate extension before switching to memory', async () => {
+    vi.resetModules();
+    const host = await import('../src/cache');
+    const extension = await open();
+    await extension.getCache().set('answer', 'stale');
+    expect(extension.claimCacheKeyOnce('billing')).toBe(true);
+
+    vi.stubEnv('PROMPTFOO_CACHE_TYPE', 'memory');
+    await host.clearCache();
+    vi.stubEnv('PROMPTFOO_CACHE_TYPE', 'disk');
+    const fresh = await open();
+    expect(await fresh.getCache().get('answer')).toBeUndefined();
+    expect(fresh.claimCacheKeyOnce('billing')).toBe(true);
+  });
+
   it('uses memory by default in tests and the config directory in production', async () => {
     vi.stubEnv('PROMPTFOO_CACHE_TYPE', undefined);
     vi.stubEnv('PROMPTFOO_CACHE_PATH', undefined);
