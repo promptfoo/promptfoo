@@ -375,7 +375,11 @@ function continuesExplanation(explanation: string, line: string): boolean {
 // A final answer can be a numbered list, Markdown bullets or plain votes. Only
 // the leading vote counts. Explanations can wrap and can mention the opposite vote.
 function scoreFinalVerdicts(answer: string, statements: number): number | undefined {
-  let text = answer.replace(/^[*_]+/, '').trim();
+  // Move a period inside a marked vote outside before splitting the list.
+  let text = answer
+    .replace(/^[*_]+(?=\s|$)/, '')
+    .replace(/([*_`]{1,3})(yes|no)\.\1/gi, '$1$2$1.')
+    .trim();
   const numbered = /^(?:\(\d+\)|\d+[.)])/.test(text);
   if (numbered) {
     // Protect list ordinals before splitting sentences, leaving decimal points intact.

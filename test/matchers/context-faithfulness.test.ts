@@ -55,6 +55,7 @@ describe('matchesContextFaithfulness', () => {
   it.each([
     [header + 'Yes.', 1 / 3],
     [header + 'No — the receipt reads\n**yes**.', 0],
+    [header + 'No — the receipt reads\n`Yes.`', 0],
     [header + 'No — the customer said\nyes.', 0],
     [header + 'Yes, the policy started in\n2024. No.', 1 / 3],
     [header + 'No — unsupported\nYes. No.', 1 / 3],
@@ -143,6 +144,9 @@ describe('matchesContextFaithfulness', () => {
     header + '(1) Yes.\n(2) No.',
     header + '(1) No. (2) Yes.',
     header + '`Yes`. `No`.',
+    header + '`Yes.` `No.`',
+    header + '**Yes.** **No.**',
+    header + '1. **No.**\n2. **Yes.**',
     header + '(1) `No`\n(2) `Yes`',
     header + 'Yes, during\n(2024) no one returned. No.',
     header + 'Yes — the receipt reads\n`yes`.',
