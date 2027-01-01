@@ -563,6 +563,11 @@ export function getProviderType(
     return undefined;
   }
 
+  // Match both runtime aliases without capturing Codex Security or the app server.
+  if (/^openai:codex(?:-sdk)?(?::|$)/.test(providerId)) {
+    return 'codex-sdk';
+  }
+
   if (providerId === 'openai:codex-security' || providerId.startsWith('openai:codex-security:')) {
     return 'codex-security';
   }
