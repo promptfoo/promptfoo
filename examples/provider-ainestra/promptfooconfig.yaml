@@ -8,18 +8,15 @@ prompts:
 providers:
   - id: openai:chat:deepseek-v4-pro
     label: ainestra-deepseek-v4-pro
-    config:
+    config: &ainestra
       apiBaseUrl: https://api.ainestracloud.com/v1
       apiKeyEnvar: AINESTRA_API_KEY
       headers:
         OpenAI-Organization: ''
+      max_tokens: 1024
   - id: openai:chat:claude-fable-5
     label: ainestra-claude-fable-5
-    config:
-      apiBaseUrl: https://api.ainestracloud.com/v1
-      apiKeyEnvar: AINESTRA_API_KEY
-      headers:
-        OpenAI-Organization: ''
+    config: *ainestra
   - id: openai:chat:gpt-5.6-sol
     label: ainestra-gpt-5.6-sol
     config:
@@ -27,6 +24,7 @@ providers:
       apiKeyEnvar: AINESTRA_API_KEY
       headers:
         OpenAI-Organization: ''
+      max_completion_tokens: 1024
 
 tests:
   - vars:
@@ -37,5 +35,5 @@ tests:
   - vars:
       concept: exponential backoff
     assert:
-      - type: icontains
-        value: retry
+      - type: icontains-any
+        value: [retry, retries]

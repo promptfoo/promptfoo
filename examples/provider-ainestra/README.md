@@ -1,8 +1,6 @@
 # provider-ainestra (Ainestra Cloud)
 
-This example compares multiple models from different vendors side-by-side through [Ainestra Cloud](https://ainestracloud.com/) using promptfoo's generic OpenAI-compatible provider (`openai:chat:<model>` + `apiBaseUrl`) and a single `AINESTRA_API_KEY`.
-
-Run this example with:
+Compare DeepSeek, Claude and GPT through Ainestra Cloud with one API key.
 
 ```bash
 npx promptfoo@latest init --example provider-ainestra
@@ -11,17 +9,10 @@ cd provider-ainestra
 
 ## Setup
 
-1. Create an API key at [Ainestra Cloud](https://ainestracloud.com/).
-2. Export your API key:
+Set `AINESTRA_API_KEY` to an Ainestra key with access to all three models through Chat Completions. Replace the example IDs with models available to your key.
 
-   ```bash
-   export AINESTRA_API_KEY=your_api_key_here
-   ```
+```bash
+npx promptfoo@latest eval
+```
 
-3. Run the evaluation:
-
-   ```bash
-   npx promptfoo@latest eval
-   ```
-
-For more options (including OpenAI image generation and Anthropic Messages routing), see the [Ainestra Cloud provider guide](https://www.promptfoo.dev/docs/providers/ainestra) and [Ainestra Cloud API docs](https://docs.ainestracloud.com/).
+See the [provider guide](https://www.promptfoo.dev/docs/providers/ainestra/) for image generation and Anthropic Messages.

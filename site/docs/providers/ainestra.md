@@ -2,23 +2,16 @@
 title: Ainestra Cloud
 sidebar_label: Ainestra Cloud
 sidebar_position: 60
-description: Evaluate Claude, GPT, DeepSeek, GLM, and Kimi models through Ainestra Cloud using promptfoo with OpenAI-compatible or Anthropic-compatible API endpoints.
+description: Compare DeepSeek, Claude and GPT with Ainestra Cloud in promptfoo. Configure Chat Completions, generate images and use the native Anthropic Messages endpoint.
 ---
 
 # Ainestra Cloud
 
-[Ainestra Cloud](https://ainestracloud.com/) provides a unified multi-protocol API gateway (`https://api.ainestracloud.com/v1`) serving models across Anthropic Claude, OpenAI GPT, DeepSeek, Zhipu GLM, Moonshot Kimi, and multimodal image generation under a single API key.
-
-Because Ainestra Cloud implements the standard OpenAI and Anthropic API wire formats, use promptfoo's built-in [OpenAI provider](/docs/providers/openai/) or [Anthropic provider](/docs/providers/anthropic/) with `apiBaseUrl` and `apiKeyEnvar`.
+Use the [OpenAI provider](/docs/providers/openai/) for Chat Completions or image generation and the [Anthropic provider](/docs/providers/anthropic/) for Messages.
 
 ## Setup
 
-1. Create an API key at [Ainestra Cloud](https://ainestracloud.com/) (see the [API documentation](https://docs.ainestracloud.com/)).
-2. Export your key as `AINESTRA_API_KEY`:
-
-```bash
-export AINESTRA_API_KEY=your_api_key_here
-```
+Set `AINESTRA_API_KEY` to a key from [Ainestra Cloud](https://ainestracloud.com/). Check the [API documentation](https://docs.ainestracloud.com/) for the protocol and model IDs available to your key. If your key uses multiple groups, include the route slug in the model ID, for example `openai:chat:<route_slug>/<model>`.
 
 ## Chat Completions (OpenAI-compatible)
 
@@ -51,25 +44,13 @@ providers:
       headers:
         OpenAI-Organization: ''
       max_completion_tokens: 1024
-
-  - id: openai:chat:glm-5.2
-    config:
-      apiBaseUrl: https://api.ainestracloud.com/v1
-      apiKeyEnvar: AINESTRA_API_KEY
-      headers:
-        OpenAI-Organization: ''
-
-  - id: openai:chat:kimi-k3
-    config:
-      apiBaseUrl: https://api.ainestracloud.com/v1
-      apiKeyEnvar: AINESTRA_API_KEY
-      headers:
-        OpenAI-Organization: ''
 ```
+
+Use `max_tokens` for DeepSeek and Claude. GPT-5.6 uses `max_completion_tokens` instead. The [provider-ainestra example](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-ainestra) compares the three models on the same prompts.
 
 ## Image Generation (OpenAI-compatible)
 
-Use an API key with access to an [image group](https://docs.ainestracloud.com/en/images/openai-sync/). This example uses the inline base64 response that Ainestra returns by default.
+Use an API key with access to an [image group](https://docs.ainestracloud.com/en/images/openai-sync/).
 
 ```yaml
 providers:
@@ -88,12 +69,12 @@ For Claude models via native Anthropic Messages (`/v1/messages`), configure the 
 ```yaml
 providers:
   - id: anthropic:messages:claude-opus-4-8
+    env:
+      ANTHROPIC_CUSTOM_HEADERS: ''
     config:
       apiBaseUrl: https://api.ainestracloud.com
       apiKeyEnvar: AINESTRA_API_KEY
       max_tokens: 1024
 ```
 
-## Public Models
-
-Inspect live public models and pricing without signing in at `https://api.ainestracloud.com/api/v1/pricing/public` or view the [Ainestra Cloud documentation](https://docs.ainestracloud.com/).
+The base URL omits `/v1` because the Anthropic client appends `/v1/messages`. Clearing `ANTHROPIC_CUSTOM_HEADERS` prevents inherited headers from going to the gateway.
