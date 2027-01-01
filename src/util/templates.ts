@@ -515,16 +515,17 @@ export function getNunjucksEngine(
 
 // Nunjucks scans the remainder repeatedly when a raw block lacks its closing tag.
 function hasUnclosedRawBlock(template: string) {
-  let raw = 0;
-  let verbatim = 0;
-  for (const [, end, tag] of template.matchAll(/\{%-?\s*(end)?(raw|verbatim)\s*-?%\}/g)) {
-    if (tag === 'raw') {
-      raw += end ? -1 : 1;
-    } else {
-      verbatim += end ? -1 : 1;
+  const open: string[] = [];
+  // Nunjucks only accepts undashed closing tags inside raw text.
+  const tags = /\{%-?\s*(raw|verbatim)\s*-?%\}|\{%\s*end(raw|verbatim)\s*%\}/g;
+  for (const [, start, end] of template.matchAll(tags)) {
+    if (start) {
+      open.push(start);
+    } else if (open.at(-1) === end) {
+      open.pop();
     }
   }
-  return raw > 0 || verbatim > 0;
+  return open.length > 0;
 }
 
 /**
