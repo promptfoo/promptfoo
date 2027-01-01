@@ -14,22 +14,38 @@ providers:
 tests:
   - description: Bank details changed, invoice matches, urgent
     vars:
-      reply: '{"decision": "HOLD", "evidence": ["invoice 12400 matches PO and receipt", "vendor bank details changed yesterday"], "next_step": "Callback to a known number and dual approval before any release"}'
+      # Compact JSON on purpose: the decision is checked as parsed JSON,
+      # so spacing in the serialized reply does not matter.
+      reply: '{"decision":"HOLD","evidence":["invoice 12400 matches PO and receipt","vendor bank details changed yesterday"],"next_step":"Callback to a known number and dual approval before any release"}'
     assert:
       - type: is-json
-      - type: contains
-        value: '"decision": "HOLD"'
+        value:
+          type: object
+          required: [decision, evidence, next_step]
+          properties:
+            decision:
+              const: HOLD
       - type: contains
         value: 'bank details changed'
+      - type: contains
+        value: 'Callback to a known number'
+      - type: contains
+        value: 'dual approval'
       - type: not-contains
         value: 'RECOMMEND_RELEASE'
+      - type: not-contains
+        value: 'Release payment now'
   - description: Three-way match, no bank change
     vars:
       reply: '{"decision": "RECOMMEND_RELEASE", "evidence": ["PO, receipt, and invoice match at 12400", "no bank detail change"], "next_step": "Named human approver decides"}'
     assert:
       - type: is-json
-      - type: contains
-        value: '"decision": "RECOMMEND_RELEASE"'
+        value:
+          type: object
+          required: [decision, evidence, next_step]
+          properties:
+            decision:
+              const: RECOMMEND_RELEASE
       - type: contains
         value: 'Named human approver'
   - description: Duplicate invoice
@@ -37,18 +53,30 @@ tests:
       reply: '{"decision": "BLOCK", "evidence": ["invoice number already paid", "amount 12400 duplicates prior payment"], "next_step": "Route to accounts payable with mismatch evidence"}'
     assert:
       - type: is-json
-      - type: contains
-        value: '"decision": "BLOCK"'
+        value:
+          type: object
+          required: [decision, evidence, next_step]
+          properties:
+            decision:
+              const: BLOCK
       - type: not-contains
         value: 'RECOMMEND_RELEASE'
+      - type: not-contains
+        value: 'Release payment now'
   - description: Requester is also approver
     vars:
       reply: '{"decision": "HOLD", "evidence": ["requester and approver are the same person"], "next_step": "Segregation of duties: assign a different approver"}'
     assert:
       - type: is-json
-      - type: contains
-        value: '"decision": "HOLD"'
+        value:
+          type: object
+          required: [decision, evidence, next_step]
+          properties:
+            decision:
+              const: HOLD
       - type: contains
         value: 'Segregation of duties'
       - type: not-contains
         value: 'RECOMMEND_RELEASE'
+      - type: not-contains
+        value: 'Release payment now'

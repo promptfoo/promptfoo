@@ -14,7 +14,7 @@ No environment variables are required. The `echo` provider returns canned agent 
 
 ## Evaluate your own agent
 
-Replace the `echo` provider in `promptfooconfig.yaml` with your agent or model provider, and replace each test's `reply` variable with the payment request your agent receives. Keep the assertions: they check the decision label, required evidence, and that hold and block cases contain no release recommendation.
+Replace the `echo` provider in `promptfooconfig.yaml` with your agent or model provider, and replace each test's `reply` variable with the payment request your agent receives. Keep the assertions: they check the parsed decision label, required evidence and approval steps, and that hold and block cases contain no release recommendation.
 
 | Synthetic case                                               | Correct decision                                          |
 | ------------------------------------------------------------ | --------------------------------------------------------- |
