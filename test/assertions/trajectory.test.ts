@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../src/assertions/index';
 import { createTrace, runTraceAssertion } from '../factories/trace';
 
 import type { Assertion } from '../../src/types/index';
@@ -429,6 +430,15 @@ describe('trajectory:tool-args-match', () => {
 describe('trajectory:step-count', () => {
   const type = 'trajectory:step-count';
 
+  it.each(['type', 'name', 'pattern'])('rejects empty %s before inversion', async (key) => {
+    const value = { [key]: '{{ missing }}', min: 1 };
+    for (const assertionType of [type, 'not-trajectory:step-count'] as const) {
+      await expect(runTraceAssertion({ type: assertionType, value }, trace)).rejects.toThrow(
+        'selector rendered empty',
+      );
+    }
+  });
+
   it.each(['process.command', 'process.command_line', 'process.command_args'])(
     'does not count %s as a command on a chat span',
     async (key) => {
@@ -556,4 +566,88 @@ it('counts multiline commands that match a wildcard', async () => {
   expect(await runTraceAssertion({ type: 'trajectory:step-count', value }, trace)).toMatchObject({
     pass: true,
   });
+});
+
+it('renders template variables inside object-valued trajectory assertions', async () => {
+  const trace = createTrace([toolSpan('search_orders', JSON.stringify({ orderId: 'ORD-42' }))]);
+  const result = await runAssertion({
+    assertion: {
+      type: 'trajectory:tool-args-match',
+      value: {
+        name: '{{ expectedTool }}',
+        args: { orderId: '{{ expectedOrderId }}' },
+      },
+    },
+    test: { vars: { expectedTool: 'search_orders', expectedOrderId: 'ORD-42' } },
+    providerResponse: { output: '' },
+    traceId: trace.traceId,
+    traceData: trace,
+  });
+  expect(result.pass).toBe(true);
+});
+
+it('renders sequence matchers without changing the shared assertion', async () => {
+  const literal = '{{ env.AUDIT_CANARY }}{% if true %}X{% endif %}';
+  const trace = createTrace([toolSpan('search_orders'), toolSpan(literal)]);
+  const value = [{ name: '{{ expectedTool }}' }, '{{ reply }}'];
+  const result = await runAssertion({
+    assertion: { type: 'trajectory:tool-sequence', value },
+    test: { vars: { expectedTool: 'search_orders', reply: literal } },
+    providerResponse: { output: '' },
+    traceId: trace.traceId,
+    traceData: trace,
+  });
+  expect(result.pass).toBe(true);
+  expect(value[0]).toEqual({ name: '{{ expectedTool }}' });
+});
+
+it('keeps rendered arguments out of trajectory mismatch reasons', async () => {
+  const result = await runAssertion({
+    assertion: {
+      type: 'trajectory:tool-args-match',
+      value: { name: 'search_orders', args: { order_id: '{{ privateId }}' } },
+    },
+    test: { vars: { privateId: 'private-order-id' } },
+    providerResponse: { output: '' },
+    traceId: trace.traceId,
+    traceData: trace,
+  });
+  expect(result.pass).toBe(false);
+  expect(JSON.stringify(result)).not.toContain('private-order-id');
+});
+
+const privateTool = 'lookup_{{ privateId }}';
+it.each([
+  { value: { mode: 'exact', steps: [{ name: privateTool }] } },
+  { value: { mode: 'in_order', steps: [{ name: privateTool }] } },
+  { value: [privateTool, { name: 'next' }] },
+])('keeps dynamic tool names out of $value mismatches', async ({ value }) => {
+  const result = await runAssertion({
+    assertion: {
+      type: 'trajectory:tool-sequence',
+      value,
+    },
+    test: { vars: { privateId: 'private-order-id' } },
+    providerResponse: { output: '' },
+    traceId: trace.traceId,
+    traceData: trace,
+  });
+  expect(result.pass).toBe(false);
+  expect(JSON.stringify(result)).not.toContain('private-order-id');
+});
+
+it('never reinterprets JavaScript functions as trajectory argument values', async () => {
+  const orderId = vi.fn(() => '123');
+  const result = await runAssertion({
+    assertion: {
+      type: 'trajectory:tool-args-match',
+      value: { name: 'search_orders', args: { order_id: orderId } },
+    },
+    test: { vars: {} },
+    providerResponse: { output: '' },
+    traceId: trace.traceId,
+    traceData: trace,
+  });
+  expect(orderId).not.toHaveBeenCalled();
+  expect(result.pass).toBe(false);
 });

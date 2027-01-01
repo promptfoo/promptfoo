@@ -30,11 +30,14 @@ import {
   type AssertionType,
   type AssertionValue,
   type AtomicTestCase,
+  BaseTokenUsageSchema,
   type CallApiContextParams,
+  CompletionTokenDetailsSchema,
   type GradingResult,
   type TraceData,
   type VarValue,
 } from '../types/index';
+import { isAbortError } from '../util/fetch/errors';
 import { isJavascriptFile } from '../util/fileExtensions';
 import invariant from '../util/invariant';
 import { getNunjucksEngine } from '../util/templates';
@@ -241,10 +244,9 @@ async function loadTraceData(traceId: string): Promise<TraceData | null> {
   return latestTrace;
 }
 
-const ASSERTION_HANDLERS: Record<
-  BaseAssertionTypes,
-  (params: AssertionParams) => GradingResult | Promise<GradingResult>
-> = {
+type AssertionHandler = (params: AssertionParams) => GradingResult | Promise<GradingResult>;
+
+const ASSERTION_HANDLERS: Record<BaseAssertionTypes, AssertionHandler> = {
   'agent-rubric': handleRubric,
   'answer-relevance': handleAnswerRelevance,
   bleu: handleBleuScore,
@@ -373,6 +375,73 @@ function applyAssertionWeight(result: GradingResult, weight: number | undefined)
   return weight === 0 ? { ...result, pass: true } : result;
 }
 
+// Even ordinary argument names can contain credentials after interpolation.
+async function runTemplatedTrajectory(
+  handler: AssertionHandler,
+  params: AssertionParams,
+): Promise<GradingResult> {
+  // An omitted selector counts all steps. A missing variable must not do the same.
+  if (
+    params.baseType === 'trajectory:step-count' &&
+    Object.entries(params.renderedValue ?? {}).some(
+      ([key, value]) => value === '' && ['type', 'pattern', 'name'].includes(key),
+    )
+  ) {
+    throw new Error('trajectory:step-count selector rendered empty');
+  }
+
+  let result: GradingResult;
+  try {
+    result = await handler(params);
+  } catch (error) {
+    if (params.baseType !== 'trajectory:goal-success' || !params.assertionValueContext.trace) {
+      throw error;
+    }
+    // The evaluator stores the entire error stack. Never attach the original prompt.
+    const signal = getProviderCallExecutionContext()?.abortSignal;
+    const safeError = new Error('Failed to grade a templated trajectory goal');
+    if (isAbortError(error) || (signal?.aborted && error === signal.reason)) {
+      safeError.name = 'AbortError';
+    }
+    throw safeError;
+  }
+
+  const { type } = params.assertion;
+  const outcome = result.metadata?.graderError ? 'grader error' : result.pass ? 'passed' : 'failed';
+  result.reason = `${type} ${outcome} with templated expectations`;
+
+  // Preserve a known mismatch position without copying tool names or arguments.
+  const step = result.metadata?.trajectoryMismatchStep;
+  if (
+    type === 'trajectory:tool-sequence' &&
+    !result.pass &&
+    Number.isSafeInteger(step) &&
+    step > 0
+  ) {
+    result.reason += ` at step ${step}`;
+  }
+
+  // A judge can echo the goal in arbitrary provider metadata, including raw choices.
+  // Keep just the grader flags and the prompt marker used for token accounting.
+  if (result.metadata?.renderedGradingPrompt !== undefined) {
+    result.metadata = {
+      renderedGradingPrompt: '[Redacted templated trajectory goal]',
+      ...(result.metadata.cachedResponse === true && { cachedResponse: true }),
+      ...(result.metadata.graderError === true && { graderError: true }),
+    };
+  }
+  if (result.tokensUsed) {
+    // A judge can supply completion details in its verdict. Invalid details must
+    // not discard the provider's request count or other valid usage totals.
+    result.tokensUsed = BaseTokenUsageSchema.safeParse({
+      ...result.tokensUsed,
+      completionDetails: CompletionTokenDetailsSchema.safeParse(result.tokensUsed.completionDetails)
+        .data,
+    }).data;
+  }
+  return result;
+}
+
 /**
  * Execute a single assertion against provider output.
  *
@@ -485,6 +554,33 @@ async function runAssertionInternal({
   let renderedValue = assertion.value;
   let valueFromScript: ValueFromScriptType;
   const baseType = getAssertionBaseType(assertion);
+  const trajectory = baseType.startsWith('trajectory:');
+  let templatedTrajectory = false;
+  // Only walk configured data. The general-purpose renderer also executes functions.
+  const renderTrajectoryValue = <T>(value: T): T => {
+    if (typeof value === 'string') {
+      try {
+        const rendered = nunjucks.renderString(value, resolvedVars);
+        templatedTrajectory ||= rendered !== value;
+        return rendered as T;
+      } catch {
+        // A filter error may include the value it tried to parse.
+        throw new Error(`Failed to render ${assertion.type} template`);
+      }
+    }
+    if (Array.isArray(value)) {
+      return value.map(renderTrajectoryValue) as T;
+    }
+    if (value && typeof value === 'object') {
+      const prototype = Object.getPrototypeOf(value);
+      if (prototype === Object.prototype || prototype === null) {
+        return Object.fromEntries(
+          Object.entries(value).map(([key, child]) => [key, renderTrajectoryValue(child)]),
+        ) as T;
+      }
+    }
+    return value;
+  };
   const loadValue = (reference: string) => {
     const value = processFileReference(reference);
     const graded =
@@ -548,17 +644,18 @@ async function runAssertionInternal({
       // A script reads a generated row's literal vars from its context, not from its source.
       renderedValue = nunjucks.renderString(renderedValue, resolvedVars);
     }
-  } else if (renderedValue && Array.isArray(renderedValue)) {
-    // Process each element in the array
+  } else if (Array.isArray(renderedValue)) {
     renderedValue = renderedValue.map((v) => {
-      if (typeof v === 'string') {
-        if (v.startsWith('file://')) {
-          return loadValue(v);
-        }
-        return nunjucks.renderString(v, resolvedVars);
+      if (typeof v === 'string' && v.startsWith('file://')) {
+        return loadValue(v);
       }
-      return v;
+      if (trajectory) {
+        return renderTrajectoryValue(v);
+      }
+      return typeof v === 'string' ? nunjucks.renderString(v, resolvedVars) : v;
     });
+  } else if (trajectory) {
+    renderedValue = renderTrajectoryValue(renderedValue);
   }
 
   // Centralized script output resolution
@@ -656,7 +753,9 @@ async function runAssertionInternal({
 
   const handler = ASSERTION_HANDLERS[assertionParams.baseType as keyof typeof ASSERTION_HANDLERS];
   if (handler) {
-    const result = await handler(assertionParams);
+    const result = templatedTrajectory
+      ? await runTemplatedTrajectory(handler, assertionParams)
+      : await handler(assertionParams);
 
     // Store rendered assertion value in metadata if it differs from the original template
     // This allows the UI to display substituted variable values instead of raw templates
