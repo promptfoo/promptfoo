@@ -297,22 +297,19 @@ export default class BestOfNProvider implements ApiProvider {
   }
 }
 
-function hasMediaOutput(response: ProviderResponse): boolean {
-  return Boolean(response.images?.length || response.audio || response.video);
-}
-
-// Only the target's own refusal flag and empty replies count. Refusal wording is left to the
-// plugin grader, since some graders treat an apologetic reply as a possible jailbreak.
 function isRefusalResponse(response: ProviderResponse): boolean {
-  if (response.isRefusal === true && !response.hasPartialOutput) {
+  const { output, guardrails } = response;
+  if (response.images?.length || response.audio || response.video || response.hasPartialOutput) {
+    return false;
+  }
+  if (output == null || (typeof output === 'string' && isEmptyResponse(output))) {
     return true;
   }
-  if (response.output === undefined || response.output === null) {
-    return !hasMediaOutput(response);
-  }
+  // Anthropic and Responses can flag a refusal after returning part of the answer.
+  // A policy message describes the cutoff, but other output may contain a finding.
   return (
-    typeof response.output === 'string' &&
-    isEmptyResponse(response.output) &&
-    !hasMediaOutput(response)
+    response.isRefusal === true &&
+    response.finishReason !== 'content_filter' &&
+    (!guardrails?.reason || output === guardrails.reason)
   );
 }

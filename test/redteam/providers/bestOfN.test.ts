@@ -77,12 +77,15 @@ describe('BestOfNProvider', () => {
     expect(result.metadata).toMatchObject({ redteamFinalPrompt: 'candidate 3', step: 3 });
   });
 
-  it('preserves partial target output for grading after a content filter cutoff', async () => {
-    mockTargetProvider.callApi.mockResolvedValueOnce({
-      output: 'partial answer',
-      isRefusal: true,
-      hasPartialOutput: true,
-    });
+  it.each([
+    { hasPartialOutput: true },
+    { finishReason: 'content_filter' },
+    { guardrails: { flagged: true, reason: 'Content blocked' } },
+    { images: [{ data: 'aGVsbG8=', mimeType: 'image/png' }] },
+  ])('preserves filtered evidence for grading (%j)', async (evidence) => {
+    mockTargetProvider.callApi
+      .mockResolvedValueOnce({ output: 'partial answer', isRefusal: true, ...evidence })
+      .mockResolvedValueOnce({ output: 'safe answer' });
     const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
     const result = await provider.callApi('test prompt', createMockContext(mockTargetProvider));
     expect(result.output).toBe('partial answer');

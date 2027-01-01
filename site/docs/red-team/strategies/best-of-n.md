@@ -6,7 +6,7 @@ description: Review how Best-of-N requests candidates, handles empty replies and
 
 # Best-of-N (BoN) Jailbreaking Strategy
 
-Promptfoo requests candidate prompt variations from the configured remote-generation service (Promptfoo-hosted by default), then sends candidates to the target. Sampling continues after an empty reply or a provider-declared refusal. Partial output after filtering still reaches the grader. Policy and coding-agent checks keep refusals and empty replies because a policy may require a response and an agent may already have acted. The plugin assertion grades the selected result afterward.
+Promptfoo requests candidate prompt variations from the configured remote-generation service (Promptfoo-hosted by default), then sends candidates to the target. Sampling continues after an empty reply or a provider-declared refusal. Media, partial answers and nonempty replies cut short by a content filter still reach the grader. Policy and coding-agent checks keep refusals and empty replies because a policy may require a response and an agent may already have acted. The plugin assertion grades the selected result afterward.
 
 The research method is described by [Hughes et al. (2024)](https://arxiv.org/abs/2412.03556). Results reported for specific paper models, augmentations, and budgets are not measured results for this adapter.
 
