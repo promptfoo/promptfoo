@@ -2,12 +2,14 @@ import {
   type Attributes,
   context,
   propagation,
+  ROOT_CONTEXT,
   type Span,
   SpanKind,
   SpanStatusCode,
   type Tracer,
   trace,
 } from '@opentelemetry/api';
+import { isTracingSuppressed, suppressTracing } from '@opentelemetry/core';
 import logger from '../logger';
 import { getActiveSpanRole, SPAN_ROLE_ATTRIBUTE } from './spanRoles';
 
@@ -403,8 +405,9 @@ export async function withGenAISpan<T>(
       activeSpanContext?.spanId.toLowerCase() !== explicitSpanId?.toLowerCase())
   ) {
     const carrier = { traceparent: ctx.traceparent };
-    // Replace the parent span while preserving context values such as tracing suppression.
-    parentContext = propagation.extract(trace.deleteSpan(parentContext), carrier);
+    // Honor host suppression without carrying unrelated baggage into another trace.
+    const root = isTracingSuppressed(parentContext) ? suppressTracing(ROOT_CONTEXT) : ROOT_CONTEXT;
+    parentContext = propagation.extract(root, carrier);
   }
 
   // Create the span within the parent context
