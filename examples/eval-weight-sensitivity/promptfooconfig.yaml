@@ -1,0 +1,47 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Compare prompt rankings under different assertion weights
+
+# Replay two canned shipping updates per order. No API keys required.
+prompts:
+  - label: Reply A
+    raw: '{{replyA}}'
+  - label: Reply B
+    raw: '{{replyB}}'
+
+providers:
+  - echo
+
+defaultTest:
+  threshold: 0.5
+  assert:
+    - type: contains
+      metric: tracking
+      value: '{{code}}'
+    - type: contains
+      metric: delivery
+      value: '{{day}}'
+
+tests:
+  - vars:
+      code: PK101
+      day: Monday
+      replyA: 'PK101 arrives Monday.'
+      replyB: 'Expect PK101 on Monday.'
+  - vars:
+      code: PK102
+      day: Tuesday
+      replyA: 'PK102 will arrive Tuesday.'
+      replyB: 'Your package arrives Tuesday.'
+  - vars:
+      code: PK103
+      day: Wednesday
+      replyA: 'Your tracking code is PK103.'
+      replyB: 'Track your order with PK103.'
+  - vars:
+      code: PK104
+      day: Thursday
+      replyA: 'Delivery is scheduled for Thursday.'
+      replyB: 'Expect delivery Thursday.'
+
+extensions:
+  - file://sensitivity.mjs:afterAll
