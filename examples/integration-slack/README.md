@@ -61,7 +61,7 @@ The example compares AI responses with human feedback:
 
 ```yaml
 providers:
-  - openai:gpt-4o-mini # AI model
+  - openai:gpt-6-luna # AI model
   - slack:C_YOUR_CHANNEL_ID # Human feedback
 ```
 

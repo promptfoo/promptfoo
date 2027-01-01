@@ -226,16 +226,19 @@ def select_examples(paths: list[str] | None) -> list[dict]:
 
 
 def minimum_constraints(requirements: str) -> str:
-    """Pin simple lower bounds while retaining the original requirements in pip."""
+    """Pin direct lower bounds and let pip evaluate their environment markers."""
     constraints = []
     for line in requirements.splitlines():
         line = line.split("#", 1)[0].strip()
         if not line:
             continue
-        match = re.fullmatch(r"([A-Za-z0-9_.-]+)>=([^,;\s]+)(?:,[^;]+)?", line)
-        if not match:
+        requirement, separator, marker = line.partition(";")
+        match = re.fullmatch(
+            r"([A-Za-z0-9_.-]+)>=([^,;\s]+)(?:,[^;]+)?", requirement.rstrip()
+        )
+        if not match or (separator and not marker.strip()):
             raise ValueError(f"Unsupported minimum requirement: {line}")
-        constraints.append(f"{match[1]}=={match[2]}")
+        constraints.append(f"{match[1]}=={match[2]}{separator}{marker}")
     if not constraints:
         raise ValueError("No minimum requirements found")
     return "\n".join(constraints) + "\n"
@@ -270,7 +273,11 @@ def pull_docker_image(
         except subprocess.CalledProcessError as error:
             if error.stderr:
                 print(error.stderr, file=sys.stderr, end="", flush=True)
-            rate_limited = "toomanyrequests" in (error.stderr or "").lower()
+            diagnostic = (error.stderr or "").lower()
+            rate_limited = (
+                "toomanyrequests" in diagnostic
+                or "error from registry: data limit exceeded" in diagnostic
+            )
             if attempt == len(delays) or not rate_limited:
                 # Only a quota error can have triggered an earlier retry.
                 if has_mirror and (attempt > 0 or rate_limited):

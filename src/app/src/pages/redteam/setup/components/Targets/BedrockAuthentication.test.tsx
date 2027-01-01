@@ -1,7 +1,7 @@
 import { act, screen } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
-import { renderTarget, savedConfig } from './testutils';
+import { liveTargetConfig, renderTarget, savedConfig } from './testutils';
 
 import type { ProviderOptions } from '../../types';
 
@@ -31,10 +31,10 @@ it.each([
   [{ apiKeyRequired: false, apiKey: 'explicit' }, 'bearer'],
 
   [{ accessKeyId: 'key', profile: 'work' }, 'keys'],
-] as const)('infers %j as %s without rewriting stored credentials', async (config, expected) => {
+] as const)('infers %j as %s without changing live credentials', async (config, expected) => {
   await settings(config);
   expect(method()).toHaveValue(expected);
-  expect(saved()).toEqual(config);
+  expect(liveTargetConfig()).toEqual(config);
 });
 
 it('updates credentials displayed when a saved target replaces the current profile', async () => {
@@ -44,7 +44,8 @@ it('updates credentials displayed when a saved target replaces the current profi
   expect(method()).toHaveValue('bearer');
   expect(screen.getByLabelText('Bedrock Bearer Token')).toHaveValue('saved-token');
   expect(screen.queryByLabelText('AWS Profile')).toBeNull();
-  expect(saved()).toEqual(config);
+  expect(saved().apiKey).toBe('[Re-enter credential]');
+  expect(liveTargetConfig()).toEqual(config);
 });
 
 it('warns about overriding headers and removes the no-auth flag on an explicit method change', async () => {
@@ -57,7 +58,12 @@ it('warns about overriding headers and removes the no-auth flag on an explicit m
   expect(method()).toHaveValue('custom');
   expect(screen.getByText(/explicit authentication headers, which override/)).toBeVisible();
   await user.selectOptions(method(), 'profile');
-  expect(saved()).toEqual({ apiBaseUrl: config.apiBaseUrl, headers: config.headers, profile: '' });
+  expect(liveTargetConfig()).toEqual({
+    apiBaseUrl: config.apiBaseUrl,
+    headers: config.headers,
+    profile: '',
+  });
+  expect(saved().headers).toEqual({ Authorization: '[Re-enter credential]' });
 });
 
 it.each([
