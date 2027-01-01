@@ -258,6 +258,13 @@ describe('matchesLlmRubric', () => {
     expect(result.metadata?.graderError).toBeUndefined();
   });
 
+  it('uses a finite verdict score when a JSON number overflows', async () => {
+    await expect(grade({ output: '{"pass":true,"score":1e999}' })).resolves.toMatchObject({
+      pass: true,
+      score: 1,
+    });
+  });
+
   it.for([true, false, '', ' ', [], [1], {}, 'invalid', 'Infinity', '1e309', NaN, Infinity])(
     'rejects an invalid score-only verdict: %o',
     async (score) => {

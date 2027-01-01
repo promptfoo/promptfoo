@@ -868,8 +868,7 @@ function deriveVerdictFromGrader(
     };
   }
 
-  const score =
-    typeof rawScore === 'number' || Number.isFinite(numericScore) ? numericScore : Number(pass);
+  const score = Number.isFinite(numericScore) ? numericScore : Number(pass);
   return { pass: pass && (!hasThreshold || score >= threshold), score };
 }
 
