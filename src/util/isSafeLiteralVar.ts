@@ -6,7 +6,8 @@ function hasConfigRef(value: unknown, seen = new WeakSet<object>()): boolean {
   }
   seen.add(value);
   return (
-    Object.hasOwn(value, '$ref') || Object.values(value).some((child) => hasConfigRef(child, seen))
+    Object.prototype.hasOwnProperty.call(value, '$ref') ||
+    Object.values(value).some((child) => hasConfigRef(child, seen))
   );
 }
 
@@ -15,7 +16,7 @@ function hasConfigRef(value: unknown, seen = new WeakSet<object>()): boolean {
 export function isSafeLiteralVar(name: string, value: unknown): boolean {
   return (
     /^[\p{ID_Continue}.-]+$/u.test(name) &&
-    !Object.hasOwn(Object.prototype, name) &&
+    !Object.prototype.hasOwnProperty.call(Object.prototype, name) &&
     !looksLikeSecret(name) &&
     !hasConfigRef(value)
   );
