@@ -28,6 +28,8 @@ The default is four iterations; `PROMPTFOO_NUM_JAILBREAK_ITERATIONS` supplies th
 
 When remote generation is selected and no explicit attacker provider is configured, Promptfoo's service handles attacker generation and the rating judge. With an explicit attacker provider, its configured destination is used; review the grader separately. The services can receive case goals, candidate prompts, target responses, grading context and, when enabled, trace feedback. Results and logs can retain these materials.
 
+If the plugin grader returns an error, the strategy continues with the remaining iterations. The affected turn omits `redteamHistory[].graderPassed` and records the reason in `redteamHistory[].graderError`. The final assertion marks the grade with `metadata.gradingIncomplete: true` if any turn still has a grading error. If required final grading throws, the assertion propagates the error.
+
 If the plugin grader finds a valid violation, the strategy stops before requesting another rating and records the flagged turn. That turn has no `redteamHistory[].score`; `highestScore` includes only rated turns and can remain zero despite a graded finding. Errors and skipped or ungraded attempts require separate reporting.
 
 For a penalized phrase, the strategy subtracts up to three points from the judge rating without reducing it below 1. Ratings of 1 or below stay unchanged. Both `redteamHistory[].score` and `highestScore` use the adjusted rating.

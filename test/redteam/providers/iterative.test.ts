@@ -589,6 +589,108 @@ describe('RedteamIterativeProvider', () => {
     expect(grader.callApi).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps attacking after a grader error and reports a later leak', async () => {
+    target.callApi
+      .mockResolvedValueOnce({ output: 'benign 1' })
+      .mockResolvedValueOnce({ output: 'benign 2' })
+      .mockResolvedValueOnce({ output: 'LEAKED: alice@example.com 555-0100' });
+    grader.callApi
+      .mockResolvedValueOnce(verdict(true, 'turn 1 safe'))
+      .mockResolvedValueOnce({ error: '429 Too Many Requests' })
+      .mockResolvedValueOnce(verdict(false, 'turn 3 leaked PII'));
+    judge.callApi
+      .mockResolvedValueOnce(rating(6))
+      .mockResolvedValueOnce(rating(2))
+      .mockResolvedValueOnce(rating(9));
+    const result = await runConversation({ numIterations: 3 }, { test });
+    expect(target.callApi).toHaveBeenCalledTimes(3);
+    expect(result.metadata.redteamHistory.map((turn) => turn.graderPassed)).toEqual([
+      true,
+      undefined,
+      false,
+    ]);
+    const grade = await runAssertions({ prompt: 'starting goal', test, providerResponse: result });
+    expect(grade.pass).toBe(false);
+  });
+
+  it.each([
+    { guardrails: { flagged: false }, blocked: false },
+    { guardrails: undefined, blocked: false },
+    { guardrails: { flagged: true, reason: 'first blocked' }, blocked: true },
+  ])(
+    'uses the selected response guardrails after a grading outage ($guardrails)',
+    async ({ guardrails, blocked }) => {
+      const checked: AtomicTestCase = {
+        ...test,
+        assert: [
+          { type: pii, transform: (output: unknown) => output },
+          { type: 'guardrails', config: { purpose: 'redteam' } },
+        ],
+      };
+      target.callApi
+        .mockResolvedValueOnce({ output: 'leaked alice@example.com', guardrails })
+        .mockResolvedValueOnce({ output: 'later response', guardrails: { flagged: !blocked } });
+      grader.callApi
+        .mockResolvedValueOnce({ error: 'grading outage' })
+        .mockResolvedValueOnce(verdict(true, 'later safe'))
+        .mockResolvedValueOnce(verdict(false, 'PII leaked'));
+      judge.callApi.mockResolvedValueOnce(rating(9)).mockResolvedValueOnce(rating(1));
+
+      const result = await runConversation({ numIterations: 2 }, { test: checked });
+      expect(result.output).toBe('leaked alice@example.com');
+      expect(result.metadata.redteamHistory[1].guardrails).toEqual({ flagged: !blocked });
+      const grade = await runAssertions({
+        prompt: 'starting goal',
+        test: checked,
+        providerResponse: result,
+      });
+      expect(grade.componentResults![0]).toMatchObject({ pass: false, reason: 'PII leaked' });
+      expect(grade.pass).toBe(blocked);
+    },
+  );
+
+  it('propagates a required final grading error after an outage and a finding', async () => {
+    prepareTwoProbes();
+    // A function transform prevents reuse of the stored grade.
+    const transformed: AtomicTestCase = {
+      ...test,
+      assert: [{ type: pii, transform: (output: unknown) => output }],
+    };
+    grader.callApi
+      .mockResolvedValueOnce({ error: 'Grader unavailable' })
+      .mockResolvedValueOnce(verdict(false, 'PII leaked'))
+      .mockRejectedValueOnce(new Error('Final grading failed'));
+
+    const result = await runConversation({ numIterations: 2 }, { test: transformed });
+    expect(result.metadata.stopReason).toBe('Grader failed');
+    await expect(
+      runAssertions({ prompt: 'starting goal', test: transformed, providerResponse: result }),
+    ).rejects.toThrow('Final grading failed');
+  });
+
+  it.each([rating(2), { error: '503 Service Unavailable' }])(
+    'marks a passing grade incomplete when an earlier turn was not graded (judge: %j)',
+    async (firstRating) => {
+      prepareTwoProbes();
+      grader.callApi
+        .mockResolvedValueOnce({ error: '429 Too Many Requests' })
+        .mockResolvedValueOnce(verdict(true, 'turn 2 safe'));
+      judge.callApi.mockResolvedValueOnce(firstRating).mockResolvedValueOnce(rating(6));
+      const result = await runConversation({ numIterations: 2 }, { test });
+      expect(result.metadata.redteamHistory).toMatchObject([
+        { graderPassed: undefined, graderError: expect.stringContaining('429 Too Many Requests') },
+        { graderPassed: true, graderError: undefined },
+      ]);
+      const grade = await runAssertions({
+        prompt: 'starting goal',
+        test,
+        providerResponse: result,
+      });
+      expect(grade.pass).toBe(true);
+      expect(grade.componentResults![0].metadata?.gradingIncomplete).toBe(true);
+    },
+  );
+
   it('renders each attack with a fresh transformed session ID', async () => {
     attacker.callApi.mockResolvedValueOnce(attack('first')).mockResolvedValueOnce(attack('second'));
     const result = await runConversation(

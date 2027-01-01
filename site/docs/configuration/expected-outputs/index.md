@@ -228,6 +228,8 @@ Red team strategies can grade responses during an attack. The final assertion ch
 
 When no final strategy prompt is available, a provider-reported chat array without a usable user message uses the original prompt fallback instead of unrelated saved messages. Historical strategy grading usage is counted once across matching assertions, including assertion sets. Replayed grading responses count their full token usage as cached.
 
+For [iterative jailbreaks](/docs/red-team/strategies/iterative/), a grade with unresolved turn errors carries `metadata.gradingIncomplete: true`. If required final grading throws, the assertion reports an error instead of a passing grade.
+
 For [data-exfil red team assertions](/docs/red-team/plugins/data-exfil#grading), valid page tracking can supply deterministic evidence of exfiltration. Missing or malformed tracking identifiers leave model grading in place and do not automatically pass the test.
 
 ## Weighted assertions

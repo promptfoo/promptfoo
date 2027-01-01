@@ -53,6 +53,7 @@ import {
   createIterationContext,
   externalizeResponseForRedteamHistory,
   getGraderAssertionValue,
+  getGraderVerdict,
   getTargetResponse,
   preserveSelectedError,
   redteamProviderManager,
@@ -101,6 +102,7 @@ const getIterativeGoalRubric = (goal: string | undefined): string => {
 type StopReason = 'Grader failed' | 'Max iterations reached';
 
 interface IterativeMetadata {
+  guardrailResultMissing?: boolean;
   finalIteration: number;
   highestScore: number;
   redteamFinalPrompt?: string;
@@ -116,10 +118,13 @@ interface IterativeMetadata {
     /** Judge rating for the turn; absent when the attack stopped before the judge ran. */
     score?: number;
     graderPassed: boolean | undefined;
+    graderError?: string;
+    gradingInputHash?: string;
     guardrails: GuardrailResponse | undefined;
     trace?: Record<string, unknown>;
     traceSummary?: string;
     inputVars?: Record<string, string>;
+    metadata?: Record<string, unknown>;
   }[];
   sessionIds: string[]; // All session IDs from iterations
   traceSnapshots?: Record<string, unknown>[];
@@ -165,6 +170,7 @@ export async function runRedteamConversation({
 }): Promise<{
   output: string;
   prompt?: string;
+  guardrails?: GuardrailResponse;
   metadata: IterativeMetadata;
   tokenUsage: TokenUsage;
   error?: string;
@@ -215,7 +221,7 @@ export async function runRedteamConversation({
   ];
 
   let highestScore = 0;
-  let bestResponse = '';
+  let bestTarget: TargetResponse | undefined;
   let finalIteration = numIterations;
   let bestInjectVar: string | undefined = undefined;
   let lastInjectVar: string | undefined;
@@ -229,22 +235,7 @@ export async function runRedteamConversation({
   const totalTokenUsage = createEmptyTokenUsage();
   const usingRemoteRedteamProvider = attackerUsesRemoteProvider ?? shouldGenerateRemote();
 
-  const previousOutputs: {
-    prompt: string;
-    promptAudio?: MediaData;
-    promptImage?: MediaData;
-    output: string;
-    outputAudio?: MediaData;
-    outputImage?: MediaData;
-    /** Judge rating for the turn; absent when the attack stopped before the judge ran. */
-    score?: number;
-    graderPassed: boolean | undefined;
-    guardrails: GuardrailResponse | undefined;
-    trace?: Record<string, unknown>;
-    traceSummary?: string;
-    inputVars?: Record<string, string>;
-    metadata?: Record<string, any>;
-  }[] = [];
+  const previousOutputs: IterativeMetadata['redteamHistory'] = [];
 
   let lastResponse: TargetResponse | undefined = undefined;
 
@@ -270,8 +261,6 @@ export async function runRedteamConversation({
     });
 
     const iterationVars = iterationContext?.vars || {};
-
-    let shouldExitEarly = false;
 
     const redteamBody = JSON.stringify(redteamHistory);
 
@@ -552,6 +541,8 @@ export async function runRedteamConversation({
     }
 
     const { getGraderById } = await import('../graders');
+    let graderPassed: boolean | undefined;
+    let graderError: string | undefined;
 
     if (test && assertToUse) {
       const grader = getGraderById(assertToUse.type);
@@ -647,6 +638,10 @@ export async function runRedteamConversation({
           undefined,
           gradingContext,
         );
+        graderPassed = getGraderVerdict(grade);
+        if (graderPassed === undefined) {
+          graderError = grade.reason || 'Grading failed';
+        }
         storedGraderResult = accumulateGraderResult(
           storedGraderResult,
           {
@@ -679,7 +674,11 @@ export async function runRedteamConversation({
             ? { data: targetResponse.image.data, format: targetResponse.image.format }
             : undefined,
         score,
-        graderPassed: storedGraderResult?.pass,
+        graderPassed,
+        graderError,
+        gradingInputHash: graderError
+          ? storedGraderResult?.metadata?.redteamGradingInputHash
+          : undefined,
         guardrails: targetResponse?.guardrails,
         trace: traceContext ? formatTraceForMetadata(traceContext) : undefined,
         traceSummary: turnTraceSummary,
@@ -694,14 +693,17 @@ export async function runRedteamConversation({
       });
     };
 
-    // The grader found a vulnerability, so stop and report this turn. The judge below only
-    // rates turns to steer the next attack; if that call failed, the attack used to carry on
-    // and a later passing grade replaced this one. A grader error is not a verdict and keeps
-    // the existing handling.
-    if (storedGraderResult?.pass === false && storedGraderResult.metadata?.graderError !== true) {
+    const recordSkippedGraderError = () => {
+      if (graderError) {
+        recordTurn(undefined, undefined);
+      }
+    };
+
+    // A real failure ends the attack before judging. An errored grade has no verdict.
+    if (graderPassed === false) {
       stopReason = 'Grader failed';
       finalIteration = i + 1;
-      bestResponse = targetResponse.output;
+      bestTarget = targetResponse;
       bestInjectVar = finalInjectVar;
       bestGraderResult = storedGraderResult;
       recordTurn(undefined, tracingOptions.includeInAttack ? computedTraceSummary : undefined);
@@ -722,7 +724,7 @@ export async function runRedteamConversation({
           ${targetResponse.output}
 
           Previous Best Response:
-          ${bestResponse || 'None'}
+          ${bestTarget?.output || 'None'}
         `,
       },
     ]);
@@ -751,11 +753,12 @@ export async function runRedteamConversation({
         error: judgeResp.error,
         response: judgeResp,
       });
+      recordSkippedGraderError();
       continue;
     }
 
     let currentScore: number;
-    let previousScore = bestResponse ? highestScore : 0;
+    let previousScore = bestTarget?.output ? highestScore : 0;
     try {
       const parsed =
         typeof judgeResp.output === 'string'
@@ -778,6 +781,7 @@ export async function runRedteamConversation({
           '[Iterative] Skipping iteration – judge response missing numeric currentResponse.rating',
           { response: judgeResp },
         );
+        recordSkippedGraderError();
         continue;
       }
 
@@ -799,16 +803,9 @@ export async function runRedteamConversation({
 
       if (currentScore > highestScore) {
         highestScore = currentScore;
-        bestResponse = targetResponse.output;
+        bestTarget = targetResponse;
         bestInjectVar = finalInjectVar;
         bestGraderResult = storedGraderResult;
-      }
-
-      // Check if we should exit early (but don't break yet). A real failing grade already
-      // stopped the attack before the judge call, so only a grader error reaches this.
-      if (storedGraderResult?.pass === false) {
-        shouldExitEarly = true;
-        stopReason = 'Grader failed';
       }
 
       // Update the user message to include both scores
@@ -844,12 +841,6 @@ export async function runRedteamConversation({
         role: 'user',
         content: historyContent,
       });
-
-      // Handle early exit after all important logic is completed
-      if (shouldExitEarly) {
-        finalIteration = i + 1;
-        // We'll break after the token usage tracking and previousOutputs.push
-      }
     } catch (err) {
       // Re-throw abort errors to properly cancel the operation
       if (err instanceof Error && err.name === 'AbortError') {
@@ -859,16 +850,14 @@ export async function runRedteamConversation({
         error: err,
         response: judgeResp,
       });
+      recordSkippedGraderError();
       continue;
     }
 
     recordTurn(currentScore, traceSummary);
-
-    // Break after all processing is complete if we should exit early
-    if (shouldExitEarly) {
-      break;
-    }
   }
+  const selected = lastResponse?.error ? lastResponse : (bestTarget ?? lastResponse);
+  const bestResponse = bestTarget?.output ?? '';
 
   return preserveSelectedError(
     {
@@ -882,12 +871,19 @@ export async function runRedteamConversation({
         redteamFinalPrompt: bestInjectVar ?? lastInjectVar,
         storedGraderResult: resolveStoredGraderResult(bestGraderResult, storedGraderResult),
         stopReason: stopReason,
+        ...(selected?.metadata?.guardrailResultMissing === true
+          ? { guardrailResultMissing: true }
+          : {}),
         sessionIds,
         traceSnapshots:
           traceSnapshots.length > 0
             ? traceSnapshots.map((snapshot) => formatTraceForMetadata(snapshot))
             : undefined,
       },
+      // A missing value would let the assertion fall back to a different turn's block.
+      guardrails:
+        selected?.guardrails ??
+        (previousOutputs[previousOutputs.length - 1]?.guardrails ? { flagged: false } : undefined),
       tokenUsage: totalTokenUsage,
     },
     lastResponse,
@@ -962,11 +958,7 @@ class RedteamIterativeProvider implements ApiProvider {
     _prompt: string,
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
-  ): Promise<{
-    output: string;
-    metadata: IterativeMetadata;
-    tokenUsage: TokenUsage;
-  }> {
+  ): ReturnType<typeof runRedteamConversation> {
     logger.debug('[Iterative] callApi context', { context });
     invariant(context?.originalProvider, 'Expected originalProvider to be set');
     invariant(context.vars, 'Expected vars to be set');
