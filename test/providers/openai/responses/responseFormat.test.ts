@@ -29,3 +29,17 @@ describe('Responses text format', () => {
     });
   });
 });
+
+it.each([
+  [false, undefined, false],
+  [false, true, true],
+  [true, false, false],
+  [false, null, false],
+] as const)('uses flat strict %j unless nested strict is %j', async (strict, nested, expected) => {
+  const schema = { type: 'object' };
+  const fields =
+    nested === undefined ? { schema } : { json_schema: { name: 'x', schema, strict: nested } };
+  expect(await text({ type: 'json_schema', strict, ...fields })).toMatchObject({
+    format: { strict: expected },
+  });
+});

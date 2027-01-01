@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { maybeLoadFromExternalFile, maybeLoadToolsFromExternalFile } from '../../util/file';
+import { providerDeclarations } from '../../util/gradingProvider';
 import { renderVarsInObject } from '../../util/render';
 import { parseResponsesPrompt } from '../responses/input';
 import { waitForPromiseWithAbort } from '../shared';
 import { OpenAiChatOnlyRequestError } from './routing';
 
-import type { CallApiContextParams, VarValue } from '../../types/index';
+import type { ApiProvider, CallApiContextParams, VarValue } from '../../types/index';
 
 // Loaded API fragments stay open for compatible endpoints. Validate the structure
 // consumed locally without stripping vendor fields or imposing the SDK's model list.
@@ -25,6 +26,17 @@ const ResponseFormat = z.looseObject({
       schema: z.record(z.string(), z.unknown()).optional(),
       strict: z.boolean().nullable().optional(),
     })
+    .optional(),
+});
+const ResponsesStrict = z
+  .union([z.boolean(), z.enum(['true', 'false']).transform((value) => value === 'true')], {
+    error: 'Responses JSON schema strict must be a boolean',
+  })
+  .nullish();
+const ResponsesFormat = ResponseFormat.extend({
+  json_schema: ResponseFormat.shape.json_schema
+    .unwrap()
+    .extend({ strict: ResponsesStrict })
     .optional(),
 });
 const Tools = z.array(z.looseObject({ type: z.string() }));
@@ -122,22 +134,28 @@ function loadAndRender(value: unknown, vars: Record<string, VarValue>) {
   return isFileReference(rendered) ? loadDefinition(rendered, vars) : rendered;
 }
 
-export function prepareOpenAiResponseFormat(value: unknown, vars: Record<string, VarValue> = {}) {
+export function prepareOpenAiResponseFormat(
+  value: unknown,
+  vars: Record<string, VarValue> = {},
+  api: 'chat' | 'responses' = 'chat',
+) {
   const loaded = loadAndRender(value, vars);
   if (loaded == null) {
     return undefined;
   }
   if (isRecord(loaded) && loaded.type === 'json_schema') {
+    const parser = api === 'responses' ? ResponsesFormat : ResponseFormat;
     const nested = isRecord(loaded.json_schema) ? loaded.json_schema : undefined;
     const schema = loaded.schema ?? nested?.schema;
     if (isFileReference(schema)) {
       const resolved = loadDefinition(schema, vars);
-      return ResponseFormat.parse(
+      return parser.parse(
         loaded.schema === undefined
           ? { ...loaded, json_schema: { ...nested, schema: resolved } }
           : { ...loaded, schema: resolved },
       );
     }
+    return parser.parse(loaded);
   }
   return ResponseFormat.parse(loaded);
 }
@@ -145,16 +163,27 @@ export function prepareOpenAiResponseFormat(value: unknown, vars: Record<string,
 export function getResponsesTextFormat(
   format: PreparedOpenAiResponseFormat | undefined,
   fromChat = false,
+  input?: { provider: ApiProvider; source: unknown; vars?: Record<string, VarValue> },
 ) {
   if (format?.type !== 'json_schema') {
     return { type: format?.type === 'json_object' ? 'json_object' : 'text' };
   }
   const nested = format.json_schema;
+  let strict = nested?.strict ?? format.strict;
+  // Azure and xAI leave file flags and direct calls without vars unrendered.
+  // A loaded provider may already contain substituted text. Never evaluate it again.
+  if (
+    input &&
+    typeof strict === 'string' &&
+    (typeof input.source === 'string' || (!input.vars && !providerDeclarations.has(input.provider)))
+  ) {
+    strict = renderVarsInObject(strict, input.vars ?? {});
+  }
   return {
     type: 'json_schema',
     name: nested?.name || format.name || 'response_schema',
     schema: format.schema || nested?.schema,
-    strict: fromChat && nested ? (nested.strict ?? false) : true,
+    strict: ResponsesStrict.parse(strict) ?? !(fromChat && nested),
     ...(fromChat && nested?.description !== undefined && { description: nested.description }),
   };
 }

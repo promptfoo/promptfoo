@@ -1206,7 +1206,11 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     const previousResponseId = renderVarsInObject(config.previous_response_id, context?.vars);
 
     // Load response_format from external file if needed (handles nested schema loading)
-    const responseFormat = prepareOpenAiResponseFormat(config.response_format, context?.vars);
+    const responseFormat = prepareOpenAiResponseFormat(
+      config.response_format,
+      context?.vars,
+      'responses',
+    );
 
     const loadedTools = await prepareOpenAiTools(
       config.tools,
