@@ -101,7 +101,7 @@ If you want to customize where results are stored:
 
 ```yaml
 - script: |
-    npx promptfoo eval --no-share -o $(Build.ArtifactStagingDirectory)/promptfoo-results.json
+    npx promptfoo eval --no-share -o "$(Build.ArtifactStagingDirectory)/promptfoo-results.json"
   displayName: 'Run promptfoo evaluations'
 ```
 
