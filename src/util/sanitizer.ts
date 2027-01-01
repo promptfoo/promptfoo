@@ -359,6 +359,20 @@ export function sanitizeRuntimeOptions(
   return sanitized;
 }
 
+// Recognizable credentials can be shorter than the opaque-token threshold below.
+const CREDENTIAL_PREFIXES = [
+  /^sk-[a-zA-Z0-9_-]{20,}/, // Includes project and Anthropic keys
+  /^key-[a-zA-Z0-9]{20,}/,
+  /^(?:AKIA|ASIA)[A-Z0-9]{16}/, // AWS access keys and temporary credentials
+  /^gh[pousr]_[A-Za-z0-9]{36,}/,
+  /^ghs_\d+_eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/, // GitHub app JWT
+  /^github_pat_[A-Za-z0-9_]{82}/,
+  /^hf_[A-Za-z0-9]{34,}/, // Hugging Face
+  /^gsk_[A-Za-z0-9]{48,}/, // Groq
+  /^r8_[A-Za-z0-9]{37,}/, // Replicate
+  /^AIza[a-zA-Z0-9_-]{35}/, // Google
+];
+
 /**
  * Check if a value looks like a secret based on common patterns.
  * Detects API keys, tokens, and other credential patterns.
@@ -374,74 +388,16 @@ export function looksLikeSecret(value: string): boolean {
   }
 
   // Allow leading whitespace only for recognizable credential formats.
-  if (hasCredentialPrefix(value.trimStart())) {
-    return true;
+  const token = value.trimStart();
+  for (const pattern of CREDENTIAL_PREFIXES) {
+    if (pattern.test(token)) {
+      return true;
+    }
   }
 
-  // Long base64-like strings (likely tokens/keys) - 64+ chars of alphanumeric
-  // Using 64 chars to reduce false positives on concatenated IDs, base64 content, or long model names
-  // Scan for disallowed characters without growing the regex stack for large values.
-  if (value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value)) {
-    return true;
-  }
-
-  return false;
-}
-
-function hasCredentialPrefix(value: string): boolean {
-  // OpenAI API keys (sk-...)
-  // Also matches sk-proj- and sk-ant- keys.
-  if (/^sk-[a-zA-Z0-9-_]{20,}/.test(value)) {
-    return true;
-  }
-
-  // Generic API key patterns (key-...)
-  if (/^key-[a-zA-Z0-9]{20,}/.test(value)) {
-    return true;
-  }
-
-  // AWS access key IDs: long-term (AKIA...) and temporary STS keys (ASIA...)
-  if (/^(?:AKIA|ASIA)[A-Z0-9]{16}/.test(value)) {
-    return true;
-  }
-
-  // GitHub tokens (ghp_, gho_, ghu_, ghs_, ghr_) used by the github: provider
-  if (/^gh[pousr]_[A-Za-z0-9]{36,}/.test(value)) {
-    return true;
-  }
-
-  // Stateless GitHub app installation tokens (ghs_<app id>_<JWT>). The JWT holds dots,
-  // so neither the pattern above nor the length fallback matches it.
-  if (/^ghs_\d+_eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.test(value)) {
-    return true;
-  }
-
-  // Fine-grained GitHub personal access tokens (github_pat_...)
-  if (/^github_pat_[A-Za-z0-9_]{82}/.test(value)) {
-    return true;
-  }
-
-  // Hugging Face tokens (hf_...) used by the huggingface: provider
-  if (/^hf_[A-Za-z0-9]{34,}/.test(value)) {
-    return true;
-  }
-
-  // Groq API keys (gsk_...) used by the groq: provider
-  if (/^gsk_[A-Za-z0-9]{48,}/.test(value)) {
-    return true;
-  }
-
-  // Replicate API tokens (r8_...) used by the replicate: provider
-  if (/^r8_[A-Za-z0-9]{37,}/.test(value)) {
-    return true;
-  }
-
-  // Google API keys (AIza...)
-  if (/^AIza[a-zA-Z0-9_-]{35}/.test(value)) {
-    return true;
-  }
-
-  return false;
+  // Require 64 characters for opaque tokens to avoid redacting short IDs and model names.
+  // Test for a disallowed character so large values don't grow the regex stack.
+  return value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value);
 }
 
 // Headers with standard non-credential meanings; other custom headers may authenticate a gateway.
