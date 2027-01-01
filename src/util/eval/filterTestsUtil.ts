@@ -13,6 +13,7 @@ import {
   pathExists,
 } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
+import { transformChoiceInputs } from '../transform';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
 
@@ -75,13 +76,13 @@ function matchConfiguredSource(
       continue;
     }
     const disabled = test.options?.disableVarExpansion ?? defaults?.options?.disableVarExpansion;
+    const ownerOf = (name: string) =>
+      Object.prototype.hasOwnProperty.call(test.vars ?? {}, name) ? test : defaults;
     const choices = disabled
       ? {}
       : Object.fromEntries(
           Object.entries(saved).filter(([name, value]) => {
-            const owner = Object.prototype.hasOwnProperty.call(test.vars ?? {}, name)
-              ? test
-              : defaults;
+            const owner = ownerOf(name);
             return typeof value === 'string' && owner && isChoice(owner, name, value);
           }),
         );
@@ -111,6 +112,18 @@ function matchConfiguredSource(
       if (expanded) {
         row.options = { ...test.options, disableVarExpansion: true };
         markExpandedChoices(row, choices);
+        if (transform) {
+          // An authored choice can come from a list that also contains imported
+          // data. The transform sees every entry, including those not selected.
+          const original = mergeDefaultVars(test, defaults).vars ?? {};
+          const names = Object.keys(choices);
+          transformChoiceInputs.set(row, {
+            vars: Object.fromEntries(names.map((name) => [name, original[name]])),
+            imported: names.some((name) =>
+              ownerOf(name)?.metadata?.__promptfoo?.varsFileKeys?.includes(name),
+            ),
+          });
+        }
       }
       matches.push(row);
     }

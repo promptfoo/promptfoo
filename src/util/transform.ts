@@ -7,7 +7,7 @@ import { safeJoin } from './pathUtils';
 import { getProcessShim } from './processShim';
 import { isSafeMode, SafeModeError } from './safeMode';
 
-import type { Vars } from '../types/index';
+import type { TestCase, Vars } from '../types/index';
 import type { TransformContext, TransformFunction } from '../types/transform';
 
 export const INLINE_FUNCTION_LABEL = '[inline function]';
@@ -40,6 +40,10 @@ export function getTransformErrorMessage(error: unknown): string {
   const raw = error instanceof Error && cause instanceof Error ? cause : error;
   return raw instanceof Error ? raw.message : String(raw);
 }
+
+// A filtered test holds one validated choice, but transformVars runs before
+// expansion. Keep the original configured inputs out of saved reports.
+export const transformChoiceInputs = new WeakMap<TestCase, { vars: Vars; imported: boolean }>();
 
 export const TransformInputType = {
   OUTPUT: 'output',

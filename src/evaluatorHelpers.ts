@@ -532,9 +532,12 @@ function renderProtectedPrompt(
     return prompt;
   }
   const columns = rowSources.getStore()?.remoteColumns;
+  // A function that read vars can turn part of a payload into placeholders
+  // for other columns, even when every field occurs exactly once.
   if (
     fields.size > 1 &&
-    [...fields].some(([name, value]) => !columns?.has(name) || typeof value !== 'string')
+    (readVars ||
+      [...fields].some(([name, value]) => !columns?.has(name) || typeof value !== 'string'))
   ) {
     return prompt;
   }
@@ -568,11 +571,7 @@ function renderProtectedPrompt(
   } catch {
     rendered = fill(prompt);
   }
-  // A function that read vars may have projected a remote value into a
-  // placeholder for another column. Only independent prompts may omit fields.
-  return valid && remaining.size < fields.size && (!readVars || remaining.size === 0)
-    ? rendered
-    : prompt;
+  return valid && remaining.size < fields.size ? rendered : prompt;
 }
 
 async function resolveNestedFiles(

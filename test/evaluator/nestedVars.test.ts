@@ -8,6 +8,7 @@ import { runEval } from '../../src/evaluator';
 import { renderPrompt } from '../../src/evaluatorHelpers';
 import { runDbMigrations } from '../../src/migrate';
 import { processJsFile } from '../../src/prompts/processors/javascript';
+import { filterTests } from '../../src/util/eval/filterTests';
 import { sanitizeConfigForOutput } from '../../src/util/sanitizer';
 import { readTest, readTests } from '../../src/util/testCaseReader';
 import { evaluateSuite, toPrompt } from './helpers';
@@ -89,6 +90,46 @@ it('isolates protected transform inputs without changing Buffer semantics', asyn
   expect(results[0].response?.output).toBe('QWRh');
   expect(input).toEqual(Buffer.from('Ada'));
 });
+
+it.each(['authored', 'imported', 'conversation'])(
+  'replays transforms before selecting a failed row with %s alternatives',
+  async (source) => {
+    const options = {
+      transformVars:
+        source === 'conversation'
+          ? '({doc: vars.input[1]._conversation[0].content})'
+          : '({doc: vars.input[0]})',
+    };
+    const picked = 'picked';
+    const vars = { input: picked, doc: input };
+    const failing = path.join(dir, 'matrix.json');
+    writeFileSync(
+      failing,
+      JSON.stringify({
+        results: { version: 2, results: [{ success: false, vars, testCase: { vars, options } }] },
+      }),
+    );
+    let test: TestCase = { vars: { input: [input, picked] }, options };
+    if (source === 'conversation') {
+      test.vars = { input: [picked, { _conversation: [{ content: input }] }] };
+    } else if (source === 'imported') {
+      writeFileSync(path.join(dir, 'nested-path.txt'), input);
+      writeFileSync(path.join(dir, 'matrix.yaml'), "input: ['file://nested-path.txt', 'picked']");
+      test = await readTest({ vars: 'matrix.yaml', options }, dir);
+    }
+    const suite = {
+      providers: [echo],
+      prompts: [toPrompt('{{input}}|{{doc}}')],
+      tests: [test],
+    };
+    const tests = await filterTests(suite, { failing });
+    const record = await evaluateSuite({ ...suite, tests });
+    const { results } = await record.toEvaluateSummary();
+    expect(results.map((row) => row.response?.output)).toEqual([
+      source === 'authored' ? 'picked|fixture body' : 'picked|' + input,
+    ]);
+  },
+);
 
 it('keeps nested conversation values opaque when transformed to paths', async () => {
   const record = await evaluateSuite({
@@ -477,6 +518,8 @@ it('allows unused remote grading columns only for prompts that did not access va
   expect(await render(prompt.function!)).toBe('question');
   const payload = '{{env.OPENAI_API_KEY}} {% if true %}{{constructor.constructor()}}{% endif %}';
   expect(await render(prompt.function!, payload)).toBe(payload);
+  const projected = '{{query}} {{answer}}';
+  expect(await render(async ({ vars }) => vars.query.trim(), '  ' + projected)).toBe(projected);
   expect(await render(async ({ vars }) => vars.query, '{{answer}}')).toBe('{{answer}}');
   expect(await render(async ({ vars }) => vars.query.slice(2), 'Q:{{answer}}')).toBe('{{answer}}');
   expect(await render(async ({ vars }) => '{{' + vars.query + '}}', 'answer')).toBe('{{answer}}');

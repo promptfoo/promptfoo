@@ -121,7 +121,7 @@ import {
   createEmptyAssertions,
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
-import { TransformInputType, transform } from '../util/transform';
+import { TransformInputType, transform, transformChoiceInputs } from '../util/transform';
 import { compileDerivedMetricFormula } from './derivedMetricFormula';
 import { PromptSuggestionsRejectedError, ticketRevisionRetryError } from './errors';
 import { MetaTicketRevisions } from './metaTicketRevisions';
@@ -1185,14 +1185,17 @@ async function applyInputTransform(
 
   const literalVars = literalKeys(testCase);
   const imported = loadedKeys(testCase);
+  const matrix = transformChoiceInputs.get(testCase);
+  const originalVars = matrix ? { ...testCase.vars, ...matrix.vars } : testCase.vars;
   const protectChanges =
+    matrix?.imported ||
     literalVars.length > 0 ||
     imported.length > 0 ||
     testCase.metadata?.__promptfoo?.hasTextFileInputs ||
-    hasNestedLiteralInputs(testCase);
+    hasNestedLiteralInputs({ vars: originalVars });
   // A transform can mutate its input, including nested objects shared with the assigned trial.
   // Keep the originals for comparison and leave the assignment intact.
-  const inputVars = protectChanges ? cloneVariableInput(testCase.vars) : testCase.vars;
+  const inputVars = protectChanges || matrix ? cloneVariableInput(originalVars) : originalVars;
   const transformedVars = await transform(
     inputTransform,
     inputVars,
@@ -1208,6 +1211,15 @@ async function applyInputTransform(
     'Transform function did not return a valid object',
   );
   const vars = { ...inputVars, ...transformedVars };
+  // Reapply only the already validated choices after the normal transform.
+  // A transform that rewrote a matrix input is no longer additive.
+  for (const [name, source] of Object.entries(matrix?.vars ?? {})) {
+    invariant(
+      isDeepStrictEqual(vars[name], source),
+      'Cannot replay a transformed matrix input that changed.',
+    );
+    vars[name] = testCase.vars?.[name];
+  }
   if (protectChanges) {
     // Arbitrary transforms can derive a value from any input. Only unchanged operator vars
     // may still be interpreted as files, scripts or templates, including on replay.
