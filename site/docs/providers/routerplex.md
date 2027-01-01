@@ -15,25 +15,11 @@ Check current model prices and the budget for your key in the RouterPlex dashboa
 
 Create a key in the [RouterPlex dashboard](https://routerplex.com/dashboard) and set `ROUTERPLEX_API_KEY` in your shell, or load it from a file with `--env-file`.
 
-```yaml
-providers:
-  - id: openai:chat:claude-sonnet-4-6
-    config:
-      apiBaseUrl: https://api.routerplex.com/v1
-      apiKeyEnvar: ROUTERPLEX_API_KEY
-      headers:
-        OpenAI-Organization: ''
-      omitDefaults: true
-      max_tokens: 1024
-```
-
-`apiBaseUrl` overrides OpenAI endpoint environment variables. `apiKeyEnvar` selects only `ROUTERPLEX_API_KEY`; a missing key does not fall back to `OPENAI_API_KEY`. The empty `OpenAI-Organization` header overrides any inherited `OPENAI_ORGANIZATION` value.
-
 ## Configuration
 
 - Use the model ID exactly as RouterPlex lists it, after `openai:chat:`. IDs are case-sensitive and have no vendor prefix, for example `claude-sonnet-4-6`, `gpt-6-sol`, `gemini-3.8-flash`, or `deepseek-v4-pro`.
 - `omitDefaults: true` omits Promptfoo's default output limit and temperature. Explicit settings and `OPENAI_MAX_TOKENS` / `OPENAI_TEMPERATURE` still apply.
-- Set `max_tokens` in Promptfoo to cap output. For recognized GPT reasoning models such as `gpt-6-sol`, the OpenAI provider sends that limit as `max_completion_tokens`. The limit includes reasoning tokens when the model supports them.
+- Set `max_tokens` in Promptfoo to cap output. For `gpt-6-sol`, Promptfoo sends that limit as `max_completion_tokens`. Set `max_completion_tokens` explicitly for GPT-5 reasoning models. The limit includes reasoning tokens when the model supports them.
 - Check the [model catalog](https://routerplex.com/models) or `GET https://api.routerplex.com/v1/models` for current model IDs, context windows, and prices. The catalog also lists an image generation model, which this chat provider does not use.
 
 ## Comparing models
@@ -51,6 +37,7 @@ providers:
         OpenAI-Organization: ''
       omitDefaults: true
       max_tokens: 1024
+      showThinking: false
   - id: openai:chat:gpt-6-sol
     config: *routerplex
   - id: openai:chat:deepseek-v4-pro
@@ -69,25 +56,13 @@ tests:
 
 ## Model-graded assertions
 
-The providers above do not configure the grader for assertions such as `llm-rubric`. [Set the grader](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader) in `defaultTest.options.provider` to a model RouterPlex serves:
-
-```yaml
-defaultTest:
-  options:
-    provider:
-      id: openai:chat:claude-sonnet-4-6
-      config:
-        apiBaseUrl: https://api.routerplex.com/v1
-        apiKeyEnvar: ROUTERPLEX_API_KEY
-        headers:
-          OpenAI-Organization: ''
-```
+To grade through the same gateway, [configure the grader separately](/docs/providers/openai/#connection-settings). Set `defaultTest.options.provider` to a provider entry with its ID and the full RouterPlex config.
 
 ## Errors
 
-- `Missing ROUTERPLEX_API_KEY`: set the variable in the shell running Promptfoo or load it with `--env-file`. Promptfoo checks it before sending the request.
+- `API key is not set`: set the variable in the shell running Promptfoo or load it with `--env-file`. Promptfoo checks it before sending the request.
 - `401`: RouterPlex rejected the key. Verify it against the key in your dashboard.
 - `402`: the account balance is used up. Add credit.
-- `403`: the key reached its own budget, or the model is not on its allowlist.
+- `403`: check the [spending limit for this key](https://docs.routerplex.com/errors).
 
 RouterPlex also accepts the Anthropic Messages format. See the [RouterPlex documentation](https://docs.routerplex.com/anthropic-messages) if you want to use Promptfoo's Anthropic provider instead.
