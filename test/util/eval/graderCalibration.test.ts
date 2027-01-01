@@ -5879,6 +5879,128 @@ describe('calculateGraderCalibration', () => {
       }
     });
 
+    it('5113502395 reserves the supporting original past reparented clones', async () => {
+      // Two nested clones of the shared original exhaust its
+      // stamp allowance in traversal order, leaving the
+      // standalone original beside the emitted copy
+      // unresolved as support, so the serialized return
+      // counted the copy again: five at 4 / 5 instead of the
+      // in-process four at 3 / 4. The supporting occurrence
+      // claims ahead of reparented clones of the same entry,
+      // in either order and for either group's copy, and a
+      // supporting occurrence in a nested list beside the
+      // copy is reserved the same way.
+      const shared = classifier('cat');
+      const group = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: [shared],
+      });
+      const wrap = (entries: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: entries,
+      });
+      const cases: {
+        returned: (received: GradingResult[]) => GradingResult[];
+        scored: number;
+        accuracy: number;
+      }[] = [
+        {
+          returned: (r) => [wrap([shared, shared]), shared, r[1], r[4]],
+          scored: 4,
+          accuracy: 3 / 4,
+        },
+        {
+          returned: (r) => [shared, wrap([shared, shared]), r[1], r[4]],
+          scored: 4,
+          accuracy: 3 / 4,
+        },
+        {
+          returned: (r) => [wrap([shared, shared]), shared, r[3], r[4]],
+          scored: 4,
+          accuracy: 3 / 4,
+        },
+        {
+          returned: (r) => [wrap([shared, shared, shared]), shared, r[1], r[4]],
+          scored: 5,
+          accuracy: 4 / 5,
+        },
+        {
+          returned: (r) => [wrap([shared, shared]), wrap([shared, r[1]]), r[4]],
+          scored: 4,
+          accuracy: 3 / 4,
+        },
+        // Support at the root for a nested copy, and support
+        // beside one copy while the other copy sits at the
+        // root: reservation is not limited to an original
+        // beside its copy in one list.
+        {
+          returned: (r) => [wrap([shared, shared]), shared, wrap([r[1]]), r[4]],
+          scored: 4,
+          accuracy: 3 / 4,
+        },
+        {
+          returned: (r) => [wrap([shared, shared]), r[1], wrap([shared, r[3]]), r[4]],
+          scored: 5,
+          accuracy: 4 / 5,
+        },
+        // One standalone original supports one skip; the
+        // second group's copy still counts. Two standalone
+        // originals support both skips.
+        {
+          returned: (r) => [wrap([shared, shared]), shared, r[1], r[3], r[4]],
+          scored: 5,
+          accuracy: 4 / 5,
+        },
+        {
+          returned: (r) => [wrap([shared, shared]), shared, shared, r[1], r[3], r[4]],
+          scored: 5,
+          accuracy: 4 / 5,
+        },
+        // Over-supply: more standalone originals than copies
+        // reserve only as many as there are copies; the rest
+        // keep normal order and count as genuine repeats.
+        {
+          returned: (r) => [wrap([shared, shared]), shared, shared, shared, r[1], r[4]],
+          scored: 6,
+          accuracy: 5 / 6,
+        },
+        // No standalone original: the copy counts in both
+        // readings, and a nested original is not standalone
+        // support either.
+        { returned: (r) => [wrap([shared, shared]), r[1], r[4]], scored: 4, accuracy: 3 / 4 },
+        {
+          returned: (r) => [wrap([shared, shared]), wrap([shared]), r[1], r[4]],
+          scored: 5,
+          accuracy: 4 / 5,
+        },
+      ];
+      for (const serialize of [false, true]) {
+        for (const { returned, scored, accuracy } of cases) {
+          const result = await aggregate(
+            [group(), group(), classifier('dog')],
+            async (_s, context) => {
+              const list = returned(context!.componentResults!);
+              return {
+                pass: true,
+                score: 1,
+                reason: 'custom scoring',
+                componentResults: serialize ? JSON.parse(JSON.stringify(list)) : list,
+              };
+            },
+          );
+          for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+            const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+            expect(summary!.scoredAssertions).toBe(scored);
+            expect(summary!.accuracy).toBeCloseTo(accuracy);
+          }
+        }
+      }
+    });
+
     it('collects exact-halves subtrees without an argument spread', async () => {
       // The serialized exact-halves check walks each half's
       // subtree; spreading a wide child list into one push
@@ -12280,6 +12402,61 @@ describe('calculateGraderCalibration', () => {
       // this bound is a sanity check, not the guard above.
       const reloaded = await run(400, true);
       expect(reloaded).toBeLessThan(400 * 250);
+    });
+
+    it('5113502400 absorbs each sibling-origin bucket once per identity', async () => {
+      // An inner aggregate holds many one-child groups
+      // sharing one leaf, and aggregating it again with no
+      // scorer resolves every emitted root copy against the
+      // same sibling-origin sets. Re-absorbing those sets
+      // into the discovered set for every copy is quadratic
+      // in the group count even though every insert is a
+      // duplicate, which the Map/Set work counter cannot
+      // see because it counts only new inserts. Count every
+      // Set add call instead: the repeated union adds about
+      // ten per group squared, every other pass together a
+      // linear number. Quadrupling the group count
+      // multiplies linear adds by about four and quadratic
+      // adds by about sixteen, so the bound of eight sits
+      // between those rates. Measured after absorbing each
+      // bucket once: 32,866 adds at 100 groups and 131,266
+      // at 400, a ratio of 3.99, so the absolute cap of 400
+      // adds per group sits above the measured linear rate
+      // and below the quadratic count the ratio bound
+      // already excludes.
+      const shared = classifier('cat');
+      const run = async (count: number): Promise<number> => {
+        const groups: GradingResult[] = Array.from({ length: count }, () => ({
+          pass: true,
+          score: 1,
+          reason: 'group ok',
+          componentResults: [shared],
+        }));
+        const inner = await aggregate(groups);
+        const originalAdd = Set.prototype.add;
+        let adds = 0;
+        Set.prototype.add = function <T>(this: Set<T>, value: T): Set<T> {
+          adds++;
+          return originalAdd.call(this, value);
+        };
+        let outer: GradingResult;
+        try {
+          outer = await aggregate([inner]);
+        } finally {
+          Set.prototype.add = originalAdd;
+        }
+        for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary).toBeDefined();
+          expect(summary!.scoredAssertions).toBe(count);
+          expect(summary!.accuracy).toBe(1);
+        }
+        return adds;
+      };
+      const small = await run(100);
+      const large = await run(400);
+      expect(large / Math.max(small, 1)).toBeLessThan(8);
+      expect(large).toBeLessThan(400 * 400);
     });
 
     it('5107952133 caches shared sibling origin sets across copy candidates', async () => {

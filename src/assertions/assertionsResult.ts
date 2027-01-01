@@ -4655,6 +4655,22 @@ function retainedCopyEntryIndexes(
   // so its emitted set names no foreign group, while the
   // inner list's recorded leaf copies name both groups.
   const discoveredOriginParents = new Map<OccurrenceIdentity, Set<GradingResult>>();
+  // Sibling-origin buckets already absorbed into each
+  // identity's discovered set, for this pass only: every
+  // root copy of one leaf identity discovers against the
+  // same origin sets, and re-absorbing a bucket per copy
+  // is quadratic in the group count even though every
+  // insert is a duplicate. Keying on the bucket object is
+  // sound only while a published bucket is never mutated:
+  // siblingOriginIndex buckets finish building before
+  // siblingOriginsIn returns them, and the sets
+  // collectSiblingOriginParents and unionOriginParentSets
+  // hand out are likewise never written after publication.
+  // Distinct buckets with equal contents still absorb
+  // once each. A cross-pass record would skip absorbing
+  // into a fresh discovered set, so this map dies with
+  // the pass, exactly as discoveredOriginParents does.
+  const absorbedSiblingBuckets = new Map<OccurrenceIdentity, Set<Set<GradingResult>>>();
   // Recorded sibling origins per chain parent, indexed once
   // for this pass by canonical identity and assertion:
   // rescanning every recorded slot for every distinct copy
@@ -4739,13 +4755,27 @@ function retainedCopyEntryIndexes(
       discovered = new Set();
       discoveredOriginParents.set(identity, discovered);
     }
-    for (const sibling of siblingOriginParents ?? []) {
-      discovered.add(sibling);
+    let absorbed = absorbedSiblingBuckets.get(identity);
+    if (!absorbed) {
+      absorbed = new Set();
+      absorbedSiblingBuckets.set(identity, absorbed);
     }
-    for (const chainParent of originChain ?? []) {
-      for (const sibling of siblingOriginsIn(chainParent, identity)) {
+    const absorb = (bucket: Set<GradingResult> | undefined): void => {
+      // An empty bucket contributes nothing and the miss
+      // path in siblingOriginsIn mints a fresh one per
+      // call, so tracking empties would only grow the
+      // absorbed set.
+      if (!bucket || bucket.size === 0 || absorbed.has(bucket)) {
+        return;
+      }
+      absorbed.add(bucket);
+      for (const sibling of bucket) {
         discovered.add(sibling);
       }
+    };
+    absorb(siblingOriginParents);
+    for (const chainParent of originChain ?? []) {
+      absorb(siblingOriginsIn(chainParent, identity));
     }
   };
   const followedOriginFor = (
@@ -10789,7 +10819,37 @@ function stampComponentProvenance(
       // clone in it instead of rescanning the list per copy.
       // A copy beneath another copy has no support: the
       // original beside it sits inside a skipped subtree.
+      // The mirror hazard exhausts the original's stamp
+      // instead of the copy's: reparented clones of the
+      // shared original nested in a fresh wrapper claim its
+      // whole occurrence allowance in traversal order,
+      // leaving the standalone original that supports the
+      // copy unresolved, so role resolution finds no
+      // genuine original and counts the copy again, where
+      // the identical in-process return skips it. Original
+      // clones that can support a copy clone in the
+      // returned tree therefore claim in the same tier as
+      // supported copy clones. Support is not limited to
+      // an original beside its copy in one list: a root
+      // original supports a nested copy, and two standalone
+      // originals support two copies, while one standalone
+      // original still supports only one skip. Only an
+      // original in the root list or beside a copy clone in
+      // its own list can support: reserving the nested
+      // clones inside the fresh wrapper instead would spend
+      // the cap on the very clones that exhaust the
+      // allowance, and a nested original under a fresh
+      // wrapper is not standalone support in either
+      // reading. Reservations
+      // per canonical key are capped at the copy clones
+      // present for that key, in returned order, so an
+      // over-supply of originals keeps its normal order
+      // past the cap instead of spending allowance other
+      // clones need. Eligibility for both tiers is read
+      // once from the returned tree here, before any claim
+      // below runs, and never recomputed during allocation.
       const supportedCopyClone = new Set<GradingResult>();
+      const supportingOriginalClone = new Set<GradingResult>();
       {
         const genuineKeysByParent = new Map<GradingResult, Set<GradingResult>>();
         const genuineKeysOf = (parent: GradingResult): Set<GradingResult> => {
@@ -10814,6 +10874,8 @@ function stampComponentProvenance(
           }
           return keys;
         };
+        const copyClonesByKey = new Map<GradingResult, number>();
+        const copyKeysByParent = new Map<GradingResult, Set<GradingResult>>();
         for (let position = 0; position < returned.length; position++) {
           const node = returned[position];
           const parent = returnedParent[position];
@@ -10836,8 +10898,55 @@ function stampComponentProvenance(
             savedOriginal && savedOriginal !== issuedCopy
               ? entryCanonicalSurrogate(savedOriginal)
               : entryCanonicalSurrogate(issuedCopy);
+          copyClonesByKey.set(canonicalKey, (copyClonesByKey.get(canonicalKey) ?? 0) + 1);
+          let parentKeys = copyKeysByParent.get(parent);
+          if (!parentKeys) {
+            parentKeys = new Set();
+            copyKeysByParent.set(parent, parentKeys);
+          }
+          parentKeys.add(canonicalKey);
           if (genuineKeysOf(parent).has(canonicalKey)) {
             supportedCopyClone.add(node);
+          }
+        }
+        if (copyClonesByKey.size > 0) {
+          const reservedByKey = new Map<GradingResult, number>();
+          for (let position = 0; position < returned.length; position++) {
+            const node = returned[position];
+            if (
+              returnedUnderCopy[position] ||
+              stamped.has(node) ||
+              wholeListRepeatEntries.has(node) ||
+              isCopyNode(node)
+            ) {
+              continue;
+            }
+            const id = provenanceId(node);
+            const issuedEntry = id === undefined ? undefined : issued.get(id);
+            if (!issuedEntry) {
+              continue;
+            }
+            // Mirror the copy-clone keying above: a copy
+            // whose key comes from its saved original must
+            // still find the original occurrence that
+            // supports it, whichever of the two entries the
+            // returned clone was stamped from.
+            const savedOriginal = savedCopyOriginals.get(issuedEntry);
+            const canonicalKeys =
+              savedOriginal && savedOriginal !== issuedEntry
+                ? [entryCanonicalSurrogate(savedOriginal), entryCanonicalSurrogate(issuedEntry)]
+                : [entryCanonicalSurrogate(issuedEntry)];
+            const parent = returnedParent[position];
+            const canonicalKey = canonicalKeys.find(
+              (key) =>
+                (parent === verdictRoot ||
+                  (parent !== undefined && (copyKeysByParent.get(parent)?.has(key) ?? false))) &&
+                (reservedByKey.get(key) ?? 0) < (copyClonesByKey.get(key) ?? 0),
+            );
+            if (canonicalKey !== undefined) {
+              reservedByKey.set(canonicalKey, (reservedByKey.get(canonicalKey) ?? 0) + 1);
+              supportingOriginalClone.add(node);
+            }
           }
         }
       }
@@ -10878,19 +10987,20 @@ function stampComponentProvenance(
           }
         }
       }
-      // Supported copy clones first within each phase, stable
-      // in returned order among themselves and among the
-      // unsupported clones behind them.
+      // Supported copy clones and supporting original clones
+      // first within each phase, stable in returned order
+      // among themselves and among the clones behind them.
+      const claimPriority = (node: GradingResult): number =>
+        supportedCopyClone.has(node) || supportingOriginalClone.has(node) ? 1 : 0;
       for (const under of [0, 1]) {
         for (const phase of [0, 1]) {
           const nodes = cloneClaims[under][phase];
-          if (!nodes.some((node) => supportedCopyClone.has(node))) {
+          if (!nodes.some((node) => claimPriority(node) === 1)) {
             continue;
           }
           const demand = cloneDemandCounted[under][phase];
           const order = Array.from({ length: nodes.length }, (_entry, index) => index).sort(
-            (a, b) =>
-              Number(supportedCopyClone.has(nodes[b])) - Number(supportedCopyClone.has(nodes[a])),
+            (a, b) => claimPriority(nodes[b]) - claimPriority(nodes[a]),
           );
           cloneClaims[under][phase] = order.map((index) => nodes[index]);
           cloneDemandCounted[under][phase] = order.map((index) => demand[index]);
