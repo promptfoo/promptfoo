@@ -46,41 +46,18 @@ If you store the key in a `.env` file, add `--env-file .env`. Setting `apiKeyEnv
 
 ## Models
 
-Check the [live model catalog](https://uncensoredlabs.dev/v1/models) before running the example. Use the model's `id` after the provider prefix. Check `capabilities`, `context_length`, and `reasoning_efforts` for supported inputs, context limits, and reasoning settings.
+Check which models your key can access in the [live model catalog](https://uncensoredlabs.dev/v1/models) before running the example. Use the model's `id` after the provider prefix. Check `capabilities`, `context_length`, and `reasoning_efforts` for supported inputs, context limits, and reasoning settings.
 
 ## Configuration
 
 ### Reasoning effort
 
-When using `openai:chat:<model>` with custom model IDs, pass `reasoning_effort` through `passthrough` so it is forwarded directly to the API:
-
-```yaml
-providers:
-  - id: openai:chat:deepseek-v4.1-flash-1214-abliterated
-    config:
-      apiBaseUrl: https://uncensoredlabs.dev/v1
-      apiKeyEnvar: UNCENSOREDLABS_API_KEY
-      headers:
-        OpenAI-Organization: ''
-      showThinking: false
-      passthrough:
-        reasoning_effort: low
-```
+If the model supports it, add `passthrough: { reasoning_effort: low }` under `config` to forward the effort setting.
 
 ### Responses API
 
-UncensoredLabs also supports the OpenAI Responses endpoint on the same base URL:
-
-```yaml
-providers:
-  - id: openai:responses:kimi-k3.1-pro-abliterated
-    config:
-      apiBaseUrl: https://uncensoredlabs.dev/v1
-      apiKeyEnvar: UNCENSOREDLABS_API_KEY
-      headers:
-        OpenAI-Organization: ''
-```
+For a stateless request to `/v1/responses`, replace the example ID with `openai:responses:kimi-k3.1-pro-abliterated`. Keep the same base URL and key settings. See [API compatibility](https://uncensoredlabs.dev/docs/openai-compatibility) for supported features.
 
 ## Red team attack generation
 
-To use an UncensoredLabs model for adversarial attack generation or grading, copy the provider `id` and `config` under [`redteam.provider`](/docs/red-team/configuration/#providers). Promptfoo may use its remote service when `OPENAI_API_KEY` is unset; to run generation through your configured provider instead, [disable remote generation](/docs/red-team/troubleshooting/inference-limit/#disabling-remote-generation) (which also disables plugins that require the remote service).
+Review [provider and grader routing](/docs/red-team/configuration/#providers) before sending target data. [Disabling remote generation](/docs/red-team/troubleshooting/inference-limit/#disabling-remote-generation) still allows calls to the configured hosted model. Check the generated case count because plugins that require Promptfoo's service may produce no cases.
