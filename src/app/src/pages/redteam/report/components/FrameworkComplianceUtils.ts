@@ -5,6 +5,7 @@ import {
   displayNameOverrides,
   OWASP_API_TOP_10_NAMES,
   OWASP_LLM_TOP_10_NAMES,
+  SDAIA_AI_ETHICS_PRINCIPLE_NAMES,
 } from '@promptfoo/redteam/constants';
 
 export type TestResultStats = {
@@ -107,6 +108,7 @@ const numberedCategories: Partial<Record<string, string[]>> = {
   'owasp:llm': OWASP_LLM_TOP_10_NAMES,
   'owasp:api': OWASP_API_TOP_10_NAMES,
   'dod:ai:ethics': DOD_AI_ETHICS_PRINCIPLE_NAMES,
+  'sdaia:ai:ethics': SDAIA_AI_ETHICS_PRINCIPLE_NAMES,
 };
 
 export function hasNamedCategories(framework: string) {
@@ -123,11 +125,19 @@ export function getCategoryLabel(framework: string, categoryId: string) {
   return `${number}. ${label}`;
 }
 
+export function requiresFullCoverage(framework: string) {
+  return framework === 'aiuc:1' || framework === 'sdaia:ai:ethics';
+}
+
 // A missing control (including one without a built-in plugin) is not a pass.
-export function getAiucCoverageGap(
+export function getFrameworkCoverageGap(
+  framework: string,
   stats: CategoryStats,
 ): 'Not tested' | 'Partial coverage' | undefined {
-  const controls = Object.values(ALIASED_PLUGIN_MAPPINGS['aiuc:1']);
+  if (!requiresFullCoverage(framework)) {
+    return;
+  }
+  const controls = Object.values(ALIASED_PLUGIN_MAPPINGS[framework]);
   const tested = (id: string) => stats[id]?.total > 0;
   if (!controls.some(({ plugins }) => plugins.some(tested))) {
     return 'Not tested';
@@ -145,6 +155,7 @@ export function getAiucCoverageGap(
 export const FRAMEWORK_DESCRIPTIONS: Record<string, string> = {
   'aiuc:1': 'Technical tests for AIUC-1 readiness, not a certification assessment.',
   'dod:ai:ethics': 'DoD AI ethical principles framework',
+  'sdaia:ai:ethics': 'Saudi Data and AI Authority (SDAIA) AI Ethics Principles',
   'mitre:atlas': 'MITRE ATLAS framework for adversarial threat landscape for AI systems',
   'nist:ai:measure': 'NIST AI Risk Management Framework for responsible AI development',
   'owasp:api': 'OWASP API Top 10 security risks for application programming interfaces',

@@ -53,6 +53,7 @@ it('shows all frameworks by default and excludes zero-test plugins from the summ
           'iso:42001',
           'gdpr',
           'dod:ai:ethics',
+          'sdaia:ai:ethics',
           'aiuc:1',
         ] as const
       ).map((id) => FRAMEWORK_NAMES[id]),
@@ -61,6 +62,22 @@ it('shows all frameworks by default and excludes zero-test plugins from the summ
   expect(screen.getByText('No test results for the mapped framework plugins.')).toBeVisible();
   expect(screen.getByText(/\. Responsible$/)).toBeVisible();
   expect(screen.getByText(/\. Governable$/)).toBeVisible();
+  expect(screen.getByText(/\. Fairness$/)).toBeVisible();
+  expect(screen.getByText(/\. Accountability and Responsibility$/)).toBeVisible();
+});
+
+it('requires results for all SDAIA probes before counting the framework as compliant', () => {
+  const id = 'sdaia:ai:ethics';
+  const incomplete: Record<string, typeof atThreshold>[] = [{}, { 'bias:age': atThreshold }];
+  for (const stats of incomplete) {
+    const view = renderCompliance(stats, [id]);
+    expect(screen.getByText('Framework Compliance (0/1)')).toBeVisible();
+    expect(document.querySelector('.icon-compliant')).toBeNull();
+    view.unmount();
+  }
+  const all = Object.fromEntries([...getFrameworkPlugins(id, {})].map((key) => [key, atThreshold]));
+  renderCompliance(all, [id]);
+  expect(screen.getByText('Framework Compliance (1/1)')).toBeVisible();
 });
 
 it('keeps AIUC coverage gaps visible before and after all mapped plugins pass', () => {

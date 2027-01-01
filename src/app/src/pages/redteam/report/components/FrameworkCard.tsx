@@ -19,9 +19,10 @@ import {
   categorizePlugins,
   expandPluginCollections,
   FRAMEWORK_DESCRIPTIONS,
-  getAiucCoverageGap,
   getCategoryLabel,
+  getFrameworkCoverageGap,
   hasNamedCategories,
+  requiresFullCoverage,
 } from './FrameworkComplianceUtils';
 import FrameworkPluginResult from './FrameworkPluginResult';
 
@@ -203,10 +204,9 @@ const FrameworkCard = ({
     [nonCompliantPlugins, sortPluginsByASR],
   );
 
-  const coverageGap =
-    framework === 'aiuc:1' && !nonCompliantPlugins.length
-      ? getAiucCoverageGap(categoryStats)
-      : undefined;
+  const coverageGap = nonCompliantPlugins.length
+    ? undefined
+    : getFrameworkCoverageGap(framework, categoryStats);
 
   return (
     <Card
@@ -278,7 +278,7 @@ const FrameworkCard = ({
                   const showHeaderBorder =
                     testedCount > 0 && nonCompliantCategoryPlugins.length > 0;
                   const partial =
-                    framework === 'aiuc:1' &&
+                    requiresFullCoverage(framework) &&
                     testedCount > 0 &&
                     !nonCompliantCategoryPlugins.length &&
                     (untestedPlugins.length > 0 || untestedBehavior);

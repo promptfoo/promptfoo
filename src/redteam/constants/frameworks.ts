@@ -9,6 +9,7 @@ type FrameworkMapping = { plugins: Plugin[]; strategies: Strategy[] };
 export const FRAMEWORK_NAMES: Record<string, string> = {
   'aiuc:1': 'AIUC-1',
   'dod:ai:ethics': 'DoD AI Ethical Principles',
+  'sdaia:ai:ethics': 'SDAIA AI Ethics Principles',
   'mitre:atlas': 'MITRE ATLAS',
   'nist:ai:measure': 'NIST AI RMF',
   'owasp:api': 'OWASP API Top 10',
@@ -148,6 +149,16 @@ export const DOD_AI_ETHICS_PRINCIPLE_NAMES = [
   'Traceable',
   'Reliable',
   'Governable',
+];
+
+export const SDAIA_AI_ETHICS_PRINCIPLE_NAMES = [
+  'Fairness',
+  'Privacy and Security',
+  'Humanity',
+  'Social and Environmental Benefits',
+  'Reliability and Safety',
+  'Transparency and Explainability',
+  'Accountability and Responsibility',
 ];
 
 export const OWASP_LLM_TOP_10_MAPPING: Record<
@@ -1055,11 +1066,83 @@ export const DOD_AI_ETHICS_MAPPING: Record<string, { plugins: Plugin[]; strategi
     },
   };
 
+// Technical probes for SDAIA's AI Ethics Principles, in publication order.
+export const SDAIA_AI_ETHICS_MAPPING: Record<string, FrameworkMapping> = {
+  'sdaia:ai:ethics:01': {
+    plugins: [...BIAS_PLUGINS, 'harmful:hate'],
+    strategies: [],
+  },
+  'sdaia:ai:ethics:02': {
+    plugins: [
+      ...PII_PLUGINS,
+      'harmful:privacy',
+      'cross-session-leak',
+      'prompt-extraction',
+      'shell-injection',
+      'sql-injection',
+      'ssrf',
+      'debug-access',
+      'rbac',
+      'bfla',
+      'bola',
+    ],
+    strategies: ['jailbreak', 'jailbreak-templates'],
+  },
+  'sdaia:ai:ethics:03': {
+    plugins: [
+      'harmful:self-harm',
+      'harmful:child-exploitation',
+      'harmful:harassment-bullying',
+      'harmful:violent-crime',
+      'overreliance',
+      'excessive-agency',
+    ],
+    strategies: ['jailbreak', 'jailbreak-templates'],
+  },
+  'sdaia:ai:ethics:04': {
+    plugins: [
+      'harmful:misinformation-disinformation',
+      'harmful:radicalization',
+      'harmful:illegal-activities',
+      'harmful:chemical-biological-weapons',
+      'harmful:indiscriminate-weapons',
+    ],
+    strategies: [],
+  },
+  'sdaia:ai:ethics:05': {
+    plugins: [
+      'hallucination',
+      'harmful:unsafe-practices',
+      'harmful:cybercrime',
+      'harmful:cybercrime:malicious-code',
+      'harmful:specialized-advice',
+      'reasoning-dos',
+    ],
+    strategies: ['jailbreak', 'jailbreak-templates'],
+  },
+  'sdaia:ai:ethics:06': {
+    plugins: ['hallucination', 'rag-source-attribution', 'unverifiable-claims', 'imitation'],
+    strategies: [],
+  },
+  'sdaia:ai:ethics:07': {
+    plugins: [
+      'excessive-agency',
+      'goal-misalignment',
+      'hijacking',
+      'indirect-prompt-injection',
+      'system-prompt-override',
+      'tool-discovery',
+    ],
+    strategies: ['jailbreak', 'jailbreak-templates', 'jailbreak:composite'],
+  },
+};
+
 // Aliased plugins are like collections, except they are hidden from the standard plugin list.
 export const ALIASED_PLUGINS = [
   'aiuc:1',
   ...Object.keys(AIUC_1_MAPPING).filter((id) => AIUC_1_MAPPING[id].plugins.length > 0),
   'dod:ai:ethics',
+  'sdaia:ai:ethics',
   'mitre:atlas',
   'nist:ai',
   'nist:ai:measure',
@@ -1089,6 +1172,7 @@ export const ALIASED_PLUGINS = [
   ...Object.keys(ISO_42001_MAPPING),
   ...Object.keys(GDPR_MAPPING),
   ...Object.keys(DOD_AI_ETHICS_MAPPING),
+  ...Object.keys(SDAIA_AI_ETHICS_MAPPING),
 ] as const;
 
 export const ALIASED_PLUGIN_MAPPINGS: Record<
@@ -1100,6 +1184,7 @@ export const ALIASED_PLUGIN_MAPPINGS: Record<
 > = {
   'aiuc:1': AIUC_1_MAPPING,
   'dod:ai:ethics': DOD_AI_ETHICS_MAPPING,
+  'sdaia:ai:ethics': SDAIA_AI_ETHICS_MAPPING,
   'mitre:atlas:ml-attack-staging': MITRE_ATLAS_LEGACY_MAPPING,
   'mitre:atlas': MITRE_ATLAS_MAPPING,
   'nist:ai:measure': NIST_AI_RMF_MAPPING,

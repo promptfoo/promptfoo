@@ -12,7 +12,7 @@ import {
 import FrameworkCard from './FrameworkCard';
 import {
   categorizePlugins,
-  getAiucCoverageGap,
+  getFrameworkCoverageGap,
   getFrameworkPlugins,
   type TestResultStats,
 } from './FrameworkComplianceUtils';
@@ -92,8 +92,7 @@ const FrameworkCompliance = ({ evalId, categoryStats, config }: FrameworkComplia
     frameworksToShow.forEach((framework) => {
       const nonCompliantPlugins = getNonCompliantPlugins(framework);
       result[framework] =
-        nonCompliantPlugins.length === 0 &&
-        (framework !== 'aiuc:1' || !getAiucCoverageGap(categoryStats));
+        nonCompliantPlugins.length === 0 && !getFrameworkCoverageGap(framework, categoryStats);
     });
     return result;
   }, [frameworksToShow, getNonCompliantPlugins, categoryStats]);

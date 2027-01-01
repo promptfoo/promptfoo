@@ -17,6 +17,7 @@ import {
   getCategoryLabel,
   getPluginDisplayName,
   hasNamedCategories,
+  requiresFullCoverage,
   type TestResultStats,
 } from './FrameworkComplianceUtils';
 
@@ -85,7 +86,7 @@ function getRows({
         category,
       };
       const untestedBehavior = categoryId && mappings[categoryId].untestedBehavior;
-      if (untestedBehavior || (frameworkId === 'aiuc:1' && !plugins.length)) {
+      if (untestedBehavior || (requiresFullCoverage(frameworkId) && !plugins.length)) {
         rows.push({
           ...control,
           category: untestedBehavior ? `${category} (${untestedBehavior})` : category,
@@ -126,7 +127,7 @@ function toCsv(rows: FrameworkRow[]) {
       row.testsRun,
       row.attacksSuccessful,
       row.attackSuccessRate === null
-        ? row.frameworkId === 'aiuc:1'
+        ? requiresFullCoverage(row.frameworkId)
           ? ''
           : '0'
         : formatASRForDisplay(row.attackSuccessRate),
