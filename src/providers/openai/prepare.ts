@@ -1,6 +1,7 @@
 import { z } from 'zod';
+import cliState from '../../cliState';
 import { maybeLoadFromExternalFile, maybeLoadToolsFromExternalFile } from '../../util/file';
-import { renderVarsInObject } from '../../util/render';
+import { getResponseFormatEnv, renderVarsInObject } from '../../util/render';
 import { parseResponsesPrompt } from '../responses/input';
 import { waitForPromiseWithAbort } from '../shared';
 import { OpenAiChatOnlyRequestError } from './routing';
@@ -25,7 +26,6 @@ const ResponseFormat = z.looseObject({
   type: z.string(),
   name: z.string().optional(),
   schema: z.record(z.string(), z.unknown()).optional(),
-  strict: RenderedStrictFlag,
   json_schema: z
     .looseObject({
       name: z.string().optional(),
@@ -130,6 +130,16 @@ function loadAndRender(value: unknown, vars: Record<string, VarValue>) {
 }
 
 export function prepareOpenAiResponseFormat(value: unknown, vars: Record<string, VarValue> = {}) {
+  const env = isRecord(value) ? getResponseFormatEnv(value) : undefined;
+  if (!env) {
+    return parseResponseFormat(value, vars);
+  }
+  // Loader-resolved env references must not be shadowed by a test variable named env.
+  const { env: _env, ...runtimeVars } = vars;
+  return cliState.withEnv(env, () => parseResponseFormat(value, runtimeVars));
+}
+
+function parseResponseFormat(value: unknown, vars: Record<string, VarValue>) {
   const loaded = loadAndRender(value, vars);
   if (loaded == null) {
     return undefined;
@@ -161,7 +171,8 @@ export function getResponsesTextFormat(
     type: 'json_schema',
     name: nested?.name || format.name || 'response_schema',
     schema: format.schema || nested?.schema,
-    strict: nested?.strict ?? format.strict ?? !(fromChat && nested),
+    // An unused fallback template may render to an empty string.
+    strict: nested?.strict ?? RenderedStrictFlag.parse(format.strict) ?? !(fromChat && nested),
     ...(fromChat && nested?.description !== undefined && { description: nested.description }),
   };
 }

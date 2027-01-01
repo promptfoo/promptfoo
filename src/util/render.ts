@@ -25,6 +25,14 @@ function replaceTemplates(value: string, replace: (template: string) => string):
   }
 }
 
+// A Responses schema is rendered with the prompt. Keep its loader scope out of serialized config.
+const responseFormatProvider = /^(?:openai(?::|$)|(?:azure(?:openai)?|xai):(?:responses\b|\{\{))/;
+const responseFormatEnvs = new WeakMap<object, EnvOverrides>();
+
+export function getResponseFormatEnv(format: object) {
+  return responseFormatEnvs.get(format);
+}
+
 /**
  * Renders ONLY environment variable templates in an object, leaving all other templates untouched.
  * This allows env vars to be resolved at provider load time while preserving runtime var templates.
@@ -46,12 +54,14 @@ function replaceTemplates(value: string, replace: (template: string) => string):
  * @param obj - The object to process
  * @param envOverrides - Optional env vars to merge with (or replace) the base env
  * @param replaceBase - If true, envOverrides replaces the base env entirely instead of merging
+ * @param providerId - The resolved provider ID when rendering a standalone provider config.
  * @returns The object with only env templates rendered
  */
 export function renderEnvOnlyInObject<T>(
   obj: T,
   envOverrides?: EnvOverrides,
   replaceBase?: boolean,
+  providerId?: string,
 ): T {
   if (getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')) {
     return obj;
@@ -119,26 +129,50 @@ export function renderEnvOnlyInObject<T>(
       return match;
     });
 
-  const render = (value: unknown): unknown => {
+  const render = (value: unknown, parent?: string): unknown => {
     if (typeof value === 'string') {
       return renderString(value);
     }
 
     if (Array.isArray(value)) {
-      return value.map(render);
+      return value.map((item) => render(item));
     }
 
     if (typeof value === 'object' && value !== null) {
-      return mapObjectValues(value, (key, child) =>
+      return mapObjectValues(value, (key, child) => {
         // Conversation history is runtime data and may contain untrusted model output.
-        key === '_conversation' ? child : processConfigField(value, key, child, render),
-      );
+        if (key === '_conversation') {
+          return child;
+        }
+        if (
+          key === 'response_format' &&
+          child &&
+          typeof child === 'object' &&
+          'type' in child &&
+          child.type === 'json_schema' &&
+          parent &&
+          (responseFormatProvider.test(parent) || parent.startsWith('{{'))
+        ) {
+          // Never reinterpret env-provided text as a second template on the request path.
+          const format = { ...child };
+          responseFormatEnvs.set(format, envOverrides ?? {});
+          return format;
+        }
+        // A provider map's key selects the route. Its inner id may just be a label.
+        if (key === 'config' && child && typeof child === 'object' && 'response_format' in child) {
+          const id =
+            parent ?? ('id' in value && typeof value.id === 'string' ? value.id : undefined);
+          return render(child, id);
+        }
+        const route = key === 'openai' || key.includes(':') || key.includes('{{') ? key : undefined;
+        return processConfigField(value, key, child, (item) => render(item, route));
+      });
     }
 
     return value;
   };
 
-  return render(obj) as T;
+  return render(obj, providerId) as T;
 }
 
 /**
