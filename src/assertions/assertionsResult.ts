@@ -4289,8 +4289,68 @@ function refreshPromotedSelections(
     owner: GradingResult;
     parentList: GradingResult[];
     index: number;
+    path: string;
     metadata: GradingResult['metadata'];
   }[] = [];
+  // A nested owner's parent list can belong to the previous
+  // result: writing refreshed metadata there, or onto the
+  // shared owner object, rewrites the original holder.
+  // Clone the holder spine from the final list instead,
+  // sharing one clone per list and holder.
+  const clonedLists = new WeakMap<GradingResult[], GradingResult[]>();
+  const clonedHolders = new WeakMap<GradingResult, GradingResult>();
+  const holderClones = new Set<GradingResult>();
+  const replaceAtPath = (segments: number[], replacement: GradingResult): void => {
+    if (segments.length === 1) {
+      finalComponents[segments[0]] = replacement;
+      return;
+    }
+    const holders: GradingResult[] = [];
+    let list: GradingResult[] = finalComponents;
+    for (const segment of segments.slice(0, -1)) {
+      const holder = list[segment];
+      holders.push(holder);
+      list = holder.componentResults!;
+    }
+    const replacedNode = list[segments[segments.length - 1]];
+    if (replacedNode && typeof replacedNode === 'object') {
+      const clonedChildList = holderClones.has(replacedNode)
+        ? replacedNode.componentResults
+        : Array.isArray(replacedNode.componentResults)
+          ? clonedLists.get(replacedNode.componentResults)
+          : undefined;
+      const based = clonedChildList
+        ? { ...replacement, componentResults: clonedChildList }
+        : replacement;
+      clonedHolders.set(replacedNode, based);
+      holderClones.add(based);
+      replacement = based;
+    }
+    let child = replacement;
+    for (let depth = segments.length - 1; depth >= 1; depth--) {
+      const holder = holders[depth - 1];
+      const originalList = holder.componentResults!;
+      let clonedList = clonedLists.get(originalList);
+      if (!clonedList) {
+        clonedList = [...originalList];
+        clonedLists.set(originalList, clonedList);
+      }
+      clonedList[segments[depth]] = child;
+      let holderClone = clonedHolders.get(holder);
+      if (holderClone) {
+        holderClone.componentResults = clonedList;
+      } else if (holderClones.has(holder)) {
+        holderClone = holder;
+        holderClone.componentResults = clonedList;
+      } else {
+        holderClone = { ...holder, componentResults: clonedList };
+        clonedHolders.set(holder, holderClone);
+        holderClones.add(holderClone);
+      }
+      child = holderClone;
+    }
+    finalComponents[segments[0]] = child;
+  };
   const ancestors = new Set<GradingResult>();
   const stack: {
     node: GradingResult;
@@ -4613,21 +4673,26 @@ function refreshPromotedSelections(
               parentList = parentList[segment].componentResults!;
             }
             const terminalIndex = outsideSegments[outsideSegments.length - 1];
-            try {
-              parentList[terminalIndex] = {
-                ...terminal,
-                metadata: {
-                  ...terminal.metadata,
-                  promotedComponentExternalSelectionToken: token,
-                },
-              };
-            } catch {
-              // Frozen list keeps live-only provenance.
+            const tokenTerminal = {
+              ...terminal,
+              metadata: {
+                ...terminal.metadata,
+                promotedComponentExternalSelectionToken: token,
+              },
+            };
+            if (outsideSegments.length > 1) {
+              replaceAtPath(outsideSegments, tokenTerminal);
+            } else {
+              try {
+                parentList[terminalIndex] = tokenTerminal;
+              } catch {
+                // Frozen list keeps live-only provenance.
+              }
             }
           }
         }
       }
-      pendingWrites.push({ owner, parentList, index, metadata });
+      pendingWrites.push({ owner, parentList, index, path, metadata });
     }
     if (Array.isArray(node.componentResults)) {
       const skippedIndexes = new Set(nestedCopyEntries[path] ?? []);
@@ -4645,7 +4710,22 @@ function refreshPromotedSelections(
       }
     }
   }
-  for (const { owner, parentList, index, metadata } of pendingWrites) {
+  for (const { owner, parentList, index, path, metadata } of pendingWrites) {
+    const segments = path.split('.').map(Number);
+    if (segments.length > 1) {
+      if (JSON.stringify(metadata ?? null) === JSON.stringify(owner.metadata ?? null)) {
+        continue;
+      }
+      refreshedOwners.set(
+        owner,
+        JSON.stringify([
+          metadata?.promotedComponentResult ?? null,
+          metadata?.promotedComponentPath ?? null,
+        ]),
+      );
+      replaceAtPath(segments, { ...owner, metadata });
+      continue;
+    }
     const refreshedRecord = JSON.stringify([
       metadata?.promotedComponentResult ?? null,
       metadata?.promotedComponentPath ?? null,
@@ -13693,24 +13773,48 @@ export class AssertionsResult {
             }
           }
         }
-        const incomingAllowance = new Map<GradingResult, Set<GradingResult>>();
+        // Key every bucket by canonical identity plus the
+        // effective assertion context: cat- and dog-labelled
+        // copies of one shared original are different
+        // observations, and a skip resolved for one context
+        // must never transfer to the other.
+        const contextIdOf = (entry: GradingResult): number =>
+          assertionKeyId(occurrenceAssertionKey(entry, undefined));
+        const incomingAllowance = new Map<GradingResult, Map<number, Set<GradingResult>>>();
         for (const [copy, origin] of unscoredCopyOrigins) {
           if (flattenedCopyOrigins.has(copy)) {
             continue;
           }
           const canonical = canonicalWithSaved(copy, identityResolve, savedCopyOriginals);
-          let parents = incomingAllowance.get(canonical);
+          let byContext = incomingAllowance.get(canonical);
+          if (!byContext) {
+            byContext = new Map();
+            incomingAllowance.set(canonical, byContext);
+          }
+          const contextId = contextIdOf(copy);
+          let parents = byContext.get(contextId);
           if (!parents) {
             parents = new Set();
-            incomingAllowance.set(canonical, parents);
+            byContext.set(contextId, parents);
           }
           parents.add(origin.parent);
         }
-        const skippedCanonicals = new Set(
-          [...nestedSkippedEntries, ...copyEntryIndexes.map((i) => flattenedComponentResults[i])]
-            .filter((entry) => entry && typeof entry === 'object')
-            .map((entry) => canonicalWithSaved(entry, identityResolve, savedCopyOriginals)),
-        );
+        const skippedCanonicals = new Map<GradingResult, Set<number>>();
+        for (const entry of [
+          ...nestedSkippedEntries,
+          ...copyEntryIndexes.map((i) => flattenedComponentResults[i]),
+        ]) {
+          if (!entry || typeof entry !== 'object') {
+            continue;
+          }
+          const canonical = canonicalWithSaved(entry, identityResolve, savedCopyOriginals);
+          let contexts = skippedCanonicals.get(canonical);
+          if (!contexts) {
+            contexts = new Set();
+            skippedCanonicals.set(canonical, contexts);
+          }
+          contexts.add(contextIdOf(entry));
+        }
         const copyEntryIndexSet = new Set(copyEntryIndexes);
         flattenedComponentResults.forEach((entry, index) => {
           if (
@@ -13720,7 +13824,11 @@ export class AssertionsResult {
             flattenedCopyOrigins.has(entry)
           ) {
             const canonical = canonicalWithSaved(entry, identityResolve, savedCopyOriginals);
-            if (incomingAllowance.get(canonical)?.size === 1 && skippedCanonicals.has(canonical)) {
+            const contextId = contextIdOf(entry);
+            if (
+              incomingAllowance.get(canonical)?.get(contextId)?.size === 1 &&
+              skippedCanonicals.get(canonical)?.has(contextId)
+            ) {
               copyEntryIndexes.push(index);
               copyEntryIndexSet.add(index);
             }
@@ -13729,7 +13837,7 @@ export class AssertionsResult {
         // Earliest incoming copies are the genuine
         // occurrences, later ones the duplicates, matching
         // the scored reading of the same list.
-        const incomingByCanonical = new Map<GradingResult, number[]>();
+        const incomingByCanonical = new Map<GradingResult, Map<number, number[]>>();
         flattenedComponentResults.forEach((entry, index) => {
           if (
             entry &&
@@ -13738,22 +13846,30 @@ export class AssertionsResult {
             flattenedCopyOriginals.has(entry)
           ) {
             const canonical = canonicalWithSaved(entry, identityResolve, savedCopyOriginals);
-            const indexes = incomingByCanonical.get(canonical) ?? [];
+            let byContext = incomingByCanonical.get(canonical);
+            if (!byContext) {
+              byContext = new Map();
+              incomingByCanonical.set(canonical, byContext);
+            }
+            const contextId = contextIdOf(entry);
+            const indexes = byContext.get(contextId) ?? [];
             indexes.push(index);
-            incomingByCanonical.set(canonical, indexes);
+            byContext.set(contextId, indexes);
           }
         });
-        for (const indexes of incomingByCanonical.values()) {
-          const skipped = indexes.filter((index) => copyEntryIndexSet.has(index));
-          if (skipped.length === 0 || skipped.length === indexes.length) {
-            continue;
-          }
-          const genuineCount = indexes.length - skipped.length;
-          for (const index of skipped) {
-            copyEntryIndexSet.delete(index);
-          }
-          for (const index of indexes.slice(genuineCount)) {
-            copyEntryIndexSet.add(index);
+        for (const byContext of incomingByCanonical.values()) {
+          for (const indexes of byContext.values()) {
+            const skipped = indexes.filter((index) => copyEntryIndexSet.has(index));
+            if (skipped.length === 0 || skipped.length === indexes.length) {
+              continue;
+            }
+            const genuineCount = indexes.length - skipped.length;
+            for (const index of skipped) {
+              copyEntryIndexSet.delete(index);
+            }
+            for (const index of indexes.slice(genuineCount)) {
+              copyEntryIndexSet.add(index);
+            }
           }
         }
         copyEntryIndexes.length = 0;
@@ -13797,10 +13913,54 @@ export class AssertionsResult {
             index,
           });
         }
+        // Clearing writes a replacement owner into its parent
+        // list, but a nested parent list can still belong to
+        // the previous result (flattening retains entries by
+        // reference): writing there rewrites the original
+        // holder and throws on a frozen child array. Clone
+        // the holder spine first, sharing one clone per list
+        // and holder across owners in the same list.
+        const clonedLists = new WeakMap<GradingResult[], GradingResult[]>();
+        const clonedHolders = new WeakMap<GradingResult, GradingResult>();
+        const replaceOnClonedSpine = (frame: WalkFrame, replacement: GradingResult): void => {
+          const clonedChildList = Array.isArray(frame.node.componentResults)
+            ? clonedLists.get(frame.node.componentResults)
+            : undefined;
+          if (clonedChildList) {
+            replacement = { ...replacement, componentResults: clonedChildList };
+          }
+          clonedHolders.set(frame.node, replacement);
+          const chain: WalkFrame[] = [];
+          for (let current: WalkFrame | undefined = frame; current; current = current.parent) {
+            chain.push(current);
+          }
+          let child = replacement;
+          for (const link of chain) {
+            if (link.parentList === flattenedComponentResults) {
+              flattenedComponentResults[link.index] = child;
+              return;
+            }
+            let list = clonedLists.get(link.parentList);
+            if (!list) {
+              list = [...link.parentList];
+              clonedLists.set(link.parentList, list);
+            }
+            list[link.index] = child;
+            const holder = link.parent!.node;
+            let holderClone = clonedHolders.get(holder);
+            if (holderClone) {
+              holderClone.componentResults = list;
+            } else {
+              holderClone = { ...holder, componentResults: list };
+              clonedHolders.set(holder, holderClone);
+            }
+            child = holderClone;
+          }
+        };
         const seenWalk = new Set<GradingResult>();
         while (walkStack.length > 0) {
           const frame = walkStack.pop()!;
-          const { node, parentList, index } = frame;
+          const { node } = frame;
           if (!node || typeof node !== 'object' || seenWalk.has(node)) {
             continue;
           }
@@ -13853,7 +14013,7 @@ export class AssertionsResult {
               const metadata = { ...node.metadata };
               delete metadata.promotedComponentResult;
               delete metadata.promotedComponentPath;
-              parentList[index] = { ...node, metadata };
+              replaceOnClonedSpine(frame, { ...node, metadata });
             }
           }
           if (Array.isArray(node.componentResults)) {

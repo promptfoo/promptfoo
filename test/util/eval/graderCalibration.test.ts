@@ -16432,6 +16432,86 @@ describe('calculateGraderCalibration', () => {
       }
     });
 
+    it('5116725358 keys incoming-copy skips by assertion context', async () => {
+      const shared: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'a',
+        metadata: { classification: { cat: 0.8, dog: 0.2 } },
+      };
+      const group = (label: string): GradingResult => ({
+        pass: label === 'cat',
+        score: label === 'cat' ? 1 : 0,
+        reason: `g-${label}`,
+        assertion: { type: 'classifier', value: label },
+        componentResults: [shared],
+      });
+      const first = await aggregate(
+        [group('cat'), group('dog'), classifier('dog')],
+        async (_s, context) => {
+          const copies = context!.componentResults!.filter(
+            (entry) => entry !== shared && !entry.componentResults && entry.reason === 'a',
+          );
+          shared.assertion = { type: 'classifier', value: 'cat' };
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [shared, ...copies, classifier('dog')],
+          };
+        },
+      );
+      expect(first.metadata?.componentResultsCopyEntries).toEqual([1]);
+      const reaggregated = await aggregate(first.componentResults!);
+      expect(reaggregated.metadata?.componentResultsCopyEntries).toEqual([1]);
+      for (const candidate of [first, reaggregated, JSON.parse(JSON.stringify(reaggregated))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(1 / 3);
+      }
+    });
+
+    it('5116725362 clones nested holders before clearing promotion metadata', async () => {
+      const selected = classifier('cat');
+      const inner = await aggregate(
+        [selected, classifier('dog')],
+        async (_s, context) => context!.componentResults![0],
+      );
+      const outer = await aggregate([inner, selected, classifier('dog')], async (_s, context) => {
+        const promoted = context!.componentResults!.find(
+          (entry) => entry.metadata?.promotedComponentResult === true,
+        )!;
+        const wrap: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'wrap',
+          componentResults: [{ ...promoted, componentResults: [] }],
+        };
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [wrap, selected, classifier('dog')],
+        };
+      });
+      const wrap = outer.componentResults!.find((entry) => entry.reason === 'wrap')!;
+      Object.freeze(wrap.componentResults);
+      const snapshot = JSON.stringify(outer);
+      const childBefore = wrap.componentResults![0];
+      const reaggregated = await aggregate([wrap]);
+      const summary = calculateGraderCalibration([{ gradingResult: reaggregated }]);
+      expect(summary!.scoredAssertions).toBe(1);
+      expect(summary!.accuracy).toBe(1);
+      expect(JSON.stringify(outer)).toBe(snapshot);
+      expect(wrap.componentResults![0]).toBe(childBefore);
+      expect(childBefore.metadata?.promotedComponentPath).toEqual([-1, -1, 1]);
+      const original = calculateGraderCalibration([
+        { gradingResult: JSON.parse(JSON.stringify(outer)) },
+      ]);
+      expect(original!.scoredAssertions).toBe(2);
+      expect(original!.accuracy).toBeCloseTo(1 / 2);
+    });
+
     it('5116394674 carries incoming copy roles through two nested holders', async () => {
       const leaf = classifier('cat');
       const group: GradingResult = {
