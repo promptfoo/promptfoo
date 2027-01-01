@@ -32,6 +32,29 @@ interface LlamaCompletionOptions {
   logit_bias?: Record<string, number> | [string | number, number | false][];
 }
 
+const LLAMA_COMPLETION_OPTION_KEYS = [
+  'temperature',
+  'top_k',
+  'top_p',
+  'n_keep',
+  'stop',
+  'repeat_penalty',
+  'repeat_last_n',
+  'penalize_nl',
+  'presence_penalty',
+  'frequency_penalty',
+  'mirostat',
+  'mirostat_tau',
+  'mirostat_eta',
+  'seed',
+  'ignore_eos',
+  'logit_bias',
+] as const satisfies readonly (keyof LlamaCompletionOptions)[];
+
+function isPromptConfig(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 export class LlamaProvider implements ApiProvider {
   modelName: string;
   config?: LlamaCompletionOptions;
@@ -63,26 +86,17 @@ export class LlamaProvider implements ApiProvider {
   ): Promise<ProviderResponse> {
     const signal = options?.abortSignal;
     throwIfAborted(signal);
-    const body = {
+    // Prompt configs also carry framework options. Only forward native keys,
+    // in the same order used by existing request cache entries.
+    const config: unknown = context?.prompt?.config;
+    const overrides = isPromptConfig(config) ? config : undefined;
+    const body: Record<string, unknown> = {
       prompt,
-      n_predict: this.config?.n_predict ?? 512,
-      temperature: this.config?.temperature,
-      top_k: this.config?.top_k,
-      top_p: this.config?.top_p,
-      n_keep: this.config?.n_keep,
-      stop: this.config?.stop,
-      repeat_penalty: this.config?.repeat_penalty,
-      repeat_last_n: this.config?.repeat_last_n,
-      penalize_nl: this.config?.penalize_nl,
-      presence_penalty: this.config?.presence_penalty,
-      frequency_penalty: this.config?.frequency_penalty,
-      mirostat: this.config?.mirostat,
-      mirostat_tau: this.config?.mirostat_tau,
-      mirostat_eta: this.config?.mirostat_eta,
-      seed: this.config?.seed,
-      ignore_eos: this.config?.ignore_eos,
-      logit_bias: this.config?.logit_bias,
+      n_predict: overrides?.n_predict ?? this.config?.n_predict ?? 512,
     };
+    for (const key of LLAMA_COMPLETION_OPTION_KEYS) {
+      body[key] = overrides?.[key] ?? this.config?.[key];
+    }
 
     const url = (
       resolveProviderEnv(this.env, ['LLAMA_BASE_URL'])?.value || 'http://localhost:8080'

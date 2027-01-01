@@ -24,7 +24,7 @@ The server address comes from `LLAMA_BASE_URL` only. A `config.baseUrl` key is i
 
 ## Configuration options
 
-Promptfoo sends these options to the llama.cpp server's [`/completion` endpoint](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md#post-completion):
+Promptfoo sends these options to the llama.cpp server's [`/completion` endpoint](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md#post-completion). A setting in a prompt's `config` or a test's `options` overrides the provider's value:
 
 | Option              | Type            | Description                                                                         |
 | ------------------- | --------------- | ----------------------------------------------------------------------------------- |
