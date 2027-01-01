@@ -6,6 +6,7 @@ import deepEqual from 'fast-deep-equal';
 import { AgentOutcomeCaseSchema } from '../contracts/agentOutcomes';
 import { getLiteralVarNames } from '../contracts/literalVars';
 import { createCircularReplacer } from './circularReplacer';
+import { templateChoiceId } from './createHash';
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './gradingProvider';
 
 import type { EvalRuntimeOptions, TestCaseWithVarsFile, UnifiedConfig } from '../types';
@@ -840,6 +841,30 @@ export function projectOperationalMetadata(
           (key) => key === '[REDACTED]' || Object.prototype.hasOwnProperty.call(retainedVars, key),
         )
       : undefined;
+  // Retain only markers verified against the actual values in a local config.
+  // Never copy arbitrary metadata strings or authorize a result row on replay.
+  const templates: string[] = [];
+  if (
+    includeProviderOrigin &&
+    !internal?.remote &&
+    Array.isArray(internal?.varsFileTemplates) &&
+    retainedVars &&
+    typeof retainedVars === 'object' &&
+    !Array.isArray(retainedVars)
+  ) {
+    const saved = new Set(internal.varsFileTemplates);
+    for (const name of varsFileKeys ?? []) {
+      const list = retainedVars[name];
+      if (Array.isArray(list) && !literalVars?.includes(name)) {
+        list.forEach((value, index) => {
+          const id = templateChoiceId(name, index, value);
+          if (id && saved.has(id)) {
+            templates.push(id);
+          }
+        });
+      }
+    }
+  }
   if (!origin && !literalVars && !varsFileKeys && !agentOutcome) {
     return undefined;
   }
@@ -849,6 +874,7 @@ export function projectOperationalMetadata(
         ...origin,
         ...(literalVars && { literalVars }),
         ...(varsFileKeys && { varsFileKeys }),
+        ...(templates.length && { varsFileTemplates: templates }),
       },
     }),
     ...(agentOutcome && { agentOutcome }),

@@ -372,6 +372,23 @@ it.each([false, true])(
   },
 );
 
+it.each(['Hi {{name}}', 'package:@fixture/vars:getVariable'])(
+  'uses the current row for unchanged scalar source %s only',
+  async (doc) => {
+    const current = { vars: { doc, name: 'Ada' }, description: 'current' };
+    const failing = resultsFile(
+      ['Ada', 'Other'].map((name) => ({
+        success: false,
+        vars: { doc: 'resolved', name },
+        testCase: { vars: { doc, name } },
+      })),
+    );
+    const [matched, changed] = await filterTests({ ...suite, tests: [current] }, { failing });
+    expect(matched).toEqual(current);
+    expect(changed.metadata?.__promptfoo?.literalVars).toEqual(['doc', 'name']);
+  },
+);
+
 it('keeps different configured files whose rendered text happens to match', async () => {
   const tests = ['file://one.txt', 'file://two.txt'].map((doc) => ({ vars: { doc } }));
   const failing = resultsFile(

@@ -717,38 +717,46 @@ def get_assert(output, ctx):
     expect(testSuite.defaultTest).toMatchObject(defaults);
   });
 
-  it('replays only unchanged authored templates in an imported list', async () => {
-    file('body.txt', 'Hi {{name}}');
-    file('vars.yaml', {
-      name: 'Ada',
-      greeting: ['file://body.txt', 'Hi {{name}}', 'Welcome {{name}}'],
-    });
-    const { config } = await resolveFiles({
-      ...basic,
-      prompts: ['{{greeting}}'],
-      tests: [{ vars: 'vars.yaml' }],
-    });
-    const stripped = sanitizeConfigForOutput(config, { shouldStripTestVars: true });
-    expect(JSON.stringify(stripped.tests)).not.toContain('varsFileTemplates');
-    const [row] = JSON.parse(JSON.stringify(sanitizeConfigForOutput(config).tests));
-    const edited = structuredClone(row);
-    edited.vars.greeting = ['Changed {{name}}', 'Changed {{name}}', 'file://body.txt'];
-    const replay = await resolveFiles({
-      ...basic,
-      prompts: ['{{greeting}}'],
-      tests: [row, edited],
-    });
-    const rows = await run(replay);
-    expect(rows.map((r) => r.response?.output)).toEqual([
-      'Hi {{name}}',
-      'Hi Ada',
-      'Welcome Ada',
-      'Changed {{name}}',
-      'Changed {{name}}',
-      'file://body.txt',
-    ]);
-    expect(rows[1].testCase.metadata?.__promptfoo?.varsFileTemplates).toBeUndefined();
-  });
+  it.each([false, true])(
+    'replays only unchanged authored templates in an imported list (strip metadata %s)',
+    async (shouldStripMetadata) => {
+      file('body.txt', 'Hi {{name}}');
+      file('vars.yaml', {
+        name: 'Ada',
+        greeting: ['file://body.txt', 'Hi {{name}}', 'Welcome {{name}}'],
+      });
+      const { config } = await resolveFiles({
+        ...basic,
+        prompts: ['{{greeting}}'],
+        tests: [{ vars: 'vars.yaml' }],
+      });
+      const stripped = sanitizeConfigForOutput(config, { shouldStripTestVars: true });
+      expect(JSON.stringify(stripped.tests)).not.toContain('varsFileTemplates');
+      const [row] = JSON.parse(
+        JSON.stringify(sanitizeConfigForOutput(config, { shouldStripMetadata }).tests),
+      );
+      expect(row.metadata.__promptfoo.varsFileTemplates).toHaveLength(2);
+      const edited = structuredClone(row);
+      edited.vars.greeting = ['Changed {{name}}', 'Changed {{name}}', 'file://body.txt'];
+      const projected = sanitizeConfigForOutput({ tests: [edited] }, { shouldStripMetadata: true });
+      expect(JSON.stringify(projected.tests)).not.toContain('varsFileTemplates');
+      const replay = await resolveFiles({
+        ...basic,
+        prompts: ['{{greeting}}'],
+        tests: [row, edited],
+      });
+      const rows = await run(replay);
+      expect(rows.map((r) => r.response?.output)).toEqual([
+        'Hi {{name}}',
+        'Hi Ada',
+        'Welcome Ada',
+        'Changed {{name}}',
+        'Changed {{name}}',
+        'file://body.txt',
+      ]);
+      expect(rows[1].testCase.metadata?.__promptfoo?.varsFileTemplates).toBeUndefined();
+    },
+  );
 
   it('preserves mixed imported choices when cloning a file default', async () => {
     file('body.txt', 'Hi {{name}}');

@@ -32,6 +32,7 @@ import {
   authoredChoices,
   fileReferenceCache,
   isFileContainer,
+  isVariableSource,
   localFilePath,
   nestedFilePath,
   restoreFileChoices,
@@ -166,13 +167,6 @@ export function dataKeys(row: Row): string[] {
   return [...literalKeys(row), ...loadedKeys(row)];
 }
 
-function isSource(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    (value.startsWith('file://') || value.startsWith('package:') || /\{[{%#]/.test(value))
-  );
-}
-
 // Yield configured source strings and a null marker for protected inputs.
 // Never enumerate a protected value, even if a hook later unwraps it.
 function* sources(value: unknown, respectMarkers = true) {
@@ -184,7 +178,7 @@ function* sources(value: unknown, respectMarkers = true) {
       yield null;
       continue;
     }
-    if (isSource(item)) {
+    if (isVariableSource(item)) {
       yield item;
     } else if (isFileContainer(item)) {
       const seen = cache(keys);
@@ -300,21 +294,19 @@ const rowSources = new AsyncLocalStorage<{
   allowed: Map<string, string>;
   protectedKeys: Set<string>;
   inputKeys: Set<string>;
+  remoteColumns?: Set<string>;
 }>();
 
 export function withVariableSources<T>(test: Row, registers: EvalRegisters = {}, run: () => T): T {
   const data = new Set(dataKeys(test));
   const allowed = new Map<string, string>();
   for (const [name, value] of Object.entries(test.vars ?? {})) {
-    if (data.has(name) || !isSource(value)) {
+    if (data.has(name) || !isVariableSource(value)) {
       continue;
     }
-    // A register can reuse media already explicitly declared on this row.
     if (
       !Object.prototype.hasOwnProperty.call(registers, name) ||
-      (registers[name] === value &&
-        value.startsWith('file://') &&
-        (isImageFile(value) || isAudioFile(value) || isVideoFile(value)))
+      sameMediaFile(value, registers[name])
     ) {
       allowed.set(name, value);
     }
@@ -322,12 +314,35 @@ export function withVariableSources<T>(test: Row, registers: EvalRegisters = {},
   return rowSources.run(
     {
       allowed,
+      remoteColumns: test.metadata?.__promptfoo?.remote
+        ? new Set(
+            Object.keys(test.vars ?? {}).filter(
+              (name) =>
+                !test[localKeys]?.has(name) &&
+                !isRuntimeVar(name) &&
+                !Object.prototype.hasOwnProperty.call(registers, name),
+            ),
+          )
+        : undefined,
       inputKeys: new Set(
         test.metadata?.__promptfoo?.remote ? [] : [...loadedKeys(test), ...Object.keys(registers)],
       ),
       protectedKeys: new Set(Object.keys(registers).filter((name) => !allowed.has(name))),
     },
     run,
+  );
+}
+
+// Resolve both spellings under the loader's current base. Never rewrite a
+// register: injected and other protected inputs must keep their literal value.
+function sameMediaFile(configured: string | undefined, stored: unknown): boolean {
+  const base = cliState.basePath || '';
+  return Boolean(
+    configured?.startsWith('file://') &&
+      (isImageFile(configured) || isAudioFile(configured) || isVideoFile(configured)) &&
+      typeof stored === 'string' &&
+      stored.startsWith('file://') &&
+      path.resolve(base, localFilePath(configured)) === path.resolve(base, localFilePath(stored)),
   );
 }
 
@@ -353,13 +368,16 @@ function isSimpleRuntimeValue(value: unknown, seen = new WeakSet<object>()): boo
   );
 }
 
-function runtimeVarKeys(vars: Vars): string[] {
+function runtimeVarKeys(vars: Vars, configured?: ReadonlySet<string>): string[] {
   const row = rowSources.getStore();
   return Object.keys(vars).filter(
     (name) =>
       isRuntimeVar(name) ||
       row?.protectedKeys.has(name) ||
-      (row && isSource(vars[name]) && row.allowed.get(name) !== vars[name]),
+      (row &&
+        isVariableSource(vars[name]) &&
+        row.allowed.get(name) !== vars[name] &&
+        !(configured?.has(name) && sameMediaFile(row.allowed.get(name), vars[name]))),
   );
 }
 
@@ -495,29 +513,44 @@ export function promptFunctionUsesConversation(prompt: Pick<Prompt, 'raw' | 'fun
   );
 }
 
-// A prompt function can return a message array containing a red-team placeholder.
-// Interpolate only the expected input, once, without running templates from the payload.
-function renderProtectedPrompt(prompt: string, keys: string[], vars: Vars): string {
-  if (keys.length !== 1 || !prompt.includes('{{') || getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')) {
+// Fill one complete set of simple placeholders in a text or message field.
+// Never run a template engine on output that may contain untrusted data.
+function renderProtectedPrompt(prompt: string, fields: Map<string, VarValue>): string {
+  if (!prompt.includes('{{') || getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')) {
     return prompt;
   }
-  const [name] = keys;
-  const payload = vars[name];
-  if (prompt === payload) {
+  const columns = rowSources.getStore()?.remoteColumns;
+  if (
+    fields.size > 1 &&
+    [...fields].some(([name, value]) => !columns?.has(name) || typeof value !== 'string')
+  ) {
+    return prompt;
+  }
+  const payloads = [...fields.values()].filter(
+    (value): value is string => typeof value === 'string' && value.includes('{{'),
+  );
+  if (payloads.includes(prompt)) {
     return prompt;
   }
   let changed = false;
   function fill(value: string): string {
-    if (changed || value === payload) {
+    if (changed || !value.includes('{{') || payloads.some((payload) => value.includes(payload))) {
       return value;
     }
-    return value.replace(/^([^{}\\]*)\{\{\s*(\w+)\s*\}\}([^{}\\]*)$/, (token, start, key, end) => {
-      if (key !== name) {
+    const remaining = new Set(fields.keys());
+    let valid = true;
+    const rendered = value.replace(/\{\{\s*(\w+)\s*\}\}|[{}\\]/g, (token, key) => {
+      if (!remaining.delete(key)) {
+        valid = false;
         return token;
       }
-      changed = true;
-      return start + String(payload ?? '') + end;
+      return String(fields.get(key) ?? '');
     });
+    if (!valid || remaining.size) {
+      return value;
+    }
+    changed = true;
+    return rendered;
   }
 
   try {
@@ -627,7 +660,10 @@ export async function renderPrompt(
       }
     }
   }
-  skipRenderVars = [...(skipRenderVars ?? []), ...runtimeVarKeys(vars)];
+  skipRenderVars = [
+    ...(skipRenderVars ?? []),
+    ...runtimeVarKeys(vars, options?.nestedFileVarNames),
+  ];
 
   let basePrompt = prompt.raw;
   // An inert register or imported value must still be excluded from file loading.
@@ -642,6 +678,9 @@ export async function renderPrompt(
             !isSimpleRuntimeValue(vars[name]),
         )
       : [];
+  const fields = promptData.length
+    ? new Map(promptData.map((name) => [name, vars[name]] as const))
+    : undefined;
   const receivesConversation =
     prompt.function &&
     (Array.isArray(vars._conversation) ||
@@ -885,8 +924,8 @@ export async function renderPrompt(
   if (receivesConversation) {
     return basePrompt;
   }
-  if (promptData.length) {
-    return renderProtectedPrompt(basePrompt, promptData, vars);
+  if (fields) {
+    return renderProtectedPrompt(basePrompt, fields);
   }
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {

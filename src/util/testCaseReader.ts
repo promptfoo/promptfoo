@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import * as fs from 'fs';
 import * as fsPromises from 'fs/promises';
 import * as path from 'path';
@@ -27,6 +26,7 @@ import telemetry from '../telemetry';
 import { isApiProvider } from '../types/providers';
 import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } from './azureBlob';
 import { isRuntimeVar } from './comparison';
+import { templateChoiceId } from './createHash';
 import {
   authoredChoices,
   containsFileReference,
@@ -550,16 +550,6 @@ function isDecodedCell(source: unknown, value: unknown): boolean {
   }
   // A file can contain its own relative URL. Its source still identifies it as data.
   return containsFileReference(source);
-}
-
-// Keep a template tied to its variable, position and value across JSON round
-// trips. Loading a saved config must never authorize file or package references.
-function templateChoiceId(name: string, index: number, item: unknown) {
-  if (typeof item === 'string' && /\{[{%#]/.test(item) && !/^(?:file:\/\/|package:)/.test(item)) {
-    return createHash('sha256')
-      .update(JSON.stringify([name, index, item]))
-      .digest('base64url');
-  }
 }
 
 function markLoadedVars(test: TestCase, keys: string[]) {

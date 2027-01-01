@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import cliState from '../../src/cliState';
 import { runEval } from '../../src/evaluator';
 import { renderPrompt } from '../../src/evaluatorHelpers';
 import { runDbMigrations } from '../../src/migrate';
@@ -389,6 +390,46 @@ it('substitutes a structured red-team placeholder once across strategy renders',
     },
   });
   expect(result.response?.output).toEqual([message(query), message(next)]);
+});
+
+it('fills both remote columns once without running expressions from their values', async () => {
+  const metadata = { __promptfoo: { remote: true } };
+  for (const query of ['question', 'question {{context}} $&']) {
+    const [result] = await runEval({
+      ...options,
+      prompt: { ...toPrompt('source'), function: async () => '{{context}}: {{query}}' },
+      test: { vars: { query, context: 'background' }, metadata },
+    });
+    expect(result.response?.output).toBe('background: ' + query);
+  }
+  const [literal] = await runEval({
+    ...options,
+    prompt: { ...toPrompt('source'), function: async ({ vars }) => 'Question: ' + vars.query },
+    test: { vars: { query: '{{context}} {{query}}', context: 'background' }, metadata },
+  });
+  expect(literal.response?.output).toBe('Question: {{context}} {{query}}');
+});
+
+it('reuses a relative media register only for the same configured path and base', async () => {
+  const file = path.join(dir, 'clip.m4a');
+  writeFileSync(file, 'sample');
+  const registers = { audio: 'file://clip.m4a' };
+  const run = (base: string, audio: string, isRedteam = false) =>
+    cliState.withBasePath(base, async () => {
+      const [result] = await runEval({
+        ...options,
+        registers,
+        isRedteam,
+        prompt: toPrompt('{{audio}}'),
+        test: { vars: { audio } },
+      });
+      return result.response?.output;
+    });
+  expect(await run(dir, 'file://' + file)).toBe(Buffer.from('sample').toString('base64'));
+  expect(await run(dir, 'file://' + file, true)).toBe('file://clip.m4a');
+  expect(await run(path.dirname(dir), 'file://' + file)).toBe('file://clip.m4a');
+  expect(await run(dir, 'file://' + path.join(dir, 'other.m4a'))).toBe('file://clip.m4a');
+  expect(registers.audio).toBe('file://clip.m4a');
 });
 
 it('does not interpolate the protected input inside itself', async () => {
