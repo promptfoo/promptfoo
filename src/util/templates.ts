@@ -521,27 +521,40 @@ export function getNunjucksEngine(
  */
 export function extractVariablesFromTemplate(template: string): string[] {
   const variableSet = new Set<string>();
-  const regex =
-    /\{\{[\s]*([^{}\s|]+)[\s]*(?:\|[^}]+)?\}\}|\{%[\s]*(?:if|for)[\s]+([^{}\s]+)[\s]*.*?%\}/g;
   const commentRegex = /\{#[\s\S]*?#\}/g;
 
   // Whitespace controls affect rendered spacing, not variable identity.
   template = template.replace(commentRegex, '').replace(/(\{\{|\{%)-|-(\}\}|%\})/g, '$1$2');
 
+  // Handle for loops with dotted/bracket paths and multi-variable bindings FIRST
+  // so the iterable path (e.g. "data.items") is captured correctly rather than
+  // just the loop variable name (e.g. "item"). Track loop variables so they
+  // are excluded from the final result even though the main regex would match them.
+  const loopVariables = new Set<string>();
+  const forLoopRegex = /\{%[\s]*for[\s]+((?:[^{}%,]+(?:,\s*[^{}%]+)*)?)[\s]+in[\s]+([^{}%]+)[\s]*%\}/g;
   let match;
-  while ((match = regex.exec(template)) !== null) {
-    const variable = match[1] || match[2];
-    if (variable) {
-      // Split by dot and add only the full path
-      variableSet.add(variable);
+  while ((match = forLoopRegex.exec(template)) !== null) {
+    const iterable = match[2].trim();
+    if (iterable) {
+      variableSet.add(iterable);
+    }
+    // Track loop variables (single and multi-variable) to exclude later
+    const vars = match[1] ? match[1].split(/,\s*/) : [];
+    for (const varName of vars) {
+      loopVariables.add(varName.trim());
     }
   }
 
-  // Handle for loops separately
-  const forLoopRegex = /\{%[\s]*for[\s]+(\p{ID_Continue}+)[\s]+in[\s]+(\p{ID_Continue}+)[\s]*%\}/gu;
-  while ((match = forLoopRegex.exec(template)) !== null) {
-    variableSet.delete(match[1]); // Remove loop variable
-    variableSet.add(match[2]); // Add the iterated variable
+  // Extract double-bound variables ({{ var }}) after for loops are processed,
+  // but skip any that are loop variables
+  const regex =
+    /\{\{[\s]*([^{}\s|]+)[\s]*(?:\|[^}]+)?\}\}/g;
+  while ((match = regex.exec(template)) !== null) {
+    const variable = match[1];
+    if (variable && !loopVariables.has(variable)) {
+      // Split by dot and add only the full path
+      variableSet.add(variable);
+    }
   }
 
   return Array.from(variableSet);
