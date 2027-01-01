@@ -6,11 +6,9 @@
  */
 
 import logger from '../../logger';
-import { ellipsize } from '../../util/text';
 import { AwsBedrockGenericProvider, loadBedrockImageData } from './base';
-import { runBedrockVideoJob, storeBedrockVideo } from './videoJob';
+import { bedrockVideoImageFormat, generateBedrockVideo } from './videoJob';
 
-import type { BlobRef } from '../../blobs';
 import type { EnvOverrides } from '../../types/env';
 import type {
   ApiProvider,
@@ -57,24 +55,6 @@ export class NovaReelVideoProvider extends AwsBedrockGenericProvider implements 
   }
 
   /**
-   * Load image data from file:// path or return as-is if base64
-   */
-  private loadImageData(imagePath: string): { data?: string; error?: string } {
-    return loadBedrockImageData(imagePath);
-  }
-
-  /**
-   * Detect image format from path or data
-   */
-  private detectImageFormat(imagePath: string): 'png' | 'jpeg' {
-    const lowerPath = imagePath.toLowerCase();
-    if (lowerPath.includes('.png') || lowerPath.startsWith('ivborw')) {
-      return 'png';
-    }
-    return 'jpeg';
-  }
-
-  /**
    * Build model input based on task type
    */
   private buildModelInput(
@@ -109,12 +89,12 @@ export class NovaReelVideoProvider extends AwsBedrockGenericProvider implements 
 
       // Handle optional image input for image-to-video
       if (config.image) {
-        const { data, error } = this.loadImageData(config.image);
+        const { data, error } = loadBedrockImageData(config.image);
         if (error) {
           return { error };
         }
 
-        const format = this.detectImageFormat(config.image);
+        const format = bedrockVideoImageFormat(config.image);
         textToVideoParams.images = [
           {
             format,
@@ -221,11 +201,7 @@ export class NovaReelVideoProvider extends AwsBedrockGenericProvider implements 
       s3OutputUri,
     });
 
-    const {
-      response,
-      error: jobError,
-      invocationArn: submittedArn,
-    } = await runBedrockVideoJob(
+    return generateBedrockVideo(
       this,
       {
         label: 'Nova Reel',
@@ -233,91 +209,17 @@ export class NovaReelVideoProvider extends AwsBedrockGenericProvider implements 
         s3OutputUri,
         pollIntervalMs: config.pollIntervalMs || DEFAULT_POLL_INTERVAL_MS,
         maxPollTimeMs: config.maxPollTimeMs || DEFAULT_MAX_POLL_TIME_MS,
-      },
-      options?.abortSignal,
-    );
-    if (jobError || !response) {
-      return {
-        error: jobError || 'Polling failed',
-        ...(submittedArn && {
-          metadata: { invocationArn: submittedArn, model: this.modelName, s3OutputUri },
-        }),
-      };
-    }
-    const invocationArn = response.invocationArn;
-    const metadata = { invocationArn, model: this.modelName, s3OutputUri };
-
-    try {
-      // Get S3 output location
-      const outputS3Uri = response.outputDataConfig?.s3OutputDataConfig?.s3Uri;
-      if (!outputS3Uri) {
-        return { error: 'No output location in response', metadata };
-      }
-
-      metadata.s3OutputUri = outputS3Uri;
-      options?.abortSignal?.throwIfAborted();
-
-      // Download and store video (if enabled)
-      let blobRef: BlobRef | undefined;
-      const outputUrl = `${outputS3Uri}/output.mp4`;
-
-      if (config.downloadFromS3 !== false) {
-        const { blobRef: ref, error: downloadError } = await storeBedrockVideo(
-          this,
-          'Nova Reel',
-          outputS3Uri,
-          context,
-          options?.abortSignal,
-        );
-        options?.abortSignal?.throwIfAborted();
-        if (downloadError) {
-          logger.warn(`[Nova Reel] Failed to download video: ${downloadError}. Using S3 URL.`);
-        } else {
-          blobRef = ref;
-        }
-      }
-
-      const latencyMs = Date.now() - startTime;
-
-      // Format output
-      const sanitizedPrompt = prompt
-        .replace(/\r?\n|\r/g, ' ')
-        .replace(/\[/g, '(')
-        .replace(/\]/g, ')');
-      const ellipsizedPrompt = ellipsize(sanitizedPrompt, 50);
-      const videoUrl = blobRef?.uri || outputUrl;
-      const output = `[Video: ${ellipsizedPrompt}](${videoUrl})`;
-
-      return {
-        output,
-        cached: false,
-        latencyMs,
-        video: {
-          id: invocationArn,
-          blobRef,
-          url: blobRef ? undefined : outputUrl, // Fall back to S3 URL if no blob
-          format: 'mp4',
-          size: VIDEO_DIMENSION,
+        prompt,
+        startTime,
+        downloadFromS3: config.downloadFromS3,
+        describe: () => ({
           duration: durationSeconds,
-          model: this.modelName,
-          resolution: VIDEO_DIMENSION,
-        },
-        metadata: {
-          ...metadata,
-          taskType: config.taskType || 'TEXT_VIDEO',
-          durationSeconds,
-          ...(blobRef && { blobHash: blobRef.hash }),
-        },
-      };
-    } catch (error) {
-      if (!options?.abortSignal?.aborted) {
-        throw error;
-      }
-      return {
-        error: error instanceof Error ? error.message : String(error),
-        latencyMs: Date.now() - startTime,
-        metadata,
-      };
-    }
+          dimensions: VIDEO_DIMENSION,
+          metadata: { taskType: config.taskType || 'TEXT_VIDEO', durationSeconds },
+        }),
+      },
+      context,
+      options,
+    );
   }
 }
