@@ -114,6 +114,15 @@ describe('Chat requests', () => {
     expect(result.metadata?.toolCalls).toBeUndefined();
   });
 
+  it.each(['42', 'null', '  {"qty": 9007199254740993}  ', '[true,false]'])(
+    'sends JSON text as one user message: %s',
+    async (prompt) => {
+      reply(answer());
+      expect((await chat().callApi(prompt)).output).toBe('Ready');
+      expect((await request().json()).messages).toEqual([{ role: 'user', content: prompt }]);
+    },
+  );
+
   it('uses the named optional credential only when present', async () => {
     mockProcessEnv({ LOCAL_MODEL_KEY: 'local' });
     reply(answer());
