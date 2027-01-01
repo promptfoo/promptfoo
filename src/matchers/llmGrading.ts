@@ -114,18 +114,21 @@ function parseFactualityJsonResponse(
 }
 
 function parseLegacyFactualityResponse(responseText: string): { option: string; reason: string } {
-  const answerMatch = responseText.match(/\s*\(?([a-eA-E])\)/);
-  if (!answerMatch) {
-    throw new Error(`Factuality checker output did not match expected format: ${responseText}`);
+  const trimmed = responseText.trim();
+  if (/^[A-E]$/i.test(trimmed)) {
+    return { option: trimmed.toUpperCase(), reason: responseText };
   }
 
-  const option = answerMatch[1].toUpperCase();
-  const reasonMatch = responseText.match(/\)\s*(.*)/s);
-
-  return {
-    option,
-    reason: reasonMatch?.[1] ? reasonMatch[1].trim() : responseText,
-  };
+  // Consume parenthetical prose such as "(vitamin A)" before looking for a bare "A)".
+  const tokens = /\(([A-E])\)|\([^()]*\)|(?<![\p{L}\p{M}\p{N}\p{Pc}])([A-E])\)/giu;
+  for (const match of responseText.matchAll(tokens)) {
+    const letter = match[1] ?? match[2];
+    if (letter) {
+      const reason = responseText.slice(match.index + match[0].length).trim();
+      return { option: letter.toUpperCase(), reason: reason || responseText };
+    }
+  }
+  throw new Error(`Factuality checker output did not match expected format: ${responseText}`);
 }
 
 function getDataUriPayload(data: string): string | undefined {
