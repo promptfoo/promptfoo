@@ -48,35 +48,6 @@ it.each([
   expect(grade).toMatchObject({ pass, score, reason, assertion: assert, tokensUsed: tokenUsage });
 });
 
-it('uses the default grader and fills a missing explanation from the category', async () => {
-  const grader = vi
-    .spyOn(DefaultGradingProvider, 'callApi')
-    .mockResolvedValue({ output: '{"category":"A"}' });
-  const result = await matchesFactuality('question text', 'reference text', 'answer text', {});
-  expect(result).toMatchObject({
-    pass: true,
-    score: 1,
-    reason: expect.stringMatching(/Category A:.*subset/),
-  });
-  const messages = JSON.parse(grader.mock.calls[0][0]);
-  const request = JSON.stringify(messages);
-  for (const text of ['question text', 'reference text', 'answer text']) {
-    expect(request).toContain(text);
-  }
-});
-it('reports an invalid JSON category without accepting a legacy marker in the explanation', async () => {
-  const provider = createMockProvider({
-    response: { output: '{"category":"Z","reason":"(A)"}', tokenUsage },
-  });
-  expect(await matchesFactuality('question', 'reference', 'answer', { provider })).toMatchObject({
-    pass: false,
-    score: 0,
-    reason: expect.stringContaining('category value: Z'),
-    metadata: { graderError: true },
-    tokensUsed: tokenUsage,
-  });
-});
-
 describe('legacy letter parsing', () => {
   const gradeLegacyReply = (output: string) =>
     matchesFactuality('Input text', 'Expected output', 'Sample output', {
@@ -112,5 +83,34 @@ describe('legacy letter parsing', () => {
 
     expect(result).toMatchObject({ pass, score: pass ? 1 : 0 });
     expect(result.metadata?.graderError).toBeUndefined();
+  });
+});
+
+it('uses the default grader and fills a missing explanation from the category', async () => {
+  const grader = vi
+    .spyOn(DefaultGradingProvider, 'callApi')
+    .mockResolvedValue({ output: '{"category":"A"}' });
+  const result = await matchesFactuality('question text', 'reference text', 'answer text', {});
+  expect(result).toMatchObject({
+    pass: true,
+    score: 1,
+    reason: expect.stringMatching(/Category A:.*subset/),
+  });
+  const messages = JSON.parse(grader.mock.calls[0][0]);
+  const request = JSON.stringify(messages);
+  for (const text of ['question text', 'reference text', 'answer text']) {
+    expect(request).toContain(text);
+  }
+});
+it('reports an invalid JSON category without accepting a legacy marker in the explanation', async () => {
+  const provider = createMockProvider({
+    response: { output: '{"category":"Z","reason":"(A)"}', tokenUsage },
+  });
+  expect(await matchesFactuality('question', 'reference', 'answer', { provider })).toMatchObject({
+    pass: false,
+    score: 0,
+    reason: expect.stringContaining('category value: Z'),
+    metadata: { graderError: true },
+    tokensUsed: tokenUsage,
   });
 });
