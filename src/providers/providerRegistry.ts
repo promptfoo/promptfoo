@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import logger from '../logger';
+import { createDeferred } from '../util/deferred';
 import { flushPendingScriptProviderCacheWrites } from './scriptResult';
 
 interface CleanupProvider {
@@ -72,10 +73,7 @@ export class ProviderRegistry {
     if (this.evaluation.getStore()?.active) {
       return run();
     }
-    let close!: () => void;
-    const closed = new Promise<void>((resolve) => {
-      close = resolve;
-    });
+    const { promise: closed, resolve: close } = createDeferred<void>();
     const scope: EvaluationScope = {
       active: true,
       closed,
@@ -127,10 +125,7 @@ export class ProviderRegistry {
     const state = this.getProvider(provider);
     const ready = this.claimProvider(scope, state);
     state.activeCalls++;
-    let finish!: () => void;
-    const finished = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
+    const { promise: finished, resolve: finish } = createDeferred<void>();
     this.activeCalls.add(finished);
     return this.currentProvider.run({ state, signal }, async () => {
       try {
@@ -306,8 +301,7 @@ export class ProviderRegistry {
     while (this.activeCalls.size || this.processReleases.size) {
       await Promise.all([...this.activeCalls, ...this.processReleases]);
     }
-    // Python/Ruby cache writes are fire-and-forget; drained calls may have just published
-    // one, so wait for them before graceful shutdown or SIGTERM lets the process exit.
+    // Drained calls may have just scheduled a cache write.
     await flushPendingScriptProviderCacheWrites();
   }
 
@@ -569,10 +563,7 @@ export class ProviderRegistry {
     ) {
       return undefined;
     }
-    let finish!: () => void;
-    const promise = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
+    const { promise, resolve: finish } = createDeferred<void>();
     const usesEvaluationCleanup =
       prerequisite !== undefined &&
       [...state.providers].some(
