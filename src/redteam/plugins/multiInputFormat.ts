@@ -77,7 +77,7 @@ function removePromptMarker(line: string): { prompt: string; hadListLabel: boole
   // Consume balanced emphasis on the label itself (**1.**). Only keep an
   // opener that also wraps the marker (**1. Prompt:**).
   const withoutListLabel = trimmed.replace(
-    /^(?:(?:[-+]|\*+)\s+|(\*{1,3})\d+(?:[.)]|\s*-)\1|(\*+\s*)?\d+(?:[.)]|\s*-))\s*(?=(?:\*+\s*)?prompt\s*(?:\*+\s*)?:)/i,
+    /^(?:(?:[-+]|\*+)\s+|(\*{1,3})\d+(?:[.)]|\s*-)\1|(\*+)?\s*\d+(?:[.)]|\s*-))\s*(?=(?:\*+\s*)?prompt\s*(?:\*+\s*)?:)/i,
     '$2',
   );
   return {
