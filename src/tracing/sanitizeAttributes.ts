@@ -9,6 +9,7 @@ export interface AttributeSanitizationOptions {
 // Match normalized names; the cookie pattern also covers set-cookie.
 const SENSITIVE_ATTRIBUTE_PATTERN = /authorization|cookie|token|apikey|secret|password|passphrase/;
 
+// Match exact names. Even usage namespaces can contain numeric credentials.
 const SAFE_TOKEN_ATTRIBUTE_KEYS = new Set([
   'gen_ai.request.max_tokens',
   'gen_ai.usage.input_tokens',
@@ -32,6 +33,28 @@ const SAFE_TOKEN_ATTRIBUTE_KEYS = new Set([
   'gen_ai.usage.rejected_prediction_tokens',
   'gen_ai.usage.cache_read_input_tokens',
   'gen_ai.usage.cache_creation_input_tokens',
+  // Counters used in the application examples in the tracing docs.
+  'prompt.tokens',
+  'response.tokens',
+  'completion.tokens',
+  // Vercel AI SDK (`ai.usage.*`), v4 and v5 names, matched case-insensitively.
+  'ai.usage.prompttokens',
+  'ai.usage.completiontokens',
+  'ai.usage.inputtokens',
+  'ai.usage.outputtokens',
+  'ai.usage.totaltokens',
+  'ai.usage.reasoningtokens',
+  'ai.usage.cachedinputtokens',
+  // OpenInference (`llm.token_count.*`), used by Arize Phoenix instrumentors.
+  'llm.token_count.prompt',
+  'llm.token_count.completion',
+  'llm.token_count.total',
+  'llm.token_count.prompt_details.cache_read',
+  'llm.token_count.prompt_details.cache_write',
+  'llm.token_count.prompt_details.cache_input',
+  'llm.token_count.prompt_details.audio',
+  'llm.token_count.completion_details.reasoning',
+  'llm.token_count.completion_details.audio',
 ]);
 
 export function sanitizeTraceAttributes(
@@ -82,7 +105,7 @@ export function sanitizeTraceAttributes(
     }
     if (
       sanitizeSensitiveAttributes &&
-      !SAFE_TOKEN_ATTRIBUTE_KEYS.has(lowerKey) &&
+      !(SAFE_TOKEN_ATTRIBUTE_KEYS.has(lowerKey) && Number.isFinite(value)) &&
       SENSITIVE_ATTRIBUTE_PATTERN.test(lowerKey.replace(/[^a-z0-9]/g, ''))
     ) {
       sanitized[key] = '<redacted>';

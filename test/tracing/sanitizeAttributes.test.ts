@@ -60,6 +60,76 @@ it('applies explicit redactions with generic sanitization off and honors the tru
   );
 });
 
+it('keeps finite application and provider token counters readable', () => {
+  const counts = {
+    'prompt.tokens': 150,
+    'response.tokens': 85,
+    'completion.tokens': 85,
+    'gen_ai.usage.input_tokens': 150,
+    'gen_ai.usage.output_tokens': 85,
+    'llm.token_count.prompt': 150,
+    'llm.token_count.completion': 85,
+    'llm.token_count.total': 235,
+    'llm.token_count.prompt_details.cache_read': 20,
+    'llm.token_count.prompt_details.cache_write': 10,
+    'llm.token_count.completion_details.reasoning': 30,
+    'ai.usage.promptTokens': 150,
+    'ai.usage.completionTokens': 85,
+    'ai.usage.inputTokens': 150,
+    'ai.usage.outputTokens': 85,
+    'ai.usage.totalTokens': 235,
+    'ai.usage.cachedInputTokens': 0,
+  };
+  expect(sanitizeTraceAttributes(counts)).toEqual(counts);
+});
+
+it.each([
+  'authorization.tokens',
+  'api_key.token_count',
+  'secret.tokens',
+  'llm.token_count.api_key',
+  'gen_ai.usage.password_tokens',
+  'access_tokens',
+  'sessionTokens',
+  'promptTokenCount',
+  'LLMTokenCount',
+  'session.tokens',
+  'auth.token_count',
+  'gen_ai.usage.access_tokens',
+  'llm.usage.session_tokens',
+  'llm.token_count.refresh_token',
+  'promptfoo.usage.bearer_tokens',
+  'llm.token_count.pin_token',
+  'gen_ai.usage.mfa_tokens',
+  'llm.usage.verification_tokens',
+])('redacts numeric credentials under unlisted key %s', (key) => {
+  expect(sanitizeTraceAttributes({ [key]: 123456, 'prompt.tokens': 150 })).toEqual({
+    [key]: '<redacted>',
+    'prompt.tokens': 150,
+  });
+});
+
+it.each([
+  ['session.tokens', 'sk-live-1234567890'],
+  ['auth.token_count', ['sk-a', 'sk-b']],
+  ['refresh_token', 'rt-1234567890'],
+  ['gen_ai.usage.input_tokens', '150'],
+  ['llm.token_count.prompt', 'sk-live-1234567890'],
+  ['ai.usage.promptTokens', Number.NaN],
+  ['response.tokens', Infinity],
+] as const)('redacts non-counter values for %s', (key, value) => {
+  expect(sanitizeTraceAttributes({ [key]: value })).toEqual({ [key]: '<redacted>' });
+});
+
+it('lets explicit redactions override token counters', () => {
+  expect(
+    sanitizeTraceAttributes(
+      { 'prompt.tokens': 150, 'gen_ai.usage.input_tokens': 150 },
+      { redactAttributes: ['tokens'] },
+    ),
+  ).toEqual({ 'prompt.tokens': '[REDACTED]', 'gen_ai.usage.input_tokens': '[REDACTED]' });
+});
+
 it('masks URL credentials before truncating span attributes and preserves safe values', () => {
   const query = 'token=private&region=us';
   const safeQuery = 'token=%5BREDACTED%5D&region=us';
