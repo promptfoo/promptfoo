@@ -149,6 +149,7 @@ jobs:
             GIT_SHA=${{ steps.source.outputs.sha }}
             PROMPTFOO_OFFICIAL_DOCKER_IMAGE=0
             INCLUDE_NPM=true
+            INCLUDE_OPENCODE_SDK=true
             OS_PACKAGE_REFRESH=${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Test final-image runtime dependencies
@@ -161,6 +162,7 @@ jobs:
             -e PROMPTFOO_TEST_NODE_VERSION="$(cat .nvmrc)" \
             -e PROMPTFOO_TEST_PRODUCTION_DEPS=1 \
             -e PROMPTFOO_TEST_INCLUDE_NPM=1 \
+            -e PROMPTFOO_TEST_OPENCODE_VERSION="$(jq -er '.packages["node_modules/@opencode-ai/sdk"].version' package-lock.json)" \
             local-test-image:custom node --input-type=module < scripts/testDockerImage.js
 
       # Include OS packages and bundled tools absent from the npm lockfiles.
