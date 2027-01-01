@@ -371,6 +371,14 @@ export async function matchesFactuality(
     return graderFail((err as Error).message, resp.tokenUsage);
   }
 
+  // The legacy format is plain text. In an object, a marker such as "(A)" can only be part of another field.
+  if (typeof resp.output !== 'string') {
+    return graderFail(
+      `Factuality checker output did not match expected format: ${responseText}`,
+      resp.tokenUsage,
+    );
+  }
+
   // Fallback to old pattern matching format
   logger.info('Falling back to legacy pattern matching for factuality check');
   try {

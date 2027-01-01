@@ -89,12 +89,17 @@ it('reports an invalid JSON category without accepting a legacy marker in the ex
     tokensUsed: tokenUsage,
   });
 });
-it('reports a structured reply without a category as a grader error', async () => {
-  const provider = createMockProvider({ response: { output: { verdict: 'same' }, tokenUsage } });
+
+it.each([
+  { verdict: 'same' },
+  // "(A)" is the legacy text format, and must not be read out of another field.
+  { reason: 'Not (A): the answer contradicts the reference' },
+])('reports the structured reply %j without a category as a grader error', async (output) => {
+  const provider = createMockProvider({ response: { output, tokenUsage } });
   expect(await matchesFactuality('question', 'reference', 'answer', { provider })).toMatchObject({
     pass: false,
     score: 0,
-    reason: expect.stringContaining('did not match expected format: {"verdict":"same"}'),
+    reason: expect.stringContaining(`did not match expected format: ${JSON.stringify(output)}`),
     metadata: { graderError: true },
     tokensUsed: tokenUsage,
   });
