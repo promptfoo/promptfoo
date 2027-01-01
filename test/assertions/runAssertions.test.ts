@@ -94,6 +94,15 @@ describe('runAssertions', () => {
     });
   });
 
+  it.each(['select-best', 'max-score'] as const)(
+    'rejects %s inside a set instead of skipping it',
+    async (type) => {
+      await expect(grade([{ type: 'assert-set', assert: [correct, { type }] }])).rejects.toThrow(
+        `Invalid assertion at assert[0].assert[1]:\n${type} compares the outputs`,
+      );
+    },
+  );
+
   describe('similarity score compatibility', () => {
     const similarity = (scores: Record<string, number>) =>
       Object.assign(createMockProvider(), {
