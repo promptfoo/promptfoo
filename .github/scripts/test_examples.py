@@ -36,6 +36,7 @@ DOCKER_DIRECTORY = "integration-docker/code-generation-sandbox"
 # Required coverage from .github/EXAMPLES.md, independent of the runner registry.
 # Each directory selects these profiles (name, runtimes, needs Node, suites).
 PROFILES = {
+    "factguard-numeric-grounding": [("factguard", RUNTIMES, False, ("*_test.py",))],
     DOCKER_DIRECTORY: [
         ("docker-sandbox", RUNTIMES, True, ("test_*.py", "tests/test_*.py")),
     ],

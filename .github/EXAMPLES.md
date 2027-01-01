@@ -211,3 +211,14 @@ error handling and cleanup using mocked SDK calls; it creates no cloud sandbox.
 python3.10 .github/scripts/examples.py run e2b
 python3.14 .github/scripts/examples.py run e2b
 ```
+
+## Numeric grounding
+
+The `factguard` profile installs the hash-pinned `factguard-check` wheel and
+checks numeric claims against the example JSON. The tests need no model or
+credentials.
+
+```bash
+python3.10 .github/scripts/examples.py run factguard
+python3.14 .github/scripts/examples.py run factguard
+```
