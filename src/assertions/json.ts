@@ -120,29 +120,21 @@ export function handleContainsJson({
 }: AssertionParams): GradingResult {
   const validate = compileSchema(renderedValue, valueFromScript, 'contains-json');
 
-  let errorMessage = `Expected output to ${inverse ? 'not ' : ''}contain valid JSON`;
-  const jsonObjects: unknown[] = extractJsonObjects(outputString, { strict: true });
+  const candidates = extractJsonObjects(outputString, { strict: true });
   const array = extractJsonArrayCandidate(outputString);
   if (array) {
-    jsonObjects.unshift(array);
+    candidates.unshift(array);
   }
-  let pass = inverse ? jsonObjects.length === 0 : jsonObjects.length > 0;
 
-  if (validate) {
-    for (const jsonObject of jsonObjects) {
-      const valid = validate(jsonObject);
-      pass = inverse ? !valid : valid;
-      if (valid) {
-        if (inverse) {
-          errorMessage = 'Output contains JSON conforming to the provided schema';
-        }
-        break;
-      } else {
-        errorMessage = `JSON does not conform to the provided schema. Errors: ${getAjv().errorsText(
-          validate.errors,
-        )}`;
-      }
-    }
+  const matches = validate
+    ? candidates.some((candidate) => validate(candidate))
+    : candidates.length > 0;
+  const pass = matches !== inverse;
+  let errorMessage = `Expected output to ${inverse ? 'not ' : ''}contain valid JSON`;
+  if (!pass && validate && candidates.length > 0) {
+    errorMessage = inverse
+      ? 'Output contains JSON conforming to the provided schema'
+      : `JSON does not conform to the provided schema. Errors: ${getAjv().errorsText(validate.errors)}`;
   }
 
   return {
@@ -155,12 +147,8 @@ export function handleContainsJson({
 
 function extractJsonArrayCandidate(outputString: string): unknown[] | null {
   let candidate = outputString.trim();
-  if (candidate.length >= 6 && candidate.startsWith('```') && candidate.endsWith('```')) {
-    candidate = candidate.slice(3, -3);
-    if (candidate.slice(0, 4).toLowerCase() === 'json') {
-      candidate = candidate.slice(4);
-    }
-    candidate = candidate.trim();
+  if (candidate.startsWith('```') && candidate.endsWith('```')) {
+    candidate = candidate.slice(3, -3).replace(/^json/i, '').trim();
   }
   if (candidate.length > MAX_JSON_CANDIDATE_LENGTH || !candidate.startsWith('[')) {
     return null;

@@ -187,21 +187,14 @@ describe('contains-json counts only JSON', () => {
       reason: 'Expected output to contain valid JSON',
     });
   });
-});
 
-describe('whole arrays in contains-json', () => {
-  function grade(output: string, value?: AssertionValue, inverse = false) {
-    return runAssertion({
-      assertion: { type: inverse ? 'not-contains-json' : 'contains-json', value },
-      test: {},
-      providerResponse: { output },
-    });
-  }
-
-  it.each(['[1, 2]', '[]', '  ```JsOn\n[1, 2]\n```  '])('recognizes %s', async (output) => {
-    expect((await grade(output)).pass).toBe(true);
-    expect((await grade(output, undefined, true)).pass).toBe(false);
-  });
+  it.each(['[1, 2]', '[]', '```\n[]\n```', '  ```JsOn\n[1, 2]\n```  '])(
+    'recognizes %s',
+    async (output) => {
+      expect((await grade(output)).pass).toBe(true);
+      expect((await grade(output, undefined, true)).pass).toBe(false);
+    },
+  );
 
   it('validates the whole array and preserves inner object matching', async () => {
     const arraySchema = { type: 'array', items: schema };
