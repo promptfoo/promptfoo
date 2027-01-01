@@ -94,6 +94,17 @@ it('sends the limit and time window to Langfuse for queries that require no loca
   expect(ctx?.spans).toMatchObject([{ name: 'search' }, { name: 'review' }]);
 });
 
+it('reports zero depth for local cycles and their descendants without hiding orphan subtrees', async () => {
+  await store.addSpans(traceId, [
+    { spanId: 'leaf', parentSpanId: 'loop', name: 'leaf', startTime: 1 },
+    { spanId: 'loop', parentSpanId: 'loop', name: 'loop', startTime: 2 },
+    { spanId: 'root', parentSpanId: 'missing', name: 'root', startTime: 3 },
+    { spanId: 'child', parentSpanId: 'root', name: 'child', startTime: 4 },
+  ]);
+  const ctx = await fetchTraceContext(traceId, { maxRetries: 0 });
+  expect(ctx?.spans.map((span) => span.depth)).toEqual([0, 0, 0, 1]);
+});
+
 it('discards cycles and their descendants before storing valid sibling observations', async () => {
   network([
     observation('a', 1, { parentObservationId: 'b' }),
