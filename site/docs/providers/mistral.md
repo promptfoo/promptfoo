@@ -231,6 +231,67 @@ tests:
 - **Maximum size**: 20MB per image
 - **Resolution**: Up to 2048x2048 pixels optimal
 
+### Audio transcription
+
+Set `MISTRAL_API_KEY` and use non-sensitive inputs. Mistral bills each request. Neither example estimates cost or retries failed requests. `--no-share` still permits local storage. The transcription command also skips the results database and response cache, so each run uploads the recording again.
+
+Place `sample.wav` beside `transcribe.yaml`, replace `good morning` with a phrase from the recording, then run `promptfoo eval -c transcribe.yaml --no-share --no-cache --no-write`. The [multipart request](./http.md#sending-multipartform-data) uploads the file to Mistral's [transcription endpoint](https://docs.mistral.ai/api/endpoint/audio/transcriptions) for each [model](https://docs.mistral.ai/models).
+
+```yaml title="transcribe.yaml"
+prompts:
+  - voxtral-mini-transcribe-3-1
+  - voxtral-small-transcribe-3-1
+providers:
+  - id: http
+    config:
+      maxRetries: 0
+      url: https://api.mistral.ai/v1/audio/transcriptions
+      headers:
+        Authorization: 'Bearer {{env.MISTRAL_API_KEY}}'
+      multipart:
+        parts:
+          - kind: field
+            name: model
+            value: '{{prompt}}'
+          - kind: file
+            name: file
+            contentType: audio/wav
+            source: { type: path, path: file://sample.wav }
+      transformResponse: json.text
+tests:
+  - assert:
+      - type: icontains
+        value: good morning
+```
+
+### Text to speech
+
+Set `MISTRAL_VOICE_ID` to an available [voice ID](https://docs.mistral.ai/studio/audio/text-to-speech/voices), then run `promptfoo eval -c speech.yaml --no-share`. The [speech endpoint](https://docs.mistral.ai/api/endpoint/audio/speech) returns base64 audio. Keep storage enabled for playback. The assertion decodes up to 45 bytes to check the WAV signature and minimum size. To grade what the voice says, use an [audio-capable grader](/docs/configuration/expected-outputs/model-graded/llm-rubric/#audio-output).
+
+```yaml title="speech.yaml"
+prompts: ['Good morning.']
+providers:
+  - id: http
+    config:
+      maxRetries: 0
+      method: POST
+      url: https://api.mistral.ai/v1/audio/speech
+      headers:
+        Authorization: 'Bearer {{env.MISTRAL_API_KEY}}'
+      body:
+        model: voxtral-mini-tts-3-1
+        voice_id: '{{env.MISTRAL_VOICE_ID}}'
+        response_format: wav
+        input: '{{prompt}}'
+      transformResponse: "({ output: 'speech', audio: { data: json.audio_data, format: 'wav' } })"
+tests:
+  - assert:
+      - type: javascript
+        value: |
+          const head = Buffer.from(context.providerResponse.audio?.data?.slice(0, 60) ?? '', 'base64');
+          return head.length > 44 && head.toString('latin1', 0, 4) === 'RIFF' && head.toString('latin1', 8, 12) === 'WAVE';
+```
+
 ## Function Calling & Tool Use
 
 Mistral models support advanced function calling for building AI agents and tools:
