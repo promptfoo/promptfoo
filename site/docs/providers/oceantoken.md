@@ -2,7 +2,7 @@
 title: OceanToken
 sidebar_label: OceanToken
 sidebar_position: 60
-description: Configure OceanToken chat and embedding models in promptfoo using the OpenAI-compatible API, a dedicated key variable, and model-specific reasoning settings.
+description: Configure OceanToken chat and embedding models in Promptfoo using the OpenAI-compatible API, a dedicated key variable, and model-specific reasoning settings.
 ---
 
 # OceanToken
@@ -24,38 +24,22 @@ export OCEANTOKEN_API_KEY=your_key
 
 Model IDs use the `publisher/model` form listed at [oceantoken.ai/models](https://oceantoken.ai/models).
 
-```yaml
+The following eval sends a prompt to the chat model, then sends the answer and the expected text to the embedding model for a [similarity check](/docs/configuration/expected-outputs/similar/).
+
+```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+prompts:
+  - What is the capital of France?
+
 providers:
   - id: openai:chat:deepseek/deepseek-v4-pro
-    label: DeepSeek V4 Pro (OceanToken)
     config:
       apiBaseUrl: https://api.oceantoken.ai/v1
       apiKeyEnvar: OCEANTOKEN_API_KEY
       headers:
         OpenAI-Organization: ''
-      temperature: 0.2
+      showThinking: false
 
-  - id: openai:chat:anthropic/claude-sonnet-5.5
-    label: Claude Sonnet 5.5 (OceanToken)
-    config:
-      apiBaseUrl: https://api.oceantoken.ai/v1
-      apiKeyEnvar: OCEANTOKEN_API_KEY
-      headers:
-        OpenAI-Organization: ''
-
-  - id: openai:chat:google/gemini-3.5-flash
-    label: Gemini 3.5 Flash (OceanToken)
-    config:
-      apiBaseUrl: https://api.oceantoken.ai/v1
-      apiKeyEnvar: OCEANTOKEN_API_KEY
-      headers:
-        OpenAI-Organization: ''
-```
-
-## Embeddings
-
-```yaml
 defaultTest:
   options:
     provider:
@@ -66,9 +50,17 @@ defaultTest:
           apiKeyEnvar: OCEANTOKEN_API_KEY
           headers:
             OpenAI-Organization: ''
+
+tests:
+  - assert:
+      - type: similar
+        value: Paris is the capital of France.
+        threshold: 0.8
 ```
+
+Run `npx promptfoo@latest eval` with an account that can access both models. To compare other chat models, change the ID after `openai:chat:` and keep the embedding provider fixed.
 
 ## Notes
 
 - For a chat model that supports reasoning effort, set `passthrough: { reasoning_effort: low }` under `config`. This sends the option even when promptfoo does not recognize the model name.
-- Prices per model are listed at [oceantoken.ai/models](https://oceantoken.ai/models); promptfoo's cost column uses its own price table, so it may show no cost for models it does not know.
+- Prices per model are listed at [oceantoken.ai/models](https://oceantoken.ai/models); Promptfoo's cost column uses its own price table, so it may show no cost for models it does not know.
