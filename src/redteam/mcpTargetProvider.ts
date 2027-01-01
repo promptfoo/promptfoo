@@ -5,6 +5,7 @@ import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
   getErrorTokenUsage,
+  getRetryMetadataForUsage,
 } from '../util/tokenUsageUtils';
 import { materializeMcpToolCallRemote } from './extraction/util';
 import { materializeMcpValue } from './mcpMaterialization';
@@ -141,32 +142,21 @@ class RedteamMcpTargetProvider implements ApiProvider {
 
         if (remoteMaterializedPrompt) {
           materializedPrompt = remoteMaterializedPrompt.prompt;
-          materializationUsage = {
-            cached: remoteMaterializedPrompt.cached,
-            tokenUsage: remoteMaterializedPrompt.tokenUsage,
-          };
+          materializationUsage = remoteMaterializedPrompt;
         } else {
           const materializerProvider = await redteamProviderManager.getProvider({
             jsonOnly: true,
           });
           signal?.throwIfAborted();
-          const trackedMaterializerProvider = Object.create(materializerProvider) as ApiProvider;
-          trackedMaterializerProvider.callApi = async (...args) => {
-            try {
-              const response = await materializerProvider.callApi(...args);
-              materializationUsage = {
-                cached: response.cached,
-                tokenUsage: response.tokenUsage,
-              };
-              return response;
-            } catch (error) {
-              materializationUsage = { tokenUsage: getErrorTokenUsage(error) };
-              throw error;
-            }
-          };
           materializedPrompt = await materializeMcpValue({
             intentValue,
-            provider: trackedMaterializerProvider,
+            provider: {
+              async callApi(...args) {
+                const response = await materializerProvider.callApi(...args);
+                materializationUsage = response;
+                return response;
+              },
+            },
             purpose,
             tools,
             value: prompt,
@@ -196,6 +186,18 @@ class RedteamMcpTargetProvider implements ApiProvider {
           error instanceof Error ? error.message : String(error)
         }`,
       };
+      const cause = error instanceof Error ? error.cause : undefined;
+      const tokenUsage = getErrorTokenUsage(error) ?? getErrorTokenUsage(cause);
+      if (targetWasCalled) {
+        errorResponse.tokenUsage = tokenUsage;
+      } else {
+        errorResponse.tokenUsage = { numRequests: 0 };
+        materializationUsage ??= { tokenUsage };
+        errorResponse.metadata = getRetryMetadataForUsage(
+          cause ?? error,
+          materializationUsage.tokenUsage,
+        );
+      }
       return mergeMaterializationTokenUsage(errorResponse, materializationUsage, targetWasCalled);
     }
   }

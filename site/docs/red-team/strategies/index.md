@@ -62,6 +62,8 @@ Dynamic strategies have different selection, stopping, retry, concurrency, and a
 
 Multi-turn strategies generate a sequence of interactions. Some replay transcript history; others depend on target-managed session state. Count actual target, attacker, and grading requests separately from outer eval rows, and report errors and cache behavior. No general success-rate ranking follows from the strategy label.
 
+For MCP targets, inferring tool arguments counts as attacker usage. When this step fails, reported usage remains in the result and no target probe is counted. Remote argument inference makes one HTTP attempt so automatic transport retries cannot hide billed usage. A failed materialization that reports usage also skips scheduler retries.
+
 ### Indirect Prompt Injection Strategies
 
 Indirect prompt injection strategies test whether AI agents can be manipulated through malicious instructions embedded in external content they consume. A controlled low-trust content fixture can probe behavior manipulation or collector receipt; both require independently observed evidence. Currently available: [`indirect-web-pwn`](/docs/red-team/strategies/indirect-web-pwn/) for web browsing agents.

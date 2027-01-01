@@ -5,20 +5,55 @@ import {
   type NormalizedTokenUsage,
   type TokenUsage,
 } from '../types/shared';
+import { isHttpRateLimitError } from './fetch/errors';
+import { isSafeTokenCount } from './numeric';
+
+/** Retrying a failed request must not discard usage already billed for it. */
+export function getRetryMetadataForUsage(error: unknown, usage?: Partial<TokenUsage>) {
+  if (usage) {
+    return { rateLimitRetryable: false };
+  }
+  if (!isHttpRateLimitError(error)) {
+    return undefined;
+  }
+  const delay =
+    error.retryAfterMs ??
+    (error.resetAt === undefined ? undefined : Math.max(0, error.resetAt - Date.now()));
+  return {
+    rateLimitKind: error.kind,
+    ...(delay !== undefined && { headers: { 'retry-after-ms': String(Math.ceil(delay)) } }),
+  };
+}
 
 /**
  * Safely extract token usage carried by a thrown value.
  */
 export function getErrorTokenUsage(error: unknown): TokenUsage | undefined {
   try {
+    if (isHttpRateLimitError(error) && !('tokenUsage' in error)) {
+      error = error.body;
+    }
     if (!error || typeof error !== 'object' || !('tokenUsage' in error)) {
       return undefined;
     }
-
-    const parsedTokenUsage = BaseTokenUsageSchema.safeParse(error.tokenUsage);
-    return parsedTokenUsage.success && Object.keys(parsedTokenUsage.data).length > 0
-      ? parsedTokenUsage.data
-      : undefined;
+    const parsed = BaseTokenUsageSchema.safeParse(error.tokenUsage);
+    if (!parsed.success) {
+      return undefined;
+    }
+    // Usage can contain nested breakdowns. Empty objects do not establish billing.
+    const values: unknown[] = Object.values(parsed.data);
+    let reported = false;
+    for (const value of values) {
+      if (typeof value === 'number') {
+        if (!isSafeTokenCount(value)) {
+          return undefined;
+        }
+        reported = true;
+      } else if (value && typeof value === 'object') {
+        values.push(...Object.values(value));
+      }
+    }
+    return reported ? parsed.data : undefined;
   } catch {
     return undefined;
   }

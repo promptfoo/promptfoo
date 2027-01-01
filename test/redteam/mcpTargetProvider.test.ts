@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as cache from '../../src/cache';
 import * as accounts from '../../src/globalConfig/accounts';
 import { MCPProvider } from '../../src/providers/mcp';
+import { materializeMcpToolCallRemote } from '../../src/redteam/extraction/util';
 import { maybeWrapMcpProviderForRedteam } from '../../src/redteam/mcpTargetProvider';
 import { redteamProviderManager } from '../../src/redteam/providers/shared';
+import { HttpRateLimitError } from '../../src/util/fetch/errors';
 import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
@@ -167,6 +169,7 @@ describe('red team MCP calls', () => {
     const response = await wrapped.callApi(input, context, options);
     const [url, request] = vi.mocked(cache.fetchWithCache).mock.calls[0];
     expect(url).toBe(endpoint);
+    expect(vi.mocked(cache.fetchWithCache).mock.calls[0].slice(4)).toEqual([true, 0]);
     expect(request).toMatchObject({ method: 'POST', signal: options.abortSignal });
     expect(JSON.parse(String(request?.body))).toMatchObject({
       task: 'mcp-materialization',
@@ -193,7 +196,10 @@ describe('red team MCP calls', () => {
   it.each([unknown, invalid])('blocks the remote repair %j before dispatch', async (result) => {
     remote(result);
     const { wrapped, target } = fixture();
-    expect((await wrapped.callApi(intent)).error).toContain('Remote MCP materialization failed');
+    const response = await wrapped.callApi(intent);
+    expect(response.error).toContain('Remote MCP materialization failed');
+    expect(response.tokenUsage).toMatchObject({ numRequests: 0, attacker: attackerUsage });
+    expect(response.metadata?.rateLimitRetryable).toBe(false);
     expect(target).not.toHaveBeenCalled();
   });
 
@@ -283,11 +289,12 @@ describe('MCP usage accounting', () => {
     expect(response.tokenUsage).not.toHaveProperty('incurredTokenUsage');
   });
 
-  it('charges only the attempted local repair when inference throws with usage', async () => {
+  it.each(['direct', 'rate-limited'])('charges only the failed %s local repair', async (kind) => {
+    const body = { tokenUsage: { total: 10, prompt: 7, completion: 3 } };
     local({}).callApi.mockRejectedValue(
-      Object.assign(new Error('Repair failed'), {
-        tokenUsage: { total: 10, prompt: 7, completion: 3 },
-      }),
+      kind === 'direct'
+        ? Object.assign(new Error('Repair failed'), body)
+        : new HttpRateLimitError({ status: 429, body }),
     );
     const { wrapped, target } = fixture();
     const response = await wrapped.callApi(intent);
@@ -322,5 +329,65 @@ describe('MCP usage accounting', () => {
       incurredTokenUsage: { numRequests: 1, attacker: zero },
     });
     expect(target).toHaveBeenCalledOnce();
+  });
+});
+
+describe('single-attempt remote repair', () => {
+  function respond(status: number, tokenUsage: unknown) {
+    vi.mocked(cache.fetchWithCache).mockRestore();
+    vi.stubEnv('PROMPTFOO_RETRY_5XX', 'true');
+    return vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        Response.json(
+          { result: call, tokenUsage },
+          { status, headers: { 'X-RateLimit-Remaining': '0', 'Retry-After': '1' } },
+        ),
+      );
+  }
+
+  it.each([429, 500, 503])('keeps billed HTTP %s usage without retrying', async (status) => {
+    const request = respond(status, attackerUsage);
+    const { wrapped, target } = fixture();
+    const response = await wrapped.callApi(intent);
+    expect(response.tokenUsage).toMatchObject({ numRequests: 0, attacker: attackerUsage });
+    expect(response.metadata?.rateLimitRetryable).toBe(false);
+    expect(target).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it.each([{}, { total: '10' }, { total: -10 }])(
+    'retains retry guidance for invalid usage %j',
+    async (usage) => {
+      respond(429, usage);
+      const response = await fixture().wrapped.callApi(intent);
+      expect(response.tokenUsage).toEqual({ numRequests: 0 });
+      expect(response.metadata?.headers).toMatchObject({ 'retry-after-ms': '1000' });
+    },
+  );
+
+  it.each([attackerUsage, { total: 'bad' }])(
+    'keeps a valid final-quota response with usage %j',
+    async (usage) => {
+      const request = respond(200, usage);
+      const { wrapped, target } = fixture();
+      const response = await wrapped.callApi(intent);
+      expect(response.output).toBe('target response');
+      if (usage === attackerUsage) {
+        expect(response.tokenUsage?.attacker).toMatchObject(attackerUsage);
+      }
+      expect(target).toHaveBeenCalledOnce();
+      expect(request).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('preserves the billed error cause and propagates cancellation', async () => {
+    const materialize = () => materializeMcpToolCallRemote({ tools: [search], value: intent });
+    const cause = Object.assign(new Error('failed'), { tokenUsage: attackerUsage });
+    vi.mocked(cache.fetchWithCache).mockRejectedValueOnce(cause);
+    await expect(materialize()).rejects.toMatchObject({ cause, tokenUsage: attackerUsage });
+    const abort = Object.assign(new Error(), { name: 'AbortError' });
+    vi.mocked(cache.fetchWithCache).mockRejectedValueOnce(abort);
+    await expect(materialize()).rejects.toBe(abort);
   });
 });

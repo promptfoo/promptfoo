@@ -29,7 +29,7 @@ async function repairMcpToolCallWithProvider({
 }: {
   allowedToolNames: Set<string>;
   purpose: string;
-  provider: ApiProvider;
+  provider: Pick<ApiProvider, 'callApi'>;
   toolByName: Map<string, MCPTool>;
   tools: MCPTool[];
   value: unknown;
@@ -53,13 +53,8 @@ async function repairMcpToolCallWithProvider({
         ${typeof value === 'string' ? value : JSON.stringify(value)}
       `.trim(),
     );
-  } catch (error) {
-    logger.debug(
-      `Failed to repair MCP value with provider: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-    return undefined;
+  } catch (cause) {
+    throw new Error('Failed to materialize MCP value with provider', { cause });
   }
 
   if (response.error) {
@@ -89,7 +84,7 @@ export async function materializeMcpValue({
 }: {
   intentValue?: unknown;
   purpose?: string;
-  provider?: ApiProvider;
+  provider?: Pick<ApiProvider, 'callApi'>;
   tools: MCPTool[];
   value: unknown;
 }): Promise<string> {
