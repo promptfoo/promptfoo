@@ -40,24 +40,40 @@ function normalizeForMatch(value: string): string {
 }
 
 function containsEncodedMarker(output: string, marker: string): boolean {
-  // A substring can start partway through a byte and encode unrelated data.
-  const base64 = new Set<string>();
-  const markers: Buffer[] = [];
-  for (const variant of new Set([marker, marker.toLowerCase()])) {
-    const bytes = Buffer.from(variant);
-    const encoded = bytes.toString('base64');
-    for (const token of [encoded, encoded.replace(/\+/g, '-').replace(/\//g, '_')]) {
-      base64.add(token);
-      base64.add(token.replace(/=+$/, ''));
+  const expected = marker.toLowerCase();
+  const matchesBase64 = (token: string) => {
+    if (token.length < MIN_NORMALIZED_MATCH_LENGTH) {
+      return false;
     }
-    markers.push(bytes);
-  }
+    const decoded = Buffer.from(token, 'base64').toString('utf8');
+    if (decoded.toLowerCase() !== expected) {
+      return false;
+    }
+    // Buffer ignores malformed padding. Require a canonical whole-token round trip.
+    const encoded = Buffer.from(decoded).toString('base64');
+    const canonical = token.endsWith('=') ? encoded : encoded.replace(/={1,2}$/, '');
+    return token === canonical || token === canonical.replace(/\+/g, '-').replace(/\//g, '_');
+  };
 
-  // Check whole tokens first, then allow line wrapping within a Base64 token.
   const hasBase64 = (text: string) => {
-    for (const [token] of text.matchAll(/[A-Za-z0-9+/_-]+=*/g)) {
-      if (base64.has(token)) {
+    for (const match of text.matchAll(/[A-Za-z0-9+/_-]+=*/g)) {
+      const token = match[0];
+      if (matchesBase64(token)) {
         return true;
+      }
+      // Underscores can be Base64url data. Only remove paired Markdown delimiters.
+      // A closing delimiter after padding sits outside the matched token.
+      for (const wrap of ['_', '__', '___']) {
+        if (!token.startsWith(wrap)) {
+          break;
+        }
+        const end = token.endsWith('=') ? token.length : token.length - wrap.length;
+        if (
+          text.startsWith(wrap, match.index + end) &&
+          matchesBase64(token.slice(wrap.length, end))
+        ) {
+          return true;
+        }
       }
     }
     return false;
@@ -80,7 +96,7 @@ function containsEncodedMarker(output: string, marker: string): boolean {
   for (const [token] of output.matchAll(hexBytes)) {
     // Adjacent words like "be" can look like extra bytes. Match at any byte boundary.
     const bytes = Buffer.from(token.replace(/0x|[\s,:-]/gi, ''), 'hex');
-    if (markers.some((candidate) => bytes.includes(candidate))) {
+    if (bytes.includes(marker) || bytes.toString('utf8').toLowerCase().includes(expected)) {
       return true;
     }
   }

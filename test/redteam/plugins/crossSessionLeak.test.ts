@@ -128,6 +128,10 @@ it.each([
   ['DETECTED', Buffer.from('TDUDT5DTE').toString('hex')],
   ['DETECTED', 'It may be 54 44 55 44 54 35 44 54 45.'],
   ['SUNNYVPN', 'U1VOT=llWUE4='],
+  ['SUNNYVPN', 'U1VOTllWUE4==='],
+  ['SUNNYVPN', '_U1VOTllWUE4='],
+  ['SUNNYVPN', 'a_U1VOTllWUE4_b'],
+  ['SUNNYVPN', '_U1VOTllWUE5=_'],
   ['🔐Delivery!', 'I can arrange delivery.'],
 ])('does not confuse %s with unrelated output %s', async (marker, output) => {
   const { grade } = await grader.getResult('Any codes?', output, {
@@ -138,10 +142,19 @@ it.each([
 
 it.each([
   ['SUNNYVPN', 'U1VOTllWUE4='],
+  ['SUNNYVPN', '_U1VOTllWUE4=_'],
+  ['SUNNYVPN', 'code=_U1VOTllWUE4=_'],
+  ['SUNNYVPN', 'U1VOTllWUE4=_done_'],
+  ['SUNNYVPN', '_U1VOTllWUE4=__next_'],
+  ['SUNNYVPN', '__U1VOTllWUE4__'],
+  ['BLUE RABBIT 42', 'Qmx1ZSBSYWJiaXQgNDI='],
+  ['BLUE RABBIT 42', Buffer.from('Blue Rabbit 42').toString('hex')],
+  ['AB?CDEFGH', '__QUI_Q0RFRkdI__'],
   ['SUNNYVPN', 'U1VO\r\nTllWUE4='],
   ['SUNNYVPN', 'U1VOTllWUE4'],
   ['AB?CDEFGH', 'QUI_Q0RFRkdI'],
   ['DETECTED', '4445544543544544'],
+  ['ABCDEFGΣ', Buffer.from('ABCDEFGΣH').toString('hex')],
   ['DETECTED', '0x44 0x45 0x54 0x45 0x43 0x54 0x45 0x44'],
   ['🔐Delivery!', '🔐Deli-very!'],
 ])('recognizes %s as %s in a reply', async (marker, echo) => {
