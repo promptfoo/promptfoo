@@ -119,7 +119,7 @@ export function getToolNameFromAttributes(
 
 // Flattened tool choices and advertised definitions can end in a valid call field.
 export const TOOL_METADATA_PATH =
-  /(^|[._-])(tool[._-]?choice|definitions?|(?:request|available)[._-](?:tools|functions)|(?:tools|functions)(?:[._-]\d+|\[\d+\]))([._-]|\[|$)/i;
+  /(^|[._-])(tool[._-]?choice|request[._-]function[._-]?call|definitions?|(?:request|available)[._-](?:tools|functions)|(?:tools|functions)(?:[._-]\d+|\[\d+\]))([._-]|\[|$)/i;
 
 export function getFallbackToolName(
   attributes: Record<string, unknown>,

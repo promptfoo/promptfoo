@@ -1,7 +1,12 @@
 import { expect, it } from 'vitest';
-import { extractTrajectorySteps } from '../../src/assertions/trajectoryUtils';
+import {
+  buildJudgeTrajectorySummary,
+  extractTrajectorySteps,
+  summarizeTrajectoryForJudge,
+} from '../../src/assertions/trajectoryUtils';
 import { isRelevantSpan } from '../../src/tracing/spanFilter';
 import { getToolNameFromAttributes } from '../../src/tracing/toolAttributes';
+import { createTrace, runTraceAssertion } from '../factories/trace';
 
 function observation(type: string, extra: Record<string, unknown> = {}, name = 'read') {
   return {
@@ -67,6 +72,41 @@ it.each(['gen_ai.request.tool_choice', 'tools[0]', 'gen_ai.tool.definitions.0'])
     });
   },
 );
+
+it('keeps a requested function from overriding the actual observation', () => {
+  const span = observation('tool', { 'gen_ai.request.function_call.name': 'shell' });
+  expect(step(span)?.name).toBe('read');
+});
+
+it('matches a shell command without exposing observation input to the judge or grader', async () => {
+  const cmd = 'deploy --token fixture-private';
+  const input = { 'langfuse.observation.input': JSON.stringify({ cmd }) };
+  const trace = createTrace([observation('tool', input, 'exec_command')]);
+  const value = { type: 'command', pattern: 'deploy', min: 1 };
+  const result = await runTraceAssertion({ type: 'trajectory:step-count', value }, trace);
+  expect(result.pass).toBe(true);
+  expect(result.reason).toContain('command:exec_command');
+  expect(result.reason).not.toContain('fixture-private');
+  expect(summarizeTrajectoryForJudge(trace)).not.toContain('fixture-private');
+  const summary = buildJudgeTrajectorySummary(trace, {
+    includeSpanText: false,
+    includeActionText: true,
+  });
+  expect(summary.omittedActionText).toBe(true);
+  expect(summary.text).not.toContain('fixture-private');
+});
+
+it.each([
+  'deploy fixture-private',
+  '["deploy","fixture-private"]',
+  '{"command":["deploy","fixture-private"]}',
+])('keeps unconfigured shell input out of tool diagnostics for %s', async (input) => {
+  const trace = createTrace([observation('tool', { 'langfuse.observation.input': input }, 'bash')]);
+  const value = { name: 'bash', args: {} };
+  const result = await runTraceAssertion({ type: 'trajectory:tool-args-match', value }, trace);
+  expect(result.reason).not.toContain('fixture-private');
+  expect(result.pass).toBe(input.startsWith('{'));
+});
 
 it('preserves the parsed MCP tool name on Langfuse observations', () => {
   const span = observation('tool', {}, 'mcp server/lookup_customer');

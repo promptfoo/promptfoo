@@ -475,6 +475,16 @@ export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingR
   );
   const basePass = matchedStep !== undefined;
   const pass = applyInverse(basePass, params.inverse);
+  // Observation input can include raw commands, even when the tool is not configured as a shell.
+  if (stepsWithArgs.some((step) => step.hideInput)) {
+    return {
+      pass,
+      score: pass ? 1 : 0,
+      reason: `Tool "${matcherLabel}" ${basePass ? 'matched' : 'did not match'} expected arguments (${mode}).`,
+      assertion: params.assertion,
+    };
+  }
+
   // Script-provided arguments and defaults can have getters. Preserve the diagnostic read order.
   const ignoredArgs = matchedStep ? stripIgnoredArgs(matchedStep.args, ignore).stripped : [];
   const ignoredDefaults = matchedStep
