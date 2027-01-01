@@ -123,12 +123,12 @@ it('keeps lexical new.target available inside inline arrows', async () => {
   expect(parse({ data: 'hello' }, '')).toEqual({ output: 'hello' });
 });
 
-it('preserves bound request and response functions', async () => {
+it.each(['', ' named'])('preserves bound request and response functions%s', async (name) => {
   const send = await createTransformRequest(
-    'function(p) { return this.prefix + p; }.bind({prefix: "out-"})',
+    `function${name}(p) { return this.prefix + p; }.bind({prefix: "out-"})`,
   );
   const parse = await createTransformResponse(
-    'function(j) { return this.prefix + j.data; }.bind({prefix: "in-"})',
+    `function${name}(j) { return this.prefix + j.data; }.bind({prefix: "in-"})`,
   );
   expect(await send('hello', {})).toBe('out-hello');
   expect(parse({ data: 'hello' }, '')).toEqual({ output: 'in-hello' });
@@ -142,9 +142,12 @@ it.each([
   expect(await send('hi', {})).toBe('sent:hi');
 });
 
-it('does not invoke a function selected by an expression with a nested arrow', async () => {
+it.each([
+  '(\n[0].map((x) => json.callback)[0]\n)',
+  'function read() { return json.callback; }.call(null)',
+])('does not invoke a callback selected by %s', async (source) => {
   const callback = () => 'unexpected';
-  const parse = await createTransformResponse('(\n[0].map((x) => json.callback)[0]\n)');
+  const parse = await createTransformResponse(source);
   expect(parse({ callback }, '').output).toBe(callback);
 });
 

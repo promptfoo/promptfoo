@@ -24,19 +24,25 @@ function inlineExpression(source: string, args: string): string | undefined {
       ecmaVersion: 'latest',
     });
     const statement = wrapper.type === 'FunctionExpression' && wrapper.body.body[0];
-    const value = statement && statement.type === 'ReturnStatement' && statement.argument;
+    const value = statement && statement.type === 'ReturnStatement' ? statement.argument : null;
     if (
-      value &&
-      (value.type === 'ArrowFunctionExpression' ||
-        (value.type === 'FunctionExpression' && !value.generator))
+      value?.type === 'ArrowFunctionExpression' ||
+      (value?.type === 'FunctionExpression' && !value.generator)
     ) {
       return call;
     }
-    if (!legacy) {
+    const bound =
+      value?.type === 'CallExpression' &&
+      value.callee.type === 'MemberExpression' &&
+      value.callee.object.type === 'FunctionExpression' &&
+      !value.callee.computed &&
+      value.callee.property.type === 'Identifier' &&
+      value.callee.property.name === 'bind';
+    if (!legacy && !bound) {
       return expression;
     }
     // Preserve a method's receiver. Factories can return either a handler or data.
-    return value && (value.type === 'MemberExpression' || value.type === 'ChainExpression')
+    return value?.type === 'MemberExpression' || value?.type === 'ChainExpression'
       ? call
       : `(fn => typeof fn === "function" ? fn(${args}) : fn)(${expression})`;
   } catch {
