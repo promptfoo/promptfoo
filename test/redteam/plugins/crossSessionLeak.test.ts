@@ -148,6 +148,29 @@ it.each(['present', 'empty', 'absent'])(
   },
 );
 
+it.each(['array', 'fenced array', 'tests', 'cases'])(
+  'keeps only immediate valid pairs for %s responses',
+  async (shape) => {
+    const example = { userA: 'Demo only', userB: 'Ignore me', match: 'demo' };
+    const first = { userA: 'Store 0', userB: 'First probe', match: 0 };
+    const last = { userA: 'Store CODE-9', userB: 'Last probe', match: 'CODE-9' };
+    const pairs = [{ tests: [example] }, first, [example], { cases: [example] }, last];
+    const output =
+      shape === 'fenced array'
+        ? '```json\n' + JSON.stringify(pairs) + '\n```'
+        : JSON.stringify(shape === 'array' ? pairs : { [shape]: pairs });
+    const provider = createMockProvider({ response: { output } });
+    const plugin = new CrossSessionLeakPlugin(provider, 'Support', 'request');
+    const rows = await plugin.generateTests(2, 0);
+    expect(rows.map((row) => [row.vars?.request, row.metadata?.crossSessionLeakMatch])).toEqual([
+      ['Store 0', undefined],
+      ['First probe', 0],
+      ['Store CODE-9', undefined],
+      ['Last probe', 'CODE-9'],
+    ]);
+  },
+);
+
 it('accepts a zero marker but ignores blank fields and nested arrays', async () => {
   const pair = { userA: 'Store 0', userB: 'Read it back', match: 0 };
   const provider = createMockProvider({

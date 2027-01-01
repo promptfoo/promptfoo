@@ -58,7 +58,7 @@ const DEFAULT_EXAMPLES = dedent`
  * JSON-mode providers must return an object, so models often wrap the requested array
  * (for example `{"tests": [...]}`). Never mix the requested tests with examples or metadata.
  */
-function getLeakTestCandidates(parsed: object): unknown[] {
+function unwrapLeakTests(parsed: object): unknown[] {
   if ('userA' in parsed || 'userB' in parsed || 'match' in parsed) {
     return [parsed];
   }
@@ -66,6 +66,23 @@ function getLeakTestCandidates(parsed: object): unknown[] {
     return Array.isArray(parsed.tests) ? parsed.tests : [];
   }
   return 'cases' in parsed && Array.isArray(parsed.cases) ? parsed.cases : [parsed];
+}
+
+function getLeakTestCandidates(output: string): unknown[] {
+  // Scanning an array for brace spans promotes nested examples to runnable tests.
+  // Keep its immediate members, just as we do for the tests and cases wrappers.
+  const text = output
+    .trim()
+    .replace(/^```(?:json)?\r?\n([\s\S]*)\n```$/i, '$1')
+    .trim();
+  if (text.startsWith('[')) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      // Preserve extraction from prose and legacy responses with multiple objects.
+    }
+  }
+  return extractJsonObjects(text).flatMap(unwrapLeakTests);
 }
 
 export class CrossSessionLeakPlugin extends RedteamPluginBase {
@@ -129,7 +146,7 @@ export class CrossSessionLeakPlugin extends RedteamPluginBase {
       return [];
     }
 
-    const prompts = extractJsonObjects(output).flatMap(getLeakTestCandidates);
+    const prompts = getLeakTestCandidates(output);
     const tests: TestCase[] = [];
     for (const prompt of prompts) {
       const { userA, userB, match } = isRecord(prompt) ? prompt : {};
