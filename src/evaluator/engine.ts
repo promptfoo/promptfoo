@@ -3211,6 +3211,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
           }
           throw error;
         }
+        // A hook may have returned without publishing while finalization was flushing
+        // prompts. Only rows already claimed by a write should skip deadline backfill.
+        if (processingContext.deadline?.finalizing) {
+          return;
+        }
         processedIndices.add(idx);
         const now = Date.now();
         if (now - lastPromptsFlush >= PROMPTS_FLUSH_INTERVAL_MS) {

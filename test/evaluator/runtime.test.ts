@@ -19,6 +19,7 @@ import { promptYesNo } from '../../src/util/readline';
 import { createEmptyTokenUsage } from '../../src/util/tokenUsageUtils';
 import { createEvaluateResult } from '../factories/eval';
 import { createMockProvider } from '../factories/provider';
+import { createDeferred } from '../util/utils';
 import { toPrompt } from './helpers';
 
 import type { CompletedPrompt, Prompt, TestSuite } from '../../src/types/index';
@@ -662,10 +663,8 @@ it('persists per-call timeout rows without streaming them', async () => {
 it('backfills a per-call timeout if its storage write fails at the suite deadline', async () => {
   vi.useFakeTimers();
   const { evaluation, store, runtime } = memory([], false);
-  const append = vi.spyOn(store, 'appendResult').mockImplementationOnce(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    throw new Error('first write failed');
-  });
+  const firstWrite = createDeferred<void>();
+  const append = vi.spyOn(store, 'appendResult').mockImplementationOnce(() => firstWrite.promise);
   target.callApi.mockImplementationOnce(
     (_prompt, _ctx, options) =>
       new Promise((_resolve, reject) => {
@@ -681,7 +680,10 @@ it('backfills a per-call timeout if its storage write fails at the suite deadlin
     { timeoutMs: 10, maxEvalTimeMs: 100 },
     runtime,
   );
-  await vi.advanceTimersByTimeAsync(110);
+  await vi.advanceTimersByTimeAsync(10);
+  expect(append).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(90);
+  firstWrite.reject(new Error('first write failed'));
   await pending;
 
   expect(append).toHaveBeenCalledTimes(2);

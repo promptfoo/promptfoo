@@ -811,7 +811,7 @@ describe('evaluator execution control', () => {
     },
   );
 
-  it.each(['afterEach', 'progress'] as const)(
+  it.each(['afterEach', 'progress', 'backfill'] as const)(
     'keeps one row per test when the suite deadline interrupts concurrent work during %s',
     async (phase) => {
       useEvaluationTimers();
@@ -830,8 +830,7 @@ describe('evaluator execution control', () => {
       const snapshots: number[][] = [];
       vi.spyOn(esm, 'importModule').mockResolvedValue({
         afterEach: async ({ result }: { result: EvaluateResult }) => {
-          if (phase === 'afterEach' && result.testIdx === 1) {
-            // This extension will only finish after the suite has returned.
+          if (phase !== 'progress' && result.testIdx === 1) {
             await releaseHook.promise;
           }
         },
@@ -845,6 +844,19 @@ describe('evaluator execution control', () => {
         }
       });
       const record = new Eval({});
+      if (phase === 'backfill') {
+        // Keep the periodic prompt flush outside the 100ms window.
+        vi.setSystemTime(0);
+        const addPrompts = record.addPrompts.bind(record);
+        vi.spyOn(record, 'addPrompts').mockImplementation(async (prompts) => {
+          if (record.results.length > 0) {
+            // Let the second worker finish during the final flush, before backfill.
+            releaseHook.resolve();
+            await new Promise<void>((resolve) => setImmediate(resolve));
+          }
+          await addPrompts(prompts);
+        });
+      }
       const pending = evaluate(
         {
           ...singleStep(provider),
@@ -874,6 +886,11 @@ describe('evaluator execution control', () => {
       expect(summary.results.find((row) => row.testIdx === 2)?.error).toBe(
         'Evaluation exceeded max duration of 100ms',
       );
+      if (phase === 'backfill') {
+        expect(summary.results.find((row) => row.testIdx === 1)?.error).toBe(
+          'Evaluation exceeded max duration of 100ms',
+        );
+      }
       expect(summary.stats.errors).toBe(3);
       expect(record.prompts[0].metrics?.testErrorCount).toBe(3);
     },
