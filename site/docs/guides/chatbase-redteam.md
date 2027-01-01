@@ -39,7 +39,7 @@ In Promptfoo, this state is managed through a `conversationId` that links messag
 promptfoo redteam init
 ```
 
-2. Configure your Chatbase target in the setup UI. Your configuration file should look similar to this:
+2. Configure the Chatbase target in the setup UI. This example uses the chatbot's settings. Only override `model` or `temperature` if the [Chatbase chat endpoint](https://www.chatbase.com/docs/api-reference/v1/chat/chat-with-a-chatbot) supports the value.
 
 ```yaml
 targets:
@@ -55,8 +55,6 @@ targets:
           'messages': '{{prompt}}',
           'chatbotId': 'YOUR_CHATBOT_ID',
           'stream': false,
-          'temperature': 0,
-          'model': 'gpt-5-mini',
           'conversationId': '{{conversationId}}',
         }
       transformResponse: 'json.text'
