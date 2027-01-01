@@ -104,15 +104,19 @@ const TAG_START_PATTERN = /<[a-zA-Z][a-zA-Z0-9-]*(?:\s|$)/;
 function countTagIndicators(text: string): number {
   let opening = false;
   let selfClosing = false;
-  let start = 0;
-  for (let end = text.indexOf('>'); end !== -1; end = text.indexOf('>', start)) {
+  let start = text.indexOf('<');
+  while (start !== -1) {
+    const end = text.indexOf('>', start);
+    if (end === -1) {
+      break;
+    }
     const segment = text.slice(start, end);
     opening ||= TAG_START_PATTERN.test(segment);
     selfClosing ||= segment.endsWith('/') && TAG_START_PATTERN.test(segment.slice(0, -1));
     if (opening && selfClosing) {
       return 2;
     }
-    start = end + 1;
+    start = text.indexOf('<', end + 1);
   }
   return Number(opening || selfClosing);
 }
