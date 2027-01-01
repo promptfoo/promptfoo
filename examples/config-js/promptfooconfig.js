@@ -1,7 +1,7 @@
 module.exports = {
   description: 'A translator built with LLM',
   prompts: ['prompts.txt'],
-  providers: ['openai:gpt-4.1-mini'],
+  providers: ['openai:gpt-6-luna'],
   tests: [
     {
       vars: {

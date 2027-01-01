@@ -50,7 +50,7 @@ Run `npx promptfoo@latest init --example google-cloud-openai` to start with a pr
 
 ### Gemini Models
 
-`vertex:gemini-3.8-flash`, `vertex:gemini-4-carbon`, `vertex:gemini-4-neon`, `vertex:gemini-4-hydrogen`, and `vertex:gemini-4-argon` select an API for each rendered request. Text and inline media use Interactions on the `global`, `us`, and `eu` endpoints where the model is available. Express mode supports Interactions on `global`. Model Armor, tools, streaming, single-region endpoints, and custom gateways select GenerateContent. [Gemini text API selection](./google.md#choosing-a-gemini-text-api) · [Vertex text eval](https://github.com/promptfoo/promptfoo/tree/main/examples/google-vertex)
+For `vertex:gemini-3.8-flash` and the [Gemini 4 text models](./google.md#gemini-4), promptfoo selects an API for each rendered request. Text and inline media use Interactions on the `global`, `us`, and `eu` endpoints where the model is available. Express mode supports Interactions on `global`. Model Armor, tools, streaming, single-region endpoints, and custom gateways select GenerateContent. [Gemini text API selection](./google.md#choosing-a-gemini-text-api) · [Vertex text eval](https://github.com/promptfoo/promptfoo/tree/main/examples/google-vertex)
 
 Pin GenerateContent with `vertex:chat:<model>` or synchronous Interactions with `vertex:interactions:<model>`. The explicit Interactions selector also supports `gemini-3.7-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, and `gemini-3.1-flash-lite`. Set `store: false` for independent evals on the explicit Interactions route. Shorthand sends this automatically. [Vertex Interactions reference](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/interactions)
 
@@ -62,13 +62,14 @@ Promptfoo can replay independent shorthand interactions from its local cache acr
 - `vertex:gemini-4-carbon-cyber-permissive` - Allowlisted Fairwind variant of Carbon for cyber defense
 - `vertex:gemini-4-neon` - Frontier Gemini 4 model with fast end-to-end task completion for software engineering, knowledge work, and science workflows
 - `vertex:gemini-4-neon-cyber-permissive` - Allowlisted Fairwind variant of Neon for cyber defense
+- `vertex:gemini-helium` - [Gemini Helium](https://docs.cloud.google.com/gemini/platform/models/gemini/helium) supports `global` (default) and `us` for eligible enterprise customers
 - `vertex:gemini-4-hydrogen` - Fast Gemini 4 model for everyday coding, agentic workflows, multimodal analysis, and tool use
 - `vertex:gemini-4-argon` - Efficient Gemini 4 reasoning model for complex coding, knowledge work, and agentic workflows
 - `vertex:gemini-4-argon-cyber-permissive` - Allowlisted Fairwind variant of Argon for cyber defense
 
 [Gemini 4 Carbon](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-carbon), [Gemini 4 Neon](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-neon), [Gemini 4 Hydrogen](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-hydrogen), and [Gemini 4 Argon](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-argon) are available on the `global` endpoint, which promptfoo uses by default, and on the `us` and `eu` multi-regions. Regional endpoints such as `us-central1` do not serve Gemini 4 models.
 
-Vertex returns a 400 error for penalties, `MINIMAL` thinking, and any `thinkingBudget`, including `0`. See [Gemini 4](/docs/providers/google#gemini-4) for thinking levels and the parameters promptfoo removes or rejects on both APIs. Explicit context caching is not supported. For Carbon and Argon, Google documents a 32,768-token output limit for non-streaming requests and 65,536 tokens for streaming requests, so set `streaming: true` for longer responses. A Neon or Hydrogen response can contain up to 65,536 output tokens either way.
+Only Helium supports `MINIMAL` thinking among these models. Vertex rejects penalties and any `thinkingBudget`, including `0`. Explicit context caching is not supported. For Carbon and Argon, Google documents a 32,768-token output limit for non-streaming requests and 65,536 tokens for streaming requests, so set `streaming: true` for longer responses. A Neon or Hydrogen response can contain up to 65,536 output tokens either way.
 
 ```yaml
 providers:
@@ -120,23 +121,37 @@ Promptfoo defaults the Gemini 4 and Gemini 3 models above to the `global` endpoi
 before selecting a non-global endpoint. For current GA Gemini 3 models, see Google's
 [global and non-global pricing](https://cloud.google.com/vertex-ai/generative-ai/pricing).
 
-**Gemini 2.5:**
-
-- `vertex:gemini-2.5-pro` - Enhanced reasoning, coding, and multimodal understanding with 1M context
-- `vertex:gemini-2.5-flash` - Fast model with enhanced reasoning and thinking capabilities
-- `vertex:gemini-2.5-flash-lite` - Cost-efficient model optimized for high-volume, latency-sensitive tasks
-
 :::warning Vertex model retirement
-Google's [Vertex model lifecycle](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions) lists these retirement dates:
+Check the [Vertex retirement schedule and recommended replacements](https://docs.cloud.google.com/gemini/platform/models/model-versions) when pinning models. The [Gemini API schedule](https://ai.google.dev/gemini-api/docs/deprecations) is separate.
 
-| Vertex model                          | Announced retirement |
-| ------------------------------------- | -------------------- |
-| Gemini 2.5 Pro, Flash, and Flash-Lite | October 20, 2026     |
-| Gemini 3.6 Flash                      | November 19, 2026    |
-| Gemini 3.7 Flash                      | January 28, 2027     |
-
-Use Gemini 3.8 Flash or a supported Flash-Lite model for new configurations. Migrate both targets and explicitly configured graders, and re-run your evals before switching. These dates apply to Vertex; the [Gemini API lifecycle](https://ai.google.dev/gemini-api/docs/deprecations) is separate. Check the linked schedule when changing a deployment because Google can extend retirement dates.
+Migrate both targets and explicitly configured graders. For example, try Gemini 3.8 Flash or 3.5 Flash-Lite for 2.5 text workloads and Gemini 4 Hydrogen for 3.6 and 3.7 Flash. See [Live API](#live-api) for native audio and [embedding models](#embedding-models) for vector search. Run representative evals before switching.
 :::
+
+### Gemini Decisions (preview)
+
+Use `vertex:decisions:gemini-decision-2` with Google Cloud OAuth. Set `GOOGLE_CLOUD_PROJECT` or `config.projectId`, or let Application Default Credentials (ADC) supply the project. For user credentials, run `gcloud auth application-default login` followed by `gcloud auth application-default set-quota-project PROJECT_ID`. The provider respects the ADC quota project unless you override `X-Goog-User-Project` in `config.headers`. Service accounts usually omit this header.
+
+The provider supports the same [questions, classifier and rubric assertions](./google.md#gemini-decisions-api) as Gemini Decisions on the Developer API. Decision 2 accepts the full probability range from 0 to 1 for `noul` and returns no generated output tokens.
+
+```yaml
+providers:
+  - id: vertex:decisions:gemini-decision-2
+    config:
+      region: global
+      questions:
+        damaged:
+          type: noul
+          instructions: Does the customer report physical damage?
+
+prompts:
+  - 'The display arrived cracked.'
+tests:
+  - assert:
+      - type: javascript
+        value: output.damaged.noul > 0.5
+```
+
+The [Vertex Decisions API](https://docs.cloud.google.com/gemini/platform/models/capabilities/decisions/developer-guide) supports `global`, `us` and `eu` on `v1beta1` (default) and `v1`. Google makes no data residency commitment during preview. This provider uses Google-managed endpoints and bypasses the response cache. [Input pricing](https://cloud.google.com/model-garden/pricing) includes the questions and depends on the region and service tier. Estimates use the processed tier when Google returns it. Set `service_tier: priority` for Priority PayGo. Recheck thresholds when migrating a judge from Decision 1.
 
 ### Gemini Robotics ER 2
 
@@ -146,6 +161,8 @@ Use Gemini 3.8 Flash or a supported Flash-Lite model for new configurations. Mig
 
 Use `vertex:<model-id>` with the ID published for Google-managed Claude. Copy dated IDs with the `@` separator, such as `claude-haiku-4-5@20251001`. See the [Google-managed Claude model IDs](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed#api-model-ids) and [Google's partner model shutdown schedule](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/deprecations/partner-models).
 
+For example, use `vertex:claude-opus-5-6` or `vertex:claude-sonnet-5-6` with `config.region: global`. See the [Claude 5.6 thinking settings](./anthropic.md#claude-opus-56-and-sonnet-56-notes).
+
 **Claude 5:**
 
 - `vertex:claude-fable-5-2` - Claude Fable 5.2 with always-on adaptive thinking
@@ -154,8 +171,7 @@ Use `vertex:<model-id>` with the ID published for Google-managed Claude. Copy da
 - `vertex:claude-mythos-5-1` - Claude Mythos 5.1 (provider approval required)
 - `vertex:claude-fable-5` - Claude Fable 5 with a 1M-token context window and always-on adaptive thinking
 
-Promptfoo omits unsupported `temperature`, `top_p`, and `top_k` values for the adaptive-only
-Claude models, including Fable/Mythos 5, Opus 5.5, Sonnet 5.5, Opus 5, Sonnet 5, Haiku 5.5, and Opus 4.7/4.8.
+Promptfoo omits unsupported `temperature`, `top_p`, and `top_k` values for Claude models that reject sampling controls.
 For the other Claude models it applies the rules the Anthropic API enforces, with a warning: no
 `temperature` alongside `top_p`, and with extended thinking no `temperature` or `top_k` and a `top_p`
 of at least 0.95.
@@ -210,20 +226,20 @@ For both models, use `config.region: global` or an enabled US/EU multi-region en
 
 **Claude 4.5:**
 
-- `vertex:claude-opus-4-5@20251101` - Claude 4.5 Opus for agentic coding, agents, and computer use
-- `vertex:claude-sonnet-4-5@20250929` - Claude 4.5 Sonnet for agents, coding, and computer use
+- `vertex:claude-opus-4-5@20251101` - Claude 4.5 Opus, existing customers only. Google plans to [shut it down on January 22, 2027](https://docs.cloud.google.com/gemini/platform/models/deprecations/partner-models#opus-4-5).
 - `vertex:claude-haiku-4-5@20251001` - Claude 4.5 Haiku for lower-latency use cases
 
-**Claude 4:**
+[Anthropic marks these Claude 4 IDs as deprecated on Vertex](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed). Check Google’s schedule for shutdown dates.
 
 - `vertex:claude-opus-4-1@20250805` - Claude 4.1 Opus
 - `vertex:claude-opus-4@20250514` - Claude 4 Opus for coding and agent capabilities
 - `vertex:claude-sonnet-4@20250514` - Claude 4 Sonnet balancing performance with speed
 
-**Retired Claude 3 models:**
+**Retired Claude models:**
 
-The following models have been retired on Vertex AI according to [Google's partner-model shutdown schedule](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/deprecations/partner-models):
+[Google's partner model shutdown schedule](https://docs.cloud.google.com/gemini/platform/models/deprecations/partner-models) lists these retired IDs.
 
+- `vertex:claude-sonnet-4-5@20250929` - Claude Sonnet 4.5, retired December 8, 2026. Google recommends `vertex:claude-sonnet-4-6`.
 - `vertex:claude-3-7-sonnet@20250219` - Claude 3.7 Sonnet, retired May 11, 2026
 - `vertex:claude-3-5-haiku@20241022` - Claude 3.5 Haiku, retired July 5, 2026
 - `vertex:claude-3-haiku@20240307` - Claude 3 Haiku, retired August 23, 2026
@@ -232,8 +248,7 @@ The following models have been retired on Vertex AI according to [Google's partn
 Supported Claude models require explicit access enablement through the [Vertex AI Model Garden](https://console.cloud.google.com/vertex-ai/publishers). Navigate to the Model Garden, search for "Claude", and enable the supported models you need.
 :::
 
-Claude context limits vary by model. Fable and Mythos 5 through 5.2, Opus 5.5, Opus 5, and
-Sonnet 5 have a 1M-token context window.
+Check [Anthropic’s model catalog](https://platform.claude.com/docs/en/models/overview) for context and output limits.
 
 Set Claude sampling options at the top level (`max_tokens`, `temperature`, `top_p`, `top_k`, `stop_sequences`) or in `generationConfig` (`maxOutputTokens`, `temperature`, `topP`, `topK`, `stopSequences`). A nested setting takes precedence over the same top-level setting, except that a `maxOutputTokens` of `0` counts as unset. A setting in a prompt's `config` overrides the provider's value.
 
@@ -243,7 +258,7 @@ Use `vertex:<model-id>` with a hosted Llama model. You can include the `meta/` p
 
 #### Llama Configuration Example
 
-Set sampling options at the top level or in `generationConfig`. A nested setting takes precedence over the same top-level setting.
+Set sampling options at the top level or in `generationConfig`. A nested setting takes precedence over the same top-level setting. A setting in a prompt's `config` overrides the provider's value.
 
 ```yaml
 providers:
@@ -256,6 +271,31 @@ providers:
 ```
 
 To send an image, use a chat message with an `image_url` content part. See the [runnable Llama image example](https://github.com/promptfoo/promptfoo/blob/main/examples/google-vertex/promptfooconfig.llama.yaml).
+
+### Meta Muse and xAI Grok
+
+Enable each model in Model Garden, set `GOOGLE_CLOUD_PROJECT` to your project ID, and authenticate with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials). Save this config and run `promptfoo eval --no-cache --no-share` to check both endpoints. Both requests may incur charges.
+
+```yaml title="promptfooconfig.yaml"
+prompts: ['Reply with exactly hello in lowercase, without punctuation.']
+
+providers:
+  - id: vertex:responses:muse-wonder-1.0
+    config:
+      apiBaseUrl: https://aiplatform.googleapis.com/v1/projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/global/publishers/meta/v1
+      omitDefaults: true
+      store: false
+  - id: vertex:responses:xai/grok-4.7
+    config:
+      apiBaseUrl: https://aiplatform.googleapis.com/v1/projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/global/endpoints/openapi
+      omitDefaults: true
+      store: false
+
+tests:
+  - assert: [{ type: equals, value: hello }]
+```
+
+The Vertex provider refreshes Google OAuth tokens and appends `/responses` to each URL. [Muse](https://docs.cloud.google.com/gemini/platform/models/partner-models/meta) uses a bare model ID and requires stateless requests with automatic tool choice. [Grok](https://docs.cloud.google.com/gemini/platform/models/partner-models/grok/responses) uses the `xai/` prefix. For cost estimates, set each provider’s `inputCost` and `outputCost` in dollars per token.
 
 ### Other hosted open models
 
@@ -272,7 +312,7 @@ For [Gemma deployed from Model Garden](https://docs.cloud.google.com/gemini-ente
 Reference Vertex embedding models with the `vertex:embedding:` prefix. The provider accepts text strings for both API formats:
 
 - `vertex:embedding:gemini-embedding-2` uses `embedContent` and defaults to `global`. Set `region: us` or `region: eu` for a supported multi-region endpoint. Image, audio, video, and PDF embedding inputs are not yet exposed by promptfoo's embedding interface.
-- `vertex:embedding:gemini-embedding-001` remains the default for existing configurations and uses `predict`, as do `text-embedding-005` and `text-multilingual-embedding-002`.
+- `vertex:embedding:gemini-embedding-001` remains the default for existing configurations and uses `predict`. For `text-embedding-004`, `text-embedding-005`, `text-multilingual-embedding-002` and `multimodalembedding@001`, check Google's [retirement schedule](https://docs.cloud.google.com/gemini/platform/models/model-versions). Re-embed stored vectors and recalibrate similarity thresholds when changing models.
 
 ```yaml
 defaultTest:
@@ -351,7 +391,7 @@ Gemini models on Vertex AI (2.5, 3.x, and 4):
 - Supports: Text, code, images, audio, video, and PDF inputs
 - Features: System instructions, structured JSON output, function calling, thinking, code execution, URL context, and grounding with Google Search or Google Maps
 
-Gemini 3.6 Flash and Gemini 3.5 Flash-Lite support standard, Flex, Priority, and Batch inference plus context caching. Computer Use is available in preview for Gemini 3.8 Flash, 3.7 Flash, 3.6 Flash, and 3.5 Flash-Lite. Promptfoo forwards tool declarations and responses; the application supplies the action loop. See Google's [supported models and Computer Use guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/computer-use).
+Gemini 3.5 Flash-Lite supports standard, Flex, Priority, and Batch inference plus context caching. Computer Use is available in preview for Gemini 3.8 Flash, 3.7 Flash and 3.5 Flash-Lite. Promptfoo forwards tool declarations and responses; the application supplies the action loop. See Google's [supported models and Computer Use guide](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/computer-use).
 
 Native Gemini prompts can reference multimodal content stored in Google Cloud Storage. For example, to evaluate a PDF:
 
@@ -369,7 +409,7 @@ prompts:
     ]
 
 providers:
-  - id: vertex:gemini-3.6-flash
+  - id: vertex:gemini-3.8-flash
     config:
       region: global
 ```
@@ -418,7 +458,7 @@ Choose one of these authentication methods:
 
 #### Option 1: Application Default Credentials (Recommended)
 
-This is the most secure and flexible approach for development and production:
+Configure Application Default Credentials for a project and principal authorized to use the selected endpoint:
 
 ```bash
 # First, authenticate with Google Cloud
@@ -560,6 +600,12 @@ providers:
 | `scopes`            | Custom OAuth scopes (default: `cloud-platform`)          |
 | `googleAuthOptions` | Passthrough options for `google-auth-library` GoogleAuth |
 
+These settings also apply when you pass service account JSON through `credentials`.
+For service accounts, `googleAuthOptions.universeDomain` takes precedence over the
+domain in the credential file. It configures authentication only. Vertex requests
+still use the API endpoint selected by the provider. The Google Auth library does
+not support domain-wide delegation for service accounts outside `googleapis.com`.
+
 ## Configuration
 
 ### Environment Variables
@@ -643,7 +689,7 @@ tests:
 Run the eval:
 
 ```bash
-promptfoo eval
+promptfoo eval --no-share
 ```
 
 ### 2. Multi-Model Comparison
@@ -923,11 +969,11 @@ providers:
       tools: 'file://tools.json' # Supports variable substitution
 ```
 
-Vertex AI also supports [streaming function-call arguments](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/tools/function-calling#streaming-function-call-arguments) in preview. Enable both streaming and `streamFunctionCallArguments`; promptfoo assembles the streamed argument parts before invoking a configured callback. Callbacks, including JSON-encoded model-output calls, run as trusted, unsandboxed local code; isolate evals that use untrusted models or content.
+Vertex AI also supports [streaming function-call arguments](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/tools/function-calling#streaming-function-call-arguments) in preview. Enable both streaming and `streamFunctionCallArguments`; promptfoo assembles the streamed argument parts before invoking a configured callback. The current callback implementation can also execute model-written JSON that was not a native tool call, and cached model responses can replay callbacks. Do not enable local callbacks for untrusted output or side-effecting tools without separate authorization and replay controls. They run as trusted, unsandboxed local code.
 
 ```yaml
 providers:
-  - id: vertex:gemini-3.6-flash
+  - id: vertex:gemini-3.8-flash
     config:
       streaming: true
       toolConfig:
@@ -985,17 +1031,17 @@ System instructions support Nunjucks templating and can be loaded from external 
 
 ### Generation Configuration
 
-Gemini 2.5 models support the sampling controls below. For Gemini 3.8 Flash, use [thinking levels](#thinking-configuration) instead of `temperature`, `topP`, or `topK`.
+For Gemini 3.8 Flash, use [thinking levels](#thinking-configuration) instead of `temperature`, `topP`, or `topK`.
 
 ```yaml
 providers:
-  - id: vertex:gemini-2.5-pro
+  - id: vertex:gemini-3.8-flash
     config:
+      region: global
       generationConfig:
-        temperature: 0.7 # Controls randomness (0.0 to 1.0)
-        maxOutputTokens: 1024 # Limit response length
-        topP: 0.8 # Nucleus sampling
-        topK: 40 # Top-k sampling
+        maxOutputTokens: 1024
+        thinkingConfig:
+          thinkingLevel: LOW
         stopSequences: ["\n"] # Stop generation at specific sequences
 ```
 
@@ -1072,8 +1118,9 @@ Provide context and few-shot examples:
 
 ```yaml
 providers:
-  - id: vertex:gemini-2.5-pro
+  - id: vertex:gemini-3.8-flash
     config:
+      region: global
       context: 'You are an expert in machine learning'
       examples:
         - input: 'What is regression?'
@@ -1108,8 +1155,8 @@ Gemini 3 models use `thinkingLevel` instead of `thinkingBudget`. Supported level
 
 ```yaml
 providers:
-  # Gemini 3.6 Flash supports: MINIMAL, LOW, MEDIUM, HIGH
-  - id: vertex:gemini-3.6-flash
+  # Gemini 3.8 Flash supports: MINIMAL, LOW, MEDIUM, HIGH
+  - id: vertex:gemini-3.8-flash
     config:
       region: global
       generationConfig:
@@ -1132,7 +1179,7 @@ providers:
           thinkingLevel: HIGH # Maximizes reasoning depth (default)
 ```
 
-Thinking levels for Gemini 3.6 Flash and Gemini 3.5 Flash-Lite:
+Thinking levels for Gemini 3.8 Flash and Gemini 3.5 Flash-Lite:
 
 | Level   | Description                                                |
 | ------- | ---------------------------------------------------------- |
@@ -1141,7 +1188,7 @@ Thinking levels for Gemini 3.6 Flash and Gemini 3.5 Flash-Lite:
 | MEDIUM  | Balanced approach for moderate complexity.                 |
 | HIGH    | More tokens for deep reasoning.                            |
 
-Gemini 3.8 Flash, 3.7 Flash, and 3.6 Flash default to `MEDIUM`; Gemini 3.5 Flash-Lite defaults to `MINIMAL`. Use `MEDIUM` or `HIGH` for Flash-Lite tool-heavy, multi-step tasks. These Flash models ignore `temperature`, `topP`, and `topK`, and Promptfoo omits those fields and `candidateCount`. Prompts must not end with a prefilled `model` turn; preserve matching function names, function-call IDs when returned, and thought signatures when evaluating multi-turn tool use. See Google's [latest-model migration guide](https://ai.google.dev/gemini-api/docs/generate-content/latest-model).
+Gemini 3.8 Flash and 3.7 Flash default to `MEDIUM`; Gemini 3.5 Flash-Lite defaults to `MINIMAL`. Use `MEDIUM` or `HIGH` for Flash-Lite tool-heavy, multi-step tasks. These Flash models ignore `temperature`, `topP`, and `topK`, and Promptfoo omits those fields and `candidateCount`. Prompts must not end with a prefilled `model` turn; preserve matching function names, function-call IDs when returned, and thought signatures when evaluating multi-turn tool use. See Google's [latest-model migration guide](https://ai.google.dev/gemini-api/docs/generate-content/latest-model).
 
 Thinking levels for Gemini 3.1 Pro:
 
@@ -1180,7 +1227,7 @@ Promptfoo can reference an existing explicit Vertex cache with `passthrough`; ca
 
 ```yaml
 providers:
-  - id: vertex:gemini-3.6-flash
+  - id: vertex:gemini-3.5-flash-lite
     config:
       projectId: '{{ env.GOOGLE_CLOUD_PROJECT }}'
       region: global
@@ -1190,33 +1237,7 @@ providers:
 
 #### Gemini 2.5 Models (thinkingBudget)
 
-Gemini 2.5 models use `thinkingBudget` to control token allocation:
-
-```yaml
-providers:
-  - id: vertex:gemini-2.5-flash
-    config:
-      generationConfig:
-        temperature: 0.7
-        maxOutputTokens: 2048
-        thinkingConfig:
-          thinkingBudget: 1024 # Controls tokens allocated for thinking process
-```
-
-The thinking configuration allows the model to show its reasoning process before providing the final answer. This is particularly useful for:
-
-- Complex problem solving
-- Mathematical reasoning
-- Step-by-step analysis
-- Decision making tasks
-
-When using `thinkingBudget`:
-
-- The budget must be at least 1024 tokens
-- The budget is counted towards your total token usage
-- The model will show its reasoning process in the response
-
-**Note:** You cannot use both `thinkingLevel` and `thinkingBudget` in the same request.
+When migrating an older config, replace `thinkingBudget` with a supported `thinkingLevel` and remove the old sampling controls.
 
 ### Search Grounding
 
@@ -1280,7 +1301,7 @@ For more details, see the [Google Cloud documentation on Grounding with Google S
 
 ### Maps Grounding
 
-Gemini 3.6 Flash and Gemini 3.5 Flash-Lite support Google Maps grounding for location-aware, text-only queries. Optional coordinates and language can be supplied through `toolConfig.retrievalConfig`:
+Gemini 3.5 Flash-Lite supports Google Maps grounding for location-aware, text-only queries. Optional coordinates and language can be supplied through `toolConfig.retrievalConfig`:
 
 ```yaml
 providers:
@@ -1332,17 +1353,18 @@ Model Armor is a managed Google Cloud service that screens prompts and responses
 
 #### Configuration
 
-Enable Model Armor by specifying template paths in your provider config:
+This is a template, not a verified model/region pairing. Replace `MODEL_ID` only after confirming that a currently supported Vertex model in `us-central1` supports the native Model Armor integration and that the template and project are authorized:
 
 ```yaml
 providers:
-  - id: vertex:gemini-2.5-flash
+  - id: vertex:chat:gemini-3.8-flash
     config:
       projectId: '{{ env.GOOGLE_CLOUD_PROJECT }}'
-      region: us-central1
+      region: us
+      expressMode: false
       modelArmor:
-        promptTemplate: 'projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/us-central1/templates/basic-safety'
-        responseTemplate: 'projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/us-central1/templates/basic-safety'
+        promptTemplate: 'projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/us/templates/basic-safety'
+        responseTemplate: 'projects/{{ env.GOOGLE_CLOUD_PROJECT }}/locations/us/templates/basic-safety'
 ```
 
 | Option                        | Description                                 |
@@ -1362,7 +1384,7 @@ providers:
 
    ```bash
    gcloud model-armor templates create basic-safety \
-     --location=us-central1 \
+     --location=us \
      --rai-settings-filters='[{"filterType":"HATE_SPEECH","confidenceLevel":"MEDIUM_AND_ABOVE"}]' \
      --pi-and-jailbreak-filter-settings-enforcement=enabled \
      --pi-and-jailbreak-filter-settings-confidence-level=medium-and-above \
@@ -1430,7 +1452,7 @@ Feature support depends on the model. Gemini uses `generateContent` / `streamGen
 
 | Feature                  | Supported | Notes                                                                                     |
 | ------------------------ | --------- | ----------------------------------------------------------------------------------------- |
-| OpenAI Responses         | ✅        | [OpenAI models](#openai-models-private-preview) enabled for your project                  |
+| OpenAI Responses         | ✅        | [OpenAI](#openai-models-private-preview), [Muse and Grok](#meta-muse-and-xai-grok)        |
 | Chat completions         | ✅        | Gemini, Claude, and Llama; model-specific request formats                                 |
 | Embeddings               | ✅        | Text embeddings via `vertex:embedding:`                                                   |
 | Function calling / Tools | ✅        | Including MCP tools                                                                       |
