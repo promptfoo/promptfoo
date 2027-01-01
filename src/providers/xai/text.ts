@@ -9,6 +9,7 @@ import {
   assertXAIServiceTier,
   calculateXAIUsageCost,
   createXAIProvider,
+  GROK_5_BETA,
   getXAIChatApiUrl,
   getXAIOutputLimit,
   getXAIReasoningOption,
@@ -37,15 +38,18 @@ const responsesModels = new Set(
   ]),
 );
 const chatOptions = [...sharedChatOnlyOptions, 'search_parameters', 'top_logprobs', 'organization'];
+// The beta only accepts a single sample. Validate n locally without forcing Chat.
+const grok5ChatOptions = chatOptions.filter((key) => key !== 'n');
 
 function canUseResponses(modelName: string, config: Record<string, any>) {
+  const options = modelName === GROK_5_BETA ? grok5ChatOptions : chatOptions;
   return (
     responsesModels.has(modelName) &&
     isNativeXAIEndpoint(config.apiBaseUrl ?? 'https://api.x.ai/v1') &&
     !config.mcp?.enabled &&
     config.apiKeyRequired !== false &&
     config.passthrough?.response_format === undefined &&
-    !chatOptions.some((key) => config[key] !== undefined || config.passthrough?.[key] !== undefined)
+    !options.some((key) => config[key] !== undefined || config.passthrough?.[key] !== undefined)
   );
 }
 
@@ -58,7 +62,7 @@ function containsCustomTools(items: unknown) {
 
 /** Request and pricing differences for xAI on the OpenAI-compatible Responses transport. */
 export class XAITextProvider extends OpenAiResponsesProvider {
-  private readonly endpoint = getXAIChatApiUrl(this.config);
+  private readonly endpoint = getXAIChatApiUrl(this.modelName, this.config);
 
   getApiUrl() {
     return this.config.apiBaseUrl ?? this.endpoint;
@@ -170,7 +174,7 @@ export function createXAITextProvider(
   modelName: string,
   options: ProviderOptions = {},
 ): XAITextProvider | OpenAiChatCompletionProvider {
-  const config = normalizeXAIConfig(options.config);
+  const config = normalizeXAIConfig(modelName, options.config);
   if (modelName && canUseResponses(getXAIRequestModel(modelName, config), config)) {
     return new XAITextProvider(modelName, { ...options, config, preserveChatDefaults: true });
   }

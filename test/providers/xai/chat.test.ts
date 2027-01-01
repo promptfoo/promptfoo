@@ -137,6 +137,7 @@ describe('xAI chat requests', () => {
   });
 
   it.each([
+    ['grok-5-beta', 'max'],
     ['grok-4.7', 'high'],
     ['grok-4.6', 'xhigh'],
     ['grok-4.3', 'high'],
@@ -219,6 +220,8 @@ describe('xAI chat requests', () => {
   );
 
   it.each([
+    ['grok-4.7', 'grok-5-beta', 'xhigh'],
+    ['grok-5-beta', 'grok-4.7', 'max'],
     ['grok-4.7', 'grok-4.3', 'xhigh'],
     ['grok-4.6', 'grok-4.5', 'xhigh'],
     ['grok-2', 'grok-4.5', 'none'],

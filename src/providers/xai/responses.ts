@@ -20,13 +20,17 @@ import {
   type XAICollectionsSearchTool as ChatCollectionsSearchTool,
   type XAIMCPTool as ChatMCPTool,
   calculateXAIUsageCost,
+  GROK_5_BETA,
+  GROK_47_AND_NEWER,
+  getXAIDefaultApiUrl,
   getXAIRequestOption,
   getXAIRequestSettings,
   omitUnsupportedXAISampling,
-  resolveGrok47ReasoningEffort,
+  resolveXAIReasoningEffort,
   validateXAIReasoningEffort,
   type XAICodeExecutionTool,
   type XAICostConfig,
+  type XAIReasoningEffort,
   XAIRequestConfigError,
   type XAIServiceTier,
   type XAIWebSearchTool,
@@ -102,7 +106,7 @@ function buildTextFormat(responseFormat: any) {
 export interface XAIResponsesConfig extends XAICostConfig {
   /** API key (defaults to XAI_API_KEY env var) */
   apiKey?: string;
-  /** API base URL (defaults to https://api.x.ai/v1) */
+  /** API base URL (defaults to https://api.grok.com/v1 for Grok 5 Beta, https://api.x.ai/v1 otherwise) */
   apiBaseUrl?: string;
   /** Region for regional endpoints (e.g., 'eu-west-1') */
   region?: string;
@@ -132,9 +136,9 @@ export interface XAIResponsesConfig extends XAICostConfig {
   service_tier?: XAIServiceTier;
   /** Additional response data to include, such as encrypted reasoning content */
   include?: string[];
-  /** Reasoning configuration for Grok 4.7, Grok 4.6, Grok 4.5, Grok 4.3, or multi-agent models */
+  /** Reasoning configuration. Grok 5 Beta accepts max instead of xhigh. */
   reasoning?: {
-    effort?: 'none' | 'low' | 'medium' | 'high' | 'xhigh';
+    effort?: XAIReasoningEffort;
   };
   /** Previous response ID for multi-turn conversations */
   previous_response_id?: string;
@@ -150,15 +154,15 @@ export interface XAIResponsesConfig extends XAICostConfig {
   passthrough?: Record<string, any>;
 }
 
-function resolveGrok47Reasoning(reasoning: unknown, vars?: Record<string, unknown>): unknown {
+function resolveScopedReasoning(reasoning: unknown, vars?: Record<string, unknown>): unknown {
   if (typeof reasoning !== 'object' || Array.isArray(reasoning)) {
-    throw new XAIRequestConfigError('xAI Grok 4.7 reasoning must be an object');
+    throw new XAIRequestConfigError('xAI reasoning must be an object');
   }
   if (!Object.prototype.hasOwnProperty.call(reasoning, 'effort')) {
     return reasoning;
   }
   const config = reasoning as Record<string, unknown>;
-  return { ...config, effort: resolveGrok47ReasoningEffort(config.effort, vars) };
+  return { ...config, effort: resolveXAIReasoningEffort(config.effort, vars) };
 }
 
 export function resolveXAIReasoning(
@@ -169,8 +173,9 @@ export function resolveXAIReasoning(
   if (value == null) {
     return undefined;
   }
-  const reasoning =
-    model === 'grok-4.7' ? resolveGrok47Reasoning(value, vars) : renderVarsInObject(value, vars);
+  const reasoning = GROK_47_AND_NEWER.has(model)
+    ? resolveScopedReasoning(value, vars)
+    : renderVarsInObject(value, vars);
   validateXAIReasoningEffort(
     model,
     (reasoning as { effort?: unknown })?.effort,
@@ -187,6 +192,7 @@ export function resolveXAIReasoning(
  * and interact with MCP servers.
  *
  * Usage:
+ *   xai:responses:grok-5-beta
  *   xai:responses:grok-4.7
  *   xai:responses:grok-4.5
  *   xai:responses:grok-4.3
@@ -261,10 +267,7 @@ export class XAIResponsesProvider implements ApiProvider {
     if (envApiBaseUrl) {
       return envApiBaseUrl;
     }
-    if (this.config.region) {
-      return `https://${this.config.region}.api.x.ai/v1`;
-    }
-    return 'https://api.x.ai/v1';
+    return getXAIDefaultApiUrl(this.modelName, this.config);
   }
 
   async getRequestBody(
@@ -278,10 +281,8 @@ export class XAIResponsesProvider implements ApiProvider {
       context?.prompt?.config,
     );
     const input = parseResponsesPrompt(prompt, false);
-    const usesGrok47 = model === 'grok-4.7';
-
-    // Handle max_output_tokens
-    const maxOutputTokens = config.max_output_tokens ?? 4096;
+    // Grok 5 Beta counts reasoning and tool calls against its output budget.
+    const maxOutputTokens = config.max_output_tokens ?? (model === GROK_5_BETA ? undefined : 4096);
 
     // Handle temperature
     const temperature = config.temperature ?? 0.7;
@@ -327,7 +328,9 @@ export class XAIResponsesProvider implements ApiProvider {
 
     assertXAIServiceTier(body.service_tier);
 
-    const reasoning = usesGrok47 ? getXAIRequestOption('reasoning', ...scopes) : body.reasoning;
+    const reasoning = GROK_47_AND_NEWER.has(model)
+      ? getXAIRequestOption('reasoning', ...scopes)
+      : body.reasoning;
     if (reasoning == null) {
       delete body.reasoning;
     } else {
