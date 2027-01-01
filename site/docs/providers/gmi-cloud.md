@@ -1,7 +1,8 @@
 ---
 title: GMI Cloud
 sidebar_label: GMI Cloud
-description: Configure the OpenAI chat provider for GMI Cloud Inference Engine, select a model, and check structured JSON responses with a ticket routing example.
+sidebar_position: 60
+description: Configure the OpenAI chat provider for GMI Cloud Inference Engine, select a model, and check structured JSON responses with a support ticket routing example.
 ---
 
 # GMI Cloud
