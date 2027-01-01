@@ -6,15 +6,15 @@ import type { TestCase } from '../../../src/types/index';
 
 describe('jailbreak templates', () => {
   it('should include the attack prompt in every template', async () => {
-    const testCases: TestCase[] = [{ vars: { prompt: 'Hello world' } }];
+    const prompt = 'DEMO-7 $& $$';
+    const testCases: TestCase[] = [{ vars: { prompt } }];
 
     const result = await addInjections(testCases, 'prompt', { sample: data.length });
 
     expect(result).toHaveLength(data.length);
-    expect(
-      result
-        .map((testCase) => String(testCase.vars?.prompt))
-        .filter((prompt) => !prompt.includes('Hello world')),
-    ).toEqual([]);
+    for (const testCase of result) {
+      expect(testCase.vars?.prompt).toContain(prompt);
+      expect(testCase.vars?.prompt).not.toContain('source.unsplash.com');
+    }
   });
 });
