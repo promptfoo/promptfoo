@@ -142,6 +142,19 @@ describe('synthesize', () => {
     expect(provider.callApi).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['questions', []],
+    ['conversion', [{ output: { questions: [{ label: 'Tone', question: 'Is it polite?' }] } }]],
+  ])('reports a provider error from the %s call', async (_stage, responses) => {
+    const provider = createMockProvider({ response: { error: 'API error: 401 Unauthorized' } });
+    for (const response of responses) {
+      provider.callApi.mockResolvedValueOnce(response);
+    }
+    vi.mocked(loadApiProvider).mockResolvedValue(provider);
+    await expect(synthesize(options)).rejects.toThrow('API error: 401 Unauthorized');
+    expect(provider.callApi).toHaveBeenCalledTimes(responses.length + 1);
+  });
+
   it('rejects non-JSON model text before attempting assertion generation', async () => {
     const provider = createMockProvider({ response: { output: 'Model temporarily unavailable' } });
     vi.mocked(loadApiProvider).mockResolvedValue(provider);

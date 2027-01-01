@@ -1,7 +1,33 @@
+import { STATUS_CODES } from 'node:http';
+
 import logger from '../logger';
 import { PoliciesById, type PolicyObject, RedteamPluginObject } from '../redteam/types';
 import { getPoliciesFromCloud } from '../util/cloud';
+import { isRateLimitOrQuotaMessage } from './fetch/errors';
 import type { SingleBar } from 'cli-progress';
+
+// Providers may append raw response bodies, credentials or prompts to their errors.
+// These messages also reach MCP clients, so report only the stage and a safe diagnostic.
+export function checkGenerationError(
+  { error, metadata }: { error?: string; metadata?: { http?: { status: number } } },
+  action: string,
+): void {
+  if (!error) {
+    return;
+  }
+  const status = metadata?.http?.status ?? Number(/^API error: ([45]\d\d)\b/.exec(error)?.[1]);
+  if (Number.isInteger(status) && status >= 400 && status < 600 && status !== 429) {
+    throw new Error(
+      `Could not ${action}: API error: ${status} ${STATUS_CODES[status] ?? 'Request failed'}`,
+    );
+  }
+  if (status === 429 || isRateLimitOrQuotaMessage(error)) {
+    throw new Error(`Could not ${action}: rate limit or quota exceeded`);
+  }
+  throw new Error(
+    `Could not ${action}: generation request failed. Check your model and credentials.`,
+  );
+}
 
 export async function withGenerationProgress<T>(
   generate: (progressBar?: SingleBar) => Promise<T>,

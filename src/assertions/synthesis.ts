@@ -3,7 +3,7 @@ import cliState from '../cliState';
 import logger from '../logger';
 import { getDefaultProviders } from '../providers/defaults';
 import { loadApiProvider } from '../providers/index';
-import { sampleArray, withGenerationProgress } from '../util/generation';
+import { checkGenerationError, sampleArray, withGenerationProgress } from '../util/generation';
 import invariant from '../util/invariant';
 import { extractJsonObjects } from '../util/json';
 import type { SingleBar } from 'cli-progress';
@@ -455,6 +455,7 @@ async function generateAssertions(
   }
   logger.debug(`Generated questions prompt:\n${newQuestionsPrompt}`);
   const resp = await providerModel.callApi(newQuestionsPrompt);
+  checkGenerationError(resp, 'generate questions');
   logger.debug(`Received questions response:\n${resp.output}`);
   invariant(typeof resp.output !== 'undefined', 'resp.output must be defined');
   const output = typeof resp.output === 'string' ? resp.output : JSON.stringify(resp.output);
@@ -509,6 +510,7 @@ async function generateAssertions(
         },
         vars: {},
       });
+      checkGenerationError(resp, 'convert question');
       const output: string = resp.output;
       if (progressBar) {
         progressBar.increment();
