@@ -13,7 +13,7 @@ The router calls providers (OpenAI, Anthropic, Google, DeepSeek, Moonshot, Zhipu
 
 ## Setup
 
-Create a router key at [aistupidlevel.info/router/keys](https://aistupidlevel.info/router/keys) and set `ASL_ROUTER_KEY` in your shell, or load it from a file with `--env-file`. Add at least one provider key to your account for live model calls.
+Create a router key at [aistupidlevel.info/router/keys](https://aistupidlevel.info/router/keys) and set `ASL_ROUTER_KEY` in your shell, or load it from a file with `--env-file`. For live calls, check your plan and add at least one provider key to your account.
 
 ```yaml
 providers:
@@ -49,7 +49,7 @@ The model ID is a routing mode, or a real model ID to pin one model:
 - `omitDefaults: true` omits Promptfoo's default output limit and temperature. Explicit settings and environment overrides still apply.
 - `max_tokens` sets the output limit for these routing modes. When pinning an OpenAI reasoning model, use `max_completion_tokens` to include reasoning tokens in the limit.
 - `showThinking: false` keeps reasoning text out of the answer used by assertions.
-- Tool calling (`tools`, `tool_choice`) and `response_format` work as with OpenAI. A multi-turn tool loop stays on the model that started it.
+- Tool calling (`tools`, `tool_choice`) and `response_format` work as with OpenAI. The [routing policy](https://aistupidlevel.info/router/docs) and model availability determine whether calls in a tool loop use the same model.
 
 ## Testing without spending
 

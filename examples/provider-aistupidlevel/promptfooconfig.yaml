@@ -38,5 +38,5 @@ tests:
   - vars:
       question: Which is larger, 9.11 or 9.9? Answer with the number only.
     assert:
-      - type: contains
+      - type: equals
         value: '9.9'
