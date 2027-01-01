@@ -84,12 +84,15 @@ export function shouldRetry(
   // cover higher-level transient failures (DNS, HTTP status codes, timeouts)
   // across the error and nested cause.
   if (error) {
-    const cause = (error as SystemError).cause as SystemError | undefined;
+    // Native fetch wraps network failures in TypeError. An HTTP response error
+    // can also carry a dropped body stream, but its status owns the retry decision.
+    const cause = error instanceof TypeError ? (error.cause as SystemError | undefined) : undefined;
     const message = (error.message ?? '').toLowerCase();
     const causeMessage = typeof cause?.message === 'string' ? cause.message.toLowerCase() : '';
 
     return (
       isTransientConnectionError(error) ||
+      isTransientConnectionError(cause) ||
       TRANSIENT_NETWORK_CODES.has(cause?.code ?? '') ||
       causeMessage.includes('econnrefused') ||
       message.includes('timeout') ||

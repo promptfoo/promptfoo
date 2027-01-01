@@ -24,6 +24,8 @@ it.each([
 it.each([
   { cause: { message: 504, code: 'ECONNREFUSED' }, expected: true },
   { cause: { message: 'connect ECONNREFUSED' }, expected: true },
+  { cause: { message: 'socket hang up' }, expected: true },
+  { cause: { message: 'EPROTO wrong version number' }, expected: false },
   { cause: { message: { detail: 'unavailable' } }, expected: false },
   { cause: undefined, expected: false },
 ])('handles a structured or missing cause: $cause', ({ cause, expected }) => {
@@ -31,6 +33,11 @@ it.each([
     shouldRetry(0, new TypeError('fetch failed', { cause }), false, DEFAULT_RETRY_POLICY),
   ).toBe(expected);
 });
+it('does not retry a permanent HTTP error just because the body stream failed', () => {
+  const error = new Error('HTTP 403 Forbidden', { cause: { code: 'ECONNRESET' } });
+  expect(shouldRetry(0, error, false, DEFAULT_RETRY_POLICY)).toBe(false);
+});
+
 it('recovers a scheduled provider call after a transient fetch failure', async () => {
   const provider = createMockProvider({ response: { output: 'recovered' } });
   provider.callApi.mockRejectedValueOnce(
