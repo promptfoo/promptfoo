@@ -9,12 +9,14 @@ import fsPromises from 'fs/promises';
 import path from 'path';
 
 import { storeBlob } from '../../blobs';
+import { isCacheEnabled } from '../../cache';
 import logger from '../../logger';
 import { getMediaStorage, storeMedia } from '../../storage';
 import { getConfigDirectoryPath } from '../../util/config/manage';
 import { toDataUri } from '../../util/dataUrl';
 import { isSecretField, looksLikeSecret, REDACTED, sanitizeUrl } from '../../util/sanitizer';
 import { formatVideoLabel } from '../mediaOutput';
+import { shouldBustProviderCache } from '../shared';
 
 import type { MediaMetadata, MediaStorageRef } from '../../storage/types';
 import type { CallApiContextParams } from '../../types/providers';
@@ -235,6 +237,10 @@ export function isVideoCacheReferenceUrlSafe(reference: string): boolean {
 // =============================================================================
 // Cache Utilities
 // =============================================================================
+
+export function shouldUseVideoCache(context?: CallApiContextParams): boolean {
+  return isCacheEnabled() && !shouldBustProviderCache(context);
+}
 
 /**
  * Get the file path for a cache mapping file.

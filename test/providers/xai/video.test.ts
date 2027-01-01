@@ -375,6 +375,16 @@ async function seedMapping(name: string) {
 }
 
 describe('persistent video cache', () => {
+  it('honors bustCache over debug without replacing the cached video', async () => {
+    const video = provider(legacy, { cacheNamespace });
+    const context = { prompt: { raw: prompt, label: prompt }, vars: {}, debug: true };
+    expect(await clip(await video.callApi(prompt))).toBe('clip-1');
+    expect(await clip(await video.callApi(prompt, context))).toBe('clip-2');
+    const replay = await video.callApi(prompt, { ...context, bustCache: false });
+    expect(replay.cached).toBe(true);
+    expect(await clip(replay)).toBe('clip-1');
+  });
+
   it.each([legacy, v15])(
     'isolates %s by account and endpoint across key rotation',
     async (model) => {

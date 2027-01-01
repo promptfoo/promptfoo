@@ -14,6 +14,7 @@ import {
   formatVideoOutput,
   generateVideoCacheKey,
   isVideoCacheReferenceUrlSafe,
+  shouldUseVideoCache,
   storeCacheMapping,
 } from '../video';
 import { OpenAiGenericProvider } from '.';
@@ -576,6 +577,7 @@ export class OpenAiVideoProvider extends OpenAiGenericProvider {
       );
     // Remixes must neither read nor replace the mapping for an ordinary generation.
     const canCacheVideo =
+      shouldUseVideoCache(context) &&
       !hasSensitiveOpenAiCacheString(prompt) &&
       !hasSensitiveHeaderValue &&
       !hasSensitiveUrlPath &&
