@@ -26,6 +26,7 @@ providers:
       headers:
         OpenAI-Organization: ''
       omitDefaults: true
+      showThinking: false
       max_tokens: 1024
       passthrough:
         weflayr:
