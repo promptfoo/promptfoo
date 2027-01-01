@@ -123,8 +123,7 @@ providers:
 | [Simulated User](./simulated-user.md)                   | Custom - Conversation simulator                                  | `promptfoo:simulated-user`                                                                                            |
 | [WatsonX](./watsonx.md)                                 | IBM's WatsonX                                                    | `watsonx:chat:ibm/granite-4-h-small`                                                                                  |
 | [X.AI](./xai.md)                                        | X.AI's models (text, image, video, voice)                        | `xai:grok-4.7-latest`, `xai:image:grok-imagine-image-2.0`, `xai:video:grok-imagine-video`, `xai:voice:grok-voice-3.0` |
-
-Y-API uses the [OpenAI-compatible chat configuration](./yapi.md).
+| [Y-API](./yapi.md)                                      | OpenAI-compatible chat gateway                                   | `openai:chat:<model-id>` with `apiBaseUrl`                                                                            |
 
 ## Provider Syntax
 

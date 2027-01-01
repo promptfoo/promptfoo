@@ -24,6 +24,7 @@ providers:
       headers:
         OpenAI-Organization: ''
       showThinking: false
+      omitDefaults: true
       max_tokens: 1024
 
 tests:
@@ -50,4 +51,4 @@ config:
 
 ## Service limits
 
-The [public OpenAPI description](https://y-api.bestvirtualgoods.com/openapi.json) documents text-only model input. Catalog models ignore image parts. Check the gateway key on HTTP 401 and the account balance on HTTP 403.
+The [public OpenAPI description](https://y-api.bestvirtualgoods.com/openapi.json) documents text-only model input. Catalog models ignore image parts. Check the gateway key on HTTP 401 and the key quota and account balance on HTTP 403.

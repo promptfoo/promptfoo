@@ -7,29 +7,18 @@ prompts:
 
 providers:
   - id: openai:chat:deepseek/deepseek-v4-pro
-    config:
+    config: &yapi
       apiBaseUrl: https://api.y-api.bestvirtualgoods.com/v1
       apiKeyEnvar: Y_API_API_KEY
       headers:
         OpenAI-Organization: ''
+      omitDefaults: true
       max_tokens: 1024
       showThinking: false
   - id: openai:chat:qwen/qwen3.8-flash
-    config:
-      apiBaseUrl: https://api.y-api.bestvirtualgoods.com/v1
-      apiKeyEnvar: Y_API_API_KEY
-      headers:
-        OpenAI-Organization: ''
-      max_tokens: 1024
-      showThinking: false
+    config: *yapi
   - id: openai:chat:anthropic/claude-sonnet-5
-    config:
-      apiBaseUrl: https://api.y-api.bestvirtualgoods.com/v1
-      apiKeyEnvar: Y_API_API_KEY
-      headers:
-        OpenAI-Organization: ''
-      max_tokens: 1024
-      showThinking: false
+    config: *yapi
 
 tests:
   - vars:
