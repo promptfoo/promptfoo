@@ -117,7 +117,7 @@ export class MCPProvider implements ApiProvider {
             toolCallData.arguments,
             toolCallData.params,
             toolCallData.parameters,
-          ].find((value) => value !== undefined),
+          ].find((value) => value !== undefined && !(typeof value === 'string' && !value.trim())),
         );
       } catch {
         return {

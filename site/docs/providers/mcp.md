@@ -400,7 +400,7 @@ The MCP provider expects prompts to be formatted as JSON tool calls. The expecte
 }
 ```
 
-`args`, `arguments`, `params`, and `parameters` are accepted. Argument values may be an object or a JSON object string, including OpenAI-style stringified `arguments`. Invalid JSON and non-object JSON strings return an error before the tool runs.
+`args`, `arguments`, `params`, and `parameters` are accepted in that order. Blank strings are skipped when choosing an argument field. Argument values may be an object or a JSON object string, including OpenAI-style stringified `arguments`. Invalid JSON and non-object JSON strings return an error before the tool runs.
 
 ### Example Test Case
 

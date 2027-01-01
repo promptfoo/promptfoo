@@ -349,6 +349,27 @@ describe('MCPProvider', () => {
     },
   );
 
+  it.each([
+    { args: '', expected: 'requested' },
+    { args: '  ', expected: 'requested' },
+    { args: undefined, expected: 'requested' },
+    { args: { id: 'first' }, expected: 'first' },
+  ])('uses the first nonblank alias when args is $args', async ({ args, expected }) => {
+    const provider = createProvider({ defaultArgs: { id: 'default' } });
+    await provider.callApi(
+      JSON.stringify({ tool: 'lookup', args, arguments: { id: 'requested' } }),
+    );
+    expect(lookup.mock.calls[0][0]).toEqual({ id: expected });
+  });
+
+  it('does not skip malformed arguments for a later alias', async () => {
+    const result = await createProvider().callApi(
+      JSON.stringify({ tool: 'lookup', args: null, params: { id: 'other' } }),
+    );
+    expect(result.error).toContain('tool arguments');
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
   it.each(['args', 'arguments', 'params', 'parameters'])(
     'does not dispatch an explicit null %s with default arguments',
     async (key) => {
