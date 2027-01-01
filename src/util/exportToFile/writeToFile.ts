@@ -1,8 +1,11 @@
 import { createWriteStream, type WriteStream } from 'fs';
 
+import { prepareJsonlOutputPath } from './resolveJsonlOutputPath';
+
 export class JsonlFileWriter {
   private readonly flags: 'a' | 'w';
-  private writeStream: WriteStream | undefined;
+  private writeStream?: WriteStream;
+  private opening?: Promise<WriteStream>;
   // The first async stream error (e.g. an fd failure that surfaces between writes). Captured
   // by a persistent listener so it can be re-thrown from the next write()/close() instead of
   // escaping as an unhandled 'error' event that would crash the process.
@@ -18,13 +21,20 @@ export class JsonlFileWriter {
     this.flags = append ? 'a' : 'w';
   }
 
-  // Attach the output path to a stream error so callers (e.g. the evaluator aggregating
-  // writer failures) can attribute it to a specific file. Shared by write() and close() so
-  // both rejection paths report the path consistently; the original error is kept as `cause`.
-  private wrapStreamError(action: 'write' | 'close', error: Error): Error {
-    return new Error(`Failed to ${action} JSONL output ${this.filePath}: ${error.message}`, {
-      cause: error,
+  // The evaluator can report failures from multiple output files together.
+  private wrapStreamError(action: 'write' | 'close', cause: unknown): Error {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    return new Error(`Failed to ${action} JSONL output ${this.filePath}: ${message}`, { cause });
+  }
+
+  private async openStream(): Promise<WriteStream> {
+    await prepareJsonlOutputPath(this.filePath);
+    const stream = createWriteStream(this.filePath, { flags: this.flags });
+    // Capture errors between writes, including late errors after close.
+    stream.on('error', (error: Error) => {
+      this.streamError ??= error;
     });
+    return stream;
   }
 
   async write(data: unknown): Promise<void> {
@@ -33,18 +43,13 @@ export class JsonlFileWriter {
     }
     const jsonLine = JSON.stringify(data) + '\n';
 
+    // Concurrent first writes and close share one open, in invocation order.
     if (!this.writeStream) {
-      const stream = createWriteStream(this.filePath, { flags: this.flags });
-      // Keep a persistent listener for the stream's lifetime so an error emitted while no
-      // write is in flight is recorded rather than thrown. write()/close() surface it as a
-      // rejected promise with the output path. The listener also stays attached after
-      // close() settles so a stray late error is absorbed instead of crashing the process.
-      stream.on('error', (error: Error) => {
-        if (!this.streamError) {
-          this.streamError = error;
-        }
+      this.opening ??= this.openStream().catch((error) => {
+        this.opening = undefined;
+        throw this.wrapStreamError('write', error);
       });
-      this.writeStream = stream;
+      this.writeStream = await this.opening;
     }
     const stream = this.writeStream;
 
@@ -60,7 +65,7 @@ export class JsonlFileWriter {
   }
 
   async close(): Promise<void> {
-    const stream = this.writeStream;
+    const stream = this.writeStream ?? (await this.opening);
     if (!stream) {
       // Nothing was ever written, so no stream was opened and the destination is untouched.
       return;

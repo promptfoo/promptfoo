@@ -26,6 +26,7 @@ import {
   ResultFailureReason,
 } from '../types';
 import { streamEvalCsv } from './eval/evalTableUtils';
+import { prepareJsonlRewrite } from './exportToFile/resolveJsonlOutputPath';
 import invariant from './invariant';
 import { writeJunitXmlOutput } from './junit';
 import {
@@ -72,31 +73,8 @@ function isPermissionDeniedError(error: unknown): boolean {
   );
 }
 
-async function resolveJsonlOutputPath(outputPath: string): Promise<string> {
-  try {
-    const stats = await fsPromises.lstat(outputPath);
-    if (!stats.isSymbolicLink()) {
-      return outputPath;
-    }
-
-    try {
-      return await fsPromises.realpath(outputPath);
-    } catch (error) {
-      if (isFileNotFoundError(error)) {
-        return path.resolve(path.dirname(outputPath), await fsPromises.readlink(outputPath));
-      }
-      throw error;
-    }
-  } catch (error) {
-    if (isFileNotFoundError(error)) {
-      return outputPath;
-    }
-    throw error;
-  }
-}
-
 async function appendJsonlResultBatch(
-  outputPath: string,
+  outputPath: string | fsPromises.FileHandle,
   results: EvaluateResult[],
   stripFlags: ReturnType<typeof getStripFlags>,
 ) {
@@ -143,6 +121,12 @@ async function readStreamedJsonlResults(outputPath: string): Promise<EvaluateRes
   return results;
 }
 
+// stat works through a relative alias even when an ancestor blocks realpath.
+async function jsonlStreamKey(file: string) {
+  const stat = await fsPromises.stat(file, { bigint: true }).catch(() => undefined);
+  return stat ? `${stat.dev}:${stat.ino}` : path.resolve(file);
+}
+
 // Merge the original streams and confirmed database writes by test and prompt.
 // Unsaved replacements and their final grading supersede stale database rows.
 async function collectJsonlResultsAfterPersistenceFailure(streams: string[], evalRecord: Eval) {
@@ -152,15 +136,13 @@ async function collectJsonlResultsAfterPersistenceFailure(streams: string[], eva
 
   const unreadable = new Map<string, unknown>();
   for (const stream of streams) {
-    let target = stream;
     try {
-      target = await resolveJsonlOutputPath(stream);
-      for (const result of await readStreamedJsonlResults(target)) {
+      for (const result of await readStreamedJsonlResults(stream)) {
         put(result);
       }
     } catch (error) {
-      // Never replace a stream whose rows could not be recovered.
-      unreadable.set(path.resolve(target), error);
+      // Preserve the requested name even if stat also fails during the read.
+      unreadable.set(stream, error);
     }
   }
   for await (const batchResults of evalRecord.fetchResultsBatched()) {
@@ -173,6 +155,10 @@ async function collectJsonlResultsAfterPersistenceFailure(streams: string[], eva
   }
   for (const result of evalRecord.getFinalJsonlResults()) {
     put(result);
+  }
+  // Access can change during database recovery. Protect aliases too.
+  for (const [stream, error] of [...unreadable]) {
+    unreadable.set(await jsonlStreamKey(stream), error);
   }
   return { rows: Array.from(finalResults.values()), unreadable };
 }
@@ -189,7 +175,7 @@ async function getExistingFileMode(outputPath: string): Promise<number | undefin
 }
 
 async function appendJsonlResults(
-  outputPath: string,
+  outputPath: string | fsPromises.FileHandle,
   evalRecord: Eval,
   recoveredResults?: EvaluateResult[],
 ): Promise<void> {
@@ -209,10 +195,10 @@ async function appendJsonlResults(
 }
 
 async function rewriteJsonlWithExternalBackup(
-  outputPath: string,
+  outputPath: string | Buffer,
   outputMode: number | undefined,
   evalRecord: Eval,
-  preparedReplacementPath?: string,
+  preparedReplacementPath?: string | Buffer,
   recoveredResults?: EvaluateResult[],
 ): Promise<void> {
   const tempDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'promptfoo-jsonl-'));
@@ -277,7 +263,92 @@ async function rewriteJsonlWithExternalBackup(
   }
 }
 
-async function removeTemporaryJsonlOutput(tempOutputPath: string): Promise<void> {
+async function writeJsonlOutput(
+  outputPath: string,
+  evalRecord: Eval,
+  recovery?: Awaited<ReturnType<typeof collectJsonlResultsAfterPersistenceFailure>>,
+) {
+  const { jsonlOutputPath, tempOutputPath } = await prepareJsonlRewrite(
+    outputPath,
+    `.promptfoo-${randomUUID()}.tmp`,
+  );
+  // Probe the original spelling so the OS enforces its full symlink limit.
+  const outputMode = await getExistingFileMode(outputPath);
+  if (evalRecord.resultPersistenceFailed) {
+    recovery ??= await collectJsonlResultsAfterPersistenceFailure([outputPath], evalRecord);
+    if (recovery.unreadable.size) {
+      for (const key of [outputPath, await jsonlStreamKey(outputPath)]) {
+        if (recovery.unreadable.has(key)) {
+          throw recovery.unreadable.get(key);
+        }
+      }
+    }
+  }
+  const recoveredResults = recovery?.rows;
+  let temp: fsPromises.FileHandle;
+  try {
+    temp = await fsPromises.open(tempOutputPath, 'ax', outputMode);
+  } catch (error) {
+    if (!isPermissionDeniedError(error)) {
+      throw error;
+    }
+    logger.warn(
+      '[Output] Falling back to JSONL rewrite with external backup because the output directory is not writable',
+    );
+    return rewriteJsonlWithExternalBackup(
+      jsonlOutputPath,
+      outputMode,
+      evalRecord,
+      undefined,
+      recoveredResults,
+    );
+  }
+
+  // Keep all batches on the original handle, including when the directory
+  // is reachable only through an alias that can change during export.
+  let owned = true;
+  try {
+    try {
+      await appendJsonlResults(temp, evalRecord, recoveredResults);
+      if (outputMode !== undefined) {
+        await temp.chmod(outputMode);
+      }
+      const opened = await temp.stat({ bigint: true });
+      const current = await fsPromises.lstat(tempOutputPath, { bigint: true });
+      owned = opened.dev === current.dev && opened.ino === current.ino;
+      if (!owned) {
+        throw new Error('JSONL temporary file changed during export');
+      }
+    } finally {
+      await temp.close();
+    }
+    try {
+      await fsPromises.rename(tempOutputPath, jsonlOutputPath);
+    } catch (error) {
+      if (isPermissionDeniedError(error)) {
+        logger.warn(
+          '[Output] Falling back to JSONL rewrite with external backup because replacing the output file is not permitted',
+        );
+        await rewriteJsonlWithExternalBackup(
+          jsonlOutputPath,
+          outputMode,
+          evalRecord,
+          tempOutputPath,
+        );
+        await removeTemporaryJsonlOutput(tempOutputPath);
+        return;
+      }
+      throw error;
+    }
+  } catch (error) {
+    if (owned) {
+      await removeTemporaryJsonlOutput(tempOutputPath);
+    }
+    throw error;
+  }
+}
+
+async function removeTemporaryJsonlOutput(tempOutputPath: string | Buffer): Promise<void> {
   await fsPromises.rm(tempOutputPath, { force: true }).catch((error) => {
     logger.warn('[Output] Failed to remove temporary JSONL output', {
       error,
@@ -580,9 +651,10 @@ async function writeReport(
     `Unsupported output file format ${path.extname(outputPath).slice(1).toLowerCase()}. Please use one of: ${SUPPORTED_OUTPUT_FILE_FORMATS.join(', ')}.`,
   );
 
-  // Ensure the directory exists (mkdir with recursive is idempotent)
-  const outputDir = path.dirname(outputPath);
-  await fsPromises.mkdir(outputDir, { recursive: true });
+  if (outputExtension === 'jsonl') {
+    return writeJsonlOutput(outputPath, evalRecord, recovery);
+  }
+  await fsPromises.mkdir(path.dirname(outputPath), { recursive: true });
 
   if (outputExtension === 'junit.xml') {
     await writeJunitXmlOutput(outputPath, evalRecord);
@@ -663,72 +735,6 @@ async function writeReport(
       },
     });
     await fsPromises.writeFile(outputPath, htmlOutput);
-  } else if (outputExtension === 'jsonl') {
-    const jsonlOutputPath = await resolveJsonlOutputPath(outputPath);
-    if (jsonlOutputPath !== outputPath) {
-      // For a symlink, the mkdir above only ensured the link's own directory. Ensure the
-      // resolved target's directory exists too, so the sibling temp-file rewrite can land
-      // next to it (a symlink may point at a target in a not-yet-created directory).
-      await fsPromises.mkdir(path.dirname(jsonlOutputPath), { recursive: true });
-    }
-    const outputMode = await getExistingFileMode(jsonlOutputPath);
-    if (evalRecord.resultPersistenceFailed) {
-      recovery ??= await collectJsonlResultsAfterPersistenceFailure([jsonlOutputPath], evalRecord);
-      const target = path.resolve(jsonlOutputPath);
-      if (recovery.unreadable.has(target)) {
-        throw recovery.unreadable.get(target);
-      }
-    }
-    const recoveredResults = recovery?.rows;
-    const tempOutputPath = path.join(
-      path.dirname(jsonlOutputPath),
-      `.promptfoo-${randomUUID()}.tmp`,
-    );
-    try {
-      try {
-        await fsPromises.writeFile(tempOutputPath, '');
-      } catch (error) {
-        if (isPermissionDeniedError(error)) {
-          logger.warn(
-            '[Output] Falling back to JSONL rewrite with external backup because the output directory is not writable',
-          );
-          await rewriteJsonlWithExternalBackup(
-            jsonlOutputPath,
-            outputMode,
-            evalRecord,
-            undefined,
-            recoveredResults,
-          );
-          return;
-        }
-        throw error;
-      }
-      await appendJsonlResults(tempOutputPath, evalRecord, recoveredResults);
-      if (outputMode !== undefined) {
-        await fsPromises.chmod(tempOutputPath, outputMode);
-      }
-      try {
-        await fsPromises.rename(tempOutputPath, jsonlOutputPath);
-      } catch (error) {
-        if (isPermissionDeniedError(error)) {
-          logger.warn(
-            '[Output] Falling back to JSONL rewrite with external backup because replacing the output file is not permitted',
-          );
-          await rewriteJsonlWithExternalBackup(
-            jsonlOutputPath,
-            outputMode,
-            evalRecord,
-            tempOutputPath,
-          );
-          await removeTemporaryJsonlOutput(tempOutputPath);
-          return;
-        }
-        throw error;
-      }
-    } catch (error) {
-      await removeTemporaryJsonlOutput(tempOutputPath);
-      throw error;
-    }
   } else if (outputExtension === 'xml') {
     const stripFlags = getStripFlags(evalRecord.config.env);
     const summary = await createOutputSummary(evalRecord, stripFlags);
