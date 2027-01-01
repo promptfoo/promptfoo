@@ -228,7 +228,8 @@ it.each<[string, string | number | object]>([
   ['_index', 1],
   ['sessionId', 2],
   ['_meta', { tag: 'safe' }],
-])('allows dynamic prompt config with an ordinary %s', async (key, value) => {
+  ['payload', { inputVars: { text: '{{ name }}' }, __promptfoo: { literalVars: ['text'] } }],
+])('allows dynamic prompt config beside unused %s', async (key, value) => {
   const record = await evaluateSuite({
     providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
     prompts: [
@@ -408,5 +409,40 @@ it('excludes conversation contents from the sources authorized on later renders'
     const prompt = { raw: '{{ history.summary }}', label: 'echo' };
     vars.history.summary = vars.history._conversation[0].file;
     expect(await renderPrompt(prompt, vars)).toBe(file);
+  });
+});
+
+it('checks a hook that moves a file from nested history into an ordinary field', async () => {
+  const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
+  const history = { _conversation: [{ file }], summary: 'summary' };
+  vi.spyOn(esm, 'importModule').mockResolvedValue({
+    beforeEach: ({ test }: { test: { vars: { history: typeof history } } }) => {
+      const value = test.vars.history;
+      value.summary = value._conversation[0].file;
+      return { test };
+    },
+  });
+  const record = await evaluateSuite({
+    providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+    prompts: [{ raw: '{{ history.summary }}', label: 'echo' }],
+    extensions: ['file://history.js:beforeEach'],
+    tests: [{ vars: { history } }],
+  });
+  expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(file);
+});
+
+it('keeps prompt output literal when a function reads nested generated data', async () => {
+  const payload = { inputVars: { text: '{{ name }}' }, __promptfoo: { literalVars: ['text'] } };
+  const vars = { payload, name: 'Ada' };
+  await withVariableSources({ vars }, [], async () => {
+    const output = await renderPrompt(
+      {
+        raw: 'source',
+        label: 'echo',
+        function: async ({ vars }) => (vars.payload as typeof payload).inputVars.text,
+      },
+      vars,
+    );
+    expect(output).toBe('{{ name }}');
   });
 });
