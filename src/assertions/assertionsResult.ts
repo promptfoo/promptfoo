@@ -4091,7 +4091,12 @@ function snapshotPromotedSelections(
       // not from the copy.
       const canonicalOwner = canonicalWithSaved(node, identityResolve, savedCopyOriginals);
       if (current && current !== virtualRoot) {
-        const ownerAssertionKey = occurrenceAssertionKey(node, inheritedContext);
+        // Owner plus child context: the same promoted owner
+        // retained bare and under a wrapper has one own key
+        // but its children inherit different contexts, and
+        // keying on the own assertion alone dropped the
+        // second snapshot.
+        const ownerAssertionKey = occurrenceStateKey(node, inheritedContext);
         let ownerSelections = selections.get(canonicalOwner);
         if (!ownerSelections) {
           ownerSelections = [];
@@ -4376,7 +4381,7 @@ function refreshPromotedSelections(
       canonicalWithSaved(node, resolveIdentity, savedCopyOriginals),
     );
     const matchedSelection = ownerSelections?.find(
-      (entry) => entry.ownerAssertionKey === occurrenceAssertionKey(node, inheritedContext),
+      (entry) => entry.ownerAssertionKey === occurrenceStateKey(node, inheritedContext),
     );
     const selection = matchedSelection ?? ownerSelections?.[0];
     if (selection) {
@@ -12923,7 +12928,7 @@ export class AssertionsResult {
         );
         const rootPromotedSelection =
           rootPromotedSelections?.find(
-            (entry) => entry.ownerAssertionKey === occurrenceAssertionKey(scoringResult, undefined),
+            (entry) => entry.ownerAssertionKey === occurrenceStateKey(scoringResult, undefined),
           ) ?? rootPromotedSelections?.[0];
         const rootPromotedRefreshed =
           rootPromotedSelection !== undefined &&
@@ -13152,6 +13157,103 @@ export class AssertionsResult {
         receivedSnapshot,
         flattenedCopyOrigins,
       );
+      // An external promoted path recorded against a previous
+      // holder can detach from that holder when only the
+      // embedded aggregate is passed to a new aggregation:
+      // the path then resolves in the new flattened list to
+      // a recorded copy (the independent twin flattening
+      // emitted), and calibration would suppress the
+      // surviving promoted verdict against the wrong
+      // execution. A recorded copy is never the surviving
+      // selected occurrence, so clear such a promotion
+      // before retaining the new list.
+      {
+        const rootCopyIndexes = new Set(copyEntryIndexes);
+        const walkStack: {
+          node: GradingResult;
+          path: string;
+          parentList: GradingResult[];
+          index: number;
+          ancestors: { node: GradingResult; path: string }[];
+        }[] = [];
+        for (let index = flattenedComponentResults.length - 1; index >= 0; index--) {
+          walkStack.push({
+            node: flattenedComponentResults[index],
+            path: `${index}`,
+            parentList: flattenedComponentResults,
+            index,
+            ancestors: [],
+          });
+        }
+        const seenWalk = new Set<GradingResult>();
+        while (walkStack.length > 0) {
+          const frame = walkStack.pop()!;
+          const { node, path, parentList, index, ancestors } = frame;
+          if (!node || typeof node !== 'object' || seenWalk.has(node)) {
+            continue;
+          }
+          seenWalk.add(node);
+          const promotedPath = node.metadata?.promotedComponentPath;
+          if (
+            node.metadata?.promotedComponentResult === true &&
+            Array.isArray(promotedPath) &&
+            promotedPath[0] === -1
+          ) {
+            let holderPath = path;
+            let holder: GradingResult | undefined = node;
+            let segmentIndex = 0;
+            const climb = [...ancestors];
+            while (segmentIndex < promotedPath.length && promotedPath[segmentIndex] === -1) {
+              const ancestor = climb.pop();
+              holder = ancestor?.node;
+              holderPath = ancestor?.path ?? '';
+              segmentIndex++;
+            }
+            let list: GradingResult[] | undefined =
+              segmentIndex > 0 && holder === undefined
+                ? flattenedComponentResults
+                : holder && Array.isArray(holder.componentResults)
+                  ? holder.componentResults
+                  : undefined;
+            let listPath = holder === undefined ? '' : holderPath;
+            let terminalIsRecordedCopy = false;
+            let resolved = list !== undefined;
+            for (; resolved && segmentIndex < promotedPath.length; segmentIndex++) {
+              const segment = promotedPath[segmentIndex];
+              if (!Number.isInteger(segment) || segment < 0 || !list?.[segment]) {
+                resolved = false;
+                break;
+              }
+              if (segmentIndex === promotedPath.length - 1) {
+                terminalIsRecordedCopy =
+                  listPath === ''
+                    ? rootCopyIndexes.has(segment)
+                    : (nestedCopyEntries[listPath] ?? []).includes(segment);
+              }
+              const entry = list[segment];
+              listPath = listPath ? `${listPath}.${segment}` : `${segment}`;
+              list = Array.isArray(entry.componentResults) ? entry.componentResults : undefined;
+            }
+            if (resolved && terminalIsRecordedCopy) {
+              const metadata = { ...node.metadata };
+              delete metadata.promotedComponentResult;
+              delete metadata.promotedComponentPath;
+              parentList[index] = { ...node, metadata };
+            }
+          }
+          if (Array.isArray(node.componentResults)) {
+            for (let childIndex = node.componentResults.length - 1; childIndex >= 0; childIndex--) {
+              walkStack.push({
+                node: node.componentResults[childIndex],
+                path: `${path}.${childIndex}`,
+                parentList: node.componentResults,
+                index: childIndex,
+                ancestors: [...ancestors, { node, path }],
+              });
+            }
+          }
+        }
+      }
       if (copyEntryIndexes.length > 0 || Object.keys(nestedCopyEntries).length > 0) {
         const copyProvenance = recordedCopyProvenance(
           flattenedComponentResults,

@@ -15578,5 +15578,112 @@ describe('calculateGraderCalibration', () => {
         }
       }
     });
+
+    it('5115573160 requires a classifier context before suppressing a promoted root', async () => {
+      // Promoting an unannotated distribution leaf from a
+      // javascript-annotated group as classifier: cat read
+      // one at 0: the fallback treated the leaf's inherited
+      // javascript assertion as proof it was already counted,
+      // although the summary traversal ignores it. Only a
+      // classifier context suppresses the root; labelled root
+      // plus incorrect sibling read two at 1 / 2.
+      const leaf: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'leaf',
+        metadata: { classification: { cat: 0.8, dog: 0.2 } },
+      };
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'js group',
+        assertion: { type: 'javascript', value: 'true' },
+        componentResults: [leaf],
+      };
+      const result = await aggregate([group, classifier('dog')], async () => ({
+        ...leaf,
+        assertion: { type: 'classifier', value: 'cat' },
+      }));
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('5115573163 includes child context in promoted-selection keys', async () => {
+      // A promoted aggregate retained bare and inside a
+      // classifier: dog wrapper through a no-op outer scorer
+      // read five at 2 / 5 instead of four at 1 / 4: both
+      // occurrences shared one owner assertion key although
+      // their children inherit different contexts, so the
+      // second snapshot was dropped. Selection keys now
+      // carry owner plus child context.
+      const leaf: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'leaf',
+        metadata: { classification: { cat: 0.8, dog: 0.2 } },
+      };
+      const promoted = await aggregate([leaf, classifier('dog')], async (_scores, context) => ({
+        ...context!.componentResults![0],
+        assertion: { type: 'classifier', value: 'cat' },
+      }));
+      const wrap: GradingResult = {
+        pass: false,
+        score: 0,
+        reason: 'dog wrap',
+        assertion: { type: 'classifier', value: 'dog' },
+        componentResults: [promoted],
+      };
+      const outer = await aggregate([promoted, wrap], async (_scores, context) => ({
+        pass: true,
+        score: 1,
+        reason: 'noop',
+        componentResults: context!.componentResults,
+      }));
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(4);
+        expect(summary!.accuracy).toBeCloseTo(1 / 4);
+      }
+    });
+
+    it('5115573165 invalidates external promoted paths before reparenting their owner', async () => {
+      // An aggregate selecting the first of two identical
+      // correct classifiers acquires promotedComponentPath
+      // [-1, 1] when an outer scorer removes the selected
+      // child but retains its emitted copy. Passing only
+      // that embedded aggregate, with an incorrect sibling,
+      // to a subsequent aggregation read two at 1 / 2
+      // instead of three at 2 / 3: the external path
+      // resolved to the independent twin's flattened copy
+      // and suppressed the surviving verdict against the
+      // wrong execution. Such a promotion is cleared before
+      // the new list is retained.
+      const inner = await aggregate(
+        [classifier('cat'), classifier('cat')],
+        async (_scores, context) => context!.componentResults![0],
+      );
+      const outer = await aggregate([inner], async (_scores, context) => {
+        const received = context!.componentResults!;
+        const embedded = {
+          ...received[0],
+          componentResults: [received[0].componentResults![1]],
+        };
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [embedded, received[1]],
+        };
+      });
+      const detached = await aggregate([outer.componentResults![0], classifier('dog')]);
+      for (const candidate of [detached, JSON.parse(JSON.stringify(detached))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+    });
   });
 });

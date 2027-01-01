@@ -866,7 +866,8 @@ export class GraderCalibrationCalculator {
           return true;
         }
         // An unannotated selected leaf scored under an
-        // inherited assertion in the traversal is still the
+        // inherited classifier assertion in the traversal is
+        // still the
         // occurrence the promoted root duplicates, even when
         // that inherited assertion differs from the root's:
         // the leaf already counts there, so the root must not
@@ -875,7 +876,7 @@ export class GraderCalibrationCalculator {
         // surviving occurrence.
         return (
           !current.assertion &&
-          pathContext?.assertion !== undefined &&
+          pathContext?.assertion?.type === 'classifier' &&
           calibrationKey(current, context) === rootKey
         );
       }
@@ -929,7 +930,7 @@ export class GraderCalibrationCalculator {
       if (
         calibrationKey(component, componentContext) === rootKey ||
         (!component.assertion &&
-          componentContext?.assertion !== undefined &&
+          componentContext?.assertion?.type === 'classifier' &&
           calibrationKey(component, context) === rootKey)
       ) {
         return true;
