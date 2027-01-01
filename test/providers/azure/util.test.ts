@@ -45,6 +45,8 @@ describe('calculateAzureCost', () => {
     ['claude-mythos-preview', 25, 125, 2.5],
     ['claude-opus-4-6-20260205', 5, 25, 0.5],
     ['claude-opus-4-7', 5, 25],
+    ['claude-opus-5-6', 4, 20, 0.2],
+    ['claude-sonnet-5-6', 2, 10, 0.1],
     ['claude-opus-5-5', 4, 20, 0.2],
     ['claude-sonnet-5', 2, 10, 0.2],
     ['claude-sonnet-5-5', 2, 10],

@@ -33,13 +33,6 @@ providers:
       region: us-east-1
       maxTokens: 1024
 
-  # Llama with system prompts
-  - id: bedrock:converse:us.meta.llama3-3-70b-instruct-v1:0
-    label: Llama 3.3 70B
-    config:
-      region: us-west-2
-      maxTokens: 1024
-
 tests:
   # Haiku test
   - vars:
