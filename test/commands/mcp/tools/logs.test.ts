@@ -1,292 +1,98 @@
-const { createLoggerModule } = await vi.hoisted(async () => import('../../../factories/logger'));
+import { utimesSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../../../util/utils';
+import { mcpSession } from '../session';
 
-// Mock dependencies before importing
-vi.mock('../../../../src/logger', () => createLoggerModule());
-
-const mockReadLastLines = vi.fn();
-const mockReadFirstLines = vi.fn();
-
-vi.mock('../../../../src/util/logs', () => ({
-  getLogDirectory: vi.fn().mockReturnValue('/mock/logs'),
-  getLogFiles: vi.fn(),
-  formatFileSize: vi.fn((bytes: number) => {
-    if (bytes === 0) {
-      return '0 B';
-    }
-    const units = ['B', 'KB', 'MB', 'GB'];
-    const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-    return `${(bytes / Math.pow(1024, i)).toFixed(i > 0 ? 1 : 0)} ${units[i]}`;
-  }),
-  readLastLines: (...args: unknown[]) => mockReadLastLines(...args),
-  readFirstLines: (...args: unknown[]) => mockReadFirstLines(...args),
-}));
-
-vi.mock('fs/promises', () => ({
-  default: {
-    stat: vi.fn(),
-  },
-}));
-
-// Import mocked modules
-import fs from 'fs/promises';
-
-import { getLogFiles } from '../../../../src/util/logs';
-
-// Capture a fresh registration after each test configures its mocks.
-async function captureLogTool(name: 'registerListLogsTool' | 'registerReadLogsTool') {
-  const tools = await import('../../../../src/commands/mcp/tools/logs');
-  const mockServer = { tool: vi.fn() };
-  tools[name](mockServer as any);
-  expect(mockServer.tool).toHaveBeenCalledOnce();
-  return { handler: mockServer.tool.mock.calls[0][2], mockServer };
-}
-
-describe('logs MCP tools', () => {
+const debug = 'promptfoo-debug-recent.log';
+const error = 'promptfoo-error-older.log';
+describe('MCP log tools', () => {
+  const session = mcpSession();
+  let dir: string;
   beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
-
-  describe('list_logs tool', () => {
-    it('should list log files with pagination', async () => {
-      const mockLogFiles = [
-        {
-          name: 'promptfoo-debug-2024-01-15_10-30-00.log',
-          path: '/mock/logs/promptfoo-debug-2024-01-15_10-30-00.log',
-          type: 'debug' as const,
-          size: 1024,
-          mtime: new Date('2024-01-15T10:30:00Z'),
-        },
-        {
-          name: 'promptfoo-error-2024-01-15_10-30-00.log',
-          path: '/mock/logs/promptfoo-error-2024-01-15_10-30-00.log',
-          type: 'error' as const,
-          size: 512,
-          mtime: new Date('2024-01-15T10:30:00Z'),
-        },
-      ];
-
-      vi.mocked(getLogFiles).mockResolvedValue(mockLogFiles);
-
-      // Import tool after mocks are set up
-      // Create a mock server to capture the registered tool
-      const { handler, mockServer } = await captureLogTool('registerListLogsTool');
-
-      expect(mockServer.tool).toHaveBeenCalledWith(
-        'list_logs',
-        expect.any(Object),
-        expect.any(Function),
-      );
-
-      // Execute the handler
-      const result = await handler({ type: 'all', page: 1, pageSize: 20 });
-
-      expect(result.isError).toBe(false);
-      const response = JSON.parse(result.content[0].text);
-      expect(response.success).toBe(true);
-      expect(response.data.logs).toHaveLength(2);
-      expect(response.data.summary.totalFiles).toBe(2);
-      expect(response.data.summary.debugFiles).toBe(1);
-      expect(response.data.summary.errorFiles).toBe(1);
-    });
-
-    it('should return empty result when no log files exist', async () => {
-      vi.mocked(getLogFiles).mockResolvedValue([]);
-
-      const { handler } = await captureLogTool('registerListLogsTool');
-
-      const result = await handler({ type: 'all' });
-
-      expect(result.isError).toBe(false);
-      const response = JSON.parse(result.content[0].text);
-      expect(response.success).toBe(true);
-      expect(response.data.logs).toHaveLength(0);
-      expect(response.data.summary.message).toContain('No log files found');
-    });
-
-    it('should filter by log type', async () => {
-      const mockLogFiles = [
-        {
-          name: 'promptfoo-debug-2024-01-15_10-30-00.log',
-          path: '/mock/logs/promptfoo-debug-2024-01-15_10-30-00.log',
-          type: 'debug' as const,
-          size: 1024,
-          mtime: new Date('2024-01-15T10:30:00Z'),
-        },
-      ];
-
-      vi.mocked(getLogFiles).mockResolvedValue(mockLogFiles);
-
-      const { handler } = await captureLogTool('registerListLogsTool');
-
-      const result = await handler({ type: 'debug' });
-
-      expect(getLogFiles).toHaveBeenCalledWith('debug');
-      expect(result.isError).toBe(false);
-    });
-
-    it('should handle errors gracefully', async () => {
-      vi.mocked(getLogFiles).mockRejectedValue(new Error('Permission denied'));
-
-      const { handler } = await captureLogTool('registerListLogsTool');
-
-      const result = await handler({ type: 'all' });
-
-      expect(result.isError).toBe(true);
-      const response = JSON.parse(result.content[0].text);
-      expect(response.success).toBe(false);
-      expect(response.error).toContain('Permission denied');
-    });
-  });
-
-  describe('read_logs tool', () => {
-    const mockLogFile = {
-      name: 'promptfoo-debug-2024-01-15_10-30-00.log',
-      path: '/mock/logs/promptfoo-debug-2024-01-15_10-30-00.log',
-      type: 'debug' as const,
-      size: 1024,
-      mtime: new Date('2024-01-15T10:30:00Z'),
+    dir = createTempDir();
+    const restore = mockProcessEnv({ PROMPTFOO_LOG_DIR: dir });
+    return () => {
+      restore();
+      removeTempDir(dir);
     };
+  });
+  function seed() {
+    writeFileSync(join(dir, error), 'old error\n');
+    utimesSync(join(dir, error), 123, 123);
+    writeFileSync(join(dir, debug), 'start\n[INFO] request\nError 42\nfinish\n');
+    writeFileSync(join(dir, 'unrelated.log'), 'unrelated');
+  }
 
-    it('should read latest log file by default', async () => {
-      vi.mocked(getLogFiles).mockResolvedValue([mockLogFile]);
-      vi.mocked(fs.stat).mockResolvedValue({ isFile: () => true } as any);
-
-      // Mock readLastLines to return log lines
-      const mockLines = ['2024-01-15 [INFO] Test log line 1', '2024-01-15 [ERROR] Test error'];
-      mockReadLastLines.mockResolvedValue(mockLines);
-
-      const { handler } = await captureLogTool('registerReadLogsTool');
-
-      const result = await handler({});
-
-      expect(result.isError).toBe(false);
-      const response = JSON.parse(result.content[0].text);
-      expect(response.success).toBe(true);
-      expect(response.data.file.name).toBe(mockLogFile.name);
-      expect(response.data.content).toContain('Test log line 1');
-      expect(response.data.metadata.readMode).toBe('tail');
+  it('paginates logs by recency and filters before counting', async () => {
+    seed();
+    const list = await session.call('list_logs', { page: 2, pageSize: 1 });
+    expect(list.logs).toMatchObject([
+      { name: error, path: join(dir, error), type: 'error', size: 10 },
+    ]);
+    expect(list.pagination).toEqual({
+      page: 2,
+      pageSize: 1,
+      totalItems: 2,
+      totalPages: 2,
+      hasNextPage: false,
+      hasPreviousPage: true,
     });
-
-    it('should find log file by partial name', async () => {
-      vi.mocked(getLogFiles).mockResolvedValue([mockLogFile]);
-      vi.mocked(fs.stat).mockResolvedValue({ isFile: () => true } as any);
-
-      mockReadLastLines.mockResolvedValue(['Test line']);
-
-      const { handler } = await captureLogTool('registerReadLogsTool');
-
-      const result = await handler({ file: 'debug-2024-01-15' });
-
-      expect(result.isError).toBe(false);
-      const response = JSON.parse(result.content[0].text);
-      expect(response.success).toBe(true);
+    expect(list.summary).toMatchObject({
+      logDirectory: dir,
+      debugFiles: 1,
+      errorFiles: 1,
+      totalFiles: 2,
     });
-
-    it('should return error when file not found', async () => {
-      vi.mocked(getLogFiles).mockResolvedValue([mockLogFile]);
-
-      const { handler } = await captureLogTool('registerReadLogsTool');
-
-      const result = await handler({ file: 'nonexistent-file.log' });
-
-      expect(result.isError).toBe(true);
-      const response = JSON.parse(result.content[0].text);
-      expect(response.success).toBe(false);
-      expect(response.error).toContain('not found');
-    });
-
-    it('should return error when no logs exist for type', async () => {
-      vi.mocked(getLogFiles).mockResolvedValue([]);
-
-      const { handler } = await captureLogTool('registerReadLogsTool');
-
-      const result = await handler({ type: 'error' });
-
-      expect(result.isError).toBe(true);
-      const response = JSON.parse(result.content[0].text);
-      expect(response.success).toBe(false);
-      expect(response.error).toContain('No error log files found');
-    });
-
-    it('should read from head when specified', async () => {
-      vi.mocked(getLogFiles).mockResolvedValue([mockLogFile]);
-      vi.mocked(fs.stat).mockResolvedValue({ isFile: () => true } as any);
-
-      mockReadFirstLines.mockResolvedValue(['First line', 'Second line']);
-
-      const { handler } = await captureLogTool('registerReadLogsTool');
-
-      const result = await handler({ head: true, lines: 2 });
-
-      expect(result.isError).toBe(false);
-      const response = JSON.parse(result.content[0].text);
-      expect(response.data.metadata.readMode).toBe('head');
-    });
-
-    it('should filter content with grep pattern', async () => {
-      vi.mocked(getLogFiles).mockResolvedValue([mockLogFile]);
-      vi.mocked(fs.stat).mockResolvedValue({ isFile: () => true } as any);
-
-      const mockLines = [
-        '2024-01-15 [INFO] Normal message',
-        '2024-01-15 [ERROR] Error occurred',
-        '2024-01-15 [INFO] Another normal message',
-        '2024-01-15 [ERROR] Another error',
-      ];
-      mockReadLastLines.mockResolvedValue(mockLines);
-
-      const { handler } = await captureLogTool('registerReadLogsTool');
-
-      const result = await handler({ grep: 'ERROR' });
-
-      expect(result.isError).toBe(false);
-      const response = JSON.parse(result.content[0].text);
-      expect(response.success).toBe(true);
-      expect(response.data.content).toContain('ERROR');
-      expect(response.data.content).not.toContain('Normal message');
-      expect(response.data.metadata.grepPattern).toBe('ERROR');
-    });
-
-    it('should handle invalid grep pattern gracefully', async () => {
-      vi.mocked(getLogFiles).mockResolvedValue([mockLogFile]);
-      vi.mocked(fs.stat).mockResolvedValue({ isFile: () => true } as any);
-
-      const mockLines = ['Test [ERROR] line', 'Test [INFO] line'];
-      mockReadLastLines.mockResolvedValue(mockLines);
-
-      const { handler } = await captureLogTool('registerReadLogsTool');
-
-      // Invalid regex should fall back to substring match
-      const result = await handler({ grep: '[ERROR' }); // Invalid regex
-
-      expect(result.isError).toBe(false);
-      const response = JSON.parse(result.content[0].text);
-      expect(response.success).toBe(true);
-      // Should still match using substring
-      expect(response.data.content).toContain('[ERROR]');
+    expect(await session.call('list_logs', { type: 'debug' })).toMatchObject({
+      logs: [{ name: debug }],
+      summary: { totalFiles: 1, errorFiles: 0 },
     });
   });
 
-  describe('registerLogTools', () => {
-    it('should register both list_logs and read_logs tools', async () => {
-      const { registerLogTools } = await import('../../../../src/commands/mcp/tools/logs');
-
-      const mockServer = {
-        tool: vi.fn(),
-      };
-
-      registerLogTools(mockServer as any);
-      const registeredTools = mockServer.tool.mock.calls.map(([name]) => name);
-
-      expect(registeredTools).toContain('list_logs');
-      expect(registeredTools).toContain('read_logs');
-      expect(mockServer.tool).toHaveBeenCalledTimes(2);
+  it('reads the tail of the newest log, or the head or another file on request', async () => {
+    seed();
+    expect(await session.call('read_logs', { lines: 2 })).toMatchObject({
+      file: { name: debug },
+      content: 'Error 42\nfinish',
+      metadata: { linesReturned: 2, readMode: 'tail', truncated: true },
     });
+    expect(await session.call('read_logs', { lines: 1, head: true })).toMatchObject({
+      content: 'start',
+      metadata: { readMode: 'head' },
+    });
+    expect(await session.call('read_logs', { file: 'older' })).toMatchObject({
+      file: { name: error },
+      content: 'old error',
+    });
+    expect(await session.call('read_logs', { type: 'error' })).toMatchObject({
+      file: { name: error },
+    });
+    expect(await session.error('read_logs', { file: join(dir, 'unrelated.log') })).toContain(
+      'Log file not found',
+    );
+  });
+
+  it.each([
+    ['^error \\d+$', 'Error 42'],
+    ['[info', '[INFO] request'],
+  ])('applies case-insensitive grep %s with a literal fallback', async (grep, expected) => {
+    seed();
+    expect(await session.call('read_logs', { grep })).toMatchObject({
+      content: expected,
+      metadata: { linesReturned: 1, grepPattern: grep },
+    });
+  });
+
+  it('reports an empty directory and missing error log', async () => {
+    expect(await session.call('list_logs')).toMatchObject({
+      logs: [],
+      summary: { totalFiles: 0 },
+      pagination: { totalPages: 0 },
+    });
+    expect(await session.error('read_logs', { type: 'error' })).toContain(
+      'No error log files found',
+    );
   });
 });
