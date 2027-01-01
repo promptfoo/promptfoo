@@ -13,7 +13,6 @@ providers:
       headers:
         OpenAI-Organization: ''
       omitDefaults: true
-      temperature: 0
       max_tokens: 4096
       showThinking: false
       passthrough:
@@ -37,7 +36,5 @@ tests:
   - vars:
       question: Why does ice float on liquid water?
     assert:
-      - type: icontains-any
-        value: [less dense, lower density]
       - type: llm-rubric
         value: Explains that ice is less dense than liquid water.

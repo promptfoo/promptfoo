@@ -24,7 +24,6 @@ providers:
       headers:
         OpenAI-Organization: ''
       omitDefaults: true
-      temperature: 0
       max_tokens: 4096
       showThinking: false
       passthrough:
@@ -35,7 +34,7 @@ providers:
 
 ## Configuration
 
-- `omitDefaults: true` omits promptfoo's default output limit and temperature. Explicit settings and `OPENAI_MAX_TOKENS` / `OPENAI_TEMPERATURE` still apply; the example sets `temperature: 0` explicitly.
+- `omitDefaults: true` omits promptfoo's default output limit and temperature. Explicit settings and `OPENAI_MAX_TOKENS` / `OPENAI_TEMPERATURE` still apply. Leave temperature unset when a model requires its own default.
 - Use `max_tokens` to cap output, including reasoning tokens. Increase it if reasoning consumes the budget before an answer appears.
 - Put `reasoning_effort` under `passthrough` to send it regardless of model-name detection. Supported effort levels vary by model; see the [reasoning guide](https://inference.net/docs/api/reasoning/).
 - `showThinking: false` excludes reasoning text from the answer used by assertions.
