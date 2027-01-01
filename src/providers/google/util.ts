@@ -1152,6 +1152,25 @@ const GeminiFormatSchema = z.array(ContentSchema);
 
 export type GeminiFormat = { role?: 'user' | 'model'; parts: Part[] }[];
 
+function isGeminiMessageArray(contents: unknown): boolean {
+  return (
+    Array.isArray(contents) &&
+    contents.every(
+      (item) => item?.role || typeof item?.content === 'string' || Array.isArray(item?.parts),
+    )
+  );
+}
+
+function isGeminiPrompt(value: unknown): boolean {
+  return (
+    typeof value === 'string' ||
+    (value !== null &&
+      typeof value === 'object' &&
+      ('parts' in value || 'system_instruction' in value)) ||
+    isGeminiMessageArray(value)
+  );
+}
+
 export function maybeCoerceToGeminiFormat(
   contents: any,
   options?: { useAssistantRole?: boolean },
@@ -1210,12 +1229,7 @@ export function maybeCoerceToGeminiFormat(
       },
     ];
     coerced = true;
-  } else if (
-    Array.isArray(contents) &&
-    contents.every(
-      (item) => item?.role || typeof item?.content === 'string' || Array.isArray(item?.parts),
-    )
-  ) {
+  } else if (isGeminiMessageArray(contents)) {
     const targetRole = options?.useAssistantRole ? 'assistant' : 'model';
     const toolNames = new Map<string, string>();
     coercedContents = [];
@@ -2250,16 +2264,11 @@ export function geminiFormatAndSystemInstructions(
   contents: GeminiFormat;
   systemInstruction: Content | { parts: [Part, ...Part[]] } | undefined;
 } {
-  let contents: GeminiFormat = parseChatPrompt(prompt, [
-    {
-      parts: [
-        {
-          text: prompt,
-        },
-      ],
-      role: 'user',
-    },
-  ]);
+  let contents: GeminiFormat = parseChatPrompt(
+    prompt,
+    [{ parts: [{ text: prompt }], role: 'user' }],
+    isGeminiPrompt,
+  );
   const {
     contents: updatedContents,
     coerced,
