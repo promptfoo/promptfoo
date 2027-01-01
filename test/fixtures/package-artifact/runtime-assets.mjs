@@ -72,6 +72,7 @@ function writeProvider(stateDir, language) {
   const providerDir = path.join(stateDir, 'local providers', language);
   fs.mkdirSync(providerDir, { recursive: true });
   let scriptPath;
+  let namedGoScript;
   if (language === 'python') {
     scriptPath = path.join(providerDir, 'provider.py');
     fs.writeFileSync(
@@ -101,11 +102,23 @@ def call_api(prompt, options, context):
       scriptPath,
       `package main
 
-func CallApi(prompt string, options map[string]interface{}, context map[string]interface{}) (map[string]interface{}, error) {
-    if context["vars"].(map[string]interface{})["fail"] == true {
-        return map[string]interface{}{"error": "artifact-go-failure"}, nil
+import "artifact.local/fixture/internal/answers"
+
+var CallApi = answers.CallApi
+`,
+    );
+    namedGoScript = path.join(providerDir, 'internal', 'answers', 'main.go');
+    fs.mkdirSync(path.dirname(namedGoScript), { recursive: true });
+    fs.writeFileSync(
+      namedGoScript,
+      `package answers
+
+// CallApi is also callable directly as a named package.
+var CallApi = func(prompt string, options, context map[string]any) (map[string]any, error) {
+    if context["vars"].(map[string]any)["fail"] == true {
+        return map[string]any{"error": "artifact-go-failure"}, nil
     }
-    return map[string]interface{}{"output": "go:" + prompt}, nil
+    return map[string]any{"output": "go:" + prompt, "metadata": map[string]any{"id": options["id"]}}, nil
 }
 `,
     );
@@ -120,12 +133,25 @@ end
 `,
     );
   }
-  return { providerDir, scriptPath };
+  return { providerDir, scriptPath, namedGoScript };
 }
 
 async function checkProvider(stateDir, language) {
   const { evaluate, loadApiProvider } = await import('promptfoo');
-  const { providerDir, scriptPath } = writeProvider(stateDir, language);
+  const { providerDir, scriptPath, namedGoScript } = writeProvider(stateDir, language);
+  if (language === 'go') {
+    const named = await loadApiProvider(`file://${namedGoScript}:CallApi`, {
+      basePath: providerDir,
+      options: { id: 'named-go' },
+    });
+    const prompt = `[{"role":"user","content":"What's your name?"}]`;
+    const result = await named.callApi(prompt, {
+      vars: {},
+      prompt: { raw: prompt, label: 'quoted' },
+    });
+    assert.equal(result.output, `go:${prompt}`);
+    assert.equal(result.metadata.id, 'named-go');
+  }
   const providerId = `artifact-${language}`;
   const provider = await loadApiProvider(`file://${scriptPath}`, {
     basePath: providerDir,
