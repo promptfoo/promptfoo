@@ -15,7 +15,7 @@ import { type BlobRef, storeBlob } from '../blobs/index';
 import { fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
-import { fetchWithProxy } from '../util/fetch/index';
+import { fetchWithProxy, sleepWithAbort } from '../util/fetch/index';
 import { ellipsize } from '../util/text';
 import { formatImageOutput } from './mediaOutput';
 import { getRequestTimeoutMs } from './shared';
@@ -103,8 +103,10 @@ export class ModelsLabImageProvider implements ApiProvider {
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
-    _callApiOptions?: CallApiOptionsParams,
+    callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
+    const signal = callApiOptions?.abortSignal;
+    signal?.throwIfAborted();
     if (!this.apiKey) {
       return {
         error:
@@ -140,20 +142,7 @@ export class ModelsLabImageProvider implements ApiProvider {
         prompt: ellipsize(prompt, 50),
       });
 
-      const response = await fetchWithCache(
-        `${MODELSLAB_BASE_URL}/images/text2img`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(requestBody),
-        },
-        getRequestTimeoutMs(),
-        'json',
-        true,
-      );
-
-      let data = response.data as ModelsLabResponse;
-      let cached = response.cached;
+      let { data, cached } = await this.post('text2img', requestBody, signal);
 
       if (data.status === 'processing') {
         const requestId = data.request_id ?? String(data.id);
@@ -161,7 +150,7 @@ export class ModelsLabImageProvider implements ApiProvider {
           model: this.modelName,
           requestId,
         });
-        data = await this.pollForCompletion(requestId);
+        data = await this.pollForCompletion(requestId, signal);
         cached = false;
       }
 
@@ -176,8 +165,13 @@ export class ModelsLabImageProvider implements ApiProvider {
         if (!data.output || data.output.length === 0) {
           return { error: 'ModelsLab returned no image URLs' };
         }
-        const imageUrl = data.output[0];
-        const { url: resolvedUrl, blobRef } = await this.maybeDownloadToBlob(imageUrl, context);
+        signal?.throwIfAborted();
+        const { url: resolvedUrl, blobRef } = await this.maybeDownloadToBlob(
+          data.output[0],
+          context,
+          signal,
+        );
+        signal?.throwIfAborted();
         return {
           output: formatImageOutput(prompt, resolvedUrl),
           cached,
@@ -191,20 +185,40 @@ export class ModelsLabImageProvider implements ApiProvider {
         error: `Unexpected ModelsLab response status: ${(data as ModelsLabResponse).status}`,
       };
     } catch (err) {
+      signal?.throwIfAborted();
       return { error: `ModelsLab API call error: ${String(err)}` };
     }
+  }
+
+  private async post(path: string, body: Record<string, unknown>, signal?: AbortSignal) {
+    const response = await fetchWithCache<ModelsLabResponse>(
+      `${MODELSLAB_BASE_URL}/images/${path}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal,
+      },
+      getRequestTimeoutMs(),
+      'json',
+      true,
+    );
+    signal?.throwIfAborted();
+    return response;
   }
 
   private async maybeDownloadToBlob(
     imageUrl: string,
     context?: CallApiContextParams,
+    signal?: AbortSignal,
   ): Promise<{ url: string; blobRef?: BlobRef }> {
     if (!isBlobStorageEnabled()) {
       return { url: imageUrl };
     }
 
     try {
-      const response = await fetchWithProxy(imageUrl);
+      const response = await fetchWithProxy(imageUrl, { signal });
+      signal?.throwIfAborted();
       if (!response.ok) {
         logger.warn('[ModelsLab] Failed to download image for blob storage', {
           url: imageUrl,
@@ -214,6 +228,7 @@ export class ModelsLabImageProvider implements ApiProvider {
       }
 
       const buffer = Buffer.from(await response.arrayBuffer());
+      signal?.throwIfAborted();
       const mimeType = response.headers.get('content-type')?.split(';')[0] || 'image/png';
       const { ref } = await storeBlob(buffer, mimeType, {
         evalId: context?.evaluationId,
@@ -224,6 +239,7 @@ export class ModelsLabImageProvider implements ApiProvider {
       });
       return { url: ref.uri, blobRef: ref };
     } catch (error) {
+      signal?.throwIfAborted();
       logger.warn('[ModelsLab] Failed to store image as blob, using URL', {
         url: imageUrl,
         error: String(error),
@@ -234,26 +250,13 @@ export class ModelsLabImageProvider implements ApiProvider {
 
   private async pollForCompletion(
     requestId: string,
+    signal?: AbortSignal,
   ): Promise<ModelsLabSuccessResponse | ModelsLabErrorResponse> {
-    const fetchUrl = `${MODELSLAB_BASE_URL}/images/fetch/${requestId}`;
-
     for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+      await sleepWithAbort(POLL_INTERVAL_MS, signal);
 
       try {
-        const pollResponse = await fetchWithCache(
-          fetchUrl,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ key: this.apiKey }),
-          },
-          getRequestTimeoutMs(),
-          'json',
-          true,
-        );
-
-        const data = pollResponse.data as ModelsLabResponse;
+        const { data } = await this.post(`fetch/${requestId}`, { key: this.apiKey }, signal);
 
         logger.debug('[ModelsLab] Poll attempt', {
           attempt: attempt + 1,
@@ -265,6 +268,7 @@ export class ModelsLabImageProvider implements ApiProvider {
           return data;
         }
       } catch (error) {
+        signal?.throwIfAborted();
         logger.warn('[ModelsLab] Poll attempt failed', {
           attempt: attempt + 1,
           requestId,
