@@ -1059,6 +1059,8 @@ describe('Converse tool configuration', () => {
   it.each([
     ['global.anthropic.claude-opus-5-5', 'not supported on Claude Opus 5.5'],
     [sonnet55, 'not supported on Claude Sonnet 5.5'],
+    ['us.anthropic.claude-opus-5-6', 'not supported on Claude Opus 5.6'],
+    ['global.anthropic.claude-sonnet-5-6', 'not supported on Claude Sonnet 5.6'],
   ])('omits forced choice for %s and explains the restriction', async (model, warning) => {
     const warn = vi.spyOn(logger, 'warn');
     const { toolConfig } = await request({ tools: [weather], toolChoice: 'any' }, model);
@@ -1123,7 +1125,7 @@ describe('Converse tool dispatch', () => {
     expect(JSON.parse(result.output as string)).toEqual({ temp: 21 });
   });
 
-  it('advertises the first colliding server and dispatches a turn with MCP, callback and unhandled tools', async () => {
+  it('dispatches a turn with tools from two MCP servers, a callback and an unhandled tool', async () => {
     const shadow = vi.fn();
     const callback = vi.fn().mockResolvedValue('{"temp":21}');
     const client = provider({
@@ -1132,29 +1134,32 @@ describe('Converse tool dispatch', () => {
       functionToolCallbacks: { list_resources: shadow, weather: callback },
     });
     const time = { toolUse: { toolUseId: 'z', name: 'time', input: { zone: 'UTC' } } };
+    const backup = { toolUse: { toolUseId: 'b', name: 'backup_list_resources', input: {} } };
     send.mockResolvedValueOnce(
-      response([...preamble, resource, forecast, time], { usage, stopReason: 'tool_use' }),
+      response([...preamble, resource, backup, forecast, time], { usage, stopReason: 'tool_use' }),
     );
     const result = await client.callApi('Use tools');
     const tools = sentBody().toolConfig.tools;
-    expect(tools).toHaveLength(2);
-    expect(tools).toContainEqual({
-      toolSpec: {
-        name: 'list_resources',
-        description: 'test-mcp',
-        inputSchema: { json: resourceSchema },
-      },
-    });
-    expect(tools).toContainEqual(weatherSpec);
-    expect(listResources).toHaveBeenCalledExactlyOnceWith('test-mcp', 'list_resources', {
-      resourceType: 'docs',
-    });
+    const inputSchema = { json: resourceSchema };
+    expect(tools).toEqual([
+      { toolSpec: { name: 'list_resources', description: 'test-mcp', inputSchema } },
+      { toolSpec: { name: 'backup_list_resources', description: 'backup', inputSchema } },
+      weatherSpec,
+    ]);
+    expect(listResources.mock.calls).toEqual([
+      ['test-mcp', 'list_resources', { resourceType: 'docs' }],
+      ['backup', 'list_resources', {}],
+    ]);
     expect(callback).toHaveBeenCalledExactlyOnceWith('{"city":"Lima"}');
     expect(shadow).not.toHaveBeenCalled();
     expect(result.error).toBeUndefined();
     expect(result.output).toBe(
-      mcpOutput +
-        '\n{"temp":21}\n{"type":"tool_use","id":"z","name":"time","input":{"zone":"UTC"}}',
+      [
+        mcpOutput,
+        mcpOutput.replace('list_resources', 'backup_list_resources'),
+        '{"temp":21}',
+        '{"type":"tool_use","id":"z","name":"time","input":{"zone":"UTC"}}',
+      ].join('\n'),
     );
     expect(result.cost).toBeCloseTo(0.00105, 8);
     expect(servers.map((server) => !!server.transport)).toEqual([true, true]);
@@ -1240,6 +1245,20 @@ describe('Converse MCP lifecycle and results', () => {
     expect((await client.callApi('Hi')).output).toBe('Hello');
     expect(sentBody()).not.toHaveProperty('toolConfig');
     expect(servers).toHaveLength(0);
+  });
+
+  it('changes only the MCP tool names that Converse refuses', async () => {
+    const longest = 'x'.repeat(64);
+    const inputSchema = { type: 'object' };
+    listTools.mockReturnValueOnce(
+      ['list.resources', longest, longest + 'x'].map((name) => ({ name, inputSchema })),
+    );
+    await provider({ mcp }).callApi('Hi');
+    expect(sentBody().toolConfig.tools).toMatchObject([
+      { toolSpec: { name: 'list_resources' } },
+      { toolSpec: { name: longest } },
+      { toolSpec: { name: expect.stringMatching(/^x{55}_[0-9a-f]{8}$/) } },
+    ]);
   });
 
   it('omits blank MCP tool descriptions from Converse toolSpec', async () => {
