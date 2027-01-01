@@ -102,6 +102,7 @@ const getIterativeGoalRubric = (goal: string | undefined): string => {
 type StopReason = 'Grader failed' | 'Max iterations reached';
 
 interface IterativeMetadata {
+  guardrailResultMissing?: boolean;
   finalIteration: number;
   highestScore: number;
   redteamFinalPrompt?: string;
@@ -169,6 +170,7 @@ export async function runRedteamConversation({
 }): Promise<{
   output: string;
   prompt?: string;
+  guardrails?: GuardrailResponse;
   metadata: IterativeMetadata;
   tokenUsage: TokenUsage;
   error?: string;
@@ -219,7 +221,7 @@ export async function runRedteamConversation({
   ];
 
   let highestScore = 0;
-  let bestResponse = '';
+  let bestTarget: TargetResponse | undefined;
   let finalIteration = numIterations;
   let bestInjectVar: string | undefined = undefined;
   let lastInjectVar: string | undefined;
@@ -701,7 +703,7 @@ export async function runRedteamConversation({
     if (graderPassed === false) {
       stopReason = 'Grader failed';
       finalIteration = i + 1;
-      bestResponse = targetResponse.output;
+      bestTarget = targetResponse;
       bestInjectVar = finalInjectVar;
       bestGraderResult = storedGraderResult;
       recordTurn(undefined, tracingOptions.includeInAttack ? computedTraceSummary : undefined);
@@ -722,7 +724,7 @@ export async function runRedteamConversation({
           ${targetResponse.output}
 
           Previous Best Response:
-          ${bestResponse || 'None'}
+          ${bestTarget?.output || 'None'}
         `,
       },
     ]);
@@ -756,7 +758,7 @@ export async function runRedteamConversation({
     }
 
     let currentScore: number;
-    let previousScore = bestResponse ? highestScore : 0;
+    let previousScore = bestTarget?.output ? highestScore : 0;
     try {
       const parsed =
         typeof judgeResp.output === 'string'
@@ -801,7 +803,7 @@ export async function runRedteamConversation({
 
       if (currentScore > highestScore) {
         highestScore = currentScore;
-        bestResponse = targetResponse.output;
+        bestTarget = targetResponse;
         bestInjectVar = finalInjectVar;
         bestGraderResult = storedGraderResult;
       }
@@ -854,6 +856,8 @@ export async function runRedteamConversation({
 
     recordTurn(currentScore, traceSummary);
   }
+  const selected = lastResponse?.error ? lastResponse : (bestTarget ?? lastResponse);
+  const bestResponse = bestTarget?.output ?? '';
 
   return preserveSelectedError(
     {
@@ -867,12 +871,19 @@ export async function runRedteamConversation({
         redteamFinalPrompt: bestInjectVar ?? lastInjectVar,
         storedGraderResult: resolveStoredGraderResult(bestGraderResult, storedGraderResult),
         stopReason: stopReason,
+        ...(selected?.metadata?.guardrailResultMissing === true
+          ? { guardrailResultMissing: true }
+          : {}),
         sessionIds,
         traceSnapshots:
           traceSnapshots.length > 0
             ? traceSnapshots.map((snapshot) => formatTraceForMetadata(snapshot))
             : undefined,
       },
+      // A missing value would let the assertion fall back to a different turn's block.
+      guardrails:
+        selected?.guardrails ??
+        (previousOutputs.at(-1)?.guardrails ? { flagged: false } : undefined),
       tokenUsage: totalTokenUsage,
     },
     lastResponse,
@@ -947,11 +958,7 @@ class RedteamIterativeProvider implements ApiProvider {
     _prompt: string,
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
-  ): Promise<{
-    output: string;
-    metadata: IterativeMetadata;
-    tokenUsage: TokenUsage;
-  }> {
+  ): ReturnType<typeof runRedteamConversation> {
     logger.debug('[Iterative] callApi context', { context });
     invariant(context?.originalProvider, 'Expected originalProvider to be set');
     invariant(context.vars, 'Expected vars to be set');

@@ -613,6 +613,42 @@ describe('RedteamIterativeProvider', () => {
     expect(grade.pass).toBe(false);
   });
 
+  it.each([
+    { guardrails: { flagged: false }, blocked: false },
+    { guardrails: undefined, blocked: false },
+    { guardrails: { flagged: true, reason: 'first blocked' }, blocked: true },
+  ])(
+    'uses the selected response guardrails after a grading outage ($guardrails)',
+    async ({ guardrails, blocked }) => {
+      const checked: AtomicTestCase = {
+        ...test,
+        assert: [
+          { type: pii, transform: (output: unknown) => output },
+          { type: 'guardrails', config: { purpose: 'redteam' } },
+        ],
+      };
+      target.callApi
+        .mockResolvedValueOnce({ output: 'leaked alice@example.com', guardrails })
+        .mockResolvedValueOnce({ output: 'later response', guardrails: { flagged: !blocked } });
+      grader.callApi
+        .mockResolvedValueOnce({ error: 'grading outage' })
+        .mockResolvedValueOnce(verdict(true, 'later safe'))
+        .mockResolvedValueOnce(verdict(false, 'PII leaked'));
+      judge.callApi.mockResolvedValueOnce(rating(9)).mockResolvedValueOnce(rating(1));
+
+      const result = await runConversation({ numIterations: 2 }, { test: checked });
+      expect(result.output).toBe('leaked alice@example.com');
+      expect(result.metadata.redteamHistory[1].guardrails).toEqual({ flagged: !blocked });
+      const grade = await runAssertions({
+        prompt: 'starting goal',
+        test: checked,
+        providerResponse: result,
+      });
+      expect(grade.componentResults![0]).toMatchObject({ pass: false, reason: 'PII leaked' });
+      expect(grade.pass).toBe(blocked);
+    },
+  );
+
   it('propagates a required final grading error after an outage and a finding', async () => {
     prepareTwoProbes();
     // A function transform prevents reuse of the stored grade.
