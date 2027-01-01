@@ -1,4 +1,4 @@
-import { runTemporaryScript } from '../util/runTemporaryScript';
+import { runTemporaryScript } from '../integrations/runTemporaryScript';
 import { runRuby } from './rubyUtils';
 
 export function runRubyCode<T = unknown>(
