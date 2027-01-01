@@ -23,7 +23,12 @@
 import logger from '../../logger';
 import invariant from '../../util/invariant';
 import { fetchProviderApi } from '../fetch';
-import { getRequestTimeoutMs } from '../shared';
+import {
+  getRequestTimeoutMs,
+  rethrowCallerAbort,
+  throwIfAborted,
+  waitForPromiseWithAbort,
+} from '../shared';
 import { DEFAULT_AZURE_MAI_IMAGE_API_PATH } from './defaults';
 import { AzureGenericProvider } from './generic';
 import { calculateAzureCost } from './util';
@@ -129,9 +134,11 @@ export class AzureImageProvider extends AzureGenericProvider {
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
-    _callApiOptions?: CallApiOptionsParams,
+    callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
-    await this.ensureInitialized();
+    const signal = callApiOptions?.abortSignal;
+    throwIfAborted(signal);
+    await waitForPromiseWithAbort(this.ensureInitialized(), signal);
     invariant(this.authHeaders, 'auth headers are not initialized');
 
     const baseUrl = this.getApiBaseUrl();
@@ -187,6 +194,7 @@ export class AzureImageProvider extends AzureGenericProvider {
             ...config.headers,
           },
           body: JSON.stringify(body),
+          signal,
         },
         getRequestTimeoutMs(),
         'json',
@@ -224,6 +232,7 @@ export class AzureImageProvider extends AzureGenericProvider {
         };
       }
     } catch (err) {
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${err instanceof Error ? err.message : String(err)}`,
       };
@@ -248,6 +257,7 @@ export class AzureImageProvider extends AzureGenericProvider {
         return { error: `No image data found in response: ${summarizeImageResponse(data)}` };
       }
 
+      throwIfAborted(signal);
       const dataUrl = `data:image/png;base64,${b64}`;
       const images: ImageOutput[] = [{ data: dataUrl, mimeType: 'image/png' }];
 
@@ -300,6 +310,7 @@ export class AzureImageProvider extends AzureGenericProvider {
         },
       };
     } catch (err) {
+      rethrowCallerAbort(err, signal);
       return {
         error: `API response error: ${String(err)}: ${summarizeImageResponse(data)}`,
       };
