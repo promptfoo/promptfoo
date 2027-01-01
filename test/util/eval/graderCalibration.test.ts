@@ -6175,6 +6175,1822 @@ describe('calculateGraderCalibration', () => {
       }
     });
 
+    it('5113999494 rebases copied origin records after serialized scoring', async () => {
+      // A scorer that JSON-round-trips the received list
+      // hands back clones of the group, its flattened copy,
+      // and the sibling. The copy clone was recorded skipped
+      // in the inner aggregate, but the origin record copied
+      // onto it still named the pre-serialization group,
+      // which is not in the returned tree, so aggregating
+      // the inner result again counted the newly emitted
+      // copy of the already-skipped leaf: three at 2 / 3
+      // instead of two at 1 / 2, including after persisting
+      // the outer result. Reloading the inner result first
+      // read two. The copied lineage must name the returned
+      // group clone, so the copy stays skipped in every
+      // later aggregation, and a filtered-out group leaves
+      // the copy as the surviving genuine occurrence.
+      const group = (children: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: children,
+      });
+      const wrap = (entries: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: entries,
+      });
+      const clone = (entry: GradingResult): GradingResult =>
+        JSON.parse(JSON.stringify(entry)) as GradingResult;
+      const expectReading = (result: GradingResult, scored: number, accuracy: number): void => {
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(scored);
+          expect(summary!.accuracy).toBeCloseTo(accuracy);
+          expect(summary!.excludedAssertions).toBe(0);
+        }
+      };
+      // Each case builds a fresh inner aggregate, then reads
+      // the outer no-scorer aggregation of it. The oracle is
+      // the reload control and the genuine-leaf decomposition
+      // stated per case, never the live reading.
+      const cases: {
+        inner: () => Promise<GradingResult>;
+        scored: number;
+        accuracy: number;
+      }[] = [
+        {
+          // Exact shape: correct leaf in a group, incorrect
+          // sibling, JSON-echo scorer. Two genuine leaves.
+          inner: () =>
+            aggregate([group([classifier('cat')]), classifier('dog')], async (_s, context) => ({
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: JSON.parse(JSON.stringify(context!.componentResults)),
+            })),
+          scored: 2,
+          accuracy: 1 / 2,
+        },
+        {
+          // Order mirror: sibling first.
+          inner: () =>
+            aggregate([classifier('dog'), group([classifier('cat')])], async (_s, context) => ({
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: JSON.parse(JSON.stringify(context!.componentResults)),
+            })),
+          scored: 2,
+          accuracy: 1 / 2,
+        },
+        {
+          // The returned clones in reverse order: the rebase
+          // follows the corresponding returned group, not
+          // the saved position.
+          inner: () =>
+            aggregate([group([classifier('cat')]), classifier('dog')], async (_s, context) => {
+              const received = context!.componentResults!;
+              return {
+                pass: true,
+                score: 1,
+                reason: 'custom scoring',
+                componentResults: JSON.parse(
+                  JSON.stringify([received[2], received[1], received[0]]),
+                ),
+              };
+            }),
+          scored: 2,
+          accuracy: 1 / 2,
+        },
+        {
+          // Two distinct correct leaves in one group: each
+          // emitted copy recounts on the broken reading, so
+          // the outer count rises by two, not one.
+          inner: () =>
+            aggregate(
+              [group([classifier('cat'), classifier('cat')]), classifier('dog')],
+              async (_s, context) => ({
+                pass: true,
+                score: 1,
+                reason: 'custom scoring',
+                componentResults: JSON.parse(JSON.stringify(context!.componentResults)),
+              }),
+            ),
+          scored: 3,
+          accuracy: 2 / 3,
+        },
+        {
+          // Filtered parent: the scorer drops the group
+          // clone, so the copy clone is the surviving
+          // occurrence of the leaf and counts once. No
+          // corresponding returned group exists, and no
+          // orphan lineage may resurrect a skip.
+          inner: () =>
+            aggregate([group([classifier('cat')]), classifier('dog')], async (_s, context) => {
+              const received = context!.componentResults!;
+              return {
+                pass: true,
+                score: 1,
+                reason: 'custom scoring',
+                componentResults: JSON.parse(JSON.stringify([received[1], received[2]])),
+              };
+            }),
+          scored: 2,
+          accuracy: 1 / 2,
+        },
+        {
+          // Duplicated copy clone: exactly one copy
+          // occurrence is skipped, the duplicate counts.
+          inner: () =>
+            aggregate([group([classifier('cat')]), classifier('dog')], async (_s, context) => {
+              const received = context!.componentResults!;
+              return {
+                pass: true,
+                score: 1,
+                reason: 'custom scoring',
+                componentResults: JSON.parse(
+                  JSON.stringify([received[0], received[1], received[1], received[2]]),
+                ),
+              };
+            }),
+          scored: 3,
+          accuracy: 2 / 3,
+        },
+        {
+          // Several corresponding groups: two distinct
+          // clones of the group beside one copy clone. The
+          // leaf counts once per group occurrence and the
+          // copy stays skipped; the correspondence must not
+          // resolve silently by position to a group the
+          // copy does not stand for.
+          inner: () =>
+            aggregate([group([classifier('cat')]), classifier('dog')], async (_s, context) => {
+              const received = context!.componentResults!;
+              const returned = JSON.parse(JSON.stringify(received)) as GradingResult[];
+              const secondGroup = JSON.parse(JSON.stringify(received[0])) as GradingResult;
+              return {
+                pass: true,
+                score: 1,
+                reason: 'custom scoring',
+                componentResults: [returned[0], secondGroup, returned[1], returned[2]],
+              };
+            }),
+          scored: 3,
+          accuracy: 2 / 3,
+        },
+        {
+          // Partial serialization: only the group crosses
+          // JSON, the copy stays live. The live copy's
+          // origin names the pre-serialization group while
+          // the tree holds its clone.
+          inner: () =>
+            aggregate([group([classifier('cat')]), classifier('dog')], async (_s, context) => {
+              const received = context!.componentResults!;
+              return {
+                pass: true,
+                score: 1,
+                reason: 'custom scoring',
+                componentResults: [clone(received[0]), received[1], received[2]],
+              };
+            }),
+          scored: 2,
+          accuracy: 1 / 2,
+        },
+        {
+          // Live echo pin: the origin parent is in the
+          // returned tree and the reading must not move.
+          inner: () =>
+            aggregate([group([classifier('cat')]), classifier('dog')], async (_s, context) => ({
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: context!.componentResults,
+            })),
+          scored: 2,
+          accuracy: 1 / 2,
+        },
+        {
+          // The group and copy clones retained under a
+          // fresh wrapper.
+          inner: () =>
+            aggregate([group([classifier('cat')]), classifier('dog')], async (_s, context) => {
+              const received = JSON.parse(
+                JSON.stringify(context!.componentResults),
+              ) as GradingResult[];
+              return {
+                pass: true,
+                score: 1,
+                reason: 'custom scoring',
+                componentResults: [wrap([received[0], received[1]]), received[2]],
+              };
+            }),
+          scored: 2,
+          accuracy: 1 / 2,
+        },
+      ];
+      for (const { inner, scored, accuracy } of cases) {
+        const innerResult = await inner();
+        expectReading(innerResult, scored, accuracy);
+        const outer = await aggregate([innerResult]);
+        expectReading(outer, scored, accuracy);
+        // Re-aggregating the outer result, live and
+        // reloaded, must not compound or heal silently.
+        expectReading(await aggregate([outer]), scored, accuracy);
+        const reloadedInner = await inner();
+        expectReading(
+          await aggregate([JSON.parse(JSON.stringify(reloadedInner))]),
+          scored,
+          accuracy,
+        );
+      }
+      // Double serialization: a JSON-echo scorer over the
+      // inner result, then a no-scorer outer aggregation.
+      // Each level rebases onto its own returned clones.
+      const inner = await aggregate(
+        [group([classifier('cat')]), classifier('dog')],
+        async (_s, context) => ({
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: JSON.parse(JSON.stringify(context!.componentResults)),
+        }),
+      );
+      const middle = await aggregate([inner], async (_s, context) => ({
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: JSON.parse(JSON.stringify(context!.componentResults)),
+      }));
+      expectReading(middle, 2, 1 / 2);
+      expectReading(await aggregate([middle]), 2, 1 / 2);
+      // The caller's original records are not mutated by
+      // the rebase: the group and leaf handed in read
+      // exactly as before the aggregation.
+      const leaf = classifier('cat');
+      const originalGroup = group([leaf]);
+      const sibling = classifier('dog');
+      const before = JSON.stringify([originalGroup, sibling]);
+      const untouched = await aggregate([originalGroup, sibling], async (_s, context) => ({
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: JSON.parse(JSON.stringify(context!.componentResults)),
+      }));
+      expect(JSON.stringify([originalGroup, sibling])).toBe(before);
+      expectReading(await aggregate([untouched]), 2, 1 / 2);
+    });
+
+    it('5113999502 revokes pending candidates when transferring a copy allowance', async () => {
+      // The sole emitted copy first stands alone in a
+      // wrapper, where it only reserves the allowance as a
+      // pending candidate, and then beside its original in
+      // a second wrapper, which takes the allowance and
+      // skips. The pending entry was still in the candidate
+      // list at transfer time, so later resolution also
+      // skipped it against the retained group: three at
+      // 2 / 3 instead of four at 3 / 4, including after
+      // persistence. Serializing the identical return read
+      // four. Transferring the allowance must revoke the
+      // pending candidate tied to that claim, and only that
+      // candidate: a second identity's pending candidate
+      // still skips against its own retained group.
+      const group = (children: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: children,
+      });
+      const wrap = (entries: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: entries,
+      });
+      const expectReading = (result: GradingResult, scored: number, accuracy: number): void => {
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(scored);
+          expect(summary!.accuracy).toBeCloseTo(accuracy);
+          expect(summary!.excludedAssertions).toBe(0);
+        }
+      };
+      // One group: received [g, copy, bad]. Every case runs
+      // live and serialized; the serialized reading is the
+      // oracle control and both must agree.
+      const oneGroup: {
+        returned: (received: GradingResult[], leaf: GradingResult) => GradingResult[];
+        scored: number;
+        accuracy: number;
+      }[] = [
+        {
+          // Exact shape.
+          returned: (r, leaf) => [wrap([r[1]]), r[0], wrap([r[1], leaf]), r[2]],
+          scored: 4,
+          accuracy: 3 / 4,
+        },
+        {
+          // Supported first mirror: the allowance is spent
+          // before the pending occurrence, which counts.
+          returned: (r, leaf) => [wrap([r[1], leaf]), r[0], wrap([r[1]]), r[2]],
+          scored: 4,
+          accuracy: 3 / 4,
+        },
+        {
+          // Pending only, no transfer: the candidate still
+          // skips against the retained group. Revocation
+          // must not blanket-clear candidates.
+          returned: (r) => [wrap([r[1]]), r[0], r[2]],
+          scored: 2,
+          accuracy: 1 / 2,
+        },
+        {
+          // Two pending occurrences before the transfer:
+          // both count, exactly one copy occurrence skips.
+          returned: (r, leaf) => [wrap([r[1]]), wrap([r[1]]), r[0], wrap([r[1], leaf]), r[2]],
+          scored: 5,
+          accuracy: 4 / 5,
+        },
+        {
+          // Pending on both sides of the transfer.
+          returned: (r, leaf) => [wrap([r[1]]), r[0], wrap([r[1], leaf]), wrap([r[1]]), r[2]],
+          scored: 5,
+          accuracy: 4 / 5,
+        },
+        {
+          // A second supported list after the transfer
+          // counts its copy; revocation does not re-arm.
+          returned: (r, leaf) => [wrap([r[1]]), r[0], wrap([r[1], leaf]), wrap([r[1], leaf]), r[2]],
+          scored: 6,
+          accuracy: 5 / 6,
+        },
+        {
+          // No retained group: the pending occurrence is
+          // genuine once the supported occurrence takes the
+          // allowance, exactly as serialized.
+          returned: (r, leaf) => [wrap([r[1]]), wrap([r[1], leaf]), r[2]],
+          scored: 3,
+          accuracy: 2 / 3,
+        },
+        {
+          // Deep pending occurrence.
+          returned: (r, leaf) => [wrap([wrap([r[1]])]), r[0], wrap([r[1], leaf]), r[2]],
+          scored: 4,
+          accuracy: 3 / 4,
+        },
+        {
+          // Recorded-with-support first: the list-local
+          // skip beside the retained group spends the
+          // allowance and the supported occurrence counts.
+          returned: (r, leaf) => [wrap([r[0], r[1]]), wrap([r[1], leaf]), r[2]],
+          scored: 4,
+          accuracy: 3 / 4,
+        },
+      ];
+      for (const serialize of [false, true]) {
+        for (const { returned, scored, accuracy } of oneGroup) {
+          const leaf = classifier('cat');
+          const result = await aggregate(
+            [group([leaf]), classifier('dog')],
+            async (_s, context) => {
+              const list = returned(context!.componentResults!, leaf);
+              return {
+                pass: true,
+                score: 1,
+                reason: 'custom scoring',
+                componentResults: serialize ? JSON.parse(JSON.stringify(list)) : list,
+              };
+            },
+          );
+          expectReading(result, scored, accuracy);
+        }
+      }
+      // Every order of the exact shape's four entries reads
+      // the same: the pending candidate is revoked whether
+      // it stands before or after the transfer and wherever
+      // the retained group sits.
+      const orders = [
+        [0, 1, 2, 3],
+        [0, 2, 1, 3],
+        [1, 0, 2, 3],
+        [1, 2, 0, 3],
+        [2, 0, 1, 3],
+        [2, 1, 0, 3],
+        [3, 0, 1, 2],
+        [3, 2, 1, 0],
+      ];
+      for (const order of orders) {
+        const leaf = classifier('cat');
+        const result = await aggregate([group([leaf]), classifier('dog')], async (_s, context) => {
+          const received = context!.componentResults!;
+          const parts = [wrap([received[1]]), received[0], wrap([received[1], leaf]), received[2]];
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: order.map((index) => parts[index]),
+          };
+        });
+        expectReading(result, 4, 3 / 4);
+      }
+      // The exact shape's recorded indexes: only the
+      // supported list records the skip; the revoked
+      // pending list records nothing.
+      {
+        const leaf = classifier('cat');
+        const result = await aggregate([group([leaf]), classifier('dog')], async (_s, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [
+              wrap([received[1]]),
+              received[0],
+              wrap([received[1], leaf]),
+              received[2],
+            ],
+          };
+        });
+        expectReading(result, 4, 3 / 4);
+        const nested = result.metadata?.componentResultsNestedCopyEntries as
+          | Record<string, number[]>
+          | undefined;
+        expect(nested?.['0'] ?? []).toEqual([]);
+        expect(nested?.['2']).toEqual([0]);
+        // The revoked occurrence extracted alone is a
+        // genuine leaf.
+        expectReading(await aggregate([result.componentResults![0]]), 1, 1);
+      }
+      // Two groups sharing the leaf: received
+      // [g1, c1, g2, c2, bad]. Only c1 transfers, so c2's
+      // pending candidate still skips against g2; a blanket
+      // revocation would read six. When both transfer,
+      // both pending occurrences count.
+      const twoGroups: {
+        returned: (received: GradingResult[], leaf: GradingResult) => GradingResult[];
+        scored: number;
+        accuracy: number;
+      }[] = [
+        {
+          returned: (r, leaf) => [wrap([r[1]]), wrap([r[3]]), r[0], r[2], wrap([r[1], leaf]), r[4]],
+          scored: 5,
+          accuracy: 4 / 5,
+        },
+        {
+          returned: (r, leaf) => [
+            wrap([r[1]]),
+            wrap([r[3]]),
+            r[0],
+            r[2],
+            wrap([r[1], leaf]),
+            wrap([r[3], leaf]),
+            r[4],
+          ],
+          scored: 7,
+          accuracy: 6 / 7,
+        },
+      ];
+      for (const serialize of [false, true]) {
+        for (const { returned, scored, accuracy } of twoGroups) {
+          const leaf = classifier('cat');
+          const result = await aggregate(
+            [group([leaf]), group([leaf]), classifier('dog')],
+            async (_s, context) => {
+              const list = returned(context!.componentResults!, leaf);
+              return {
+                pass: true,
+                score: 1,
+                reason: 'custom scoring',
+                componentResults: serialize ? JSON.parse(JSON.stringify(list)) : list,
+              };
+            },
+          );
+          expectReading(result, scored, accuracy);
+        }
+      }
+    });
+
+    it('5113999494 and 5113999502 crossed fixture separates the two fixes', async () => {
+      // One tree carrying both defects: a pending copy of
+      // the second group's leaf transfers to a supported
+      // list beside the retained second group, while the
+      // first group and its copy return as JSON clones.
+      // The first reading is short by the pending skip;
+      // re-aggregating it recounts the cloned copy, so the
+      // two errors cancel in the outer count alone. The
+      // separating assertions are the first reading, the
+      // outer recorded copy indexes, and the nested
+      // recorded indexes: each fix alone leaves one of
+      // them wrong, and only both together read five at
+      // 4 / 5 with the pending list recording nothing and
+      // every emitted outer copy recorded skipped.
+      const group = (children: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: children,
+      });
+      const wrap = (entries: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: entries,
+      });
+      const leafOne = classifier('cat');
+      const leafTwo = classifier('cat');
+      const result = await aggregate(
+        [group([leafOne]), group([leafTwo]), classifier('dog')],
+        async (_s, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [
+              wrap([received[3]]),
+              received[2],
+              wrap([received[3], leafTwo]),
+              JSON.parse(JSON.stringify(received[0])),
+              JSON.parse(JSON.stringify(received[1])),
+              received[4],
+            ],
+          };
+        },
+      );
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(5);
+        expect(summary!.accuracy).toBeCloseTo(4 / 5);
+      }
+      const nested = result.metadata?.componentResultsNestedCopyEntries as
+        | Record<string, number[]>
+        | undefined;
+      expect(nested?.['0'] ?? []).toEqual([]);
+      expect(nested?.['2']).toEqual([0]);
+      const outer = await aggregate([result]);
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(5);
+        expect(summary!.accuracy).toBeCloseTo(4 / 5);
+      }
+      expect(outer.metadata?.componentResultsCopyEntries).toEqual([1, 2, 3, 4, 5, 6]);
+    });
+
+    it('5113999494 and 5113999502 round2 holders, B9, sibling lineage, historic rows', async () => {
+      // Round 2 folds the fix-seat Major: the B9 shape moved
+      // under Fix B, so it gets its own regression here with
+      // the holder and recorded indexes asserted, not counts
+      // alone; sibling lineage is probed with one group
+      // dropped and with one group live beside a cloned
+      // sibling; and the historic classes the plan added
+      // (same object and cycle, persisted records without
+      // stamps, scorer throw and retry, stale indexes,
+      // concurrency, cache reset, same wrapper twice) each
+      // get a row whose oracle is stated before the reading.
+      const group = (children: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: children,
+      });
+      const wrap = (entries: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: entries,
+      });
+      const clone = (entry: GradingResult): GradingResult =>
+        JSON.parse(JSON.stringify(entry)) as GradingResult;
+      const expectReading = (result: GradingResult, scored: number, accuracy: number): void => {
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(scored);
+          expect(summary!.accuracy).toBeCloseTo(accuracy);
+          expect(summary!.excludedAssertions).toBe(0);
+        }
+      };
+      const provenance = (result: GradingResult) => result.metadata?.componentResultCopyProvenance;
+      const nested = (result: GradingResult) =>
+        result.metadata?.componentResultsNestedCopyEntries as Record<string, number[]> | undefined;
+
+      // B9: two groups share the leaf; received
+      // [g1, c1, g2, c2, bad] and the scorer returns
+      // [wrap([c1]), wrap([g1, c1]), wrap([leaf, c1]), bad].
+      // The pending first wrap and the recorded-with-support
+      // second wrap both read genuine once the supported
+      // third wrap spends the one allowance: five at 4 / 5,
+      // the serialized identical return is the oracle, and
+      // only the supported list records the skip, at index
+      // 1 beside the leaf. On the pushed v42 tree this read
+      // four at 3 / 4 with the pending list recording [0].
+      for (const serialize of [false, true]) {
+        const leaf = classifier('cat');
+        const result = await aggregate(
+          [group([leaf]), group([leaf]), classifier('dog')],
+          async (_s, context) => {
+            const received = context!.componentResults!;
+            const list = [
+              wrap([received[1]]),
+              wrap([received[0], received[1]]),
+              wrap([leaf, received[1]]),
+              received[4],
+            ];
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: serialize ? JSON.parse(JSON.stringify(list)) : list,
+            };
+          },
+        );
+        expectReading(result, 5, 4 / 5);
+        expect(result.metadata?.componentResultsCopyEntries).toEqual([]);
+        expect(nested(result)?.['0'] ?? []).toEqual([]);
+        expect(nested(result)?.['1'] ?? []).toEqual([]);
+        expect(nested(result)?.['2']).toEqual([1]);
+        expect(provenance(result)).toEqual([{ copyPath: [2, 1], originalPath: [1, 0, 0] }]);
+        expectReading(await aggregate([result]), 5, 4 / 5);
+      }
+
+      // Holder, parent, and index assertions for Fix A. The
+      // exact serialized shape records the copy at root
+      // index 1 with its original under the returned group
+      // clone at [0, 0]; the outer aggregation records every
+      // emitted copy and names each original in the inner
+      // list. A filtered group leaves no recorded copy and
+      // no provenance: the copy is the surviving genuine
+      // occurrence. Two distinct group clones beside one
+      // copy clone record the copy once, holder at group
+      // level, never resolved silently by position to a
+      // second skip. A live copy beside a cloned group
+      // records the same holder as the fully serialized
+      // shape, including the nested record in the outer
+      // aggregation.
+      {
+        const inner = await aggregate(
+          [group([classifier('cat')]), classifier('dog')],
+          async (_s, context) => ({
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: JSON.parse(JSON.stringify(context!.componentResults)),
+          }),
+        );
+        expectReading(inner, 2, 1 / 2);
+        expect(inner.metadata?.componentResultsCopyEntries).toEqual([1]);
+        expect(provenance(inner)).toEqual([{ copyPath: [1], originalPath: [0, 0] }]);
+        const outer = await aggregate([inner]);
+        expectReading(outer, 2, 1 / 2);
+        expect(outer.metadata?.componentResultsCopyEntries).toEqual([1, 2, 3]);
+        expect(provenance(outer)).toEqual([
+          { copyPath: [1], originalPath: [0, 0] },
+          { copyPath: [2], originalPath: [0, 1] },
+          { copyPath: [3], originalPath: [0, 2] },
+        ]);
+      }
+      {
+        const inner = await aggregate(
+          [group([classifier('cat')]), classifier('dog')],
+          async (_s, context) => {
+            const received = context!.componentResults!;
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: JSON.parse(JSON.stringify([received[1], received[2]])),
+            };
+          },
+        );
+        expectReading(inner, 2, 1 / 2);
+        expect(inner.metadata?.componentResultsCopyEntries).toEqual([]);
+        expect(provenance(inner)).toBeUndefined();
+        const outer = await aggregate([inner]);
+        expectReading(outer, 2, 1 / 2);
+        expect(outer.metadata?.componentResultsCopyEntries).toEqual([1, 2]);
+      }
+      {
+        const inner = await aggregate(
+          [group([classifier('cat')]), classifier('dog')],
+          async (_s, context) => {
+            const received = context!.componentResults!;
+            const returned = JSON.parse(JSON.stringify(received)) as GradingResult[];
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [returned[0], clone(received[0]), returned[1], returned[2]],
+            };
+          },
+        );
+        expectReading(inner, 3, 2 / 3);
+        expect(inner.metadata?.componentResultsCopyEntries).toEqual([2]);
+        expect(provenance(inner)).toEqual([{ copyPath: [2], originalPath: [0, 0] }]);
+        expectReading(await aggregate([inner]), 3, 2 / 3);
+      }
+      {
+        const inner = await aggregate(
+          [group([classifier('cat')]), classifier('dog')],
+          async (_s, context) => {
+            const received = context!.componentResults!;
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [clone(received[0]), received[1], received[2]],
+            };
+          },
+        );
+        expectReading(inner, 2, 1 / 2);
+        expect(inner.metadata?.componentResultsCopyEntries).toEqual([1]);
+        expect(provenance(inner)).toEqual([{ copyPath: [1], originalPath: [0, 0] }]);
+        const outer = await aggregate([inner]);
+        expectReading(outer, 2, 1 / 2);
+        expect(outer.metadata?.componentResultsCopyEntries).toEqual([1, 2, 3]);
+        expect(nested(outer)?.['0']).toEqual([1]);
+        expect(provenance(outer)).toContainEqual({
+          copyPath: [0, 1],
+          originalPath: [0, 0, 0],
+        });
+      }
+
+      // Holder and index assertions for Fix B, including the
+      // same wrapper object returned twice. Two pending
+      // occurrences of one wrapper list expand under
+      // persistence into two occurrences, so both read
+      // genuine once the supported list spends the
+      // allowance: five at 4 / 5, the serialized identical
+      // return, with only the supported list recording.
+      {
+        const leaf = classifier('cat');
+        const result = await aggregate([group([leaf]), classifier('dog')], async (_s, context) => {
+          const received = context!.componentResults!;
+          const pending = wrap([received[1]]);
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [
+              pending,
+              pending,
+              received[0],
+              wrap([received[1], leaf]),
+              received[2],
+            ],
+          };
+        });
+        expectReading(result, 5, 4 / 5);
+        expect(nested(result)?.['0'] ?? []).toEqual([]);
+        expect(nested(result)?.['1'] ?? []).toEqual([]);
+        expect(nested(result)?.['3']).toEqual([0]);
+        expect(provenance(result)).toEqual([{ copyPath: [3, 0], originalPath: [2, 0] }]);
+      }
+
+      // Sibling lineage. Dropping the first group while
+      // keeping the second group and both copies: the leaf
+      // counts once per surviving group occurrence plus the
+      // sibling, three at 2 / 3, through two further
+      // aggregations, live and serialized. The surviving
+      // copy records against the second group at [1, 0] in
+      // the inner list; the dropped group's copy records
+      // nothing and counts as the genuine occurrence it now
+      // is. One group live beside a cloned sibling group,
+      // and the mirror, keep both holders exact in the
+      // outer provenance: the second copy names the leaf
+      // under the second group, not the first.
+      for (const serialize of [false, true]) {
+        const leaf = classifier('cat');
+        const inner = await aggregate(
+          [group([leaf]), group([leaf]), classifier('dog')],
+          async (_s, context) => {
+            const received = context!.componentResults!;
+            const list = [received[1], received[2], received[3], received[4]];
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: serialize ? JSON.parse(JSON.stringify(list)) : list,
+            };
+          },
+        );
+        expectReading(inner, 3, 2 / 3);
+        expect(inner.metadata?.componentResultsCopyEntries).toEqual([2]);
+        expect(provenance(inner)).toEqual([{ copyPath: [2], originalPath: [1, 0] }]);
+        const outer = await aggregate([inner]);
+        expectReading(outer, 3, 2 / 3);
+        expect(outer.metadata?.componentResultsCopyEntries).toEqual([1, 2, 3, 4]);
+        expectReading(await aggregate([outer]), 3, 2 / 3);
+      }
+      for (const cloneFirst of [false, true]) {
+        const leaf = classifier('cat');
+        const inner = await aggregate(
+          [group([leaf]), group([leaf]), classifier('dog')],
+          async (_s, context) => {
+            const received = context!.componentResults!;
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: cloneFirst
+                ? [clone(received[0]), received[1], received[2], received[3], received[4]]
+                : [received[0], received[1], clone(received[2]), received[3], received[4]],
+            };
+          },
+        );
+        expectReading(inner, 3, 2 / 3);
+        expect(inner.metadata?.componentResultsCopyEntries).toEqual([1, 3]);
+        expect(provenance(inner)).toEqual([
+          { copyPath: [1], originalPath: [0, 0] },
+          { copyPath: [3], originalPath: [2, 0] },
+        ]);
+        const outer = await aggregate([inner]);
+        expectReading(outer, 3, 2 / 3);
+        expect(outer.metadata?.componentResultsCopyEntries).toEqual([1, 2, 3, 4, 5]);
+        expect(nested(outer)?.['0']).toEqual([1, 3]);
+        expect(provenance(outer)).toContainEqual({
+          copyPath: [0, 3],
+          originalPath: [0, 2, 0],
+        });
+        expectReading(await aggregate([outer]), 3, 2 / 3);
+      }
+    });
+
+    it('5113999494 both sibling groups serialized keep copies skipped through outer aggregations', async () => {
+      // Round 3 residual: both groups cloned with both
+      // copies live read inner and outer three at 2 / 3 but
+      // the second outer five at 4 / 5, while reloading the
+      // outer result first read three. The same copy role
+      // records a nested skip at every aggregation level,
+      // and each level spent the one genuine occurrence
+      // under its group again, so the root copy of that
+      // role read genuine. One group live beside a cloned
+      // sibling already read three throughout, as did both
+      // copies cloned. The oracle is the reloaded reading
+      // and the hand count: one leaf per group plus the
+      // sibling, three at 2 / 3 at every level, with every
+      // emitted copy recorded and each holder naming its
+      // own group.
+      const group = (children: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: children,
+      });
+      const clone = (entry: GradingResult): GradingResult =>
+        JSON.parse(JSON.stringify(entry)) as GradingResult;
+      const expectReading = (result: GradingResult, scored: number, accuracy: number): void => {
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(scored);
+          expect(summary!.accuracy).toBeCloseTo(accuracy);
+          expect(summary!.excludedAssertions).toBe(0);
+        }
+      };
+      const provenance = (result: GradingResult) => result.metadata?.componentResultCopyProvenance;
+      const nested = (result: GradingResult) =>
+        result.metadata?.componentResultsNestedCopyEntries as Record<string, number[]> | undefined;
+      const makeInner = async (groupCount: number, order?: number[]): Promise<GradingResult> => {
+        const leaf = classifier('cat');
+        return aggregate(
+          [...Array.from({ length: groupCount }, () => group([leaf])), classifier('dog')],
+          async (_s, context) => {
+            const received = context!.componentResults!;
+            const list: GradingResult[] = [];
+            for (let index = 0; index < groupCount; index++) {
+              list.push(clone(received[index * 2]), received[index * 2 + 1]);
+            }
+            list.push(received[received.length - 1]);
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: order ? order.map((index) => list[index]) : list,
+            };
+          },
+        );
+      };
+
+      // Exact residual, plus the reversed list and the
+      // groups and copies swapped: holders follow the
+      // returned entries, not positions.
+      for (const [order, holders] of [
+        [undefined, [0, 2]],
+        [
+          [4, 3, 2, 1, 0],
+          [2, 4],
+        ],
+        [
+          [2, 1, 0, 3, 4],
+          [2, 0],
+        ],
+        [
+          [0, 3, 2, 1, 4],
+          [2, 0],
+        ],
+      ] as [number[] | undefined, number[]][]) {
+        const inner = await makeInner(2, order);
+        expectReading(inner, 3, 2 / 3);
+        expect(inner.metadata?.componentResultsCopyEntries).toEqual([1, 3]);
+        const outer = await aggregate([inner]);
+        expectReading(outer, 3, 2 / 3);
+        expect(outer.metadata?.componentResultsCopyEntries).toEqual([1, 2, 3, 4, 5]);
+        expect(nested(outer)?.['0']).toEqual([1, 3]);
+        expect(provenance(outer)).toContainEqual({
+          copyPath: [0, 1],
+          originalPath: [0, holders[0], 0],
+        });
+        expect(provenance(outer)).toContainEqual({
+          copyPath: [0, 3],
+          originalPath: [0, holders[1], 0],
+        });
+        const outer2 = await aggregate([outer]);
+        expectReading(outer2, 3, 2 / 3);
+        expect(outer2.metadata?.componentResultsCopyEntries).toEqual([1, 2, 3, 4, 5, 6]);
+        expect(nested(outer2)?.['0']).toEqual([1, 2, 3, 4, 5]);
+        expect(nested(outer2)?.['0.0']).toEqual([1, 3]);
+        expect(provenance(outer2)).toContainEqual({
+          copyPath: [0, 0, 3],
+          originalPath: [0, 0, holders[1], 0],
+        });
+        const outer3 = await aggregate([outer2]);
+        expectReading(outer3, 3, 2 / 3);
+        expect(outer3.metadata?.componentResultsCopyEntries).toEqual([1, 2, 3, 4, 5, 6, 7]);
+        expectReading(await aggregate([clone(outer)]), 3, 2 / 3);
+        expectReading(await aggregate([await aggregate([clone(inner)])]), 3, 2 / 3);
+      }
+
+      // Three and four serialized groups: one leaf per
+      // group plus the sibling at every level.
+      for (const groupCount of [3, 4]) {
+        const inner = await makeInner(groupCount);
+        expectReading(inner, groupCount + 1, groupCount / (groupCount + 1));
+        const outer = await aggregate([inner]);
+        expectReading(outer, groupCount + 1, groupCount / (groupCount + 1));
+        const outer2 = await aggregate([outer]);
+        expectReading(outer2, groupCount + 1, groupCount / (groupCount + 1));
+        expect(outer2.metadata?.componentResultsCopyEntries).toEqual(
+          Array.from({ length: groupCount * 2 + 2 }, (_value, index) => index + 1),
+        );
+        expectReading(await aggregate([outer2]), groupCount + 1, groupCount / (groupCount + 1));
+      }
+
+      // Over-correction guards: dropping one serialized
+      // group leaves its copy genuine, three at 2 / 3 with
+      // only the surviving group's copy recorded, and a
+      // duplicated copy in the outer list is a genuine
+      // addition, four at 3 / 4.
+      for (const drop of [0, 2]) {
+        const leaf = classifier('cat');
+        const inner = await aggregate(
+          [group([leaf]), group([leaf]), classifier('dog')],
+          async (_s, context) => {
+            const received = context!.componentResults!;
+            const list = [
+              clone(received[0]),
+              received[1],
+              clone(received[2]),
+              received[3],
+              received[4],
+            ].filter((_entry, index) => index !== drop);
+            return { pass: true, score: 1, reason: 'custom scoring', componentResults: list };
+          },
+        );
+        expectReading(inner, 3, 2 / 3);
+        expect(inner.metadata?.componentResultsCopyEntries).toEqual([drop === 0 ? 2 : 1]);
+        const outer = await aggregate([inner]);
+        expectReading(outer, 3, 2 / 3);
+        expectReading(await aggregate([outer]), 3, 2 / 3);
+      }
+      {
+        const inner = await makeInner(2);
+        const outer = await aggregate([inner], async (_s, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [...received, received[2]],
+          };
+        });
+        expectReading(outer, 4, 3 / 4);
+        expect(outer.metadata?.componentResultsCopyEntries).toEqual([1, 2, 3, 4, 5]);
+        expectReading(await aggregate([outer]), 4, 3 / 4);
+      }
+
+      // Partial retention still competes: an outer scorer
+      // returning the inner aggregate with only the first
+      // group's copy again leaves that copy settled twice
+      // for one candidate at the next level, four at 3 / 4,
+      // while returning both copies is the complete
+      // re-emission and stays three.
+      for (const [keep, scored] of [
+        [[0, 2], 4],
+        [[0, 2, 4], 3],
+      ] as [number[], number][]) {
+        const inner = await makeInner(2);
+        const outer = await aggregate([inner], async (_s, context) => {
+          const received = context!.componentResults!;
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: keep.map((index) => received[index]),
+          };
+        });
+        expectReading(outer, 3, 2 / 3);
+        expectReading(await aggregate([outer]), scored, (scored - 1) / scored);
+      }
+    });
+
+    it('5113999494 round4 split-complete retention and rebased role identity', async () => {
+      // Two sibling groups share one correct classifier
+      // beside an incorrect one: three observations at
+      // 2 / 3, live or with the groups serialized and the
+      // copies live. Two residuals broke the next default
+      // flattening while reloading first read the oracle.
+      // Split-complete retention: a middle aggregate keeps
+      // only the first group's copy and an outer scorer
+      // returns only the second group's copy beside it, so
+      // no single ancestor list re-emits every inner copy
+      // role, but the ancestor lists together do; the
+      // flattening read four at 3 / 4. Rebasing: a scorer
+      // returning a serialized aggregate beside the live
+      // rest rebased the live copies onto fresh origin
+      // records, so the same copy role stopped matching
+      // the role settled below and the flattening read
+      // five or seven at 4 / 5 or 6 / 7. Guards: retaining
+      // only some copies at every level still competes
+      // (the two-level partial reads four), and returning
+      // both copies again above a partial middle counts
+      // the repeated first copy (four, five with three
+      // groups).
+      const group = (children: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: children,
+      });
+      const clone = (entry: GradingResult): GradingResult =>
+        JSON.parse(JSON.stringify(entry)) as GradingResult;
+      const expectReading = (result: GradingResult, scored: number): void => {
+        for (const candidate of [result, clone(result)]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(scored);
+          expect(summary!.accuracy).toBeCloseTo((scored - 1) / scored);
+          expect(summary!.excludedAssertions).toBe(0);
+        }
+      };
+      const nested = (result: GradingResult) =>
+        result.metadata?.componentResultsNestedCopyEntries as Record<string, number[]> | undefined;
+      const makeInner = async (cloneGroups: boolean, groupCount = 2): Promise<GradingResult> => {
+        const leaf = classifier('cat');
+        const inputs = [
+          ...Array.from({ length: groupCount }, () => group([leaf])),
+          classifier('dog'),
+        ];
+        if (!cloneGroups) {
+          return aggregate(inputs);
+        }
+        return aggregate(inputs, async (_s, context) => {
+          const received = context!.componentResults!;
+          const list: GradingResult[] = [];
+          for (let index = 0; index < groupCount; index++) {
+            list.push(clone(received[index * 2]), received[index * 2 + 1]);
+          }
+          list.push(received[received.length - 1]);
+          return { pass: true, score: 1, reason: 'custom scoring', componentResults: list };
+        });
+      };
+      // Received flattening: [inner, group1, copy1, group2,
+      // copy2, ..., bad]. Keep only the first copy, both
+      // copies, or neither beside the inner aggregate.
+      const makeMiddle = async (
+        inner: GradingResult,
+        keep: 'first' | 'both' | 'none',
+      ): Promise<GradingResult> =>
+        aggregate([inner], async (_s, context) => {
+          const received = context!.componentResults!;
+          const list =
+            keep === 'first'
+              ? [received[0], received[2]]
+              : keep === 'both'
+                ? [received[0], received[2], received[4]]
+                : [received[0]];
+          return { pass: true, score: 1, reason: 'custom scoring', componentResults: list };
+        });
+
+      for (const cloneGroups of [false, true]) {
+        // Two-level partial guard: the middle keeps only
+        // the first copy, so flattening it counts the
+        // second group's leaf again, four at 3 / 4.
+        const guardMiddle = await makeMiddle(await makeInner(cloneGroups), 'first');
+        expectReading(guardMiddle, 3);
+        expectReading(await aggregate([guardMiddle]), 4);
+
+        // Split-complete: middle keeps the first copy,
+        // the outer scorer returns only the second copy
+        // beside the middle aggregate. Together the
+        // ancestor lists re-emit every inner role, so the
+        // next flattening stays three. Keeping both or
+        // neither at the middle already read three.
+        for (const keep of ['first', 'both', 'none'] as const) {
+          const inner = await makeInner(cloneGroups);
+          const middle = await makeMiddle(inner, keep);
+          const outer = await aggregate([middle, inner], async (_s, context) => {
+            const received = context!.componentResults!;
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [received[0], received[7]],
+            };
+          });
+          expectReading(outer, 3);
+          const flattened = await aggregate([outer]);
+          expectReading(flattened, 3);
+          if (keep === 'first') {
+            expect(nested(flattened)).toEqual({ '0': [1], '0.0': [1], '0.0.0': [1, 3] });
+          }
+          expectReading(await aggregate([clone(outer)]), 3);
+        }
+
+        // Returning both copies above the partial middle
+        // counts the repeated first copy: four, and the
+        // flattening preserves four. Three groups read
+        // five the same way.
+        {
+          const inner = await makeInner(cloneGroups);
+          const middle = await makeMiddle(inner, 'first');
+          const outer = await aggregate([middle, inner], async (_s, context) => {
+            const received = context!.componentResults!;
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [received[0], received[5], received[7]],
+            };
+          });
+          expectReading(outer, 4);
+          const flattened = await aggregate([outer]);
+          expectReading(flattened, 4);
+          expect(nested(flattened)).toEqual({ '0': [2], '0.0': [1], '0.0.0': [1, 3] });
+        }
+        {
+          const inner = await makeInner(cloneGroups, 3);
+          const middle = await makeMiddle(inner, 'first');
+          const outer = await aggregate([middle, inner], async (_s, context) => {
+            const received = context!.componentResults!;
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [received[0], received[5], received[7], received[9]],
+            };
+          });
+          expectReading(outer, 5);
+          const flattened = await aggregate([outer]);
+          expectReading(flattened, 5);
+          expect(nested(flattened)).toEqual({ '0': [2, 3], '0.0': [1], '0.0.0': [1, 3, 5] });
+        }
+
+        // Rebasing at the outer level: the scorer returns
+        // a serialized middle aggregate beside the live
+        // rest. The outer aggregate reads three and the
+        // next flattening must too.
+        {
+          const inner = await makeInner(cloneGroups);
+          const middle = await aggregate([inner]);
+          const outer = await aggregate([middle], async (_s, context) => {
+            const received = context!.componentResults!;
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [clone(received[0]), ...received.slice(1)],
+            };
+          });
+          expectReading(outer, 3);
+          expectReading(await aggregate([outer]), 3);
+          expectReading(await aggregate([clone(outer)]), 3);
+        }
+
+        // Rebasing at the middle level: the very next
+        // aggregation already broke, and the wrong reading
+        // persisted through reload.
+        {
+          const inner = await makeInner(cloneGroups);
+          const middle = await aggregate([inner], async (_s, context) => {
+            const received = context!.componentResults!;
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [clone(received[0]), ...received.slice(1)],
+            };
+          });
+          expectReading(middle, 3);
+          const outer = await aggregate([middle]);
+          expectReading(outer, 3);
+          expectReading(await aggregate([clone(outer)]), 3);
+          expectReading(await aggregate([outer]), 3);
+        }
+
+        // Cloning a single received entry beside the live
+        // rest is the same rebasing trigger one level
+        // down: index 1 is the inner aggregate copy,
+        // index 2 the first leaf copy.
+        for (const index of [1, 2]) {
+          const inner = await makeInner(cloneGroups);
+          const middle = await aggregate([inner]);
+          const outer = await aggregate([middle], async (_s, context) => {
+            const received = [...context!.componentResults!];
+            received[index] = clone(received[index]);
+            return { pass: true, score: 1, reason: 'custom scoring', componentResults: received };
+          });
+          expectReading(outer, 3);
+          expectReading(await aggregate([outer]), 3);
+        }
+      }
+    });
+
+    it('5113999494 origin support does not borrow a same-assertion sibling', async () => {
+      // Two groups share one leaf a, each beside a distinct
+      // sibling leaf under the same assertion: g1 = [a, b1],
+      // g2 = [a, b2], plus an incorrect leaf. A scorer
+      // returning both groups cloned with a removed plus a
+      // copy of a leaves that copy as the sole surviving a
+      // occurrence, while b1 and b2 are separate
+      // observations: four at 3 / 4, copy genuine. Borrowing
+      // origin support across identities on assertion alone
+      // skipped the copy against b1's support and read
+      // three at 2 / 3, persisting through the next
+      // flattening and reload. Guards: removing only the
+      // siblings leaves a surviving in both groups, so the
+      // copy stays redundant (three); removing a from only
+      // the first group leaves the copy as that group's
+      // surviving a occurrence beside the second group's
+      // own a (five); a copy of b1 stays redundant while b1
+      // survives (three).
+      const group = (children: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: children,
+      });
+      const clone = (entry: GradingResult): GradingResult =>
+        JSON.parse(JSON.stringify(entry)) as GradingResult;
+      const leaf = (reason: string): GradingResult => ({ ...classifier('cat'), reason });
+      const expectReading = (result: GradingResult, scored: number): void => {
+        for (const candidate of [result, clone(result)]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(scored);
+          expect(summary!.accuracy).toBeCloseTo((scored - 1) / scored);
+          expect(summary!.excludedAssertions).toBe(0);
+        }
+      };
+      // Received flattening: [g1, a, b1, g2, a, b2, bad].
+      const run = async (
+        transform: (received: GradingResult[]) => GradingResult[],
+      ): Promise<GradingResult> => {
+        const shared = leaf('a');
+        return aggregate(
+          [group([shared, leaf('b1')]), group([shared, leaf('b2')]), classifier('dog')],
+          async (_s, context) => ({
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: transform(context!.componentResults!),
+          }),
+        );
+      };
+      const without = (entry: GradingResult, ...reasons: string[]): GradingResult => {
+        const copy = clone(entry);
+        copy.componentResults = copy.componentResults!.filter(
+          (child) => !reasons.includes(child.reason),
+        );
+        return copy;
+      };
+
+      const genuine = await run((received) => [
+        without(received[0], 'a'),
+        without(received[3], 'a'),
+        clone(received[1]),
+        received[6],
+      ]);
+      expectReading(genuine, 4);
+      expect(genuine.metadata?.componentResultsCopyEntries).toEqual([]);
+      expectReading(await aggregate([genuine]), 4);
+      expectReading(await aggregate([clone(genuine)]), 4);
+
+      // Live copy and shallow-live groups read the same.
+      expectReading(
+        await run((received) => [
+          without(received[0], 'a'),
+          without(received[3], 'a'),
+          received[1],
+          received[6],
+        ]),
+        4,
+      );
+      expectReading(
+        await run((received) => [
+          {
+            ...received[0],
+            componentResults: received[0].componentResults!.filter((child) => child.reason !== 'a'),
+          },
+          {
+            ...received[3],
+            componentResults: received[3].componentResults!.filter((child) => child.reason !== 'a'),
+          },
+          clone(received[1]),
+          received[6],
+        ]),
+        4,
+      );
+
+      // Both copies retained, one per group occurrence:
+      // both genuine beside b1, b2, and the incorrect leaf.
+      expectReading(
+        await run((received) => [
+          without(received[0], 'a'),
+          without(received[3], 'a'),
+          clone(received[1]),
+          clone(received[4]),
+          received[6],
+        ]),
+        5,
+      );
+
+      // Guards: a survives in both groups, the copy is
+      // redundant; a removed from the first group only, the
+      // copy is that group's surviving occurrence; a copy
+      // of the surviving sibling is redundant.
+      const redundant = await run((received) => [
+        without(received[0], 'b1'),
+        without(received[3], 'b2'),
+        clone(received[1]),
+        received[6],
+      ]);
+      expectReading(redundant, 3);
+      expect(redundant.metadata?.componentResultsCopyEntries).toEqual([2]);
+      expectReading(
+        await run((received) => [
+          without(received[0], 'a'),
+          clone(received[3]),
+          clone(received[1]),
+          received[6],
+        ]),
+        5,
+      );
+      expectReading(
+        await run((received) => [
+          without(received[0], 'a'),
+          without(received[3], 'a'),
+          clone(received[2]),
+          received[6],
+        ]),
+        3,
+      );
+
+      // A third same-assertion sibling c in the first
+      // group, never retained as a copy: g1 = [a, b1, c],
+      // g2 = [a, b2]. Both groups cloned with a removed
+      // plus a copy of a reads five, the copy genuine
+      // beside b1, c, and b2. The same reading holds when
+      // c sits below the flattened level inside a nested
+      // group, so no copy of c was ever emitted, and when
+      // the scorer adds a fresh same-assertion leaf inside
+      // the cloned first group: neither sibling lends its
+      // support to skip the copy.
+      const runWithC = async (
+        nested: boolean,
+        transform: (received: GradingResult[]) => GradingResult[],
+      ): Promise<GradingResult> => {
+        const shared = leaf('a');
+        const first = nested
+          ? group([shared, leaf('b1'), group([leaf('c')])])
+          : group([shared, leaf('b1'), leaf('c')]);
+        return aggregate(
+          [first, group([shared, leaf('b2')]), classifier('dog')],
+          async (_s, context) => ({
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: transform(context!.componentResults!),
+          }),
+        );
+      };
+      // Received flattening, either way:
+      // [g1, a, b1, c-or-nested-group, g2, a, b2, bad].
+      for (const nested of [false, true]) {
+        const withC = await runWithC(nested, (received) => [
+          without(received[0], 'a'),
+          without(received[4], 'a'),
+          clone(received[1]),
+          received[7],
+        ]);
+        expectReading(withC, 5);
+        expect(withC.metadata?.componentResultsCopyEntries).toEqual([]);
+        expectReading(await aggregate([withC]), 5);
+        expectReading(await aggregate([clone(withC)]), 5);
+      }
+      expectReading(
+        await runWithC(false, (received) => {
+          const first = without(received[0], 'a');
+          first.componentResults!.push(leaf('fresh'));
+          return [first, without(received[4], 'a'), clone(received[1]), received[7]];
+        }),
+        6,
+      );
+    });
+
+    it('5113999494 and 5113999502 round2 historic rows', async () => {
+      const group = (children: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: children,
+      });
+      const clone = (entry: GradingResult): GradingResult =>
+        JSON.parse(JSON.stringify(entry)) as GradingResult;
+      const expectReading = (result: GradingResult, scored: number, accuracy: number): void => {
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(scored);
+          expect(summary!.accuracy).toBeCloseTo(accuracy);
+          expect(summary!.excludedAssertions).toBe(0);
+        }
+      };
+
+      // Same object and cycle rows. The same group object
+      // twice scores the leaf per occurrence; the same leaf
+      // twice scores per slot; a group containing itself
+      // and the leaf terminates and scores the leaf once
+      // beside the sibling; a cyclic wrapper returned by a
+      // scorer terminates with the copy beside its group
+      // skipped exactly once.
+      {
+        const leaf = classifier('cat');
+        const sharedGroup = group([leaf]);
+        const sameGroup = await aggregate([sharedGroup, sharedGroup, classifier('dog')]);
+        expectReading(sameGroup, 3, 2 / 3);
+        expect(sameGroup.metadata?.componentResultsCopyEntries).toEqual([1, 3]);
+        expectReading(await aggregate([leaf, leaf, classifier('dog')]), 3, 2 / 3);
+        const cyclic: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'cyclic group',
+          componentResults: [],
+        };
+        cyclic.componentResults = [cyclic, classifier('cat')];
+        const cyclicResult = await aggregate([cyclic, classifier('dog')]);
+        expect(
+          calculateGraderCalibration([{ gradingResult: cyclicResult }])!.scoredAssertions,
+        ).toBe(2);
+        const cyclicLeaf = classifier('cat');
+        const cyclicWrapper = await aggregate(
+          [group([cyclicLeaf]), classifier('dog')],
+          async (_s, context) => {
+            const received = context!.componentResults!;
+            const wrapper: GradingResult = {
+              pass: true,
+              score: 1,
+              reason: 'cyclic wrapper',
+              componentResults: [],
+            };
+            wrapper.componentResults = [wrapper, received[1]];
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [wrapper, received[0], received[2]],
+            };
+          },
+        );
+        expect(
+          calculateGraderCalibration([{ gradingResult: cyclicWrapper }])!.scoredAssertions,
+        ).toBe(2);
+      }
+
+      // Persisted records without stamps, stale indexes, and
+      // forged provenance. Stripping the provenance stamp,
+      // the copy provenance, or both from a persisted inner
+      // result still reads two at 1 / 2 in the outer
+      // aggregation, the legacy indexes-only reading. A
+      // negative recorded index is filtered and a stale
+      // nested map is ignored, both still two. A stale
+      // out-of-range root index invalidates the recorded
+      // role for that list only and reads the bounded
+      // legacy three, without crashing and with the outer
+      // recorded indexes exact. A forged stamp id invents
+      // no original, and an edited original path naming the
+      // incorrect sibling invalidates the provenance record
+      // instead of pairing the copy with it: both read two.
+      {
+        const buildInner = async (): Promise<GradingResult> =>
+          aggregate([group([classifier('cat')]), classifier('dog')], async (_s, context) => ({
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: JSON.parse(JSON.stringify(context!.componentResults)),
+          }));
+        const strip = (entry: GradingResult, keys: string[]): void => {
+          if (entry.metadata) {
+            for (const key of keys) {
+              delete (entry.metadata as Record<string, unknown>)[key];
+            }
+          }
+          for (const child of entry.componentResults ?? []) {
+            strip(child, keys);
+          }
+        };
+        for (const keys of [
+          ['componentResultProvenance'],
+          ['componentResultCopyProvenance'],
+          ['componentResultProvenance', 'componentResultCopyProvenance'],
+          [
+            'componentResultProvenance',
+            'componentResultCopyProvenance',
+            'componentResultsNestedCopyEntries',
+          ],
+        ]) {
+          const persisted = clone(await buildInner());
+          strip(persisted, keys);
+          expectReading(persisted, 2, 1 / 2);
+          const outer = await aggregate([persisted]);
+          expectReading(outer, 2, 1 / 2);
+          expect(outer.metadata?.componentResultsCopyEntries).toEqual([1, 2, 3]);
+        }
+        const negative = clone(await buildInner());
+        negative.metadata!.componentResultsCopyEntries = [-1, 1];
+        expectReading(await aggregate([negative]), 2, 1 / 2);
+        const staleNested = clone(await buildInner());
+        staleNested.metadata!.componentResultsNestedCopyEntries = { '9': [0], '0': [99] };
+        expectReading(await aggregate([staleNested]), 2, 1 / 2);
+        const staleRoot = clone(await buildInner());
+        staleRoot.metadata!.componentResultsCopyEntries = [99];
+        const staleOuter = await aggregate([staleRoot]);
+        expectReading(staleOuter, 3, 2 / 3);
+        expect(staleOuter.metadata?.componentResultsCopyEntries).toEqual([1, 2, 3]);
+        const forgedStamp = clone(await buildInner());
+        const forge = (entry: GradingResult): void => {
+          if (entry.metadata?.componentResultProvenance !== undefined) {
+            entry.metadata.componentResultProvenance = 'forged-id';
+          }
+          for (const child of entry.componentResults ?? []) {
+            forge(child);
+          }
+        };
+        forge(forgedStamp);
+        expectReading(await aggregate([forgedStamp]), 2, 1 / 2);
+        const editedPath = clone(await buildInner());
+        editedPath.metadata!.componentResultCopyProvenance = [{ copyPath: [1], originalPath: [2] }];
+        const editedOuter = await aggregate([editedPath]);
+        expectReading(editedOuter, 2, 1 / 2);
+        expect(editedOuter.metadata?.componentResultsCopyEntries).toEqual([1, 2, 3]);
+      }
+
+      // A malformed null child inside the returned group
+      // clone is normalized away and does not break the
+      // holder search: the live copy beside it still
+      // records against the group and reads two at 1 / 2
+      // through the outer aggregation.
+      {
+        const inner = await aggregate(
+          [group([classifier('cat')]), classifier('dog')],
+          async (_s, context) => {
+            const received = context!.componentResults!;
+            const returnedGroup = clone(received[0]);
+            returnedGroup.componentResults = [
+              null as unknown as GradingResult,
+              returnedGroup.componentResults![0],
+            ];
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [returnedGroup, received[1], received[2]],
+            };
+          },
+        );
+        expectReading(inner, 2, 1 / 2);
+        expect(inner.metadata?.componentResultsCopyEntries).toEqual([1]);
+        expectReading(await aggregate([inner]), 2, 1 / 2);
+      }
+
+      // Scorer throw, no list, and empty list, each followed
+      // by a retry over the same input objects: the failed
+      // or partial pass leaves no state that moves the
+      // retry, which reads the serialized oracle two at
+      // 1 / 2 through the outer aggregation.
+      for (const mode of ['throw', 'no-list', 'empty'] as const) {
+        const leaf = classifier('cat');
+        const inputs = [group([leaf]), classifier('dog')];
+        const first = await aggregate(inputs, async () => {
+          if (mode === 'throw') {
+            throw new Error('scorer boom');
+          }
+          return mode === 'empty'
+            ? { pass: true, score: 1, reason: 'custom scoring', componentResults: [] }
+            : { pass: true, score: 1, reason: 'custom scoring' };
+        });
+        if (mode !== 'empty') {
+          expectReading(first, 2, 1 / 2);
+        }
+        const retry = await aggregate(inputs, async (_s, context) => ({
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: JSON.parse(JSON.stringify(context!.componentResults)),
+        }));
+        expectReading(retry, 2, 1 / 2);
+        expect(retry.metadata?.componentResultsCopyEntries).toEqual([1]);
+        expectReading(await aggregate([retry]), 2, 1 / 2);
+      }
+    });
+
+    it('5113999494 and 5113999502 round2 concurrency and cache reset', async () => {
+      const group = (children: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: children,
+      });
+      const wrap = (entries: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'wrapper ok',
+        componentResults: entries,
+      });
+      const expectReading = (result: GradingResult, scored: number, accuracy: number): void => {
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(scored);
+          expect(summary!.accuracy).toBeCloseTo(accuracy);
+          expect(summary!.excludedAssertions).toBe(0);
+        }
+      };
+      const nested = (result: GradingResult) =>
+        result.metadata?.componentResultsNestedCopyEntries as Record<string, number[]> | undefined;
+
+      // Concurrency and cache reset. Parallel aggregations
+      // over the same input objects, serialized and pending
+      // transfer shapes interleaved, each read their oracle
+      // with exact recorded indexes; alternating the two
+      // shapes over the same objects three times never
+      // drifts, so no module-level cache carries a role
+      // from one aggregation into the next.
+      {
+        const leaf = classifier('cat');
+        const inputs = [group([leaf]), classifier('dog')];
+        const serialized = () =>
+          aggregate(inputs, async (_s, context) => {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: JSON.parse(JSON.stringify(context!.componentResults)),
+            };
+          });
+        const transfer = () =>
+          aggregate(inputs, async (_s, context) => {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            const received = context!.componentResults!;
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: [
+                wrap([received[1]]),
+                received[0],
+                wrap([received[1], leaf]),
+                received[2],
+              ],
+            };
+          });
+        const [first, second, third, fourth] = await Promise.all([
+          serialized(),
+          transfer(),
+          serialized(),
+          transfer(),
+        ]);
+        for (const result of [first, third]) {
+          expectReading(result, 2, 1 / 2);
+          expect(result.metadata?.componentResultsCopyEntries).toEqual([1]);
+        }
+        for (const result of [second, fourth]) {
+          expectReading(result, 4, 3 / 4);
+          expect(nested(result)?.['0'] ?? []).toEqual([]);
+          expect(nested(result)?.['2']).toEqual([0]);
+        }
+        for (let round = 0; round < 3; round++) {
+          const inner = await serialized();
+          expectReading(await aggregate([inner]), 2, 1 / 2);
+          const pending = await transfer();
+          expectReading(pending, 4, 3 / 4);
+          expect(nested(pending)?.['2']).toEqual([0]);
+        }
+      }
+    });
+
+    it('5113999494 round2 origin parent collection', async () => {
+      const group = (children: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: children,
+      });
+      const clone = (entry: GradingResult): GradingResult =>
+        JSON.parse(JSON.stringify(entry)) as GradingResult;
+      const expectReading = (result: GradingResult, scored: number, accuracy: number): void => {
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(scored);
+          expect(summary!.accuracy).toBeCloseTo(accuracy);
+          expect(summary!.excludedAssertions).toBe(0);
+        }
+      };
+      const nested = (result: GradingResult) =>
+        result.metadata?.componentResultsNestedCopyEntries as Record<string, number[]> | undefined;
+
+      // Garbage collection of the origin parent. The live
+      // copy beside a cloned group is retained with a fresh
+      // clone of that group while the inner result and the
+      // cloned group it names are dropped; after forced
+      // collection the recorded copy's origin parent is
+      // gone, correspondence falls back to the canonical
+      // surrogate, finds no unique returned entry, and the
+      // lineage is dropped exactly as when the parent is
+      // still alive but outside the tree: three at 2 / 3
+      // with the same recorded indexes either way, so the
+      // reading does not depend on collection timing. Where
+      // the runtime cannot expose gc, the alive reading is
+      // still asserted.
+      {
+        const build = async (): Promise<{
+          owner: GradingResult;
+          probes: WeakRef<GradingResult>[];
+        }> => {
+          const inner = await aggregate(
+            [group([classifier('cat')]), classifier('dog')],
+            async (_s, context) => {
+              const received = context!.componentResults!;
+              return {
+                pass: true,
+                score: 1,
+                reason: 'custom scoring',
+                componentResults: [clone(received[0]), received[1], received[2]],
+              };
+            },
+          );
+          const owner: GradingResult = {
+            pass: true,
+            score: 1,
+            reason: 'owner',
+            componentResults: [
+              clone(inner.componentResults![0]),
+              inner.componentResults![1],
+              inner.componentResults![2],
+            ],
+            metadata: {
+              componentResultsCopyEntries: [1],
+              componentResultCopyProvenance: [{ copyPath: [1], originalPath: [0, 0] }],
+            },
+          };
+          return { owner, probes: [new WeakRef(inner), new WeakRef(inner.componentResults![0])] };
+        };
+        const { owner, probes } = await build();
+        const { setFlagsFromString } = await import('node:v8');
+        const { runInNewContext } = await import('node:vm');
+        setFlagsFromString('--expose_gc');
+        const gc = runInNewContext('gc') as (() => void) | undefined;
+        if (typeof gc === 'function') {
+          for (let attempt = 0; attempt < 30; attempt++) {
+            gc();
+            await new Promise((resolve) => setImmediate(resolve));
+            const pressure = Array.from({ length: 100_000 }, (_, index) => ({ index }));
+            if (pressure.length === 0) {
+              break;
+            }
+          }
+          gc();
+        }
+        const outer = await aggregate([owner]);
+        expectReading(outer, 3, 2 / 3);
+        expect(outer.metadata?.componentResultsCopyEntries).toEqual([1, 3]);
+        expect(nested(outer)?.['0']).toEqual([1]);
+        // Collection is observed only after the reading, so
+        // dereferencing a probe cannot keep the parent alive
+        // for the aggregation above.
+        if (typeof gc === 'function') {
+          expect(probes.map((probe) => probe.deref())).toEqual([undefined, undefined]);
+        }
+      }
+    });
+
     it('collects exact-halves subtrees without an argument spread', async () => {
       // The serialized exact-halves check walks each half's
       // subtree; spreading a wide child list into one push

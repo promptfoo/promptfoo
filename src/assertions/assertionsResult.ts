@@ -228,6 +228,21 @@ const emittedOriginCountsCache = new WeakMap<
   Map<GradingResult, Map<string, number>>
 >();
 
+// The distinct evaluations one aggregation emitted copies of,
+// built once per emitted set: two canonicals in this set are
+// known to be different deep originals, however alike their
+// assertions read.
+const emittedOriginalEntriesCache = new WeakMap<EmittedCopyOrigins, Set<GradingResult>>();
+
+function emittedOriginalEntries(emittedCopyOrigins: EmittedCopyOrigins): Set<GradingResult> {
+  let originals = emittedOriginalEntriesCache.get(emittedCopyOrigins);
+  if (!originals) {
+    originals = new Set([...emittedCopyOrigins.values()].map((origin) => origin.original));
+    emittedOriginalEntriesCache.set(emittedCopyOrigins, originals);
+  }
+  return originals;
+}
+
 function emittedOriginCounts(
   emittedCopyOrigins: EmittedCopyOrigins,
 ): Map<GradingResult, Map<string, number>> {
@@ -382,9 +397,34 @@ interface FlattenedCopyOrigin {
   slotCanonical?: GradingResult;
   slotRecorded?: boolean;
   siblingOriginParents?: { parent: WeakRef<GradingResult>; canonical: GradingResult }[];
+  // The record this record was copied from when its lineage
+  // was rebased onto a returned tree or stamped onto a
+  // serialized clone of the copy. The copy is a fresh
+  // object so a shared record is never mutated in place,
+  // but it stands for the same copy role the source record
+  // named: role identity follows this link to the source,
+  // or a rebased role stops matching the same role settled
+  // at the level below and each level spends the genuine
+  // occurrence under its group again. The link always
+  // names an older record, so the chain is a finite DAG by
+  // creation order, and it retains only what the source
+  // record already retained.
+  roleOrigin?: FlattenedCopyOrigin;
 }
 
 const flattenedCopyOriginParents = new WeakMap<GradingResult, FlattenedCopyOrigin>();
+
+// The record naming a copy role: the source a rebased or
+// stamped copy of the record was copied from, followed to
+// the original record. Distinct originating occurrences
+// carry distinct original records and stay distinct roles.
+function originRoleRecord(record: FlattenedCopyOrigin): FlattenedCopyOrigin {
+  let role = record;
+  while (role.roleOrigin !== undefined) {
+    role = role.roleOrigin;
+  }
+  return role;
+}
 
 // Originating groups named by one parent list's recorded
 // copies, by canonical identity and assertion, built once
@@ -558,29 +598,330 @@ let originLineageStampEpoch = 0;
 // collected before a later aggregation took the sibling
 // groups with it.
 
+// The tree a scorer returned, for rebasing copied origin
+// lineage onto the returned originals and groups. The
+// correspondence from a received entry to the returned
+// entries resolving to it is built lazily, once, and only
+// when a recorded copy's origin names a parent the
+// returned list does not hold: a live return whose copies
+// stand beside their groups never pays for the walk.
+interface ReturnedTreeCorrespondence {
+  roots: GradingResult[];
+  // Index paths of entries the settled lists record as
+  // copies, root paths included, so a match standing as a
+  // recorded copy is told apart from the genuine occurrence
+  // of the same entry inside a serialized aggregate.
+  recordedPaths: Set<string>;
+  nodes?: Set<GradingResult>;
+  genuineNodes?: Set<GradingResult>;
+  byResolved?: Map<GradingResult, GradingResult[]>;
+  byCanonical?: Map<GradingResult, GradingResult[]>;
+  correspondingCache?: Map<GradingResult, { node: GradingResult; rebased: boolean } | undefined>;
+  siblingCache?: WeakMap<
+    { parent: WeakRef<GradingResult>; canonical: GradingResult }[],
+    { parent: WeakRef<GradingResult>; canonical: GradingResult }[] | undefined
+  >;
+}
+
+function buildReturnedTreeCorrespondence(
+  returnedTree: ReturnedTreeCorrespondence,
+  resolveIdentity: ResolveIdentity,
+): Required<ReturnedTreeCorrespondence> {
+  if (!returnedTree.nodes) {
+    const nodes = new Set<GradingResult>();
+    const genuineNodes = new Set<GradingResult>();
+    const byResolved = new Map<GradingResult, GradingResult[]>();
+    const byCanonical = new Map<GradingResult, GradingResult[]>();
+    const stack = returnedTree.roots.map((node, index) => ({
+      node,
+      path: `${index}`,
+      genuine: !returnedTree.recordedPaths.has(`${index}`),
+    }));
+    while (stack.length > 0) {
+      const { node, path, genuine } = stack.pop()!;
+      if (!node || typeof node !== 'object') {
+        continue;
+      }
+      // A node reached first under a recorded copy and later
+      // through a genuine occurrence still holds that
+      // genuine occurrence, so only a genuine reach is
+      // final: a non-genuine visit neither marks the node
+      // genuine nor stops a later genuine visit walking its
+      // children as genuine.
+      if (genuine) {
+        if (genuineNodes.has(node)) {
+          continue;
+        }
+        genuineNodes.add(node);
+      } else if (nodes.has(node)) {
+        continue;
+      }
+      if (!nodes.has(node)) {
+        nodes.add(node);
+        const resolved = resolveIdentity(node);
+        const occurrences = byResolved.get(resolved);
+        if (occurrences) {
+          occurrences.push(node);
+        } else {
+          byResolved.set(resolved, [node]);
+        }
+        const canonical = existingEntryIdentity(resolved);
+        if (canonical) {
+          const canonicalOccurrences = byCanonical.get(canonical);
+          if (canonicalOccurrences) {
+            canonicalOccurrences.push(node);
+          } else {
+            byCanonical.set(canonical, [node]);
+          }
+        }
+      }
+      if (Array.isArray(node.componentResults)) {
+        // Lists inside a serialized aggregate keep the
+        // aggregate's own recorded indexes where the settled
+        // nested record does not address them.
+        const recorded = new Set(
+          savedCopyIndexes(node.metadata?.componentResultsCopyEntries) ?? [],
+        );
+        node.componentResults.forEach((child, index) => {
+          const childPath = `${path}.${index}`;
+          stack.push({
+            node: child,
+            path: childPath,
+            genuine: genuine && !recorded.has(index) && !returnedTree.recordedPaths.has(childPath),
+          });
+        });
+      }
+    }
+    returnedTree.nodes = nodes;
+    returnedTree.genuineNodes = genuineNodes;
+    returnedTree.byResolved = byResolved;
+    returnedTree.byCanonical = byCanonical;
+    returnedTree.correspondingCache = new Map();
+    returnedTree.siblingCache = new WeakMap();
+  }
+  return returnedTree as Required<ReturnedTreeCorrespondence>;
+}
+// The returned entry corresponding to a received original:
+// the original itself when the returned tree still holds
+// it, the one returned entry resolving to it when a
+// scorer serialized the list, and nothing when the
+// original was filtered out or several distinct returned
+// entries resolve to it. Several matches never resolve
+// by saved position: identical clones share a stamp, so
+// position is the only thing telling them apart, and
+// attaching the lineage to the wrong occurrence recounts
+// or suppresses the wrong leaf in a later aggregation.
+// Matches standing as recorded copies do not make the
+// correspondence ambiguous, though: a serialized
+// aggregate beside the live rest holds the genuine
+// occurrence of each group inside it while the flattened
+// group copy beside it also resolves to that group, and
+// the original group itself still stands inside the
+// flattened aggregate copy, under a recorded copy. Naming
+// that original left the live copies naming the
+// pre-serialization groups, so the next flattening read
+// their genuine support under the clone as foreign and
+// counted them again. One genuine match is the
+// corresponding entry when the original holds no genuine
+// occurrence of its own; several genuine matches still
+// drop the lineage, and a genuine original stands.
+function correspondingReturnedEntry(
+  returnedTree: ReturnedTreeCorrespondence,
+  resolveIdentity: ResolveIdentity,
+  original: GradingResult | undefined,
+  canonical: GradingResult,
+): { node: GradingResult; rebased: boolean } | undefined {
+  const correspondence = buildReturnedTreeCorrespondence(returnedTree, resolveIdentity);
+  const cacheKey = original ?? canonical;
+  if (correspondence.correspondingCache.has(cacheKey)) {
+    return correspondence.correspondingCache.get(cacheKey);
+  }
+  // The canonical surrogate is always recorded beside the
+  // weak original (emission sets both, rebase clears both),
+  // so a collected original still matches by canonical
+  // identity alone and the reading does not depend on
+  // whether collection already ran.
+  const matches =
+    (original ? correspondence.byResolved.get(original) : undefined) ??
+    correspondence.byCanonical.get(canonical);
+  const distinct = [...new Set(matches ?? [])];
+  const genuine = distinct.filter((node) => correspondence.genuineNodes.has(node));
+  const result =
+    genuine.length === 1 && !(original && correspondence.genuineNodes.has(original))
+      ? { node: genuine[0], rebased: genuine[0] !== original }
+      : original && correspondence.nodes.has(original)
+        ? { node: original, rebased: false }
+        : distinct.length === 1
+          ? { node: distinct[0], rebased: distinct[0] !== original }
+          : undefined;
+  correspondence.correspondingCache.set(cacheKey, result);
+  return result;
+}
+function rebaseSiblingOriginParents(
+  returnedTree: ReturnedTreeCorrespondence,
+  resolveIdentity: ResolveIdentity,
+  siblingOriginParents: { parent: WeakRef<GradingResult>; canonical: GradingResult }[],
+): { parent: WeakRef<GradingResult>; canonical: GradingResult }[] | undefined {
+  // Sibling lists are shared across every candidate naming
+  // the same originating groups, so the rebased list is
+  // built once per shared source list: rebuilding it per
+  // candidate is quadratic in the group count.
+  const correspondence = buildReturnedTreeCorrespondence(returnedTree, resolveIdentity);
+  if (correspondence.siblingCache.has(siblingOriginParents)) {
+    return correspondence.siblingCache.get(siblingOriginParents);
+  }
+  const siblings: { parent: WeakRef<GradingResult>; canonical: GradingResult }[] = [];
+  let changed = false;
+  for (const sibling of siblingOriginParents) {
+    const match = correspondingReturnedEntry(
+      returnedTree,
+      resolveIdentity,
+      sibling.parent.deref(),
+      sibling.canonical,
+    );
+    if (!match) {
+      changed = true;
+    } else if (match.rebased) {
+      changed = true;
+      siblings.push({
+        parent: new WeakRef(match.node),
+        canonical: entryCanonicalSurrogate(match.node),
+      });
+    } else {
+      siblings.push(sibling);
+    }
+  }
+  const rebasedSiblings = changed
+    ? siblings.length > 0
+      ? siblings
+      : undefined
+    : siblingOriginParents;
+  correspondence.siblingCache.set(siblingOriginParents, rebasedSiblings);
+  return rebasedSiblings;
+}
+
+// One origin record rebased onto the returned tree, or
+// undefined when its originating parent has no unique
+// corresponding returned entry: the copied lineage is
+// dropped rather than retained naming a group outside
+// the returned tree, which a later aggregation read as
+// no support and counted the already-skipped leaf again.
+// The slot entry and the compact slot lineage rebase the
+// same way; a slot with no unique correspondence is
+// cleared instead of naming a stale slot, and sibling
+// groups with no unique correspondence are dropped.
+function rebaseOriginRecord(
+  returnedTree: ReturnedTreeCorrespondence,
+  resolveIdentity: ResolveIdentity,
+  record: FlattenedCopyOrigin,
+): FlattenedCopyOrigin | undefined {
+  // The slot lineage always names a record created earlier:
+  // emission reads the slot entry's existing record, and a
+  // rebased copy points at the rebased older chain. The
+  // chain is therefore a finite DAG by creation order and
+  // needs no cycle guard here.
+  const parent = correspondingReturnedEntry(
+    returnedTree,
+    resolveIdentity,
+    record.parent.deref(),
+    record.canonical,
+  );
+  if (!parent) {
+    return undefined;
+  }
+  let rebased = record;
+  const copyOnWrite = (): FlattenedCopyOrigin => {
+    if (rebased === record) {
+      // The rebased copy keeps the source record's role
+      // identity, so the role still matches the same role
+      // settled below the serialized aggregate.
+      rebased = { ...record, roleOrigin: record.roleOrigin ?? record };
+    }
+    return rebased;
+  };
+  if (parent.rebased) {
+    const copy = copyOnWrite();
+    copy.parent = new WeakRef(parent.node);
+    copy.canonical = entryCanonicalSurrogate(parent.node);
+  }
+  if (record.slotCanonical) {
+    const slot = correspondingReturnedEntry(
+      returnedTree,
+      resolveIdentity,
+      record.slotEntry?.deref(),
+      record.slotCanonical,
+    );
+    if (!slot) {
+      const copy = copyOnWrite();
+      copy.slotEntry = undefined;
+      copy.slotCanonical = undefined;
+    } else if (slot.rebased) {
+      const copy = copyOnWrite();
+      copy.slotEntry = new WeakRef(slot.node);
+      copy.slotCanonical = entryCanonicalSurrogate(slot.node);
+    }
+  }
+  if (record.slotOrigin) {
+    const slotOrigin = rebaseOriginRecord(returnedTree, resolveIdentity, record.slotOrigin);
+    if (slotOrigin !== record.slotOrigin) {
+      copyOnWrite().slotOrigin = slotOrigin;
+    }
+  }
+  if (record.siblingOriginParents) {
+    const rebasedSiblings = rebaseSiblingOriginParents(
+      returnedTree,
+      resolveIdentity,
+      record.siblingOriginParents,
+    );
+    if (rebasedSiblings !== record.siblingOriginParents) {
+      copyOnWrite().siblingOriginParents = rebasedSiblings;
+    }
+  }
+  return rebased;
+}
+
 function stampRecordedOriginLineage(
   components: GradingResult[],
   recordedIndexes: number[],
   resolveIdentity: ResolveIdentity,
+  returnedTree: ReturnedTreeCorrespondence,
 ): void {
   originLineageStampEpoch++;
+  const componentSet = new Set(components);
   // The origin record to stamp for an entry. A record found
   // only through identity resolution belongs to the resolved
   // entry, which other lists may share, so the stamp lands
   // on a shallow copy recorded for this entry instead of
-  // mutating the shared record's history.
+  // mutating the shared record's history. A record whose
+  // originating parent is not in this list, whether the
+  // entry is a serialized clone of the copy or the live
+  // copy beside a serialized group, is first rebased onto
+  // the corresponding returned group above; with no unique
+  // correspondence the lineage is dropped for this entry,
+  // so no later aggregation inherits an orphan record.
   const originFor = (entry: GradingResult): FlattenedCopyOrigin | undefined => {
     const direct = flattenedCopyOriginParents.get(entry);
-    if (direct) {
-      return direct;
-    }
-    const resolved = flattenedCopyOriginParents.get(resolveIdentity(entry));
-    if (!resolved) {
+    const source = direct ?? flattenedCopyOriginParents.get(resolveIdentity(entry));
+    if (!source) {
       return undefined;
     }
-    const copy = { ...resolved };
-    flattenedCopyOriginParents.set(entry, copy);
-    return copy;
+    const parent = source.parent.deref();
+    if (direct && parent && componentSet.has(parent)) {
+      return direct;
+    }
+    const rebased = rebaseOriginRecord(returnedTree, resolveIdentity, source);
+    if (!rebased) {
+      if (direct) {
+        flattenedCopyOriginParents.delete(entry);
+      }
+      return undefined;
+    }
+    const stamped =
+      rebased === source && direct
+        ? direct
+        : { ...rebased, roleOrigin: rebased.roleOrigin ?? rebased };
+    flattenedCopyOriginParents.set(entry, stamped);
+    return stamped;
   };
   const byCanonical = new Map<
     GradingResult,
@@ -1243,6 +1584,22 @@ function recordedCopyPaths(owner: GradingResult): Set<string> {
   return paths;
 }
 
+// Whether a provenance original names a different
+// evaluation than its copy: both entries carry an assertion
+// value and the values differ. An edited original path must
+// not pair the copy with that entry; the whole record falls
+// back to the legacy reading instead of recounting or
+// suppressing by the edit. A copy inheriting a wrapper
+// assertion beside an unannotated original carries no value
+// on the original side and still validates.
+function provenanceOriginalEdited(copy: GradingResult, original: GradingResult): boolean {
+  return (
+    copy.assertion?.value !== undefined &&
+    original.assertion?.value !== undefined &&
+    !sameAssertionValue(copy.assertion.value, original.assertion.value)
+  );
+}
+
 // Validated copy-to-original provenance for one aggregate, or
 // undefined when the aggregate carries none or it does not check
 // out: copy paths must name exactly the recorded copy entries, each
@@ -1301,6 +1658,9 @@ function validatedCopyProvenance(
     const copy = resolveIndexPath(owner.componentResults, copyPath);
     const original = resolveIndexPath(owner.componentResults, originalPath);
     if (!copy || !original || copy === original) {
+      return undefined;
+    }
+    if (provenanceOriginalEdited(copy, original)) {
       return undefined;
     }
     resolved.set(copyKey, { copy, original });
@@ -1523,10 +1883,111 @@ function snapshotSavedNestedCopyOriginals(
   const seen = new Set<GradingResult>();
   const descendantIdentityCache: DescendantIdentityCache = new Map();
 
+  function pairDescendantIdentity(copyChild: GradingResult, originalChild: GradingResult): void {
+    // When the recorded holder is the serialized
+    // clone, the copy side of the pairing holds the
+    // live entries and the original side holds their
+    // clones. Mapping the live leaf onto its clone
+    // then split its canonical identity from the
+    // other clone of the same leaf, so support from
+    // one group matched only the copy emitted beside
+    // that group. The side already carrying a stable
+    // recorded identity is the live original the
+    // other side stands for, so the clone descendant
+    // maps onto it instead.
+    if (copyChild === originalChild) {
+      // Shared descendant object: no identity change
+      // to record, and a self mapping would read as
+      // a legacy copy.
+    } else if (
+      !flattenedCopyOriginals.has(copyChild) &&
+      !flattenedCopyOriginals.has(originalChild) &&
+      existingEntryIdentity(copyChild) &&
+      !existingEntryIdentity(originalChild)
+    ) {
+      if (!savedOriginals.has(originalChild)) {
+        savedOriginals.set(originalChild, copyChild);
+      }
+    } else if (!flattenedCopyOriginals.has(copyChild) && !savedOriginals.has(copyChild)) {
+      savedOriginals.set(copyChild, originalChild);
+    }
+    // The genuine descendant inside a serialized
+    // aggregate stands for the deep original its
+    // paired copy descendant was emitted from, as the
+    // top-level pairing above already records for the
+    // copy itself. Without the reverse mapping the
+    // genuine leaf inside the clone kept its own
+    // canonical identity, so support from it never
+    // matched the copy beside the aggregate and that
+    // copy counted again at the next flattening. A
+    // descendant that is itself a flattened copy keeps
+    // its own recorded role instead.
+    const deepOriginal = flattenedOriginal(copyChild);
+    if (
+      deepOriginal &&
+      deepOriginal !== originalChild &&
+      !flattenedCopyOriginals.has(originalChild)
+    ) {
+      savedOriginals.set(originalChild, deepOriginal);
+    }
+    // A descendant already paired to a deep original
+    // in an earlier registration carries that identity
+    // to its pair here: the leaf clone inside a
+    // serialized aggregate pairs with the leaf clone
+    // inside the live aggregate, whose own pairing
+    // already named the pre-serialization leaf, and
+    // without propagation the serialized clone kept a
+    // separate canonical identity no retained copy
+    // matched.
+    if (!flattenedCopyOriginals.has(originalChild) && savedOriginals.has(copyChild)) {
+      const pairedCanonical = canonicalWithSaved(copyChild, identityResolve, savedOriginals);
+      if (
+        pairedCanonical !== originalChild &&
+        !recordedCopies.has(pairedCanonical) &&
+        !flattenedCopyOriginals.has(pairedCanonical)
+      ) {
+        savedOriginals.set(originalChild, pairedCanonical);
+      }
+    }
+    if (!flattenedCopyOriginals.has(copyChild) && savedOriginals.has(originalChild)) {
+      const pairedCanonical = canonicalWithSaved(originalChild, identityResolve, savedOriginals);
+      if (
+        pairedCanonical !== copyChild &&
+        !recordedCopies.has(pairedCanonical) &&
+        !flattenedCopyOriginals.has(pairedCanonical)
+      ) {
+        savedOriginals.set(copyChild, pairedCanonical);
+      }
+    }
+  }
+
   function registerCopy(copy: GradingResult, original: GradingResult): void {
     recordedCopies.add(copy);
-    if (!flattenedCopyOriginals.has(copy) && !savedOriginals.has(copy)) {
+    // A self pairing records no identity change; mapping
+    // the entry onto itself would read as a legacy copy
+    // whose original was never recorded.
+    if (copy !== original && !flattenedCopyOriginals.has(copy) && !savedOriginals.has(copy)) {
       savedOriginals.set(copy, original);
+    }
+    // A live flattened copy retained beside a serialized
+    // group: the saved provenance pairs the copy with the
+    // leaf clone inside the returned group, while the
+    // copy's canonical identity is the pre-serialization
+    // leaf. Mapping the clone original onto that leaf
+    // gives the supporting occurrence inside the returned
+    // group the copy's canonical identity, exactly as the
+    // live leaf inside a live group already has it;
+    // without the mapping a later aggregation counted the
+    // already-skipped copy again beside the clone. The
+    // clone is not a recorded copy, so it keeps supporting
+    // as the genuine occurrence it is.
+    const flattenedOriginalEntry = flattenedOriginal(copy);
+    if (
+      flattenedOriginalEntry &&
+      original !== flattenedOriginalEntry &&
+      !flattenedCopyOriginals.has(original)
+    ) {
+      savedOriginals.set(original, flattenedOriginalEntry);
     }
     if (copy === original) {
       return;
@@ -1564,9 +2025,7 @@ function snapshotSavedNestedCopyOriginals(
           if (!sameDescendantIdentity(copyChild, originalChild, descendantIdentityCache)) {
             continue;
           }
-          if (!flattenedCopyOriginals.has(copyChild) && !savedOriginals.has(copyChild)) {
-            savedOriginals.set(copyChild, originalChild);
-          }
+          pairDescendantIdentity(copyChild, originalChild);
           pairs.push([copyChild, originalChild]);
         }
       }
@@ -1767,6 +2226,47 @@ function snapshotSavedNestedCopyOriginals(
     }
   }
   return savedOriginals;
+}
+
+// Child positions in a returned parent list by every
+// identity a retained copy may name its original by: the
+// resolved entry, its canonical identity (which follows
+// saved provenance and the live-copy clone mapping to the
+// pre-serialization leaf), and the flattened original. A
+// live copy beside a cloned group names the leaf itself,
+// while the child inside the returned group clone is that
+// leaf's clone; keying only on the resolved child missed
+// the holder and provenance fell back to the first genuine
+// occurrence under a sibling group.
+function childPositionsByIdentity(
+  children: GradingResult[],
+  resolveIdentity: ResolveIdentity,
+  canonicalOf: (entry: GradingResult) => GradingResult,
+): Map<GradingResult, number[]> {
+  const positionsByIdentity = new Map<GradingResult, number[]>();
+  // Children come from a normalized returned tree, which
+  // already drops non-object entries, so every child here
+  // is an entry object.
+  for (let index = 0; index < children.length; index++) {
+    const child = children[index];
+    const identities = new Set([
+      resolveIdentity(child),
+      canonicalOf(child),
+      flattenedOriginal(child),
+    ]);
+    for (const identity of identities) {
+      if (!identity) {
+        continue;
+      }
+      let positions = positionsByIdentity.get(identity);
+      if (!positions) {
+        positions = [];
+        positionsByIdentity.set(identity, positions);
+      }
+      positions.push(index);
+    }
+  }
+  return positionsByIdentity;
 }
 
 // Provenance paths for the copy roles just recorded on one list:
@@ -2279,23 +2779,14 @@ function recordedCopyProvenance(
           // list, not the pre-callback snapshot: a serialized
           // scorer can reorder the children, and the recorded
           // index must name the returned occurrence.
-          positionsByIdentity = new Map<GradingResult, number[]>();
           const returnedChildren = Array.isArray(occurrence.node.componentResults)
             ? occurrence.node.componentResults
             : [];
-          for (let index = 0; index < returnedChildren.length; index++) {
-            const child = returnedChildren[index];
-            if (!child || typeof child !== 'object') {
-              continue;
-            }
-            const identity = resolveIdentity(child);
-            let positions = positionsByIdentity.get(identity);
-            if (!positions) {
-              positions = [];
-              positionsByIdentity.set(identity, positions);
-            }
-            positions.push(index);
-          }
+          positionsByIdentity = childPositionsByIdentity(
+            returnedChildren,
+            resolveIdentity,
+            canonicalOf,
+          );
           positionsByParent.set(occurrence.node, positionsByIdentity);
         }
         occurrence.positionsByIdentity = positionsByIdentity;
@@ -4138,10 +4629,14 @@ function resolveCopyDecisions(
 // candidate is that candidate's own copy role re-emitted, not
 // a competing distinct copy, and each candidate absorbs one
 // such settled slot. Further settled copies of the same
-// record still compete for a genuine occurrence. The
-// allowance is keyed by every field that names the copy role
-// (record, canonical identity, originating parent, and
-// assertion), so settled slots differing in any field draw on
+// record still compete for a genuine occurrence. A record
+// rebased onto a returned tree is a fresh object naming the
+// same role, so the allowance keys on the role record the
+// followed record was copied from, not the followed object
+// itself. The allowance is keyed by every field that names
+// the copy role (role record, canonical identity,
+// originating parent, and assertion), so settled slots
+// differing in any field draw on
 // separate allowances and the order slots are visited cannot
 // change which allowance a slot spends; slots identical in
 // every field are indistinguishable in the counts either
@@ -4170,10 +4665,11 @@ function sameRecordAbsorption(
     if (candidate.originRecord === undefined) {
       continue;
     }
-    let byCanonical = remaining.get(candidate.originRecord);
+    const roleRecord = originRoleRecord(candidate.originRecord);
+    let byCanonical = remaining.get(roleRecord);
     if (!byCanonical) {
       byCanonical = new Map();
-      remaining.set(candidate.originRecord, byCanonical);
+      remaining.set(roleRecord, byCanonical);
     }
     let byOrigin = byCanonical.get(candidate.canonical);
     if (!byOrigin) {
@@ -4192,7 +4688,7 @@ function sameRecordAbsorption(
       return false;
     }
     const byAssertion = remaining
-      .get(slot.originRecord)
+      .get(originRoleRecord(slot.originRecord))
       ?.get(slot.canonical)
       ?.get(slot.originParent);
     const allowance = byAssertion?.get(slot.assertionKey) ?? 0;
@@ -4240,6 +4736,40 @@ function retainedCopyEntryIndexes(
 ): number[] {
   const canonicalOf = (entry: GradingResult): GradingResult =>
     canonicalWithSaved(entry, resolveIdentity, savedCopyOriginals);
+  // Stable group identities an occurrence context names its
+  // group by. A retained copy names its originating group by
+  // the identity recorded when it was emitted, or by the
+  // returned clone's identity when its lineage was rebased
+  // onto a serialized aggregate beside it, while support
+  // beneath that clone reaches the group through canonical
+  // pairing, which can land on a copy entry naming neither.
+  // The resolved occurrence still carries the recorded
+  // identity, as the root support walk already reads it, so
+  // support and ancestors key on both identities: keying on
+  // the canonical entry alone read the genuine occurrence
+  // under a serialized aggregate as foreign support and
+  // counted the already-skipped copy again at the next
+  // flattening. An entry with no recorded stable identity
+  // keeps its canonical entry, which no recorded group
+  // identity can equal.
+  const groupIdentitiesOf = (node: GradingResult, resolved: GradingResult): GradingResult[] => {
+    const canonical = canonicalOf(node);
+    const identities = new Set<GradingResult>([
+      existingEntryIdentity(canonical) ?? canonical,
+      existingEntryIdentity(resolved) ?? resolved,
+    ]);
+    const nodeGroup = existingEntryIdentity(node);
+    if (nodeGroup) {
+      identities.add(nodeGroup);
+    }
+    // A lineage rebased onto this exact returned group
+    // names the group's own surrogate, which neither the
+    // canonical pairing nor the resolved identity carries
+    // when both land on a sibling copy entry.
+    identities.add(entryCanonicalSurrogate(node));
+    identities.add(entryCanonicalSurrogate(resolved));
+    return [...identities];
+  };
   const allCandidateIndexes = components.flatMap((component, index) =>
     component && typeof component === 'object' && isCopyEntry(resolveIdentity(component))
       ? [index]
@@ -4583,6 +5113,18 @@ function retainedCopyEntryIndexes(
         recordedOwnerIndexes.set(parent.node, owner);
       }
       if (!owner) {
+        // A holding list with no recorded copy entries
+        // records no copies, so an occurrence standing in
+        // it holds a genuine role there. The genuine leaf
+        // inside a cloned group beside a serialized
+        // aggregate is such an occurrence: its wrapper
+        // carries no copy record, yet the retained copy
+        // beside the aggregate resolves to that leaf, and
+        // reading it as a candidate repeat withdrew the
+        // support that settles the copy.
+        if (Array.isArray(parent.node.componentResults)) {
+          return true;
+        }
         continue;
       }
       const index = owner.positions.get(occurrence.node);
@@ -4665,17 +5207,12 @@ function retainedCopyEntryIndexes(
       }
     }
     cached = {
-      // Stable group identities of the canonical entries, so
+      // Stable group identities of the genuine contexts, so
       // an occurrence beneath a copy of the originating group
       // names that group as its ancestor whether the group
-      // itself is alive or collected. An entry with no
-      // recorded stable identity keeps its canonical entry,
-      // which no recorded group identity can equal.
+      // itself is alive or collected.
       ancestors: new Set(
-        [...genuine].map((node) => {
-          const canonical = canonicalOf(node.node);
-          return existingEntryIdentity(canonical) ?? canonical;
-        }),
+        [...genuine].flatMap((node) => groupIdentitiesOf(node.node, node.resolved)),
       ),
       candidateRoots,
       genuineContexts: genuine,
@@ -5379,18 +5916,98 @@ function retainedCopyEntryIndexes(
     for (const context of genuineContexts) {
       const slots = countUp(context) * countDown(context);
       if (slots > 0) {
-        // Key by the stable group identity of the canonical
-        // entry, not the resolved occurrence: support beneath
-        // a copy of the originating group is support from
-        // that group, and neither the copy object nor the
-        // live group equals the stable identity a retained
-        // copy names for its origin, alive or collected.
-        const canonical = canonicalOf(context.node);
-        const origin = existingEntryIdentity(canonical) ?? canonical;
-        byOrigin.set(origin, Math.min(cap, (byOrigin.get(origin) ?? 0) + slots));
+        // Key by the stable group identities of the context:
+        // support beneath a copy of the originating group is
+        // support from that group, and neither the copy
+        // object nor the live group equals the stable
+        // identity a retained copy names for its origin,
+        // alive or collected.
+        for (const origin of groupIdentitiesOf(context.node, context.resolved)) {
+          byOrigin.set(origin, Math.min(cap, (byOrigin.get(origin) ?? 0) + slots));
+        }
       }
     }
     return { total, byOrigin, standalone };
+  };
+  // Support beneath one originating parent, across canonical
+  // identities split by serialization: the genuine leaf
+  // inside a serialized aggregate can keep its own canonical
+  // identity while the retained copy beside it names the
+  // pre-serialization leaf, yet both carry the same
+  // assertion and the occurrence sits beneath the exact
+  // originating parent the copy names. Standalone and total
+  // support stay identity-scoped above. The cross-identity
+  // reading is not exact on assertion alone: a group holding
+  // two distinct leaves under the same assertion, cloned
+  // with the copy's leaf removed, leaves the sibling leaf
+  // beneath the originating parent, and borrowing its support
+  // skips the copy that is now the sole surviving occurrence
+  // of its leaf. When both canonicals are distinct
+  // evaluations this aggregation emitted copies of, they are
+  // known to be different deep originals, so that support is
+  // the sibling's occurrence and never counts here; the
+  // split-identity case has at most one side among the
+  // emitted originals, because the serialized leaf keeps a
+  // clone canonical no copy was emitted of. A sibling no
+  // copy was emitted of either, nested below the flattened
+  // level or added by the scorer inside the cloned group,
+  // is separated the same way by content: the split leaf
+  // is the copy's own leaf serialized, so its reason,
+  // verdict, score, assertion, classification, and shape
+  // match the copy's canonical, while a distinct sibling
+  // leaf differs in at least one of them and never lends
+  // its support. A distinct sibling identical in all of
+  // them is indistinguishable from the split leaf here.
+  const identitiesByAssertion = new Map<string, OccurrenceIdentity[]>();
+  for (const byAssertion of identities.values()) {
+    for (const other of byAssertion.values()) {
+      let list = identitiesByAssertion.get(other.assertionKey);
+      if (!list) {
+        list = [];
+        identitiesByAssertion.set(other.assertionKey, list);
+      }
+      list.push(other);
+    }
+  }
+  const emittedOriginals = emittedCopyOrigins
+    ? emittedOriginalEntries(emittedCopyOrigins)
+    : undefined;
+  // Called at most once per identity and originating
+  // parent in this pass: the multi-candidate allocation
+  // asks once per origin, and the single-candidate path
+  // below is exclusive to identities the allocation did
+  // not settle, so no stored-answer cache is kept here.
+  const originSupportSlots = (
+    identity: OccurrenceIdentity,
+    originParent: GradingResult,
+    cap: number,
+    knownSlots: number,
+  ): number => {
+    if (knownSlots > 0) {
+      return knownSlots;
+    }
+    const descendantIdentityCache: DescendantIdentityCache = new Map();
+    let slots = 0;
+    for (const other of identitiesByAssertion.get(identity.assertionKey) ?? []) {
+      if (other.canonical !== identity.canonical) {
+        if (emittedOriginals?.has(other.canonical) && emittedOriginals.has(identity.canonical)) {
+          continue;
+        }
+        if (
+          other.canonical.reason !== identity.canonical.reason ||
+          other.canonical.pass !== identity.canonical.pass ||
+          other.canonical.score !== identity.canonical.score ||
+          !sameDescendantIdentity(other.canonical, identity.canonical, descendantIdentityCache)
+        ) {
+          continue;
+        }
+      }
+      slots = Math.max(slots, genuineSupportSlots(other, cap).byOrigin.get(originParent) ?? 0);
+      if (slots >= cap) {
+        break;
+      }
+    }
+    return slots;
   };
   // Copies settled redundant by genuine support when several
   // retained copies share one identity: each originating parent
@@ -5426,7 +6043,12 @@ function retainedCopyEntryIndexes(
     let externalAbsorbedByOrigin = 0;
     for (const [originParent, candidates] of byOrigin) {
       const grossOriginSlots = Math.max(
-        slots.byOrigin.get(originParent) ?? 0,
+        originSupportSlots(
+          identity,
+          originParent,
+          group.length + externalConsumed,
+          slots.byOrigin.get(originParent) ?? 0,
+        ),
         ancestors.has(originParent) ? 1 : 0,
       );
       externalAbsorbedByOrigin += Math.min(
@@ -5589,7 +6211,12 @@ function retainedCopyEntryIndexes(
                   Math.max(0, externalConsumedFor(identity) - externalAbsorbedByOrigin),
               );
               const originSlots = Math.max(
-                slots.byOrigin.get(originParent) ?? 0,
+                originSupportSlots(
+                  identity,
+                  originParent,
+                  externalConsumedFor(identity) + externalConsumed + 1,
+                  slots.byOrigin.get(originParent) ?? 0,
+                ),
                 support.ancestors.has(originParent) ? 1 : 0,
               );
               const genuineSlots = originSlots + standaloneNet;
@@ -8543,6 +9170,25 @@ function nestedCopyEntryIndexes(
   for (;;) {
     const nested: Record<string, number[]> = {};
     const candidates: NestedCopyCandidate[] = [];
+    // Pending candidates by the copy entry whose unsupported
+    // first claim they hold, with the list and index of that
+    // claim. Every pending occurrence of that claim is
+    // registered, including the same wrapper list retained
+    // twice: persistence expands one list occurrence into
+    // two, so both pending occurrences read genuine once a
+    // supported occurrence takes the allowance, exactly as
+    // the serialized return reads. A supported occurrence
+    // taking the allowance from that claim revokes exactly
+    // these candidates: they are still pending, not
+    // recorded, at transfer time, and leaving them for
+    // candidate resolution skipped them a second time
+    // against the retained group. Candidates of other
+    // identities, and candidates that never held the
+    // transferred claim, keep their resolution.
+    const pendingCandidatesByClaim = new Map<
+      GradingResult,
+      { list: GradingResult[]; index: number; candidates: NestedCopyCandidate[] }
+    >();
     const ancestors = new Set<GradingResult>();
     const taintedCandidatePaths = new Set<string>();
     // One retained-copy allowance across the nested lists of the
@@ -8965,6 +9611,26 @@ function nestedCopyEntryIndexes(
               // Accepting the supported nested occurrence takes
               // the allowance: a second slot in this list is a
               // genuine repeat, not another supported copy.
+              // The pending candidate that held the transferred
+              // claim is revoked before candidate resolution:
+              // its occurrence is genuine now that the
+              // supported occurrence spends the one allowance,
+              // and resolving it against the retained group
+              // as well skipped both occurrences. Only the
+              // candidate tied to this claim, by list and
+              // index, is removed; another identity's pending
+              // candidate still settles against its own group.
+              const pending = pendingCandidatesByClaim.get(resolved);
+              if (pending && seen && pending.list === seen.list && pending.index === seen.index) {
+                // Each registered candidate was pushed onto
+                // this same array above and is removed only
+                // here, with the registration deleted, so
+                // every one is still present to splice out.
+                for (const candidate of pending.candidates) {
+                  candidates.splice(candidates.indexOf(candidate), 1);
+                }
+                pendingCandidatesByClaim.delete(resolved);
+              }
               seenCopies.set(resolved, { list: components, index, supported: true });
             }
             for (const candidateAncestor of candidateAncestors ?? []) {
@@ -8981,7 +9647,7 @@ function nestedCopyEntryIndexes(
               const { canonical, copyOrigin, originParent, originParents, emittedKey } =
                 originSlotInfo(component);
               const assertionKey = occurrenceAssertionKey(component, childContext);
-              candidates.push({
+              const candidate: NestedCopyCandidate = {
                 canonical,
                 assertionKey,
                 entryPath,
@@ -9008,7 +9674,31 @@ function nestedCopyEntryIndexes(
                       originRecord: copyOrigin,
                     }
                   : {}),
-              });
+              };
+              candidates.push(candidate);
+              if (!seen || seen.supported !== true) {
+                // This occurrence is pending under the
+                // unsupported first claim; a later supported
+                // transfer from that claim's list and index
+                // revokes it above.
+                // The registration is keyed by the resolved
+                // entry and its claim is that entry's first
+                // unsupported claim, which seenCopies keeps
+                // until a transfer deletes the registration:
+                // a later pending candidate of the same entry
+                // therefore always holds the same claim.
+                const claim = seen ?? { list: components, index };
+                const pending = pendingCandidatesByClaim.get(resolved);
+                if (pending) {
+                  pending.candidates.push(candidate);
+                } else {
+                  pendingCandidatesByClaim.set(resolved, {
+                    list: claim.list,
+                    index: claim.index,
+                    candidates: [candidate],
+                  });
+                }
+              }
             }
           }
         });
@@ -9404,7 +10094,7 @@ function nestedConsumedOriginSlotsFor(
   savedCopyOriginals: Map<GradingResult, GradingResult>,
   emittedCopyOrigins: EmittedCopyOrigins | undefined,
 ): ExternalOriginSlot[] {
-  const nestedConsumedOriginSlots: ExternalOriginSlot[] = [];
+  const collected: { path: string; slot: ExternalOriginSlot }[] = [];
   const originSlotCaches: OriginSlotCaches = {
     matchingSlots: new Map(),
     recordedCopySlots: new Map(),
@@ -9438,17 +10128,108 @@ function nestedConsumedOriginSlotsFor(
         assertionKey === emittedKey &&
         originParents?.has(originParent)
       ) {
-        nestedConsumedOriginSlots.push({
-          canonical,
-          assertionKey,
-          originParent,
-          originChildIndex: copyOrigin.childIndex,
-          originRecord: copyOrigin,
+        collected.push({
+          path,
+          slot: {
+            canonical,
+            assertionKey,
+            originParent,
+            originChildIndex: copyOrigin.childIndex,
+            originRecord: copyOrigin,
+          },
         });
       }
     }
   }
-  return nestedConsumedOriginSlots;
+  // The same copy role re-emitted at each aggregation level
+  // records a nested skip at every level: a live copy beside
+  // a serialized group, the copy of that copy beside the
+  // aggregate holding it, and so on. When the ancestor lists
+  // together re-emit every copy role of the descendant list,
+  // that is the standard flattening of the aggregate, and
+  // the one genuine occurrence under the group settles each
+  // role once: recording a consumed slot per level spent the
+  // occurrence several times over and read the root copy of
+  // the same role genuine again when every sibling group had
+  // been serialized. The re-emission can be split across
+  // levels, a middle aggregate retaining only the first
+  // group's copy and an outer scorer returning only the
+  // second group's copy beside it, so completeness is read
+  // over the union of the ancestor lists, not one list. A
+  // retention whose ancestor lists together still miss a
+  // descendant role is a scorer returning those copies
+  // again, so its slots still compete separately, as do
+  // distinct originating occurrences, which carry distinct
+  // role records. A rebased record is a fresh object naming
+  // the same role, so roles key on the role record.
+  const roleIds = new Map<
+    FlattenedCopyOrigin,
+    Map<GradingResult, Map<GradingResult, Map<string, number>>>
+  >();
+  let nextRoleId = 0;
+  const roleIdFor = (slot: ExternalOriginSlot): number => {
+    const roleRecord = originRoleRecord(slot.originRecord!);
+    let byCanonical = roleIds.get(roleRecord);
+    if (!byCanonical) {
+      byCanonical = new Map();
+      roleIds.set(roleRecord, byCanonical);
+    }
+    let byOrigin = byCanonical.get(slot.canonical);
+    if (!byOrigin) {
+      byOrigin = new Map();
+      byCanonical.set(slot.canonical, byOrigin);
+    }
+    let byAssertion = byOrigin.get(slot.originParent);
+    if (!byAssertion) {
+      byAssertion = new Map();
+      byOrigin.set(slot.originParent, byAssertion);
+    }
+    let roleId = byAssertion.get(slot.assertionKey);
+    if (roleId === undefined) {
+      roleId = nextRoleId++;
+      byAssertion.set(slot.assertionKey, roleId);
+    }
+    return roleId;
+  };
+  const rolesByPath = new Map<string, Set<number>>();
+  for (const { path, slot } of collected) {
+    let roles = rolesByPath.get(path);
+    if (!roles) {
+      roles = new Set();
+      rolesByPath.set(path, roles);
+    }
+    roles.add(roleIdFor(slot));
+  }
+  // Roles the ancestor lists of each path re-emit between
+  // them, built once per path: rescanning every ancestor
+  // list per collected slot is quadratic in the slot count
+  // on a deep split-complete chain.
+  const ancestorRolesByPath = new Map<string, Set<number>>();
+  for (const path of rolesByPath.keys()) {
+    const ancestorRoles = new Set<number>();
+    for (const [ancestorPath, roles] of rolesByPath) {
+      if (path.startsWith(`${ancestorPath}.`)) {
+        for (const role of roles) {
+          ancestorRoles.add(role);
+        }
+      }
+    }
+    ancestorRolesByPath.set(path, ancestorRoles);
+  }
+  const completeByPath = new Map<string, boolean>();
+  for (const [path, descendantRoles] of rolesByPath) {
+    const ancestorRoles = ancestorRolesByPath.get(path)!;
+    completeByPath.set(
+      path,
+      [...descendantRoles].every((role) => ancestorRoles.has(role)),
+    );
+  }
+  return collected
+    .filter(
+      ({ path, slot }) =>
+        !(completeByPath.get(path) && ancestorRolesByPath.get(path)!.has(roleIdFor(slot))),
+    )
+    .map(({ slot }) => slot);
 }
 
 // Entries occurring only inside skipped subtrees, nested or
@@ -9794,11 +10575,20 @@ function resolveCopyRoles(
       nestedMap,
     );
   }
-  stampRecordedOriginLineage(scoringComponents, copyEntryIndexes, resolveIdentity);
+  const returnedTree: ReturnedTreeCorrespondence = {
+    roots: scoringComponents,
+    recordedPaths: new Set([
+      ...copyEntryIndexes.map((index) => `${index}`),
+      ...Object.entries(nestedCopyEntries).flatMap(([path, indexes]) =>
+        indexes.map((index) => `${path}.${index}`),
+      ),
+    ]),
+  };
+  stampRecordedOriginLineage(scoringComponents, copyEntryIndexes, resolveIdentity, returnedTree);
   for (const [path, indexes] of Object.entries(nestedCopyEntries)) {
     const owner = ownerAtPath(path);
     if (owner && Array.isArray(owner.componentResults)) {
-      stampRecordedOriginLineage(owner.componentResults, indexes, resolveIdentity);
+      stampRecordedOriginLineage(owner.componentResults, indexes, resolveIdentity, returnedTree);
     }
   }
   return { copyEntryIndexes, nestedCopyEntries };
