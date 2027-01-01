@@ -5,6 +5,7 @@ import cliState from '../../cliState';
 import { type McpConfigParsed, McpConfigSchema } from '../../contracts/providerConfig/mcp';
 import { getEnvBool, getEnvInt, getProcessEnv } from '../../envars';
 import logger from '../../logger';
+import { sha256 } from '../../util/createHash';
 import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import { isMissingPackageImportError } from '../../util/packageImportErrors';
 import { waitForPromiseWithAbort } from '../shared';
@@ -35,35 +36,13 @@ import type {
 } from './types';
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function buildMcpToolResult(result: unknown, parsedContent: string): MCPToolResult {
-  const raw: Record<string, unknown> = isPlainRecord(result) ? result : {};
-  const resultType = typeof raw.resultType === 'string' ? raw.resultType : undefined;
-  const inputRequests = isPlainRecord(raw.inputRequests) ? raw.inputRequests : undefined;
-  const requestState = typeof raw.requestState === 'string' ? raw.requestState : undefined;
-  const emptyContent = !parsedContent || (Array.isArray(raw.content) && raw.content.length === 0);
-  let content = parsedContent;
-  if (emptyContent) {
-    if (resultType === 'input_required' || inputRequests !== undefined) {
-      // requestState is opaque retry data. Keep it out of graded output and tool spans.
-      content = JSON.stringify({ resultType: resultType ?? 'input_required', inputRequests });
-    } else if (isPlainRecord(raw.structuredContent)) {
-      content = JSON.stringify(raw.structuredContent);
-    }
-  }
-  return {
-    content,
-    ...(raw.isError ? { isError: true } : {}),
-    ...(resultType ? { resultType } : {}),
-    ...(inputRequests ? { inputRequests } : {}),
-    ...(requestState === undefined ? {} : { requestState }),
-    raw: result,
-  };
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 const oauthRequestSignal = new AsyncLocalStorage<AbortSignal>();
+
+/** Bedrock Converse has the lowest limit of the supported APIs. */
+const MAX_GENERATED_NAME_LENGTH = 64;
 
 /**
  * Refresh tokens per request without reconnecting and aborting other tool calls.
@@ -170,8 +149,7 @@ function getEffectiveRequestOptions(config: MCPConfig): MCPRequestOptions | unde
 
 export class MCPClient {
   private clients: Map<string, Client> = new Map();
-  private tools: Map<string, MCPTool[]> = new Map();
-  private toolListCacheMeta: Map<string, MCPToolListCacheMetadata> = new Map();
+  private toolLists = new Map<string, { tools: MCPTool[]; cache: MCPToolListCacheMetadata }>();
   private config: McpConfigParsed;
   private transports: Map<
     string,
@@ -204,7 +182,11 @@ export class MCPClient {
     return this.config.verbose ?? getEnvBool('MCP_VERBOSE') ?? false;
   }
 
-  constructor(config: unknown) {
+  /** `validToolName` is the model API's rule for tool names. Omit it for an API that takes any name. */
+  constructor(
+    config: unknown,
+    private readonly validToolName?: RegExp,
+  ) {
     this.config = McpConfigSchema.parse(config);
   }
 
@@ -232,6 +214,15 @@ export class MCPClient {
       usedKeys.add(serverKey);
       logger.info(`connecting to server ${serverKey}`);
       await this.connectToServer(server, serverKey, signal);
+    }
+    if (this.isVerboseEnabled) {
+      const named = [...this.getNamedTools()];
+      for (const serverKey of this.toolLists.keys()) {
+        console.log(
+          `Connected to MCP server ${serverKey} with tools:`,
+          named.filter(([, target]) => target.serverKey === serverKey).map(([name]) => name),
+        );
+      }
     }
   }
 
@@ -389,15 +380,14 @@ export class MCPClient {
         undefined, // no pagination params
         requestOptions,
       );
-      const rawList: Record<string, unknown> = isPlainRecord(toolsResult) ? toolsResult : {};
-      const ttlMs =
-        typeof rawList.ttlMs === 'number' && Number.isFinite(rawList.ttlMs)
-          ? rawList.ttlMs
-          : undefined;
-      const cacheScope =
-        typeof rawList.cacheScope === 'string' && rawList.cacheScope
-          ? rawList.cacheScope
-          : undefined;
+      const { ttlMs, cacheScope }: Record<string, unknown> = toolsResult ?? {};
+      const cache: MCPToolListCacheMetadata = {};
+      if (typeof ttlMs === 'number' && Number.isFinite(ttlMs) && ttlMs >= 0) {
+        cache.ttlMs = ttlMs;
+      }
+      if (typeof cacheScope === 'string' && cacheScope) {
+        cache.cacheScope = cacheScope;
+      }
       const serverTools: MCPTool[] =
         toolsResult?.tools?.map((tool) => ({
           name: tool.name,
@@ -408,44 +398,17 @@ export class MCPClient {
           ...(tool._meta && { _meta: tool._meta }),
         })) || [];
 
-      // Filter tools if specified
-      let filteredTools = serverTools;
-      if (this.config.tools) {
-        filteredTools = serverTools.filter((tool) => this.config.tools?.includes(tool.name));
-      }
-      if (this.config.exclude_tools) {
-        filteredTools = filteredTools.filter(
-          (tool) => !this.config.exclude_tools?.includes(tool.name),
-        );
-      }
-
       signal.throwIfAborted();
       this.transports.set(serverKey, transport);
       this.clients.set(serverKey, client);
-      this.tools.set(serverKey, filteredTools);
-      if (ttlMs !== undefined || cacheScope) {
-        this.toolListCacheMeta.set(serverKey, {
-          ...(ttlMs === undefined ? {} : { ttlMs }),
-          ...(cacheScope ? { cacheScope } : {}),
-        });
-      } else {
-        this.toolListCacheMeta.delete(serverKey);
-      }
-
-      if (this.isVerboseEnabled) {
-        console.log(
-          `Connected to MCP server ${serverKey} with tools:`,
-          filteredTools.map((tool) => tool.name),
-        );
-      }
+      this.toolLists.set(serverKey, { tools: serverTools, cache });
     } catch (error) {
       // OAuth, connect, ping, and listTools can fail before these resources are
       // published. They still belong to this connection attempt.
       if (this.clients.get(serverKey) === client) {
         this.clients.delete(serverKey);
         this.transports.delete(serverKey);
-        this.tools.delete(serverKey);
-        this.toolListCacheMeta.delete(serverKey);
+        this.toolLists.delete(serverKey);
       }
       await close();
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -476,13 +439,59 @@ export class MCPClient {
     }
   }
 
-  getAllTools(): MCPTool[] {
-    return Array.from(this.tools.values()).flat();
+  /**
+   * The permitted tools under the names a model calls them by. A tool keeps its own name unless an
+   * earlier server has a tool with that name or the model's API would refuse it.
+   */
+  private getNamedTools(): Map<string, { serverKey: string; tool: MCPTool }> {
+    const named = new Map<string, { serverKey: string; tool: MCPTool }>();
+    const taken = new Set(
+      [...this.toolLists.values()].flatMap(({ tools }) => tools.map((tool) => tool.name)),
+    );
+    const seen = new Set<string>();
+    for (const [index, [serverKey, { tools }]] of [...this.toolLists].entries()) {
+      // The key is no substitute for a missing name: it can be a URL that holds a credential.
+      const prefix = this.config.servers?.[index]?.name || `server${index + 1}`;
+      for (const tool of tools) {
+        let name = tool.name;
+        if (seen.has(name) || this.validToolName?.test(name) === false) {
+          let label = seen.has(name) ? `${prefix}_${name}` : name;
+          name = label.replace(/[^\w-]/g, '_');
+          while (name.length > MAX_GENERATED_NAME_LENGTH || taken.has(name)) {
+            // Unlike a counter, a hash does not depend on the order in which a server lists its tools.
+            label = sha256(label);
+            name = `${name.slice(0, MAX_GENERATED_NAME_LENGTH - 9)}_${label.slice(0, 8)}`;
+          }
+          taken.add(name);
+        }
+        seen.add(tool.name);
+        if (this.isPermitted(tool.name, name)) {
+          named.set(name, { serverKey, tool });
+        }
+      }
+    }
+    return named;
   }
 
+  /** The filters match a tool's own name, on every server, or the name a model calls it by. */
+  private isPermitted(...names: string[]): boolean {
+    const { tools, exclude_tools: excluded = [] } = this.config;
+    return (
+      (!tools || names.some((name) => tools.includes(name))) &&
+      !names.some((name) => excluded.includes(name))
+    );
+  }
+
+  getAllTools(): MCPTool[] {
+    return [...this.getNamedTools()].map(([name, { tool }]) => ({ ...tool, name }));
+  }
+
+  /** Local discovery only. As in connectedServers, a key can be a credential-bearing URL. */
   getToolListCacheMetadata(): Record<string, MCPToolListCacheMetadata> {
     return Object.fromEntries(
-      Array.from(this.toolListCacheMeta, ([key, meta]) => [key, { ...meta }]),
+      [...this.toolLists]
+        .filter(([, { cache }]) => Object.keys(cache).length > 0)
+        .map(([key, { cache }]) => [key, { ...cache }]),
     );
   }
 
@@ -505,85 +514,88 @@ export class MCPClient {
   ): Promise<MCPToolResult> {
     const timeoutOptions = getEffectiveRequestOptions(this.config);
     const requestOptions = signal ? { ...timeoutOptions, signal } : timeoutOptions;
-    const disconnectedServers: string[] = [];
-
-    // Find which server has this tool
-    for (const [serverKey, serverTools] of this.tools.entries()) {
-      signal?.throwIfAborted();
-      if (!serverTools.some((tool) => tool.name === name)) {
-        continue;
-      }
-      const client = this.clients.get(serverKey);
-      if (!client) {
-        disconnectedServers.push(serverKey);
-        continue;
-      }
+    const target = this.getNamedTools().get(name);
+    const client = target && this.clients.get(target.serverKey);
+    if (!client) {
+      throw new Error(`Tool ${name} not found in any connected MCP server`);
+    }
+    try {
+      const finished = new AbortController();
+      const requestSignal = signal ? AbortSignal.any([signal, finished.signal]) : finished.signal;
+      let result;
       try {
-        const finished = new AbortController();
-        const requestSignal = signal ? AbortSignal.any([signal, finished.signal]) : finished.signal;
-        let result;
-        try {
-          result = await waitForPromiseWithAbort(
-            oauthRequestSignal.run(requestSignal, () =>
-              client.callTool(
-                { name, arguments: args },
-                undefined, // use default result schema
-                requestOptions,
-              ),
+        result = await waitForPromiseWithAbort(
+          oauthRequestSignal.run(requestSignal, () =>
+            client.callTool(
+              { name: target.tool.name, arguments: args },
+              undefined, // use default result schema
+              requestOptions,
             ),
-            signal,
-          );
-        } finally {
-          // A timeout can reject the SDK request while a shared token refresh is still pending.
-          // Stop that request's eventual send without cancelling other callers' refreshes.
-          finished.abort();
-        }
-        if (!result.isError) {
-          signal?.throwIfAborted();
-        }
-
-        // Handle different content types appropriately
-        let content = '';
-        if (result?.content) {
-          if (typeof result.content === 'string') {
-            // Try to parse JSON first, fall back to raw string
-            try {
-              const parsed = JSON.parse(result.content);
-              content = typeof parsed === 'string' ? parsed : JSON.stringify(parsed);
-            } catch {
-              content = result.content;
-            }
-          } else if (Buffer.isBuffer(result.content)) {
-            content = result.content.toString();
-          } else {
-            content = JSON.stringify(result.content);
-          }
-        }
-
-        return buildMcpToolResult(result, content);
-      } catch (error) {
-        if (isCallerAbortError(error, signal, { requireReasonMatch: true })) {
-          throw signal!.reason;
-        }
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        if (this.isDebugEnabled) {
-          logger.error(`Error calling tool ${name}: ${errorMessage}`);
-        }
-        return {
-          content: '',
-          error: errorMessage,
-        };
+          ),
+          signal,
+        );
+      } finally {
+        // A timeout can reject the SDK request while a shared token refresh is still pending.
+        // Stop that request's eventual send without cancelling other callers' refreshes.
+        finished.abort();
       }
-    }
+      if (!result.isError) {
+        signal?.throwIfAborted();
+      }
 
-    if (disconnectedServers.length > 0) {
-      const plural = disconnectedServers.length > 1 ? 's are' : ' is';
-      throw new Error(
-        `Tool ${name} is known but MCP server${plural} disconnected: ${disconnectedServers.join(', ')}`,
-      );
-    }
+      // Handle different content types appropriately
+      let content = '';
+      if (result?.content) {
+        if (typeof result.content === 'string') {
+          // Try to parse JSON first, fall back to raw string
+          try {
+            const parsed = JSON.parse(result.content);
+            content = typeof parsed === 'string' ? parsed : JSON.stringify(parsed);
+          } catch {
+            content = result.content;
+          }
+        } else if (Buffer.isBuffer(result.content)) {
+          content = result.content.toString();
+        } else {
+          content = JSON.stringify(result.content);
+        }
+      }
 
-    throw new Error(`Tool ${name} not found in any connected MCP server`);
+      const { resultType, requestState, inputRequests: requests }: Record<string, unknown> = result;
+      const inputRequests = isPlainRecord(requests) ? requests : undefined;
+      const needsInput =
+        resultType === 'input_required' ||
+        (resultType === undefined && inputRequests !== undefined);
+      const empty = !content || (Array.isArray(result.content) && result.content.length === 0);
+      if (!result.isError && needsInput && empty) {
+        // Opaque retry state belongs only in the result, never in graded output or tool spans.
+        content = JSON.stringify({
+          resultType: 'input_required',
+          inputRequests: sanitizeMcpToolData(inputRequests),
+        });
+      }
+
+      return {
+        content,
+        ...(result.isError ? { isError: true } : {}),
+        ...(typeof resultType === 'string' && { resultType }),
+        ...(inputRequests && { inputRequests }),
+        ...(typeof requestState === 'string' && { requestState }),
+        raw: result,
+      };
+    } catch (error) {
+      if (isCallerAbortError(error, signal, { requireReasonMatch: true })) {
+        throw signal!.reason;
+      }
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      if (this.isDebugEnabled) {
+        logger.error(`Error calling tool ${name}: ${errorMessage}`);
+      }
+      return {
+        content: '',
+        error: errorMessage,
+      };
+    }
   }
 
   async cleanup(): Promise<void> {
@@ -607,8 +619,7 @@ export class MCPClient {
     }));
     this.clients.clear();
     this.transports.clear();
-    this.tools.clear();
-    this.toolListCacheMeta.clear();
+    this.toolLists.clear();
     for (const { client, transport } of connections) {
       await this.closeConnection(client, transport);
     }

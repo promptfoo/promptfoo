@@ -9,11 +9,11 @@ import { connect } from '../../providers/mcp/stdio';
 afterEach(() => providerRegistry.shutdownAll());
 
 describe('extractMcpToolsInfo', () => {
-  it('ignores non-MCP providers and omits cache lines when no cache metadata is advertised', async () => {
+  it('ignores non-MCP providers and keeps legacy discovery unchanged', async () => {
     const provider = new MCPProvider({ config: { server: { name: 'legacy', command: 'mcp' } } });
     const output = await extractMcpToolsInfo([createMockProvider({ id: 'mcp' }), provider]);
     expect(output).toContain('Available MCP tools:');
-    expect(output).not.toContain('MCP tool list cache metadata:');
+    expect(provider.getToolListCacheMetadata()).toEqual({});
     expect(output).toContain('"name":"lookup"');
   });
 

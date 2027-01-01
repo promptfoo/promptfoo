@@ -1,3 +1,4 @@
+import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { z } from 'zod';
 
 import type { McpAuthInput, McpAuthParsed } from '../../contracts/providerConfig/auth';
@@ -40,27 +41,15 @@ export interface MCPToolInputSchema {
   [key: string]: any;
 }
 
-export interface MCPToolAnnotations {
-  title?: string;
-  readOnlyHint?: boolean;
-  destructiveHint?: boolean;
-  idempotentHint?: boolean;
-  openWorldHint?: boolean;
-  [key: string]: unknown;
-}
-
 export interface MCPToolListCacheMetadata {
   ttlMs?: number;
-  cacheScope?: 'public' | 'private' | string;
+  cacheScope?: string;
 }
 
-export interface MCPTool {
+export interface MCPTool extends Pick<Tool, 'outputSchema' | 'annotations' | '_meta'> {
   name: string;
   description: string;
   inputSchema: MCPToolInputSchema;
-  outputSchema?: Record<string, unknown>;
-  annotations?: MCPToolAnnotations;
-  _meta?: Record<string, unknown>;
 }
 
 export interface MCPToolResult {
@@ -69,7 +58,7 @@ export interface MCPToolResult {
   error?: string;
   /** Set when the tool resolved with a protocol-level `isError: true` result. */
   isError?: true;
-  resultType?: 'complete' | 'input_required' | string;
+  resultType?: string;
   inputRequests?: Record<string, unknown>;
   requestState?: string;
   raw?: unknown;
