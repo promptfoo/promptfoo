@@ -40,6 +40,7 @@ import {
   maybeLoadFromExternalFile,
   pathExists,
   restoreFileChoices,
+  variableSourceMarkers,
 } from '../../util/file';
 import { isJavascriptFile } from '../../util/fileExtensions';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
@@ -1190,11 +1191,26 @@ async function resolveLoadedConfig(
     const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
     for (const [scenarioIndex, scenario] of parsedScenarios.entries()) {
       invariant(typeof scenario === 'object', 'scenario must be an object');
+      const data = scenario.config?.[0];
+      const defaults = {
+        ...parsedDefaultTest,
+        ...data,
+        vars: { ...parsedDefaultTest?.vars, ...data?.vars },
+        options: { ...parsedDefaultTest?.options, ...data?.options },
+        metadata: { ...parsedDefaultTest?.metadata, ...data?.metadata },
+      };
+      const sourcesForDefaults = variableSourceMarkers(parsedDefaultTest, data);
+      if (sourcesForDefaults) {
+        defaults.metadata.__promptfoo = {
+          ...defaults.metadata.__promptfoo,
+          ...sourcesForDefaults.markers,
+        };
+      }
       const filteredTests = await filterTests(
         {
           ...scenario,
           basePath,
-          defaultTest: scenario.config?.[0],
+          defaultTest: defaults,
           providers: parsedProviders,
           prompts: parsedPrompts,
         },

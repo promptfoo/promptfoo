@@ -1164,6 +1164,31 @@ tests:
   );
 });
 
+it.each([false, true])(
+  'replays an authored plain choice with an inherited source (scenario: %s)',
+  async (scenario) => {
+    file('vars.yaml', { choice: ['file://body.txt', 'plain'] });
+    const document = 'file://' + file('body.txt', 'authorized');
+    const tests = [{ vars: 'vars.yaml' }];
+    const { config } = await resolveFiles({
+      ...basic,
+      prompts: ['{{document}}|{{choice}}'],
+      defaultTest: { vars: { document } },
+      ...(scenario ? { scenarios: [{ config: [{}], tests }] } : { tests }),
+    });
+    const vars = { document, choice: 'plain' };
+    const filterFailing = file('failed.json', {
+      results: { version: 2, results: [{ success: false, vars, testCase: { vars } }] },
+    });
+    const filtered = await resolve({ filterFailing }, JSON.parse(JSON.stringify(config)));
+    if (!scenario) {
+      filtered.testSuite.tests = await filterTests(filtered.testSuite, { failing: filterFailing });
+    }
+    const rows = await run(filtered);
+    expect(rows.map((row) => row.response?.output)).toEqual(['authorized|plain']);
+  },
+);
+
 it('matches a saved scenario choice against its own config and the authored list', async () => {
   file('body.txt', 'Hi {{name}}');
   file('vars.yaml', { name: 'Ada', greeting: ['file://body.txt', 'Welcome {{name}}'] });

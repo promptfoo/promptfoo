@@ -36,6 +36,7 @@ import {
   localFilePath,
   nestedFilePath,
   restoreFileChoices,
+  variableSourceMarkers,
 } from './util/file';
 import { isAudioFile, isImageFile, isJavascriptFile, isVideoFile } from './util/fileExtensions';
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './util/gradingProvider';
@@ -222,40 +223,18 @@ export function setLoadedKeys(row: Row, names: string[]) {
 
 // Provenance follows the winning value when a scenario or test overrides a default.
 export function mergeVariableSources(row: Row, ...layers: (Row | undefined)[]) {
-  const remote = layers.some((layer) => layer?.metadata?.__promptfoo?.remote);
-  const imported = layers.some((layer) => layer && loadedKeys(layer).length);
-  const literal = layers.some((layer) => layer && getLiteralVarNames(layer)?.length);
-  if (!remote && !imported && !literal) {
+  const sources = variableSourceMarkers(...layers);
+  if (!sources) {
     return;
   }
-
-  // Mirror the vars spread. A hook may have removed a value but left its
-  // marker behind, so only the layer supplying the final value can mark it.
-  const owners = new Map<string, Row>();
-  for (const layer of layers) {
-    if (layer) {
-      for (const name of Object.keys(layer.vars ?? {})) {
-        owners.set(name, layer);
-      }
-    }
-  }
-  const winningKeys = (getKeys: (layer: Row) => string[] | undefined) =>
-    layers.flatMap((layer) =>
-      layer ? (getKeys(layer) ?? []).filter((name) => owners.get(name) === layer) : [],
-    );
-  if (remote) {
+  const { owners, winningKeys, markers } = sources;
+  if (markers.remote) {
     const protectedKeys = new Set(winningKeys(literalKeys));
     row[localKeys] = new Set([...owners.keys()].filter((name) => !protectedKeys.has(name)));
   }
-  // Empty lists clear inherited markers when a later layer overrides a value.
   row.metadata = {
     ...row.metadata,
-    __promptfoo: {
-      ...row.metadata?.__promptfoo,
-      ...(imported && { varsFileKeys: winningKeys(loadedKeys) }),
-      ...(literal && { literalVars: winningKeys(getLiteralVarNames) }),
-      ...(remote && { remote: true }),
-    },
+    __promptfoo: { ...row.metadata?.__promptfoo, ...markers },
   };
 }
 

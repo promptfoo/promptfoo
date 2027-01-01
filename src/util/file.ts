@@ -105,6 +105,52 @@ export function fileReferenceCache(root?: object, result = root) {
   };
 }
 
+// Match the evaluator's vars spread when filtering and evaluating scenarios.
+export function variableSourceMarkers<Row extends Pick<TestCase, 'vars' | 'metadata'>>(
+  ...layers: (Row | undefined)[]
+) {
+  const loadedKeys = (row: Row) => getLiteralVarNames(row, 'vars', 'varsFileKeys') ?? [];
+  const remote = layers.some((layer) => layer?.metadata?.__promptfoo?.remote);
+  const imported = layers.some((layer) => layer && loadedKeys(layer).length);
+  const literal = layers.some((layer) => layer && getLiteralVarNames(layer)?.length);
+  const text = layers.some((layer) => layer?.metadata?.__promptfoo?.hasTextFileInputs);
+  if (!remote && !imported && !literal && !text) {
+    return;
+  }
+
+  // Mirror the vars spread. A hook may have removed a value but left its
+  // marker behind, so only the layer supplying the final value can mark it.
+  const owners = new Map<string, Row>();
+  for (const layer of layers) {
+    if (layer) {
+      for (const name of Object.keys(layer.vars ?? {})) {
+        owners.set(name, layer);
+      }
+    }
+  }
+  const winningKeys = (getKeys: (layer: Row) => string[] | undefined) =>
+    layers.flatMap((layer) =>
+      layer ? (getKeys(layer) ?? []).filter((name) => owners.get(name) === layer) : [],
+    );
+  // Explicit empty lists clear inherited markers for overridden variables.
+  return {
+    owners,
+    winningKeys,
+    markers: {
+      ...(imported && { varsFileKeys: winningKeys(loadedKeys) }),
+      ...(literal && { literalVars: winningKeys(getLiteralVarNames) }),
+      // Text-cell provenance is row-wide. Keep it while that layer
+      // contributes any input to the transform, including inherited data.
+      ...(text && {
+        hasTextFileInputs: [...owners.values()].some(
+          (owner) => owner.metadata?.__promptfoo?.hasTextFileInputs,
+        ),
+      }),
+      ...(remote && { remote: true }),
+    },
+  };
+}
+
 export function markExpandedChoices(row: TestCase, choices: object) {
   const imported = getLiteralVarNames(row, 'vars', 'varsFileKeys');
   if (imported?.length) {

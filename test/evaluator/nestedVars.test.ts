@@ -957,6 +957,24 @@ it('does not authorize paths decoded by a transform from a flat text cell', asyn
   });
   const { results } = await record.toEvaluateSummary();
   expect(results.map((row) => row.response?.output)).toEqual([input, input]);
+
+  const inherited = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{context.path}}')],
+    defaultTest: (await readTests({ path: 'payload.yaml' }, dir))[0],
+    tests: [
+      {
+        vars: { name: 'inherited' },
+        options: { transformVars: '({context: JSON.parse(vars.raw)})' },
+      },
+      {
+        vars: { raw: JSON.stringify({ path: input }) },
+        options: { transformVars: '({context: JSON.parse(vars.raw)})' },
+      },
+    ],
+  });
+  const summary = await inherited.toEvaluateSummary();
+  expect(summary.results.map((row) => row.response?.output)).toEqual([input, 'fixture body']);
 });
 
 it('reads flat YAML cells once without following paths inside decoded JSON', async () => {
