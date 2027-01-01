@@ -45,6 +45,8 @@ When tracing is enabled, Promptfoo creates a separate trace for each test-case e
 
 Instrumented model and agent providers add more detailed spans following [GenAI Semantic Conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/). HTTP targets receive their automatic target span, and the application behind that target can add its own child spans using the propagated `traceparent`. Agent providers can distinguish an overall `invoke_agent` run from the individual model calls it contains.
 
+A [`contains-json`](/docs/configuration/expected-outputs/deterministic/#contains-json) grader emits one result for the output, even when it checks both a whole array and the objects inside it.
+
 ### Supported Providers
 
 The following providers support automatic tracing. Model and agent providers can also include GenAI spans for the work they perform; HTTP targets record the target request and any spans emitted by the application.
