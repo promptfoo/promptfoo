@@ -81,7 +81,7 @@ import { handleSearchRubric } from './searchRubric';
 import { handleSimilar } from './similar';
 import { handleSkillUsed } from './skill';
 import { handleContainsSql, handleIsSql } from './sql';
-import { handleStartsWith } from './startsWith';
+import { handleEndsWith, handleStartsWith } from './startsWith';
 import { handleToolCallF1 } from './toolCallF1';
 import { handleTraceErrorSpans } from './traceErrorSpans';
 import { handleTraceSpanCount } from './traceSpanCount';
@@ -261,6 +261,7 @@ const ASSERTION_HANDLERS: Record<
   'context-relevance': handleContextRelevance,
   'conversation-relevance': handleConversationRelevance,
   cost: handleCost,
+  'ends-with': handleEndsWith,
   equals: handleEquals,
   factuality: handleFactualityOrClosedQa,
   'finish-reason': handleFinishReason,

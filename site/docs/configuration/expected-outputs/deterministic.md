@@ -40,6 +40,7 @@ These assertions can check LLM output or provider metadata directly. Configured 
 | [contains-sql](#contains-sql)                                   | output is valid SQL or contains a valid SQL code block             |
 | [contains-xml](#contains-xml)                                   | output contains valid xml fragment(s)                              |
 | [cost](#cost)                                                   | Inference cost limit or zero-weight cost metric                    |
+| [ends-with](#ends-with)                                         | output ends with string                                            |
 | [equals](#equality)                                             | output matches exactly                                             |
 | [finish-reason](#finish-reason)                                 | model stopped for the expected reason                              |
 | [icontains](#contains)                                          | output contains substring, case insensitive                        |
@@ -1099,6 +1100,16 @@ Without a threshold, either positive or inverse perplexity form reports a pass. 
 ### Python
 
 See [Python assertions](/docs/configuration/expected-outputs/python).
+
+### Ends-With
+
+Use `ends-with` to match a literal, case-sensitive suffix and `not-ends-with` to reject it. Spaces and newlines in the suffix count, including in CSV `__expected` cells.
+
+```yaml
+assert:
+  - type: ends-with
+    value: 'END'
+```
 
 ### Starts-With
 

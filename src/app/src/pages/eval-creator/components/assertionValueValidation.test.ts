@@ -247,3 +247,9 @@ it('returns the first failing check in authored order, descending into sets', ()
   ).toBeUndefined();
   expect(getFirstRunnableAssertionValueError(undefined)).toBeUndefined();
 });
+
+it.each(['ends-with', 'not-ends-with'] as const)('preserves literal whitespace for %s', (type) => {
+  expect(error(type, ' ')).toBeUndefined();
+  expect(error(type, '\n')).toBeUndefined();
+  expect(error(type, '')).toMatch(/Enter an expected value/);
+});

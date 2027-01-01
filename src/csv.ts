@@ -132,7 +132,7 @@ export function assertionFromString(expected: string): Assertion {
       // javascript) so the handler doesn't silently fall back to its default.
       return {
         type: fullType as AssertionType,
-        value: value?.trim?.(),
+        value: type === 'ends-with' ? value : value?.trim?.(),
         ...(threshold === undefined ? {} : { threshold }),
       };
     }
@@ -187,8 +187,12 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
       logger.warn(error);
     }
     if (key.startsWith('__expected')) {
-      if (value.trim() !== '') {
-        asserts.push(assertionFromString(value.trim()));
+      const cell = value.trimStart();
+      if (cell) {
+        // A literal suffix can end in whitespace, including a newline.
+        asserts.push(
+          assertionFromString(/^(?:not-)?ends-with[:(]/.test(cell) ? cell : cell.trimEnd()),
+        );
       }
     } else if (key === '__prefix') {
       options.prefix = value;
