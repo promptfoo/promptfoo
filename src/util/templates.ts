@@ -521,35 +521,50 @@ export function getNunjucksEngine(
  */
 export function extractVariablesFromTemplate(template: string): string[] {
   const variableSet = new Set<string>();
+  const loopVariables = new Set<string>();
   const commentRegex = /\{#[\s\S]*?#\}/g;
 
   // Whitespace controls affect rendered spacing, not variable identity.
   template = template.replace(commentRegex, '').replace(/(\{\{|\{%)-|-(\}\}|%\})/g, '$1$2');
 
-  // Handle for loops with dotted/bracket paths and multi-variable bindings FIRST
-  // so the iterable path (e.g. "data.items") is captured correctly rather than
-  // just the loop variable name (e.g. "item"). Track loop variables so they
-  // are excluded from the final result even though the main regex would match them.
-  const loopVariables = new Set<string>();
-  const forLoopRegex = /\{%[\s]*for[\s]+((?:[^{}%,]+(?:,\s*[^{}%]+)*)?)[\s]+in[\s]+([^{}%]+)[\s]*%\}/g;
-  let match;
-  while ((match = forLoopRegex.exec(template)) !== null) {
-    const iterable = match[2].trim();
-    if (iterable) {
-      variableSet.add(iterable);
-    }
-    // Track loop variables (single and multi-variable) to exclude later
-    const vars = match[1] ? match[1].split(/,\s*/) : [];
-    for (const varName of vars) {
-      loopVariables.add(varName.trim());
+  // Handle for loops using string operations to avoid regex backtracking issues
+  // (e.g. {% for a, a, a, ...a %} causes exponential backtracking).
+  // This uses indexOf/substring instead of nested quantifiers.
+  const forStart = template.indexOf("{% for ");
+  if (forStart !== -1) {
+    const inPos = template.indexOf(" in ", forStart + 7);
+    if (inPos !== -1) {
+      // Extract loop variables between "for " and "in"
+      const varsSection = template.substring(forStart + 7, inPos).trim();
+      // Parse loop variables by splitting on commas
+      if (varsSection) {
+        const vars = varsSection.split(",");
+        for (const varName of vars) {
+          const trimmed = varName.trim();
+          if (trimmed) {
+            loopVariables.add(trimmed);
+          }
+        }
+      }
+
+      // Extract iterable after "in" until %}
+      const iterableStart = inPos + 4; // length of " in "
+      const endMarker = "%}";
+      const iterableEnd = template.indexOf(endMarker, iterableStart);
+      if (iterableEnd !== -1) {
+        const iterable = template.substring(iterableStart, iterableEnd).trim();
+        if (iterable) {
+          variableSet.add(iterable);
+        }
+      }
     }
   }
 
   // Extract double-bound variables ({{ var }}) after for loops are processed,
   // but skip any that are loop variables
-  const regex =
-    /\{\{[\s]*([^{}\s|]+)[\s]*(?:\|[^}]+)?\}\}/g;
-  while ((match = regex.exec(template)) !== null) {
+  const doubleBraceRegex = /\{\{[\s]*([^{}\s|]+)[\s]*(?:\|[^}]+)?\}\}/g;
+  let match;
+  while ((match = doubleBraceRegex.exec(template)) !== null) {
     const variable = match[1];
     if (variable && !loopVariables.has(variable)) {
       // Split by dot and add only the full path
