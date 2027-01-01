@@ -44,4 +44,4 @@ passthrough:
 
 ## Red team attack generation
 
-To select this model for generation and grading, copy the provider's `id` and `config` under [`redteam.provider`](/docs/red-team/configuration/#providers). Promptfoo may use its remote service when `OPENAI_API_KEY` is unset. To use the configured model, [disable remote generation](/docs/red-team/troubleshooting/inference-limit/#disabling-remote-generation). This also disables plugins that require the remote service.
+Before [configuring generation or grading](/docs/red-team/configuration/#providers), check which services will receive the target data. [Disabling remote generation](/docs/red-team/troubleshooting/inference-limit/#disabling-remote-generation) still sends prompts to your configured hosted provider. Plugins that require Promptfoo's remote service may produce no cases.
