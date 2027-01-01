@@ -24,9 +24,16 @@ const NewsletterForm: React.FC = () => {
   }, []);
 
   return (
-    <div className={styles.container} ref={containerRef}>
-      {/* The form will be injected here by the external script */}
-    </div>
+    <>
+      <p>
+        This newsletter form loads a third-party script from eocampaign1.com. That service receives
+        the email address and other details you submit. See our{' '}
+        <a href="/privacy/">privacy policy</a>.
+      </p>
+      <div className={styles.container} ref={containerRef}>
+        {/* The form will be injected here by the external script */}
+      </div>
+    </>
   );
 };
 
