@@ -75,19 +75,77 @@ describe('evaluatorHelpers', () => {
       expect(await renderPrompt(prompt, vars)).toBe('{{ secret }} | {{ secret }} | loaded');
     });
 
-    it('retains a nested runtime tag across an in-place transform and a copy', async () => {
+    it('restores a replaced runtime child on every turn, even with a reused parent', async () => {
       const file = 'file://private.txt';
       const vars = { data: { inner: markRuntimeVar({ file }), sibling: 'file://ok.txt' } };
       const restore = snapshotRuntimeVars(vars);
-      vars.data.inner = { ...vars.data.inner };
+      readFile.mockResolvedValue('loaded');
+      const prompt = toPrompt('{{ data.inner.file }} | {{ data.sibling }}');
+      for (let turn = 0; turn < 2; turn++) {
+        vars.data.inner = { ...vars.data.inner };
+        const copy = structuredClone(vars);
+        restore(copy);
+        for (const row of [vars, copy]) {
+          expect(await renderPrompt(prompt, { ...row })).toBe(file + ' | loaded');
+        }
+      }
+      expect(readFile).toHaveBeenCalledTimes(4);
+    });
+
+    it.each(['input', 'copy'])(
+      'keeps model references literal when a transform reorders the %s',
+      async (order) => {
+        const data = [
+          markRuntimeVar({ path: 'file://private.txt', script: 'file:///vars/private.js' }),
+          {},
+        ];
+        const vars = { data, configured: 'file://ok.txt' };
+        const restore = snapshotRuntimeVars(vars);
+        const run = vi.fn(() => ({ output: 'executed' }));
+        mockDynamicModule('/vars/private.js', run);
+        readFile.mockResolvedValue('loaded');
+        if (order === 'input') {
+          data.reverse();
+        }
+        const copy = structuredClone(vars);
+        if (order === 'copy') {
+          copy.data.reverse();
+        }
+        restore(copy);
+        const prompt = toPrompt('{{ data[1].path }} | {{ data[1].script }} | {{ configured }}');
+        expect(await renderPrompt(prompt, copy)).toBe(
+          'file://private.txt | file:///vars/private.js | loaded',
+        );
+        expect(run).not.toHaveBeenCalled();
+        expect(readFile).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('retains a configured sibling when the input array moves before cloning', async () => {
+      const file = 'file://private.txt';
+      const vars = { data: [markRuntimeVar({ file }), { file: 'file://ok.txt' }] };
+      const restore = snapshotRuntimeVars(vars);
+      vars.data.reverse();
       const copy = structuredClone(vars);
       restore(copy);
       readFile.mockResolvedValue('loaded');
-      const prompt = toPrompt('{{ data.inner.file }} | {{ data.sibling }}');
-      for (const row of [vars, copy]) {
-        expect(await renderPrompt(prompt, row)).toBe(file + ' | loaded');
-      }
-      expect(readFile).toHaveBeenCalledTimes(2);
+      const prompt = toPrompt('{{ data[0].file }} | {{ data[1].file }}');
+      expect(await renderPrompt(prompt, copy)).toBe('loaded | ' + file);
+      expect(readFile).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not project remote columns through a script result', async () => {
+      const vars = { query: '{{expected}}', expected: 'answer', local: 'file:///vars/copy.js' };
+      mockDynamicModule('/vars/copy.js', () => ({ output: vars.query }));
+      const metadata = { __promptfoo: { remote: true, literalVars: ['query', 'expected'] } };
+      const prompt: Prompt = {
+        ...toPrompt('copied'),
+        function: async ({ vars: input }) => String(input.local),
+      };
+      await withVariableSources({ vars, metadata }, [], async () => {
+        expect(await renderPrompt(prompt, vars)).toBe('{{expected}}');
+        expect(await renderPrompt(prompt, vars)).toBe('{{expected}}');
+      });
     });
 
     it('renders templates from configured variable scripts without opaque inputs', async () => {
