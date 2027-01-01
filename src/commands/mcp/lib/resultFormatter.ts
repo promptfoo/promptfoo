@@ -1,13 +1,11 @@
-import { ResultFailureReason as ResultFailureReasonEnum } from '../../../types/index';
-import { graderFailed } from '../../graderFailed';
-import { truncateText } from './utils';
-
-import type {
-  EvaluateResult,
-  EvaluateSummaryV2,
-  EvaluateSummaryV3,
+import {
+  type EvaluateResult,
+  type EvaluateSummaryV2,
+  type EvaluateSummaryV3,
   ResultFailureReason,
 } from '../../../types/index';
+import { graderFailed } from '../../graderFailed';
+import { truncateText } from './utils';
 
 /**
  * Union type for evaluation summaries
@@ -90,10 +88,10 @@ export interface PaginationInfo {
  * Returns undefined for NONE (test passed) or string for ASSERT/ERROR
  */
 function formatFailureReason(reason: ResultFailureReason): string | undefined {
-  if (reason === ResultFailureReasonEnum.ASSERT) {
+  if (reason === ResultFailureReason.ASSERT) {
     return 'assertion_failed';
   }
-  if (reason === ResultFailureReasonEnum.ERROR) {
+  if (reason === ResultFailureReason.ERROR) {
     return 'error';
   }
   // NONE or unknown - return undefined
@@ -101,12 +99,12 @@ function formatFailureReason(reason: ResultFailureReason): string | undefined {
 }
 
 export function hasExecutionError(row: EvaluateResult): boolean {
-  if (row.failureReason === ResultFailureReasonEnum.ASSERT) {
+  if (row.failureReason === ResultFailureReason.ASSERT) {
     // Ordinary judge outages are stored as ASSERT. Manual passes can retain the old grade.
     return !row.success && graderFailed(row.gradingResult);
   }
   // Older rows without a specific failure reason only have the error text.
-  return row.failureReason === ResultFailureReasonEnum.ERROR || !!row.error;
+  return row.failureReason === ResultFailureReason.ERROR || !!row.error;
 }
 
 /**
