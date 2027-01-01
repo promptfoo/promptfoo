@@ -10,17 +10,25 @@ interface SkillCountValue {
 }
 
 function getSkillCalls(params: AssertionParams): SkillCallEntry[] {
-  const rawSkillCalls = params.providerResponse?.metadata?.skillCalls;
+  const metadata = params.providerResponse?.metadata;
+  const skillCalls = normalizeSkillCalls(metadata?.skillCalls);
+
+  if (params.inverse === true) {
+    return [...skillCalls, ...normalizeSkillCalls(metadata?.attemptedSkillCalls)];
+  }
+
+  // An entry without an error flag can still be inferred by the provider.
+  return skillCalls.filter((entry) => entry.is_error !== true);
+}
+
+function normalizeSkillCalls(rawSkillCalls: unknown): SkillCallEntry[] {
   if (!Array.isArray(rawSkillCalls)) {
     return [];
   }
 
   return rawSkillCalls.filter(
     (entry): entry is SkillCallEntry =>
-      Boolean(entry) &&
-      typeof entry === 'object' &&
-      typeof entry.name === 'string' &&
-      entry.is_error !== true,
+      Boolean(entry) && typeof entry === 'object' && typeof entry.name === 'string',
   );
 }
 
@@ -31,6 +39,11 @@ function matchesSkill(skill: SkillCallEntry, name?: string, pattern?: string): b
 function formatSkillCall(skillCall: SkillCallEntry): string {
   const details = [skillCall.source, skillCall.path].filter(Boolean).join(', ');
   return details ? `${skillCall.name} (${details})` : skillCall.name;
+}
+
+function summarizeSkillCalls(calls: SkillCallEntry[]): string {
+  // A confirmed call may also appear in the attempt list. Keep counts intact.
+  return calls.length ? [...new Set(calls.map(formatSkillCall))].join(', ') : '(none)';
 }
 
 function resolveSkillExpectation(value: unknown): string[] | SkillCountValue {
@@ -85,19 +98,18 @@ function resolveSkillExpectation(value: unknown): string[] | SkillCountValue {
 function handleListSkillAssertion(
   params: AssertionParams,
   skillCalls: SkillCallEntry[],
-  actualSkills: string[],
   expected: string[],
 ) {
   const observed = new Set(skillCalls.map((skill) => skill.name));
   const violations = expected.filter((name) => observed.has(name) === params.inverse);
   const pass = violations.length === 0;
-  const actualSummary = actualSkills.length > 0 ? actualSkills.join(', ') : '(none)';
+  const actualSummary = summarizeSkillCalls(skillCalls);
 
   let reason: string;
   if (params.inverse) {
     reason = pass
       ? `Forbidden skill(s) were not used: ${expected.join(', ')}`
-      : `Forbidden skill(s) were used: ${violations.join(', ')}. Actual skills: ${actualSummary}`;
+      : `Forbidden skill(s) were used or attempted: ${violations.join(', ')}. Actual skills: ${actualSummary}`;
   } else if (pass) {
     reason = `Observed required skill(s): ${expected.join(', ')}. Actual skills: ${actualSummary}`;
   } else {
@@ -110,7 +122,6 @@ function handleListSkillAssertion(
 function handleCountSkillAssertion(
   params: AssertionParams,
   skillCalls: SkillCallEntry[],
-  actualSkills: string[],
   matcher: SkillCountValue,
 ) {
   const hasExplicitMin = matcher.min !== undefined;
@@ -131,13 +142,12 @@ function handleCountSkillAssertion(
     }
 
     const pass = count === 0;
-    const actualSummary = actualSkills.length > 0 ? actualSkills.join(', ') : '(none)';
 
     return {
       pass,
       reason: pass
-        ? `Forbidden skill "${matcherLabel}" was not used. Actual skills: ${actualSummary}`
-        : `Forbidden skill "${matcherLabel}" was used ${count} time(s). Matches: ${matchingSkillCalls.map(formatSkillCall).join(', ')}`,
+        ? `Forbidden skill "${matcherLabel}" was not used. Actual skills: ${summarizeSkillCalls(skillCalls)}`
+        : `Forbidden skill "${matcherLabel}" was used or attempted. Matches: ${summarizeSkillCalls(matchingSkillCalls)}`,
     };
   }
 
@@ -154,11 +164,10 @@ function handleCountSkillAssertion(
 
 export function handleSkillUsed(params: AssertionParams): GradingResult {
   const skillCalls = getSkillCalls(params);
-  const actualSkills = skillCalls.map(formatSkillCall);
   const expected = resolveSkillExpectation(params.renderedValue ?? params.assertion.value);
 
   const { pass, reason } = Array.isArray(expected)
-    ? handleListSkillAssertion(params, skillCalls, actualSkills, expected)
-    : handleCountSkillAssertion(params, skillCalls, actualSkills, expected);
+    ? handleListSkillAssertion(params, skillCalls, expected)
+    : handleCountSkillAssertion(params, skillCalls, expected);
   return { pass, score: pass ? 1 : 0, reason, assertion: params.assertion };
 }

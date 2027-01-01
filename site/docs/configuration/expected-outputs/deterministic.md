@@ -52,7 +52,7 @@ These assertions can check LLM output or provider metadata directly. Configured 
 | [is-valid-openai-function-call](#is-valid-openai-function-call) | Ensure that the function call matches the function's JSON schema   |
 | [is-valid-openai-tools-call](#is-valid-openai-tools-call)       | Ensure all tool calls match the tools JSON schema                  |
 | [tool-call-f1](#tool-call-f1)                                   | F1 score comparing actual vs expected tool calls                   |
-| [skill-used](#skill-used)                                       | Ensure normalized provider skill metadata contains expected skills |
+| [skill-used](#skill-used)                                       | Check expected or forbidden skills in normalized provider metadata |
 | [trajectory:tool-used](#trajectorytool-used)                    | Ensure traced tool usage contains expected tools                   |
 | [trajectory:tool-args-match](#trajectorytool-args-match)        | Ensure traced tool calls include expected argument payloads        |
 | [trajectory:tool-sequence](#trajectorytool-sequence)            | Ensure traced tool usage appears in the expected order             |
@@ -743,7 +743,9 @@ The `threshold` defaults to `1.0` (exact set match). `not-tool-call-f1` flips th
 
 ### skill-used {#skill-used}
 
-`skill-used` matches entries in `metadata.skillCalls`; it does not inspect the final output. Entries explicitly marked `is_error: true` do not match. The quality and completeness of that metadata depend on the provider.
+`skill-used` checks `metadata.skillCalls`, not the final output. It ignores entries marked `is_error: true` and does not check `metadata.attemptedSkillCalls`.
+
+`not-skill-used` checks both lists and fails if either records a forbidden skill, even if the call errored. The quality and completeness of this metadata depend on the provider.
 
 Promptfoo currently populates `metadata.skillCalls` for:
 
@@ -768,7 +770,7 @@ assert:
     value: forbidden-skill
 ```
 
-Missing or malformed `skillCalls` is treated as an empty list. Consequently, `not-skill-used` and upper-bound checks can pass without evidence that observation was complete. Do not use those results to claim universal non-use. Skill paths and names can also appear in grading reasons and exports. Verify completed native events or independently observed actions when dispatch matters.
+Promptfoo treats each missing or malformed list as empty. Consequently, `not-skill-used` and upper-bound checks can pass without evidence that observation was complete. Do not use those results to claim universal non-use. Skill paths and names can also appear in grading reasons and exports. Verify completed native events or independently observed actions when dispatch matters.
 
 ### trajectory:tool-used {#trajectorytool-used}
 
