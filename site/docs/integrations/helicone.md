@@ -1,28 +1,26 @@
 ---
 sidebar_label: Helicone
-description: Monitor and optimize LLM testing with Helicone integration in Promptfoo. Track usage, costs, and latency while managing prompts through an open-source observability platform.
+description: Fetch a Helicone-managed prompt for a Promptfoo eval. Review the server-side compilation request, which includes all test variables, before adding a target.
 ---
 
 # Helicone integration
 
-[Helicone](https://helicone.ai/) is an open source observability platform that proxies your LLM requests and provides key insights into your usage, spend, latency and more.
+The `helicone://` prompt integration sends **all test variables** to Helicone's [Compile Prompt API](https://docs.helicone.ai/rest/prompt/post-v1prompt-compile) with `HELICONE_API_KEY`. Helicone returns the compiled prompt, which Promptfoo then sends to the configured target. Do not put credentials, private records, or unrelated variables in a test that uses this integration.
 
-The `helicone://` prefix uses Helicone's [legacy Compile Prompt API](https://docs.helicone.ai/rest/prompt/post-v1prompt-compile) to render an existing prompt with variables from each test case.
+Set `HELICONE_API_KEY` through your approved secret mechanism. Review the prompt and version in your Helicone account, then replace `REVIEWED_PROMPT_ID` with the prompt's user-defined ID and `5.2` with its major and minor version. The managed prompt must include `topic` for the control to pass. This example still contacts Helicone, but uses Echo as the target and supplies only a synthetic value.
 
-1. Generate an [API key](https://us.helicone.ai/settings/api-keys) in the Helicone organization that owns the prompt.
+```yaml title="promptfooconfig.yaml"
+sharing: false
+prompts:
+  - 'helicone://REVIEWED_PROMPT_ID:5.2'
+providers:
+  - echo
+tests:
+  - vars:
+      topic: SYNTHETIC_TOPIC
+    assert:
+      - type: contains
+        value: SYNTHETIC_TOPIC
+```
 
-2. Set `HELICONE_API_KEY` in your shell, in a file passed with `--env-file`, or in your config's top-level `env` block.
-
-3. Use the prompt's user-defined ID after `helicone://`. Append `:major.minor` to select a specific version.
-
-   ```yaml
-   prompts:
-     - 'helicone://my-cool-prompt:5.2'
-
-   providers:
-     - openai:gpt-5-mini
-
-   tests:
-     - vars:
-         # ...
-   ```
+Run with `promptfoo eval --no-share` to disable automatic Cloud sharing. That does not block the Helicone request, target calls, or local result/cache retention.
