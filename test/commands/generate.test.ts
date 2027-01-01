@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { generateAssertionsCommand } from '../../src/commands/generate/assertions';
 import { generateDatasetCommand } from '../../src/commands/generate/dataset';
+import { readTests } from '../../src/util/testCaseReader';
 import { createMockProvider } from '../factories/provider';
 import { createTempDir, removeTempDir } from '../util/utils';
 
@@ -75,29 +76,30 @@ it('writes assertions to a separate YAML file', async () => {
   expect(readYaml(configPath)).toEqual(config);
 });
 
-it.each(['file://defaults.yaml', { $ref: '#/templates/defaults' }])(
-  'preserves referenced defaults %j when assertions cannot be appended',
-  async (defaultTest) => {
-    const file = path.join(directory, 'config.json');
-    const original = JSON.stringify({
-      ...config,
-      defaultTest,
-      templates: { defaults: config.defaultTest },
-    });
-    writeFileSync(file, original);
-    writeFileSync(path.join(directory, 'defaults.yaml'), dump(config.defaultTest));
-    const previousExitCode = process.exitCode;
-    try {
-      process.exitCode = undefined;
-      await run('assertions', '-c', file, '--write');
-      expect(process.exitCode).toBe(1);
-    } finally {
-      process.exitCode = previousExitCode;
-    }
-    expect(readFileSync(file, 'utf8')).toBe(original);
-    expect(readYaml(path.join(directory, 'defaults.yaml'))).toEqual(config.defaultTest);
-  },
-);
+it.each([
+  { command: 'assertions', defaultTest: 'file://defaults.yaml' },
+  { command: 'assertions', defaultTest: { $ref: '#/templates/defaults' } },
+  { command: 'dataset', tests: { $ref: '#/templates/rows' } },
+] as const)('protects $command references %#', async ({ command, ...reference }) => {
+  const file = path.join(directory, 'config.json');
+  const original = JSON.stringify({
+    ...config,
+    ...reference,
+    templates: { defaults: config.defaultTest, rows: config.tests },
+  });
+  writeFileSync(file, original);
+  writeFileSync(path.join(directory, 'defaults.yaml'), dump(config.defaultTest));
+  const previousExitCode = process.exitCode;
+  try {
+    process.exitCode = undefined;
+    await run(command, '-c', file, '--write');
+    expect(process.exitCode).toBe(1);
+  } finally {
+    process.exitCode = previousExitCode;
+  }
+  expect(readFileSync(file, 'utf8')).toBe(original);
+  expect(readYaml(path.join(directory, 'defaults.yaml'))).toEqual(config.defaultTest);
+});
 
 it('appends generated assertions to defaultTest with --write', async () => {
   await run('assertions', '-c', configPath, '--write');
@@ -132,6 +134,20 @@ it('writes .yml datasets with the same tests key as .yaml', async () => {
 it('appends generated tests to the config with --write', async () => {
   await run('dataset', '-c', configPath, '--write');
   expect(readYaml(configPath)).toEqual({ ...config, tests: [existingTest, ...tests] });
+});
+
+it.each(['file://existing.yaml', ''])('appends to JSON with tests set to %j', async (reference) => {
+  const file = path.join(directory, 'config.json');
+  writeFileSync(path.join(directory, 'existing.yaml'), dump([existingTest]));
+  writeFileSync(file, JSON.stringify({ ...config, tests: reference }));
+
+  await run('dataset', '-c', file, '--write');
+
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  expect(saved.tests).toEqual(reference ? [reference, ...tests] : tests);
+  await expect(readTests(saved.tests, directory)).resolves.toEqual(
+    reference ? [existingTest, ...tests] : tests,
+  );
 });
 
 describe.each(['assertions', 'dataset'] as const)('generate %s', (command) => {

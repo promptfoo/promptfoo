@@ -89,19 +89,16 @@ export async function doGenerateAssertions(options: DatasetGenerateOptions): Pro
 
   printBorder();
   if (options.write && configPath) {
-    try {
-      await updateConfig<Partial<UnifiedConfig>>(configPath, (config) => {
-        const defaults = config.defaultTest;
-        if (typeof defaults === 'string' || (defaults && '$ref' in defaults && !defaults.assert)) {
-          throw new Error(
-            'Cannot append assertions to a referenced defaultTest. Run without --write and update the referenced test.',
-          );
-        }
-        config.defaultTest = { ...defaults, assert: [...(defaults?.assert ?? []), ...results] };
-      });
-    } catch (error) {
-      logger.error(error instanceof Error ? error.message : String(error));
-      process.exitCode = 1;
+    const written = await updateConfig<Partial<UnifiedConfig>>(configPath, (config) => {
+      const defaults = config.defaultTest;
+      if (typeof defaults === 'string' || (defaults && '$ref' in defaults && !defaults.assert)) {
+        throw new Error(
+          'Cannot append assertions to a referenced defaultTest. Run without --write and update the referenced test.',
+        );
+      }
+      config.defaultTest = { ...defaults, assert: [...(defaults?.assert ?? []), ...results] };
+    });
+    if (!written) {
       return;
     }
     logger.info(`Wrote ${results.length} new assertions to ${configPath}`);

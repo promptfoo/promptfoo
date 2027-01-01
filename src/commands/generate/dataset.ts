@@ -88,10 +88,18 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
 
   printBorder();
   if (options.write && configPath) {
-    await updateConfig<Partial<UnifiedConfig>>(configPath, (config) => {
-      const tests = config.tests ?? [];
+    const written = await updateConfig<Partial<UnifiedConfig>>(configPath, (config) => {
+      const tests = config.tests || [];
+      if (typeof tests === 'object' && '$ref' in tests) {
+        throw new Error(
+          'Cannot append to referenced tests. Run without --write and update the referenced tests.',
+        );
+      }
       config.tests = [...(Array.isArray(tests) ? tests : [tests]), ...configAddition.tests];
     });
+    if (!written) {
+      return;
+    }
     logger.info(`Wrote ${results.length} new test cases to ${configPath}`);
     const runCommand = promptfooCommand('eval');
     logger.info(chalk.green(`Run ${chalk.bold(runCommand)} to run the generated tests`));
