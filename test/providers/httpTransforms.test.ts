@@ -26,6 +26,12 @@ describe('response transforms', () => {
     '(data) => data.value',
     '(data) => {\n const result = data.value;\n return result;\n}',
     'function(data) { return data.value }',
+    '(\n  json,\n  text\n) => json.value',
+    '(json, text = "(") => json.value',
+    'function parse(json) { return json.value; }',
+    '((json) => json.value)',
+    '(\n json\n) => json.value // value',
+    '(json) => json.value /* value */',
   ])('wraps the result of %s in an output envelope', async (source) => {
     const parse = await createTransformResponse(source);
     expect(parse({ value: 42 }, 'text')).toEqual({ output: 42 });
@@ -67,6 +73,98 @@ describe('response transforms', () => {
   });
 });
 
+it('keeps nested arrows inside a response object', async () => {
+  const parser = await createTransformResponse(
+    '({\n  output: json.items.map((item) => item.name),\n})',
+  );
+  const result = parser({ items: [{ name: 'a' }, { name: 'b' }] }, '');
+  expect(result.output).toEqual(['a', 'b']);
+});
+
+it('keeps nested arrows inside a request object', async () => {
+  const transform = await createTransformRequest(
+    '({\n  text: prompt,\n  items: vars.items.map((item) => item.toUpperCase()),\n})',
+  );
+  const result = await transform('hello', { items: ['a', 'b'] });
+  expect(result).toEqual({ text: 'hello', items: ['A', 'B'] });
+});
+
+it('returns a request object even when its nested callback contains return', async () => {
+  const send = await createTransformRequest(
+    '({\n items: vars.items.map((item) => { return item.toUpperCase() })\n})',
+  );
+  expect(await send('hello', { items: ['a'] })).toEqual({ items: ['A'] });
+});
+
+it('keeps a named helper declaration in a request body', async () => {
+  const transform = await createTransformRequest(
+    'function build(p) { return { text: p }; } return build(prompt);',
+  );
+  expect(await transform('hello', {})).toEqual({ text: 'hello' });
+});
+
+it.each([
+  'function parse(json) { return Promise.resolve(json.data); }',
+  '(json,\n text) => Promise.reject("unavailable")',
+])('rejects a Promise returned by the synchronous response transform %s', async (source) => {
+  const parse = await createTransformResponse(source);
+  expect(() => parse({ data: 'answer' }, '')).toThrow('synchronous result');
+});
+
+it('continues to await request transform results', async () => {
+  const transform = await createTransformRequest('function send(p) { return Promise.resolve(p); }');
+  expect(await transform('hello', {})).toBe('hello');
+});
+
+it('keeps lexical new.target available inside inline arrows', async () => {
+  const send = await createTransformRequest('(p) => new.target ? "other" : p');
+  const parse = await createTransformResponse('(j) => new.target ? "other" : j.data');
+  expect(await send('hello', {})).toBe('hello');
+  expect(parse({ data: 'hello' }, '')).toEqual({ output: 'hello' });
+});
+
+it.each(['', ' named'])('preserves bound request and response functions%s', async (name) => {
+  const send = await createTransformRequest(
+    `function${name}(p) { return this.prefix + p; }.bind({prefix: "out-"})`,
+  );
+  const parse = await createTransformResponse(
+    `function${name}(j) { return this.prefix + j.data; }.bind({prefix: "in-"})`,
+  );
+  expect(await send('hello', {})).toBe('out-hello');
+  expect(parse({ data: 'hello' }, '')).toEqual({ output: 'in-hello' });
+});
+
+it.each([
+  'function (p) { return this.prefix + p; }["b" + "ind"]({ prefix: "sent:" })',
+  '(() => (p) => "sent:" + p)()',
+])('keeps an existing callable request transform %s', async (source) => {
+  const send = await createTransformRequest(source);
+  expect(await send('hi', {})).toBe('sent:hi');
+});
+
+it.each([
+  '(\n[0].map((x) => json.callback)[0]\n)',
+  'function read() { return json.callback; }.call(null)',
+])('does not invoke a callback selected by %s', async (source) => {
+  const callback = () => 'unexpected';
+  const parse = await createTransformResponse(source);
+  expect(parse({ callback }, '').output).toBe(callback);
+});
+
+it('observes both rejected fields of an inline response', async () => {
+  const parse = await createTransformResponse(
+    'function parse() { return { output: Promise.reject("out"), error: Promise.reject("err") }; }',
+  );
+  expect(() => parse({}, '')).toThrow('synchronous result');
+});
+
+it('keeps the receiver of a selected method', async () => {
+  const parse = await createTransformResponse(
+    '((object) => object)({ prefix: "seen:", read(j) { return this.prefix + j.data; } }).read',
+  );
+  expect(parse({ data: 'answer' }, '')).toEqual({ output: 'seen:answer' });
+});
+
 describe('request transforms', () => {
   it.each([
     'prompt + vars.suffix + context.evaluationId',
@@ -74,6 +172,10 @@ describe('request transforms', () => {
     '(q, v, ctx) => q + v.suffix + ctx.evaluationId',
     '(q, v, ctx) => { return q + v.suffix + ctx.evaluationId }',
     'function(q, v, ctx) { return q + v.suffix + ctx.evaluationId }',
+    '(\n q,\n v, ctx\n) => { return q + v.suffix + ctx.evaluationId }',
+    '(q, v, ctx, extra = ")") => q + v.suffix + ctx.evaluationId',
+    'function build(q, v, ctx) {return q + v.suffix + ctx.evaluationId} // end',
+    'function build(q, v, ctx) {return q + v.suffix + ctx.evaluationId}',
   ])('provides all three arguments to %s', async (source) => {
     const transform = await createTransformRequest(source);
     expect(
