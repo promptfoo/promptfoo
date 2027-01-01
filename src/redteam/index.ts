@@ -330,15 +330,12 @@ function generateReport(
 
 /**
  * Resolves top-level file paths in the plugin configuration.
- * @param config - The plugin configuration to resolve.
+ * @param source - The plugin configuration to resolve.
  * @returns The resolved plugin configuration.
  */
-export function resolvePluginConfig(config: Record<string, any> | undefined): Record<string, any> {
-  if (!config) {
-    return {};
-  }
-
-  for (const key in config) {
+export function resolvePluginConfig(source: Record<string, any> | undefined): Record<string, any> {
+  const config = { ...source };
+  for (const key of Object.keys(config)) {
     const value = config[key];
     if (typeof value === 'string' && value.startsWith('file://')) {
       const filePath = value.slice('file://'.length);
@@ -355,18 +352,33 @@ export function resolvePluginConfig(config: Record<string, any> | undefined): Re
         config[key] = JSON.parse(contents.replace(/^\uFEFF/, ''));
       } else {
         config[key] = contents;
+        continue;
+      }
+      // The intent plugin resolves its input again and renders sequence turns.
+      if (
+        key === 'intent' &&
+        [config[key]]
+          .flat(2)
+          .some(
+            (turn) =>
+              typeof turn !== 'string' || turn.startsWith('file://') || /\{[{%#]/.test(turn),
+          )
+      ) {
+        throw new Error(
+          'Structured intent files must contain plain text without file references or templates.',
+        );
       }
     }
   }
   return config;
 }
 
-function resolvePluginConfigWithMaxChars(
+function withMaxChars(
   config: Record<string, any> | undefined,
   maxCharsPerMessage?: number,
 ): Record<string, any> {
   return {
-    ...resolvePluginConfig(config),
+    ...config,
     ...(maxCharsPerMessage ? { maxCharsPerMessage } : {}),
   };
 }
@@ -561,11 +573,11 @@ function addLanguageToPluginMetadata(
       pluginId: plugin.id,
       ...(includePluginConfig && {
         pluginConfig: {
-          ...resolvePluginConfigWithMaxChars(plugin.config, maxCharsPerMessage),
+          ...withMaxChars(plugin.config, maxCharsPerMessage),
           ...((test.metadata?.pluginConfig as Record<string, any> | undefined) ?? {}),
         },
       }),
-      severity: plugin.severity ?? getPluginSeverity(plugin.id, resolvePluginConfig(plugin.config)),
+      severity: plugin.severity ?? getPluginSeverity(plugin.id, plugin.config),
       modifiers: {
         ...pluginModifiers,
         ...test.metadata?.modifiers,
@@ -1179,10 +1191,9 @@ async function synthesizeTestCases({
     } else if (registeredPlugin.validate) {
       const isOutcome = isAgentOutcomePlugin(plugin.id);
       try {
-        const resolvedPluginConfig = resolvePluginConfigWithMaxChars(
-          plugin.config,
-          maxCharsPerMessage,
-        );
+        // Only decode operator-supplied references. A decoded string may itself start with file://.
+        plugin.config = resolvePluginConfig(plugin.config);
+        const resolvedPluginConfig = withMaxChars(plugin.config, maxCharsPerMessage);
         registeredPlugin.validate({
           language,
           ...resolvedPluginConfig,
@@ -1207,7 +1218,7 @@ async function synthesizeTestCases({
 
   // Validate all plugins upfront
   logger.debug('Validating plugins...');
-  plugins = [...new Set(plugins)].filter(validatePlugin);
+  plugins = [...new Set(plugins)].map((plugin) => ({ ...plugin })).filter(validatePlugin);
 
   const { effectiveStrategyCount, includeBasicTests, totalPluginTests, totalTests } =
     calculateTotalTests(plugins, strategies, language);
@@ -1407,7 +1418,7 @@ async function synthesizeTestCases({
     } else {
       logger.info(`Generating tests for ${plugin.id}...`);
     }
-    const { action } = Plugins.find((p) => p.key === plugin.id) || {};
+    const { action, validate } = Plugins.find((p) => p.key === plugin.id) || {};
 
     if (action) {
       logger.debug(`Generating tests for ${plugin.id}...`);
@@ -1429,6 +1440,7 @@ async function synthesizeTestCases({
       const resultsPerLanguage: Record<string, { requested: number; generated: number }> = {};
 
       const languagePromises = languages.map(async (lang) => {
+        const config = validate ? plugin.config : resolvePluginConfig(plugin.config);
         const pluginTests = await action({
           provider: redteamProvider,
           purpose,
@@ -1438,13 +1450,13 @@ async function synthesizeTestCases({
           targetId: cloudTargetId,
           redteamGenerationContext,
           config: {
-            ...resolvePluginConfigWithMaxChars(plugin.config, maxCharsPerMessage),
+            ...withMaxChars(config, maxCharsPerMessage),
             ...(lang ? { language: lang } : {}),
             // Pass inputs to plugin for multi-variable test case generation
             ...(hasMultipleInputs ? { inputs } : {}),
             modifiers: buildRedteamModifiers({
               maxCharsPerMessage,
-              pluginConfig: plugin.config,
+              pluginConfig: config,
               testGenerationInstructions,
             }),
           },
@@ -1458,7 +1470,7 @@ async function synthesizeTestCases({
               addLanguageToPluginMetadata(
                 test,
                 lang,
-                plugin,
+                { ...plugin, config },
                 maxCharsPerMessage,
                 testGenerationInstructions,
               ),
@@ -1598,8 +1610,9 @@ async function synthesizeTestCases({
         const resultsPerLanguage: Record<string, { requested: number; generated: number }> = {};
 
         const languagePromises = languages.map(async (lang) => {
+          const config = resolvePluginConfig(plugin.config);
           const resolvedConfig = {
-            ...resolvePluginConfigWithMaxChars(plugin.config, maxCharsPerMessage),
+            ...withMaxChars(config, maxCharsPerMessage),
             ...(lang ? { language: lang } : {}),
             ...(hasMultipleInputs ? { inputs } : {}),
           };
@@ -1626,7 +1639,7 @@ async function synthesizeTestCases({
               addLanguageToPluginMetadata(
                 t,
                 lang,
-                plugin,
+                { ...plugin, config },
                 maxCharsPerMessage,
                 testGenerationInstructions,
               ),

@@ -158,7 +158,7 @@ redteam:
         graderExamples: Array<object> # Example outputs with pass/fail scores
 ```
 
-A top-level plugin `config` value can reference a file with `file://`. Promptfoo parses `.yaml` and `.yml` as YAML and `.json` as JSON, including files with a leading UTF-8 byte order mark. Other extensions, including `.csv`, supply plain text.
+A top-level plugin `config` value can reference a file with `file://`. Promptfoo parses `.yaml` and `.yml` as YAML and `.json` as JSON, including files with a leading UTF-8 byte order mark. For generic plugin options, other extensions such as `.csv` supply plain text. Use plain text without file references or template expressions in structured intent files.
 
 #### Customizing Grading Behavior
 

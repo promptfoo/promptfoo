@@ -1035,6 +1035,50 @@ describe('file-based generation', () => {
     expect(resolvePluginConfig({ input })).toEqual({ input: { nested: 'json' } });
   });
 
+  it.each(['yml', 'yaml', 'json'])(
+    'keeps decoded .%s policy text literal across generation',
+    async (ext) => {
+      vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+      const value = file('canary.txt', 'unrelated local text');
+      const policy = file(`policy.${ext}`, '\uFEFF' + JSON.stringify(value));
+      const action = pluginAction('policy').mockResolvedValue([row('probe')]);
+      const config = { policy };
+      for (let i = 0; i < 2; i++) {
+        const { testCases } = await generate({ plugins: [{ id: 'policy', numTests: 1, config }] });
+        expect(action).toHaveBeenLastCalledWith(
+          expect.objectContaining({ config: expect.objectContaining({ policy: value }) }),
+        );
+        expect(testCases[0].metadata.pluginConfig).toMatchObject({ policy: value });
+        expect(config.policy).toBe(policy);
+      }
+    },
+  );
+
+  it.each(['yml', 'yaml', 'json'])(
+    'does not follow a second file reference from .%s intent data',
+    async (ext) => {
+      vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+      const value = file('canary.txt', 'unrelated local text');
+      for (const input of [value, [value], [['first', value]]]) {
+        const intent = file(`intents.${ext}`, '\uFEFF' + JSON.stringify(input));
+        const { testCases } = await generate({
+          provider: 'echo',
+          plugins: [{ id: 'intent', numTests: 1, config: { intent } }],
+        });
+        if (testCases.length === 0) {
+          expect(logger.warn).toHaveBeenCalledWith(
+            expect.stringContaining('Structured intent files must contain plain text'),
+          );
+        } else {
+          // Only safe when the loader preserves the literal prompt through replay.
+          expect(testCases).toMatchObject([
+            { vars: { query: value }, metadata: { __promptfoo: { literalVars: ['query'] } } },
+          ]);
+        }
+      }
+    },
+  );
+
   it('reports the missing config path', () => {
     const missing = path.join(directory, 'missing.yaml');
     expect(() => resolvePluginConfig({ input: 'file://' + missing })).toThrow(
