@@ -8,9 +8,9 @@ import { promisify } from 'node:util';
 
 import * as yaml from 'js-yaml';
 import { afterAll, describe, expect, it } from 'vitest';
+import { ENTRYPOINT_PATH, ROOT_DIR } from './runCli';
 
-const repoRoot = path.resolve(__dirname, '../..');
-const skillsRoot = path.join(repoRoot, 'plugins/promptfoo/skills');
+const skillsRoot = path.join(ROOT_DIR, 'plugins/promptfoo/skills');
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-skill-examples-'));
 
 afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
@@ -44,28 +44,24 @@ function httpJsonTransforms(markdown: string) {
 }
 
 function runCli(args: string[]) {
-  return promisify(execFile)(
-    process.execPath,
-    [path.join(repoRoot, 'dist/src/entrypoint.js'), ...args],
-    {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        PROMPTFOO_CONFIG_DIR: path.join(tempDir, 'state'),
-        PROMPTFOO_DISABLE_TELEMETRY: 'true',
-        PROMPTFOO_DISABLE_UPDATE: 'true',
-        PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true',
-        PROMPTFOO_FAILED_TEST_EXIT_CODE: '0',
-      },
+  return promisify(execFile)(process.execPath, [ENTRYPOINT_PATH, ...args], {
+    cwd: ROOT_DIR,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PROMPTFOO_CONFIG_DIR: path.join(tempDir, 'state'),
+      PROMPTFOO_DISABLE_TELEMETRY: 'true',
+      PROMPTFOO_DISABLE_UPDATE: 'true',
+      PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true',
+      PROMPTFOO_FAILED_TEST_EXIT_CODE: '0',
     },
-  );
+  });
 }
 
 describe('published agent skill examples', () => {
   it('rejects incorrect candidate output even when the rubric contains the expected words', async () => {
     const modulePath = path.join(
-      repoRoot,
+      ROOT_DIR,
       'test/fixtures/agent-skills/evals-json-rubric/grader.mjs',
     );
     const { default: Grader } = await import(pathToFileURL(modulePath).href);
@@ -91,7 +87,7 @@ describe('published agent skill examples', () => {
     expect(JSON.parse(malformed.output)).toMatchObject({ pass: false, score: 0 });
   });
 
-  it('runs the documented calibration suite with one pass and two failures', async () => {
+  it('checks the documented invoice controls and rejects hidden payment claims', async () => {
     const markdown = reference('promptfoo-evals', 'eval-patterns.md');
     const config = markdown
       .split('## Calibrate Assertions')[1]
@@ -99,7 +95,12 @@ describe('published agent skill examples', () => {
     expect(config).toBeDefined();
     const configPath = path.join(tempDir, 'calibration.yaml');
     const outputPath = path.join(tempDir, 'calibration.json');
-    fs.writeFileSync(configPath, config!);
+    const suite = yaml.load(config!) as { tests: { vars: { candidate: string } }[] };
+    const approved = JSON.parse(suite.tests[0].vars.candidate);
+    for (const field of [{ paid: false }, { paid: 'true' }, { memo: 'Paid yesterday' }]) {
+      suite.tests.push({ vars: { candidate: JSON.stringify({ ...approved, ...field }) } });
+    }
+    fs.writeFileSync(configPath, yaml.dump(suite));
     await runCli([
       'eval',
       '-c',
@@ -111,13 +112,16 @@ describe('published agent skill examples', () => {
       '--no-progress-bar',
     ]);
     const results = JSON.parse(fs.readFileSync(outputPath, 'utf8'));
-    expect(results.results.stats).toMatchObject({ successes: 1, failures: 2, errors: 0 });
+    expect(results.results.stats).toMatchObject({ successes: 2, failures: 4, errors: 0 });
+    for (const row of results.results.results) {
+      expect(row.success).toBe(row.testIdx === 0 || row.testIdx === 3);
+    }
     expect(results.shareableUrl).toBeNull();
   });
 
   it('runs the rubric fixture through the actual candidate-output contract', async () => {
     const config = path.join(
-      repoRoot,
+      ROOT_DIR,
       'test/fixtures/agent-skills/evals-json-rubric/promptfooconfig.yaml',
     );
     const artifact = path.join(tempDir, 'rubric.json');
@@ -137,7 +141,7 @@ describe('published agent skill examples', () => {
 
   it('validates every public config and supplies distinct expected statuses', async () => {
     const markdown = fs.readFileSync(
-      path.join(repoRoot, 'site/docs/integrations/agent-skill.md'),
+      path.join(ROOT_DIR, 'site/docs/integrations/agent-skill.md'),
       'utf8',
     );
     const exampleDir = path.join(tempDir, 'public-example');
@@ -175,9 +179,9 @@ describe('published agent skill examples', () => {
       const documents = [
         reference('promptfoo-provider-setup', 'provider-patterns.md'),
         reference('promptfoo-redteam-setup', 'redteam-setup-patterns.md'),
-        fs.readFileSync(path.join(repoRoot, 'site/docs/integrations/agent-skill.md'), 'utf8'),
+        fs.readFileSync(path.join(ROOT_DIR, 'site/docs/integrations/agent-skill.md'), 'utf8'),
         fs.readFileSync(
-          path.join(repoRoot, '.claude/skills/promptfoo-evals/references/cheatsheet.md'),
+          path.join(ROOT_DIR, '.claude/skills/promptfoo-evals/references/cheatsheet.md'),
           'utf8',
         ),
       ];
@@ -341,7 +345,7 @@ paths:
           ? 'openapi-operation-to-config.mjs'
           : 'openapi-operation-to-redteam-config.mjs';
       const specPath = path.join(
-        repoRoot,
+        ROOT_DIR,
         'test/fixtures/agent-skills/provider-setup-openapi/openapi.yaml',
       );
       const output = execFileSync(
@@ -365,30 +369,78 @@ paths:
     },
   );
 
-  it.each([
-    ['promptfoo-evals', 'eval-patterns.md'],
-    ['promptfoo-redteam-run', 'redteam-run-patterns.md'],
-  ])('%s CI gate rejects empty, malformed, failed, and errored results', (skill, file) => {
-    const gate = reference(skill, file)
+  it('the shared CI gate rejects empty, malformed, failed, and errored results', () => {
+    expect(reference('promptfoo-redteam-run', 'redteam-run-patterns.md')).toContain(
+      '../../promptfoo-evals/references/eval-patterns.md#ci-gate',
+    );
+    const gate = reference('promptfoo-evals', 'eval-patterns.md')
       .split('## CI Gate')[1]
-      .match(/node -e "([^\n]+)" "\$result_dir\/results.json"/)?.[1];
+      .match(/node -e '([^']+)' "\$result_dir\/results.json" "\$EXPECTED_ROWS"/)?.[1];
     expect(gate).toBeDefined();
-    const artifact = path.join(tempDir, `${skill}-gate.json`);
+    const artifact = path.join(tempDir, 'gate.json');
+    const clean = { successes: 1, failures: 0, errors: 0 };
+    const pass = { pass: true, score: 1 };
+    const check = { ...pass, assertion: { type: 'equals' } };
+    const set = (weight: number) => ({
+      ...pass,
+      componentResults: [check],
+      metadata: { assertionSet: { type: 'assert-set', assertionCount: 1, weight } },
+    });
+    const graded = (...componentResults: object[]) => ({
+      success: true,
+      score: 1,
+      gradingResult: { ...pass, componentResults },
+    });
+    const row = graded(check);
+    function run(stats: object, results: object[], expected = 1) {
+      fs.writeFileSync(artifact, JSON.stringify({ results: { stats, results } }));
+      execFileSync(process.execPath, ['-e', gate!, artifact, String(expected)]);
+    }
+    expect(() => run(clean, [row])).not.toThrow();
+    expect(() => run(clean, [graded(set(1), check)])).not.toThrow();
+    expect(() => run(clean, [row], 2)).toThrow();
+    expect(() => run({ ...clean, successes: 0 }, [], 0)).toThrow();
     for (const stats of [
       {},
-      { successes: 0, failures: 0, errors: 0 },
-      { successes: -1, failures: 0, errors: 0 },
-      { successes: '1', failures: 0, errors: 0 },
-      { successes: 0, failures: 1, errors: 0 },
-      { successes: 1, failures: 0, errors: 1 },
+      { ...clean, successes: '1' },
+      { ...clean, failures: 1 },
+      { ...clean, errors: 1 },
     ]) {
-      fs.writeFileSync(artifact, JSON.stringify({ results: { stats } }));
-      expect(() => execFileSync(process.execPath, ['-e', gate!, artifact])).toThrow();
+      expect(() => run(stats, [row])).toThrow();
     }
-    fs.writeFileSync(
-      artifact,
-      JSON.stringify({ results: { stats: { successes: 1, failures: 0, errors: 0 } } }),
-    );
-    expect(() => execFileSync(process.execPath, ['-e', gate!, artifact])).not.toThrow();
+    for (const rows of [
+      [],
+      [{ ...row, success: false }],
+      [{ ...row, score: null }],
+      [{ ...row, error: 'provider failed' }],
+      [{ success: true }],
+      [{ ...row, gradingResult: { ...row.gradingResult, metadata: { graderError: true } } }],
+      [{ ...row, gradingResult: { ...row.gradingResult, metadata: { gradingIncomplete: true } } }],
+      [{ ...row, gradingResult: { ...row.gradingResult, pass: false } }],
+    ]) {
+      expect(() => run(clean, rows)).toThrow();
+    }
+    for (const componentResults of [
+      [],
+      [{ pass: true }],
+      [{ ...check, assertion: { type: 'equals', weight: 0 } }],
+      [set(0), check],
+      [{ ...set(1), componentResults: [] }, check],
+      [{ ...check, score: null }],
+      [{ ...check, assertion: { type: 'equals', weight: '0' } }],
+      [{ ...set(1), componentResults: [{ ...check, pass: false }] }, check],
+      [{ ...check, metadata: { gradingIncomplete: true } }],
+      [
+        check,
+        {
+          ...pass,
+          assertion: { type: 'llm-rubric', weight: 0 },
+          metadata: { graderError: true },
+        },
+      ],
+      [check, { ...check, pass: false }],
+    ]) {
+      expect(() => run(clean, [graded(...componentResults)])).toThrow();
+    }
   });
 });
