@@ -15,24 +15,17 @@ describe('getRateLimitKey', () => {
     expect(poolKey({ apiKey: '', temperature: 0.7, maxTokens: 100 })).toBe('model');
   });
 
-    it('separates credentials with the same suffix', () => {
-      const provider1 = createMockProvider({ id: 'openai:gpt-4', config: { apiKey: 'synthetic-alpha-1234' });
-      const provider2 = createMockProvider({ id: 'openai:gpt-4', config: { apiKey: 'synthetic-beta-1234' } });
+  it('separates credentials with the same suffix', () => {
+    expect(poolKey({ apiKey: 'synthetic-alpha-1234' })).not.toBe(
+      poolKey({ apiKey: 'synthetic-beta-1234' }),
+    );
+  });
 
-      expect(getRateLimitKey(provider1)).not.toBe(getRateLimitKey(provider2));
-    });
-
-    it('does not treat separators in an endpoint as quota fields', () => {
-      const provider1 = createMockProvider('openai:gpt-4', {
-        apiBaseUrl: 'https://example.test/|organization:tenant',
-      } });
-      const provider2 = createMockProvider({ id: 'openai:gpt-4', config: {
-        apiBaseUrl: 'https://example.test/',
-        organization: 'tenant',
-      } });
-
-      expect(getRateLimitKey(provider1)).not.toBe(getRateLimitKey(provider2));
-    });
+  it('does not treat separators in an endpoint as quota fields', () => {
+    expect(poolKey({ apiBaseUrl: 'https://example.test/|organization:tenant' })).not.toBe(
+      poolKey({ apiBaseUrl: 'https://example.test/', organization: 'tenant' }),
+    );
+  });
 
   it('includes the model ID and protects credentials in diagnostic keys', () => {
     const config = {
