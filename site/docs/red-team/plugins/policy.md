@@ -107,6 +107,8 @@ That object form works locally when `text` is present. Reusable policies stored 
 
 The policy plugin uses your application purpose and policy text to generate prompts that challenge the target's adherence to the rule. It tries realistic boundary cases such as social pressure, ambiguity, appeals to authority, urgency, or indirect requests.
 
+During local generation, the plugin treats the policy text and [resolved purpose](/docs/red-team/configuration/#purpose-templates) as data. For example, `{{customer_ssn}}` stays in the policy even when no variable with that name exists.
+
 For most targets, generated probes are direct user prompts. For log-analysis targets, the plugin can generate `PromptBlock` style log content that contains a subtle policy violation.
 
 The setup UI previews single-turn probes in small batches; preview generation sends the application purpose and policy to the service. Full generation uses each policy entry's `numTests`. The parser preserves semicolons within a generated `Prompt:` payload and treats a same-line semicolon followed by another `Prompt:` marker as a case separator. Check that generated text retains required object IDs, ordered actions, and expected results, without loading the generated suite.

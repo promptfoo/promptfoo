@@ -463,6 +463,10 @@ const templateEnv: Record<string, string | undefined> = new Proxy(
   },
 );
 
+export function isTemplatingDisabled(): boolean {
+  return getEnvBool('PROMPTFOO_DISABLE_TEMPLATING');
+}
+
 /**
  * Get a Nunjucks engine instance with optional filters and configuration.
  * @param filters - Optional map of custom Nunjucks filters.
@@ -492,7 +496,7 @@ export function getNunjucksEngine(
       callback = context;
       context = undefined;
     }
-    if (!isGrader && getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')) {
+    if (!isGrader && isTemplatingDisabled()) {
       if (callback) {
         callback(null, template);
         return;
