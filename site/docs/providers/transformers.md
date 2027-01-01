@@ -53,18 +53,14 @@ These options apply to both embedding and text generation providers:
 
 | Option           | Description                                                                                                                             | Default        |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `device`         | `'auto'`, `'cpu'`, `'gpu'`, `'wasm'`, `'webgpu'`, `'cuda'`, `'dml'`, `'coreml'`, `'webnn'`, `'webnn-npu'`, `'webnn-gpu'`, `'webnn-cpu'` | `'auto'`       |
-| `dtype`          | Quantization: `'fp32'`, `'fp16'`, `'q8'`, `'int8'`, `'uint8'`, `'q4'`, `'bnb4'`, `'q4f16'`                                              | `'auto'`       |
+| `device`         | `'auto'`, `'cpu'`, `'gpu'`, `'wasm'`, `'webgpu'`, `'cuda'`, `'dml'`, `'coreml'`, `'webnn'`, `'webnn-npu'`, `'webnn-gpu'`, `'webnn-cpu'` | Model or SDK   |
+| `dtype`          | Quantization: `'fp32'`, `'fp16'`, `'q8'`, `'int8'`, `'uint8'`, `'q4'`, `'bnb4'`, `'q4f16'`                                              | Model or SDK   |
 | `cacheDir`       | Override model cache directory                                                                                                          | System default |
 | `localFilesOnly` | Request local model files only                                                                                                          | `false`        |
 | `revision`       | Model version/branch                                                                                                                    | `'main'`       |
 | `sessionOptions` | ONNX runtime session options, passed through as `session_options`                                                                       | -              |
 
-:::warning
-
-The in-process pipeline cache key currently includes task, model, device, and dtype, but omits `localFilesOnly`, `revision`, `cacheDir`, and `sessionOptions`. Providers with different values can reuse an already loaded or in-flight pipeline. Do not rely on `localFilesOnly` as an isolation boundary when sharing a process with a different initialization configuration; use a fresh process and enforce network policy externally when offline operation matters.
-
-:::
+Providers with the same task, model, and initialization options share a loaded pipeline. Each call can use different generation or pooling settings. Enforce network restrictions externally when offline operation matters.
 
 ### Embedding Options
 
@@ -142,6 +138,7 @@ assert:
 ## Performance
 
 - **Caching:** Model files may be retained in the model cache, while loaded pipelines are shared within the process. These are distinct from Promptfoo’s response cache and eval database.
+- **External weights:** In-memory external weight buffers use reference identity. Use a new buffer or start a new eval when changing their contents.
 - **Quantization:** Select a dtype only when the model publishes compatible files and the runtime supports it. Memory and speed depend on the model and hardware.
 - **WebGPU:** Use `device: webgpu` on supported systems with compatible model files.
 - **Concurrency:** For limited RAM, use `promptfoo eval -j 1` to run serially.
