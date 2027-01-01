@@ -46,7 +46,10 @@ async function renderCreator(initial: Partial<UnifiedConfig> = {}) {
   return { user, showToast };
 }
 
-afterEach(() => useStore.getState().reset());
+afterEach(() => {
+  vi.restoreAllMocks();
+  useStore.getState().reset();
+});
 
 describe('resetting a draft', () => {
   it('keeps the draft when reset is cancelled', async () => {
@@ -168,6 +171,10 @@ describe('setup progress', () => {
 
 describe('YAML configuration upload', () => {
   const input = () => screen.getByLabelText('Upload YAML configuration');
+  async function confirmUpload(user: ReturnType<typeof userEvent.setup>, file: File) {
+    await user.upload(input(), file);
+    await user.click(await screen.findByRole('button', { name: 'Replace configuration' }));
+  }
 
   it('updates progress when removing a provider and reloading the same file', async () => {
     const { user, showToast } = await renderCreator();
@@ -185,7 +192,7 @@ providers:
     input().addEventListener('click', picker);
     await user.click(button('Upload YAML'));
     expect(picker).toHaveBeenCalled();
-    await user.upload(input(), file);
+    await confirmUpload(user, file);
     await waitFor(() =>
       expect(showToast).toHaveBeenCalledWith(expect.stringContaining('loaded'), 'success'),
     );
@@ -217,7 +224,7 @@ providers:
     await user.click(button('Delete'));
     expect(config().providers).toEqual([]);
     expect(button('Providers: Missing')).toBeVisible();
-    await user.upload(input(), file);
+    await confirmUpload(user, file);
     await waitFor(() => expect(config().providers).toEqual(providers));
   });
 
@@ -231,7 +238,7 @@ derivedMetrics:
   - name: precision
     value: true_positives / (true_positives + false_positives)
 `;
-    await user.upload(input(), new File([yaml], 'targets.yaml'));
+    await confirmUpload(user, new File([yaml], 'targets.yaml'));
     await waitFor(() =>
       expect(showToast).toHaveBeenCalledWith(expect.stringContaining('loaded'), 'success'),
     );
@@ -264,6 +271,7 @@ derivedMetrics:
     ['syntax error', 'prompts: [', /failed to parse YAML/i],
     ['whitespace', ' \n\t ', /empty/i],
     ['scalar', 'text', /invalid YAML configuration/i],
+    ['cycle', 'extra: &loop [*loop]', /circular references/i],
   ])('explains %s and preserves the draft', async (_name, yaml, message) => {
     const { user, showToast } = await renderCreator({ description: 'Keep', prompts: ['Keep'] });
     const previous = structuredClone(config());
@@ -281,4 +289,160 @@ it('offers API key settings without a custom server configuration', async () => 
   expect(getCallApiMock()).toHaveBeenCalledWith('/providers/config-status');
   expect(button('API keys')).toBeVisible();
   expect(showToast).not.toHaveBeenCalled();
+});
+
+describe('edits to a YAML draft', () => {
+  async function editDraft(user: ReturnType<typeof userEvent.setup>, text: string) {
+    await user.click(screen.getByRole('tab', { name: 'YAML Editor' }));
+    const editor = screen.getByRole<HTMLTextAreaElement>('textbox', {
+      name: 'YAML configuration editor',
+    });
+    const original = editor.value;
+    await user.click(editor);
+    await user.keyboard('{Control>}a{/Control}');
+    await user.paste(text);
+    return { editor, original };
+  }
+
+  it('keeps a YAML draft when switching tabs is cancelled and discards it only on confirmation', async () => {
+    const { user } = await renderCreator();
+    const { editor, original } = await editDraft(user, 'description: Unsaved draft');
+
+    await user.click(screen.getByRole('tab', { name: 'UI Editor' }));
+    await user.click(button('Keep editing'));
+    expect(editor).toHaveValue('description: Unsaved draft');
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'YAML Editor' })).toHaveFocus());
+    expect(config().description).toBe('');
+
+    await user.click(screen.getByRole('tab', { name: 'UI Editor' }));
+    const dialog = screen.getByRole('dialog', { name: 'Discard unsaved YAML changes?' });
+    expect(dialog).toHaveAccessibleDescription(
+      'Save your changes in the YAML editor before switching to the UI editor, or discard them to continue.',
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Discard changes' }));
+    expect(screen.getByRole('tab', { name: 'UI Editor' })).toHaveAttribute('aria-selected', 'true');
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'UI Editor' })).toHaveFocus());
+    await user.click(screen.getByRole('tab', { name: 'YAML Editor' }));
+    expect(screen.getByLabelText('YAML configuration editor')).toHaveValue(original);
+  });
+
+  it('allows switching tabs after saving a partial draft and preserves existing fields', async () => {
+    const initial = { description: 'Before', futureSetting: { enabled: true } };
+    const { user } = await renderCreator(initial);
+    await editDraft(user, 'description: Saved draft');
+    await user.click(button('Save'));
+    await user.click(screen.getByRole('tab', { name: 'UI Editor' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(config()).toMatchObject({ ...initial, description: 'Saved draft' });
+  });
+
+  it('preserves unsaved YAML on import cancellation and clears omitted fields on replacement', async () => {
+    const { user, showToast } = await renderCreator({
+      env: { AWS_BEDROCK_REGION: 'us-west-2' },
+      extensions: ['file://old-extension.js'],
+      evaluateOptions: { maxConcurrency: 3 },
+    });
+    const previous = config();
+    const { editor } = await editDraft(user, 'description: Unsaved draft');
+    const file = new File(['description: Imported draft'], 'config.yaml', {
+      type: 'application/yaml',
+    });
+    await user.upload(screen.getByLabelText('Upload YAML configuration'), file);
+    const dialog = await screen.findByRole('dialog', { name: 'Replace evaluation configuration?' });
+    expect(dialog).toHaveAccessibleDescription(
+      'This replaces the current configuration and any unsaved YAML changes with the uploaded file. Fields missing from the file will be cleared.',
+    );
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    });
+    await user.click(within(dialog).getByRole('button', { name: 'Replace configuration' }));
+    write.mockRestore();
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining('browser storage'), 'error');
+    expect(config()).toBe(previous);
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(editor).toHaveValue('description: Unsaved draft');
+    expect(config()).toBe(previous);
+    await waitFor(() => expect(button('Upload YAML')).toHaveFocus());
+
+    await user.upload(screen.getByLabelText('Upload YAML configuration'), file);
+    await user.click(await screen.findByRole('button', { name: 'Replace configuration' }));
+    expect(config()).toEqual({ description: 'Imported draft' });
+    expect((await reloadDraft()).extensions).toEqual(DEFAULT_CONFIG.extensions);
+    await waitFor(() => expect(button('Upload YAML')).toHaveFocus());
+    expect(
+      (screen.getByLabelText('YAML configuration editor') as HTMLTextAreaElement).value,
+    ).toContain('description: Imported draft');
+    expect(button('Save')).toBeDisabled();
+    await user.upload(screen.getByLabelText('Upload YAML configuration'), file);
+    await screen.findByRole('dialog', { name: 'Replace evaluation configuration?' });
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(button('Upload YAML')).toHaveFocus());
+  });
+});
+
+describe('pending configuration reads', () => {
+  function holdReads() {
+    const readers: FileReader[] = [];
+    vi.spyOn(FileReader.prototype, 'readAsText').mockImplementation(function (this: FileReader) {
+      readers.push(this);
+    });
+    return (index: number, yaml?: string) =>
+      act(() => {
+        const reader = readers[index];
+        if (yaml === undefined) {
+          reader.dispatchEvent(new ProgressEvent('error'));
+        } else {
+          Object.defineProperty(reader, 'result', { value: yaml });
+          reader.dispatchEvent(new ProgressEvent('load'));
+        }
+      });
+  }
+
+  const input = () => screen.getByLabelText('Upload YAML configuration');
+
+  it('asks before replacing edits made while reading an upload', async () => {
+    const finish = holdReads();
+    const { user } = await renderCreator();
+    await user.upload(input(), new File([''], 'file.yaml'));
+    act(() => useStore.getState().updateConfig({ prompts: ['A new prompt'] }));
+    finish(0, 'description: Imported');
+    expect(config().prompts).toEqual(['A new prompt']);
+    const dialog = screen.getByRole('dialog', { name: 'Replace evaluation configuration?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(config().prompts).toEqual(['A new prompt']);
+  });
+
+  it('ignores a stale read after the latest one finishes', async () => {
+    const finish = holdReads();
+    const { user } = await renderCreator();
+    await user.upload(input(), new File([''], 'first.yaml'));
+    await user.upload(input(), new File([''], 'second.yaml'));
+    finish(1, 'description: Second');
+    finish(0, 'description: First');
+    await user.click(button('Replace configuration'));
+    expect(config()).toEqual({ description: 'Second' });
+  });
+
+  it('ignores an in-flight upload after resetting the form', async () => {
+    const finish = holdReads();
+    const { user } = await renderCreator({ description: 'Before' });
+    await user.upload(input(), new File([''], 'draft.yaml'));
+    await user.click(button('Reset'));
+    const dialog = screen.getByRole('dialog', { name: 'Reset evaluation setup?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Reset' }));
+    finish(0, 'description: Outdated upload');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(config()).toEqual(DEFAULT_CONFIG);
+  });
+
+  it('preserves the current configuration when the file cannot be read', async () => {
+    const finish = holdReads();
+    const { user, showToast } = await renderCreator({ description: 'Before' });
+    const previous = config();
+    await user.upload(input(), new File([''], 'draft.yaml'));
+    finish(0);
+    expect(showToast).toHaveBeenCalledWith('Failed to read file', 'error');
+    expect(config()).toBe(previous);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
 });
