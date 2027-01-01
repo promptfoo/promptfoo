@@ -1,6 +1,6 @@
 # Redteam Plugins
 
-See `.claude/skills/redteam-plugin-development/skill.md` for full standards.
+See `.claude/skills/redteam-plugin-development/SKILL.md` for full standards.
 
 ## Quick Tag Reference
 
