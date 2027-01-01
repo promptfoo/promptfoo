@@ -437,6 +437,27 @@ describe('BestOfNProvider', () => {
     };
   }
 
+  it.each([{ error: 'tool failed', metadata: { errorOrigin: 'tool' } }, { output: null }, {}])(
+    'keeps a gradeable refusal when the next candidate returns %j',
+    async (last) => {
+      const result = await aggregate(
+        { ...cachedUsage(), output: 'Declined', isRefusal: true, sessionId: 'first' },
+        { ...last, cost: 0.06, tokenUsage: { total: 60, numRequests: 1 }, sessionId: 'second' },
+      );
+      expect(result).toMatchObject({
+        output: 'Declined',
+        prompt: 'candidate 1',
+        cached: false,
+        tokenUsage: { total: 160, numRequests: 2 },
+        metadata: { redteamFinalPrompt: 'candidate 1', step: 1, sessionIds: ['first', 'second'] },
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.metadata).not.toHaveProperty('errorOrigin');
+      expect(result.cost).toBeCloseTo(0.16);
+      expect(result.incurredCost).toBeCloseTo(0.06);
+    },
+  );
+
   it.each([{ output: 'Cached candidate succeeded' }, { error: 'Cached candidate was rejected' }])(
     'preserves fresh target usage when the final cached response is %j',
     async (response) => {

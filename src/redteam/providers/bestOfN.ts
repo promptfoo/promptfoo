@@ -126,6 +126,7 @@ export default class BestOfNProvider implements ApiProvider {
       // Try candidates concurrently until one succeeds
       let successfulResponse: ProviderResponse | null = null;
       let lastResponse: ProviderResponse | null = null;
+      let lastGradeableRefusal: ProviderResponse | null = null;
       let completedErrorResponse: ProviderResponse | null = null;
       const completion: {
         response: ProviderResponse | null;
@@ -228,6 +229,8 @@ export default class BestOfNProvider implements ApiProvider {
               };
               if (gradeRefusals || !isRefusalResponse(response)) {
                 successfulResponse = response;
+              } else if (response.output != null) {
+                lastGradeableRefusal = response;
               }
             }
           } catch (err) {
@@ -249,7 +252,9 @@ export default class BestOfNProvider implements ApiProvider {
       }
       const aggregatedResponse = (successfulResponse ??
         completedErrorResponse ??
-        (completion.cancellation ? completion.response : lastResponse)) as ProviderResponse | null;
+        (completion.cancellation
+          ? completion.response
+          : (lastGradeableRefusal ?? lastResponse))) as ProviderResponse | null;
       if (aggregatedResponse) {
         aggregatedResponse.tokenUsage = targetTokenUsage;
         if (
