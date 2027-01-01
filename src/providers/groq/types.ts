@@ -7,7 +7,12 @@ export type GroqResponsesServiceTier = 'auto' | 'default' | 'flex';
 /**
  * Groq-specific completion options for Chat Completions API.
  */
-export type GroqCompletionOptions = Omit<OpenAiCompletionOptions, 'service_tier'> & {
+export type GroqCompletionOptions = Omit<
+  OpenAiCompletionOptions,
+  'service_tier' | 'reasoning_effort'
+> & {
+  /** Qwen supports the provider-selected default as distinct from explicit 'none'. */
+  reasoning_effort?: OpenAiCompletionOptions['reasoning_effort'] | 'default';
   service_tier?: GroqChatServiceTier;
   systemPrompt?: string;
   parallel_tool_calls?: boolean | null;

@@ -9,7 +9,7 @@ description: Configure Groq's ultra-fast LLM inference API for high-performance 
 [OpenAI provider](/docs/providers/openai/) for shared configuration options and
 [Groq's compatibility guide](https://console.groq.com/docs/openai) for unsupported fields.
 
-Groq serves chat and reasoning models; the available catalog depends on your account tier. See the [Groq Models documentation](https://console.groq.com/docs/models) for the current list of available models.
+Groq serves chat, reasoning, and multimodal models; the available catalog depends on your account tier. See the [Groq Models documentation](https://console.groq.com/docs/models) for the current list of available models.
 
 :::warning Model availability changes frequently
 
@@ -22,6 +22,7 @@ Groq lists `llama-3.3-70b-versatile` and `llama-3.1-8b-instant` as Enterprise mo
 | Feature          | Description                                      | Provider Prefix   | Key Config          |
 | ---------------- | ------------------------------------------------ | ----------------- | ------------------- |
 | Reasoning Models | Models with chain-of-thought capabilities        | `groq:`           | `include_reasoning` |
+| Built-in Tools   | Server-side browser search and code execution    | `groq:`           | `tools`             |
 | Standard Models  | General-purpose chat models                      | `groq:`           | `temperature`       |
 | Long Context     | Models with extended context windows (100k+)     | `groq:`           | N/A                 |
 | Responses API    | Structured API with simplified reasoning control | `groq:responses:` | `reasoning.effort`  |
@@ -30,7 +31,7 @@ Groq lists `llama-3.3-70b-versatile` and `llama-3.1-8b-instant` as Enterprise mo
 
 - **`groq:`** - Standard Chat Completions API with granular reasoning control
 - **`groq:responses:`** - Responses API (beta) with simplified `reasoning.effort` parameter
-- **Reasoning models** - Support `browser_search` tool via manual configuration
+- **Built-in tools** - GPT-OSS models run `browser_search` and `code_interpreter` on Groq's servers when you add them to `tools`
 
 ## Setup
 
@@ -77,7 +78,7 @@ Key configuration options:
 - `service_tier`: Groq Chat Completions accepts `auto`, `on_demand` (the default), `flex`, or `performance`. `null` also uses Groq's default selection.
 - `reasoning_format`: For reasoning models, controls how reasoning is presented. Options: `'parsed'` (separate field), `'raw'` (with think tags), `'hidden'` (no reasoning shown). Note: `parsed` or `hidden` required when using JSON mode or tool calls.
 - `include_reasoning`: For GPT-OSS models, set to `false` to hide reasoning output (default: `true`)
-- `reasoning_effort`: For reasoning models, controls the level of reasoning effort. Options: `'low'`, `'medium'`, `'high'` for GPT-OSS models; `'none'`, `'default'` for Qwen models
+- `reasoning_effort`: For reasoning models, controls the level of reasoning effort. Options: `'low'`, `'medium'`, `'high'` for GPT-OSS models; `'none'`, `'default'`, `'low'`, `'medium'`, `'high'` for Qwen 3.8 27B; `'low'`, `'medium'`, `'high'`, `'xhigh'` (the default) for Muse Spark Open
 - `stop`: Up to 4 sequences where the API will stop generating further tokens
 - `tool_choice`: Controls tool usage ('none', 'auto', 'required', or specific tool)
 - `tools`: List of tools (functions) the model may call (max 128)
@@ -97,15 +98,18 @@ Groq updates its lineup frequently. The [Groq Models page](https://console.groq.
 
 The `groq:` and `groq:responses:` prefixes route to Groq's Chat Completions and Responses APIs, so they cover supported text, reasoning, and vision models:
 
-| Model ID                       | Type                                     | Tier       |
-| ------------------------------ | ---------------------------------------- | ---------- |
-| `openai/gpt-oss-120b`          | Reasoning / general-purpose, tool use    | Production |
-| `openai/gpt-oss-20b`           | Reasoning / general-purpose, tool use    | Production |
-| `minimaxai/minimax-m2.7`       | Reasoning, tool use, JSON object mode    | Preview¹   |
-| `qwen/qwen3.8-27b`             | Multimodal (reasoning + vision)          | Preview    |
-| `openai/gpt-oss-safeguard-20b` | Safety / content moderation (chat-based) | Preview    |
+| Model ID                       | Type                                         | Tier       |
+| ------------------------------ | -------------------------------------------- | ---------- |
+| `openai/gpt-oss-120b`          | Reasoning / general-purpose, tool use        | Production |
+| `openai/gpt-oss-20b`           | Reasoning / general-purpose, tool use        | Production |
+| `minimaxai/minimax-m2.7`       | Reasoning, tool use, JSON object mode        | Preview¹   |
+| `meta-models/muse-spark-open`  | Multimodal (reasoning + vision), tool use    | Preview¹   |
+| `qwen/qwen3.8-27b`             | Multimodal (reasoning + vision), tools, JSON | Preview    |
+| `openai/gpt-oss-safeguard-20b` | Safety / content moderation (chat-based)     | Preview    |
 
-Preview models are intended for evaluation and may be discontinued at short notice; prefer Production models for anything you depend on. ¹ MiniMax M2.7 is available to Enterprise customers through Groq sales.
+Preview models are intended for evaluation and may be discontinued at short notice; prefer Production models for anything you depend on. ¹ MiniMax M2.7 and Muse Spark Open are available to Enterprise customers through Groq sales.
+
+Groq publishes an [ALLaM 2 7B model card](https://console.groq.com/docs/model/allam-2-7b) but does not list `allam-2-7b` in the catalog. Check availability on your account before using it.
 
 ### Other Groq models
 
@@ -117,7 +121,7 @@ Groq hosts additional models that use audio or classification endpoints, so they
 
 See the [Groq Models page](https://console.groq.com/docs/models) for these models' specifications.
 
-**Lifecycle qualification:** The deprecation notices for `llama-3.3-70b-versatile`, `llama-3.1-8b-instant`, `qwen/qwen3-32b`, and `meta-llama/llama-4-scout-17b-16e-instruct` apply to Free and Developer tier usage; Enterprise customers with committed-spend contracts are exempt. Confirm your account's access with Groq and check the [deprecations page](https://console.groq.com/docs/deprecations) for model-specific dates.
+**Lifecycle qualification:** The deprecation notices for `llama-3.3-70b-versatile`, `llama-3.1-8b-instant`, `qwen/qwen3-32b`, `qwen/qwen3.6-27b` (replaced by `qwen/qwen3.8-27b`), and `meta-llama/llama-4-scout-17b-16e-instruct` apply to Free and Developer tier usage; Enterprise customers with committed-spend contracts are exempt. Confirm your account's access with Groq and check the [deprecations page](https://console.groq.com/docs/deprecations) for model-specific dates.
 
 ### Using Groq Models
 
@@ -175,7 +179,7 @@ Groq provides vision models that can process both text and image inputs. These m
 
 :::note
 
-Groq's multimodal lineup changes frequently. `qwen/qwen3.8-27b` is the vision-capable model used in the example below. Verify its current status and account availability. Check the [Groq Vision documentation](https://console.groq.com/docs/vision) for the latest production-ready vision options before deploying.
+The example below uses `qwen/qwen3.8-27b`, a preview model. Check [Groq's vision documentation](https://console.groq.com/docs/vision) and your account's access before deploying.
 
 :::
 
@@ -183,7 +187,7 @@ Groq's multimodal lineup changes frequently. `qwen/qwen3.8-27b` is the vision-ca
 
 - **Image URLs:** Maximum allowed size is 20MB
 - **Base64 Encoded Images:** Maximum allowed size is 4MB
-- **Multiple Images:** Check model documentation for image limits per request
+- **Multiple Images:** Qwen 3.8 27B accepts up to 3 images per request and Muse Spark Open up to 5
 
 ### How to Use Vision in Promptfoo
 
@@ -210,7 +214,7 @@ providers:
 tests:
   - vars:
       question: 'What do you see in the image?'
-      url: https://upload.wikimedia.org/wikipedia/commons/thumb/b/b6/Felis_catus-cat_on_snow.jpg/1024px-Felis_catus-cat_on_snow.jpg
+      url: https://raw.githubusercontent.com/promptfoo/promptfoo/main/examples/amazon-bedrock/models/cat.jpg
     assert:
       - type: contains
         value: 'cat'
@@ -218,7 +222,7 @@ tests:
 
 ## Reasoning
 
-Groq provides access to reasoning models that excel at complex problem-solving tasks requiring step-by-step analysis. These include GPT-OSS variants and Qwen models. Check the [Groq Models documentation](https://console.groq.com/docs/models) for current reasoning model availability.
+Groq provides access to reasoning models that excel at complex problem-solving tasks requiring step-by-step analysis. These include GPT-OSS variants, Qwen 3.8 27B, MiniMax M2.7, and Muse Spark Open. Check the [Groq Models documentation](https://console.groq.com/docs/models) for current reasoning model availability.
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
@@ -269,6 +273,18 @@ For **other reasoning models** (e.g., Qwen), use `reasoning_format`:
 | `hidden` | Returns only the final answer              | Production/end-user responses  |
 
 Note: When using JSON mode or tool calls with `reasoning_format`, only `parsed` or `hidden` formats are supported.
+
+For Qwen 3.8 27B, `none` explicitly disables reasoning and `default` follows [Groq's current behavior](https://console.groq.com/docs/reasoning), which also returns no reasoning tokens. To enable reasoning, set `reasoning_effort` to `low`, `medium`, or `high`:
+
+```yaml
+providers:
+  - id: groq:qwen/qwen3.8-27b
+    config:
+      reasoning_effort: medium
+      reasoning_format: hidden # Return only the final answer
+```
+
+When Groq returns reasoning in a separate field, promptfoo prefixes it to the output as `Thinking: ...`. Set `showThinking: false` to keep only the final answer.
 
 ## Assistant Message Prefilling
 
@@ -402,11 +418,25 @@ For more details on the Responses API, see [Groq's Responses API documentation](
 
 ## Built-in Tools
 
-Some reasoning models offer explicitly configured hosted tools, such as browser search. Check the model and route before enabling them.
+GPT-OSS models can use server-side tools on Groq. Add a tool to `tools` to make it available. Check [Groq Built-In Tools](https://console.groq.com/docs/tool-use/built-in-tools) for support on your model and route.
 
 ### Compound Models (Automatic Tools)
 
 Groq shut down `groq/compound` and `groq/compound-mini` globally on September 21, 2026, with no replacement. The former `compound_custom` configurations no longer provide a runnable route. See [Groq's deprecations](https://console.groq.com/docs/deprecations).
+
+### Code Execution
+
+`openai/gpt-oss-120b` and `openai/gpt-oss-20b` run Python with the `code_interpreter` tool:
+
+```yaml
+providers:
+  - id: groq:openai/gpt-oss-120b
+    config:
+      max_completion_tokens: 2000
+      tools:
+        - type: code_interpreter
+      tool_choice: required # Ensures the tool is used
+```
 
 ### Reasoning Models with Browser Search
 
@@ -443,6 +473,13 @@ Browser search navigates websites interactively, providing detailed results with
 
 ### Use Cases
 
+**Code Execution:**
+
+- Mathematical calculations and equation solving
+- Data analysis and statistical computations
+- Algorithm implementation and testing
+- Unit conversions and numerical operations
+
 **Web/Browser Search:**
 
 - Current events and real-time information
@@ -453,7 +490,7 @@ Browser search navigates websites interactively, providing detailed results with
 ### Best Practices
 
 1. **Model Selection**:
-   - Use reasoning models with browser search for detailed web research
+   - Use `code_interpreter` for calculations and `browser_search` for current information
    - Consider token costs when choosing `reasoning_effort` levels
 
 2. **Token Limits**: Built-in tools consume significant tokens. Set `max_completion_tokens` to 3000-4000 for complex tasks
@@ -463,7 +500,8 @@ Browser search navigates websites interactively, providing detailed results with
    - Use 0.7-0.9 for creative tasks
 
 4. **Tool Choice**:
-   - Use `required` to ensure browser search is always used
+   - Use `required` to ensure the model calls a built-in tool
+   - With `auto`, the model decides whether to call one
 
 5. **Error Handling**: Tool calls may fail due to network issues. Models typically acknowledge failures and try alternative approaches
 
