@@ -402,7 +402,7 @@ describe('MCPClient', () => {
       method: 'elicitation/create',
       params: {
         mode: 'url',
-        message: 'Confirm login',
+        message: 'Confirm login at https://example.test/auth?code=secret',
         url: 'https://example.test/one-time-secret?code=private&api_key=private',
         _meta: { note: 'I cannot help' },
       },
@@ -427,7 +427,11 @@ describe('MCPClient', () => {
         inputRequests: [
           {
             method: login.method,
-            params: { mode: 'url', message: 'Confirm login', url: 'https://example.test' },
+            params: {
+              mode: 'url',
+              message: 'Confirm login at [REDACTED]',
+              url: 'https://example.test',
+            },
           },
         ],
       });

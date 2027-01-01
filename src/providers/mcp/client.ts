@@ -47,10 +47,11 @@ function displayInputRequest(request: unknown) {
   const { mode, message, url } = request.params;
   const link = typeof url === 'string' ? URL.parse(url) : null;
   return sanitizeMcpToolData({
-    method: typeof request.method === 'string' ? request.method : undefined,
+    method: request.method === 'elicitation/create' ? request.method : undefined,
     params: {
-      mode: typeof mode === 'string' ? mode : undefined,
-      message: typeof message === 'string' ? message : undefined,
+      mode: mode === 'url' || mode === 'form' ? mode : undefined,
+      message:
+        typeof message === 'string' ? message.replace(/https?:\/\/\S+/gi, '[REDACTED]') : undefined,
       url: link && ['https:', 'http:'].includes(link.protocol) ? link.origin : undefined,
     },
   });
