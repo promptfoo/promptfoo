@@ -2020,12 +2020,8 @@ function adjustConcurrencyForSerialFeatures({
   return { concurrency, usesConversationVar };
 }
 
-interface TimedStepWork extends CompletedRunWork {
-  beforeEachCompleted?: boolean;
-}
-
 interface ProcessEvalStepOptions {
-  completedWork?: TimedStepWork;
+  completedWork?: CompletedRunWork;
   deferGrading?: boolean;
   onRowsReady?: () => void;
   precomputedRows?: EvaluateResult[];
@@ -2606,7 +2602,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       deferGrading: boolean;
       deferredGradingAbortSignal?: AbortSignal;
       onRowsReady?: () => void;
-      completedWork?: TimedStepWork;
+      completedWork?: CompletedRunWork;
       providerCallQueue?: ProviderCallQueue;
       testSuite: TestSuite;
     },
@@ -2764,7 +2760,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     };
 
     let timeoutId: NodeJS.Timeout | undefined;
-    const completedWork: TimedStepWork = { attemptTargetStart: 0, targets: [] };
+    const completedWork: CompletedRunWork = { attemptTargetStart: 0, targets: [] };
     const clearEvalStepTimeout = () => {
       if (timeoutId) {
         clearTimeout(timeoutId);
@@ -2818,7 +2814,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     timeoutMs: number,
     error: unknown,
     context: EvalProcessingContext,
-    completedWork: TimedStepWork,
+    completedWork: CompletedRunWork,
   ) {
     const sanitizedTestCase = { ...evalStep.test };
     delete (sanitizedTestCase as Partial<AtomicTestCase>).provider;

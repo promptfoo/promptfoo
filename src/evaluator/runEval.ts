@@ -508,6 +508,7 @@ export interface CompletedRunWork {
   response?: ProviderResponse;
   previousAttempts?: ProviderResponse;
   attemptTargetStart: number;
+  beforeEachCompleted?: boolean;
   deadlineReached?: boolean;
   targets: { prompt: string; response: ProviderResponse }[];
 }
