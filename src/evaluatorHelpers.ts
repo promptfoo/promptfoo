@@ -488,9 +488,9 @@ function sourceScope(test: VariableCase, registerNames: string[] = []): SourceSc
 // alongside unused inputs. Once the function reads opaque data, treat its output as
 // final. Use ordinary properties so structuredClone and JSON copies still work.
 function watchInputVars(
-  vars: Record<string, VarValue>,
+  vars: object,
   scope: Pick<SourceScope, 'unusedInputs'>,
-  keys: ReadonlySet<string>,
+  keys: Iterable<string>,
 ) {
   const restore: Array<() => void> = [];
   for (const key of keys) {
@@ -1032,7 +1032,7 @@ function snapshotDescendants(root: object) {
   type Snapshot = {
     runtime: boolean;
     children: Map<string, Snapshot>;
-    copies: WeakSet<object>;
+    source: Record<string, VarValue>;
     leaves?: Map<string, string>;
   };
   const captured = new WeakMap<object, Snapshot>();
@@ -1044,7 +1044,7 @@ function snapshotDescendants(root: object) {
     const node: Snapshot = {
       runtime: isRuntimeVarTagged(value),
       children: new Map(),
-      copies: new WeakSet(),
+      source: value as Record<string, VarValue>,
     };
     captured.set(value, node);
     if (!node.runtime) {
@@ -1062,11 +1062,21 @@ function snapshotDescendants(root: object) {
   }
 
   const snapshot = capture(root);
-  function restore(node: Snapshot, target: VarValue | undefined): void {
-    if (!isPlainContainer(target) || node.copies.has(target)) {
+  // Iterative providers reuse the snapshot. Only skip cycles within this pass.
+  function restore(
+    node: Snapshot,
+    target: VarValue | undefined,
+    seen = new WeakMap<Snapshot, WeakSet<object>>(),
+  ): void {
+    if (!isPlainContainer(target)) {
       return;
     }
-    node.copies.add(target);
+    const copies = seen.get(node) ?? new WeakSet<object>();
+    if (copies.has(target)) {
+      return;
+    }
+    copies.add(target);
+    seen.set(node, copies);
     if (node.runtime) {
       markRuntimeVar(target);
       return;
@@ -1074,7 +1084,11 @@ function snapshotDescendants(root: object) {
     copyOwnLeaves(node.leaves, target);
     for (const [key, child] of node.children) {
       if (Object.prototype.hasOwnProperty.call(target, key)) {
-        restore(child, (target as Record<string, VarValue>)[key]);
+        // A moved child keeps its identity in the input, even if the transform
+        // returns a clone. Fall back to its recorded position for replacements.
+        const current = node.source[key];
+        const moved = isPlainContainer(current) ? captured.get(current) : undefined;
+        restore(moved ?? child, (target as Record<string, VarValue>)[key], seen);
       }
     }
   }
@@ -1084,6 +1098,7 @@ function snapshotDescendants(root: object) {
 // A transform may replace a register in place or return a JSON copy. Protect
 // both the current result and the input reused on the next turn.
 export function snapshotRuntimeVars(vars: Record<string, VarValue>) {
+  const direct = variableSources.getStore() ? undefined : sourceScope({ vars });
   const keys = runtimeVarKeys(vars);
   const restore = snapshotDescendants(vars);
   return (transformed?: Record<string, VarValue>) => {
@@ -1091,6 +1106,14 @@ export function snapshotRuntimeVars(vars: Record<string, VarValue>) {
     carryRuntimeVars(keys, transformed);
     restore(vars);
     restore(transformed);
+    // A transform can reorder only its copy, leaving no matching identity
+    // or path. Direct calls lack the evaluator's configured source check.
+    if (direct?.hasNestedInput) {
+      variableSources.run(direct, () => {
+        carryRuntimeVars(runtimeVarKeys(vars), vars);
+        carryRuntimeVars(runtimeVarKeys(transformed), transformed);
+      });
+    }
   };
 }
 
@@ -1261,7 +1284,7 @@ async function loadVariableSources(
   }
 }
 
-// Fill a complete set of remote columns once across the entire prompt.
+// Fill referenced remote columns once across the entire prompt.
 // Never run a template engine on the inserted data or splice it into JSON.
 function fillRemoteColumns(prompt: string, columns: ReadonlyMap<string, string>): string {
   if (!prompt.includes('{{') || getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')) {
@@ -1281,7 +1304,7 @@ function fillRemoteColumns(prompt: string, columns: ReadonlyMap<string, string>)
   } catch {
     rendered = fill(prompt);
   }
-  return remaining.size ? prompt : rendered;
+  return remaining.size === columns.size ? prompt : rendered;
 }
 
 /**
@@ -1371,10 +1394,14 @@ export async function renderPrompt(
     const projection = { unusedInputs: true };
     const restore =
       scope?.remoteColumns?.size && !receivesConversation && !options?.literalFunctionResult
-        ? watchInputVars(vars, projection, scope.registers)
+        ? watchInputVars(vars, projection, Object.keys(vars))
         : undefined;
+    const context = { vars, provider };
+    // Reading only the column names can also construct a slot. Keep the
+    // variable map itself cloneable, including in JavaScript prompt files.
+    const restoreContext = restore && watchInputVars(context, projection, ['vars']);
     try {
-      const result = await prompt.function({ vars, provider });
+      const result = await prompt.function(context);
       if (typeof result !== 'string' && (!result || typeof result !== 'object')) {
         throw new Error(`Prompt function must return a string or object, got ${typeof result}`);
       }
@@ -1402,6 +1429,7 @@ export async function renderPrompt(
         prompt.config = { ...prompt.config, ...config };
       }
     } finally {
+      restoreContext?.();
       restore?.();
       finish?.();
     }

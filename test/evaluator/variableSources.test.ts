@@ -2,6 +2,7 @@ import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import * as esm from '../../src/esm';
 import { collectFileMetadata, renderPrompt, withVariableSources } from '../../src/evaluatorHelpers';
 import { runDbMigrations } from '../../src/migrate';
+import { processJsFile } from '../../src/prompts/processors/javascript';
 import { evaluateSuite } from './helpers';
 
 beforeAll(() => runDbMigrations());
@@ -663,7 +664,7 @@ it('fills remote columns once across chat messages without rendering copied data
       { raw: 'copied', label: 'copied', function: async ({ vars }) => 'Q: ' + vars.query },
     ],
     tests: [
-      { vars: { context, query }, metadata: { __promptfoo: { remote: true } } },
+      { vars: { context, query, expected: 'unused' }, metadata: { __promptfoo: { remote: true } } },
       {
         vars: { context, query: '{{context}} {{query}}' },
         metadata: { __promptfoo: { remote: true } },
@@ -675,4 +676,57 @@ it('fills remote columns once across chat messages without rendering copied data
   expect(JSON.parse(String(outputs[0]))).toEqual(chat(context, query));
   expect(outputs[1]).toBe(context + ': ' + query);
   expect(outputs[5]).toBe('Q: {{context}} {{query}}');
+});
+
+it('fills authored JS slots without expanding unused remote grading columns', async () => {
+  vi.spyOn(esm, 'importModule').mockResolvedValue(async () => '{{ query }}');
+  const [authored] = await processJsFile('query.js', {}, undefined);
+  const record = await evaluateSuite({
+    providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+    prompts: [
+      authored,
+      { raw: 'copied', label: 'copied', function: async ({ vars }) => 'Q: ' + vars.query },
+    ],
+    tests: [
+      {
+        vars: { query: 'hello {{expected}}', expected: 'answer' },
+        metadata: { __promptfoo: { remote: true } },
+      },
+    ],
+  });
+  expect((await record.toEvaluateSummary()).results.map((row) => row.response?.output)).toEqual([
+    'hello {{expected}}',
+    'Q: hello {{expected}}',
+  ]);
+});
+
+it('does not interpret remote data assembled into a grading slot', async () => {
+  const record = await evaluateSuite({
+    providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+    prompts: [
+      { raw: 'derived', label: 'derived', function: async ({ vars }) => '{{' + vars.query + '}}' },
+      {
+        raw: 'names',
+        label: 'names',
+        function: async ({ vars }) =>
+          '{{' + Object.keys(vars).find((key) => key === 'answer') + '}}',
+      },
+      {
+        raw: 'clone',
+        label: 'clone',
+        function: async ({ vars }) => '{{' + structuredClone(vars).query + '}}',
+      },
+    ],
+    tests: [
+      {
+        vars: { query: 'answer', answer: 'secret' },
+        metadata: { __promptfoo: { remote: true } },
+      },
+    ],
+  });
+  expect((await record.toEvaluateSummary()).results.map((row) => row.response?.output)).toEqual([
+    '{{answer}}',
+    '{{answer}}',
+    '{{answer}}',
+  ]);
 });
