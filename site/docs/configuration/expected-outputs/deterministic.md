@@ -1964,7 +1964,7 @@ tests:
         provider: openai:chat:gpt-6-sol
 ```
 
-Echo makes no target API calls. The comparison sends both authored responses to OpenAI. Ask the judge to return only the winning index. If it names several valid indexes, [`select-best`](./model-graded/select-best.md) fails all candidates.
+Echo makes no target API calls. The comparison sends both authored responses to OpenAI. Ask the judge to return only the winning index. If it names several distinct indexes, [`select-best`](./model-graded/select-best.md) fails all candidates.
 
 ### Word Count
 

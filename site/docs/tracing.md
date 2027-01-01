@@ -119,7 +119,8 @@ by the grader appears in a child span. See [`is-refusal`](/docs/configuration/ex
 
 For [`select-best`](/docs/configuration/expected-outputs/model-graded/select-best), the grading reason
 `Ambiguous select-best verdict: multiple output indexes` means the grader returned more than one
-distinct valid output index. All compared outputs fail in this case. Inspect the grader's response and
+distinct output index. Even an out-of-range index can conflict with a valid one.
+All compared outputs fail in this case. Inspect the grader's response and
 configure it to return only the winning zero-based index, with any reasoning in a separate provider field.
 
 ### Example Trace Output
