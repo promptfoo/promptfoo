@@ -16,13 +16,13 @@ prompts:
 
 providers:
   # All providers use the litellm: prefix and connect through the proxy
-  - id: litellm:gpt-4.1
+  - id: litellm:gpt-6-luna
     config: &proxy
       headers:
         OpenAI-Organization: ''
   - id: litellm:claude-sonnet-5
     config: *proxy
-  - id: litellm:gemini-2.5-pro
+  - id: litellm:gemini-3.8-flash
     config: *proxy
 
 # Configure embedding provider for similarity assertions
