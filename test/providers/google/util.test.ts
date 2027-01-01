@@ -6,6 +6,7 @@ import { withCacheEnabled } from '../../../src/cache';
 import { AIStudioChatProvider } from '../../../src/providers/google/ai.studio';
 import {
   calculateGoogleCost,
+  calculateGoogleCostFromUsage,
   getEffectiveGeminiApiModel,
   getGoogleApiBaseUrl,
   loadGoogleTools,
@@ -194,12 +195,12 @@ describe('Gemini chat history', () => {
     },
   );
 
-  it.each(['null', '{"unknown":"format"}'])(
-    'handles non-array JSON %s while processing media variables (#6580)',
+  it.each(['null', ' 9007199254740993 ', '{"unknown":"format"}', '[1,2]'])(
+    'preserves JSON text %s while processing media variables',
     async (prompt) => {
-      expect((await request(prompt, { image: 'iVBORw0KGgo=' })).contents).toEqual(
-        expect.any(Array),
-      );
+      expect((await request(prompt, { image: 'iVBORw0KGgo=' })).contents).toEqual([
+        { role: 'user', parts: [{ text: prompt }] },
+      ]);
     },
   );
 
@@ -634,4 +635,43 @@ it('appends streamed parts to the same accumulator without copying earlier chunk
   const accumulator: Part[] = [{ text: 'first' }];
   expect(mergeParts(accumulator, [{ text: 'second' }])).toBe(accumulator);
   expect(accumulator).toEqual([{ text: 'first' }, { text: 'second' }]);
+});
+
+it('prices an unlisted model with explicit rates for each reported modality', () => {
+  const usage = {
+    promptTokensDetails: [{ modality: 'AUDIO', tokenCount: 20 }],
+    cachedContentTokenCount: 50,
+    candidatesTokensDetails: [{ modality: 'VIDEO', tokenCount: 2 }],
+  };
+  const config = {
+    inputCost: 1e-6,
+    audioInputCost: 3e-6,
+    outputCost: 2e-6,
+    videoOutputCost: 5e-6,
+  };
+  expect(calculateGoogleCostFromUsage('future-model', config, 100, 10, false, usage)).toBeCloseTo(
+    (80 + 20 * 3 + 8 * 2 + 2 * 5) / 1e6,
+    12,
+  );
+  expect(
+    calculateGoogleCostFromUsage('future-model', { audioInputCost: 3e-6 }, 100, 0, false, usage),
+  ).toBeUndefined();
+  expect(
+    calculateGoogleCostFromUsage('future-model', { audioInputCost: 3e-6 }, 20, 0, false, usage),
+  ).toBeCloseTo(60e-6, 12);
+});
+
+it('leaves invalid usage or rates unpriced for an unlisted Google model', () => {
+  expect(calculateGoogleCost('future', { cost: 1 }, -1, 2)).toBeUndefined();
+  expect(calculateGoogleCost('future', { cost: 1 }, 1, -2)).toBeUndefined();
+  expect(
+    calculateGoogleCost('future', { cost: 1, audioCost: Infinity }, 1, 2, false, 1),
+  ).toBeUndefined();
+  expect(calculateGoogleCost('future', { cost: 1, audioCost: -1 }, 1, 2, false, 1)).toBeUndefined();
+  // A modality with no tokens is not billed, whatever its rate.
+  expect(calculateGoogleCost('future', { cost: 1, audioCost: Infinity }, 1, 2)).toBe(3);
+  expect(calculateGoogleCost('future', { cost: -1 }, 1, 2)).toBeUndefined();
+  expect(calculateGoogleCost('future', { cost: 1e300 }, 1e9, 1e9)).toBeUndefined();
+  expect(calculateGoogleCost('future', { cost: 1 }, undefined, 2)).toBeUndefined();
+  expect(calculateGoogleCost('future', {}, 0, 0)).toBeUndefined();
 });

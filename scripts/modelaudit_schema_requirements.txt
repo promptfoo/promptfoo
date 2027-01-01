@@ -1,11 +1,9 @@
 # Keep this file in sync with the current ModelAudit JSON output contract.
 # Install with --no-deps so CI uses only the transitive pins listed here.
-# Renovate updates `modelaudit` here; after a bump, run
-# `npm run modelAuditSchema:generate` and re-pin the transitive deps below to
-# whatever the new modelaudit pulls in. pydantic, pydantic-core and the typing
-# helpers are a matched set: pydantic enforces an exact pydantic-core pair at
-# import time, so they must move together. Renovate is configured to skip
-# standalone updates of these transitive pins to avoid incompatible pairs.
+# Dependabot only updates modelaudit. Re-pin its transitive dependencies together
+# and run `npm run modelAuditSchema:generate` after each bump. Keep pydantic,
+# pydantic-core and the typing helpers in sync because pydantic checks its
+# exact pydantic-core version at import time.
 modelaudit==0.3.3
 pydantic==2.14.4
 pydantic-core==2.50.5

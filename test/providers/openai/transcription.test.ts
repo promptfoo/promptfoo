@@ -49,6 +49,31 @@ afterAll(async () => {
 });
 
 describe('audio uploads', () => {
+  it('uses GPT Transcribe by default and refuses unsupported speaker or timestamp requests', async () => {
+    const p = await loadApiProvider('openai:transcription', { env: { OPENAI_API_KEY: 'test' } });
+    for (const config of [
+      { known_speaker_names: ['Alice'] },
+      { response_format: 'verbose_json' },
+      { response_format: 'diarized_json' },
+      { timestamp_granularities: ['word' as const] },
+    ]) {
+      expect((await p.callApi(file, context(config))).error).toMatch(
+        /speaker labels or timestamps/,
+      );
+    }
+    expect(fetchAudio).not.toHaveBeenCalled();
+    await p.callApi(file);
+    expect((await request().formData()).get('model')).toBe(modern);
+  });
+
+  it('preserves the existing transcription default for compatible endpoints', async () => {
+    const p = await loadApiProvider('openai:transcription', {
+      options: { config: { apiBaseUrl: 'https://gateway.example/v1', apiKey: 'test' } },
+    });
+    await p.callApi(file);
+    expect((await request().formData()).get('model')).toBe(diarize);
+  });
+
   it('submits the file bytes, name and Whisper options in a multipart request', async () => {
     const provider = new OpenAiTranscriptionProvider(whisper, {
       id: 'captions',

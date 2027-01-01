@@ -39,21 +39,20 @@ providers:
 
 ### Configuration Options
 
-The provider accepts every option the [OpenAI provider](/docs/providers/openai/) supports. Commonly used:
+Commonly forwarded Chat Completions options include:
 
 - `temperature`, `max_tokens`, `top_p`, `presence_penalty`, `frequency_penalty`
-- `stream`
 - `response_format` (JSON mode), `tools` / `tool_choice` (function calling)
 - `showThinking` — set to `false` to drop a thinking model's reasoning from the graded output (default `true`)
 - To track costs, set `inputCost`, `outputCost`, and `cacheReadCost` in USD per token. Divide [Moonshot's per-million prices](https://platform.kimi.ai/docs/pricing/chat) by 1,000,000. The `cost` option supplies a flat fallback.
 
-Any other parameter supported by the OpenAI provider is forwarded as-is.
+Only fields emitted by the OpenAI-compatible chat adapter and accepted by the selected Kimi model are sent; arbitrary OpenAI options are not guaranteed to work.
 
 ## Kimi thinking models
 
 The `kimi-k3` and `kimi-k2.x` models are reasoning models and behave differently from the `moonshot-v1` family:
 
-- **Fixed sampling parameters.** Kimi pins `temperature` (`1.0` with thinking on), `top_p`, `n`, and the penalties to fixed values and returns a `400` ("invalid temperature: only 1 is allowed for this model") for any other value. The provider therefore does **not** send promptfoo's default `temperature`/`max_tokens` for `kimi-*` models — leave them unset (recommended) or set `temperature: 1`. The `moonshot-v1` models accept arbitrary sampling values.
+- **Fixed sampling parameters.** Kimi pins `temperature` (`1.0` with thinking on), `top_p`, `n`, and the penalties to fixed values and returns a `400` ("invalid temperature: only 1 is allowed for this model") for any other value. The provider therefore does **not** send promptfoo's default `temperature`/`max_tokens` for `kimi-*` models — leave them unset (recommended) or set `temperature: 1`. The old `moonshot-v1` endpoints are retired.
 - **Reasoning output.** Kimi returns a separate `reasoning_content` stream that promptfoo surfaces with a `Thinking: …` prefix. Set `showThinking: false` when you assert on structured output (for example `is-json`) so the reasoning doesn't contaminate the parsed result.
 - **Token budget.** Reasoning tokens count against the output budget. When you leave the token limit unset the provider lets Moonshot apply its server default (32k for K2.x, 131k for K3); if you set one, leave generous headroom for the answer. Moonshot's canonical field is `max_completion_tokens` (`max_tokens` is a deprecated alias) — the provider sends `max_completion_tokens` for `kimi-*` models whichever of the two you configure.
 - **Controlling thinking.** The two generations use different, mutually exclusive controls:

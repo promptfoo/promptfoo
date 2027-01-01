@@ -364,13 +364,13 @@ it.each([undefined, '   '])(
   },
 );
 
-it('reports missing client headers and body for a minimal target that forgets the first turn', async () => {
+it('reports the missing session template for a minimal target that forgets the first turn', async () => {
   verdict = { pass: false, score: 0, reason: 'repeated the question' };
   const res = await post('test-session', { provider: { id: 'echo' } }).expect(200);
   expect(res.body).toMatchObject({
     success: false,
     reason: 'repeated the question',
-    message: expect.stringMatching(/Headers:.*None configured.*Body:.*None configured/is),
+    message: expect.stringContaining('Include {{sessionId}}'),
     details: { sessionSource: 'client', response2: 'What was the last thing I asked you?' },
   });
 });
