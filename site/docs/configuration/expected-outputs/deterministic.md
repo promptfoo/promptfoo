@@ -1073,7 +1073,7 @@ assert:
     threshold: 1.5
 ```
 
-The provider must return a nonempty `logProbs` array. Request token log probabilities through a model/provider option that actually supports them; for a compatible OpenAI Chat model, `config.passthrough.logprobs: true` can place the option on the API request. Not every model or endpoint supports it, and Promptfoo does not automatically request log probabilities simply because the assertion is present.
+The provider must return a nonempty `logProbs` array. For compatible OpenAI Chat models, set `config.passthrough.logprobs: true` if you need to request token log probabilities explicitly.
 
 Both `perplexity` and `perplexity-score` require non-positive numeric log probabilities. `NaN`, positive values, and missing or non-numeric entries produce an error, including for `not-` assertions. Negative infinity is allowed for tokens with zero probability.
 
