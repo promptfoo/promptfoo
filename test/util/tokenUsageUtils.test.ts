@@ -9,11 +9,21 @@ import {
   createEmptyAssertions,
   createEmptyTokenUsage,
   normalizeTokenUsage,
+  parseTokenCount,
 } from '../../src/util/tokenUsageUtils';
 
 import type { TokenUsage } from '../../src/types/shared';
 
 describe('tokenUsageUtils', () => {
+  it('preserves explicit zero and validates numeric strings like numeric counters', () => {
+    expect(parseTokenCount(0)).toBe(0);
+    expect(parseTokenCount('0')).toBe(0);
+    expect(parseTokenCount(' 42 ')).toBe(42);
+    for (const value of [null, undefined, false, ' ', 'NaN', -1, '1.5', '1000000001']) {
+      expect(parseTokenCount(value)).toBeUndefined();
+    }
+  });
+
   it('initializes empty usage and normalizes absent usage to zero in every counter', () => {
     const empty = {
       total: 0,
