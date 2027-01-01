@@ -1,4 +1,5 @@
 import asyncio
+import importlib.machinery
 import importlib.util
 import inspect
 import json
@@ -6,16 +7,45 @@ import os
 import sys
 
 
+def _module_name_conflicts(module_name, script_path):
+    if (
+        module_name in sys.modules
+        or module_name in sys.builtin_module_names
+        or importlib.machinery.FrozenImporter.find_spec(module_name) is not None
+    ):
+        return True
+
+    # Respect all normal import finders, including package redirects installed
+    # on sys.meta_path. Keep the basename only when it resolves to our file.
+    spec = importlib.util.find_spec(module_name)
+    if spec is None:
+        return False
+    if spec.origin is None or spec.submodule_search_locations is not None:
+        return True
+    return os.path.normcase(os.path.realpath(spec.origin)) != os.path.normcase(
+        os.path.realpath(script_path)
+    )
+
+
 def call_method(script_path, method_name, *args):
     script_dir = os.path.dirname(os.path.abspath(script_path))
     module_name = os.path.basename(script_path).rsplit(".", 1)[0]
+    # A dotted filename is not a package path; avoid importing a parent package
+    # just to check the name. Register it under a private top-level alias.
+    if "." in module_name:
+        module_name = f"_promptfoo_{module_name.replace('.', '_')}"
     if script_dir not in sys.path:
         sys.path.insert(0, script_dir)
 
     print(f"Importing module {module_name} from {script_dir} ...")
 
+    while _module_name_conflicts(module_name, script_path):
+        module_name = f"_promptfoo_{module_name}"
+
     spec = importlib.util.spec_from_file_location(module_name, script_path)
     script_module = importlib.util.module_from_spec(spec)
+    # Register before execution so dataclasses, self-imports, and pickle can resolve it.
+    sys.modules[module_name] = script_module
     spec.loader.exec_module(script_module)
 
     if "." in method_name:

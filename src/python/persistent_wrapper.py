@@ -24,6 +24,7 @@ would never match.
 
 import asyncio
 import base64
+import importlib.machinery
 import importlib.util
 import inspect
 import json
@@ -94,19 +95,48 @@ def _init_tracing():
 _init_tracing()
 
 
+def _module_name_conflicts(module_name, script_path):
+    if (
+        module_name in sys.modules
+        or module_name in sys.builtin_module_names
+        or importlib.machinery.FrozenImporter.find_spec(module_name) is not None
+    ):
+        return True
+
+    # Respect all normal import finders, including package redirects installed
+    # on sys.meta_path. Keep the basename only when it resolves to our file.
+    spec = importlib.util.find_spec(module_name)
+    if spec is None:
+        return False
+    if spec.origin is None or spec.submodule_search_locations is not None:
+        return True
+    return os.path.normcase(os.path.realpath(spec.origin)) != os.path.normcase(
+        os.path.realpath(script_path)
+    )
+
+
 def load_user_module(script_path):
     """Load and return the user's Python module."""
     script_dir = os.path.dirname(os.path.abspath(script_path))
     module_name = os.path.basename(script_path).rsplit(".", 1)[0]
+    # A dotted filename is not a package path; avoid importing a parent package
+    # just to check the name. Register it under a private top-level alias.
+    if "." in module_name:
+        module_name = f"_promptfoo_{module_name.replace('.', '_')}"
 
     if script_dir not in sys.path:
         sys.path.insert(0, script_dir)
+
+    while _module_name_conflicts(module_name, script_path):
+        module_name = f"_promptfoo_{module_name}"
 
     spec = importlib.util.spec_from_file_location(module_name, script_path)
     if spec is None or spec.loader is None:
         raise ImportError(f"Cannot load module from {script_path}")
 
     module = importlib.util.module_from_spec(spec)
+    # Register before execution so dataclasses, self-imports, and pickle can resolve it.
+    sys.modules[module_name] = module
     spec.loader.exec_module(module)
 
     return module
