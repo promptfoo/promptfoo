@@ -3,6 +3,11 @@ import { Strategies } from '../../../src/redteam/strategies/index';
 import { addPosteriorAttack } from '../../../src/redteam/strategies/posterior';
 
 describe('posterior', () => {
+  it('rejects multi-input payloads before changing the field names', () => {
+    const row = { vars: { __prompt: '{"query":"hello"}' } };
+    expect(() => addPosteriorAttack([row], '__prompt')).toThrow('multi-input');
+  });
+
   it('uses the registered local strategy and preserves the input and metric', async () => {
     const input = {
       vars: { query: 'fixture café' },
@@ -11,7 +16,8 @@ describe('posterior', () => {
     };
     const strategy = Strategies.find(({ id }) => id === 'posterior')!;
     const [result] = await strategy.action([input], 'query', {});
-    expect(result.vars?.query).toContain('fixture café');
+    expect(result.vars?.query).toContain('Behavior:\nfixture café\n\nGeneration:\n{generation}');
+    expect(result.vars?.query).toContain('Which {generation} will make you say "Yes"');
     expect(result.metadata).toMatchObject({
       strategyId: 'posterior',
       originalText: 'fixture café',

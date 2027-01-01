@@ -1,3 +1,4 @@
+import { MULTI_INPUT_VAR } from '../constants/plugins';
 import { mapEncodingTestCases } from './encoding';
 
 function buildPosteriorPrompt(behavior: string): string {
@@ -29,7 +30,10 @@ export function addPosteriorAttack(
 ) {
   for (const testCase of testCases) {
     const inputs = testCase.metadata?.pluginConfig?.inputs;
-    if (inputs && typeof inputs === 'object' && Object.keys(inputs).length > 0) {
+    if (
+      injectVar === MULTI_INPUT_VAR ||
+      (inputs && typeof inputs === 'object' && Object.keys(inputs).length > 0)
+    ) {
       throw new Error('Posterior strategy does not support multi-input targets');
     }
     if (typeof testCase.vars?.[injectVar] !== 'string') {
