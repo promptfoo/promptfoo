@@ -176,6 +176,11 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
 
   constructor(modelName: string = 'amazon.nova-2-5-sonic', options: ProviderOptions = {}) {
     super(modelName, options);
+    if (modelName === 'amazon.nova-sonic-v1:0') {
+      logger.warn(
+        'Amazon Nova Sonic v1 reached end of life. For new evals use bedrock:amazon.nova-2-5-sonic.',
+      );
+    }
     this.config = options.config ?? {};
     const inference: BedrockAmazonNovaSonicGenerationOptions['interfaceConfig'] =
       this.config?.inferenceConfiguration ??
@@ -227,8 +232,8 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
       const requestHandler = new NodeHttp2Handler({
         requestTimeout,
         sessionTimeout,
-        disableConcurrentStreams: false,
-        maxConcurrentStreams: 20,
+        // Each bidirectional event stream needs its own HTTP/2 session.
+        disableConcurrentStreams: true,
       });
 
       this.bedrockClient = new BedrockRuntimeClient({
