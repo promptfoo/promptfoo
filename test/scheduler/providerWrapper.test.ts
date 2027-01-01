@@ -424,7 +424,14 @@ it.each([
       cached: true,
       tokenUsage,
     },
-    [{ error: 'temporary failure', cost: 0.01, incurredCost: 0.004, tokenUsage: { total: 5 } }],
+    [
+      {
+        error: 'temporary failure',
+        cost: 0.01,
+        incurredCost: 0.004,
+        tokenUsage: { prompt: 3, completion: 2 },
+      },
+    ],
   );
 
   expect(result?.cached).toBe(false);

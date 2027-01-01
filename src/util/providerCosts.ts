@@ -32,12 +32,15 @@ export class ProviderCosts {
     const result = { ...response };
     delete result.cost;
     delete result.incurredCost;
-    if (isSafeCost(this.known)) {
-      if (this.complete) {
-        result.cost = this.known;
-      } else {
-        result.metadata = { ...result.metadata, costIncomplete: true, knownCost: this.known };
-      }
+    if (this.complete && isSafeCost(this.known)) {
+      result.cost = this.known;
+    } else if (this.known !== undefined || (!this.complete && result.error)) {
+      // Even an entirely unpriced failed attempt must invalidate a later retry total.
+      result.metadata = {
+        ...result.metadata,
+        costIncomplete: true,
+        knownCost: isSafeCost(this.known) ? this.known : undefined,
+      };
     }
     if (this.incurredComplete && isSafeCost(this.incurred)) {
       result.incurredCost = this.incurred;

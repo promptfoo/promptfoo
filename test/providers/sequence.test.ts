@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SequenceProvider } from '../../src/providers/sequence';
+import { createProviderRateLimitOptions } from '../../src/scheduler/providerWrapper';
 
 import type { CallApiContextParams, ProviderResponse } from '../../src/types/index';
 
@@ -169,6 +170,20 @@ describe('SequenceProvider', () => {
     const { result } = await runSequence({ output: 'one', cost: 0.01 }, { output: 'two', cost });
     expect(result.cost).toBe(cost === 0 ? 0.01 : undefined);
     expect(result.incurredCost).toBe(cost === 0 ? 0.01 : undefined);
+  });
+
+  it('keeps an entirely unknown first attempt incomplete after a successful retry', async () => {
+    const { result: attempt } = await runSequence(
+      { output: 'unpriced' },
+      { error: 'retry', metadata: { retryableErrorKind: 'transient_availability' } },
+    );
+    const result = createProviderRateLimitOptions().finalizeResult?.(
+      { output: 'recovered', cost: 0.03 },
+      [attempt],
+    );
+    expect(result?.cost).toBeUndefined();
+    expect(result?.incurredCost).toBeUndefined();
+    expect(result?.metadata).toMatchObject({ costIncomplete: true, knownCost: 0.03 });
   });
 
   it('keeps all known charges through an unpriced step and partial failure', async () => {

@@ -53,26 +53,21 @@ function addSafeTokenMetric(current: number | undefined, value: unknown): number
   return Number.isSafeInteger(total) ? total : undefined;
 }
 
-// A replay avoids all tokens, including tokens already counted as provider cache hits.
-function normalizeCachedRetry(response: ProviderResponse): ProviderResponse {
-  const usage = response.tokenUsage;
-  if (!response.cached || !usage) {
-    return response;
-  }
+// Resolve omitted totals per attempt, before adding any other attempt's explicit total.
+function retryTokenTotal({ tokenUsage: usage, cached }: ProviderResponse): number | undefined {
   const count = (value?: number) => (isSafeTokenCount(value) ? value : 0);
   const total =
-    count(usage.total) || count(usage.prompt) + count(usage.completion) || count(usage.cached);
-  if (!total || !isSafeTokenCount(total)) {
-    return response;
-  }
-  return {
-    ...response,
-    tokenUsage: { ...usage, total, cached: total, incurredTokenUsage: { total: 0 } },
-  };
+    count(usage?.total) ||
+    count(usage?.prompt) + count(usage?.completion) ||
+    (cached ? count(usage?.cached) : 0);
+  return total && isSafeTokenCount(total) ? total : undefined;
 }
 
 function accumulateRetryTokenUsage(target: Partial<TokenUsage>, response: ProviderResponse): void {
-  const usage = response.tokenUsage;
+  const reported = retryTokenTotal(response);
+  const usage = reported
+    ? { ...response.tokenUsage, total: reported, ...(response.cached && { cached: reported }) }
+    : response.tokenUsage;
   for (const field of TOKEN_USAGE_FIELDS) {
     const total = addSafeTokenMetric(target[field], usage?.[field]);
     if (total !== undefined) {
@@ -168,8 +163,13 @@ export function createProviderRateLimitOptions(
       }
       const tokenUsage: Partial<TokenUsage> = {};
       const costs = new ProviderCosts();
-      const attempts = [...retryResults, result].map(normalizeCachedRetry);
-      if (attempts.some((attempt) => attempt.tokenUsage?.incurredTokenUsage)) {
+      const attempts = [...retryResults, result];
+      if (
+        attempts.some(
+          (attempt) =>
+            attempt.tokenUsage?.incurredTokenUsage || (attempt.cached && retryTokenTotal(attempt)),
+        )
+      ) {
         tokenUsage.incurredTokenUsage = {};
       }
       for (const response of attempts) {
