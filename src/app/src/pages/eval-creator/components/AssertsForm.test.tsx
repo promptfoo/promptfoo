@@ -1,17 +1,26 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import AssertsForm from './AssertsForm';
 
-describe('AssertsForm', () => {
-  it('should expose ends-with and its negation in the assertion type selector', async () => {
-    const onAdd = vi.fn();
-    const initialValues = [{ type: 'equals' as const, value: 'initial value' }];
-    render(<AssertsForm onAdd={onAdd} initialValues={initialValues} />);
+it('shows imported boolean schemas in the value inputs', () => {
+  render(
+    <AssertsForm
+      onAdd={vi.fn()}
+      initialValues={[
+        { type: 'is-json', value: false },
+        { type: 'contains-json', value: true },
+      ]}
+    />,
+  );
+  const fields = screen.getAllByRole('textbox', { name: 'Value' });
+  expect(fields[0]).toHaveValue('false');
+  expect(fields[1]).toHaveValue('true');
+});
 
-    await userEvent.click(screen.getByRole('combobox', { name: 'Type' }));
-
-    expect(screen.getByRole('option', { name: 'ends-with' })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'not-ends-with' })).toBeInTheDocument();
-  });
+it('offers both suffix checks in the assertion type selector', async () => {
+  render(<AssertsForm onAdd={vi.fn()} initialValues={[{ type: 'equals', value: 'initial' }]} />);
+  await userEvent.click(screen.getByRole('combobox', { name: 'Type' }));
+  expect(screen.getByRole('option', { name: 'ends-with' })).toBeInTheDocument();
+  expect(screen.getByRole('option', { name: 'not-ends-with' })).toBeInTheDocument();
 });

@@ -11,21 +11,30 @@ type Server = {
   kill: ReturnType<typeof vi.fn>;
 };
 
-// Run the installed OpenCode SDK up to the CLI spawn and HTTP boundaries.
+// Run the installed SDK client and owned launcher up to their HTTP and process boundaries.
 export function interceptOpenCode() {
   const servers: Server[] = [];
   const startup = vi.fn<() => Promise<void>>(async () => {});
   vi.spyOn(childProcess, 'spawn').mockImplementation(((_command, _args, options: SpawnOptions) => {
     const origin = `http://127.0.0.1:${45001 + servers.length}`;
-    const kill = vi.fn(() => true);
-    servers.push({ origin, env: { ...options.env }, kill });
+    const kill = vi.fn((signal: NodeJS.Signals = 'SIGTERM') => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.signalCode = signal;
+        queueMicrotask(() => {
+          child.emit('exit', null, signal);
+          child.emit('close', null, signal);
+        });
+      }
+      return true;
+    });
     const child = Object.assign(new EventEmitter(), {
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       exitCode: null,
-      signalCode: null,
+      signalCode: null as NodeJS.Signals | null,
       kill,
     });
+    servers.push({ origin, env: { ...options.env }, kill });
     void startup().then(
       () => child.stdout.write(`opencode server listening on ${origin}\n`),
       (error) => child.emit('error', error),

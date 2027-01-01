@@ -1,6 +1,6 @@
 import { aroundEach, describe, expect, it } from 'vitest';
-import { fetchWithCache } from '../../../src/cache';
 import { AzureEmbeddingProvider } from '../../../src/providers/azure/embedding';
+import { fetchProviderApi } from '../../../src/providers/fetch';
 import { mockHttp } from '../mockHttp';
 import { withCompletedCache } from '../openai/shared';
 
@@ -97,7 +97,7 @@ describe('Azure embeddings', () => {
       // Reissue the same HTTP exchange without the provider's vector validation
       // to populate the cache with a malformed success, as an older client could.
       const [request] = http.mock.calls[0];
-      const stale = await fetchWithCache(
+      const stale = await fetchProviderApi(
         request.url,
         {
           method: request.method,

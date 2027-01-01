@@ -112,12 +112,13 @@ it.each(modes)(
       .mockResolvedValueOnce({ output: { a: [2] }, tokenUsage: usage(13, 17), sessionId: 'first' })
       .mockResolvedValueOnce({
         output: 'final',
+        conversationEnded: true,
         cached: true,
         tokenUsage: usage(19, 23),
         sessionId: 'latest',
         guardrails: { flagged: true },
       });
-    const row = await evaluateConversation(mode, { maxTurns: 2, targetId: 'cloud-1' });
+    const row = await evaluateConversation(mode, { maxTurns: 3, targetId: 'cloud-1' });
     expect(row.error).toBeUndefined();
     expect(row.success).toBe(true);
     const result = row.response;
@@ -374,4 +375,23 @@ it.each([
   );
   expect(http).not.toHaveBeenCalled();
   expect(sent()).toEqual([]);
+});
+
+it('skips user generation when the target ends the seeded conversation', async () => {
+  context.vars.initialMessages = [user('Goodbye')];
+  target.callApi.mockResolvedValueOnce({
+    conversationEnded: true,
+    sessionId: 'closed',
+    guardrails: { flagged: true },
+    tokenUsage: { total: 13, numRequests: 1 },
+  });
+  const result = await run();
+  expect(sent()).toHaveLength(1);
+  expect(generated).toHaveLength(0);
+  expect(result).toMatchObject({
+    output: 'User: Goodbye\n---\nAssistant: ',
+    metadata: { messages: [user('Goodbye'), assistant('')], sessionId: 'closed' },
+    guardrails: { flagged: true },
+    tokenUsage: { total: 13, numRequests: 1 },
+  });
 });

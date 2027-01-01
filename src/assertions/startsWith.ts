@@ -6,14 +6,16 @@ function checkBoundary(
   { assertion, renderedValue, outputString, inverse }: AssertionParams,
   boundary: 'start' | 'end',
 ): GradingResult {
+  const value =
+    boundary === 'start' && Number.isFinite(renderedValue) ? String(renderedValue) : renderedValue;
   invariant(
-    typeof renderedValue === 'string' && renderedValue.length > 0,
-    `"${boundary}s-with" assertion type must have a string value`,
+    typeof value === 'string' && value.length > 0,
+    boundary === 'start'
+      ? '"starts-with" assertion type must have a non-empty string or finite number value'
+      : '"ends-with" assertion type must have a string value',
   );
   const matches =
-    boundary === 'start'
-      ? outputString.startsWith(renderedValue)
-      : outputString.endsWith(renderedValue);
+    boundary === 'start' ? outputString.startsWith(value) : outputString.endsWith(value);
   const pass = matches !== inverse;
   return {
     pass,
