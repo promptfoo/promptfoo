@@ -1,0 +1,17 @@
+{
+  "name": "@promptfoo/rimraf-compat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Literal-path callback cleanup for puppeteer-extra-plugin-user-data-dir",
+  "main": "index.cjs",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.22.0"
+  },
+  "files": [
+    "index.cjs",
+    "setup.cjs",
+    "LICENSE",
+    "README.md"
+  ]
+}

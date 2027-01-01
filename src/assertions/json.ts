@@ -121,7 +121,7 @@ export function handleContainsJson({
   const validate = compileSchema(renderedValue, valueFromScript, 'contains-json');
 
   let errorMessage = `Expected output to ${inverse ? 'not ' : ''}contain valid JSON`;
-  const jsonObjects = extractJsonObjects(outputString);
+  const jsonObjects = extractJsonObjects(outputString, { strict: true });
   let pass = inverse ? jsonObjects.length === 0 : jsonObjects.length > 0;
 
   if (validate) {

@@ -72,6 +72,16 @@ describe('Vertex Responses', () => {
     },
   );
 
+  it('routes the Astra shorthand to Responses without a model override', async () => {
+    const provider = await loadApiProvider('vertex:gpt-6.3-astra', {
+      options: { config: { projectId: 'project' } },
+    });
+    await provider.callApi('Hello');
+    expect(JSON.parse(vi.mocked(fetchWithCache).mock.calls[0][1]!.body as string)).toMatchObject({
+      model: 'gpt-6.3-astra',
+    });
+  });
+
   it.each([{ model: 'other' }, { passthrough: { model: 'other' } }])(
     'rejects prompt-level overrides before sending: %j',
     async (config) => {

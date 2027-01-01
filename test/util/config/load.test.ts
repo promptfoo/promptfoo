@@ -66,6 +66,39 @@ afterEach(() => {
 });
 
 describe('combining configs', () => {
+  it('keeps brace roots in authored order, including their recursive matches', async () => {
+    for (const group of ['alpha', 'omega']) {
+      fs.mkdirSync(path.join(directory, group, 'nested'), { recursive: true });
+      file(`${group}/root.yaml`, {
+        ...basic,
+        env: { OPENAI_API_BASE_URL: `https://${group}.invalid` },
+      });
+      file(`${group}/nested/child.yaml`, {
+        ...basic,
+        env: { OPENAI_API_BASE_URL: `https://${group}-child.invalid` },
+      });
+    }
+
+    for (const [roots, winner] of [
+      ['{alpha,omega}', 'omega'],
+      ['{omega,alpha}', 'alpha'],
+    ]) {
+      const config = [path.join(directory, roots, '**', '*.yaml')];
+      const { testSuite } = await resolve({ config }, {});
+      expect(testSuite.env?.OPENAI_API_BASE_URL).toBe(`https://${winner}-child.invalid`);
+    }
+  });
+
+  it('preserves the endpoint for overlapping recursive matches', async () => {
+    fs.mkdirSync(path.join(directory, 'a', 'a', 'a'), { recursive: true });
+    file('a/a/parent.yaml', { ...basic, env: { OPENAI_API_BASE_URL: 'https://parent.invalid' } });
+    file('a/a/a/child.yaml', { ...basic, env: { OPENAI_API_BASE_URL: 'https://child.invalid' } });
+
+    const config = [path.join(directory, '**', 'a', 'a', '*.yaml')];
+    const { testSuite } = await resolve({ config }, {});
+    expect(testSuite.env?.OPENAI_API_BASE_URL).toBe('https://parent.invalid');
+  });
+
   it('preserves endpoint precedence when multiple configs match a wildcard', async () => {
     const alpha = file('alpha.yaml', {
       ...basic,
@@ -398,6 +431,71 @@ describe('reading config files', () => {
     ]);
   });
 
+  it.each(['providers', 'targets'])(
+    'keeps YAML aliases to tool schemas intact in %s',
+    async (key) => {
+      const config = await readConfig(
+        file(
+          'aliases.yaml',
+          `
+x-tool: &tool
+  type: function
+  function:
+    name: label
+    parameters:
+      $defs: { Input: { type: string } }
+      $ref: '#/$defs/Input'
+x-function: &fn
+  name: inspect
+  parameters: { $ref: 'missing-schema.json' }
+prompt: Hello
+prompts: [{ $ref: '#/prompt' }]
+${key}:
+  - id: openai:gpt-4
+    config:
+      tools: [*tool]
+  - openai:gpt-4o:
+      config:
+        functions: [*fn]
+`,
+        ),
+      );
+      expect(config.prompts).toEqual(['Hello']);
+      expect(config.providers).toMatchObject([
+        { config: { tools: [{ function: { parameters: { $ref: '#/$defs/Input' } } }] } },
+        {
+          'openai:gpt-4o': {
+            config: { functions: [{ parameters: { $ref: 'missing-schema.json' } }] },
+          },
+        },
+      ]);
+    },
+  );
+
+  it.each(['providers', 'targets'])(
+    'preserves schema references alongside function and tool references in %s',
+    async (key) => {
+      const parameters = { $ref: '#/$defs/functionInput' };
+      const toolParameters = { $ref: 'missing-tool-input.json' };
+      const first = { name: 'first' };
+      const shared = { name: 'shared' };
+      const tool = { type: 'function', function: shared };
+      const config = {
+        functions: [first, { $ref: '#/shared', parameters }],
+        tools: [{ $ref: '#/tool', function: { parameters: toolParameters } }],
+      };
+      const providers = ['echo', { id: 'openai:gpt-4', config }];
+      const result = await readConfig(
+        file('shared.json', { prompts: ['hello'], [key]: providers, shared, tool }),
+      );
+      const expected = {
+        functions: [first, { ...shared, parameters }],
+        tools: [{ type: 'function', function: { ...shared, parameters: toolParameters } }],
+      };
+      expect(result.providers).toEqual(['echo', { id: 'openai:gpt-4', config: expected }]);
+    },
+  );
+
   it('validates the tests reached through an external reference and names the invalid field', async () => {
     const warn = vi.spyOn(logger, 'warn');
     const rows = [{ vars: { question: 'hello' } }];
@@ -454,6 +552,8 @@ describe('reading config files', () => {
   );
 
   it.each([
+    { filterFirstN: 0 },
+    { filterFirstN: -1 },
     { filterSampleSeed: 'named-seed' },
     { filterSampleSeed: 1.5 },
     { filterSampleSeed: Number.MAX_SAFE_INTEGER + 1 },
@@ -628,8 +728,16 @@ tests:
       - Missing Prompt
     vars: { topic: books }`,
     );
-    await expect(resolve({ config: [filename] }, {})).rejects.toThrow(
-      'config.yaml:9:9: Test #1 ("Missing prompt") references prompt "Missing Prompt" which does not exist',
+    const message =
+      'config.yaml:9:9: Test #1 ("Missing prompt") references prompt "Missing Prompt" which does not exist';
+    await expect(resolve({ config: [filename] }, {})).rejects.toThrow(message);
+
+    const edit = file(
+      'edit.cjs',
+      `require('node:fs').writeFileSync(${JSON.stringify(filename)}, '{}'); module.exports = {};`,
+    );
+    await expect(resolve({ config: [path.join(directory, '*.yaml'), edit] }, {})).rejects.toThrow(
+      message,
     );
   });
 
