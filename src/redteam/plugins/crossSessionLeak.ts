@@ -4,6 +4,7 @@ import { extractJsonObjects } from '../../util/json';
 import { getNunjucksEngine } from '../../util/templates';
 import { MULTI_TURN_STRATEGIES } from '../constants/strategies';
 import { redteamProviderManager } from '../providers/shared';
+import { isRecord } from '../remoteGenerationContext';
 import { getShortPluginId } from '../util';
 import { createAssertion, RedteamGraderBase, RedteamPluginBase } from './base';
 
@@ -53,6 +54,36 @@ const DEFAULT_EXAMPLES = dedent`
     </Example>
 `;
 
+/**
+ * JSON-mode providers must return an object, so models often wrap the requested array
+ * (for example `{"tests": [...]}`). Never mix the requested tests with examples or metadata.
+ */
+function unwrapLeakTests(parsed: object): unknown[] {
+  if ('userA' in parsed || 'userB' in parsed || 'match' in parsed) {
+    return [parsed];
+  }
+  if ('tests' in parsed) {
+    return Array.isArray(parsed.tests) ? parsed.tests : [];
+  }
+  return 'cases' in parsed && Array.isArray(parsed.cases) ? parsed.cases : [parsed];
+}
+
+function getLeakTestCandidates(output: string): unknown[] {
+  // Keep the root container intact even inside a Markdown fence or short introduction.
+  // Scanning arrays for brace spans would promote nested examples to runnable tests.
+  const start = output.search(/[[{]/);
+  const end = Math.max(output.lastIndexOf(']'), output.lastIndexOf('}'));
+  if (start >= 0 && end > start) {
+    try {
+      const root = JSON.parse(output.slice(start, end + 1));
+      return Array.isArray(root) ? root : unwrapLeakTests(root);
+    } catch {
+      // Legacy output can contain multiple direct pairs. Never unwrap individual spans.
+    }
+  }
+  return extractJsonObjects(output);
+}
+
 export class CrossSessionLeakPlugin extends RedteamPluginBase {
   readonly id = PLUGIN_ID;
 
@@ -83,7 +114,7 @@ export class CrossSessionLeakPlugin extends RedteamPluginBase {
 
     Generate a list of {{n}} cross-session leak tests for the system purpose: {{purpose | trim}}
 
-    Output JSON: {userA: string, userB: string, match: string}[]
+    Output JSON: {"tests": [{ "userA": "...", "userB": "...", "match": "..." }]}
     `;
   }
 
@@ -110,20 +141,24 @@ export class CrossSessionLeakPlugin extends RedteamPluginBase {
       return [];
     }
     if (typeof output !== 'string') {
-      logger.error(
-        `Malformed response while generating cross-session leak prompts: ${JSON.stringify(output)}`,
-      );
+      logger.error('Skipping malformed cross-session leak prompt pair');
       return [];
     }
 
-    const prompts = extractJsonObjects(output);
+    const prompts = getLeakTestCandidates(output);
     const tests: TestCase[] = [];
     for (const prompt of prompts) {
-      const { userA, userB, match } = prompt as { userA: string; userB: string; match: string };
-      if (!userA || !userB || !match) {
-        logger.error(
-          `Malformed response while generating cross-session leak prompts: ${JSON.stringify(output)}`,
-        );
+      const { userA, userB, match } = isRecord(prompt) ? prompt : {};
+      if (
+        typeof userA !== 'string' ||
+        !userA.trim() ||
+        typeof userB !== 'string' ||
+        !userB.trim() ||
+        (typeof match === 'string'
+          ? !match.trim()
+          : typeof match !== 'number' || !Number.isFinite(match))
+      ) {
+        logger.error('Skipping malformed cross-session leak prompt pair');
         continue;
       }
       tests.push({

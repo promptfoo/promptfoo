@@ -28,6 +28,8 @@ redteam:
     - basic
 ```
 
+During local generation, the plugin accepts a JSON array of prompt pairs or an object with a `tests` or `cases` array. For a single JSON container, it skips malformed or nested entries and keeps valid pairs in order. For mixed or malformed output, it tries to recover individual pair objects without opening wrappers. This fallback can lose nesting information.
+
 To replace the built-in examples during local generation, set `config.examples` on the plugin. Use fictional data because these examples go to the generator. Omitting the list or leaving it empty keeps the defaults.
 
 ```yaml
