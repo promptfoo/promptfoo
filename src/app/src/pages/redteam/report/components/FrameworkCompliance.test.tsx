@@ -68,7 +68,8 @@ it('shows all frameworks by default and excludes zero-test plugins from the summ
 
 it('requires results for all SDAIA probes before counting the framework as compliant', () => {
   const id = 'sdaia:ai:ethics';
-  for (const stats of [{}, { 'bias:age': atThreshold }] as const) {
+  const incomplete: Record<string, typeof atThreshold>[] = [{}, { 'bias:age': atThreshold }];
+  for (const stats of incomplete) {
     const view = renderCompliance(stats, [id]);
     expect(screen.getByText('Framework Compliance (0/1)')).toBeVisible();
     expect(document.querySelector('.icon-compliant')).toBeNull();
