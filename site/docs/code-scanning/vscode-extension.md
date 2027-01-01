@@ -17,7 +17,7 @@ keywords:
 
 # VS Code Extension
 
-The Promptfoo Security Scanner for VS Code detects LLM security vulnerabilities directly in your editor. It finds prompt injection risks, jailbreak vulnerabilities, PII exposure, and other security issues as you code—before they reach your CI pipeline or production.
+The Promptfoo Security Scanner for VS Code reports potential AI-application security issues in the editor. Check your configured Enterprise scanning endpoint and data-handling policy before scanning private code; an inline diagnostic is a finding to review, not proof of exploitability.
 
 ![VS Code extension showing inline security diagnostics](/img/docs/code-scanning/vscode-extension.png)
 
