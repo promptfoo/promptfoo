@@ -16,15 +16,16 @@ import {
   getCloudAuthHeaderName,
   getCloudBearerToken,
   getCloudTaskTeamId,
-  getRequestUrlString,
+  getRequestUrlForLog,
   PROMPTFOO_TEAM_ID_HEADER,
   preserveCloudAuthRedirects,
+  withSensitiveQueryKey,
 } from './util/fetch/monkeyPatchFetch';
 import { getEffectiveRequestSignal } from './util/fetch/requestSignal';
 import { ResponseBodyTimeoutError, readWithResponseDeadline } from './util/fetch/responseDeadline';
 import { recordHeaderReceipt } from './util/fetch/responseHeadersObserver';
 import { getFetchRetryContextMaxRetries } from './util/fetch/retryContext';
-import { isSecretField, looksLikeSecret, sanitizeUrlForLogging } from './util/sanitizer';
+import { isSecretField, looksLikeSecret } from './util/sanitizer';
 import { sleep } from './util/time';
 import type { Cache } from 'cache-manager';
 
@@ -427,34 +428,24 @@ function getBodyStringForFetchCacheKey(value: string): unknown {
   }
 }
 
-function hasSensitiveSearchParam(searchParams: URLSearchParams) {
-  return Array.from(searchParams.entries()).some(([name, value]) =>
-    isSensitiveFetchCacheString(value, name),
-  );
-}
-
-function getSearchParamsForFetchCacheKey(searchParams: URLSearchParams): unknown {
-  if (!hasSensitiveSearchParam(searchParams)) {
-    return searchParams.toString();
+function getSensitiveSearchParamsForCacheKey(searchParams: URLSearchParams) {
+  const entries = Array.from(searchParams.entries());
+  if (!entries.some(([name, value]) => isSensitiveFetchCacheString(value, name))) {
+    return undefined;
   }
-  return Array.from(searchParams.entries()).map(([name, value]) => [
-    name,
-    getStringForFetchCacheKey(value, name),
-  ]);
+  return entries.map(([name, value]) => [name, getStringForFetchCacheKey(value, name)]);
 }
 
 function getUrlForFetchCacheKey(url: RequestInfo) {
   const urlString = url instanceof Request ? url.url : String(url);
   try {
     const parsedUrl = new URL(urlString);
-    if (!hasSensitiveSearchParam(parsedUrl.searchParams)) {
+    const searchParams = getSensitiveSearchParamsForCacheKey(parsedUrl.searchParams);
+    if (!searchParams) {
       return urlString;
     }
     parsedUrl.search = '';
-    return {
-      href: parsedUrl.toString(),
-      searchParams: getSearchParamsForFetchCacheKey(new URL(urlString).searchParams),
-    };
+    return { href: parsedUrl.toString(), searchParams };
   } catch {
     return getStringForFetchCacheKey(urlString);
   }
@@ -522,42 +513,49 @@ function hashBytesForCacheKey(bytes: ArrayBuffer | ArrayBufferView) {
   };
 }
 
+// An absent body is cacheable (undefined). An unsupported body bypasses caching (null).
 function getBodyForFetchCacheKey(body: RequestInit['body'] | ReadableStream | null | undefined) {
   if (body == null) {
-    return { cacheable: true, identity: undefined };
+    return undefined;
   }
 
   if (typeof body === 'string') {
-    return {
-      cacheable: true,
-      identity: { type: 'string', value: getBodyStringForFetchCacheKey(body) },
-    };
+    return { type: 'string', value: getBodyStringForFetchCacheKey(body) };
   }
 
   if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
     return {
-      cacheable: true,
-      identity: { type: 'url-search-params', value: getSearchParamsForFetchCacheKey(body) },
+      type: 'url-search-params',
+      value: getSensitiveSearchParamsForCacheKey(body) ?? body.toString(),
     };
   }
 
   if (body instanceof ArrayBuffer) {
-    return { cacheable: true, identity: { type: 'array-buffer', ...hashBytesForCacheKey(body) } };
+    return { type: 'array-buffer', ...hashBytesForCacheKey(body) };
   }
 
   if (ArrayBuffer.isView(body)) {
-    return {
-      cacheable: true,
-      identity: { type: body.constructor.name, ...hashBytesForCacheKey(body) },
-    };
+    return { type: body.constructor.name, ...hashBytesForCacheKey(body) };
   }
 
-  return { cacheable: false, identity: undefined };
+  return null;
 }
 
-function getOptionsForFetchCacheKey(options: RequestInit, bodyIdentity: unknown) {
-  const identity: Record<string, unknown> = {};
+function getFetchCacheKey(
+  url: RequestInfo,
+  options: RequestInit,
+  method: string,
+  format: 'json' | 'text',
+  repeatSuffix: string,
+) {
+  const bodyIdentity = getBodyForFetchCacheKey(
+    options.body ?? (url instanceof Request ? url.body : undefined),
+  );
+  if (bodyIdentity === null) {
+    return null;
+  }
 
+  const identity: Record<string, unknown> = Object.create(null);
   for (const [key, value] of Object.entries(options).sort(([keyA], [keyB]) =>
     keyA.localeCompare(keyB),
   )) {
@@ -575,42 +573,19 @@ function getOptionsForFetchCacheKey(options: RequestInit, bodyIdentity: unknown)
       continue;
     }
 
-    return { cacheable: false, identity: undefined };
+    return null;
   }
 
-  if (!Object.prototype.hasOwnProperty.call(options, 'body') && bodyIdentity !== undefined) {
+  if (bodyIdentity !== undefined && identity.body === undefined) {
     identity.body = bodyIdentity;
   }
 
-  return { cacheable: true, identity };
-}
-
-function getFetchCacheKey(
-  url: RequestInfo,
-  options: RequestInit,
-  method: string,
-  format: 'json' | 'text',
-  repeatIndex?: number,
-) {
-  const bodyForCacheKey = getBodyForFetchCacheKey(
-    options.body ?? (url instanceof Request ? url.body : undefined),
-  );
-  if (!bodyForCacheKey.cacheable) {
-    return null;
-  }
-
-  const optionsForCacheKey = getOptionsForFetchCacheKey(options, bodyForCacheKey.identity);
-  if (!optionsForCacheKey.cacheable) {
-    return null;
-  }
-
-  const repeatSuffix = shouldApplyRepeatCacheSuffix(repeatIndex) ? `:repeat${repeatIndex}` : '';
   return getScopedCacheKey(
     `fetch:v3:${hashFetchCacheKey({
       format,
       headers: getHeadersForCacheKey(url, options),
       method,
-      options: optionsForCacheKey.identity,
+      options: identity,
       url: getUrlForFetchCacheKey(url),
     })}${repeatSuffix}`,
   );
@@ -767,7 +742,7 @@ async function fetchAndReadBody(
   logEnabled: boolean,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
 ): Promise<{ respText: string; resp: Response; receivedAt: number; fetchLatencyMs: number }> {
-  const retryBudget = Math.max(0, maxRetries ?? getFetchRetryContextMaxRetries() ?? 2);
+  const retryBudget = Math.max(0, getFetchRetryContextMaxRetries(maxRetries) ?? 2);
   const body = options.body ?? (url instanceof Request ? url.body : null);
   const singleUseBody = body !== null && typeof body === 'object' && Symbol.asyncIterator in body;
   const maxBodyRetries = isIdempotent && !singleUseBody ? Math.min(2, retryBudget) : 0;
@@ -812,7 +787,7 @@ async function fetchAndReadBody(
       // credential-bearing userinfo / query params are not leaked into logs.
       throw new FetchResponseError(
         resp,
-        `Error reading response body from ${sanitizeUrlForLogging(getRequestUrlString(url))}: ${
+        `Error reading response body from ${getRequestUrlForLog(url)}: ${
           (err as Error).message
         }. HTTP ${resp.status} ${resp.statusText}`,
         err,
@@ -833,7 +808,7 @@ function parseFetchResponse(
   try {
     return format === 'json' ? JSON.parse(responseText) : responseText;
   } catch (err) {
-    const message = `Error parsing response from ${sanitizeUrlForLogging(getRequestUrlString(url))}:`;
+    const message = `Error parsing response from ${getRequestUrlForLog(url)}:`;
     if (sanitizeResponse) {
       // Malformed JSON cannot pass through the sanitizer. Body text, parser excerpts,
       // and statusText can all contain escaped credentials, so omit them entirely.
@@ -897,7 +872,7 @@ async function prepareFetchResponse(
   if (responseError) {
     if (logEnabled) {
       logger.debug(
-        `Not caching ${sanitizeUrlForLogging(getRequestUrlString(url))} because it contains an 'error' key: ${sanitizeResponse ? serializedResponse : responseError}`,
+        `Not caching ${getRequestUrlForLog(url)} because it contains an 'error' key: ${sanitizeResponse ? serializedResponse : responseError}`,
       );
     }
     return { receivedAt, response: serializedResponse, cacheable: false };
@@ -905,7 +880,7 @@ async function prepareFetchResponse(
 
   if (logEnabled) {
     logger.debug(
-      `Storing ${sanitizeUrlForLogging(getRequestUrlString(url))} response in cache with latencyMs=${fetchLatencyMs}: ${serializedResponse}`,
+      `Storing ${getRequestUrlForLog(url)} response in cache with latencyMs=${fetchLatencyMs}: ${serializedResponse}`,
     );
   }
   return { receivedAt, response: serializedResponse, cacheable: true };
@@ -948,7 +923,21 @@ async function prepareFetchResponse(
  * @see withCacheNamespace for cache isolation
  * @see enableCache / disableCache for cache control
  */
-export async function fetchWithCache<T = unknown>(
+export function fetchWithCache<T = unknown>(
+  ...args: Parameters<typeof fetchWithCacheInternal<T>>
+): Promise<FetchWithCacheResult<T>> {
+  const options = args[4];
+  // Scope the credential name around cache reads, retries and response handling.
+  // Keep it out of the wire options and preserve the original URL in the cache key.
+  if (typeof options === 'object' && options?.sensitiveQueryKey !== undefined) {
+    return withSensitiveQueryKey(options.sensitiveQueryKey, () =>
+      fetchWithCacheInternal<T>(...args),
+    );
+  }
+  return fetchWithCacheInternal<T>(...args);
+}
+
+async function fetchWithCacheInternal<T>(
   url: RequestInfo,
   options: FetchOptions = {},
   timeout: number | `${number}` = getRequestTimeoutMs(),
@@ -993,15 +982,15 @@ export async function fetchWithCache<T = unknown>(
     );
   }
   const repeatSuffix = shouldApplyRepeatCacheSuffix(repeatIndex) ? `:repeat${repeatIndex}` : '';
-  // Caller-provided keys must not reuse responses accepted without Cloud redirect protection.
-  const providedKeyPrefix = fetchOptions.restrictCloudAuthRedirects
-    ? 'fetch:cloud-auth:v3'
+  // Caller-provided keys must not reuse responses accepted without the same redirect protection.
+  const providedKeyPrefix = fetchOptions.restrictAuthRedirects
+    ? `fetch:${fetchOptions.restrictAuthRedirects}-auth:v3`
     : 'fetch:v3';
   const cacheKey =
     cacheEnabled && !bust
       ? providedCacheKey
         ? getScopedCacheKey(`${providedKeyPrefix}:${providedCacheKey}${repeatSuffix}`)
-        : getFetchCacheKey(url, fetchOptions, method, format, repeatIndex)
+        : getFetchCacheKey(url, fetchOptions, method, format, repeatSuffix)
       : null;
 
   let notifyRateLimitBackoff: typeof onRateLimitBackoff;
@@ -1083,9 +1072,7 @@ export async function fetchWithCache<T = unknown>(
             result.latencyMs,
           )
         : cachedResponse;
-      logger.debug(
-        `Returning cached response for ${sanitizeUrlForLogging(getRequestUrlString(url))}: ${loggedResponse}`,
-      );
+      logger.debug(`Returning cached response for ${getRequestUrlForLog(url)}: ${loggedResponse}`);
     }
     return result;
   }
