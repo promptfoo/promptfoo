@@ -1,24 +1,29 @@
 ---
 title: Morse
 sidebar_label: Morse
-description: Evaluate open-weight models on Morse's private OpenAI-compatible API in promptfoo, setting a privacy tier per request through the built-in OpenAI provider.
+description: Compare open-weight models on Morse in Promptfoo. Use the OpenAI-compatible endpoint and a shared configuration to request a privacy floor for both models.
 sidebar_position: 42
 ---
 
 # Morse
 
-[Morse](https://trymorse.ai/inference?src=gh-promptfoo) is a private, OpenAI-compatible inference API for 80+ open-weight models. Each request runs at a privacy tier you choose per request or per API key (Private, TEE or E2EE), and a request no endpoint can meet is refused rather than sent to a lower tier. Its enclave is open source and attestable ([morse-enclave](https://github.com/trymorse/morse-enclave)). Use promptfoo's [OpenAI provider](/docs/providers/openai/) with Morse's endpoint and key.
+Use the [OpenAI provider](/docs/providers/openai/) to compare models on [Morse](https://trymorse.ai/inference). The [inference API](https://trymorse.ai/inference/docs/privacy-tiers) supports Anonymous, Private and TEE tiers. End-to-end encryption is available only in the Morse app.
 
-Morse documents its data handling in its [privacy policy](https://trymorse.ai/privacy-policy?src=gh-promptfoo).
+Review the [privacy policy](https://trymorse.ai/privacy-policy) before sending data. The example requests at least the Private tier. If no route satisfies the floor, the API can return `400 privacy_floor_unmet`. This setting governs routing at Morse. It does not change how Promptfoo stores results locally.
 
 ## Setup
 
-Create a key in the [Morse console](https://console.trymorse.ai) and set `MORSE_API_KEY` in your shell, or load it from a file with `--env-file`.
+Create a key in the [Morse console](https://console.trymorse.ai) and set `MORSE_API_KEY`. Choose model IDs from the [catalog](https://trymorse.ai/inference/models) or `GET https://inference.trymorse.ai/v1/models`.
 
-```yaml
+## Comparing models
+
+```yaml title="promptfooconfig.yaml"
+prompts:
+  - 'What is the capital of France? Answer with just the city name.'
+
 providers:
   - id: openai:chat:z-ai/glm-5.3-flash
-    config:
+    config: &morse
       apiBaseUrl: https://inference.trymorse.ai/v1
       apiKeyEnvar: MORSE_API_KEY
       headers:
@@ -26,30 +31,16 @@ providers:
       omitDefaults: true
       max_tokens: 4096
       showThinking: false
-```
-
-`apiBaseUrl` overrides OpenAI endpoint environment variables, `apiKeyEnvar` reads the key from `MORSE_API_KEY`, and the empty `OpenAI-Organization` header clears any inherited `OPENAI_ORGANIZATION` value.
-
-## Configuration
-
-- Model IDs are `lab/model`. List them with `GET https://inference.trymorse.ai/v1/models` (with your key) or on the [models page](https://trymorse.ai/inference/models?src=gh-promptfoo), which also has prices.
-- `omitDefaults: true` lets each model's own defaults apply; set `temperature` or `max_tokens` in `config` when you want them.
-- Reasoning models return their reasoning in `reasoning_content`; `showThinking: false` keeps it out of the answer your assertions see.
-- Set a privacy floor per API key in the console, or per request as described in the [Morse API docs](https://trymorse.ai/inference/docs?src=gh-promptfoo).
-
-## Comparing models
-
-```yaml
-providers:
-  - id: openai:chat:z-ai/glm-5.3-flash
-    label: glm-5.3-flash
-    config: &morse
-      apiBaseUrl: https://inference.trymorse.ai/v1
-      apiKeyEnvar: MORSE_API_KEY
-      headers:
-        OpenAI-Organization: ''
-      omitDefaults: true
+      passthrough:
+        provider:
+          min_privacy: private
   - id: openai:chat:deepseek/deepseek-v4.1-flash
-    label: deepseek-v4.1-flash
     config: *morse
+
+tests:
+  - assert:
+      - type: equals
+        value: Paris
 ```
+
+Run `npx promptfoo@latest eval`. Both models share the same privacy floor, dedicated key and empty organization header. The assertion checks the answer without separate reasoning fields.
