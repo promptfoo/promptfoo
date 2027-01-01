@@ -36,7 +36,6 @@ import {
   getTokenUsageTotal,
 } from '@app/utils/tokenUsage';
 import { convertResultsToTable } from '@promptfoo/presentation/evalResults';
-import { getTableCellText } from '@promptfoo/presentation/evalTableCells';
 import { getAgentOutcomeCase, isAgentOutcomePlugin } from '@promptfoo/redteam/constants';
 import {
   type EvaluateResult,
@@ -119,9 +118,10 @@ function groupReportResults(evalData: ResultsFile | null, selectedPromptIndex: n
 
     const passed = reportRowPassed(result);
     const byPlugin = passed ? passesByPlugin : failuresByPlugin;
+    const output = result.response?.output ?? '';
     (byPlugin[pluginId] ??= []).push({
       prompt: getReportPrompt(result, injectVar, passed),
-      output: getTableCellText({ response: result.response, testCase: result.testCase }),
+      output: typeof output === 'object' ? JSON.stringify(output) : String(output),
       gradingResult: result.gradingResult || undefined,
       result,
     });
