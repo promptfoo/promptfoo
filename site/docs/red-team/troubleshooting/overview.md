@@ -10,22 +10,16 @@ Common issues encountered when red teaming LLM applications with promptfoo.
 
 ## Quick Diagnostics
 
-Run these commands to diagnose common red team issues:
+Use a trusted configuration. Loading providers can open connections, and `validate target` sends test requests to your targets. For HTTP targets, remote analysis can send configuration and response data to the configured Promptfoo API host. To disable that analysis, check that your config does not override the setting below.
 
 ```bash
-# Check the configuration (loading providers can open connections)
 npx promptfoo@latest validate -c promptfooconfig.yaml
-
-# Send test requests to the configured targets with remote analysis disabled
 PROMPTFOO_DISABLE_REMOTE_GENERATION=true npx promptfoo@latest validate target -c promptfooconfig.yaml
-
-# Check the current shell without printing the key (does not load .env)
-test -n "${OPENAI_API_KEY:-}" && echo 'OPENAI_API_KEY is set in this shell' || echo 'OPENAI_API_KEY is not set in this shell'
 ```
 
-By default, HTTP target validation sends the provider configuration, response headers, raw and parsed responses, and any error to the configured Promptfoo API host for analysis. The second command disables that analysis. For HTTP targets with session testing enabled, a successful connection can still show `session: failed` and exit with status 1. Without remote analysis, you need to inspect the session responses yourself. The CLI does not populate custom input variables for this diagnostic, so a multi-input target may require a test case with representative values to verify connectivity.
+With remote analysis disabled, an HTTP session check can report `session: failed` and exit 1 even when the connection succeeds. Inspect your test target's logs to verify session behavior. For targets with multiple inputs, run a test case with representative values because the diagnostic does not populate custom variables.
 
-Promptfoo can also load credentials from `.env` or `--env-file`; the shell check does not inspect those files. Replace `OPENAI_API_KEY` with the variable your provider uses.
+To check whether a key is set in Bash without printing its value, run `test -n "${OPENAI_API_KEY:+set}" && echo set || echo unset`. Substitute your provider's variable. This checks only the current shell, which may differ from credentials loaded through `.env` or `--env-file`.
 
 ## Common Issues Table
 
