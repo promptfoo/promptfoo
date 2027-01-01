@@ -410,10 +410,22 @@ it('dispatches the next request after the retry delay on the thrown error', asyn
 it('uses a retry’s explicit incurred cost and excludes a cached terminal response', () => {
   const options = createProviderRateLimitOptions();
 
-  const result = options.finalizeResult?.({ output: 'Recovered', cost: 0.02, cached: true }, [
-    { error: 'temporary failure', cost: 0.01, incurredCost: 0.004 },
-  ]);
+  const result = options.finalizeResult?.(
+    {
+      output: 'Recovered',
+      cost: 0.02,
+      cached: true,
+      tokenUsage: { total: 2, cached: 2, incurredTokenUsage: { total: 0 } },
+    },
+    [{ error: 'temporary failure', cost: 0.01, incurredCost: 0.004, tokenUsage: { total: 5 } }],
+  );
 
+  expect(result?.cached).toBe(false);
+  expect(result?.tokenUsage).toMatchObject({
+    total: 7,
+    cached: 2,
+    incurredTokenUsage: { total: 5 },
+  });
   expect(result?.cost).toBeCloseTo(0.03);
   expect(result?.incurredCost).toBeCloseTo(0.004);
 });

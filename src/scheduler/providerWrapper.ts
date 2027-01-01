@@ -150,13 +150,26 @@ export function createProviderRateLimitOptions(
       }
       const tokenUsage: Partial<TokenUsage> = {};
       const costs = new ProviderCosts();
-      for (const response of [...retryResults, result]) {
+      const attempts = [...retryResults, result];
+      if (attempts.some((attempt) => attempt.tokenUsage?.incurredTokenUsage)) {
+        tokenUsage.incurredTokenUsage = {};
+      }
+      for (const response of attempts) {
         accumulateRetryTokenUsage(tokenUsage, response);
+        if (tokenUsage.incurredTokenUsage && !response.cached) {
+          accumulateRetryTokenUsage(tokenUsage.incurredTokenUsage, {
+            tokenUsage: response.tokenUsage?.incurredTokenUsage ?? response.tokenUsage,
+          });
+        }
         costs.add(response);
       }
       const combined = costs.apply({ ...result, tokenUsage });
+      // A cached final attempt does not turn earlier live requests into replays.
+      if (combined.cached && retryResults.some((attempt) => !attempt.cached)) {
+        combined.cached = false;
+      }
       // Ordinary uncached providers omit the redundant incurred-cost field.
-      if (!result.cached && combined.incurredCost === combined.cost) {
+      if (!combined.cached && combined.incurredCost === combined.cost) {
         delete combined.incurredCost;
       }
       return combined;
