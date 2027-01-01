@@ -7,6 +7,7 @@
  */
 import { fileURLToPath } from 'node:url';
 
+import { requestsComparisonJson } from './cliOutput';
 import { requestsStructuredCodeScanOutput } from './codeScan/util/structuredOutputDetect';
 import { onlineCaptureArgs } from './commands/online/captureArgs';
 
@@ -15,6 +16,8 @@ if (requestsStructuredCodeScanOutput(process.argv.slice(2))) {
   // emits (error-level survives LOG_LEVEL=error) to stderr, so it cannot corrupt
   // the SARIF/JSON payload on stdout.
   Object.assign(process.env, { LOG_LEVEL: 'error', PROMPTFOO_LOG_TO_STDERR: 'true' });
+} else if (requestsComparisonJson(process.argv.slice(2))) {
+  Object.assign(process.env, { PROMPTFOO_LOG_TO_STDERR: 'true' });
 }
 
 // Hook capture must not load project configuration, dotenv, telemetry or the database.
