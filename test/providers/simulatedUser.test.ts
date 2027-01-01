@@ -395,3 +395,22 @@ it('skips user generation when the target ends the seeded conversation', async (
     tokenUsage: { total: 13, numRequests: 1 },
   });
 });
+
+it('renders the assistant prompt, instructions and seeded history with the caller’s filters', async () => {
+  context.filters = { shout: (value: string) => value.toUpperCase() };
+  context.prompt.raw = 'Help {{name | shout}}';
+  context.vars.initialMessages = [
+    { role: '{{ "user" | shout | lower }}', content: 'Hi {{name | shout}}' },
+  ];
+  const result = await run({ instructions: 'Ask {{name | shout}}' });
+  expect(result.error).toBeUndefined();
+  expect(sent()[0]).toContainEqual(system('Help ADA'));
+  expect(sent()[0]).toContainEqual(user('Hi ADA'));
+  expect(generated[0].instructions).toBe('Ask ADA');
+});
+
+it('skips null history entries and keeps filtered fields on valid entries', async () => {
+  context.filters = { shout: (value: string) => value.toUpperCase() };
+  await run({ initialMessages: JSON.stringify([null, user('Hello {{name | shout}}')]) });
+  expect(sent()[0]).toEqual([systemPrompt, user('Hello ADA')]);
+});
