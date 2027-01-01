@@ -20,8 +20,7 @@ export function matchResultSearch(
 
   // Only search the serialized field directly when JSON leaves the text unchanged.
   if (JSON.stringify(query) === `"${query}"`) {
-    // JSON already excluded backslashes. Escape only the two LIKE wildcards.
-    const pattern = `%${query.replace(/[%_]/g, '\\$&')}%`;
+    const pattern = `%${query.replace(/[\\%_]/g, '\\$&')}%`;
     return Buffer.byteLength(pattern) <= SQLITE_MAX_LIKE_PATTERN_BYTES
       ? sql`${field} LIKE ${pattern} ESCAPE '\\'`
       : contains(field);
