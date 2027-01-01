@@ -46,7 +46,8 @@ export function isShareableContent(text: string): boolean {
     // defaults. Only ignore standalone type declarations with no value.
     const declarations =
       /^[ \t]*(?:export interface \w+ \{|\[\w+: string\]: unknown;|\w+\??: (?:string;|z\.string\(\),))[ \t]*$/gm;
-    for (const [name] of withoutSeparators.replace(declarations, '').matchAll(/[\w-]+/g)) {
+    const names = withoutSeparators.replace(declarations, '').match(/[\w-]+/g);
+    for (const name of new Set(names)) {
       if (isSecretEnvVarName(name.replaceAll('-', '_'))) {
         return false;
       }
