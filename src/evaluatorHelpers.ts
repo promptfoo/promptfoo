@@ -304,6 +304,7 @@ type SourceScope = {
   references: Map<string, Set<string>>;
   registers: ReadonlySet<string>;
   unusedInputs: boolean;
+  hasNestedInput: boolean;
 };
 
 const variableSources = new AsyncLocalStorage<SourceScope>();
@@ -314,8 +315,9 @@ function isReference(value: string): boolean {
 
 // A generated row can be unwrapped, copied or serialized by a hook. As
 // with imported data, keep the enclosing variable literal in that case.
-// An empty set represents ordinary input without any file or template.
-function variableReferences(value: VarValue): Set<string> | undefined {
+// A conversation next to a configured file excludes only its own branch.
+function scanVariable(value: VarValue) {
+  let hasNestedInput = false;
   const references = new Set<string>();
   const pending = [value];
   const seen = new WeakSet<object>();
@@ -323,8 +325,12 @@ function variableReferences(value: VarValue): Set<string> | undefined {
     const entry = pending.pop();
     if (typeof entry === 'string' && isReference(entry)) {
       references.add(entry);
-    } else if (isPlainContainer(entry) && !seen.has(entry) && !isRuntimeVarTagged(entry)) {
+    } else if (isPlainContainer(entry) && !seen.has(entry)) {
       seen.add(entry);
+      if (isRuntimeVarTagged(entry)) {
+        hasNestedInput = true;
+        continue;
+      }
       if (
         ('inputVars' in entry && getLiteralVarNames(entry, 'inputVars')?.length) ||
         ('vars' in entry &&
@@ -333,13 +339,15 @@ function variableReferences(value: VarValue): Set<string> | undefined {
         return undefined;
       }
       for (const [key, child] of Object.entries(entry)) {
-        if (key !== '_conversation' && !isSettled(entry, key, child)) {
+        if (key === '_conversation' || isSettled(entry, key, child)) {
+          hasNestedInput = true;
+        } else {
           pending.push(child);
         }
       }
     }
   }
-  return references;
+  return { references, hasNestedInput };
 }
 
 type VariableCase = Pick<TestCase, 'vars' | 'metadata'>;
@@ -443,15 +451,19 @@ export function opaqueRegisterKeys(
 function sourceScope(test: VariableCase, registerNames: string[] = []): SourceScope {
   const registers = new Set([...registerNames, ...(getLiteralVarNames(test) ?? [])]);
   const references = new Map<string, Set<string>>();
+  let hasNestedInput = false;
   for (const [key, value] of Object.entries(test.vars ?? {})) {
     if (registers.has(key) || isRuntimeVar(key) || isRuntimeVarTagged(value)) {
       continue;
     }
-    const refs = variableReferences(value);
-    if (!refs) {
+    const scan = scanVariable(value);
+    if (!scan) {
       registers.add(key);
-    } else if (refs.size) {
-      references.set(key, refs);
+      continue;
+    }
+    hasNestedInput ||= scan.hasNestedInput;
+    if (scan.references.size) {
+      references.set(key, scan.references);
     }
   }
   const origin = test.metadata?.__promptfoo;
@@ -466,15 +478,13 @@ function sourceScope(test: VariableCase, registerNames: string[] = []): SourceSc
         return true;
       }
       const value = test.vars?.[key];
-      return (
-        isRuntimeVar(key) &&
-        value !== null &&
-        typeof value === 'object' &&
-        !isRuntimeVarTagged(value) &&
-        variableReferences(value)?.size === 0
-      );
+      if (!isPlainContainer(value) || isRuntimeVarTagged(value)) {
+        return false;
+      }
+      const scan = scanVariable(value);
+      return !scan || (isRuntimeVar(key) && scan.references.size === 0);
     });
-  return { references, registers, unusedInputs };
+  return { references, registers, unusedInputs, hasNestedInput };
 }
 
 // Prompt functions may use a configured template or dynamic config alongside
@@ -535,9 +545,10 @@ function hookCases(context: BeforeHookContext): VariableCase[] {
 function captureHookSources(input: BeforeHookContext) {
   const rows = hookCases(input);
   const hadExternalTest = input.test && isExternalRow(input.test);
-  const guarded = hadExternalTest || rows.some((row) => getLiteralVarNames(row)?.length);
-  const scopes = guarded ? rows.map((row) => sourceScope(row)) : undefined;
-  const marker = scopes && input.suite ? `__promptfoo_source_${crypto.randomUUID()}` : undefined;
+  const scopes = rows.map((row) => sourceScope(row));
+  const guarded =
+    hadExternalTest || scopes.some((scope) => scope.registers.size || scope.hasNestedInput);
+  const marker = guarded && input.suite ? `__promptfoo_source_${crypto.randomUUID()}` : undefined;
   if (marker) {
     rows.forEach((row, index) => Reflect.set(row, marker, index));
   }
@@ -550,7 +561,7 @@ function captureHookSources(input: BeforeHookContext) {
       // An existing external beforeEach row already includes trusted defaults.
       // New external rows need classification even if the input was all local.
       const classify = () => preserveLiteralVars(row, !hadExternalTest && isExternalRow(row));
-      if (scopes) {
+      if (guarded) {
         const scope = Number.isInteger(index) ? scopes[index] : undefined;
         variableSources.run(scope ?? sourceScope({}), classify);
       } else {
@@ -611,7 +622,7 @@ function isRuntimeSource(key: string, value: VarValue): boolean {
       !scope.references.get(key)?.has(value)
     );
   }
-  const refs = variableReferences(value);
+  const refs = scanVariable(value)?.references;
   if (!refs) {
     return true;
   }
@@ -1183,7 +1194,8 @@ export async function renderPrompt(
 
   // Scripts and prompt functions can see the entire row. Check it before
   // loading adds ordinary evaluation bookkeeping keys to the skip set.
-  const hasOpaqueInputs = skipped.size > 0 || opaqueRuntimeKeys(vars).length > 0;
+  const hasOpaqueInputs =
+    scope?.hasNestedInput || skipped.size > 0 || opaqueRuntimeKeys(vars).length > 0;
   await loadVariableSources(vars, basePrompt, provider, skipped, hasOpaqueInputs);
 
   // Apply prompt functions
