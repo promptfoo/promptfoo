@@ -31,7 +31,11 @@ function isolateSignalFile() {
   });
 }
 
-const api = setupTestServer(createApp, runDbMigrations);
+let app: ReturnType<typeof createApp>;
+const api = setupTestServer(() => {
+  app = createApp();
+  return app;
+}, runDbMigrations);
 const endpoint = (record: Eval) => '/api/eval/' + record.id;
 
 async function rejectWrites(table: 'evals' | 'eval_results', condition = '1') {
@@ -402,6 +406,93 @@ describe('oversized tables', () => {
     const path = await limitTableBy(1000);
     const { body } = await api.get(path).expect(413);
     expect(body.error).toMatch(/try reducing the page size/i);
+  });
+});
+
+describe('JSON table exports', () => {
+  function setJsonOption(setting: string, value: unknown) {
+    const previous = app.get(setting);
+    app.set(setting, value);
+    onTestFinished(() => {
+      app.set(setting, previous);
+    });
+  }
+
+  async function exportRecord(...prompts: string[]) {
+    const record = await EvalFactory.createEmpty();
+    for (const [testIdx, raw] of prompts.entries()) {
+      await record.addResult(createEvaluateResult({ testIdx, prompt: { raw, label: 'template' } }));
+    }
+    return record;
+  }
+
+  const download = (record: Eval) => api.get(endpoint(record) + '/table?format=json');
+
+  it('downloads both rows with their full prompts', async () => {
+    const prompts = ['first prompt', 'second prompt'];
+    const record = await exportRecord(...prompts);
+    const { body } = await download(record)
+      .expect(200)
+      .expect('Content-Disposition', 'attachment; filename="' + record.id + '.json"')
+      .expect('Cache-Control', 'no-cache, no-store, must-revalidate');
+    expect(Object.keys(body).sort()).toEqual(['body', 'head']);
+    expect(
+      body.body.map((row: { outputs: { prompt: string }[] }) => row.outputs[0].prompt),
+    ).toEqual(prompts);
+  });
+
+  it('honors the Express JSON replacer', async () => {
+    const record = await exportRecord('omitted by replacer');
+    setJsonOption('json replacer', (key: string, value: unknown) =>
+      key === 'prompt' ? undefined : value,
+    );
+    const { body, text } = await download(record).expect(200);
+    expect(body.body).toHaveLength(1);
+    expect(body.body[0].outputs[0]).not.toHaveProperty('prompt');
+    expect(text).not.toContain('omitted by replacer');
+  });
+
+  it('honors Express JSON indentation', async () => {
+    const record = await exportRecord('example');
+    setJsonOption('json spaces', 4);
+    const { body, text } = await download(record).expect(200);
+    expect(text).toBe(JSON.stringify(body, null, 4));
+    expect(text).toContain('\n    "head": {');
+  });
+
+  it('honors Express JSON escaping without changing the prompt', async () => {
+    const record = await exportRecord('<example>&');
+    setJsonOption('json escape', true);
+    const { body, text } = await download(record).expect(200);
+    expect(body.body[0].outputs[0].prompt).toBe('<example>&');
+    expect(text).toContain('\\u003cexample\\u003e\\u0026');
+    expect(text).not.toContain('<example>&');
+  });
+
+  it.each([
+    { error: new RangeError('Invalid string length'), status: 413 },
+    { error: new RangeError('Cannot create a string longer than the runtime limit'), status: 413 },
+    { error: new RangeError('ERR_STRING_TOO_LONG'), status: 413 },
+    { error: new RangeError('Maximum call stack size exceeded'), status: 413 },
+    { error: new RangeError('Unrelated serialization failure'), status: 500 },
+    { error: new Error('Invalid string length'), status: 500 },
+  ])('returns $status without download headers for $error', async ({ error, status }) => {
+    const record = await exportRecord('example');
+    // Fail only the export, not the error response, without allocating a huge string.
+    setJsonOption('json replacer', (key: string, value: unknown) => {
+      if (key === 'head') {
+        throw error;
+      }
+      return value;
+    });
+    const { headers, body } = await download(record).expect(status).expect('Content-Type', /json/);
+    expect(body).toEqual({
+      error:
+        status === 413 ? 'Eval JSON export is too large to serialize.' : 'Internal Server Error',
+    });
+    for (const header of ['content-disposition', 'cache-control', 'pragma', 'expires']) {
+      expect(headers[header]).toBeUndefined();
+    }
   });
 });
 
