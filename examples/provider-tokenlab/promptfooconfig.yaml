@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Compare two TokenLab request formats
+
+prompts:
+  - |-
+    Classify the gateway task as latency or discovery.
+    Reply with exactly one lowercase word.
+    Task: {{task}}
+
+providers:
+  - id: openai:chat:gpt-5.4-mini
+    label: tokenlab-chat-gpt-5.4-mini
+    config: &tokenlab
+      apiBaseUrl: https://api.tokenlab.sh/v1
+      apiKeyEnvar: TOKENLAB_API_KEY
+      headers:
+        OpenAI-Organization: ''
+      omitDefaults: true
+      showThinking: false
+  - id: openai:responses:gpt-5.5
+    label: tokenlab-responses-gpt-5.5
+    config: *tokenlab
+
+tests:
+  - vars:
+      task: Measure the time to the first response token.
+    assert:
+      - type: equals
+        value: latency
+  - vars:
+      task: List all available models.
+    assert:
+      - type: equals
+        value: discovery
