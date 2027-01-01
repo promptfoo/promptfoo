@@ -17,11 +17,17 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CLI_PATH, ROOT_DIR, runCli } from './runCli';
+import { describe, expect, it } from 'vitest';
+import {
+  CONFIGS_DIR,
+  FIXTURES_DIR,
+  ROOT_DIR,
+  runCli,
+  runEvalFixture,
+  setupOutputDir,
+} from './runCli';
 
-const FIXTURES_DIR = path.resolve(__dirname, 'fixtures');
-const OUTPUT_DIR = path.resolve(__dirname, '.temp-output-regression');
+const OUTPUT_DIR = setupOutputDir();
 
 /**
  * Check if Go is available on the system
@@ -48,45 +54,14 @@ function isRubyAvailable(): boolean {
 }
 
 describe('0.120.x Regression Tests', () => {
-  beforeAll(() => {
-    // Verify the built binary exists
-    if (!fs.existsSync(CLI_PATH)) {
-      throw new Error(`Built CLI not found at ${CLI_PATH}. Run 'npm run build' first.`);
-    }
-
-    // Create output directory for test artifacts
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  });
-
-  afterAll(() => {
-    // Clean up output directory
-    if (fs.existsSync(OUTPUT_DIR)) {
-      fs.rmSync(OUTPUT_DIR, { recursive: true, force: true });
-    }
-  });
-
   describe('10.1 ESM Module Loading', () => {
     describe('10.1.1 CJS module.exports Provider', () => {
       it('loads .js provider with module.exports syntax', () => {
         // Bug #6501: .js files with CJS syntax failed to load in 0.120.0
-        const configPath = path.join(FIXTURES_DIR, 'configs/cjs-module-exports.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'cjs-module-exports-output.json');
-
-        const { exitCode, stderr } = runCli([
-          'eval',
-          '-c',
-          configPath,
-          '-o',
-          outputPath,
-          '--no-cache',
-        ]);
-
-        expect(exitCode).toBe(0);
-        expect(stderr).not.toContain('Cannot find module');
-        expect(stderr).not.toContain('is not a constructor');
-
-        const content = fs.readFileSync(outputPath, 'utf-8');
-        const parsed = JSON.parse(content);
+        const parsed = runEvalFixture('cjs-module-exports.yaml', outputPath, {
+          rejectStderr: ['Cannot find module', 'is not a constructor'],
+        });
 
         expect(parsed.results.results[0].success).toBe(true);
         expect(parsed.results.results[0].response.output).toContain('CJS Echo:');
@@ -96,24 +71,10 @@ describe('0.120.x Regression Tests', () => {
     describe('10.1.2 CJS Provider with require()', () => {
       it('allows require() calls in provider code', () => {
         // Bug #6468: require() resolution was broken in 0.120.0
-        const configPath = path.join(FIXTURES_DIR, 'configs/cjs-with-require.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'cjs-with-require-output.json');
-
-        const { exitCode, stderr } = runCli([
-          'eval',
-          '-c',
-          configPath,
-          '-o',
-          outputPath,
-          '--no-cache',
-        ]);
-
-        expect(exitCode).toBe(0);
-        expect(stderr).not.toContain('require is not defined');
-        expect(stderr).not.toContain('Cannot find module');
-
-        const content = fs.readFileSync(outputPath, 'utf-8');
-        const parsed = JSON.parse(content);
+        const parsed = runEvalFixture('cjs-with-require.yaml', outputPath, {
+          rejectStderr: ['require is not defined', 'Cannot find module'],
+        });
 
         expect(parsed.results.results[0].success).toBe(true);
         expect(parsed.results.results[0].response.output).toContain('Require Test:');
@@ -124,23 +85,10 @@ describe('0.120.x Regression Tests', () => {
     describe('10.1.3 Inline JS with process Access', () => {
       it('provides process object in inline JavaScript assertions', () => {
         // Bug #6606: process.mainModule.require broke in 0.120.0
-        const configPath = path.join(FIXTURES_DIR, 'configs/inline-js-process.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'inline-js-process-output.json');
-
-        const { exitCode, stderr } = runCli([
-          'eval',
-          '-c',
-          configPath,
-          '-o',
-          outputPath,
-          '--no-cache',
-        ]);
-
-        expect(exitCode).toBe(0);
-        expect(stderr).not.toContain('process is not defined');
-
-        const content = fs.readFileSync(outputPath, 'utf-8');
-        const parsed = JSON.parse(content);
+        const parsed = runEvalFixture('inline-js-process.yaml', outputPath, {
+          rejectStderr: ['process is not defined'],
+        });
 
         expect(parsed.results.results[0].success).toBe(true);
       });
@@ -198,15 +146,8 @@ describe('0.120.x Regression Tests', () => {
     describe('10.3.2 maxConcurrency from Config File', () => {
       it('respects maxConcurrency setting in config.yaml', () => {
         // Bug #6526: maxConcurrency from config file was ignored in 0.120.0
-        const configPath = path.join(FIXTURES_DIR, 'configs/max-concurrency-config.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'max-concurrency-output.json');
-
-        const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-        expect(exitCode).toBe(0);
-
-        const content = fs.readFileSync(outputPath, 'utf-8');
-        const parsed = JSON.parse(content);
+        const parsed = runEvalFixture('max-concurrency-config.yaml', outputPath);
 
         // All 3 tests should complete successfully
         expect(parsed.results.results.length).toBe(3);
@@ -222,7 +163,7 @@ describe('0.120.x Regression Tests', () => {
     describe('10.5.1 Go Provider', () => {
       it.skipIf(!isGoAvailable())('loads and executes Go provider', () => {
         // Bug #6506: Go provider wrapper failed in 0.120.0
-        const configPath = path.join(FIXTURES_DIR, 'configs/go-provider.yaml');
+        const configPath = path.join(CONFIGS_DIR, 'go-provider.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'go-provider-output.json');
 
         const { exitCode, stderr } = runCli(
@@ -244,23 +185,10 @@ describe('0.120.x Regression Tests', () => {
     describe('10.5.2 Ruby Provider', () => {
       it.skipIf(!isRubyAvailable())('loads and executes Ruby provider', () => {
         // Bug #6506: Ruby provider wrapper failed in 0.120.0
-        const configPath = path.join(FIXTURES_DIR, 'configs/ruby-provider.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'ruby-provider-output.json');
-
-        const { exitCode, stderr } = runCli([
-          'eval',
-          '-c',
-          configPath,
-          '-o',
-          outputPath,
-          '--no-cache',
-        ]);
-
-        expect(exitCode).toBe(0);
-        expect(stderr).not.toContain('Error running Ruby');
-
-        const content = fs.readFileSync(outputPath, 'utf-8');
-        const parsed = JSON.parse(content);
+        const parsed = runEvalFixture('ruby-provider.yaml', outputPath, {
+          rejectStderr: ['Error running Ruby'],
+        });
 
         expect(parsed.results.results[0].success).toBe(true);
         expect(parsed.results.results[0].response.output).toContain('Ruby Echo:');
@@ -272,24 +200,10 @@ describe('0.120.x Regression Tests', () => {
     describe('11.2.1 JSON Chat Message Parsing', () => {
       it('correctly parses JSON array chat format prompts', () => {
         // Bug #6568: Incorrect parsing of JSON vs non-JSON chat messages
-        const configPath = path.join(FIXTURES_DIR, 'configs/json-chat-format.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'json-chat-format-output.json');
-
-        const { exitCode, stderr } = runCli([
-          'eval',
-          '-c',
-          configPath,
-          '-o',
-          outputPath,
-          '--no-cache',
-        ]);
-
-        expect(exitCode).toBe(0);
-        expect(stderr).not.toContain('SyntaxError');
-        expect(stderr).not.toContain('Unexpected token');
-
-        const content = fs.readFileSync(outputPath, 'utf-8');
-        const parsed = JSON.parse(content);
+        const parsed = runEvalFixture('json-chat-format.yaml', outputPath, {
+          rejectStderr: ['SyntaxError', 'Unexpected token'],
+        });
 
         expect(parsed.results.results[0].success).toBe(true);
         expect(parsed.results.results[0].response.output).toContain('ChatParseTest');
@@ -301,7 +215,7 @@ describe('0.120.x Regression Tests', () => {
     describe('10.4.1 Eval Completion', () => {
       it('completes eval within reasonable time (no hanging)', () => {
         // Bug #6460: Eval command hung indefinitely in 0.120.0
-        const configPath = path.join(FIXTURES_DIR, 'configs/basic.yaml');
+        const configPath = path.join(CONFIGS_DIR, 'basic.yaml');
         const outputPath = path.join(OUTPUT_DIR, 'eval-completion-output.json');
 
         const startTime = Date.now();
@@ -320,7 +234,7 @@ describe('0.120.x Regression Tests', () => {
     describe('10.4.3 Multiple Evals Without Logger Errors', () => {
       it('runs multiple evals in sequence without Winston errors', () => {
         // Bug #6511: Winston "write after end" errors during shutdown
-        const configPath = path.join(FIXTURES_DIR, 'configs/basic.yaml');
+        const configPath = path.join(CONFIGS_DIR, 'basic.yaml');
 
         // Run 3 evals in sequence
         for (let i = 0; i < 3; i++) {
