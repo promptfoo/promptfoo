@@ -21,7 +21,7 @@ Export the key in your environment, or pass `--env-file .env` to Promptfoo.
 
 - Python 3.10 or newer
 - A [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support)
-- OpenAI API access for GPT-4o, the model selected by this example
+- OpenAI API access for GPT-6.1 Terra, the model selected by this example
 - An OpenAI API key
 
 Install Python packages:
