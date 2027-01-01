@@ -1,6 +1,7 @@
 import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
+import { hashRateLimitPool } from '../scheduler/rateLimitKey';
 import { extractGenAIResponse, getSpanTestContext, withGenAISpan } from '../tracing/genaiTracer';
 import { normalizeFinishReason } from '../util/finishReason';
 import { maybeLoadToolsFromExternalFile } from '../util/index';
@@ -513,8 +514,8 @@ abstract class OllamaGenerationProvider implements ApiProvider {
     this.config = config || {};
   }
 
-  getRateLimitContext() {
-    return { baseUrl: getOllamaBaseUrl(this.env) };
+  getRateLimitPoolId() {
+    return hashRateLimitPool({ baseUrl: getOllamaBaseUrl(this.env) });
   }
 
   abstract id(): string;

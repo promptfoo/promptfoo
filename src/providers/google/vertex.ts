@@ -4,6 +4,7 @@ import { createHmac } from 'crypto';
 import { getCache, isCacheEnabled } from '../../cache';
 import cliState from '../../cliState';
 import logger from '../../logger';
+import { hashRateLimitPool } from '../../scheduler/rateLimitKey';
 import { extractGenAIResponse, getSpanTestContext, withGenAISpan } from '../../tracing/genaiTracer';
 import { fetchWithProxy } from '../../util/fetch/index';
 import {
@@ -422,12 +423,16 @@ export class VertexChatProvider extends GoogleGenericProvider {
       : `https://${apiHost}`;
   }
 
-  getRateLimitContext() {
+  getRateLimitPoolId() {
     const baseUrl = this.getApiRoot(this.getApiHost());
     if (this.modelName.includes('gemini') && this.isExpressMode()) {
-      return { baseUrl };
+      return hashRateLimitPool({ baseUrl, apiKey: this.getApiKey() });
     }
-    return { baseUrl, region: this.getRegion(), ...getVertexQuotaIdentity(this.config, this.env) };
+    return hashRateLimitPool({
+      baseUrl,
+      region: this.getRegion(),
+      ...getVertexQuotaIdentity(this.config, this.env),
+    });
   }
 
   /**
@@ -1687,12 +1692,12 @@ export class VertexEmbeddingProvider implements ApiEmbeddingProvider {
     return this.config.apiVersion || 'v1';
   }
 
-  getRateLimitContext() {
-    return {
+  getRateLimitPoolId() {
+    return hashRateLimitPool({
       baseUrl: this.getApiHost(),
       region: this.getRegion(),
       ...getVertexQuotaIdentity(this.config, this.env),
-    };
+    });
   }
 
   getApiHost(): string {

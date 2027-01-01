@@ -1,25 +1,28 @@
-import { createHash } from 'crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 
 import type { ApiProvider } from '../types/providers';
 
-/**
- * Generate a rate limit key that identifies a unique rate limit pool.
- * Same provider with different API keys/regions get different keys.
- */
-export function getRateLimitKey(provider: ApiProvider): string {
-  const providerId = provider.id();
+// These keys appear in errors and metrics. Never emit a reusable fingerprint of a credential.
+const poolSecret = randomBytes(32);
 
-  const { apiKey, apiBaseUrl, region, organization } = provider.config ?? {};
-  // Aliases can be ignored or overridden by the provider. Prefer its resolved route.
-  const route = provider.getRateLimitContext?.() ?? { apiBaseUrl, region, organization };
-  const configParts = Object.entries({ ...route, apiKey })
+export function hashRateLimitPool(fields: Record<string, string | undefined>): string | undefined {
+  // Preserve field boundaries even when a URL contains delimiters.
+  const values = Object.entries(fields)
     .filter(([, value]) => typeof value === 'string' && value)
     .sort(([a], [b]) => a.localeCompare(b));
-  if (configParts.length > 0) {
-    // Encode boundaries before hashing so a value containing separators cannot mimic a field.
-    const digest = createHash('sha256').update(JSON.stringify(configParts)).digest('hex');
-    return `${providerId}[${digest.slice(0, 12)}]`;
+  if (values.length > 0) {
+    return createHmac('sha256', poolSecret).update(JSON.stringify(values)).digest('hex').slice(0, 16);
   }
+  return undefined;
+}
 
-  return providerId;
+/** Identify the model and quota pool shared by equivalent provider instances. */
+export function getRateLimitKey(provider: ApiProvider): string {
+  const id = provider.id();
+  const { apiKey, apiBaseUrl, region, organization } = provider.config ?? {};
+  // The effective route can differ from any individual config alias.
+  const pool = provider.getRateLimitPoolId
+    ? provider.getRateLimitPoolId()
+    : hashRateLimitPool({ apiKey, apiBaseUrl, region, organization });
+  return pool ? `${id}[${pool}]` : id;
 }

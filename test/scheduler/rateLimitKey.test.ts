@@ -43,7 +43,6 @@ describe('getRateLimitKey', () => {
   });
 
   const config = {
-    // Both credentials end in 731. With apiKey alone, their pool hashes both start with ab70.
     apiKey: 'key-7731',
     apiBaseUrl: 'https://api.example.com',
     region: 'us-east-1',
@@ -77,6 +76,18 @@ describe('getRateLimitKey', () => {
       expect(pool('a.test', 'https://ignored-a')).not.toBe(pool('b.test', 'https://ignored-a'));
     });
 
+    it('distinguishes scoped and named OpenAI keys without exposing the route', () => {
+      const provider = (key: string, apiKeyEnvar?: string) =>
+        new OpenAiChatCompletionProvider('model', {
+          env: { OPENAI_API_KEY: key, TEAM_API_KEY: 'team-key' },
+          config: { apiHost: 'gateway.test/v1?token=sensitive', apiKeyEnvar },
+        });
+      const team = provider('other', 'TEAM_API_KEY');
+      expect(team.getRateLimitPoolId()).toMatch(/^[a-f0-9]+$/);
+      expect(getRateLimitKey(team)).toBe(getRateLimitKey(provider('team-key')));
+      expect(getRateLimitKey(team)).not.toBe(getRateLimitKey(provider('other')));
+    });
+
     it('uses the scoped Ollama server and normalizes trailing slashes', () => {
       const pool = (url: string) =>
         getRateLimitKey(new OllamaChatProvider('model', { env: { OLLAMA_BASE_URL: url } }));
@@ -102,8 +113,7 @@ describe('getRateLimitKey', () => {
           config: { credentials: JSON.stringify({ project_id: project, private_key: key }) },
         });
       const prod = vertex('one', 'synthetic-a');
-      expect(prod.getRateLimitContext()).toMatchObject({ projectId: 'one' });
-      expect(JSON.stringify(prod.getRateLimitContext())).not.toContain('synthetic-a');
+      expect(prod.getRateLimitPoolId()).not.toContain('synthetic-a');
       expect(getRateLimitKey(prod)).toBe(getRateLimitKey(vertex('one', 'synthetic-b')));
       expect(getRateLimitKey(prod)).not.toBe(getRateLimitKey(vertex('two', 'synthetic-a')));
     });

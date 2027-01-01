@@ -1,4 +1,5 @@
 import { getEnvString } from '../../envars';
+import { hashRateLimitPool } from '../../scheduler/rateLimitKey';
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
 import { isOpenAiGpt5Model, isOpenAiReasoningModel } from './routing';
@@ -142,7 +143,7 @@ export class OpenAiGenericProvider implements ApiProvider {
     };
   }
 
-  getRateLimitContext() {
+  getRateLimitPoolId() {
     const apiUrl = this.getApiUrl();
     const url = URL.parse(apiUrl);
     if (url) {
@@ -152,7 +153,11 @@ export class OpenAiGenericProvider implements ApiProvider {
     const organization = Object.entries(this.getOpenAiRequestHeaders()).find(
       ([name]) => name.toLowerCase() === OPENAI_ORGANIZATION_HEADER.toLowerCase(),
     )?.[1];
-    return { baseUrl: url?.href ?? apiUrl, organization };
+    return hashRateLimitPool({
+      baseUrl: url?.href ?? apiUrl,
+      organization,
+      apiKey: this.getApiKey(),
+    });
   }
 
   getApiUrlDefault(): string {
