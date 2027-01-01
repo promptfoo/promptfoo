@@ -16005,5 +16005,94 @@ describe('calculateGraderCalibration', () => {
       expect(result.componentResults).toHaveLength(2);
       expect(performance.now() - started).toBeLessThan(600);
     });
+
+    it('5116043361 honors saved child context when emitting flattened copies', async () => {
+      const unannotated: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'b',
+        metadata: { classification: { cat: 0.8, dog: 0.2 } },
+      };
+      const promoted = await aggregate(
+        [classifier('cat'), unannotated],
+        async (_scores, context) => context!.componentResults![0],
+      );
+      const outer = await aggregate([promoted, classifier('dog')], async (_scores, context) => {
+        const owner = { ...context!.componentResults![0], componentResults: [unannotated] };
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [owner, classifier('dog')],
+        };
+      });
+      const reaggregated = await aggregate([outer.componentResults![0], classifier('dog')]);
+      for (const candidate of [reaggregated, JSON.parse(JSON.stringify(reaggregated))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('5116043365 preserves external selection support across JSON reloads', async () => {
+      const leaf = classifier('cat');
+      const inner = await aggregate(
+        [leaf, classifier('cat')],
+        async (_scores, context) => context!.componentResults![0],
+      );
+      const outer = await aggregate([inner], async (_scores, context) => {
+        const promoted = { ...context!.componentResults![0], componentResults: [] };
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [promoted, leaf, classifier('dog')],
+        };
+      });
+      for (const inputs of [
+        outer.componentResults!,
+        JSON.parse(JSON.stringify(outer.componentResults)) as GradingResult[],
+      ]) {
+        const reaggregated = await aggregate(inputs);
+        for (const candidate of [reaggregated, JSON.parse(JSON.stringify(reaggregated))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(2);
+          expect(summary!.accuracy).toBeCloseTo(1 / 2);
+        }
+      }
+    });
+
+    it('5116043366 compares effective labels when matching flattened copy origins', async () => {
+      const leaf: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'leaf',
+        assertion: { type: 'classifier', value: '{{label}}' },
+        metadata: {
+          classification: { cat: 0.8, dog: 0.2 },
+          renderedAssertionValue: 'cat',
+        },
+      };
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group',
+        componentResults: [leaf],
+      };
+      const result = await aggregate([group, classifier('dog')], async (_scores, context) => {
+        leaf.assertion = { type: 'classifier', value: 'cat' };
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: context!.componentResults,
+        };
+      });
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
   });
 });

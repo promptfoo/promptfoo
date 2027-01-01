@@ -1334,7 +1334,13 @@ function effectiveAssertionKey(
     }
     let cachedValueKey: string;
     try {
-      cachedValueKey = assertionValueKey(assertionObject.value);
+      // Classifier identity keys on the effective expected
+      // label: normalizing a templated value to its rendered
+      // label does not change the expected class.
+      cachedValueKey =
+        assertionObject.type === 'classifier' && rendered !== undefined
+          ? assertionValueKey(rendered)
+          : assertionValueKey(assertionObject.value);
     } catch {
       cachedValueKey = typeof assertionObject.value;
     }
@@ -4577,6 +4583,34 @@ function refreshPromotedSelections(
         }
         if (terminal) {
           externalSelectionTerminals.set(owner, new WeakRef(terminal));
+          // Persist selection provenance so an intact holder
+          // list survives JSON reload: owner and terminal
+          // carry one token, which a detached owner beside an
+          // identical fresh entry cannot match.
+          const token =
+            typeof metadata.promotedComponentExternalSelectionToken === 'string'
+              ? metadata.promotedComponentExternalSelectionToken
+              : (globalThis.crypto?.randomUUID?.() ??
+                `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+          metadata.promotedComponentExternalSelectionToken = token;
+          if (terminal.metadata?.promotedComponentExternalSelectionToken !== token) {
+            let parentList: GradingResult[] = finalComponents;
+            for (const segment of outsideSegments.slice(0, -1)) {
+              parentList = parentList[segment].componentResults!;
+            }
+            const terminalIndex = outsideSegments[outsideSegments.length - 1];
+            try {
+              parentList[terminalIndex] = {
+                ...terminal,
+                metadata: {
+                  ...terminal.metadata,
+                  promotedComponentExternalSelectionToken: token,
+                },
+              };
+            } catch {
+              // Frozen list keeps live-only provenance.
+            }
+          }
         }
       }
       pendingWrites.push({ owner, parentList, index, metadata });
@@ -12715,7 +12749,10 @@ export class AssertionsResult {
           terminal &&
           (flattenedCopyOriginals.has(terminal) ||
             isSavedCopyEntry(terminal, savedOriginals) ||
-            externalSelectionTerminals.get(result)?.deref() === terminal)
+            externalSelectionTerminals.get(result)?.deref() === terminal ||
+            (typeof result.metadata?.promotedComponentExternalSelectionToken === 'string' &&
+              terminal.metadata?.promotedComponentExternalSelectionToken ===
+                result.metadata.promotedComponentExternalSelectionToken))
         ) {
           return result;
         }
@@ -12765,7 +12802,9 @@ export class AssertionsResult {
             // rendered label, or retaining only the emitted
             // children scores the sibling under the selected
             // verdict beside the verdict itself.
-            const promotedVerdict = result.metadata?.promotedComponentResult === true;
+            const promotedVerdict =
+              result.metadata?.promotedComponentResult === true ||
+              result.metadata?.promotedComponentChildContext === true;
             const inheritedRendered =
               !promotedVerdict &&
               !subResult.assertion &&
