@@ -33,6 +33,7 @@ import {
   getRequestTimeoutMs,
   LONG_RUNNING_MODEL_TIMEOUT_MS,
 } from '../shared';
+import { conversionPromptConfig, isAssertionConversion } from '../textConversion';
 import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
 import { AzureGenericProvider } from './generic';
 import { calculateAzureCost, isAzureReasoningModel } from './util';
@@ -423,10 +424,11 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
       (config.passthrough as { model?: string } | undefined)?.model ??
       config.modelName ??
       body.model;
-    const { cost, inputCost, outputCost } = config;
+    const { cost, inputCost, outputCost, showThinking } = config;
+    const request = { ...body, model, cost, inputCost, outputCost, showThinking };
     const result = await this.processor.processResponseOutput(
       data,
-      { ...body, model, cost, inputCost, outputCost },
+      isAssertionConversion(config) ? conversionPromptConfig(request) : request,
       cached,
       {
         multiAgent: body.multi_agent?.enabled === true,

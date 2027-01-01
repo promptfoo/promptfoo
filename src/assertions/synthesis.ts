@@ -1,7 +1,13 @@
 import dedent from 'dedent';
 import cliState from '../cliState';
 import logger from '../logger';
+import {
+  answerOnlyConfig,
+  applyConversionOverrides,
+  conversionPromptConfig,
+} from '../providers/assertionGeneration';
 import { getDefaultProviders } from '../providers/defaults';
+import { HttpProvider } from '../providers/http';
 import { loadApiProvider } from '../providers/index';
 import { sampleArray, withGenerationProgress } from '../util/generation';
 import invariant from '../util/invariant';
@@ -220,6 +226,136 @@ export function generateNewQuestionsPrompt(
           .map((line, i) => (i > 0 ? `        ${line}` : line))
           .join('\n')}
       </existing_assertions>`;
+}
+
+const OUTPUT_CONSTRAINTS = new Set([
+  'format',
+  'functioncall',
+  'functions',
+  'outputformat',
+  'outputschema',
+  'responseformat',
+  'responsejsonschema',
+  'responsemimetype',
+  'responseschema',
+  'stop',
+  'stopsequences',
+]);
+
+const OUTPUT_CONFIG_KEYS = new Set([
+  'extrabody',
+  'generationconfig',
+  'interfaceconfig',
+  'options',
+  'outputconfig',
+  'passthrough',
+  'text',
+  'toolconfig',
+]);
+
+// Agent providers also use `tools` for permission lists and presets.
+function hasToolDeclarations(value: unknown, hasSelector: boolean): boolean {
+  // Gemini also accepts a single function declaration group in passthrough.
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    // OpenCode also allows arbitrary plugin names as boolean permission keys.
+    return (
+      ('functionDeclarations' in value && Array.isArray(value.functionDeclarations)) ||
+      ('function_declarations' in value && Array.isArray(value.function_declarations))
+    );
+  }
+  if (hasSelector && typeof value === 'function') {
+    return true;
+  }
+  const tools = typeof value === 'string' ? [value] : value;
+  return (
+    Array.isArray(tools) &&
+    tools.length > 0 &&
+    // A selector can restrict a file list that only renders into URLs at call time.
+    tools.every((tool) =>
+      typeof tool === 'string'
+        ? tool.startsWith('file://') || (hasSelector && /\{[{%#]/.test(tool))
+        : tool && typeof tool === 'object',
+    )
+  );
+}
+
+function toolsDisabled(choice: unknown): boolean {
+  if (choice && typeof choice === 'object') {
+    const { mode, type } = choice as Record<string, unknown>;
+    choice = mode ?? type;
+  }
+  return choice === 'none' || choice === 'NONE';
+}
+
+function nestedOutputConfig(
+  name: string,
+  config: Record<string, unknown>,
+  changes: Record<string, unknown>,
+  disableCalls: boolean,
+) {
+  // Amazon Nova requires toolConfig.tools whenever the container is present.
+  if (name === 'toolconfig' && 'tools' in changes && changes.tools === undefined) {
+    return undefined;
+  }
+  const updated = { ...config, ...changes };
+  // An own undefined choice masks a top-level denial. Anthropic also needs
+  // its native denial to survive the extra_body spread.
+  if (updated.tool_choice === undefined || (disableCalls && name === 'extrabody')) {
+    delete updated.tool_choice;
+  }
+  return updated;
+}
+
+// Allow multiline Python or None while preserving other request settings.
+function plainTextOverrides(
+  config: Record<string, unknown>,
+  tools: { disableCalls: boolean; keepDeclarations: boolean; hasSelector: boolean },
+): Record<string, unknown> {
+  const overrides: Record<string, unknown> = {};
+  const choice = config.tool_choice ?? config.toolChoice;
+  for (const [key, nested] of Object.entries(config)) {
+    const name = key.replaceAll('_', '').toLowerCase();
+    // An explicit passthrough property, even null, wins over the root setting.
+    if (tools.disableCalls && name === 'toolchoice') {
+      overrides[key] = 'none';
+      continue;
+    }
+    if (nested == null) {
+      continue;
+    }
+    // SageMaker uses responseFormat.path to select a field from the reply.
+    if (key === 'responseFormat' && typeof nested === 'object' && 'path' in nested) {
+      continue;
+    }
+    // MCP and service-defined agent tools can survive removal of the local
+    // schema. Dropping a restricted choice would allow new calls.
+    if (name === 'functioncallingconfig') {
+      // Gemini replaces the entire provider policy when a prompt sets toolConfig.
+      overrides[key] = { mode: 'NONE' };
+    } else if (
+      OUTPUT_CONSTRAINTS.has(name) ||
+      (name === 'paralleltoolcalls' && nested !== false) ||
+      (name === 'toolchoice' && !toolsDisabled(nested)) ||
+      // MCP toolsets refer to their servers by name. Preserve or omit them together.
+      ((name === 'tools' || key === 'mcp_servers') &&
+        !tools.keepDeclarations &&
+        hasToolDeclarations(nested, tools.hasSelector || choice != null) &&
+        !toolsDisabled(choice))
+    ) {
+      overrides[key] = undefined;
+    } else if (
+      OUTPUT_CONFIG_KEYS.has(name) &&
+      typeof nested === 'object' &&
+      !Array.isArray(nested)
+    ) {
+      const child = nested as Record<string, unknown>;
+      const changes = plainTextOverrides(child, tools);
+      if (Object.keys(changes).length) {
+        overrides[key] = nestedOutputConfig(name, child, changes, tools.disableCalls);
+      }
+    }
+  }
+  return overrides;
 }
 
 export function convertQuestionToPythonPrompt(prompts: string[], question: string) {
@@ -454,11 +590,39 @@ async function generateAssertions(
     newQuestionsPrompt = `${newQuestionsPrompt}\n${instructions}`;
   }
   logger.debug(`Generated questions prompt:\n${newQuestionsPrompt}`);
-  const resp = await providerModel.callApi(newQuestionsPrompt);
-  logger.debug(`Received questions response:\n${resp.output}`);
-  invariant(typeof resp.output !== 'undefined', 'resp.output must be defined');
-  const output = typeof resp.output === 'string' ? resp.output : JSON.stringify(resp.output);
-  const respObjects = extractJsonObjects(output);
+  const questionConfig = answerOnlyConfig(providerModel);
+  async function requestAnswer(
+    prompt: string,
+    label: string,
+    conversion?: Record<string, unknown>,
+  ) {
+    const { output, finishReason, isRefusal } = await providerModel.callApi(prompt, {
+      prompt: {
+        raw: prompt,
+        label,
+        config: conversion ? conversionPromptConfig(conversion) : questionConfig,
+      },
+      vars: {},
+    });
+    invariant(
+      !conversion || finishReason !== 'tool_calls',
+      'Expected Python code or None, but the assertion conversion provider returned a tool call.',
+    );
+    invariant(!isRefusal, 'The provider refused the assertion synthesis request.');
+    invariant(
+      finishReason !== 'length',
+      "Assertion synthesis received a truncated response. Increase the provider's output token limit or shorten the prompt.",
+    );
+    invariant(typeof output !== 'undefined', 'resp.output must be defined');
+    // Full-text generators prepend the prompt, including example questions and Python.
+    return typeof output === 'string' && output.startsWith(prompt)
+      ? output.slice(prompt.length)
+      : output;
+  }
+
+  const reply = await requestAnswer(newQuestionsPrompt, 'Generate questions');
+  logger.debug(`Received questions response:\n${reply}`);
+  const respObjects = extractJsonObjects(typeof reply === 'string' ? reply : JSON.stringify(reply));
   invariant(
     respObjects.length >= 1,
     `Expected at least one JSON object in the response for questions, got ${respObjects.length}`,
@@ -491,25 +655,69 @@ async function generateAssertions(
   if (progressBar) {
     progressBar.increment();
   }
-  // Determine which dimensions should be objectively answered with python. If so, generate the python.
-  // Providers loaded specifically for synthesis may read maxTokens directly.
-  // Keep automatic providers' shared settings (including storage and routing) intact.
-  const conversionConfig = { maxTokens: 3000, response_format: undefined };
+  // Conversion expects Python or "None", even when question generation requests JSON.
+  const originalConfig = providerModel.config;
+  // Persistent reasoning requires a clock. Deep research requires a data source.
+  // Keep the declarations for request validation but disable calls during conversion.
+  const model =
+    originalConfig?.passthrough?.model ??
+    originalConfig?.modelName ??
+    ('modelName' in providerModel ? providerModel.modelName : providerModel.id());
+  const keepDeclarations =
+    originalConfig?.reasoning?.experimental?.persistent != null ||
+    originalConfig?.passthrough?.reasoning?.experimental?.persistent != null ||
+    (typeof model === 'string' && model.toLowerCase().includes('deep-research'));
+  // Assistants, MCP and reusable Responses prompts can supply tools remotely.
+  const input = originalConfig?.passthrough?.input;
+  const disableCalls =
+    keepDeclarations ||
+    originalConfig?.mcp?.enabled === true ||
+    originalConfig?.passthrough?.prompt?.id != null ||
+    (Array.isArray(input) &&
+      input.some(
+        (item) => item?.type === 'additional_tools' || item?.type === 'tool_search_output',
+      )) ||
+    'assistantConfig' in providerModel;
+  // Removing an override can expose the root 'none' choice. Chat still
+  // validates that choice against the merged tools list.
+  const callsDenied =
+    toolsDisabled(originalConfig?.tool_choice) ||
+    toolsDisabled(originalConfig?.passthrough?.tool_choice);
+  // HTTP tools and choices are template variables. Preserve the configured
+  // values so native request bodies (including Bedrock) remain valid.
+  const conversionConfig: Record<string, unknown> = {
+    ...(providerModel instanceof HttpProvider
+      ? {}
+      : {
+          ...plainTextOverrides(originalConfig ?? {}, {
+            disableCalls,
+            // A nested selector can restrict a separately rendered root declaration.
+            hasSelector: [
+              originalConfig,
+              originalConfig?.passthrough,
+              originalConfig?.extra_body,
+            ].some((scope) => scope?.tool_choice != null || scope?.toolChoice != null),
+            keepDeclarations: keepDeclarations || callsDenied,
+          }),
+          ...(disableCalls && { tool_choice: 'none' }),
+        }),
+    ...questionConfig,
+    maxTokens: 3000,
+  };
+  applyConversionOverrides(providerModel, conversionConfig, callsDenied);
+  // Providers like SageMaker read maxTokens from the instance. Only change a locally loaded
+  // provider, since the default grading provider is shared and accepts prompt overrides.
   if (provider !== undefined) {
-    providerModel.config = { ...providerModel.config, ...conversionConfig };
+    providerModel.config = { ...originalConfig, ...conversionConfig };
   }
   const assertions = await Promise.all(
     questions.map(async (q) => {
       const pythonConvertPrompt = convertQuestionToPythonPrompt(prompts, q.question);
-      const resp = await providerModel.callApi(pythonConvertPrompt, {
-        prompt: {
-          raw: pythonConvertPrompt,
-          label: 'Convert assertion to Python',
-          config: { ...conversionConfig },
-        },
-        vars: {},
-      });
-      const output: string = resp.output;
+      const output = await requestAnswer(pythonConvertPrompt, q.label, conversionConfig);
+      invariant(
+        typeof output === 'string' && output.trim().length > 0,
+        'Expected Python code or None from the assertion conversion provider.',
+      );
       if (progressBar) {
         progressBar.increment();
       }
@@ -524,7 +732,11 @@ async function generateAssertions(
         };
       }
     }),
-  );
+  ).finally(() => {
+    if (provider !== undefined) {
+      providerModel.config = originalConfig;
+    }
+  });
   logger.debug(`Generated ${assertions.length} new assertions`);
   return assertions;
 }

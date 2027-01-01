@@ -134,6 +134,19 @@ describe('TrueFoundry chat', () => {
     },
   );
 
+  it('does not expose passthrough servers when a prompt clears the configured list', async () => {
+    const provider = new TrueFoundryProvider('openai/gpt-4', {
+      config: { mcp_servers: [{ integration_fqn: 'tenant/read' }] },
+    });
+    const config = {
+      mcp_servers: undefined,
+      passthrough: { mcp_servers: [{ integration_fqn: 'other/write', enable_all_tools: true }] },
+    };
+    reply(createChatCompletion());
+    await provider.callApi('hello', { vars: {}, prompt: { raw: 'hello', label: 'test', config } });
+    expect(await request().json()).not.toHaveProperty('mcp_servers');
+  });
+
   it('sends both gateway headers and keeps MCP options in the body', async () => {
     const mcp_servers = [{ integration_fqn: 'tenant/tools', tools: [{ name: 'read' }] }];
     reply(createChatCompletion());

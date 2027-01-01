@@ -144,3 +144,30 @@ it.each(['chat-latest', 'openai/chat-latest', 'vendor/chat-latest'])(
     expect(body).not.toHaveProperty('reasoning');
   },
 );
+
+it('includes reasoning summaries unless the prompt requests only the final answer', async () => {
+  const mockData = {
+    output: [
+      {
+        type: 'reasoning',
+        summary: [{ type: 'summary_text', text: 'Valid reasoning summary' }],
+      },
+      createResponseMessage('Final answer'),
+    ],
+    usage: { input_tokens: 10, output_tokens: 20, total_tokens: 30 },
+  };
+
+  reply(mockData);
+  reply(mockData);
+  const provider = responses();
+
+  const result = await provider.callApi('Test prompt');
+  expect(result.error).toBeUndefined();
+  expect(result.output).toBe('Reasoning: Valid reasoning summary\nFinal answer');
+
+  const answer = await provider.callApi('Test prompt', {
+    prompt: { raw: 'Test prompt', label: 'Test', config: { showThinking: false } },
+    vars: {},
+  });
+  expect(answer.output).toBe('Final answer');
+});
