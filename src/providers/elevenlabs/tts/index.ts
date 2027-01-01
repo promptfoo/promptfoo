@@ -1,11 +1,15 @@
 import { isCacheEnabled } from '../../../cache';
 import logger from '../../../logger';
-import { getElevenLabsApiKey } from '../auth';
+import { shouldBustProviderCache } from '../../shared';
 import { ElevenLabsCache } from '../cache';
-import { ElevenLabsClient } from '../client';
+import {
+  ElevenLabsProvider,
+  type ElevenLabsProviderOptions,
+  getElevenLabsBaseConfig,
+} from '../client';
 import { CostTracker } from '../cost-tracker';
 import { encodeAudio, saveAudioFile } from './audio';
-import { applyPronunciationDictionary, createPronunciationDictionary } from './pronunciation';
+import { createPronunciationDictionary } from './pronunciation';
 import {
   calculateStreamingMetrics,
   combineStreamingChunks,
@@ -14,7 +18,6 @@ import {
 } from './streaming';
 import { designVoice, remixVoice } from './voice-design';
 
-import type { EnvOverrides } from '../../../types/env';
 import type {
   ApiProvider,
   CallApiContextParams,
@@ -26,39 +29,48 @@ import type { ElevenLabsTTSConfig, TTSResponse, TTSStreamConfig } from './types'
 /**
  * ElevenLabs Text-to-Speech provider
  */
-export class ElevenLabsTTSProvider implements ApiProvider {
-  private client: ElevenLabsClient;
+export class ElevenLabsTTSProvider
+  extends ElevenLabsProvider<ElevenLabsTTSConfig>
+  implements ApiProvider
+{
   private cache: ElevenLabsCache;
   private costTracker: CostTracker;
-  public config: ElevenLabsTTSConfig;
-  private env?: EnvOverrides;
 
-  constructor(
-    modelName: string,
-    options: {
-      config?: Partial<ElevenLabsTTSConfig>;
-      id?: string;
-      label?: string;
-      env?: EnvOverrides;
-    } = {},
-  ) {
-    const { id, env } = options;
-    this.env = env;
-    this.config = this.parseConfig(modelName, options);
+  constructor(modelName: string, options: ElevenLabsProviderOptions<ElevenLabsTTSConfig> = {}) {
+    const { id, env, config } = options;
+    const voiceNameFromId = modelName.split(':').slice(2).join(':');
+    super(
+      'providers',
+      {
+        ...getElevenLabsBaseConfig(config),
+        cache: config?.cache,
+        cacheTTL: config?.cacheTTL,
 
-    const apiKey = this.getApiKey();
-    if (!apiKey) {
-      throw new Error(
-        'ELEVENLABS_API_KEY environment variable is not set. Please set it to use ElevenLabs providers.',
-      );
-    }
+        voiceId: config?.voiceId || voiceNameFromId || '21m00Tcm4TlvDq8ikWAM', // Rachel (default)
+        modelId: config?.modelId || 'eleven_multilingual_v2',
+        outputFormat: config?.outputFormat || 'mp3_44100_128',
+        voiceSettings: config?.voiceSettings || {
+          stability: 0.5,
+          similarity_boost: 0.75,
+          style: 0.0,
+          use_speaker_boost: true,
+          speed: 1.0,
+        },
+        optimizeStreamingLatency: config?.optimizeStreamingLatency || 0,
+        seed: config?.seed,
+        saveAudio: config?.saveAudio || false,
+        audioOutputPath: config?.audioOutputPath,
+        label: options.label || options.id,
 
-    this.client = new ElevenLabsClient({
-      apiKey,
-      baseUrl: this.config.baseUrl,
-      timeout: this.config.timeout,
-      retries: this.config.retries,
-    });
+        streaming: config?.streaming || false,
+        pronunciationDictionaryId: config?.pronunciationDictionaryId,
+        pronunciationDictionaryVersionId: config?.pronunciationDictionaryVersionId,
+        pronunciationRules: config?.pronunciationRules,
+        voiceDesign: config?.voiceDesign,
+        voiceRemix: config?.voiceRemix,
+      },
+      env,
+    );
 
     this.cache = new ElevenLabsCache({
       enabled: this.config.cache !== false,
@@ -67,7 +79,6 @@ export class ElevenLabsTTSProvider implements ApiProvider {
 
     this.costTracker = new CostTracker();
 
-    // Override id if provided
     if (id) {
       this.id = () => id;
     }
@@ -113,6 +124,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
           this.config.pronunciationRules,
         );
         this.config.pronunciationDictionaryId = dictionary.id;
+        this.config.pronunciationDictionaryVersionId = dictionary.version_id;
         logger.debug('[ElevenLabs TTS] Pronunciation dictionary created', {
           dictionaryId: dictionary.id,
         });
@@ -139,6 +151,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
         logger.warn('[ElevenLabs TTS] Pronunciation dictionary failed, proceeding without it');
         delete this.config.pronunciationRules;
         delete this.config.pronunciationDictionaryId;
+        delete this.config.pronunciationDictionaryVersionId;
       }
     }
   }
@@ -151,9 +164,17 @@ export class ElevenLabsTTSProvider implements ApiProvider {
     return `[ElevenLabs TTS Provider] Model: ${this.config.modelId}, Voice: ${this.config.voiceId}`;
   }
 
+  private get dictionaryLocators() {
+    const { pronunciationDictionaryId: id, pronunciationDictionaryVersionId: version } =
+      this.config;
+    return id
+      ? [{ pronunciation_dictionary_id: id, ...(version && { version_id: version }) }]
+      : undefined;
+  }
+
   async callApi(
     prompt: string,
-    _context?: CallApiContextParams,
+    context?: CallApiContextParams,
     _options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     // Wait for advanced features initialization (voice design, remix, pronunciation)
@@ -176,9 +197,18 @@ export class ElevenLabsTTSProvider implements ApiProvider {
       return this.handleStreamingRequest(prompt, startTime);
     }
 
-    // Check cache first
+    const locators = this.dictionaryLocators;
+    // Generated dictionaries get new IDs on each provider initialization. Key their
+    // effective rules in a stable field order so identical speech remains reusable.
+    const pronunciationRules = this.config.pronunciationRules?.length
+      ? this.config.pronunciationRules.map((rule) =>
+          rule.phoneme
+            ? { word: rule.word, phoneme: rule.phoneme, alphabet: rule.alphabet ?? 'ipa' }
+            : { word: rule.word, pronunciation: rule.pronunciation },
+        )
+      : undefined;
     const cacheKey = this.cache.generateKey('tts', {
-      requestVersion: 3,
+      requestVersion: 5,
       text: prompt,
       voiceId: this.config.voiceId,
       modelId: this.config.modelId,
@@ -186,9 +216,12 @@ export class ElevenLabsTTSProvider implements ApiProvider {
       outputFormat: this.config.outputFormat,
       optimizeStreamingLatency: this.config.optimizeStreamingLatency,
       seed: this.config.seed,
+      pronunciation: pronunciationRules ?? locators,
     });
 
-    const cached = isCacheEnabled() ? await this.cache.get<TTSResponse>(cacheKey) : null;
+    // Custom gateways can include credentials in the URL and serve different audio.
+    const useCache = !this.config.baseUrl && !shouldBustProviderCache(context) && isCacheEnabled();
+    const cached = useCache ? await this.cache.get<TTSResponse>(cacheKey) : null;
     if (cached) {
       logger.debug('[ElevenLabs TTS] Cache hit');
       return this.buildResponse(cached, true, prompt.length, Date.now() - startTime);
@@ -201,19 +234,15 @@ export class ElevenLabsTTSProvider implements ApiProvider {
         Accept: 'audio/mpeg',
       };
 
-      // Apply pronunciation dictionary if configured
-      if (this.config.pronunciationDictionaryId) {
-        Object.assign(headers, applyPronunciationDictionary(this.config.pronunciationDictionaryId));
-        logger.debug('[ElevenLabs TTS] Applying pronunciation dictionary', {
-          dictionaryId: this.config.pronunciationDictionaryId,
-        });
-      }
-
       // Build request body, filtering out undefined values
       const requestBody: Record<string, any> = {
         text: prompt,
         model_id: this.config.modelId,
       };
+
+      if (locators) {
+        requestBody.pronunciation_dictionary_locators = locators;
+      }
 
       if (this.config.voiceSettings) {
         requestBody.voice_settings = this.config.voiceSettings;
@@ -253,7 +282,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
       };
 
       // Cache response
-      if (isCacheEnabled()) {
+      if (useCache && isCacheEnabled()) {
         await this.cache.set(cacheKey, ttsResponse);
       }
 
@@ -330,60 +359,6 @@ export class ElevenLabsTTSProvider implements ApiProvider {
     };
   }
 
-  private parseConfig(
-    modelName: string,
-    options: {
-      config?: Partial<ElevenLabsTTSConfig>;
-      id?: string;
-      label?: string;
-      env?: EnvOverrides;
-    },
-  ): ElevenLabsTTSConfig {
-    const { config } = options;
-
-    // Parse provider ID: elevenlabs:tts or elevenlabs:tts:voiceName
-    const parts = modelName.split(':');
-    const voiceNameFromId = parts.length > 2 ? parts.slice(2).join(':') : undefined;
-
-    return {
-      apiKey: config?.apiKey,
-      apiKeyEnvar: config?.apiKeyEnvar || 'ELEVENLABS_API_KEY',
-      baseUrl: config?.baseUrl,
-      timeout: config?.timeout || 120000, // 2 minutes
-      cache: config?.cache,
-      cacheTTL: config?.cacheTTL,
-      retries: config?.retries ?? 3,
-
-      // TTS-specific config
-      voiceId: config?.voiceId || voiceNameFromId || '21m00Tcm4TlvDq8ikWAM', // Rachel (default)
-      modelId: config?.modelId || 'eleven_multilingual_v2',
-      outputFormat: config?.outputFormat || 'mp3_44100_128',
-      voiceSettings: config?.voiceSettings || {
-        stability: 0.5,
-        similarity_boost: 0.75,
-        style: 0.0,
-        use_speaker_boost: true,
-        speed: 1.0,
-      },
-      optimizeStreamingLatency: config?.optimizeStreamingLatency || 0,
-      seed: config?.seed,
-      saveAudio: config?.saveAudio || false,
-      audioOutputPath: config?.audioOutputPath,
-      label: options.label || options.id,
-
-      // Future features (not yet implemented)
-      streaming: config?.streaming || false,
-      pronunciationDictionaryId: config?.pronunciationDictionaryId,
-      pronunciationRules: config?.pronunciationRules,
-      voiceDesign: config?.voiceDesign,
-      voiceRemix: config?.voiceRemix,
-    };
-  }
-
-  private getApiKey(): string | undefined {
-    return getElevenLabsApiKey(this, () => this.env);
-  }
-
   private async handleStreamingRequest(
     prompt: string,
     startTime: number,
@@ -403,9 +378,7 @@ export class ElevenLabsTTSProvider implements ApiProvider {
         seed: this.config.seed,
         voiceSettings: this.config.voiceSettings,
         baseUrl: this.config.baseUrl?.replace('https:', 'wss:').replace('http:', 'ws:'),
-        pronunciationDictionaryLocators: this.config.pronunciationDictionaryId
-          ? [{ pronunciation_dictionary_id: this.config.pronunciationDictionaryId }]
-          : undefined,
+        pronunciationDictionaryLocators: this.dictionaryLocators,
       };
 
       // Create WebSocket connection

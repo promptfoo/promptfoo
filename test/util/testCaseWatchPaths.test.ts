@@ -16,6 +16,13 @@ describe('resolveTestsWatchPaths', () => {
 
   const resolve = (tests: TestSuiteConfig['tests']) => resolveTestsWatchPaths(tests, base);
 
+  it.each(['json', 'jsonl'])('watches references inside a BOM-prefixed %s file', (ext) => {
+    const file = path.join(base, 'cases.' + ext);
+    const row = { vars: { data: 'file://vars.csv' } };
+    fs.writeFileSync(file, '\uFEFF' + JSON.stringify(ext === 'json' ? [row] : row));
+    expect(resolve(file)).toContain(path.join(base, 'vars.csv'));
+  });
+
   it('reads and watches the same workbook when its directory and filename contain a hash', async () => {
     const directory = path.join(base, 'C# fixtures');
     fs.mkdirSync(directory);

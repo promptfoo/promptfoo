@@ -1,6 +1,6 @@
 import { fetchWithCache } from '../cache';
-import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
+import { resolveApiKeyWithFallback } from './credentials';
 import { resolveProviderEnv } from './env';
 import { calculateCost, getRequestTimeoutMs, parseChatPrompt } from './shared';
 
@@ -114,14 +114,7 @@ export class AI21ChatCompletionProvider implements ApiProvider {
   }
 
   getApiKey(): string | undefined {
-    const namedKey = this.config.apiKeyEnvar
-      ? (getProviderEnvString(this.env, this.config.apiKeyEnvar) ??
-        getEnvString(this.config.apiKeyEnvar as EnvVarKey))
-      : undefined;
-    return (
-      this.config.apiKey ||
-      (namedKey ?? getProviderEnvString(this.env, 'AI21_API_KEY') ?? getEnvString('AI21_API_KEY'))
-    );
+    return resolveApiKeyWithFallback(this, 'AI21_API_KEY');
   }
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {

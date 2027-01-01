@@ -167,7 +167,7 @@ You should choose at least one target. If desired, set multiple in order to comp
 
 ```yaml
 targets:
-  - openai:gpt-5
+  - openai:gpt-5.5
   - anthropic:claude-sonnet-5
   - ollama:chat:llama4:scout
 ```
@@ -226,7 +226,7 @@ You can also reference nested objects. For example, `json.choices[0].message.con
 
 ### Configuring the grader
 
-The results of the red team are graded by a model. By default, `gpt-5` is used and the test expects an `OPENAI_API_KEY` environment variable.
+The default local OpenAI grader uses the Responses API with your `OPENAI_API_KEY`. See [red team provider configuration](/docs/red-team/configuration/#providers) for the default model and how to override it.
 
 You can override the grader by adding a provider override for `defaultTest`, which will apply the override to all test cases. Here’s an example of using Llama3 as a grader locally:
 
