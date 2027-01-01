@@ -194,11 +194,11 @@ These metrics are model-assisted, and rely on LLMs or other machine learning mod
 
 See [Model-graded evals](/docs/configuration/expected-outputs/model-graded), [classification](/docs/configuration/expected-outputs/classifier), and [similarity](/docs/configuration/expected-outputs/similar) docs for more information.
 
-Similarity assertions require non-empty embedding vectors containing only finite numbers; malformed embeddings fail even for negated assertions.
+Similarity assertions require a finite threshold and non-empty embedding vectors containing only finite numbers. Invalid thresholds and malformed embeddings fail even for negated assertions.
 
 | Assertion Type                                                                                       | Method                                                                           |
 | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| [similar](/docs/configuration/expected-outputs/similar)                                              | Similarity or distance meets a threshold (inclusive)                             |
+| [similar](/docs/configuration/expected-outputs/similar)                                              | Embeddings and cosine similarity are above a threshold                           |
 | [classifier](/docs/configuration/expected-outputs/classifier)                                        | Run LLM output through a classifier                                              |
 | [moderation](/docs/configuration/expected-outputs/moderation)                                        | compare provider-reported moderation category flags with configured filters      |
 | [llm-rubric](/docs/configuration/expected-outputs/model-graded)                                      | Grade text, images, or audio against a rubric with a compatible model            |
