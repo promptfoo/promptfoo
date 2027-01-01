@@ -9,8 +9,6 @@ providers:
   - file://calendar.cjs
 
 defaultTest:
-  metadata:
-    tracingEnabled: true
   assert:
     - type: equals
       value: Moved M-42 to 14:00 UTC.
