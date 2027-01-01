@@ -378,7 +378,13 @@ it('saves a result without changing a shared copy that has the same result ID', 
   // An edited import can omit the test index.
   const unindexed = await add({ testIdx: undefined, score: 1 });
   const copy = await Eval.create({}, []);
-  await copy.setResults([row]);
+  await copy.setResults([
+    row,
+    new EvalResult({ ...row, promptIdx: 1, response: { output: 'other' } }),
+  ]);
+  const [shared] = await EvalResult.findManyByEvalId(copy.id);
+  shared.score = 0.75;
+  await shared.save();
 
   row.score = 0.25;
   await row.save();
@@ -387,8 +393,18 @@ it('saves a result without changing a shared copy that has the same result ID', 
 
   const scores = async (evalId: string) =>
     (await EvalResult.findManyByEvalId(evalId)).map(({ score }) => score).sort();
-  expect(await scores(copy.id)).toEqual([1]);
+  expect(await scores(copy.id)).toEqual([0.75, 1]);
   expect(await scores('original')).toEqual([0.25, 0.5, 1]);
+});
+
+it('rejects a save if uploaded rows reuse the same ID and position', async () => {
+  const record = await Eval.create({}, []);
+  const row = await EvalResult.createFromEvaluateResult(record.id, createEvaluateResult());
+  await record.setResults([new EvalResult({ ...row, response: { output: 'other' } })]);
+  const before = await EvalResult.findManyByEvalId(record.id);
+  row.score = 0.25;
+  await expect(row.save()).rejects.toThrow(/ambiguous/);
+  expect(await EvalResult.findManyByEvalId(record.id)).toEqual(before);
 });
 
 it('ignores user-supplied internal linkage on untraced rows and reports collisions with real links', async () => {

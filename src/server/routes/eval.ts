@@ -7,6 +7,17 @@ import Eval, { EvalQueries } from '../../models/eval';
 import EvalResult from '../../models/evalResult';
 import { evaluateWithSource } from '../../node';
 import { EvalSchemas } from '../../types/api/eval';
+import {
+  type EvalTableDTO,
+  type EvaluateSummaryV2,
+  type EvaluateTable,
+  type EvaluateTestSuite,
+  type GradingResult,
+  type PromptMetrics,
+  ResultFailureReason,
+  type ResultsFile,
+  type Vars,
+} from '../../types/index';
 import { deleteEval, deleteEvals, updateResult, writeResultsToDatabase } from '../../util/database';
 import {
   ComparisonEvalNotFoundError,
@@ -28,17 +39,6 @@ import { evalJobService } from '../services/evalJobService';
 import { setDownloadHeaders } from '../utils/downloadHelpers';
 import { replyValidationError, sendError } from '../utils/errors';
 import type { Request, Response } from 'express';
-
-import type {
-  EvalTableDTO,
-  EvaluateSummaryV2,
-  EvaluateTable,
-  EvaluateTestSuite,
-  GradingResult,
-  PromptMetrics,
-  ResultsFile,
-  Vars,
-} from '../../types/index';
 
 export const evalRouter = Router();
 
@@ -735,6 +735,12 @@ evalRouter.post(
         return;
       }
 
+      // Provider errors count separately from assertion failures and remain retryable.
+      if (result.failureReason === ResultFailureReason.ERROR && gradingResult.pass) {
+        res.status(400).json({ error: 'Retry the errored result before marking it as passed' });
+        return;
+      }
+
       const eval_ = await Eval.findById(evalId);
       if (!eval_) {
         res.status(404).json({ error: 'Eval not found' });
@@ -754,6 +760,10 @@ evalRouter.post(
       result.gradingResult = gradingResult;
       result.success = gradingResult.pass;
       result.score = gradingResult.score;
+      if (result.success && result.failureReason === ResultFailureReason.ASSERT) {
+        result.failureReason = ResultFailureReason.NONE;
+        result.error = null;
+      }
 
       // Update the prompt metrics
       const prompt = eval_.prompts[result.promptIdx];

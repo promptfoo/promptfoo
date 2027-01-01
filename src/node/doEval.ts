@@ -63,7 +63,7 @@ import { shouldShareResults } from '../util/sharing';
 import { resolveTestsWatchPaths } from '../util/testCaseReader';
 import { TokenUsageTracker } from '../util/tokenUsage';
 import { isUuid } from '../util/uuid';
-import { deleteErrorResults, getErrorResultIds, recalculatePromptMetrics } from './retry';
+import { deleteErrorResults, recalculatePromptMetrics, selectRetryErrors } from './retry';
 import { notCloudEnabledShareInstructions } from './shareInstructions';
 import type { FSWatcher } from 'chokidar';
 import type { Command } from 'commander';
@@ -480,6 +480,7 @@ async function doEvalWithEnv(
 
     // If resuming, load config from existing eval and avoid CLI filters that could change indices
     let resumeEval: Eval | undefined;
+    let retrySelection: Awaited<ReturnType<typeof selectRetryErrors>> | undefined;
     let retryErrorResultIds: string[] | undefined;
     const resumeId =
       resumeRaw === true || resumeRaw === undefined ? 'latest' : (resumeRaw as string);
@@ -527,7 +528,8 @@ async function doEvalWithEnv(
       }
 
       // Get all ERROR result IDs - capture BEFORE retry so we know what to delete on success
-      retryErrorResultIds = await getErrorResultIds(latestEval.id);
+      retrySelection = await selectRetryErrors(latestEval.id);
+      retryErrorResultIds = retrySelection.ids;
       if (retryErrorResultIds.length === 0) {
         logger.info('✅ No ERROR results found in the latest evaluation');
         return latestEval;
@@ -1043,9 +1045,9 @@ async function doEvalWithEnv(
       });
 
       // Paused retries still need their original error rows.
-      if (retryErrors && retryErrorResultIds && !paused) {
+      if (retrySelection && !paused) {
         try {
-          await deleteErrorResults(retryErrorResultIds, ret);
+          await deleteErrorResults(retrySelection, ret);
           await recalculatePromptMetrics(ret);
         } catch (cleanupError) {
           logger.warn('Could not finish retry cleanup', { error: cleanupError });

@@ -497,3 +497,45 @@ it('keeps the errors of a shared copy that has the same result IDs', async () =>
   expect(await getErrorResultIds(record.id)).toEqual([]);
   expect(await getErrorResultIds(copy.id)).toEqual([id]);
 });
+
+it('keeps a successful sibling when an uploaded error reuses its result ID', async () => {
+  const record = await create();
+  const id = await seed(record);
+  const [row] = await EvalResult.findManyByEvalId(record.id);
+  const sibling = new EvalResult({
+    ...row,
+    promptIdx: 1,
+    response: { output: 'other' },
+    success: true,
+    failureReason: NONE,
+  });
+  await record.setResults([sibling]);
+  await retryCommand(record.id, flags);
+  expect(await EvalResult.findManyByEvalId(record.id)).toContainEqual(
+    expect.objectContaining({ id, promptIdx: 1, response: { output: 'other' } }),
+  );
+});
+
+it('keeps the failed replacement of two errors with the same ID', async () => {
+  const record = await create();
+  const id = await seed(record);
+  const [row] = await EvalResult.findManyByEvalId(record.id);
+  await record.setResults([new EvalResult({ ...row, promptIdx: 1, response: null })]);
+  record.recordResultPersistenceFailure(createEvaluateResult({ testIdx: 0, promptIdx: 1 }));
+
+  await deleteErrorResults([id], record);
+  expect(await EvalResult.findManyByEvalId(record.id)).toMatchObject([{ id, promptIdx: 1 }]);
+});
+
+it('keeps a new error with the same ID and position uploaded during retry', async () => {
+  const record = await create();
+  const id = await seed(record);
+  const [row] = await EvalResult.findManyByEvalId(record.id);
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementationOnce(async () => {
+    await record.setResults([new EvalResult({ ...row, response: { output: 'later' } })]);
+    return { output: 'recovered' };
+  });
+  await retryCommand(record.id, flags);
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+  expect(await EvalResult.findById(id, record.id)).toMatchObject({ response: { output: 'later' } });
+});

@@ -206,8 +206,9 @@ export default class EvalResult {
           evalId == null ? undefined : eq(evalResultsTable.evalId, evalId),
         ),
       )
-      .limit(1);
-    return result.length > 0 ? new EvalResult({ ...result[0], persisted: true }) : null;
+      // A rating addresses a single (evalId, id). Never choose between uploaded siblings.
+      .limit(evalId == null ? 1 : 2);
+    return result.length === 1 ? new EvalResult({ ...result[0], persisted: true }) : null;
   }
 
   static async findManyByEvalId(evalId: string, opts?: { testIdx?: number }) {
@@ -461,20 +462,24 @@ export default class EvalResult {
     };
     //check if this exists in the db
     if (this.persisted) {
-      await db
+      // Sharing keeps IDs, and migration 0009 dropped their unique index. Include
+      // the indexed evaluation and test, using IS for missing imported indices.
+      const target = and(
+        eq(evalResultsTable.id, this.id),
+        eq(evalResultsTable.evalId, this.evalId),
+        sql`${evalResultsTable.testIdx} IS ${this.testIdx ?? null}`,
+        sql`${evalResultsTable.promptIdx} IS ${this.promptIdx ?? null}`,
+      );
+      // Check uniqueness inside the update so a concurrent upload cannot turn
+      // a single save into an overwrite of several results.
+      const { rowsAffected } = await db
         .update(evalResultsTable)
         .set({ ...persistedValues, updatedAt: getCurrentTimestamp() })
-        // Shared copies of an evaluation keep the same result IDs, and `id` has had no index since
-        // migration 0009. Match the evaluation and test too, so a save changes one row without
-        // reading the whole table. IS also matches imported rows without a test index.
-        .where(
-          and(
-            eq(evalResultsTable.id, this.id),
-            eq(evalResultsTable.evalId, this.evalId),
-            sql`${evalResultsTable.testIdx} IS ${this.testIdx ?? null}`,
-          ),
-        )
+        .where(and(target, sql`(SELECT count(*) FROM ${evalResultsTable} WHERE ${target}) = 1`))
         .run();
+      if (rowsAffected === 0) {
+        throw new Error('Cannot save a missing or ambiguous evaluation result');
+      }
     } else {
       const result = await db.insert(evalResultsTable).values(persistedValues).returning();
       this.id = result[0].id;
