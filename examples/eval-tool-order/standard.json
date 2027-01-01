@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "calls": [
+    {
+      "name": "verifyOrder",
+      "args": {
+        "orderId": "A"
+      }
+    },
+    {
+      "name": "readPolicy",
+      "args": {}
+    },
+    {
+      "name": "refund",
+      "args": {
+        "orderId": "A",
+        "cents": 2500
+      }
+    }
+  ]
+}

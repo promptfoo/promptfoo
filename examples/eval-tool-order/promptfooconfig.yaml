@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Check refund tool order offline
+
+prompts:
+  - '{{ fixture }}'
+
+providers:
+  - id: file://trace-provider.mjs
+
+tests:
+  - description: Read the policy between verification and refund
+    vars:
+      fixture: standard
+    assert:
+      - type: javascript
+        value: file://check-refund.mjs
+  - description: Retry a verification without repeating the refund
+    vars:
+      fixture: retry
+    assert:
+      - type: javascript
+        value: file://check-refund.mjs
+  - description: Reject a literal order ID that would render as A
+    vars:
+      fixture: literal-order
+    assert:
+      - type: javascript
+        value: file://check-literal-order.mjs
