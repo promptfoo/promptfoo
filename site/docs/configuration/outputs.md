@@ -77,6 +77,7 @@ promptfoo eval --output results.json
     "timestamp": "2024-01-15T10:30:00Z",
     "results": [
       {
+        "provider": { "id": "echo" },
         "success": true,
         "score": 1,
         "gradingResult": {
@@ -317,28 +318,28 @@ When available, outputs include:
 
 ### JSON Processing Example
 
+This example groups results by provider label, falling back to the provider ID. Give each configuration a distinct label to keep its results separate. The failure count includes errors.
+
 ```javascript
 const fs = require('fs');
 
 // Load results
-const results = JSON.parse(fs.readFileSync('results.json', 'utf8'));
+const exportData = JSON.parse(fs.readFileSync('results.json', 'utf8'));
 
-// Analyze pass rates by provider
-const providerStats = {};
-results.results.outputs.forEach((output) => {
-  const provider = output.provider;
-  if (!providerStats[provider]) {
-    providerStats[provider] = { pass: 0, fail: 0 };
-  }
-
-  if (output.pass) {
-    providerStats[provider].pass++;
+// Count passing and non-passing rows by provider
+const providerStats = new Map();
+for (const row of exportData.results.results) {
+  const provider = row.provider.label || row.provider.id;
+  const counts = providerStats.get(provider) ?? { pass: 0, fail: 0 };
+  if (row.success) {
+    counts.pass++;
   } else {
-    providerStats[provider].fail++;
+    counts.fail++;
   }
-});
+  providerStats.set(provider, counts);
+}
 
-console.log('Pass rates by provider:', providerStats);
+console.log('Results by provider:', Object.fromEntries(providerStats));
 ```
 
 ### CSV Analysis with Pandas
