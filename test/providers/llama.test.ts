@@ -1,9 +1,10 @@
-import { aroundEach, expect, it } from 'vitest';
+import { aroundEach, expect, it, vi } from 'vitest';
+import * as cache from '../../src/cache';
 import { loadApiProvider } from '../../src/providers';
 import { LlamaProvider } from '../../src/providers/llama';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
 import { mockHttp } from './mockHttp';
-import { withCompletedCache } from './openai/shared';
+import { holdRequest, withCompletedCache } from './openai/shared';
 
 const http = mockHttp('LLAMA_');
 aroundEach(withCompletedCache);
@@ -110,6 +111,11 @@ it.each([
     error: 'API error: 404 Not Found: File Not Found',
   },
   {
+    name: 'a top-level llama-server message',
+    response: () => Response.json({ message: 'Unknown model' }, { status: 400 }),
+    error: 'API error: 400: Unknown model',
+  },
+  {
     name: 'an error field on HTTP 200',
     response: () => Response.json({ error: 'Context size exceeded' }),
     error: 'API error: Context size exceeded',
@@ -122,7 +128,9 @@ it.each([
 });
 
 it('does not include an unexpected error payload in the result', async () => {
-  http.mockResolvedValueOnce(Response.json({ content: 'private prompt' }, { status: 400 }));
+  http.mockResolvedValueOnce(
+    Response.json({ content: 'private prompt', message: ['private prompt'] }, { status: 400 }),
+  );
   const result = await new LlamaProvider('model').callApi('prompt');
   expect(result.output).toBeUndefined();
   expect(result.error).toContain('400');
@@ -144,6 +152,76 @@ it('honors explicit cache bypass and keeps explicit false ahead of debug', async
   });
   expect(http).toHaveBeenCalledTimes(2);
 });
+it.each([null, {}, { content: 0 }, { error: 'invalid' }])(
+  'evicts an invalid success %j without losing cache metadata or the original error',
+  async (data) => {
+    const deleteFromCache = vi.fn().mockRejectedValue(new Error('cache unavailable'));
+    using fetch = vi.spyOn(cache, 'fetchWithCache');
+    fetch.mockResolvedValueOnce({
+      data,
+      cached: true,
+      latencyMs: 42,
+      deleteFromCache,
+      status: 200,
+      statusText: 'OK',
+    });
+    const result = await new LlamaProvider('model').callApi('prompt');
+    expect(result).toMatchObject({ cached: true, latencyMs: 42, error: expect.any(String) });
+    expect(result.error).not.toContain('cache unavailable');
+    expect(deleteFromCache).toHaveBeenCalledOnce();
+  },
+);
+
+it('honors cancellation while an invalid success is evicted', async () => {
+  const controller = new AbortController();
+  let finishEviction = () => {};
+  const deleteFromCache = vi.fn(() => new Promise<void>((resolve) => (finishEviction = resolve)));
+  using fetch = vi.spyOn(cache, 'fetchWithCache');
+  fetch.mockResolvedValueOnce({
+    data: {},
+    cached: true,
+    latencyMs: 1,
+    deleteFromCache,
+    status: 200,
+    statusText: 'OK',
+  });
+  const result = new LlamaProvider('model').callApi('q', undefined, {
+    abortSignal: controller.signal,
+  });
+  await vi.waitFor(() => expect(deleteFromCache).toHaveBeenCalledOnce());
+  controller.abort(new Error('stopped'));
+  await expect(result).rejects.toThrow('stopped');
+  finishEviction();
+});
+
+it.each([{}, { content: 'partial', error: 'invalid' }])(
+  'retains a concurrent completion when a late request returns %j',
+  async (data) => {
+    const provider = new LlamaProvider('model');
+    const pending = holdRequest(http);
+    const late = provider.callApi('q', undefined, { abortSignal: new AbortController().signal });
+    await pending.started;
+    http.mockResolvedValueOnce(Response.json({ content: 'valid' }));
+    expect(await provider.callApi('q')).toMatchObject({ output: 'valid', cached: false });
+    pending.reply(data);
+    expect((await late).error).toBeTruthy();
+    expect(await provider.callApi('q')).toMatchObject({ output: 'valid', cached: true });
+    expect(http).toHaveBeenCalledTimes(2);
+  },
+);
+
+it('keeps a completed server rejection when the caller pauses', async () => {
+  const controller = new AbortController();
+  http.mockImplementationOnce(async () => {
+    controller.abort();
+    return Response.json({ message: 'Invalid request' }, { status: 400 });
+  });
+  const result = await new LlamaProvider('model').callApi('prompt', undefined, {
+    abortSignal: controller.signal,
+  });
+  expect(result.error).toBe('API error: 400: Invalid request');
+});
+
 it.each(['before', 'during', 'late'])('honors cancellation %s transport', async (stage) => {
   const controller = new AbortController();
   const abort = () => controller.abort(new Error('stopped'));
