@@ -1791,7 +1791,7 @@ Any provider that returns `finishReason` can use this assertion. Promptfoo trims
 | `content_filter` | `refusal`, `content-filter`                                        |
 
 Custom providers should return a string or omit `finishReason`. A missing or blank reason fails `finish-reason` and passes `not-finish-reason`.
-For compatibility, Promptfoo treats `null`, `false`, and `0` as missing. Other non-string values cause a grading error for both assertions.
+For compatibility, Promptfoo treats falsy non-string values such as `null`, `false`, and `0` as missing. Truthy non-string values cause a grading error for both assertions.
 
 #### Advanced Usage
 
