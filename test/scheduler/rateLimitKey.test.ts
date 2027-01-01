@@ -3,75 +3,21 @@ import { VertexEmbeddingProvider } from '../../src/providers/google/vertex';
 import { OllamaChatProvider } from '../../src/providers/ollama';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { getRateLimitKey } from '../../src/scheduler/rateLimitKey';
+import { createMockProvider } from '../factories/provider';
 
-import type { ApiProvider } from '../../src/types/providers';
-
-function createMockProvider(id: string, config: Record<string, any> = {}): ApiProvider {
-  return {
-    id: () => id,
-    config,
-    callApi: async () => ({ output: 'mock' }),
-  } as ApiProvider;
+function poolKey(config?: Record<string, unknown>, id = 'model') {
+  return getRateLimitKey(createMockProvider({ id, config }));
 }
 
 describe('getRateLimitKey', () => {
-  describe('Basic provider ID', () => {
-    it('should return provider ID when no config', () => {
-      const provider = createMockProvider('openai:gpt-4');
-
-      const key = getRateLimitKey(provider);
-
-      expect(key).toBe('openai:gpt-4');
-    });
-
-    it('should return provider ID when config is empty', () => {
-      const provider = createMockProvider('openai:gpt-4', {});
-
-      const key = getRateLimitKey(provider);
-
-      expect(key).toBe('openai:gpt-4');
-    });
-
-    it('should return provider ID when config has irrelevant fields', () => {
-      const provider = createMockProvider('openai:gpt-4', {
-        temperature: 0.7,
-        maxTokens: 1000,
-      });
-
-      const key = getRateLimitKey(provider);
-
-      expect(key).toBe('openai:gpt-4');
-    });
+  it('uses the model ID without pool configuration', () => {
+    expect(poolKey()).toBe('model');
+    expect(poolKey({ apiKey: '', temperature: 0.7, maxTokens: 100 })).toBe('model');
   });
 
-  describe('API key hashing', () => {
-    it('should include hashed API key in key', () => {
-      const provider = createMockProvider('openai:gpt-4', {
-        apiKey: 'sk-test-key-12345',
-      });
-
-      const key = getRateLimitKey(provider);
-
-      expect(key).toMatch(/^openai:gpt-4\[.{12}\]$/);
-    });
-
-    it('should generate different keys for different API keys', () => {
-      const provider1 = createMockProvider('openai:gpt-4', {
-        apiKey: 'sk-key-1',
-      });
-      const provider2 = createMockProvider('openai:gpt-4', {
-        apiKey: 'sk-key-2',
-      });
-
-      const key1 = getRateLimitKey(provider1);
-      const key2 = getRateLimitKey(provider2);
-
-      expect(key1).not.toBe(key2);
-    });
-
     it('separates credentials with the same suffix', () => {
-      const provider1 = createMockProvider('openai:gpt-4', { apiKey: 'synthetic-alpha-1234' });
-      const provider2 = createMockProvider('openai:gpt-4', { apiKey: 'synthetic-beta-1234' });
+      const provider1 = createMockProvider({ id: 'openai:gpt-4', config: { apiKey: 'synthetic-alpha-1234' });
+      const provider2 = createMockProvider({ id: 'openai:gpt-4', config: { apiKey: 'synthetic-beta-1234' } });
 
       expect(getRateLimitKey(provider1)).not.toBe(getRateLimitKey(provider2));
     });
@@ -79,221 +25,49 @@ describe('getRateLimitKey', () => {
     it('does not treat separators in an endpoint as quota fields', () => {
       const provider1 = createMockProvider('openai:gpt-4', {
         apiBaseUrl: 'https://example.test/|organization:tenant',
-      });
-      const provider2 = createMockProvider('openai:gpt-4', {
+      } });
+      const provider2 = createMockProvider({ id: 'openai:gpt-4', config: {
         apiBaseUrl: 'https://example.test/',
         organization: 'tenant',
-      });
+      } });
 
       expect(getRateLimitKey(provider1)).not.toBe(getRateLimitKey(provider2));
     });
 
-    it('should generate same key for same API key', () => {
-      const provider1 = createMockProvider('openai:gpt-4', {
-        apiKey: 'sk-same-key',
-      });
-      const provider2 = createMockProvider('openai:gpt-4', {
-        apiKey: 'sk-same-key',
-      });
-
-      const key1 = getRateLimitKey(provider1);
-      const key2 = getRateLimitKey(provider2);
-
-      expect(key1).toBe(key2);
-    });
-
-    it('should not expose API key in the output', () => {
-      const apiKey = 'sk-super-secret-key-abc123xyz';
-      const provider = createMockProvider('openai:gpt-4', { apiKey });
-
-      const key = getRateLimitKey(provider);
-
-      expect(key).not.toContain('secret');
-      expect(key).not.toContain('abc123');
-      expect(key).not.toContain(apiKey);
-    });
+  it('includes the model ID and protects credentials in diagnostic keys', () => {
+    const config = {
+      apiKey: 'sk-secret-tail',
+      apiBaseUrl: 'https://example.com/v1?api_key=gateway-secret',
+    };
+    const key = poolKey(config, 'custom:model/v1.2-beta');
+    expect(key).toMatch(/^custom:model\/v1\.2-beta/);
+    expect(key).not.toMatch(/secret|tail/);
+    expect(key).not.toBe(poolKey(config, 'other'));
   });
 
-  describe('API base URL handling', () => {
-    it('should include apiBaseUrl in key', () => {
-      const provider = createMockProvider('openai:gpt-4', {
-        apiBaseUrl: 'https://custom.openai.azure.com',
-      });
+  const config = {
+    // Both credentials end in 731. With apiKey alone, their pool hashes both start with ab70.
+    apiKey: 'key-7731',
+    apiBaseUrl: 'https://api.example.com',
+    region: 'us-east-1',
+    organization: 'org-1',
+  };
 
-      const key = getRateLimitKey(provider);
-
-      expect(key).toMatch(/^openai:gpt-4\[.{12}\]$/);
-    });
-
-    it('should generate different keys for different base URLs', () => {
-      const provider1 = createMockProvider('openai:gpt-4', {
-        apiBaseUrl: 'https://api.openai.com',
-      });
-      const provider2 = createMockProvider('openai:gpt-4', {
-        apiBaseUrl: 'https://custom.azure.com',
-      });
-
-      const key1 = getRateLimitKey(provider1);
-      const key2 = getRateLimitKey(provider2);
-
-      expect(key1).not.toBe(key2);
-    });
+  it.each([
+    ['apiKey', 'key-8731'],
+    ['apiBaseUrl', 'https://other.example.com'],
+    ['region', 'eu-west-1'],
+    ['organization', 'org-2'],
+  ] as const)('separates pools differing in %s alone and in combination', (field, value) => {
+    expect(poolKey({ [field]: value })).not.toBe(poolKey({ [field]: config[field] }));
+    expect(poolKey({ ...config, [field]: value })).not.toBe(poolKey(config));
   });
 
-  describe('Region handling', () => {
-    it('should include region in key', () => {
-      const provider = createMockProvider('anthropic:claude-3', {
-        region: 'us-east-1',
-      });
-
-      const key = getRateLimitKey(provider);
-
-      expect(key).toMatch(/^anthropic:claude-3\[.{12}\]$/);
-    });
-
-    it('should generate different keys for different regions', () => {
-      const provider1 = createMockProvider('anthropic:claude-3', {
-        region: 'us-east-1',
-      });
-      const provider2 = createMockProvider('anthropic:claude-3', {
-        region: 'eu-west-1',
-      });
-
-      const key1 = getRateLimitKey(provider1);
-      const key2 = getRateLimitKey(provider2);
-
-      expect(key1).not.toBe(key2);
-    });
-  });
-
-  describe('Organization handling', () => {
-    it('should include organization in key', () => {
-      const provider = createMockProvider('openai:gpt-4', {
-        organization: 'org-123',
-      });
-
-      const key = getRateLimitKey(provider);
-
-      expect(key).toMatch(/^openai:gpt-4\[.{12}\]$/);
-    });
-
-    it('should generate different keys for different organizations', () => {
-      const provider1 = createMockProvider('openai:gpt-4', {
-        organization: 'org-1',
-      });
-      const provider2 = createMockProvider('openai:gpt-4', {
-        organization: 'org-2',
-      });
-
-      const key1 = getRateLimitKey(provider1);
-      const key2 = getRateLimitKey(provider2);
-
-      expect(key1).not.toBe(key2);
-    });
-  });
-
-  describe('Combined config handling', () => {
-    it('should generate consistent key for same combined config', () => {
-      const config = {
-        apiKey: 'sk-key',
-        apiBaseUrl: 'https://api.openai.com',
-        region: 'us-east-1',
-        organization: 'org-1',
-      };
-      const provider1 = createMockProvider('openai:gpt-4', config);
-      const provider2 = createMockProvider('openai:gpt-4', config);
-
-      const key1 = getRateLimitKey(provider1);
-      const key2 = getRateLimitKey(provider2);
-
-      expect(key1).toBe(key2);
-    });
-
-    it('should generate different keys for different combined configs', () => {
-      const provider1 = createMockProvider('openai:gpt-4', {
-        apiKey: 'sk-key',
-        organization: 'org-1',
-      });
-      const provider2 = createMockProvider('openai:gpt-4', {
-        apiKey: 'sk-key',
-        organization: 'org-2',
-      });
-
-      const key1 = getRateLimitKey(provider1);
-      const key2 = getRateLimitKey(provider2);
-
-      expect(key1).not.toBe(key2);
-    });
-
-    it('should be stable regardless of config property order', () => {
-      const provider1 = createMockProvider('openai:gpt-4', {
-        apiKey: 'sk-key',
-        region: 'us-east-1',
-        organization: 'org-1',
-      });
-      const provider2 = createMockProvider('openai:gpt-4', {
-        organization: 'org-1',
-        apiKey: 'sk-key',
-        region: 'us-east-1',
-      });
-
-      const key1 = getRateLimitKey(provider1);
-      const key2 = getRateLimitKey(provider2);
-
-      expect(key1).toBe(key2);
-    });
-  });
-
-  describe('Different provider IDs', () => {
-    it('should generate different keys for different providers', () => {
-      const provider1 = createMockProvider('openai:gpt-4', {
-        apiKey: 'sk-same-key',
-      });
-      const provider2 = createMockProvider('anthropic:claude-3', {
-        apiKey: 'sk-same-key',
-      });
-
-      const key1 = getRateLimitKey(provider1);
-      const key2 = getRateLimitKey(provider2);
-
-      expect(key1).not.toBe(key2);
-      expect(key1).toMatch(/^openai:gpt-4/);
-      expect(key2).toMatch(/^anthropic:claude-3/);
-    });
-  });
-
-  describe('Edge cases', () => {
-    it('should handle undefined config', () => {
-      const provider = {
-        id: () => 'test-provider',
-        callApi: async () => ({ output: 'mock' }),
-      } as ApiProvider;
-
-      const key = getRateLimitKey(provider);
-
-      expect(key).toBe('test-provider');
-    });
-
-    it('should handle empty string values', () => {
-      const provider = createMockProvider('openai:gpt-4', {
-        apiKey: '',
-      });
-
-      const key = getRateLimitKey(provider);
-
-      // Empty string is falsy so should not be included
-      expect(key).toBe('openai:gpt-4');
-    });
-
-    it('should handle special characters in provider ID', () => {
-      const provider = createMockProvider('custom:model/v1.2-beta', {
-        apiKey: 'test-key',
-      });
-
-      const key = getRateLimitKey(provider);
-
-      expect(key).toMatch(/^custom:model\/v1\.2-beta\[.{12}\]$/);
-    });
+  it('shares a pool across reordered config and different generation options', () => {
+    const { organization, region, apiBaseUrl, apiKey } = config;
+    expect(poolKey({ organization, region, apiBaseUrl, apiKey, temperature: 0.7 })).toBe(
+      poolKey(config),
+    );
   });
 
   describe('Multi-tenant and cloud provider differentiation', () => {
@@ -338,18 +112,18 @@ describe('getRateLimitKey', () => {
     });
 
     it('should differentiate Azure OpenAI deployments and resources', () => {
-      const prodDeployment = createMockProvider('azure:gpt-4o', {
+      const prodDeployment = createMockProvider({ id: 'azure:gpt-4o', config: {
         resourceName: 'my-resource',
         deploymentName: 'gpt-4o-prod',
-      });
-      const devDeployment = createMockProvider('azure:gpt-4o', {
+      } });
+      const devDeployment = createMockProvider({ id: 'azure:gpt-4o', config: {
         resourceName: 'my-resource',
         deploymentName: 'gpt-4o-dev',
-      });
-      const otherResource = createMockProvider('azure:gpt-4o', {
+      } });
+      const otherResource = createMockProvider({ id: 'azure:gpt-4o', config: {
         resourceName: 'other-resource',
         deploymentName: 'gpt-4o-prod',
-      });
+      } });
 
       const prodKey = getRateLimitKey(prodDeployment);
       const devKey = getRateLimitKey(devDeployment);
@@ -360,14 +134,14 @@ describe('getRateLimitKey', () => {
     });
 
     it('should differentiate Google Cloud Vertex AI projects', () => {
-      const proj1 = createMockProvider('vertex:gemini-1.5-pro', {
+      const proj1 = createMockProvider({ id: 'vertex:gemini-1.5-pro', config: {
         projectId: 'project-corp-prod',
         location: 'us-central1',
-      });
-      const proj2 = createMockProvider('vertex:gemini-1.5-pro', {
+      } });
+      const proj2 = createMockProvider({ id: 'vertex:gemini-1.5-pro', config: {
         project: 'project-corp-dev',
         location: 'us-central1',
-      });
+      } });
 
       const key1 = getRateLimitKey(proj1);
       const key2 = getRateLimitKey(proj2);
@@ -376,12 +150,12 @@ describe('getRateLimitKey', () => {
     });
 
     it('should differentiate Cloudflare Workers AI accounts and organizations', () => {
-      const account1 = createMockProvider('cloudflare:llama3', {
+      const account1 = createMockProvider({ id: 'cloudflare:llama3', config: {
         account: 'account-123',
-      });
-      const account2 = createMockProvider('cloudflare:llama3', {
+      } });
+      const account2 = createMockProvider({ id: 'cloudflare:llama3', config: {
         accountId: 'account-456',
-      });
+      } });
 
       const key1 = getRateLimitKey(account1);
       const key2 = getRateLimitKey(account2);

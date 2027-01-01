@@ -59,3 +59,18 @@ export function safeJoin(...paths: string[]): string {
   }
   return path.join(...paths);
 }
+
+/** Returns a path relative to the base, or the absolute target across volumes. */
+export function relativeFilePath(basePath: string, target: string): string {
+  // Node returns a relative path between two shares on the same server, even
+  // though .. cannot traverse above a share root.
+  if (path.sep === '\\' && path.isAbsolute(target)) {
+    const resolved = path.resolve(target);
+    const baseRoot = path.parse(path.resolve(basePath)).root;
+    const targetRoot = path.parse(resolved).root;
+    if (baseRoot.toLowerCase() !== targetRoot.toLowerCase()) {
+      return resolved;
+    }
+  }
+  return path.relative(basePath, target);
+}

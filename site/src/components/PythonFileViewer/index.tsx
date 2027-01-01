@@ -3,16 +3,9 @@ import React, { useState } from 'react';
 import CodeBlock from '@theme/CodeBlock';
 import styles from './styles.module.css';
 
-interface FileDefinition {
-  name: string;
-  content: string;
-  description?: string;
-}
+type FileDefinition = { name: string; content: string; description?: string };
 
-interface PythonFileViewerProps {
-  files: FileDefinition[];
-  defaultOpen?: string;
-}
+type PythonFileViewerProps = { files: FileDefinition[]; defaultOpen?: string };
 
 export default function PythonFileViewer({
   files,
