@@ -3,15 +3,25 @@
 description: Quick demo of the CometAPI provider answering geography questions
 
 prompts:
-  - What is the capital of {{country}}?
+  - What is the capital of {{country}}? Answer with the city name only.
 
 providers:
-  - cometapi:chat:gpt-5-mini
+  - id: cometapi:responses:gpt-6-luna
+    config:
+      store: false
+
+defaultTest:
+  assert:
+    - type: equals
+      value: '{{capital}}'
 
 tests:
   - vars:
       country: France
+      capital: Paris
   - vars:
       country: Germany
+      capital: Berlin
   - vars:
       country: Italy
+      capital: Rome
