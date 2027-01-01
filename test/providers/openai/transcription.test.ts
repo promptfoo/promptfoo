@@ -49,6 +49,31 @@ afterAll(async () => {
 });
 
 describe('audio uploads', () => {
+  it('uses GPT Transcribe by default and refuses unsupported speaker or timestamp requests', async () => {
+    const p = await loadApiProvider('openai:transcription', { env: { OPENAI_API_KEY: 'test' } });
+    for (const config of [
+      { known_speaker_names: ['Alice'] },
+      { response_format: 'verbose_json' },
+      { response_format: 'diarized_json' },
+      { timestamp_granularities: ['word' as const] },
+    ]) {
+      expect((await p.callApi(file, context(config))).error).toMatch(
+        /speaker labels or timestamps/,
+      );
+    }
+    expect(fetchAudio).not.toHaveBeenCalled();
+    await p.callApi(file);
+    expect((await request().formData()).get('model')).toBe(modern);
+  });
+
+  it('preserves the existing transcription default for compatible endpoints', async () => {
+    const p = await loadApiProvider('openai:transcription', {
+      options: { config: { apiBaseUrl: 'https://gateway.example/v1', apiKey: 'test' } },
+    });
+    await p.callApi(file);
+    expect((await request().formData()).get('model')).toBe(diarize);
+  });
+
   it('submits the file bytes, name and Whisper options in a multipart request', async () => {
     const provider = new OpenAiTranscriptionProvider(whisper, {
       id: 'captions',
@@ -113,7 +138,64 @@ describe('audio uploads', () => {
     expect(url).toBe('https://gateway.example/v1/audio/transcriptions');
     expect(headers.get('x-gateway-token')).toBe('route');
     expect(headers.has('authorization')).toBe(false);
-    expect((await request().formData()).get('model')).toBe('custom-audio');
+    expect(Object.fromEntries(await request().formData())).toMatchObject({
+      model: 'custom-audio',
+      response_format: 'verbose_json',
+    });
+  });
+
+  it('uses OpenRouter multipart JSON with the full transcription ID and reported usage', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', 'router-key');
+    const model = 'microsoft/mai-transcribe-2.5';
+    const provider = await loadApiProvider(`openai:transcription:${model}`, {
+      options: {
+        config: {
+          apiBaseUrl: 'https://openrouter.ai/api/v1',
+          apiKeyEnvar: 'OPENROUTER_API_KEY',
+        },
+      },
+    });
+    fetchAudio.mockResolvedValueOnce(
+      Response.json({
+        text: 'hello',
+        usage: {
+          seconds: 9.2,
+          total_tokens: 113,
+          input_tokens: 83,
+          output_tokens: 30,
+          cost: 0.000508,
+        },
+      }),
+    );
+    expect(await provider.callApi(file)).toMatchObject({
+      output: 'hello',
+      cost: 0.000508,
+      tokenUsage: { total: 113, prompt: 83, completion: 30 },
+      metadata: { duration: 9.2, openrouter: { accountCharge: 0.000508 } },
+    });
+    expect(request().url).toBe('https://openrouter.ai/api/v1/audio/transcriptions');
+    expect(request().headers.get('authorization')).toBe('Bearer router-key');
+    const upload = await request().formData();
+    expect(upload.get('model')).toBe(model);
+    expect(upload.get('response_format')).toBe('json');
+    expect((upload.get('file') as File).name).toBe('recording.wav');
+  });
+
+  it('opts into OpenRouter timestamps and leaves absent charges unknown', async () => {
+    const words = [{ word: 'hello', start: 0, end: 1 }];
+    const result = await transcribe(
+      'openai/whisper-1',
+      { text: 'hello', duration: 1, words },
+      {
+        apiBaseUrl: 'https://openrouter.ai/api/v1/',
+        timestamp_granularities: ['word'],
+      },
+    );
+    const upload = await request().formData();
+    expect(upload.get('response_format')).toBe('verbose_json');
+    expect(upload.getAll('timestamp_granularities[]')).toEqual(['word']);
+    expect(result.metadata?.words).toEqual(words);
+    expect(result.cost).toBeUndefined();
   });
 
   it.each([
