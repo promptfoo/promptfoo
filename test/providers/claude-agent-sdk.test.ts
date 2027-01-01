@@ -27,7 +27,7 @@ import { getTraceStore } from '../../src/tracing/store';
 import { checkProviderApiKeys } from '../../src/util/provider';
 import { createAnthropicEnvOptions, createOtlpOptions } from '../factories/literalFixtures';
 import { createDeferred, createTempDir, removeTempDir } from '../util/utils';
-import { message, streamed } from './anthropic/wireMessage';
+import { message, streamed, textResponse, type WireMessage } from './anthropic/wireMessage';
 import { receiveHttp } from './http/receiver';
 import { installTracerSpy } from './openai/tracing';
 import type {
@@ -2226,6 +2226,91 @@ describe('ClaudeCodeSDKProvider', () => {
       );
     });
 
+    async function useBundledCli(reply: (body: Buffer) => WireMessage) {
+      const { origin } = await receiveHttp(async (req, res) => {
+        if (req.method !== 'POST' || !req.url.startsWith('/v1/messages')) {
+          res.writeHead(404).end();
+          return;
+        }
+        const frame = reply(req.body);
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end(await streamed(frame).text());
+      });
+      const workspace = createWorkspace();
+      // Isolate the real CLI and point both model traffic and proxies at the loopback fixture.
+      vi.spyOn(envars, 'getProcessEnv').mockReturnValue({
+        ...(process.platform === 'win32'
+          ? { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, USERPROFILE: workspace }
+          : { PATH: '/usr/bin:/bin', SHELL: '/bin/bash' }),
+        HOME: workspace,
+        NODE_OPTIONS: process.env.NODE_OPTIONS,
+        TMPDIR: process.env.TMPDIR,
+        TMP: process.env.TMP,
+        TEMP: process.env.TEMP,
+        CLAUDE_CONFIG_DIR: workspace,
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        ANTHROPIC_BASE_URL: origin,
+        HTTP_PROXY: origin,
+        HTTPS_PROXY: origin,
+        NO_PROXY: '127.0.0.1',
+      });
+      vi.mocked(importModule).mockResolvedValueOnce(await import('@anthropic-ai/claude-agent-sdk'));
+      return workspace;
+    }
+
+    describe('structured output with the bundled CLI', () => {
+      const answer = { status: 'complete' };
+      const outputFormat = {
+        type: 'json_schema',
+        schema: {
+          type: 'object',
+          properties: { status: { type: 'string' } },
+          required: ['status'],
+        },
+      } satisfies ClaudeCodeOptions['output_format'];
+
+      it('returns structured output when the selected agent has a tool list', async () => {
+        const workspace = await useBundledCli((body) => {
+          const { tools }: { tools?: { name: string }[] } = JSON.parse(body.toString());
+          return tools?.some((tool) => tool.name === 'StructuredOutput')
+            ? message([toolUse('tool_status', 'StructuredOutput', answer)], 'tool_use')
+            : textResponse(JSON.stringify(answer));
+        });
+        const result = await makeProvider({
+          working_dir: workspace,
+          persist_session: false,
+          tools: ['Read'],
+          agent: 'checker',
+          agents: {
+            checker: { description: 'Check status', prompt: 'Report status', tools: ['Read'] },
+          },
+          output_format: outputFormat,
+        }).callApi('Check status');
+        expect(result.error).toBeUndefined();
+        expect(result.output).toEqual(answer);
+        expect(result.metadata?.structuredOutput).toEqual(answer);
+      });
+
+      it('stops on a refusal even when Claude already emitted structured output', async () => {
+        let turns = 0;
+        const workspace = await useBundledCli(() =>
+          ++turns === 1
+            ? message([toolUse('tool_status', 'StructuredOutput', answer)], 'refusal')
+            : textResponse(JSON.stringify(answer)),
+        );
+        const result = await makeProvider({
+          working_dir: workspace,
+          persist_session: false,
+          tools: [],
+          output_format: outputFormat,
+        }).callApi('Check status');
+        expect(turns).toBe(1);
+        expect(result.error).toContain('refusal');
+        expect(result.output).toBeUndefined();
+        expect(result.metadata?.structuredOutput).toBeUndefined();
+      });
+    });
+
     describe.skipIf(process.platform === 'win32')('bundled Bash permissions', () => {
       it.each([
         ['acceptEdits', true],
@@ -2248,34 +2333,8 @@ describe('ClaudeCodeSDKProvider', () => {
             { type: 'text', text: 'done' },
           ]);
           let turns = 0;
-          const { origin } = await receiveHttp(async (req, res) => {
-            if (req.method !== 'POST' || !req.url.startsWith('/v1/messages')) {
-              res.writeHead(404).end();
-              return;
-            }
-            const frame = ++turns === 1 ? message(tools, 'tool_use') : reply;
-            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-            res.end(await streamed(frame).text());
-          });
-          const workspace = createWorkspace();
-          // Isolate the real CLI and point both model traffic and proxies at the loopback fixture.
-          vi.spyOn(envars, 'getProcessEnv').mockReturnValue({
-            PATH: '/usr/bin:/bin',
-            SHELL: '/bin/bash',
-            HOME: workspace,
-            NODE_OPTIONS: process.env.NODE_OPTIONS,
-            TMPDIR: process.env.TMPDIR,
-            TMP: process.env.TMP,
-            TEMP: process.env.TEMP,
-            CLAUDE_CONFIG_DIR: workspace,
-            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-            ANTHROPIC_BASE_URL: origin,
-            HTTP_PROXY: origin,
-            HTTPS_PROXY: origin,
-            NO_PROXY: '127.0.0.1',
-          });
-          vi.mocked(importModule).mockResolvedValueOnce(
-            await import('@anthropic-ai/claude-agent-sdk'),
+          const workspace = await useBundledCli(() =>
+            ++turns === 1 ? message(tools, 'tool_use') : reply,
           );
           const canUseTool = vi.fn<NonNullable<ClaudeCodeOptions['can_use_tool']>>(
             async (name, input) =>
