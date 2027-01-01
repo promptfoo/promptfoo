@@ -16,6 +16,35 @@ interface SequenceProviderConfig {
   separator?: string;
 }
 
+function mergeGuardrails(
+  current: ProviderResponse['guardrails'],
+  response: ProviderResponse,
+): ProviderResponse['guardrails'] {
+  const history = response.metadata?.redteamHistory;
+  const next =
+    response.guardrails ??
+    (Array.isArray(history) ? history[history.length - 1]?.guardrails : undefined);
+  if (!next) {
+    return current;
+  }
+  if (!current) {
+    return { ...next };
+  }
+
+  // Prefer the first blocked step's reason over any earlier clean verdict.
+  const reason = current.flagged
+    ? (current.reason ?? (next.flagged ? next.reason : undefined))
+    : next.flagged
+      ? next.reason
+      : (current.reason ?? next.reason);
+  return {
+    flagged: current.flagged === true || next.flagged === true,
+    flaggedInput: current.flaggedInput === true || next.flaggedInput === true,
+    flaggedOutput: current.flaggedOutput === true || next.flaggedOutput === true,
+    reason,
+  };
+}
+
 export class SequenceProvider implements ApiProvider {
   readonly orchestratesTargetTurns = true;
   private readonly sequenceInputs: string[];
@@ -47,6 +76,7 @@ export class SequenceProvider implements ApiProvider {
 
     const nunjucks = getNunjucksEngine(context.filters);
     const responses: string[] = [];
+    let guardrails: ProviderResponse['guardrails'];
     const accumulatedTokenUsage = createEmptyTokenUsage();
 
     // Send each input to the original provider
@@ -60,8 +90,9 @@ export class SequenceProvider implements ApiProvider {
 
       const response = await context.originalProvider.callApi(renderedInput, context, options);
 
+      guardrails = mergeGuardrails(guardrails, response);
       if (response.error) {
-        return response;
+        return { ...response, guardrails };
       }
 
       responses.push(response.output);
@@ -70,6 +101,7 @@ export class SequenceProvider implements ApiProvider {
     }
 
     return {
+      guardrails,
       output: responses.join(this.separator),
       tokenUsage: accumulatedTokenUsage,
     };
