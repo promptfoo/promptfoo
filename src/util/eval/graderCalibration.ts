@@ -807,9 +807,13 @@ export class GraderCalibrationCalculator {
           typeof classification === 'object' && {
             classification: Object.entries(classification),
           }),
-        ...(typeof rendered === 'string' && {
-          renderedAssertionValue: rendered,
-        }),
+        // For a classifier the effective label already keys
+        // the assertion; distinguishing redundant rendered
+        // metadata presence would reject a normalized clone.
+        ...(typeof rendered === 'string' &&
+          componentContext?.assertion?.type !== 'classifier' && {
+            renderedAssertionValue: rendered,
+          }),
       });
     };
     const rootKey = calibrationKey(node, context);

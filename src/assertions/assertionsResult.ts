@@ -12249,12 +12249,29 @@ function stampComponentProvenance(
       // Supported copy clones and supporting original clones
       // first within each phase, stable in returned order
       // among themselves and among the clones behind them.
-      const claimPriority = (node: GradingResult): number =>
-        supportedCopyClone.has(node) || supportingOriginalClone.has(node) ? 1 : 0;
+      const parentByNode = new Map<GradingResult, GradingResult | undefined>();
+      returned.forEach((node, position) => {
+        if (!parentByNode.has(node)) {
+          parentByNode.set(node, returnedParent[position]);
+        }
+      });
+      const claimPriority = (node: GradingResult): number => {
+        // A supported nested copy occurrence is the one role
+        // resolution suppresses; a supported root occurrence
+        // of the same copy is the genuine addition. Giving
+        // the sole stamp allowance to the root in returned
+        // order left the nested occurrence raw after
+        // serialization.
+        const parent = parentByNode.get(node);
+        if (supportedCopyClone.has(node) && parent && parent !== verdictRoot) {
+          return 2;
+        }
+        return supportedCopyClone.has(node) || supportingOriginalClone.has(node) ? 1 : 0;
+      };
       for (const under of [0, 1]) {
         for (const phase of [0, 1]) {
           const nodes = cloneClaims[under][phase];
-          if (!nodes.some((node) => claimPriority(node) === 1)) {
+          if (!nodes.some((node) => claimPriority(node) > 0)) {
             continue;
           }
           const demand = cloneDemandCounted[under][phase];
@@ -12867,33 +12884,132 @@ export class AssertionsResult {
           flattenedIndexByInput.set(entry, index);
         }
       });
-      this.componentResults.forEach((result) => {
+      // Rebuild each direct input occurrence, cloning only
+      // the spine to an owner whose path rebases. Inputs are
+      // never mutated: reaggregating the same (possibly
+      // frozen) objects must read the original path again,
+      // and a shared owner at two depths rebases per
+      // occurrence. Flattened child copies keep their
+      // recorded path exactly as before.
+      const rebasedPathFor = (result: GradingResult, depth: number): number[] | undefined => {
         const promotedPath = result.metadata?.promotedComponentPath;
-        if (
-          result.metadata?.promotedComponentResult !== true ||
-          !Array.isArray(promotedPath) ||
-          promotedPath[0] !== -1 ||
-          promotedPath.length < 2 ||
-          !Number.isInteger(promotedPath[1])
-        ) {
-          return;
+        if (result.metadata?.promotedComponentResult !== true || !Array.isArray(promotedPath)) {
+          return undefined;
         }
-        const terminalInput = this.componentResults[promotedPath[1]];
-        const ownerIndex = flattenedIndexByInput.get(result);
+        let climbs = 0;
+        while (climbs < promotedPath.length && promotedPath[climbs] === -1) {
+          climbs++;
+        }
+        // Path climbs to the holder root list: the next
+        // segment names a direct input whose flattened
+        // position may have shifted.
+        if (climbs !== depth + 1 || !Number.isInteger(promotedPath[climbs])) {
+          return undefined;
+        }
+        const terminalInput = this.componentResults[promotedPath[climbs] as number];
         const terminalIndex = terminalInput ? flattenedIndexByInput.get(terminalInput) : undefined;
-        if (ownerIndex === undefined || terminalIndex === undefined) {
-          return;
+        if (terminalIndex === undefined || terminalIndex === promotedPath[climbs]) {
+          return undefined;
         }
-        const rebased = [-1, terminalIndex, ...promotedPath.slice(2)];
-        if (rebased.every((segment, index) => segment === promotedPath[index])) {
-          return;
-        }
-        const owner = flattenedComponentResults[ownerIndex];
-        flattenedComponentResults[ownerIndex] = {
-          ...owner,
-          metadata: { ...owner.metadata, promotedComponentPath: rebased },
+        return [...promotedPath.slice(0, climbs), terminalIndex, ...promotedPath.slice(climbs + 1)];
+      };
+      const rebuildInput = (root: GradingResult): GradingResult => {
+        // One child at a time with a per-depth memo: a shared
+        // subtree is rebuilt once, however many lists
+        // reference it, and a cycle keeps the recorded node.
+        const rebuilt = new Map<GradingResult, Map<number, GradingResult>>();
+        const memoGet = (node: GradingResult, depth: number) => rebuilt.get(node)?.get(depth);
+        const memoSet = (node: GradingResult, depth: number, value: GradingResult) => {
+          const byDepth = rebuilt.get(node) ?? new Map<number, GradingResult>();
+          byDepth.set(depth, value);
+          rebuilt.set(node, byDepth);
         };
-      });
+        type Frame = {
+          node: GradingResult;
+          depth: number;
+          slot: number;
+          childIndex: number;
+          nextChildren: GradingResult[] | undefined;
+          childrenChanged: boolean;
+        };
+        const onPath = new Map<GradingResult, Set<number>>();
+        // An ancestor repeated at any depth is a cycle.
+        const pathHas = (node: GradingResult) => (onPath.get(node)?.size ?? 0) > 0;
+        const pathAdd = (node: GradingResult, depth: number) => {
+          const depths = onPath.get(node) ?? new Set<number>();
+          depths.add(depth);
+          onPath.set(node, depths);
+        };
+        const makeFrame = (node: GradingResult, depth: number, slot: number): Frame => {
+          pathAdd(node, depth);
+          return {
+            node,
+            depth,
+            slot,
+            childIndex: 0,
+            nextChildren: Array.isArray(node.componentResults)
+              ? [...node.componentResults]
+              : undefined,
+            childrenChanged: false,
+          };
+        };
+        const stack: Frame[] = [makeFrame(root, 0, -1)];
+        while (stack.length > 0) {
+          const frame = stack[stack.length - 1];
+          const children = Array.isArray(frame.node.componentResults)
+            ? frame.node.componentResults
+            : [];
+          if (frame.childIndex < children.length) {
+            const slot = frame.childIndex++;
+            const child = children[slot];
+            if (!child || typeof child !== 'object') {
+              continue;
+            }
+            const done = memoGet(child, frame.depth + 1);
+            if (done !== undefined) {
+              if (done !== child) {
+                frame.nextChildren![slot] = done;
+                frame.childrenChanged = true;
+              }
+              continue;
+            }
+            if (pathHas(child)) {
+              continue;
+            }
+            stack.push(makeFrame(child, frame.depth + 1, slot));
+            continue;
+          }
+          stack.pop();
+          onPath.get(frame.node)?.delete(frame.depth);
+          const rebased = rebasedPathFor(frame.node, frame.depth);
+          const replacement =
+            frame.childrenChanged || rebased
+              ? {
+                  ...frame.node,
+                  ...(frame.childrenChanged && { componentResults: frame.nextChildren }),
+                  ...(rebased && {
+                    metadata: { ...frame.node.metadata, promotedComponentPath: rebased },
+                  }),
+                }
+              : frame.node;
+          memoSet(frame.node, frame.depth, replacement);
+          const parent = stack[stack.length - 1];
+          if (parent && replacement !== frame.node) {
+            parent.nextChildren![frame.slot] = replacement;
+            parent.childrenChanged = true;
+          }
+        }
+        return memoGet(root, 0) ?? root;
+      };
+      let flattenedStart = 0;
+      for (const result of this.componentResults) {
+        const size = result.componentResults ? 1 + result.componentResults.length : 1;
+        const replacement = rebuildInput(result);
+        if (replacement !== result) {
+          flattenedComponentResults[flattenedStart] = replacement;
+        }
+        flattenedStart += size;
+      }
     }
 
     if (this.failedContentSafetyChecks) {

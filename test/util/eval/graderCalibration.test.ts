@@ -16094,5 +16094,157 @@ describe('calculateGraderCalibration', () => {
         expect(summary!.accuracy).toBeCloseTo(1 / 2);
       }
     });
+
+    it('5116142273 ignores redundant rendered-label presence in promoted identity', async () => {
+      const leaf: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'leaf',
+        assertion: { type: 'classifier', value: '{{label}}' },
+        metadata: {
+          classification: { cat: 0.8, dog: 0.2 },
+          renderedAssertionValue: 'cat',
+        },
+      };
+      const result = await aggregate([leaf, classifier('dog')], async (_scores, context) => {
+        const clone = {
+          ...context!.componentResults![0],
+          assertion: { type: 'classifier' as const, value: 'cat' },
+          metadata: { ...context!.componentResults![0].metadata },
+        };
+        delete clone.metadata.renderedAssertionValue;
+        return clone;
+      });
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('5116142277 rebases external promotion paths for nested owners', async () => {
+      const leaf = classifier('cat');
+      const inner = await aggregate(
+        [leaf, classifier('cat')],
+        async (_scores, context) => context!.componentResults![0],
+      );
+      const outer = await aggregate([inner], async (_scores, context) => {
+        const promoted = { ...context!.componentResults![0], componentResults: [] };
+        const wrap: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'wrap',
+          componentResults: [promoted],
+        };
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [wrap, leaf, classifier('dog')],
+        };
+      });
+      const reaggregated = await aggregate(outer.componentResults!);
+      for (const candidate of [reaggregated, JSON.parse(JSON.stringify(reaggregated))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('5116142277 rebase leaves inputs unchanged on repeat and frozen inputs', async () => {
+      const leaf = classifier('cat');
+      const inner = await aggregate(
+        [leaf, classifier('cat')],
+        async (_scores, context) => context!.componentResults![0],
+      );
+      const outer = await aggregate([inner], async (_scores, context) => {
+        const promoted = { ...context!.componentResults![0], componentResults: [] };
+        const wrap: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'wrap',
+          componentResults: [promoted],
+        };
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [wrap, leaf, classifier('dog')],
+        };
+      });
+      const inputs = outer.componentResults!;
+      const snapshot = JSON.stringify(inputs);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const reaggregated = await aggregate(inputs);
+        const summary = calculateGraderCalibration([{ gradingResult: reaggregated }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+        expect(JSON.stringify(inputs)).toBe(snapshot);
+      }
+      const frozen = JSON.parse(snapshot) as GradingResult[];
+      const freezeDeep = (value: unknown): void => {
+        if (value && typeof value === 'object') {
+          Object.values(value).forEach(freezeDeep);
+          Object.freeze(value);
+        }
+      };
+      freezeDeep(frozen);
+      const reaggregated = await aggregate(frozen);
+      const summary = calculateGraderCalibration([{ gradingResult: reaggregated }]);
+      expect(summary!.scoredAssertions).toBe(2);
+      expect(summary!.accuracy).toBeCloseTo(1 / 2);
+    });
+
+    it('5116142273 keeps templated classifiers with different rendered labels distinct', async () => {
+      const templated = (rendered: string): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'templated',
+        assertion: { type: 'classifier', value: '{{label}}' },
+        metadata: {
+          classification: { cat: 0.8, dog: 0.2 },
+          renderedAssertionValue: rendered,
+        },
+      });
+      const result = await aggregate([templated('cat'), templated('dog')]);
+      const summary = calculateGraderCalibration([{ gradingResult: result }]);
+      expect(summary!.scoredAssertions).toBe(2);
+    });
+
+    it('5116142281 coordinates stamp claims across supported copy occurrences', async () => {
+      const leaf = classifier('cat');
+      const group = (reason: string): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason,
+        componentResults: [leaf],
+      });
+      for (const serialize of [true, false]) {
+        const result = await aggregate(
+          [group('g1'), group('g2'), classifier('dog')],
+          async (_scores, context) => {
+            const received = context!.componentResults!;
+            const wrap: GradingResult = {
+              pass: true,
+              score: 1,
+              reason: 'wrap',
+              componentResults: [received[3], leaf, received[1]],
+            };
+            const out = [received[3], leaf, wrap, classifier('dog')];
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: serialize ? JSON.parse(JSON.stringify(out)) : out,
+            };
+          },
+        );
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(4);
+          expect(summary!.accuracy).toBeCloseTo(3 / 4);
+        }
+      }
+    });
   });
 });
