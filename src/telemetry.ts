@@ -116,10 +116,7 @@ export class Telemetry {
       return;
     }
     this.initialize();
-    this.sendEvent(eventName, properties);
-  }
 
-  private sendEvent(eventName: TelemetryEventTypes, properties: EventProperties): void {
     const ciFlag = isCI();
     const personProperties = this.getPersonProperties(ciFlag);
     const propertiesWithMetadata = {
