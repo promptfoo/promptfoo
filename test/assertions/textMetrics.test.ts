@@ -339,6 +339,7 @@ describe('Levenshtein distance', () => {
       ).resolves.toMatchObject({ pass: !pass, score: Number(!pass) });
     },
   );
+
   it('accepts only distances strictly above the threshold for not-levenshtein', async () => {
     const assertion = { type: 'not-levenshtein', value: 'test', threshold: 2 } as const;
     await expect(grade(assertion, 'toast')).resolves.toMatchObject({

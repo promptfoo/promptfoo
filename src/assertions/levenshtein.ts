@@ -10,8 +10,7 @@ export function handleLevenshtein({
   inverse,
 }: AssertionParams): GradingResult {
   invariant(
-    typeof renderedValue === 'string' ||
-      (typeof renderedValue === 'number' && Number.isFinite(renderedValue)),
+    typeof renderedValue === 'string' || Number.isFinite(renderedValue),
     '"levenshtein" assertion type must have a string or finite number value',
   );
   const levDistance = distance(outputString, String(renderedValue));
