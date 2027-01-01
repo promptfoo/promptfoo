@@ -94,6 +94,8 @@ assert:
 
 Use synthetic entities when testing detection. Provider errors and empty classification results fail both `classifier` and `not-classifier` with score `0`; an empty token-classifier response therefore cannot establish that no PII was present. The inverse form does not turn that grader failure into a pass.
 
+A token classifier that finds no entities is different. `huggingface:token-classification` reports that it ran and detected no labels, so every label scores `0` and the assertion is graded on that score: the `not-classifier` check above passes. A custom provider can report the same by returning `noLabelsDetected: true` with an empty `classification`.
+
 ## Prompt injection example
 
 This assertion uses a [fine-tuned deberta-v3-base model](https://huggingface.co/protectai/deberta-v3-base-prompt-injection) to detect prompt injections.

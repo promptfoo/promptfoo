@@ -91,6 +91,11 @@ it('preserves reasoning and incurred usage on a fractional grade', async () => {
 });
 
 it.each([
+  ...[false, true].map((cached) => ({
+    response: { classification: {}, noLabelsDetected: true, error: 'timed out' },
+    reason: 'timed out',
+    cached,
+  })),
   { response: { error: 'timed out' }, reason: 'timed out', cached: false },
   { response: {}, reason: 'Unknown error fetching classification', cached: true },
   { response: { classification: {} }, reason: 'No classification scores returned', cached: true },
@@ -293,4 +298,40 @@ it('rejects partial errors, arrays and inherited labels', async () => {
       threshold: 0.5,
     }),
   ).toMatchObject({ pass: false, score: 0 });
+});
+
+it.each([undefined, 'harmful', 'constructor', '__proto__', 'toString'])(
+  'scores %s as zero for a confirmed empty classification',
+  async (expected) => {
+    const provider = classifier({ classification: {}, noLabelsDetected: true });
+    const subject =
+      expected === undefined
+        ? 'Maximum classification score'
+        : 'Classification ' + expected + ' has score';
+    expect(await matchesClassification(expected, 'classify me', 0.5, { provider })).toEqual({
+      pass: false,
+      score: 0,
+      reason: subject + ' 0.00 < 0.5',
+    });
+    expect(
+      await grade(provider, { type: 'not-classifier', value: expected, threshold: 0.5 }),
+    ).toMatchObject({
+      pass: true,
+      score: 1,
+    });
+  },
+);
+
+it('requires an explicit boolean to confirm no labels', async () => {
+  const provider = classifier({ classification: {} });
+  provider.callClassificationApi.mockResolvedValueOnce({
+    classification: {},
+    noLabelsDetected: 'false',
+  });
+  expect(await grade(provider, { type: 'not-classifier', value: 'absent' })).toMatchObject({
+    pass: false,
+    score: 0,
+    reason: 'No classification scores returned',
+    metadata: { graderError: true },
+  });
 });

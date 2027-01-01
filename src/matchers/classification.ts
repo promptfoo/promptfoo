@@ -52,7 +52,7 @@ export async function matchesClassification(
     return fail(invalid);
   }
   const entries = Object.entries(classification);
-  if (!entries.length) {
+  if (!entries.length && resp.noLabelsDetected !== true) {
     return fail('No classification scores returned');
   }
   let score = 0;
