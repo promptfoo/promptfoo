@@ -245,3 +245,16 @@ it.each([
   expect(payload.plugin).toEqual({ ...expected, isStatic: true });
   expect(payload.strategy).toEqual({ ...strategy, isStatic: false });
 });
+
+it('disables incompatible previews on hero and advanced cards for outcome-only scans', async () => {
+  setup({ plugins: ['agentic:unauthorized-sharing'] });
+  const name = 'Agent outcome plugins only support basic strategy previews.';
+  const heroPreviews = screen.getAllByRole('button', { name });
+  expect(heroPreviews).toHaveLength(2);
+  await userEvent.setup().click(screen.getByText('Show Advanced Strategies'));
+  const previews = screen.getAllByRole('button', { name });
+  expect(previews.length).toBeGreaterThan(heroPreviews.length);
+  for (const preview of previews) {
+    expect(preview).toBeDisabled();
+  }
+});

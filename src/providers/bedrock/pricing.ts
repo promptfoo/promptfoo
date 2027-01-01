@@ -1,13 +1,9 @@
 import {
   CLAUDE_REGIONAL_ENDPOINT_PREMIUM,
   calculateCacheInputCost,
-  isClaudeFableOrMythos5Model,
+  hasClaudeBedrockInvokePricing,
   isClaudeHaiku55Model,
-  isClaudeOpus5Model,
-  isClaudeOpus55Model,
   isClaudeRegionalPremiumModel,
-  isClaudeSonnet5Model,
-  isClaudeSonnet55Model,
 } from '../anthropic/util';
 import {
   calculateOpenAIUsageCost,
@@ -15,6 +11,7 @@ import {
   getBedrockGptInferenceProfile,
 } from '../openai/billing';
 import { getBedrockGlmProfile, isBedrockErgoProfile } from './routing';
+import { STANDARD_RUNTIME_RATES } from './runtimeTokenRates';
 
 /** A first-party Runtime endpoint determines the billing region, including FIPS and PrivateLink. */
 export function getBedrockRuntimeBillingRegion(region: string, endpoint?: string): string {
@@ -69,6 +66,9 @@ const BEDROCK_PRICING: Record<string, BedrockPricing> = {
   'anthropic.claude-fable-5-1': { input: 10, output: 50 },
   'anthropic.claude-mythos-5-1': { input: 10, output: 50 },
   'anthropic.claude-fable-5': { input: 10, output: 50 },
+  // AmazonBedrockFoundationModels Standard Global rates (2026-12-21).
+  'anthropic.claude-opus-5-6': { input: 4, output: 20 },
+  'anthropic.claude-sonnet-5-6': { input: 2, output: 10 },
   // Claude Opus 5.5. Must precede Opus 5: lookup is first-match `includes()`, and
   // `anthropic.claude-opus-5-5` contains `anthropic.claude-opus-5`. Cache reads bill at
   // 0.05x input ($0.20) per the AWS price list (see calculateCacheInputCost).
@@ -148,7 +148,7 @@ const BEDROCK_PRICING: Record<string, BedrockPricing> = {
   // Mistral
   'mistral.mistral-7b': { input: 0.15, output: 0.2 },
   'mistral.mixtral-8x7b': { input: 0.45, output: 0.7 },
-  'mistral.mistral-large': { input: 4, output: 12 },
+  'mistral.mistral-large-24': { input: 4, output: 12 },
   'mistral.mistral-small': { input: 1, output: 3 },
   'mistral.pixtral-large': { input: 2, output: 6 },
   // AI21 Jamba
@@ -331,6 +331,8 @@ const EU_SOUTH_1_AND_EU_WEST_1_PRICING: Record<string, BedrockPricing> = {
 const US_GOV_PRICING: Record<string, BedrockPricing> = {
   // AWS publishes GovCloud rates directly; do not apply the commercial regional premium again.
   'anthropic.claude-opus-4-8': { input: 6, output: 30 },
+  'anthropic.claude-opus-5-6': { input: 4.8, output: 24 },
+  'anthropic.claude-sonnet-5-6': { input: 2.4, output: 12 },
   'anthropic.claude-opus-5-5': { input: 4.8, output: 24 },
   'anthropic.claude-opus-5': { input: 6, output: 30 },
   'anthropic.claude-sonnet-5-5': { input: 2.4, output: 12 },
@@ -620,7 +622,7 @@ export function calculateBedrockCost(
   if (isBedrockErgoProfile(normalizedModelId)) {
     // Standard and Flex have the same rates, including 30-minute cache writes.
     // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
-    if (serviceTier?.type === 'priority') {
+    if (serviceTier && serviceTier.type !== 'default' && serviceTier.type !== 'flex') {
       return undefined;
     }
     return profileCost({ input: 1, output: 3, read: 0.03, write: 1.25 }, geographicMultiplier);
@@ -672,6 +674,23 @@ export function calculateBedrockCost(
     }
     return profileCost(grokRates);
   }
+  // These rates apply only to direct Runtime calls. Keep the Mantle lookup
+  // independent and never fall back to a legacy family or another region.
+  const regionalRates = STANDARD_RUNTIME_RATES.get(normalizedModelId);
+  if (regionalRates) {
+    const rate = regionalRates.find(([regions]) => regions.includes(region ?? ''));
+    if (
+      !rate ||
+      (serviceTier && serviceTier.type !== 'default') ||
+      cacheReadTokens !== 0 ||
+      cacheWriteTokens !== 0 ||
+      !validProfileUsage
+    ) {
+      return undefined;
+    }
+    const [, input, output] = rate;
+    return (promptTokens * input + completionTokens * output) / 1_000_000;
+  }
   const pricing = getBedrockPricing(normalizedModelId, region);
   if (!pricing) {
     return undefined;
@@ -711,14 +730,8 @@ export function calculateBedrockCost(
 /**
  * Calculate InvokeModel cost only for models whose Runtime rates are verified here.
  *
- * The broader table preserves existing Converse cost coverage, but several legacy entries are
- * stale or refer to different variants. Before this shared calculator existed, InvokeModel only
- * reported Claude 5 cost. Keep that fail-closed behavior for legacy Runtime models instead of
- * emitting a plausible but incorrect cost.
- *
- * Claude 5 models (Fable 5, Mythos 5, Opus 5, Opus 5.5, Sonnet 5, and Sonnet 5.5) have verified Runtime rates, so they
- * report cost on the default `bedrock:` InvokeModel path — without this, `bedrock:anthropic.claude-opus-5`
- * reports token usage but `cost: 0`. Legacy Claude (e.g. Sonnet/Opus 4.x) stays fail-closed.
+ * Some legacy Converse rates do not apply to InvokeModel, so only use the table
+ * for explicitly supported models.
  */
 export function calculateBedrockInvokeModelCost(
   modelId: string,
@@ -740,14 +753,10 @@ export function calculateBedrockInvokeModelCost(
     return undefined;
   }
   if (
+    !STANDARD_RUNTIME_RATES.has(normalizedModelId) &&
     !isBedrockErgoProfile(normalizedModelId) &&
     !isBedrockGrokRuntimeProfile(normalizedModelId) &&
-    !isClaudeFableOrMythos5Model(normalizedModelId) &&
-    !isClaudeHaiku55Model(normalizedModelId) &&
-    !isClaudeOpus5Model(normalizedModelId) &&
-    !isClaudeOpus55Model(normalizedModelId) &&
-    !isClaudeSonnet55Model(normalizedModelId) &&
-    !isClaudeSonnet5Model(normalizedModelId) &&
+    !hasClaudeBedrockInvokePricing(normalizedModelId) &&
     !BEDROCK_INVOKE_PRICING_MODEL_PREFIXES.some((prefix) => normalizedModelId.includes(prefix))
   ) {
     return undefined;

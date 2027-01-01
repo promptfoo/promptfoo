@@ -30,6 +30,13 @@ export interface TrajectoryStep {
 const GENERIC_QUERY_ATTRIBUTE_KEYS = ['query'] as const;
 const DEFAULT_COMMAND_TOOL_NAMES = ['exec_command', 'local_shell', 'shell'] as const;
 
+// OTLP copies resource attributes onto each span. These describe the host process.
+const PROCESS_COMMAND_ATTRIBUTES = new Set([
+  'process.command',
+  'process.command_line',
+  'process.command_args',
+]);
+
 function getTraceCommandToolNames(trace: TraceData): ReadonlySet<string> {
   const names = new Set<string>(DEFAULT_COMMAND_TOOL_NAMES);
   const configured = trace.metadata?.commandToolNames;
@@ -45,6 +52,7 @@ function getTraceCommandToolNames(trace: TraceData): ReadonlySet<string> {
 
 const SEARCH_SPAN_NAME_PATTERN = /(^|[\s._:/-])(search|find|lookup|retriev(?:e|al))($|[\s._:/-])/i;
 
+const MAX_ACTION_CHARS = 512;
 const MAX_JUDGE_SUMMARY_STEPS = 24;
 const JUDGE_SUMMARY_HEAD_STEPS = 12;
 const JUDGE_SUMMARY_TAIL_STEPS = 12;
@@ -57,7 +65,7 @@ interface TrajectoryStepStatus {
 interface JudgeTrajectoryStep {
   collapsedCount?: number;
   index: number;
-  name: string;
+  name?: string;
   spanName?: string;
   status?: TrajectoryStepStatus;
   type: TrajectoryStepType;
@@ -107,14 +115,17 @@ function isSearchLikeSpan(span: TraceSpan): boolean {
   );
 }
 
-function getTrajectoryStepStatus(step: Pick<TrajectoryStep, 'statusCode' | 'statusMessage'>) {
-  if (step.statusCode === undefined || step.statusCode === 0) {
+function getTrajectoryStepStatus(
+  step: Pick<TrajectoryStep, 'statusCode' | 'statusMessage'>,
+  includeMessage = true,
+) {
+  if (typeof step.statusCode !== 'number' || step.statusCode === 0) {
     return undefined;
   }
 
   return {
     code: step.statusCode,
-    ...(step.statusMessage ? { message: step.statusMessage } : {}),
+    ...(includeMessage && step.statusMessage ? { message: step.statusMessage } : {}),
   };
 }
 
@@ -178,7 +189,7 @@ function extractToolArgs(span: TraceSpan): unknown {
   }
 
   for (const [key, rawValue] of Object.entries(attributes)) {
-    if (/result|output|error|status/i.test(key)) {
+    if (PROCESS_COMMAND_ATTRIBUTES.has(key) || /result|output|error|status/i.test(key)) {
       continue;
     }
 
@@ -205,6 +216,10 @@ function extractCommand(span: TraceSpan, toolArgs: unknown): string | undefined 
 
   for (const [key, value] of Object.entries(attributes)) {
     if (typeof value !== 'string' || !value.trim()) {
+      continue;
+    }
+
+    if (PROCESS_COMMAND_ATTRIBUTES.has(key)) {
       continue;
     }
 
@@ -455,23 +470,51 @@ function truncateJudgeTrajectorySteps(
   ];
 }
 
-export function summarizeTrajectoryForJudge(trace: TraceData): string {
+export function buildJudgeTrajectorySummary(
+  trace: TraceData,
+  {
+    includeSpanText = true,
+    includeActionText = false,
+  }: {
+    includeSpanText?: boolean;
+    includeActionText?: boolean;
+  } = {},
+) {
+  let omittedActionText = false;
   const rawSteps = extractTrajectorySteps(trace).map((step, index) => {
-    const status = getTrajectoryStepStatus(step);
+    const status = getTrajectoryStepStatus(step, includeSpanText);
+    const isAction = step.type === 'command' || step.type === 'tool';
+    if (
+      isAction &&
+      !includeSpanText &&
+      (!includeActionText || step.type === 'tool' || step.name.length > MAX_ACTION_CHARS)
+    ) {
+      omittedActionText = true;
+    }
+    const name = includeSpanText
+      ? step.name
+      : includeActionText && isAction
+        ? step.name.slice(0, MAX_ACTION_CHARS).replace(/\p{Cc}/gu, ' ')
+        : undefined;
     return {
       index: index + 1,
       type: step.type,
-      name: step.name,
-      ...(step.spanName === step.name ? {} : { spanName: step.spanName }),
-      ...(status ? { status } : {}),
+      ...(name !== undefined && { name }),
+      ...(includeSpanText && step.spanName !== step.name && { spanName: step.spanName }),
+      ...(status && { status }),
     };
   });
   const compactedSteps = compactJudgeTrajectorySteps(rawSteps);
   const steps = truncateJudgeTrajectorySteps(compactedSteps);
 
-  return JSON.stringify(
+  if (compactedSteps.length > MAX_JUDGE_SUMMARY_STEPS) {
+    omittedActionText ||= compactedSteps
+      .slice(JUDGE_SUMMARY_HEAD_STEPS, -JUDGE_SUMMARY_TAIL_STEPS)
+      .some((step) => step.type === 'command' || step.type === 'tool');
+  }
+  const text = JSON.stringify(
     {
-      traceId: trace.traceId,
+      ...(includeSpanText && { traceId: trace.traceId }),
       stepCount: rawSteps.length,
       compactedStepCount: compactedSteps.length,
       steps,
@@ -479,4 +522,9 @@ export function summarizeTrajectoryForJudge(trace: TraceData): string {
     null,
     2,
   );
+  return { text, omittedActionText };
+}
+
+export function summarizeTrajectoryForJudge(trace: TraceData): string {
+  return buildJudgeTrajectorySummary(trace).text;
 }

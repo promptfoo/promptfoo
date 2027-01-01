@@ -45,7 +45,7 @@ providers:
       max_tokens: 4000 # Response length limit
 
       # Advanced options
-      random_seed: 42 # Deterministic outputs
+      random_seed: 42 # Seed when supported; does not guarantee identical outputs
       frequency_penalty: 0.1 # Reduce repetition
       presence_penalty: 0.1 # Encourage diversity
       stop: ['END'] # Optional stop sequence(s)
@@ -80,27 +80,7 @@ tests:
 
 ### Authentication Configuration
 
-```yaml
-providers:
-  # Option 1: Environment variable (recommended)
-  - id: mistral:mistral-large-latest
-
-  # Option 2: Direct API key (not recommended for production)
-  - id: mistral:mistral-large-latest
-    config:
-      apiKey: 'your-api-key-here'
-
-  # Option 3: Custom environment variable
-  - id: mistral:mistral-large-latest
-    config:
-      apiKeyEnvar: 'CUSTOM_MISTRAL_KEY'
-
-  # Option 4: Custom endpoint
-  - id: mistral:mistral-large-latest
-    config:
-      apiHost: 'custom-proxy.example.com'
-      apiBaseUrl: 'https://custom-api.example.com/v1'
-```
+Use `MISTRAL_API_KEY` for the verified first-party endpoint. The adapter accepts `apiKeyEnvar`, but a missing selected variable can still fall back to ambient `MISTRAL_API_KEY`; it is not an exclusive destination selector. `apiHost` takes precedence over `apiBaseUrl` when both are set. Do not combine a custom host with an ambient first-party key, and do not put a real key into a configuration that may be stored or shared. A deliberate custom integration requires a dedicated destination credential and independently verified routing/redirect controls.
 
 ### Advanced Model Configuration
 
@@ -390,13 +370,16 @@ tests:
 
 ### Example 3: Multimodal Document Analysis
 
-```yaml
-description: 'Analyze documents with text and images'
+The target receives the image URL and prompt; the separate Mistral grader receives the output and rubric. Replace the reserved image URL with an approved, accessible image. The assertions check response coverage and length, not extraction accuracy against a reference.
 
+```yaml title="promptfooconfig.yaml"
+description: Analyze one document image
+prompts:
+  - |
+    [{"role":"user","content":[{"type":"text","text":"{{prompt}}"},{"type":"image_url","image_url":"{{image_url}}"}]}]
 providers:
   - id: mistral:mistral-large-4-0
     config:
-      temperature: 0.5
       max_tokens: 2000
 
 prompts:
