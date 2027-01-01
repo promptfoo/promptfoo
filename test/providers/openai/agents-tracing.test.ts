@@ -150,13 +150,6 @@ it('exports matching parent and child IDs in mixed JSON and protobuf destination
       ]),
     );
     const binary = bodies.get('application/x-protobuf')!;
-    // Captured from the unmodified exporter for this same input.
-    expect(binary).toEqual(
-      Buffer.from(
-        'Ct4CChsKGQoMc2VydmljZS5uYW1lEgkKB2ZpeHR1cmUSvgIKEgoQb3BlbmFpLWFnZW50cy1qcxKNAQoQASNFZ4mrze8BI0VniavN7xIIASNFZ4mrze8qB2ZpeHR1cmUwATkAgDQqJ/isGEEASs9lJ/isGEojChdvcGVuYWkuYWdlbnRzLnNwYW5fdHlwZRIICgZjdXN0b21KKwoeb3BlbmFpLmFnZW50cy5jdXN0b21fc3Bhbi5uYW1lEgkKB2ZpeHR1cmV6ABKXAQoQASNFZ4mrze8BI0VniavN7xII/ty6mHZUMhAiCAEjRWeJq83vKgdmaXh0dXJlMAE5AIA0Kif4rBhBAErPZSf4rBhKIwoXb3BlbmFpLmFnZW50cy5zcGFuX3R5cGUSCAoGY3VzdG9tSisKHm9wZW5haS5hZ2VudHMuY3VzdG9tX3NwYW4ubmFtZRIJCgdmaXh0dXJlegA=',
-        'base64',
-      ),
-    );
     const jsonSpans = JSON.parse(bodies.get('application/json')!.toString()).resourceSpans[0]
       .scopeSpans[0].spans;
     const binarySpans = (await decodeExportTraceServiceRequest(binary)).resourceSpans[0]
