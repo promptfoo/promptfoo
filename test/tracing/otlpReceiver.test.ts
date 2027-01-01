@@ -7,6 +7,7 @@ import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { OTLPReceiver, startOTLPReceiver, stopOTLPReceiver } from '../../src/tracing/otlpReceiver';
 import { getTraceStore } from '../../src/tracing/store';
+import { fetchTraceContext } from '../../src/tracing/traceContext';
 import { createDeferred } from '../util/utils';
 import { encodeOTLPRequest } from './otlpRequestFixture';
 import { holdPort, reservePort } from './receiverPort';
@@ -693,5 +694,95 @@ describe('log ingestion', () => {
       .set('Content-Type', protobuf)
       .send(Buffer.from([0]))
       .expect(415);
+  });
+});
+
+describe('opt-in OTLP span event summaries', () => {
+  it.each([json, protobuf])(
+    'counts selected events without saving their contents (%s)',
+    async (type) => {
+      await createTrace(traceId, { otlpHttpSpanEventNames: ['cache.hit', 'cache.miss'] });
+      const batch = traces([
+        {
+          ...span,
+          traceId: base64(traceId),
+          spanId: base64(parent),
+          attributes: [attr('promptfoo.event.count.cache.hit', '99')],
+          events: [
+            { name: 'cache.hit', attributes: [attr('payload', 'private value')] },
+            { name: 'generic', attributes: [attr('event.name', 'cache.hit')] },
+            { name: 'cache.hit', attributes: [attr('event.name', 'cache.miss')] },
+            { name: 'private event' },
+          ],
+          droppedEventsCount: 3,
+        },
+      ]);
+      await postTraces(type === protobuf ? encodeOTLPRequest(batch) : batch, type).expect(200);
+      const [saved] = await stored();
+      expect(JSON.stringify(saved)).not.toContain('private');
+      const context = await fetchTraceContext(traceId, { maxRetries: 0 });
+      expect(context?.spans[0].attributes).toMatchObject({
+        'promptfoo.event.count.cache.hit': 2,
+        'promptfoo.event.count.cache.miss': 1,
+        'promptfoo.event.dropped_count': 3,
+      });
+    },
+  );
+
+  it('leaves existing attributes untouched by default', async () => {
+    await createTrace();
+    await postTraces(
+      traces([
+        {
+          ...span,
+          attributes: [attr('promptfoo.event.count.hit', 'original')],
+          events: [{ name: 'hit' }],
+          droppedEventsCount: 1,
+        },
+      ]),
+    ).expect(200);
+    const [saved] = await stored();
+    expect(saved.attributes?.['promptfoo.event.count.hit']).toBe('original');
+    expect(saved.attributes).not.toHaveProperty('promptfoo.event.dropped_count');
+  });
+
+  it('redacts echoed values before replacing incoming counters', async () => {
+    await createTrace(traceId, {
+      otlpHttpSpanEventNames: ['hit'],
+      otlpHttpRedactAttributes: ['count.hit'],
+    });
+    await postTraces(
+      traces([
+        {
+          ...span,
+          name: 'private',
+          status: { code: 2, message: 'private' },
+          attributes: [attr('promptfoo.event.count.hit', 'private')],
+          events: [{ name: 'hit' }],
+        },
+      ]),
+    ).expect(200);
+    expect(await stored()).toMatchObject([{ name: '[REDACTED]', statusMessage: '[REDACTED]' }]);
+  });
+
+  it('ignores malformed entries, clears injected counts and redacts summaries', async () => {
+    await createTrace(traceId, {
+      otlpHttpSpanEventNames: ['hit'],
+      otlpHttpRedactAttributes: ['count.hit'],
+    });
+    const batch = traces([
+      {
+        ...span,
+        events: [null, { name: 'hit', attributes: [null] }],
+        attributes: [attr('promptfoo.event.dropped_count', '1')],
+        droppedEventsCount: -1,
+      },
+    ]);
+    batch.resourceSpans[0].resource.attributes.push(attr('promptfoo.event.count.other', '1'));
+    await postTraces(batch).expect(200);
+    const [saved] = await stored();
+    expect(saved.attributes?.['promptfoo.event.count.hit']).toBe('[REDACTED]');
+    expect(saved.attributes?.['promptfoo.event.count.other']).toBeUndefined();
+    expect(saved.attributes?.['promptfoo.event.dropped_count']).toBeUndefined();
   });
 });

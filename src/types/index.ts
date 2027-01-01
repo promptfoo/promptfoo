@@ -1277,6 +1277,7 @@ export const TestSuiteSchema = z.object({
               host: z.string().optional(),
               acceptFormats: z.array(z.enum(['protobuf', 'json'])).optional(),
               redactAttributes: z.array(z.string()).optional(),
+              spanEventNames: z.array(z.string().min(1)).optional(),
             })
             .optional(),
           grpc: z
@@ -1438,6 +1439,7 @@ export const TestSuiteConfigSchema = z.object({
               // Attribute keys (case-insensitive substring match) whose values are
               // replaced with [REDACTED] before persistence to the trace store.
               redactAttributes: z.array(z.string()).optional(),
+              spanEventNames: z.array(z.string().min(1)).optional(),
             })
             .optional(),
           grpc: z

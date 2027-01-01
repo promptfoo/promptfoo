@@ -162,15 +162,12 @@ export async function startOtlpReceiverIfNeeded(
     );
     acceptFormats = normalized.length > 0 ? normalized : [...DEFAULT_OTLP_ACCEPT_FORMATS];
     const redactAttributes = httpTracing.redactAttributes;
-    const tracePolicy: {
-      evaluationId: string;
-      commandToolNames?: string[];
-      redactAttributes?: string[];
-    } | null = evaluationId
+    const tracePolicy: OTLPReceiverTracePolicy | null = evaluationId
       ? {
           evaluationId,
-          commandToolNames: testSuite.tracing?.commandToolNames,
-          redactAttributes: testSuite.tracing?.otlp?.http?.redactAttributes,
+          commandToolNames,
+          redactAttributes,
+          spanEventNames: httpTracing.spanEventNames,
         }
       : null;
 
@@ -434,6 +431,7 @@ export async function generateTraceContextIfNeeded(
         vars: test.vars,
         commandToolNames: testSuite?.tracing?.commandToolNames,
         otlpHttpRedactAttributes: testSuite?.tracing?.otlp?.http?.redactAttributes,
+        otlpHttpSpanEventNames: testSuite?.tracing?.otlp?.http?.spanEventNames,
       },
     });
     logger.debug('[EvaluatorTracing] Trace record created successfully');

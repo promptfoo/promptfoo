@@ -33,7 +33,13 @@ const first = suite({
   enabled: true,
   commandToolNames: ['shell'],
   otlp: {
-    http: { enabled: true, port: 4321, acceptFormats: ['json'], redactAttributes: ['customer'] },
+    http: {
+      enabled: true,
+      port: 4321,
+      acceptFormats: ['json'],
+      redactAttributes: ['customer'],
+      spanEventNames: ['cache.hit'],
+    },
   },
 });
 const second = suite({
@@ -104,6 +110,7 @@ it('creates fresh trace associations from metadata, environment and suite settin
     metadata: {
       commandToolNames: ['shell'],
       otlpHttpRedactAttributes: ['customer'],
+      otlpHttpSpanEventNames: ['cache.hit'],
       testIdx: 2,
       promptIdx: 3,
     },
@@ -275,11 +282,16 @@ it('shares one endpoint during startup, keeping each evaluation policy until it 
       name: 'request',
       startTimeUnixNano: '1700000000000000000',
       attributes,
+      events: [{ name: 'cache.hit' }],
     };
     await app
       .post('/v1/traces')
       .send({ resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] })
       .expect(200);
+    const [saved] = await store.getSpans(traceId);
+    expect(saved.attributes?.['promptfoo.event.count.cache.hit']).toBe(
+      evaluation === id ? 1 : undefined,
+    );
     expect(await store.getTrace(traceId)).toMatchObject({
       evaluationId: evaluation,
       metadata: { commandToolNames: [tool], otlpHttpRedactAttributes: [redact] },

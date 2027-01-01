@@ -353,6 +353,15 @@ Here `output` is always a string, so if your [custom response parser](/docs/prov
 
 ## Using trace data
 
+With [OTLP event counting](/docs/tracing/) enabled for `cache.hit`, an assertion can check for an observed hit:
+
+```js
+return (
+  context.trace?.spans.some((span) => span.attributes['promptfoo.event.count.cache.hit'] > 0) ??
+  false
+);
+```
+
 When [tracing is enabled](/docs/tracing/), OpenTelemetry trace data is available in the `context.trace` object. This allows you to write assertions based on the execution flow:
 
 ```js

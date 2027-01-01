@@ -33,7 +33,12 @@ interface OTLPAttribute {
 
 type TraceAttribute = OTLPAttribute | DecodedAttribute;
 
-interface OTLPSpan {
+interface SpanEvents {
+  events?: { name?: string; attributes?: TraceAttribute[] }[];
+  droppedEventsCount?: number | string;
+}
+
+interface OTLPSpan extends SpanEvents {
   traceId: string; // Base64 encoded
   spanId: string; // Base64 encoded
   parentSpanId?: string;
@@ -173,6 +178,7 @@ export interface OTLPReceiverTracePolicy {
   commandToolNames?: string[];
   /** Attribute keys (case-insensitive substring match) whose values are replaced with [REDACTED] before persistence. */
   redactAttributes?: string[];
+  spanEventNames?: string[];
 }
 
 interface OTLPReceiverOptions {
@@ -190,11 +196,57 @@ interface TraceInfo {
   testCaseId?: string;
 }
 
-type GroupedTraces = Map<string, { spans: SpanData[]; info: TraceInfo }>;
+type ReceivedTrace = ParsedTrace & { eventSource?: SpanEvents };
+type GroupedTraces = Map<string, { entries: ReceivedTrace[]; info: TraceInfo }>;
 
 interface RegisteredTracePolicy {
+  spanEventNames?: string[];
   commandToolNames?: string[];
   redactAttributePatterns: string[];
+}
+
+// Only configured names can become keys. Keep event payloads out of stored spans.
+function summarizeEvents(
+  attributes: Record<string, unknown>,
+  source: SpanEvents | undefined,
+  names: Set<string>,
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+  const prefix = 'promptfoo.event.count.';
+  const droppedKey = 'promptfoo.event.dropped_count';
+  // Resource, span and log attributes must not impersonate receiver-derived counters.
+  for (const key of Object.keys(attributes)) {
+    if (key.startsWith(prefix) || key === droppedKey) {
+      delete attributes[key];
+    }
+  }
+  if (!source) {
+    return counts;
+  }
+  const raw = source.droppedEventsCount;
+  const dropped = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw;
+  if (
+    typeof dropped === 'number' &&
+    Number.isInteger(dropped) &&
+    dropped > 0 &&
+    dropped <= 0xffff_ffff
+  ) {
+    counts[droppedKey] = dropped;
+  }
+  if (!Array.isArray(source.events)) {
+    return counts;
+  }
+  for (const event of source.events) {
+    const label = Array.isArray(event?.attributes)
+      ? event.attributes.find((attr) => attr?.key === 'event.name')?.value?.stringValue
+      : undefined;
+    const name = typeof label === 'string' && label ? label : event?.name;
+    if (name && names.has(name)) {
+      const key = prefix + name;
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+  }
+  return counts;
 }
 
 const SPAN_KIND_MAP: Record<number, string> = {
@@ -241,6 +293,7 @@ function normalizeCommandToolNames(commandToolNames?: string[]): string[] | unde
 function normalizeTracePolicy(policy: OTLPReceiverTracePolicy): RegisteredTracePolicy {
   return {
     commandToolNames: normalizeCommandToolNames(policy.commandToolNames),
+    spanEventNames: policy.spanEventNames,
     redactAttributePatterns: normalizeRedactAttributePatterns(policy.redactAttributes),
   };
 }
@@ -251,6 +304,9 @@ function metadataFromTracePolicy(
   const metadata: Record<string, unknown> = {};
   if (policy.commandToolNames) {
     metadata.commandToolNames = policy.commandToolNames;
+  }
+  if (policy.spanEventNames?.length) {
+    metadata.otlpHttpSpanEventNames = policy.spanEventNames;
   }
   if (policy.redactAttributePatterns.length > 0) {
     metadata.otlpHttpRedactAttributes = policy.redactAttributePatterns;
@@ -540,7 +596,7 @@ export class OTLPReceiver {
     });
   }
 
-  private async parseIncomingRequest(format: OTLPFormat, body: unknown): Promise<ParsedTrace[]> {
+  private async parseIncomingRequest(format: OTLPFormat, body: unknown): Promise<ReceivedTrace[]> {
     if (format === 'json') {
       logger.debug('[OtlpReceiver] Parsing OTLP JSON request');
       return this.parseOTLPJSONRequest(body as OTLPTraceRequest);
@@ -553,12 +609,12 @@ export class OTLPReceiver {
     return this.parseOTLPProtobufRequest(body as Buffer);
   }
 
-  private groupTraces(traces: ParsedTrace[]): GroupedTraces {
-    const grouped = new Map<string, { spans: SpanData[]; info: TraceInfo }>();
+  private groupTraces(traces: ReceivedTrace[]): GroupedTraces {
+    const grouped: GroupedTraces = new Map();
 
     for (const trace of traces) {
-      const group = grouped.get(trace.traceId) ?? { spans: [], info: {} };
-      group.spans.push(trace.span);
+      const group = grouped.get(trace.traceId) ?? { entries: [], info: {} };
+      group.entries.push(trace);
       const evaluationId = trace.span.attributes?.['evaluation.id'] as string | undefined;
       const testCaseId = trace.span.attributes?.['test.case.id'] as string | undefined;
       if (evaluationId) {
@@ -620,32 +676,42 @@ export class OTLPReceiver {
   }
 
   private async storeSpans(traces: GroupedTraces): Promise<void> {
-    for (const [traceId, { spans, info }] of traces) {
-      logger.debug(`[OtlpReceiver] Storing ${spans.length} spans for trace ${traceId}`);
-      const redactAttributePatterns = await this.getRedactAttributePatterns(traceId, info);
-      const sanitized =
-        redactAttributePatterns.length > 0
-          ? spans.map((span) => this.redactSpan(span, redactAttributePatterns))
-          : spans;
-      await this.traceStore.addSpans(traceId, sanitized, {
+    for (const [traceId, { entries, info }] of traces) {
+      logger.debug(`[OtlpReceiver] Storing ${entries.length} spans for trace ${traceId}`);
+      const policy = await this.getIngestPolicy(traceId, info);
+      const names = policy.spanEventNames?.length ? new Set(policy.spanEventNames) : undefined;
+      const spans = entries.map(({ span, eventSource }) => {
+        // Scrub echoed values before replacing incoming counter attributes.
+        const sanitized = this.redactSpan(span, policy.redactAttributePatterns);
+        if (names && sanitized.attributes) {
+          const counts = summarizeEvents(sanitized.attributes, eventSource, names);
+          Object.assign(
+            sanitized.attributes,
+            this.redactAttributes(counts, policy.redactAttributePatterns),
+          );
+        }
+        return sanitized;
+      });
+      await this.traceStore.addSpans(traceId, spans, {
         skipTraceCheck: false,
         warnIfMissingTrace: false,
       });
     }
   }
 
-  private async getRedactAttributePatterns(traceId: string, info?: TraceInfo): Promise<string[]> {
+  private async getIngestPolicy(traceId: string, info: TraceInfo): Promise<RegisteredTracePolicy> {
     const metadata = await this.traceStore.getTraceMetadata(traceId);
     if (metadata === undefined) {
-      return (
-        this.getRegisteredTracePolicy(info)?.redactAttributePatterns ??
-        this.getFallbackTracePolicy().redactAttributePatterns
-      );
+      return this.getRegisteredTracePolicy(info) ?? this.getFallbackTracePolicy();
     }
-
-    return Array.isArray(metadata.otlpHttpRedactAttributes)
-      ? normalizeRedactAttributePatterns(metadata.otlpHttpRedactAttributes)
-      : [];
+    return {
+      spanEventNames: Array.isArray(metadata.otlpHttpSpanEventNames)
+        ? metadata.otlpHttpSpanEventNames
+        : undefined,
+      redactAttributePatterns: Array.isArray(metadata.otlpHttpRedactAttributes)
+        ? normalizeRedactAttributePatterns(metadata.otlpHttpRedactAttributes)
+        : [],
+    };
   }
 
   private handleProcessingError(error: unknown, res: express.Response): void {
@@ -663,8 +729,8 @@ export class OTLPReceiver {
     res.status(500).json({ error: 'Internal server error' });
   }
 
-  private parseOTLPJSONRequest(body: OTLPTraceRequest): ParsedTrace[] {
-    const traces: ParsedTrace[] = [];
+  private parseOTLPJSONRequest(body: OTLPTraceRequest): ReceivedTrace[] {
+    const traces: ReceivedTrace[] = [];
     logger.debug(
       `[OtlpReceiver] Parsing request with ${body.resourceSpans?.length || 0} resource spans`,
     );
@@ -699,6 +765,7 @@ export class OTLPReceiver {
 
           traces.push({
             traceId,
+            eventSource: span,
             span: {
               spanId,
               parentSpanId,
@@ -717,8 +784,8 @@ export class OTLPReceiver {
     return traces;
   }
 
-  private parseOTLPLogsJSONRequest(body: OTLPLogsRequest): ParsedTrace[] {
-    const traces: ParsedTrace[] = [];
+  private parseOTLPLogsJSONRequest(body: OTLPLogsRequest): ReceivedTrace[] {
+    const traces: ReceivedTrace[] = [];
     const resourceLogs = body?.resourceLogs ?? [];
     logger.debug(`[OtlpReceiver] Parsing logs request with ${resourceLogs.length} resource logs`);
 
@@ -828,7 +895,7 @@ export class OTLPReceiver {
     };
   }
 
-  private async parseOTLPProtobufRequest(body: Buffer): Promise<ParsedTrace[]> {
+  private async parseOTLPProtobufRequest(body: Buffer): Promise<ReceivedTrace[]> {
     const decoded: DecodedExportTraceServiceRequest = await decodeExportTraceServiceRequest(body);
 
     logger.debug(
@@ -840,7 +907,7 @@ export class OTLPReceiver {
     );
   }
 
-  private parseDecodedResourceSpan(resourceSpan: DecodedResourceSpans): ParsedTrace[] {
+  private parseDecodedResourceSpan(resourceSpan: DecodedResourceSpans): ReceivedTrace[] {
     const resourceAttributes = this.parseAttributes(resourceSpan.resource?.attributes, 'protobuf');
     logger.debug(
       `[OtlpReceiver] Parsed ${Object.keys(resourceAttributes).length} resource attributes from protobuf`,
@@ -857,7 +924,7 @@ export class OTLPReceiver {
     resourceAttributes: Record<string, any>,
     scopeSpan: DecodedScopeSpans,
     span: DecodedSpan,
-  ): ParsedTrace {
+  ): ReceivedTrace {
     const traceId = bytesToHex(span.traceId, 32);
     const spanId = bytesToHex(span.spanId, 16);
     const parentSpanId = span.parentSpanId?.length ? bytesToHex(span.parentSpanId, 16) : undefined;
@@ -869,6 +936,7 @@ export class OTLPReceiver {
 
     return {
       traceId,
+      eventSource: span,
       span: {
         spanId,
         parentSpanId,

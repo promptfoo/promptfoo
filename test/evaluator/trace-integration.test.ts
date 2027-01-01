@@ -93,7 +93,13 @@ it('ingests a child of the active target over OTLP HTTP, grades it, persists its
       endpoint = cliState.activeOtlpReceiver;
       traceparent = ctx?.traceparent;
       const [, traceId, parentSpanId] = traceparent!.split('-');
-      const span = { ...remoteSpan, traceId, parentSpanId };
+      const span = {
+        ...remoteSpan,
+        traceId,
+        parentSpanId,
+        events: [{ name: 'cache.hit' }],
+        droppedEventsCount: 2,
+      };
       await request('http://' + host + ':' + port)
         .post('/v1/traces')
         .send({ resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] })
@@ -105,10 +111,22 @@ it('ingests a child of the active target over OTLP HTTP, grades it, persists its
     port,
     acceptFormats: [] as ('json' | 'protobuf')[],
     redactAttributes: ['customer'],
+    spanEventNames: ['cache.hit'],
   };
   const record = await evaluateSuite({
     ...suite(provider),
-    tests: [{ assert: [assertSpan] }],
+    tests: [
+      {
+        assert: [
+          assertSpan,
+          {
+            type: 'javascript',
+            value:
+              'context.trace.spans.some(s => s.attributes["promptfoo.event.count.cache.hit"] === 1 && s.attributes["promptfoo.event.dropped_count"] === 2)',
+          },
+        ],
+      },
+    ],
     tracing: {
       enabled: true,
       otlp: { http },
@@ -116,7 +134,12 @@ it('ingests a child of the active target over OTLP HTTP, grades it, persists its
     } as TestSuite['tracing'],
   });
   expect(endpoint).toEqual({ host, port, acceptFormats: ['json', 'protobuf'] });
-  expect(http).toEqual({ port, acceptFormats: [], redactAttributes: ['customer'] });
+  expect(http).toEqual({
+    port,
+    acceptFormats: [],
+    redactAttributes: ['customer'],
+    spanEventNames: ['cache.hit'],
+  });
   expect(traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
   const [, traceId, parentSpanId] = traceparent!.split('-');
   expect((await record.toEvaluateSummary()).results).toMatchObject([
