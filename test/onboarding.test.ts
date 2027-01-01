@@ -265,11 +265,10 @@ describe('project onboarding', () => {
   const GEMINI_MODELS = [
     'gemini-4-carbon',
     'gemini-4-neon',
+    'gemini-helium',
     'gemini-4-hydrogen',
     'gemini-4-argon',
     'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-3.6-flash',
     'gemini-3.5-flash-lite',
     'gemini-3.1-pro-preview',
   ];
@@ -317,6 +316,14 @@ describe('project onboarding', () => {
       expect(readme).not.toContain('OPENAI_API_KEY');
     },
   );
+
+  it('offers watsonx chat models for the comparison', async () => {
+    await choose('compare', '[WatsonX]');
+    expect(suite().providers).toEqual([
+      'watsonx:chat:meta-llama/llama-3-3-70b-instruct',
+      'watsonx:chat:ibm/granite-4-h-small',
+    ]);
+  });
 
   it('includes current directly hosted Cohere models', async () => {
     await choose('compare', '[Cohere]');
@@ -490,10 +497,9 @@ describe('red team onboarding', () => {
   it.each([
     'gemini-4-carbon',
     'gemini-4-neon',
+    'gemini-helium',
     'gemini-4-hydrogen',
     'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-3.6-flash',
     'gemini-3.5-flash-lite',
   ])('offers %s on both Google services and writes a global Vertex target', async (model) => {
     const id = 'vertex:' + model;
