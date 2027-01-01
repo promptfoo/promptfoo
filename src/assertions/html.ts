@@ -1,4 +1,4 @@
-import { parse } from 'parse5';
+import { defaultTreeAdapter, html, parse } from 'parse5';
 import type { DefaultTreeAdapterMap } from 'parse5';
 
 import type { AssertionParams, GradingResult } from '../types/index';
@@ -41,6 +41,9 @@ function hasSourceCodeLocation(element: HtmlElement): boolean {
 }
 
 function getChildNodes(node: HtmlNode): HtmlChildNode[] {
+  if ('content' in node) {
+    return node.content.childNodes;
+  }
   return 'childNodes' in node ? node.childNodes : [];
 }
 
@@ -48,18 +51,28 @@ function getChildNodes(node: HtmlNode): HtmlChildNode[] {
 // adversarially deep inputs (parse5 imposes no tree-depth cap).
 function findFirstElement(
   root: HtmlNode,
-  predicate: (element: HtmlElement) => boolean,
+  predicate: (element: HtmlElement, index: number) => boolean,
 ): HtmlElement | undefined {
-  const stack: HtmlNode[] = [root];
+  // Carry the sibling index during traversal so checking optional ends never
+  // needs to search a long list of siblings or cache positions on the tree.
+  const stack = [{ children: getChildNodes(root), index: 0 }];
   while (stack.length > 0) {
-    const current = stack.pop() as HtmlNode;
-    if (isElementNode(current) && predicate(current)) {
-      return current;
+    const frame = stack[stack.length - 1];
+    if (frame.index === frame.children.length) {
+      stack.pop();
+      continue;
     }
-    const children = getChildNodes(current);
-    // Push in reverse so pop() yields document order.
-    for (let i = children.length - 1; i >= 0; i--) {
-      stack.push(children[i]);
+    const index = frame.index++;
+    const element = frame.children[index];
+    if (!isElementNode(element)) {
+      continue;
+    }
+    if (predicate(element, index)) {
+      return element;
+    }
+    const children = getChildNodes(element);
+    if (children.length) {
+      stack.push({ children, index: 0 });
     }
   }
   return undefined;
@@ -147,6 +160,7 @@ const VALID_HTML_ELEMENTS = new Set([
   'h4',
   'h5',
   'h6',
+  'hgroup',
   'header',
   'footer',
   'address',
@@ -164,6 +178,7 @@ const VALID_HTML_ELEMENTS = new Set([
   'figure',
   'figcaption',
   'main',
+  'search',
   'div',
   // Inline text semantics
   'a',
@@ -254,6 +269,122 @@ const VALID_HTML_ELEMENTS = new Set([
   'template',
 ]);
 
+const VOID_HTML_ELEMENTS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+]);
+
+const OPTIONAL_END_TAG_ELEMENTS = new Set([
+  'html',
+  'head',
+  'body',
+  'li',
+  'dd',
+  'rt',
+  'rp',
+  'optgroup',
+  'option',
+  'colgroup',
+  'caption',
+  'tbody',
+  'tr',
+  'td',
+  'th',
+]);
+
+// These HTML parents require a closing paragraph tag even at the end of their contents.
+const EXPLICIT_PARAGRAPH_END_PARENTS = new Set([
+  'a',
+  'audio',
+  'del',
+  'ins',
+  'map',
+  'noscript',
+  'video',
+]);
+
+// parse5's adoption-agency recovery moves a paragraph out of its source
+// link and inserts a reconstructed link inside it, with no source location.
+function hasUnclosedParagraphInLink(element: HtmlElement, previous: HtmlNode | undefined): boolean {
+  const start = element.sourceCodeLocation?.startTag;
+  const link =
+    previous && isElementNode(previous) && previous.tagName === 'a'
+      ? previous.sourceCodeLocation
+      : undefined;
+  return Boolean(
+    start &&
+      link?.startTag &&
+      link.endTag &&
+      link.startTag.endOffset <= start.startOffset &&
+      link.endTag.startOffset >= start.endOffset &&
+      element.childNodes.some(
+        (child) => isElementNode(child) && child.tagName === 'a' && !hasSourceCodeLocation(child),
+      ),
+  );
+}
+
+function canOmitEndTag(element: HtmlElement, index: number): boolean {
+  const parent = element.parentNode;
+  const next = parent?.childNodes[index + 1];
+  const nextTag = next && isElementNode(next) ? next.tagName : undefined;
+  switch (element.tagName) {
+    case 'dt':
+      return nextTag === 'dt' || nextTag === 'dd';
+    case 'thead':
+      return nextTag === 'tbody' || nextTag === 'tfoot';
+    case 'tfoot':
+      return !next;
+    case 'p':
+      if (!next && parent && isElementNode(parent)) {
+        if (EXPLICIT_PARAGRAPH_END_PARENTS.has(parent.tagName) || parent.tagName.includes('-')) {
+          return false;
+        }
+      }
+      return !hasUnclosedParagraphInLink(element, parent?.childNodes[index - 1]);
+    default:
+      return OPTIONAL_END_TAG_ELEMENTS.has(element.tagName);
+  }
+}
+
+function hasSelfClosingStartTag(element: HtmlElement, input: string): boolean {
+  const location = element.sourceCodeLocation;
+  if (!location?.startTag) {
+    return false;
+  }
+  const slashOffset = location.startTag.endOffset - 2;
+  return (
+    input[slashOffset] === '/' &&
+    Object.values(location.attrs ?? {}).every((attr) => attr.endOffset <= slashOffset)
+  );
+}
+
+function isUnclosedElement(element: HtmlElement, index: number, input: string): boolean {
+  const { tagName, sourceCodeLocation: location } = element;
+  if (!location?.startTag || location.endTag) {
+    return false;
+  }
+  if (element.namespaceURI !== html.NS.HTML) {
+    return !hasSelfClosingStartTag(element, input);
+  }
+  return (
+    !VOID_HTML_ELEMENTS.has(tagName) &&
+    (VALID_HTML_ELEMENTS.has(tagName) || tagName.includes('-')) &&
+    (hasSelfClosingStartTag(element, input) || !canOmitEndTag(element, index))
+  );
+}
+
 function validateHtml(htmlString: string): { isValid: boolean; reason: string } {
   const trimmed = htmlString.trim();
 
@@ -271,7 +402,12 @@ function validateHtml(htmlString: string): { isValid: boolean; reason: string } 
     return { isValid: false, reason: 'Output appears to be XML, not HTML' };
   }
 
-  const document = parse(trimmed, { sourceCodeLocationInfo: true });
+  const document = parse(trimmed, {
+    sourceCodeLocationInfo: true,
+    // A doctype-less fragment should close a paragraph before a table just
+    // like a standards-mode document. Quirks mode nests the table inside it.
+    treeAdapter: { ...defaultTreeAdapter, getDocumentMode: () => html.DOCUMENT_MODE.NO_QUIRKS },
+  });
   const inputLowercase = trimmed.toLowerCase();
   const body = findFirstElement(document, (element) => element.tagName === 'body');
 
@@ -292,6 +428,17 @@ function validateHtml(htmlString: string): { isValid: boolean; reason: string } 
 
   if (!userProvidedElement) {
     return { isValid: false, reason: 'Output does not contain recognized HTML elements' };
+  }
+
+  const unclosedElement = findFirstElement(document, (element, index) =>
+    isUnclosedElement(element, index, trimmed),
+  );
+
+  if (unclosedElement) {
+    return {
+      isValid: false,
+      reason: `Output contains an unclosed <${unclosedElement.tagName}> element`,
+    };
   }
 
   return { isValid: true, reason: 'Output is valid HTML' };

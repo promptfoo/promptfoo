@@ -273,6 +273,7 @@ This assertion will pass for:
 - HTML fragments: `<div>Content</div>`
 - Multiple elements: `<h1>Title</h1><p>Paragraph</p>`
 - Self-closing tags: `<img src="test.jpg" />`
+- Elements whose end tag HTML lets you omit: `<ul><li>One<li>Two</ul>`
 
 It will fail for:
 
@@ -280,8 +281,9 @@ It will fail for:
 - Mixed content: `Text before <div>HTML</div> text after`
 - XML documents: `<?xml version="1.0"?><root>...</root>`
 - Non-HTML content with HTML inside: `Here is some HTML: <div>test</div>`
+- Incomplete HTML: `<div>Unclosed div` or `<div />`
 
-Malformed input such as an unclosed `<div>` may pass after parser repair. Use a separate validator or sanitizer when conformance or safe rendering matters.
+The check looks for missing end tags on recognized elements in the parsed tree, including template content, SVG and MathML. The parser can discard malformed tags, such as a nested `<form>`. Use a separate validator or sanitizer when conformance or safe rendering matters.
 
 ### Contains-Sql
 
