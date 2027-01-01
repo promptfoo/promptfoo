@@ -84,6 +84,8 @@ describe.each([
   },
 ])('Ollama /api/$endpoint', ({ id, canonical, endpoint, operation, cacheRead, Provider, text }) => {
   it('overrides generation settings per prompt without changing the endpoint or the next call', async () => {
+    const spans = installTracerSpy();
+    const debug = vi.spyOn(logger, 'debug');
     const config = { temperature: 0.8, num_predict: 64, think: true };
     const env = {
       OLLAMA_BASE_URL: host,
@@ -102,6 +104,7 @@ describe.each([
           think: false,
           format: 'json',
           suffix: ' trailing text',
+          redteamGraderExamples: ['internal example'],
           apiBaseUrl: 'https://ignored.example',
         },
       },
@@ -116,6 +119,11 @@ describe.each([
       format: 'json',
     });
     expect(body).not.toHaveProperty('suffix');
+    expect(debug).toHaveBeenCalledWith(
+      '[Ollama] Ignoring unsupported config keys',
+      expect.objectContaining({ dropped: ['apiBaseUrl'] }),
+    );
+    expect(spans[0].attributes['gen_ai.request.max_tokens']).toBe(3);
     stream({ ...text('second'), done: true });
     await provider.callApi('question');
     expect(await request().json()).toMatchObject({

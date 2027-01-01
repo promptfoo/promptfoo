@@ -9,7 +9,7 @@ import {
   CodexAppServerConfigSchema,
   OpenAICodexAppServerProvider,
 } from './openai/codex-app-server';
-import { FRAMEWORK_PROMPT_OPTION_KEYS } from './promptOptionKeys';
+import { getProviderPromptOptions } from './promptOptions';
 import { providerRegistry } from './providerRegistry';
 
 import type { EnvOverrides } from '../types/env';
@@ -203,11 +203,7 @@ function parseOpenInterpreterPromptConfig(
     return parseOpenInterpreterConfig(config as OpenInterpreterConfig);
   }
 
-  const renderableConfig = Object.fromEntries(
-    Object.entries(config).filter(
-      ([key]) => !stripFrameworkOptions || !FRAMEWORK_PROMPT_OPTION_KEYS.has(key),
-    ),
-  );
+  const renderableConfig = stripFrameworkOptions ? getProviderPromptOptions(config) : config;
   const providerConfig = Object.fromEntries(
     Object.entries(renderVarsInObject(renderableConfig, vars)).map(([key, value]) => [
       key,

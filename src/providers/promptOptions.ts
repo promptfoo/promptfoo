@@ -1,5 +1,5 @@
 // Promptfoo consumes these test options before calling a provider.
-export const FRAMEWORK_PROMPT_OPTION_KEYS = new Set([
+const FRAMEWORK_PROMPT_OPTION_KEYS = new Set([
   'prefix',
   'suffix',
   'postprocess',
@@ -16,3 +16,9 @@ export const FRAMEWORK_PROMPT_OPTION_KEYS = new Set([
   'repeat',
   'redteamGraderExamples',
 ]);
+
+export function getProviderPromptOptions(config?: Record<string, unknown>) {
+  return Object.fromEntries(
+    Object.entries(config ?? {}).filter(([key]) => !FRAMEWORK_PROMPT_OPTION_KEYS.has(key)),
+  );
+}

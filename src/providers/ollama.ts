@@ -5,7 +5,7 @@ import { extractGenAIResponse, getSpanTestContext, withGenAISpan } from '../trac
 import { normalizeFinishReason } from '../util/finishReason';
 import { maybeLoadToolsFromExternalFile } from '../util/index';
 import { resolveProviderEnv } from './env';
-import { FRAMEWORK_PROMPT_OPTION_KEYS } from './promptOptionKeys';
+import { getProviderPromptOptions } from './promptOptions';
 import {
   getRequestTimeoutMs,
   parseChatPrompt,
@@ -241,20 +241,6 @@ function splitOllamaPassthrough(config: OllamaCompletionOptions): {
 } {
   const { options: passthroughOptions, ...passthroughRest } = config.passthrough ?? {};
   return { passthroughOptions: passthroughOptions ?? {}, passthroughRest };
-}
-
-// The evaluator already appends a prompt suffix. Only a provider-level suffix
-// should trigger Ollama's fill-in-the-middle mode.
-function mergeOllamaPromptConfig(
-  config: OllamaCompletionOptions,
-  context?: CallApiContextParams,
-): OllamaCompletionOptions {
-  const promptConfig = Object.fromEntries(
-    Object.entries(context?.prompt?.config ?? {}).filter(
-      ([key]) => !FRAMEWORK_PROMPT_OPTION_KEYS.has(key),
-    ),
-  );
-  return { ...config, ...promptConfig };
 }
 
 /**
@@ -531,7 +517,8 @@ abstract class OllamaGenerationProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     throwIfAborted(options?.abortSignal);
-    const config = mergeOllamaPromptConfig(this.config, context);
+    // The evaluator appends a test suffix to the prompt. Only the provider sets Ollama's suffix.
+    const config = { ...this.config, ...getProviderPromptOptions(context?.prompt?.config) };
     return withGenAISpan(
       {
         system: 'ollama',
