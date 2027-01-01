@@ -8,33 +8,26 @@ prompts:
 providers:
   - id: openai:chat:deepseek/deepseek-v4.1-flash
     label: 'DeepSeek V4.1 Flash'
-    config:
+    config: &martllm
       apiBaseUrl: https://api.martllm.com/v1
       apiKeyEnvar: MARTLLM_API_KEY
       headers:
         OpenAI-Organization: ''
       omitDefaults: true
-      temperature: 0
       max_tokens: 4096
+      showThinking: false
   - id: openai:chat:moonshotai/kimi-k3
     label: 'Kimi K3'
-    config:
-      apiBaseUrl: https://api.martllm.com/v1
-      apiKeyEnvar: MARTLLM_API_KEY
-      headers:
-        OpenAI-Organization: ''
-      omitDefaults: true
-      temperature: 0
-      max_tokens: 4096
+    config: *martllm
 
 tests:
   - vars:
       question: What is the chemical symbol for gold?
     assert:
-      - type: icontains
-        value: Au
+      - type: regex
+        value: '\bAu\b'
   - vars:
-      question: Why does ice float on liquid water?
+      question: Is ice more dense or less dense than liquid water? Reply with just "more dense" or "less dense".
     assert:
-      - type: icontains-any
-        value: [dense, density]
+      - type: regex
+        value: '^\s*[Ll]ess dense[.!]?\s*$'
