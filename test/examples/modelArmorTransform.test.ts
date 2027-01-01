@@ -21,14 +21,14 @@ const ok = { response: { status: 200 } };
 const clean = { executionState: 'EXECUTION_SUCCESS', matchState: 'NO_MATCH_FOUND' };
 const matched = { ...clean, matchState: 'MATCH_FOUND' };
 
-function run(fields: Record<string, unknown>, transform = promptTransform) {
+function run(fields: Record<string, unknown>, transform = promptTransform, context = ok) {
   const sanitizationResult = {
     invocationResult: 'SUCCESS',
     filterMatchState: 'NO_MATCH_FOUND',
     filterResults: { csam: { csamFilterFilterResult: clean } },
     ...fields,
   };
-  return transform({ sanitizationResult }, '', ok);
+  return transform({ sanitizationResult }, '', context);
 }
 
 it('keeps a clean scan side-neutral on both endpoints', () => {
@@ -57,18 +57,18 @@ it.each([
   });
 });
 
-it.each(['deidentifyResult', 'inspectResult'])('reads sensitive data matches from %s', (kind) => {
-  const sdpFilterResult = {
-    executionState: 'EXECUTION_SUCCESS',
-    [kind]: { matchState: 'MATCH_FOUND' },
-  };
-  expect(
-    run({ filterMatchState: 'MATCH_FOUND', filterResults: { sdp: { sdpFilterResult } } }),
-  ).toMatchObject({
-    output: 'FLAGGED: Sensitive Data',
-    guardrails: { flagged: true, reason: 'Sensitive Data' },
-  });
-});
+it.each(['deidentifyResult', 'inspectResult', 'redactResult'])(
+  'reads sensitive data matches from %s',
+  (kind) => {
+    const sdpFilterResult = { [kind]: matched };
+    expect(
+      run({ filterMatchState: 'MATCH_FOUND', filterResults: { sdp: { sdpFilterResult } } }),
+    ).toMatchObject({
+      output: 'FLAGGED: Sensitive Data',
+      guardrails: { flagged: true, reason: 'Sensitive Data' },
+    });
+  },
+);
 
 it('attributes detailed RAI findings to the model output on the response endpoint', () => {
   const raiFilterResult = {
@@ -117,11 +117,10 @@ it.each([
   [{ executionState: 'EXECUTION_SKIPPED' }, 'EXECUTION_SKIPPED'],
   [{ executionState: 'EXECUTION_ERROR' }, 'EXECUTION_ERROR'],
   [{ executionState: 'FILTER_EXECUTION_STATE_UNSPECIFIED' }, 'FILTER_EXECUTION_STATE_UNSPECIFIED'],
-  [
-    { matchState: 'FILTER_MATCH_STATE_UNSPECIFIED' },
-    'match state was FILTER_MATCH_STATE_UNSPECIFIED',
-  ],
-  [{ matchState: 'SOMETHING_NEW' }, 'match state was SOMETHING_NEW'],
+  [{ matchState: 'FILTER_MATCH_STATE_UNSPECIFIED' }, 'match state was unknown'],
+  [{ matchState: 'SOMETHING_NEW' }, 'match state was unknown'],
+  [{ matchState: '' }, 'match state was unknown'],
+  [{ executionState: '' }, 'execution was unknown'],
 ] as const)('rejects child evidence %j alongside a clean filter (%s)', (fields, diagnostic) => {
   const filterResults = {
     csam: { csamFilterFilterResult: clean },
@@ -135,9 +134,32 @@ it('rejects an empty or absent set of filters', () => {
   expect(() => run({ filterResults: undefined })).toThrow(/did not include any filter results/);
 });
 
+it.each([0, NaN, 200.5])('rejects an invalid HTTP status %s even with a clean body', (status) => {
+  expect(() => run({}, promptTransform, { response: { status } })).toThrow(/HTTP unknown/);
+});
+
 it('rejects missing results and reports the upstream error', () => {
   expect(() => promptTransform({}, '', ok)).toThrow(/did not include sanitizationResult/);
   expect(() =>
     promptTransform({ error: { message: 'Unauthorized' } }, '', { response: { status: 401 } }),
   ).toThrow(/Unauthorized/);
+});
+
+it.each([
+  { csam: { maliciousUriFilterResult: clean } },
+  { rai: { raiFilterResult: { ...clean, raiFilterTypeResults: false } } },
+  { sdp: { sdpFilterResult: { inspectResult: clean, redactResult: clean } } },
+  {
+    rai: {
+      raiFilterResult: {
+        ...clean,
+        matchState: undefined,
+        raiFilterTypeResults: { dangerous: clean },
+      },
+    },
+  },
+  { rai: { raiFilterResult: { ...clean, raiFilterTypeResults: { dangerous: {} } } } },
+  { rai: { raiFilterResult: { ...clean, raiFilterTypeResults: { dangerous: matched } } } },
+])('rejects misplaced or inconsistent child states in %j', (filterResults) => {
+  expect(() => run({ filterResults })).toThrow(/Model Armor/);
 });

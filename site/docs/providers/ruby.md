@@ -1,35 +1,23 @@
 ---
 sidebar_label: Custom Ruby
-description: 'Create custom Ruby scripts for advanced model integrations, evaluations, and complex testing logic with full flexibility'
+description: 'Run a trusted Ruby script as a Promptfoo provider, handle target responses and measured usage, and configure local or hosted API integrations for your eval.'
 ---
 
 # Ruby Provider
 
-The Ruby provider enables you to create custom evaluation logic using Ruby scripts. This allows you to integrate Promptfoo with any Ruby-based model, API, or custom logic.
-
-**Common use cases:**
-
-- Integrating proprietary or local models
-- Adding custom preprocessing/postprocessing logic
-- Implementing complex evaluation workflows
-- Using Ruby-specific ML libraries
-- Creating mock providers for testing
+A Ruby provider runs a trusted local script and uses the returned hash as the target response. The script can access the host environment, files, and network with the permissions of the Ruby process; it is not sandboxed.
 
 ## Prerequisites
 
-Before using the Ruby provider, ensure you have:
-
-- Ruby 2.7 or higher installed
-- Basic familiarity with Promptfoo configuration
-- Understanding of Ruby hashes and JSON
+Use a supported Ruby installation and install the dependencies your script needs.
 
 ## Quick Start
 
-Let's create a simple Ruby provider that echoes back the input with a prefix.
+Create a local echo provider and check one synthetic response.
 
 ### Step 1: Create your Ruby script
 
-```ruby
+```ruby title="echo_provider.rb"
 # echo_provider.rb
 def call_api(prompt, options, context)
   # Simple provider that echoes the prompt with a prefix
@@ -45,23 +33,23 @@ end
 ### Step 2: Configure Promptfoo
 
 ```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-# promptfooconfig.yaml
 providers:
-  - id: 'file://echo_provider.rb'
-
+  - id: file://echo_provider.rb
 prompts:
-  - 'Tell me a joke'
-  - 'What is 2+2?'
+  - Hello
+tests:
+  - assert:
+      - type: equals
+        value: 'Tell me about: Hello'
 ```
 
 ### Step 3: Run the evaluation
 
 ```bash
-npx promptfoo@latest eval
+npx promptfoo@latest eval --no-share
 ```
 
-That's it! You've created your first custom Ruby provider.
+This check runs locally. Eval results may still be written to the local database.
 
 ## How It Works
 
@@ -280,60 +268,63 @@ Return at least one of `output` or `error`. Represent an expected safety block a
 
 ### Example 1: OpenAI-Compatible Provider
 
-```ruby
-# openai_provider.rb
+This script sends a prompt directly to the fixed OpenAI Chat Completions endpoint. `Net::HTTP` does not automatically follow redirects, and the script makes one attempt. The request can incur charges; outputs and usage returned by the script may be persisted in evaluation results.
+
+```ruby title="openai_provider.rb"
 require 'json'
 require 'net/http'
 require 'uri'
 
 def call_api(prompt, options, context)
-  # Provider that calls OpenAI API
-  config = options['config'] || {}
+  key = ENV['OPENAI_API_KEY']
+  return { 'error' => 'OPENAI_API_KEY is required' } if key.nil? || key.empty?
 
-  # Parse messages if needed
   begin
-    messages = JSON.parse(prompt)
+    parsed = JSON.parse(prompt)
+    messages = parsed.is_a?(Array) ? parsed : [{ 'role' => 'user', 'content' => prompt }]
   rescue JSON::ParserError
     messages = [{ 'role' => 'user', 'content' => prompt }]
   end
 
-  # Prepare API request
-  uri = URI.parse(config['base_url'] || 'https://api.openai.com/v1/chat/completions')
+  uri = URI('https://api.openai.com/v1/chat/completions')
   http = Net::HTTP.new(uri.host, uri.port)
   http.use_ssl = true
-
-  request = Net::HTTP::Post.new(uri.path)
+  http.open_timeout = 10
+  http.read_timeout = 30
+  request = Net::HTTP::Post.new(uri.request_uri)
   request['Content-Type'] = 'application/json'
-  request['Authorization'] = "Bearer #{ENV['OPENAI_API_KEY']}"
-
+  request['Authorization'] = "Bearer #{key}"
   request.body = JSON.generate({
-    model: config['model'] || 'gpt-4.1-mini',
+    model: (options['config'] || {}).fetch('model', 'gpt-6-luna'),
     messages: messages,
-    temperature: config['temperature'] || 0.7,
-    max_tokens: config['max_tokens'] || 150
+    reasoning_effort: 'none',
+    max_completion_tokens: 150,
+    store: false
   })
 
-  # Make API call
-  begin
-    response = http.request(request)
-    data = JSON.parse(response.body)
+  response = http.request(request)
+  return { 'error' => "OpenAI request failed (HTTP #{response.code.to_i})" } unless response.is_a?(Net::HTTPSuccess)
 
-    {
-      'output' => data['choices'][0]['message']['content'],
-      'tokenUsage' => {
-        'total' => data['usage']['total_tokens'],
-        'prompt' => data['usage']['prompt_tokens'],
-        'completion' => data['usage']['completion_tokens']
-      }
-    }
-  rescue StandardError => e
-    {
-      'output' => '',
-      'error' => e.message
-    }
+  data = JSON.parse(response.body)
+  output = data.dig('choices', 0, 'message', 'content')
+  return { 'error' => 'OpenAI returned no text response' } unless output.is_a?(String)
+
+  result = { 'output' => output }
+  usage = data['usage']
+  if usage.is_a?(Hash)
+    result['tokenUsage'] = {
+      'total' => usage['total_tokens'],
+      'prompt' => usage['prompt_tokens'],
+      'completion' => usage['completion_tokens']
+    }.compact
   end
+  result
+rescue StandardError
+  { 'error' => 'OpenAI request failed' }
 end
 ```
+
+A custom gateway needs a separate destination-specific key. Do not replace the URL while continuing to attach the ambient OpenAI key.
 
 ### Example 2: Mock Provider for Testing
 
@@ -414,12 +405,13 @@ providers:
     label: 'My Custom Provider' # Optional display name
     config:
       # Any configuration your provider needs
-      api_key: '{{ env.CUSTOM_API_KEY }}'
-      endpoint: https://api.example.com
+      endpoint: https://api.example.invalid
       model_params:
         temperature: 0.7
         max_tokens: 100
 ```
+
+Read a destination-specific credential from `ENV` in your script instead of embedding its resolved value in provider configuration. Replace the reserved endpoint only with an origin you control and trust.
 
 ### Using External Configuration Files
 
@@ -594,64 +586,17 @@ Set the aggregate `flagged` field explicitly; the directional fields do not cont
 
 ### Debugging Tips
 
-1. **Enable debug logging:**
+Use synthetic prompts when debugging. Log a fixed stage or count to stderr rather than the prompt, request headers, resolved configuration, or raw exception. Returned output and metadata may also appear in the local eval database, exports, and Cloud shares.
 
-   ```bash
-   LOG_LEVEL=debug npx promptfoo@latest eval
-   ```
-
-2. **Add logging to your provider:**
-
-   ```ruby
-   def call_api(prompt, options, context)
-     $stderr.puts "Received prompt: #{prompt}"
-     $stderr.puts "Config: #{options['config'].inspect}"
-     # Your logic here
-   end
-   ```
-
-3. **Test your provider standalone:**
-
-   ```ruby
-   # test_provider.rb
-   require_relative 'my_provider'
-
-   result = call_api(
-     'Test prompt',
-     { 'config' => { 'model' => 'test' } },
-     { 'vars' => {} }
-   )
-   puts result.inspect
-   ```
+```ruby
+$stderr.puts 'Provider request started'
+```
 
 ## Migration Guide
 
 ### From HTTP Provider
 
-If you're currently using an HTTP provider, you can wrap your API calls:
-
-```ruby
-# http_wrapper.rb
-require 'net/http'
-require 'json'
-require 'uri'
-
-def call_api(prompt, options, context)
-  config = options['config'] || {}
-  uri = URI.parse(config['url'])
-
-  http = Net::HTTP.new(uri.host, uri.port)
-  http.use_ssl = (uri.scheme == 'https')
-
-  request = Net::HTTP::Post.new(uri.path)
-  request['Content-Type'] = 'application/json'
-  config['headers']&.each { |k, v| request[k] = v }
-  request.body = JSON.generate({ 'prompt' => prompt })
-
-  response = http.request(request)
-  JSON.parse(response.body)
-end
-```
+If the built-in [HTTP provider](/docs/providers/http) already matches your API, configure it directly. Write a Ruby wrapper only when you need Ruby-specific request or response handling. Pin the destination, use a dedicated credential, set timeouts, reject redirects, and return a `ProviderResponse` hash rather than an arbitrary API response.
 
 ### From Python Provider
 
