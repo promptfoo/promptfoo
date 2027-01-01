@@ -1,9 +1,5 @@
 import readline from 'readline';
 
-/**
- * Factory function for creating readline interface.
- * This abstraction makes it easier to mock in tests and prevents open handles.
- */
 export function createReadlineInterface(): readline.Interface {
   return readline.createInterface({
     input: process.stdin,
@@ -11,16 +7,18 @@ export function createReadlineInterface(): readline.Interface {
   });
 }
 
-/**
- * Prompts the user with a question and returns their answer.
- * Automatically handles cleanup and rejects if input closes before an answer.
- */
+/** Rejects if stdin closes before a line is submitted. */
 export async function promptUser(question: string): Promise<string> {
+  const closedMessage = 'Input closed before an answer was received';
+  if (!process.stdin.readable) {
+    throw new Error(closedMessage);
+  }
+
   const rl = createReadlineInterface();
   try {
     return await new Promise<string>((resolve, reject) => {
       rl.on('error', reject);
-      rl.once('close', () => reject(new Error('Input closed before an answer was received')));
+      rl.once('close', () => reject(new Error(closedMessage)));
       rl.question(question, resolve);
     });
   } finally {

@@ -1,4 +1,6 @@
+import { Command } from 'commander';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { feedbackCommand } from '../src/commands/feedback';
 import { gatherFeedback } from '../src/feedback';
 import { setUserEmail } from '../src/globalConfig/accounts';
 import { writeGlobalConfig } from '../src/globalConfig/globalConfig';
@@ -6,6 +8,7 @@ import { setLogCallback } from '../src/logger';
 import * as http from '../src/util/fetch/index';
 import * as cli from '../src/util/readline';
 
+const originalExitCode = process.exitCode;
 const messages: string[] = [];
 beforeEach(() => {
   writeGlobalConfig({ id: 'local' });
@@ -15,6 +18,7 @@ beforeEach(() => {
   vi.spyOn(cli, 'promptUser').mockRejectedValue(new Error('unexpected prompt'));
 });
 afterEach(() => {
+  process.exitCode = originalExitCode;
   setLogCallback(null);
   vi.restoreAllMocks();
 });
@@ -70,4 +74,16 @@ it('reports rejected and unreachable submissions without a success notice', asyn
   await gatherFeedback('second');
   expect(messages.join()).toContain('Network error');
   expect(messages.join()).not.toContain('Feedback sent');
+});
+
+it('reports prompt failure before the feedback command finishes without sending', async () => {
+  process.exitCode = 0;
+  const program = new Command();
+  feedbackCommand(program);
+  program.hook('postAction', () => {
+    expect(messages.join()).toContain('Error gathering feedback');
+  });
+  await program.parseAsync(['feedback'], { from: 'user' });
+  expect(process.exitCode).toBe(1);
+  expect(sent()).toEqual([]);
 });

@@ -87,5 +87,6 @@ export async function gatherFeedback(message?: string) {
     await sendFeedback(finalFeedback);
   } catch {
     logger.error('Error gathering feedback');
+    process.exitCode = 1;
   }
 }
