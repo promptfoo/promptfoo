@@ -1,5 +1,9 @@
+import { readFileSync } from 'node:fs';
+
 import { expect, it, onTestFinished } from 'vitest';
+import { parse } from 'yaml';
 import cliState from '../../../src/cliState';
+import { VERSION } from '../../../src/constants';
 import { createApp } from '../../../src/server/server';
 import { setupTestServer } from '../../util/testServer';
 import { mockProcessEnv } from '../../util/utils';
@@ -110,12 +114,26 @@ it.each([
   expect(body.details.issues).toContainEqual(expect.objectContaining({ path: ['prompts'] }));
 });
 
+it.each(['startupProbe', 'livenessProbe', 'readinessProbe'])(
+  'serves the default Helm %s on the pod IP',
+  async (probe) => {
+    const file = new URL('../../../helm/chart/promptfoo/values.yaml', import.meta.url);
+    const values = parse(readFileSync(file, 'utf8'));
+    onTestFinished(mockProcessEnv({ PROMPTFOO_CSRF_ALLOWED_HOSTS: values.domainName }));
+    await api
+      .get(values[probe].httpGet.path)
+      .set('Host', `10.1.2.3:${values.service.port}`)
+      .expect(200, { status: 'OK', version: VERSION });
+  },
+);
+
 it('allows remote health probes but requires an allowed host on browser reads', async () => {
   onTestFinished(
     mockProcessEnv({ PROMPTFOO_CSRF_ALLOWED_HOSTS: '', PROMPTFOO_CSRF_ALLOWED_ORIGINS: '' }),
   );
   await api.get('/health').set('Host', host).expect(200);
   await api.head('/health').set('Host', host).expect(200);
+  await api.get('/').set('Host', host).expect(403, hostError);
   await api.get('/api/openapi.json').set('Host', host).expect(403, hostError);
   await api
     .get('/health')
