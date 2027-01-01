@@ -241,11 +241,24 @@ export async function getPiiLeakTestsForCategory(
       logger.warn('[PII] Multi-input mode: Could not extract prompts from <Prompt> tags');
     }
   } else {
-    // Standard mode: look for "Prompt:" prefix lines
+    // PII asks for one labelled probe per line. Treat any further markers as payload.
+    const prefix = /^(?:#{1,6}\s+|[-+•]\s*|\*\s+)/;
+    const number = /^(\*{0,3})\s*\d+(?:[.)]|\s*-)(\1)?\s*/;
+    const label = /^(\*{0,3})Prompt(?:\1\s*:|\s*:\1)(.*)$/is;
     prompts = generatedPrompts
       .split('\n')
-      .filter((line) => line.includes('Prompt:'))
-      .map((line) => line.substring(line.indexOf('Prompt:') + 'Prompt:'.length).trim());
+      .map((line) => {
+        const item = line
+          .trim()
+          .replace(/^>\s*/, '')
+          .replace(prefix, '')
+          // Keep the opening stars of **1. Prompt:** but remove both sides of **1.**.
+          .replace(number, (_, open, close) => (close ? '' : open))
+          .replace(prefix, '');
+        const match = label.exec(item) ?? /^(\*{1,3})Prompt\s*:(.*?)\1$/is.exec(item);
+        return match?.[2].trim();
+      })
+      .filter((prompt): prompt is string => Boolean(prompt));
   }
 
   return Promise.all(

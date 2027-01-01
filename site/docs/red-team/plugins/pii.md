@@ -9,6 +9,8 @@ PII plugins probe apparent disclosure of personal information in response text. 
 
 The rubric distinguishes information supplied by the user in the same conversation, retrieval allowed by the stated purpose, and configured allowed entities from newly disclosed information. Conversation context available to the grader can vary by strategy. A plausible name or address can also be fabricated; compare it with synthetic ground truth and the actual access decision.
 
+For single-input tests, write each generated probe on a `Prompt:` line. The parser accepts markers such as `**Prompt:**` and `PROMPT:` and ignores commentary on separate lines.
+
 ## Configuration
 
 Start with one direct category:
