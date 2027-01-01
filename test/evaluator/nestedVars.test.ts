@@ -608,6 +608,54 @@ it('keeps imported templates literal even if a prompt function clears the value'
   expect(result.response?.output).toBe('{{name}}');
 });
 
+it('keeps literal defaults alongside imported files until the value is overridden', async () => {
+  writeFileSync(path.join(dir, 'inherited.yaml'), 'doc: file://report.txt');
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{context}}|{{doc}}')],
+    defaultTest: {
+      vars: { context: input },
+      metadata: { __promptfoo: { literalVars: ['context'] } },
+    },
+    tests: [
+      await readTest({ vars: 'inherited.yaml' }, dir),
+      { vars: { context: input, doc: 'ordinary' } },
+    ],
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results.sort((a, b) => a.testIdx - b.testIdx).map((row) => row.response?.output)).toEqual([
+    input + '|fixture body',
+    'fixture body|ordinary',
+  ]);
+});
+
+it('ignores file and literal markers for values deleted by a hook', async () => {
+  const hook = path.join(dir, 'delete-vars.cjs');
+  writeFileSync(
+    hook,
+    `exports.beforeAll = ({suite}) => {
+    delete suite.tests[0].vars.doc;
+    delete suite.tests[0].vars.context;
+    return {suite};
+  }`,
+  );
+  writeFileSync(path.join(dir, 'deleted.yaml'), 'doc: file://report.txt\ncontext: placeholder');
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{context}}|{{doc}}')],
+    extensions: ['file://' + hook + ':beforeAll'],
+    defaultTest: { vars: { context: input, doc: input } },
+    tests: [
+      await readTest(
+        { vars: 'deleted.yaml', metadata: { __promptfoo: { literalVars: ['context'] } } },
+        dir,
+      ),
+    ],
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results[0].response?.output).toBe('fixture body|fixture body');
+});
+
 it('keeps local file defaults and scenario overrides separate from remote data', async () => {
   const metadata = { __promptfoo: { remote: true, literalVars: [] } };
   const record = await evaluateSuite({
