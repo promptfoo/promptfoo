@@ -132,6 +132,14 @@ describe('ElevenLabs HTTP client', () => {
     expect((await request.formData()).get('name')).toBe('Alice');
   });
 
+  it('does not replay a POST with a blank idempotency key', async () => {
+    send.mockRejectedValueOnce(new Error('offline'));
+    await expect(
+      client.post('/create', {}, { headers: { 'Idempotency-Key': ' ' } }),
+    ).rejects.toThrow('offline');
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it('retries a keyed POST with the same idempotency key and JSON payload', async () => {
     vi.useFakeTimers();
     send
