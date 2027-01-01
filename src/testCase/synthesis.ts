@@ -3,7 +3,12 @@ import cliState from '../cliState';
 import logger from '../logger';
 import { getDefaultProviders } from '../providers/defaults';
 import { loadApiProvider } from '../providers/index';
-import { retryWithDeduplication, sampleArray, withGenerationProgress } from '../util/generation';
+import {
+  checkGenerationError,
+  retryWithDeduplication,
+  sampleArray,
+  withGenerationProgress,
+} from '../util/generation';
 import invariant from '../util/invariant';
 import { extractJsonObjects } from '../util/json';
 import { extractVariablesFromTemplates } from '../util/templates';
@@ -208,10 +213,8 @@ async function generateTestCases(
   const personasPrompt = generatePersonasPrompt(prompts, numPersonas);
   logger.debug(`Generated personas prompt:\n${personasPrompt}`);
   const resp = await providerModel.callApi(personasPrompt);
+  checkGenerationError(resp, 'generate personas');
   logger.debug(`Received personas response:\n${resp.output}`);
-  if (resp.error) {
-    throw new Error(`Could not generate personas: ${resp.error}`);
-  }
   invariant(typeof resp.output !== 'undefined', 'resp.output must be defined');
   const output = typeof resp.output === 'string' ? resp.output : JSON.stringify(resp.output);
   const personas = extractPersonas(output);
@@ -263,11 +266,9 @@ async function generateTestCases(
     logger.debug(`Generated persona prompt:\n${personaPrompt}`);
 
     const personaResponse = await providerModel.callApi(personaPrompt);
+    checkGenerationError(personaResponse, 'generate test cases');
     logger.debug(`Received persona response:\n${personaResponse.output}`);
 
-    if (personaResponse.error) {
-      throw new Error(`Could not generate test cases: ${personaResponse.error}`);
-    }
     invariant(
       personaResponse.output !== undefined && personaResponse.output !== null,
       'Expected the test case response to contain a "vars" array of objects.',
