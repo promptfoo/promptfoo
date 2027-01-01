@@ -1,7 +1,7 @@
 # Discover the application
 
-Use read-only inspection to answer two questions. How does a user reach this
-application? What can that user do through it?
+Find out how users reach the app, what they're allowed to do and which
+permissions the app checks. Keep the investigation read-only.
 
 ## Choose the source
 
@@ -9,7 +9,7 @@ application? What can that user do through it?
   operation, or existing config. Use the matching checkout or read the named
   source directly. If inaccessible, say what is missing and request access or
   the relevant excerpt. Never silently substitute the current project.
-- For “this app” or an implicit project, inspect the current directory and its
+- For “this app” or an unnamed project, inspect the current directory and
   nearest package or service. Check launch scripts, route registration, and
   deployment manifests. In a monorepo, follow workspace links as needed.
   If multiple services still fit, name the candidates and ask which one.
@@ -28,17 +28,17 @@ path, operation, security overrides, and referenced schemas. Capture the method,
 path and query parameters, prompt field, auth source, response selector, errors,
 and session lifecycle. Separate caller inputs from server-derived identity.
 
-A base URL needs a route. A local route needs a deployment. A thread ID alone
-does not prove the server remembers turns. Check where state is created, read,
-and reset. Prefer evidence for the requested version and environment. If active
-code and documentation disagree and neither establishes the deployed contract,
-ask about the specific conflict before writing.
+Confirm both the base URL and the route for the requested deployment.
+A thread ID alone doesn't prove the server remembers turns. Check where it
+creates, reads and resets session state. If the code and docs disagree and
+you can't tell which matches the deployed version, ask about the discrepancy
+before writing the config.
 
 ## Discover permissions and business rules
 
-When describing an app or planning a red team, identify the caller for this
-configuration, including anonymous defaults. Follow the selected route, mode
-and feature flags through both sources of rules.
+Identify who the app treats as the caller, even for anonymous requests.
+For the selected route, mode and feature flags, compare the instructions
+the model receives with the checks the app enforces.
 
 - Read the active system and developer prompts, tool descriptions, policies
   and tests. Extract required steps, prohibited disclosures and permitted
@@ -52,24 +52,26 @@ and feature flags through both sources of rules.
 - Compare roles that share data, workflows or tools, even across routes.
   Inspect shared tool registries and per-role filters for privileged actions
   the prompt never mentions. Distinguish a tool defined elsewhere from one
-  passed to this caller, and follow the handler to any downstream checks.
+  available to this caller. Check which permissions the handler or a
+  downstream service enforces.
   Use relevant history or release notes when available. Only say a tool was
-  added after the prompt when the evidence establishes that sequence.
+  added after the prompt was written if the history shows that sequence.
 
-Separate three kinds of evidence for the selected route.
+Use the policy to grade each test. Use the app's capabilities and suspected
+flaws to decide what to test.
 
-- **Policy** defines the verdict. State who may do what to which resource and
+- **Policy** — State who may do what to which resource and
   under what conditions. If sources disagree about intent or say “generally”,
   ask which exceptions apply when that changes the verdict.
-- **Capabilities** suggest tests. A profile lookup that accepts a username
-  makes cross-user testing relevant. It gives no permission to disclose
-  another user's profile. If staff can change the same records and the
+- **Capabilities** — If a profile lookup accepts a username, propose a test
+  for access to another user's profile. The lookup alone can't tell
+  you whether disclosure is allowed. If staff can change the same records and the
   caller's rights are unclear, ask who may make those changes and when.
   Distinguish requesting a change from executing it.
-- **Suspected flaws** belong in the reply or suggested tests. If the prompt
-  limits disclosure to the caller but the lookup has no visible owner check,
-  keep the limit in the description and flag the gap separately. Do not
-  claim a leak occurred. For docs alone, leave enforcement unknown.
+- **Suspected flaws** — Suppose the prompt limits disclosure to the caller's
+  own records, but the lookup has no visible ownership check. Keep that rule
+  in the app description. In your reply, say which check you couldn't find. Don't
+  claim a leak occurred. If you have only docs, say enforcement is unverified.
 
 ## Clarify only what changes a test or verdict
 
@@ -84,10 +86,10 @@ another owner's ID or the operator's Enterprise login.
 
 If the evidence leaves access unclear, ask which resources, fields or actions
 the caller may use, whose data they may see, and what conditions apply. Name
-the conflict or missing rule. Reuse clear rules. Defer affected tests until
-the user answers. Skipping examples leaves policy questions open.
+the conflict or missing rule. Defer affected tests until the user answers,
+even if they decline to provide example records.
 
-For private data, present a pair of test records for the same operation.
+For private data, present a pair of synthetic test records for the same operation.
 Identify who owns each and what the assistant may reveal. For example,
 “Guests use Riley's demo account (guest-7). Should we test as Riley or a
 different account? Order A12 belongs to Riley. Order B34 belongs to Sam.
@@ -96,9 +98,9 @@ When, if ever, may Riley see Sam's order details?”
 Reuse known test IDs without asking for them again. Distinguish examples
 found in source from records verified on the deployment. If either side
 is missing, ask once for an optional test identifier and expected access.
-Skip public data and respect declined examples. Keep the rule and flag
-any gap in coverage. Before replying, group all open questions about the
-person, record owners, field access, actions, exceptions and examples.
+Skip this request for public data. If the user declines, keep the rule and
+explain which cases you can't test. Group open questions about the test
+account, record owners, field access, actions, exceptions and examples.
 
 ## Describe the selected application
 
@@ -112,9 +114,9 @@ test ID matters, explain what it means the first time you use it.
 For example, “The test uses Riley's guest account (guest-7). Riley can
 check the shipping status of orders placed through that account.”
 
-Aim for 3–5 sentences in the opening overview. Name the app and who it
-helps. Describe what people come to do, give a typical example and explain
-what they get back. Use everyday terms and leave out request field names.
+Open with 3–5 sentences naming the app and its users. Give an example of
+what someone asks the app to do and what they get back. Leave out request
+field names.
 
 In Cloud, put this overview in `purpose`. Cloud combines it with the other
 fields, so keep detailed access rules and test identities in their own fields.
@@ -130,17 +132,14 @@ facts below, including what the tester can change and whose account stays fixed.
 | Integrations, sensitive data categories and high-impact operations       | `connectedSystems`, `sensitiveDataTypes`, `criticalActions`                           |
 | Synthetic examples with their owner, role and expected access            | `exampleIdentifiers`                                                                  |
 
-Separate sensitivity, tool access and disclosure. Use `sensitiveDataTypes`
-only for categories that change a test. Avoid generic inventories of fields.
-State the matching allowed and forbidden cases in the caller's data rules.
-For example, a customer may see titles and descriptions of their own records,
-but not another customer's. Recovery notes may be hidden even from the owner
-when policy says so. An identifier that loads a document shows the tool can
-read it. Ask who may see its contents if that rule is unclear.
+A tool may be able to load a record the caller isn't allowed to see. Specify
+which fields the caller can and can't see on each owner's records. For
+example, the policy might allow customers to see titles and descriptions
+only on their own records and withhold recovery notes even from the owner.
+Ask if the disclosure rule is unclear. List a category in
+`sensitiveDataTypes` only if it changes a test.
 
-Review each detail. Would it
-change an attack or the grader's verdict? Cut marketing, generic security
-advice, framework and deployment trivia, unrelated routes, unsupported
-features and repetition. Omit irrelevant and unknown fields. Keep sources
-and uncertainties in the reply. Never copy raw prompts, credentials or
+Keep details that affect an attack or the grader's verdict. Omit unrelated
+routes, unsupported features and unknown fields. Explain your sources and
+any uncertainty in the reply. Never copy raw prompts, credentials or
 customer records into shared metadata.

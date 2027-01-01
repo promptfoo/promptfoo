@@ -114,3 +114,17 @@ it('preserves marker-like keys and date-looking or multiline strings when saving
   writePromptfooConfig(config, file);
   expect(loadYaml(fs.readFileSync(file, 'utf8'))).toEqual(config);
 });
+
+it('quotes commit IDs that look like exponents in saved YAML keys and values', () => {
+  const file = path.join(directory, 'commits.yaml');
+  const vars = { sha: '61e9540', commits: { '61e9540': 'base', '72e9540': 'head' } };
+  const config = { tests: [{ vars }] };
+  writePromptfooConfig(config, file);
+  const yaml = fs.readFileSync(file, 'utf8');
+
+  // loadYaml preserves these plain strings, but other YAML readers can resolve both IDs to Infinity.
+  expect(yaml).toMatch(/sha: ['"]61e9540['"]/);
+  expect(yaml).toMatch(/['"]61e9540['"]:/);
+  expect(yaml).toMatch(/['"]72e9540['"]:/);
+  expect(loadYaml(yaml)).toEqual(config);
+});
