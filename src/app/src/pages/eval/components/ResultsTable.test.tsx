@@ -927,6 +927,47 @@ describe('variable cells', () => {
     expect(screen.getByRole('img', { name: 'Lightbox' })).toHaveAttribute('src', image);
   });
 
+  it.each([
+    ['https://example.com/input.mp4', 'https://example.com/input.mp4'],
+    ['storageRef:video/safe.mp4', '/api/media/video/safe.mp4'],
+    ['storageRef:video/safe.mp4', '/promptfoo/api/media/video/safe.mp4', '/promptfoo'],
+    ['STORAGEREF:video/safe.mp4', '/api/media/video/safe.mp4'],
+    [`PROMPTFOO://BLOB/${'a'.repeat(64)}`, `/api/blobs/${'a'.repeat(64)}`],
+    [`promptfoo://blob/${'A'.repeat(64)}`, `/api/blobs/${'a'.repeat(64)}`],
+    [
+      `/api/blobs/${'%41'.repeat(64)}/?download=MyFile#Preview`,
+      `/api/blobs/${'a'.repeat(64)}/?download=MyFile#Preview`,
+    ],
+    ['/api/media/video/safe.mp4?download=1#t=0', '/api/media/video/safe.mp4?download=1#t=0'],
+    ['/api/MeDiA/video/my%20clip.mp4', '/api/MeDiA/video/my%20clip.mp4'],
+    [`/api/blobs/${'a'.repeat(64)}`, `/api/blobs/${'a'.repeat(64)}`],
+    ['/api/output/video/legacy.mp4', '/api/output/video/legacy.mp4'],
+    ['/api/media/video/safe.mp4/../../../eval/private', null],
+    ['/api/%6dedia/video/safe.mp4/../../../eval/private', null],
+    ['/api/%256Dedia/video/%zz/../../../eval/private', null],
+    ['/%61pi/%62lobs/safe/../../eval/private', null],
+    ['/api/MeDiA/video/safe.mp4/../../../eval/private', null],
+    ['/api/media/video/%252e%252e/../../eval/private', null],
+    [`/api/blobs/${'a'.repeat(64)}/../../eval/private`, null],
+    ['storageRef:../../eval/private', null],
+    ['storageRef:video/%252e%252e/../eval/private', null],
+    ['storageRef:video/safe.mp4\n/../../eval/private', null],
+    [`promptfoo://blob/${'a'.repeat(64)}\t/../../eval/private`, null],
+  ])('resolves video variables from file metadata: %j', (value, src, basename = '') => {
+    vi.stubEnv('VITE_PUBLIC_BASENAME', basename ?? '');
+    const files = { clip: { path: 'input.mp4', type: 'video', format: 'mp4' } };
+    const { container } = renderTable(
+      variables(['clip'], [value], [{ ...output, metadata: { [FILE_METADATA_KEY]: files } }]),
+    );
+    const source = container.querySelector('video source');
+    if (src === null) {
+      expect(source).toBeNull();
+    } else {
+      expect(source).toHaveAttribute('src', src);
+      expect(source).toHaveAttribute('type', 'video/mp4');
+    }
+  });
+
   // Some imports have a text-file marker on an encoded strategy input.
   const audioTable = (value: string) =>
     variables(
@@ -953,9 +994,12 @@ describe('variable cells', () => {
       'src',
       '/proxy/api/media/audio/first.mp3',
     );
-    act(() => store.setState({ table: audioTable('promptfoo://blob/new') }));
+    act(() => store.setState({ table: audioTable(`promptfoo://blob/${'a'.repeat(64)}`) }));
     expect(container.querySelector('audio')).not.toBe(player);
-    expect(container.querySelector('audio source')).toHaveAttribute('src', '/proxy/api/blobs/new');
+    expect(container.querySelector('audio source')).toHaveAttribute(
+      'src',
+      `/proxy/api/blobs/${'a'.repeat(64)}`,
+    );
     expect(screen.getByText('Speak softly')).toBeVisible();
     act(() => store.setState({ table: audioTable('promptfoo://blob//') }));
     expect(screen.getByText('Failed to load audio')).toBeVisible();
@@ -964,14 +1008,82 @@ describe('variable cells', () => {
   });
 
   it.each([
-    ['YWJj', 'data:audio/mp3;base64,YWJj'],
-    ['data:audio/wav;base64,YWJj', 'data:audio/wav;base64,YWJj'],
-  ])('decodes audio strategy input %s alongside the original text', (input, src) => {
-    const { container } = renderTable(audioTable(input));
-    expect(container.querySelector('audio source')).toHaveAttribute('src', src);
-    expect(container.querySelector('audio source')).toHaveAttribute('type', 'audio/mp3');
-    expect(screen.getByText('Speak softly')).toBeVisible();
-  });
+    [
+      'blob',
+      'promptfoo://blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      '/api/blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    ],
+    ['storage', 'storageRef:audio/sample.mp3', '/api/media/audio/sample.mp3'],
+    ['raw base64', 'YWJj', 'data:audio/mp3;base64,YWJj'],
+    ['audio data URL', 'data:audio/wav;base64,YWJj', 'data:audio/wav;base64,YWJj'],
+    [
+      'other data URL',
+      'data:application/octet-stream;base64,YWJj',
+      'data:application/octet-stream;base64,YWJj',
+    ],
+    [
+      'HTTP URL',
+      'http://example.com/audio.mp3',
+      'data:audio/mp3;base64,http://example.com/audio.mp3',
+    ],
+    [
+      'HTTPS URL',
+      'https://example.com/audio.mp3',
+      'data:audio/mp3;base64,https://example.com/audio.mp3',
+    ],
+    [
+      'protocol-relative URL',
+      '//example.com/audio.mp3',
+      'data:audio/mp3;base64,//example.com/audio.mp3',
+    ],
+    [
+      'API path',
+      '/api/media/audio/sample.mp3',
+      'data:audio/mp3;base64,/api/media/audio/sample.mp3',
+    ],
+    ['file path', 'file://sample.mp3', 'data:audio/mp3;base64,file://sample.mp3'],
+    ['empty inline value', '', 'data:audio/mp3;base64,'],
+    ['empty blob reference', 'promptfoo://blob/', null],
+    ['slash-only blob reference', 'promptfoo://blob//', null],
+    ['multiple-slash blob reference', 'promptfoo://blob////', null],
+    ['empty storage reference', 'storageRef:', null],
+    ['slash-only storage reference', 'storageRef:/', null],
+    ['multiple-slash storage reference', 'storageRef:////', null],
+    ['multiple leading slashes', 'storageRef:////audio/sample.mp3', '/api/media/audio/sample.mp3'],
+    ['storage leading slash', 'storageRef:/audio/sample.mp3', '/api/media/audio/sample.mp3'],
+    [
+      'proxy basename',
+      'storageRef:audio/sample.mp3',
+      '/promptfoo/api/media/audio/sample.mp3',
+      '',
+      '/promptfoo',
+    ],
+    [
+      'trailing API slash',
+      'promptfoo://blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      'https://api.example.test/promptfoo/api/blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      'https://api.example.test/promptfoo/',
+    ],
+  ])(
+    'preserves %s routing and decoded text',
+    (_label, value, expected, apiBaseUrl = '', basename = '') => {
+      vi.stubEnv('VITE_PUBLIC_BASENAME', basename ?? '');
+      vi.spyOn(useApiConfig, 'getState').mockReturnValue({
+        ...useApiConfig.getState(),
+        apiBaseUrl: apiBaseUrl ?? '',
+      });
+      const { container } = renderTable(audioTable(value!));
+      const source = container.querySelector('audio source');
+      if (expected === null) {
+        expect(source).toBeNull();
+        expect(screen.getByText('Failed to load audio')).toBeVisible();
+      } else {
+        expect(source).toHaveAttribute('src', expected);
+        expect(source).toHaveAttribute('type', 'audio/mp3');
+      }
+      expect(screen.getByText('Speak softly')).toBeVisible();
+    },
+  );
 });
 
 it('keeps the selected cell focused across zoom changes and its actions in tab order', async () => {

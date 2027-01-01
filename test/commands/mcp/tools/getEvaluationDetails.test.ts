@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { getDb } from '../../../../src/database';
 import { evalsTable } from '../../../../src/database/tables';
 import { runDbMigrations } from '../../../../src/migrate';
@@ -28,6 +28,34 @@ describe('Saved evaluations over MCP', () => {
     Eval.create({ description, tests: [{ vars: { marker } }] }, [], {
       createdAt: new Date(seconds * 1_000),
     });
+
+  it('uses one recent cutoff for every evaluation in a listing', async () => {
+    await create('recent boundary');
+    const [summary] = await evalModel.getEvalSummaries();
+    const now = Date.parse('2026-10-11T12:00:00Z');
+    const cutoff = now - 24 * 60 * 60 * 1000;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.setSystemTime(now);
+    vi.spyOn(evalModel, 'getEvalSummaries').mockResolvedValue(
+      [cutoff + 1, cutoff + 1, cutoff, cutoff - 1].map((createdAt, index) => ({
+        ...summary,
+        evalId: `boundary-${index}`,
+        get createdAt() {
+          // Simulate time advancing as rows are read at the 24-hour boundary.
+          vi.setSystemTime(Date.now() + 1);
+          return createdAt;
+        },
+      })),
+    );
+
+    const result = await list({ pageSize: 1 });
+
+    expect(result.summary).toMatchObject({ totalCount: 4, recentCount: 2 });
+    expect(result.evaluations).toHaveLength(1);
+  });
 
   it('refreshes a dataset after an edit, deletion and new saves in the same session', async () => {
     expect(await list()).toMatchObject({ summary: { totalCount: 0 }, evaluations: [] });
