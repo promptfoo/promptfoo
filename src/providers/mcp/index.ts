@@ -112,10 +112,12 @@ export class MCPProvider implements ApiProvider {
       let toolArgs: Record<string, unknown>;
       try {
         toolArgs = parseToolCallArguments(
-          toolCallData.args ??
-            toolCallData.arguments ??
-            toolCallData.params ??
+          [
+            toolCallData.args,
+            toolCallData.arguments,
+            toolCallData.params,
             toolCallData.parameters,
+          ].find((value) => value !== undefined),
         );
       } catch {
         return {

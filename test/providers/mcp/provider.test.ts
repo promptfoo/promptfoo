@@ -349,6 +349,18 @@ describe('MCPProvider', () => {
     },
   );
 
+  it.each(['args', 'arguments', 'params', 'parameters'])(
+    'does not dispatch an explicit null %s with default arguments',
+    async (key) => {
+      const payload = { tool: 'lookup', [key]: null };
+      const result = await createProvider({ defaultArgs: { id: 'default' } }).callApi(
+        JSON.stringify(payload),
+      );
+      expect(result.error).toContain('tool arguments');
+      expect(lookup).not.toHaveBeenCalled();
+    },
+  );
+
   it('accepts an object prompt variable as the tool call payload', async () => {
     const provider = createProvider();
     const payload = { tool: 'lookup', args: { id: '123' } };
