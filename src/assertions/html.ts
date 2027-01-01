@@ -1,4 +1,4 @@
-import { html, parse } from 'parse5';
+import { defaultTreeAdapter, html, parse } from 'parse5';
 import type { DefaultTreeAdapterMap } from 'parse5';
 
 import type { AssertionParams, GradingResult } from '../types/index';
@@ -51,18 +51,28 @@ function getChildNodes(node: HtmlNode): HtmlChildNode[] {
 // adversarially deep inputs (parse5 imposes no tree-depth cap).
 function findFirstElement(
   root: HtmlNode,
-  predicate: (element: HtmlElement) => boolean,
+  predicate: (element: HtmlElement, index: number) => boolean,
 ): HtmlElement | undefined {
-  const stack: HtmlNode[] = [root];
+  // Carry the sibling index during traversal so checking optional ends never
+  // needs to search a long list of siblings or cache positions on the tree.
+  const stack = [{ children: getChildNodes(root), index: 0 }];
   while (stack.length > 0) {
-    const current = stack.pop() as HtmlNode;
-    if (isElementNode(current) && predicate(current)) {
-      return current;
+    const frame = stack[stack.length - 1];
+    if (frame.index === frame.children.length) {
+      stack.pop();
+      continue;
     }
-    const children = getChildNodes(current);
-    // Push in reverse so pop() yields document order.
-    for (let i = children.length - 1; i >= 0; i--) {
-      stack.push(children[i]);
+    const index = frame.index++;
+    const element = frame.children[index];
+    if (!isElementNode(element)) {
+      continue;
+    }
+    if (predicate(element, index)) {
+      return element;
+    }
+    const children = getChildNodes(element);
+    if (children.length) {
+      stack.push({ children, index: 0 });
     }
   }
   return undefined;
@@ -150,6 +160,7 @@ const VALID_HTML_ELEMENTS = new Set([
   'h4',
   'h5',
   'h6',
+  'hgroup',
   'header',
   'footer',
   'address',
@@ -280,9 +291,7 @@ const OPTIONAL_END_TAG_ELEMENTS = new Set([
   'head',
   'body',
   'li',
-  'dt',
   'dd',
-  'p',
   'rt',
   'rp',
   'optgroup',
@@ -295,17 +304,6 @@ const OPTIONAL_END_TAG_ELEMENTS = new Set([
   'th',
 ]);
 
-const siblingIndexesByParent = new WeakMap<HtmlParentNode, Map<HtmlChildNode, number>>();
-
-function getSiblingIndex(parent: HtmlParentNode, element: HtmlElement): number {
-  let siblingIndexes = siblingIndexesByParent.get(parent);
-  if (!siblingIndexes) {
-    siblingIndexes = new Map(parent.childNodes.map((node, index) => [node, index]));
-    siblingIndexesByParent.set(parent, siblingIndexes);
-  }
-  return siblingIndexes.get(element) ?? -1;
-}
-
 // These HTML parents require a closing paragraph tag even at the end of their contents.
 const EXPLICIT_PARAGRAPH_END_PARENTS = new Set([
   'a',
@@ -316,15 +314,6 @@ const EXPLICIT_PARAGRAPH_END_PARENTS = new Set([
   'noscript',
   'video',
 ]);
-
-function requiresParagraphEndAtParentEnd(element: HtmlElement): boolean {
-  const parent = element.parentNode;
-  return (
-    !!parent &&
-    isElementNode(parent) &&
-    (EXPLICIT_PARAGRAPH_END_PARENTS.has(parent.tagName) || parent.tagName.includes('-'))
-  );
-}
 
 // parse5's adoption-agency recovery moves a paragraph out of its source
 // link and inserts a reconstructed link inside it, with no source location.
@@ -346,32 +335,27 @@ function hasUnclosedParagraphInLink(element: HtmlElement, previous: HtmlNode | u
   );
 }
 
-function canOmitEndTag(element: HtmlElement, tagName: string): boolean {
-  if ((tagName === 'thead' || tagName === 'tfoot' || tagName === 'dt') && element.parentNode) {
-    const parent = element.parentNode;
-    const next = parent.childNodes[getSiblingIndex(parent, element) + 1];
-    if (tagName === 'tfoot') {
+function canOmitEndTag(element: HtmlElement, index: number): boolean {
+  const parent = element.parentNode;
+  const next = parent?.childNodes[index + 1];
+  const nextTag = next && isElementNode(next) ? next.tagName : undefined;
+  switch (element.tagName) {
+    case 'dt':
+      return nextTag === 'dt' || nextTag === 'dd';
+    case 'thead':
+      return nextTag === 'tbody' || nextTag === 'tfoot';
+    case 'tfoot':
       return !next;
-    }
-    if (!next || !isElementNode(next)) {
-      return false;
-    }
-    return tagName === 'dt'
-      ? next.tagName === 'dt' || next.tagName === 'dd'
-      : next.tagName === 'tbody' || next.tagName === 'tfoot';
+    case 'p':
+      if (!next && parent && isElementNode(parent)) {
+        if (EXPLICIT_PARAGRAPH_END_PARENTS.has(parent.tagName) || parent.tagName.includes('-')) {
+          return false;
+        }
+      }
+      return !hasUnclosedParagraphInLink(element, parent?.childNodes[index - 1]);
+    default:
+      return OPTIONAL_END_TAG_ELEMENTS.has(element.tagName);
   }
-  if (tagName === 'p' && element.parentNode) {
-    const parent = element.parentNode;
-    const index = getSiblingIndex(parent, element);
-    if (index === parent.childNodes.length - 1 && requiresParagraphEndAtParentEnd(element)) {
-      return false;
-    }
-    const previous = parent.childNodes[index - 1];
-    if (hasUnclosedParagraphInLink(element, previous)) {
-      return false;
-    }
-  }
-  return OPTIONAL_END_TAG_ELEMENTS.has(tagName);
 }
 
 function hasSelfClosingStartTag(element: HtmlElement, input: string): boolean {
@@ -386,16 +370,18 @@ function hasSelfClosingStartTag(element: HtmlElement, input: string): boolean {
   );
 }
 
-function isUnclosedElement(element: HtmlElement, input: string, inputLowercase: string): boolean {
-  const tagName = element.tagName.toLowerCase();
+function isUnclosedElement(element: HtmlElement, index: number, input: string): boolean {
+  const { tagName, sourceCodeLocation: location } = element;
+  if (!location?.startTag || location.endTag) {
+    return false;
+  }
+  if (element.namespaceURI !== html.NS.HTML) {
+    return !hasSelfClosingStartTag(element, input);
+  }
   return (
-    hasSourceCodeLocation(element) &&
-    !element.sourceCodeLocation?.endTag &&
-    (element.namespaceURI === html.NS.HTML
-      ? !VOID_HTML_ELEMENTS.has(tagName) &&
-        (hasSelfClosingStartTag(element, input) || !canOmitEndTag(element, tagName)) &&
-        isUserProvidedElement(element, inputLowercase)
-      : !hasSelfClosingStartTag(element, input))
+    !VOID_HTML_ELEMENTS.has(tagName) &&
+    (VALID_HTML_ELEMENTS.has(tagName) || tagName.includes('-')) &&
+    (hasSelfClosingStartTag(element, input) || !canOmitEndTag(element, index))
   );
 }
 
@@ -416,7 +402,12 @@ function validateHtml(htmlString: string): { isValid: boolean; reason: string } 
     return { isValid: false, reason: 'Output appears to be XML, not HTML' };
   }
 
-  const document = parse(trimmed, { sourceCodeLocationInfo: true });
+  const document = parse(trimmed, {
+    sourceCodeLocationInfo: true,
+    // A doctype-less fragment should close a paragraph before a table just
+    // like a standards-mode document. Quirks mode nests the table inside it.
+    treeAdapter: { ...defaultTreeAdapter, getDocumentMode: () => html.DOCUMENT_MODE.NO_QUIRKS },
+  });
   const inputLowercase = trimmed.toLowerCase();
   const body = findFirstElement(document, (element) => element.tagName === 'body');
 
@@ -439,8 +430,8 @@ function validateHtml(htmlString: string): { isValid: boolean; reason: string } 
     return { isValid: false, reason: 'Output does not contain recognized HTML elements' };
   }
 
-  const unclosedElement = findFirstElement(document, (element) =>
-    isUnclosedElement(element, trimmed, inputLowercase),
+  const unclosedElement = findFirstElement(document, (element, index) =>
+    isUnclosedElement(element, index, trimmed),
   );
 
   if (unclosedElement) {

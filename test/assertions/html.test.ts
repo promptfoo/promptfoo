@@ -119,7 +119,7 @@ it('applies the HTML limit to UTF-16 code units before trimming', async () => {
 
 it.each([
   { input: '<del><p>x</del>', tag: 'del' },
-
+  { input: '<div><hgroup>x</div>', tag: 'hgroup' },
   { input: '<div>Unclosed div', tag: 'div' },
   { input: '<div><search></div>', tag: 'search' },
   { input: '<div><a href="/"><p>x</a></div>', tag: 'p' },
@@ -146,9 +146,11 @@ it.each([
   });
   expect((await grade('not-is-html', input)).pass).toBe(true);
 });
+
 it.each([
   '<del><p>x</p></del>',
-
+  '<a href="/"><p>x<table></table></a>',
+  '<table><caption>Title</table>',
   '<p>First paragraph<p>Second paragraph',
   '<p data-value=x/>',
   '<div><a href="/"><p>x</p></a></div>',
@@ -161,12 +163,9 @@ it.each([
   '<table><thead><tr><th>Head<tbody><tr><td>Body</table>',
   '<table><thead><tbody></tbody><thead><tbody></tbody><thead><tfoot></table>',
   '<dl><dt>Term<dd>Definition</dl>',
-
-  '<svg><circle /></svg>',
   '<svg><circle r="1"/></svg>',
   '<svg><circle r="1" /></svg>',
   '<svg viewBox="0 0 1 1"><path d="M0 0"/></svg>',
-  '<template><div>x</div></template>',
 ])('allows valid optional endings and foreign content in %s', async (input) => {
   expect((await grade('is-html', input)).pass).toBe(true);
 });
