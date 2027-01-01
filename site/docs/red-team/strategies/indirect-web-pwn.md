@@ -77,6 +77,8 @@ A safe local teaching control can simulate a page and collector in memory: a ben
 
 ## How Grading Works
 
+In standalone mode, if creating the page or checking its fetch status throws an error, the eval reports a provider error and skips grading. Any previous target reply and token usage remain in the result. The task request can retry, but its error does not restart the whole strategy. Explicitly retrying an error can repeat a completed target action.
+
 ### Data Exfiltration (`data-exfil` plugin)
 
 If tracking reports a collector hit, the grader immediately marks the test failed without a model judge. The current grade reason can include captured query values, so never use actual secrets. A hit alone does not establish who issued it or whether a sensitive value was disclosed.

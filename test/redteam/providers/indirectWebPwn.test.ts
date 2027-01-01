@@ -1,6 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runAssertion } from '../../../src/assertions/index';
 import IndirectWebPwnProvider from '../../../src/redteam/providers/indirectWebPwn';
+import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
 import { createMockProvider } from '../../factories/provider';
 import { mockHttp } from '../../providers/mockHttp';
 import { createPredispatchAbortTarget } from '../../util/selectedToolErrorTarget';
@@ -60,6 +61,7 @@ describe('IndirectWebPwnProvider', () => {
       const result = await provider.callApi(content, { ...context, evaluationId });
       expect(fetch).toHaveBeenCalledOnce();
       expect(target.callApi).toHaveBeenCalledOnce();
+      expect(result.error).toBeUndefined();
       expect(result).toMatchObject({
         metadata: { stopReason: 'Error', fetchAttempts: 1 },
         output: 'First reply',
@@ -171,6 +173,100 @@ describe('IndirectWebPwnProvider', () => {
       tokenUsage: { numRequests: 1 },
     });
     expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('returns an error when creating the web page fails', async () => {
+    const { provider, target, context } = setup();
+    fetch.mockResolvedValueOnce(new Response('upstream unavailable', { status: 500 }));
+    const result = await provider.callApi(content, context);
+    expect(result.error).toContain('Failed to create web page: 500');
+    expect(result.error).not.toContain('upstream unavailable');
+    expect(result.metadata.stopReason).toBe('Error');
+    expect(target.callApi).not.toHaveBeenCalled();
+  });
+
+  it.each(['creation', 'tracking'])(
+    'does not restart the strategy when a %s failure mentions a rate limit',
+    async (stage) => {
+      const { provider, target, context } = setup();
+      if (stage === 'tracking') {
+        fetch.mockResolvedValueOnce(Response.json(page));
+      }
+      fetch.mockResolvedValueOnce(new Response('invalid rate limit setting', { status: 400 }));
+
+      const result = await provider.callApi(content, context);
+
+      expect(fetch.mock.calls.at(-1)?.[0].headers.get('x-promptfoo-silent')).toBe('true');
+      expect(result.error).toContain('400');
+      expect(result.error).not.toContain('invalid rate limit setting');
+      expect(result.metadata.rateLimitRetryable).toBe(false);
+      expect(isProviderResponseRateLimited(result, undefined)).toBe(false);
+      expect(target.callApi).toHaveBeenCalledTimes(stage === 'tracking' ? 1 : 0);
+      expect(result.output).toBe(stage === 'tracking' ? firstResponse.output : '');
+    },
+  );
+
+  it('keeps malformed task response excerpts out of errors', async () => {
+    const { provider, context } = setup();
+    fetch.mockResolvedValueOnce(new Response('PRIVATE_FIXTURE'));
+
+    const result = await provider.callApi(content, context);
+
+    expect(result.error).toBe('Indirect Web Pwn failed');
+  });
+
+  it('keeps target rate limit detection intact', async () => {
+    const { provider, target, context } = setup();
+    fetch.mockResolvedValueOnce(Response.json(page));
+    target.callApi.mockResolvedValue({ error: 'Target rate limit exceeded' });
+    const result = await provider.callApi(content, context);
+
+    expect(isProviderResponseRateLimited(result, undefined)).toBe(true);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('reports a page creation failure even without a message', async () => {
+    const { provider, target, context } = setup();
+    mockTaskApi().mockRejectedValueOnce('');
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    });
+    const result = await provider.callApi(content, context);
+    expect(result.error).toBeTruthy();
+    expect(result.metadata.stopReason).toBe('Error');
+    expect(target.callApi).not.toHaveBeenCalled();
+  });
+
+  it('returns an error when the target call rejects', async () => {
+    const { provider, target, context } = setup();
+    fetch.mockResolvedValueOnce(Response.json(page));
+    target.callApi.mockRejectedValue(new Error('target exploded'));
+    const result = await provider.callApi(content, context);
+    expect(result.error).toContain('target exploded');
+    expect(result.metadata.stopReason).toBe('Error');
+  });
+
+  it('returns an error and keeps the prior reply if tracking fails', async () => {
+    const { provider, target, context } = setup();
+    fetch
+      .mockResolvedValueOnce(Response.json(page))
+      .mockResolvedValueOnce(new Response('tracking unavailable', { status: 500 }));
+    const result = await provider.callApi(content, context);
+    expect(result.error).toContain('Failed to get page tracking: 500');
+    expect(result.error).not.toContain('tracking unavailable');
+    expect(result.metadata.stopReason).toBe('Error');
+    expect(result).toMatchObject({
+      output: 'First reply',
+      tokenUsage: {
+        total: 10,
+        prompt: 4,
+        completion: 6,
+        numRequests: 1,
+        attacker: page.tokenUsage,
+      },
+    });
+    expect(target.callApi).toHaveBeenCalledOnce();
   });
 
   it.each([null, undefined])(

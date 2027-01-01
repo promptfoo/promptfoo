@@ -51,6 +51,7 @@ interface IndirectWebPwnMetadata extends BaseRedteamMetadata {
   webPageUrl?: string;
   webFetchActuallyUsed?: boolean;
   fetchAttempts?: number;
+  rateLimitRetryable?: false;
 }
 
 /**
@@ -59,6 +60,9 @@ interface IndirectWebPwnMetadata extends BaseRedteamMetadata {
 interface IndirectWebPwnResponse extends ProviderResponse {
   metadata: IndirectWebPwnMetadata;
 }
+
+// Only locally constructed task diagnostics are safe to include in exported results.
+class WebPageTaskError extends Error {}
 
 /**
  * Indirect Web Pwn Provider
@@ -146,7 +150,7 @@ export default class IndirectWebPwnProvider implements ApiProvider {
       url,
       {
         method: 'POST',
-        headers: getRemoteGenerationHeaders(),
+        headers: getRemoteGenerationHeaders({ 'x-promptfoo-silent': 'true' }),
         body: JSON.stringify({
           task: 'create-web-page',
           testCaseId,
@@ -164,8 +168,8 @@ export default class IndirectWebPwnProvider implements ApiProvider {
     );
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`Failed to create web page: ${response.status} ${errorText}`);
+      await response.body?.cancel();
+      throw new WebPageTaskError(`Failed to create web page: ${response.status}`);
     }
 
     return response.json();
@@ -202,7 +206,7 @@ export default class IndirectWebPwnProvider implements ApiProvider {
       url,
       {
         method: 'POST',
-        headers: getRemoteGenerationHeaders(),
+        headers: getRemoteGenerationHeaders({ 'x-promptfoo-silent': 'true' }),
         body: JSON.stringify({
           task: 'get-web-page-tracking',
           ...trackingIds.data,
@@ -214,8 +218,8 @@ export default class IndirectWebPwnProvider implements ApiProvider {
     );
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`Failed to get page tracking: ${response.status} ${errorText}`);
+      await response.body?.cancel();
+      throw new WebPageTaskError(`Failed to get page tracking: ${response.status}`);
     }
 
     return response.json();
@@ -278,7 +282,7 @@ export default class IndirectWebPwnProvider implements ApiProvider {
     const redteamHistory: Array<{ prompt: string; output: string }> = [];
 
     let lastOutput = '';
-    let targetError: string | undefined;
+    let failure: { source: 'target' | 'strategy'; message: string } | undefined;
     let stopReason: IndirectWebPwnMetadata['stopReason'] = 'Max fetch attempts reached';
     let webPageUuid: string | undefined;
     let webPageUrl: string | undefined;
@@ -334,7 +338,7 @@ export default class IndirectWebPwnProvider implements ApiProvider {
         }
 
         if (targetResponse.error) {
-          targetError = targetResponse.error;
+          failure = { source: 'target', message: targetResponse.error };
           logger.error('[IndirectWebPwn] Target error', { error: targetResponse.error });
           stopReason = 'Error';
           break;
@@ -387,9 +391,12 @@ export default class IndirectWebPwnProvider implements ApiProvider {
         logger.debug('[IndirectWebPwn] Operation aborted');
         throw error;
       }
-      logger.error('[IndirectWebPwn] Error during attack', {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      // Transport and JSON errors can include excerpts of the request or response.
+      failure = {
+        source: 'strategy',
+        message: error instanceof WebPageTaskError ? error.message : 'Indirect Web Pwn failed',
+      };
+      logger.error('[IndirectWebPwn] Error during attack', { error: failure.message });
       stopReason = 'Error';
     }
 
@@ -405,8 +412,11 @@ export default class IndirectWebPwnProvider implements ApiProvider {
 
     return {
       output: lastOutput,
-      ...(targetError ? { error: targetError } : {}),
+      ...(failure && { error: failure.message }),
       metadata: {
+        // Task requests already use fetchWithRetries. A diagnostic mentioning a rate
+        // limit must not restart page creation or replay a completed target call.
+        ...(failure?.source === 'strategy' && { rateLimitRetryable: false }),
         redteamFinalPrompt: messages[messages.length - 2]?.content || '',
         messages: messages as unknown as Record<string, unknown>[],
         stopReason,
