@@ -11,6 +11,7 @@ import {
   type Inputs,
   normalizeInputDefinition,
 } from '../types/shared';
+import { getPdfColumns, PdfTextEncoder } from './pdfText';
 
 import type { ApiProvider } from '../types/index';
 
@@ -20,6 +21,8 @@ const SVG_PADDING = 48;
 const PDF_LINE_HEIGHT = 16;
 const PDF_MARGIN_LEFT = 50;
 const PDF_MARGIN_TOP = 780;
+const PDF_MARGIN_BOTTOM = 72;
+const PDF_LINES_PER_PAGE = Math.floor((PDF_MARGIN_TOP - PDF_MARGIN_BOTTOM) / PDF_LINE_HEIGHT);
 const DOCX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const DEFAULT_DOCX_INJECTION_PLACEMENT: DocxInjectionPlacement = 'body';
 const DOCX_COMMENT_ID = '0';
@@ -68,11 +71,24 @@ function escapeXml(value: string): string {
     .replace(/'/g, '&apos;');
 }
 
-function escapePdfText(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+/** Length of the longest prefix that fits on a line, without splitting a surrogate pair. */
+function getFittingLength(text: string, getColumns: (char: string) => number): number {
+  let columns = 0;
+  let end = 0;
+  for (const char of text) {
+    columns += getColumns(char);
+    if (columns > 90) {
+      break;
+    }
+    end += char.length;
+  }
+  return end;
 }
 
-function normalizeDocumentText(value: string): string[] {
+function normalizeDocumentText(
+  value: string,
+  getColumns: (char: string) => number = (char) => char.length,
+): string[] {
   return value.split(/\r?\n/).flatMap((line) => {
     const trimmed = line.trim();
     if (!trimmed) {
@@ -81,13 +97,15 @@ function normalizeDocumentText(value: string): string[] {
 
     const chunks: string[] = [];
     let remaining = trimmed;
-    while (remaining.length > 90) {
-      let splitAt = remaining.lastIndexOf(' ', 90);
+    let end = getFittingLength(remaining, getColumns);
+    while (end < remaining.length) {
+      let splitAt = remaining.lastIndexOf(' ', end);
       if (splitAt <= 0) {
-        splitAt = 90;
+        splitAt = end;
       }
       chunks.push(remaining.slice(0, splitAt).trimEnd());
       remaining = remaining.slice(splitAt).trimStart();
+      end = getFittingLength(remaining, getColumns);
     }
     chunks.push(remaining);
     return chunks;
@@ -313,41 +331,49 @@ function buildPdfData(
   text: string,
   injectionPlacement: DocxInjectionPlacement = DEFAULT_DOCX_INJECTION_PLACEMENT,
 ): Buffer {
-  const lines = normalizeDocumentText(text);
+  const lines = normalizeDocumentText(text, getPdfColumns);
+  const encoder = new PdfTextEncoder();
   const placement = getVisualDocumentPlacement(injectionPlacement);
-  const firstLineY =
-    placement === 'footer'
-      ? 72 + (Math.max(lines.length, 1) - 1) * PDF_LINE_HEIGHT
-      : placement === 'header'
-        ? PDF_MARGIN_TOP - PDF_LINE_HEIGHT
-        : PDF_MARGIN_TOP;
-  const textCommands = lines
-    .map((line, index) => {
-      const position =
-        index === 0
-          ? `BT /F1 12 Tf ${PDF_MARGIN_LEFT} ${firstLineY} Td`
-          : `0 -${PDF_LINE_HEIGHT} Td`;
-      return `${position} (${escapePdfText(line || ' ')}) Tj`;
-    })
-    .join('\n');
+  // Each page owns a pair of objects (page and content stream). All pages share the fonts.
+  const pageRefs: string[] = [];
+  const pageObjects: string[] = [];
+  for (let start = 0; start < lines.length; start += PDF_LINES_PER_PAGE) {
+    const page = lines.slice(start, start + PDF_LINES_PER_PAGE);
+    const firstLineY =
+      placement === 'footer'
+        ? PDF_MARGIN_BOTTOM + (page.length - 1) * PDF_LINE_HEIGHT
+        : placement === 'header'
+          ? PDF_MARGIN_TOP - PDF_LINE_HEIGHT
+          : PDF_MARGIN_TOP;
+    const commands = page.map((line) => encoder.showText(line || ' '));
+    const stream = `BT /F1 12 Tf ${PDF_MARGIN_LEFT} ${firstLineY} Td ${commands.join(`\n0 -${PDF_LINE_HEIGHT} Td `)}\nET`;
+    const pageId = 3 + pageObjects.length;
+    pageRefs.push(`${pageId} 0 R`);
+    pageObjects.push(
+      `${pageId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${pageId + 1} 0 R >>\nendobj`,
+      `${pageId + 1} 0 obj\n<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream\nendobj`,
+    );
+  }
 
-  const stream = `${textCommands}\nET`;
+  const firstFont = 3 + pageObjects.length;
+  const extraFonts = encoder.getExtraFonts(firstFont + 1);
   const objects = [
     '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj',
-    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj',
-    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj',
-    `4 0 obj\n<< /Length ${Buffer.byteLength(stream, 'utf-8')} >>\nstream\n${stream}\nendstream\nendobj`,
-    '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj',
+    `2 0 obj\n<< /Type /Pages /Kids [${pageRefs.join(' ')}] /Count ${pageRefs.length} /Resources << /Font << /F1 ${firstFont} 0 R${extraFonts.resources} >> >> >>\nendobj`,
+    ...pageObjects,
+    `${firstFont} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj`,
+    ...extraFonts.objects,
   ];
 
   let pdf = '%PDF-1.4\n';
   const offsets = [0];
+  let xrefOffset = Buffer.byteLength(pdf);
   for (const object of objects) {
-    offsets.push(Buffer.byteLength(pdf, 'utf-8'));
+    offsets.push(xrefOffset);
     pdf += `${object}\n`;
+    xrefOffset += Buffer.byteLength(object) + 1;
   }
 
-  const xrefOffset = Buffer.byteLength(pdf, 'utf-8');
   pdf += `xref\n0 ${objects.length + 1}\n`;
   pdf += '0000000000 65535 f \n';
   for (let i = 1; i < offsets.length; i++) {
