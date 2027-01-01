@@ -489,21 +489,16 @@ async function readTestSources(
   return tests;
 }
 
-function expandConfigPath(configPath: string): string[] {
-  // Escape only the working directory. Keep the absolute prefix so a leading **
-  // still traverses a symlinked directory as it did for absolute selectors.
-  const cwd = escapeGlob(process.cwd(), { windowsPathsNoEscape: true, magicalBraces: true });
-  return globSync(path.resolve(cwd, configPath), { windowsPathsNoEscape: true });
-}
-
 /** Combines declarative config and keeps each test source's directory for loading and watch. */
 async function prepareCombinedConfig(
   configPaths: string[],
   promptReferenceSources?: PromptReferenceSource[],
 ): Promise<{ config: UnifiedConfig; testSources: TestSource[]; promptBasePaths: string[] }> {
   const configSources: { config: UnifiedConfig; basePath: string }[] = [];
+  // Only the selector is a glob. Keep the absolute prefix for ** through linked directories.
+  const cwd = escapeGlob(process.cwd(), { windowsPathsNoEscape: true, magicalBraces: true });
   for (const configPath of configPaths) {
-    const globPaths = expandConfigPath(configPath);
+    const globPaths = globSync(path.resolve(cwd, configPath), { windowsPathsNoEscape: true });
     if (globPaths.length === 0) {
       throw new Error(
         `No configuration file found at ${configPath}. Run "${promptfooCommand('init')}" to create one or pass --config path/to/promptfooconfig.yaml.`,
