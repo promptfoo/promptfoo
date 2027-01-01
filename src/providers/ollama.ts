@@ -5,6 +5,7 @@ import { extractGenAIResponse, getSpanTestContext, withGenAISpan } from '../trac
 import { normalizeFinishReason } from '../util/finishReason';
 import { maybeLoadToolsFromExternalFile } from '../util/index';
 import { resolveProviderEnv } from './env';
+import { hashRateLimitPool } from './rateLimitPool';
 import {
   getRequestTimeoutMs,
   parseChatPrompt,
@@ -25,9 +26,19 @@ import type {
   TokenUsage,
 } from '../types/index';
 
+function getOllamaApiKey(env?: EnvOverrides) {
+  return getProviderEnvString(env, 'OLLAMA_API_KEY') ?? getEnvString('OLLAMA_API_KEY');
+}
+
+function getOllamaBaseUrl(env: EnvOverrides | undefined): string {
+  return (resolveProviderEnv(env, ['OLLAMA_BASE_URL'])?.value || 'http://localhost:11434').replace(
+    /\/+$/,
+    '',
+  );
+}
+
 function getOllamaApiUrl(env: EnvOverrides | undefined, endpoint: 'generate' | 'chat' | 'embed') {
-  const baseUrl = resolveProviderEnv(env, ['OLLAMA_BASE_URL'])?.value || 'http://localhost:11434';
-  return `${baseUrl.replace(/\/+$/, '')}/api/${endpoint}`;
+  return `${getOllamaBaseUrl(env)}/api/${endpoint}`;
 }
 
 interface OllamaCompletionOptions {
@@ -454,7 +465,7 @@ async function fetchOllamaGeneration(
   context?: CallApiContextParams,
   signal?: AbortSignal,
 ): Promise<FetchWithCacheResult<string> | { error: string }> {
-  const apiKey = getProviderEnvString(env, 'OLLAMA_API_KEY') ?? getEnvString('OLLAMA_API_KEY');
+  const apiKey = getOllamaApiKey(env);
   let response: FetchWithCacheResult<string>;
   try {
     response = await fetchWithCache<string>(
@@ -505,6 +516,13 @@ abstract class OllamaGenerationProvider implements ApiProvider {
     this.modelName = modelName;
     this.id = id ? () => id : this.id;
     this.config = config || {};
+  }
+
+  getRateLimitPoolId() {
+    return hashRateLimitPool({
+      baseUrl: getOllamaBaseUrl(this.env),
+      apiKey: getOllamaApiKey(this.env),
+    });
   }
 
   abstract id(): string;
@@ -688,8 +706,7 @@ export class OllamaEmbeddingProvider extends OllamaCompletionProvider {
       prompt_eval_count?: number;
     }
 
-    const apiKey =
-      getProviderEnvString(this.env, 'OLLAMA_API_KEY') ?? getEnvString('OLLAMA_API_KEY');
+    const apiKey = getOllamaApiKey(this.env);
     let response: FetchWithCacheResult<OllamaEmbedResponse>;
     try {
       response = await fetchWithCache<OllamaEmbedResponse>(

@@ -2,6 +2,7 @@ import { getEnvString, getProviderEnvString } from '../../envars';
 import logger from '../../logger';
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
+import { hashRateLimitPool } from '../rateLimitPool';
 import { throwConfigurationError } from './util';
 import type { TokenCredential } from '@azure/identity';
 
@@ -233,6 +234,14 @@ Please choose one of the following options:
     `);
       }
     }
+  }
+
+  getRateLimitPoolId() {
+    return hashRateLimitPool({
+      baseUrl: this.getTextEndpoint().root,
+      deploymentName: this.deploymentName,
+      apiKey: this.getApiKey(),
+    });
   }
 
   /** Accept both Azure resource roots and SDK endpoints ending in /openai/v1. */

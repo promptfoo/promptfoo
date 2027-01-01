@@ -1,6 +1,7 @@
 import { getEnvString } from '../../envars';
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
+import { DEFAULT_OPENAI_URL, getApiRateLimitPool } from '../rateLimitPool';
 import { isOpenAiGpt5Model, isOpenAiReasoningModel } from './routing';
 
 import type { EnvOverrides } from '../../types/env';
@@ -37,7 +38,7 @@ export function hasHeaderOverride(
 export function resolveOpenAiApiUrl(
   config: OpenAiSharedOptions = {},
   env?: EnvOverrides,
-  defaultUrl = 'https://api.openai.com/v1',
+  defaultUrl = DEFAULT_OPENAI_URL,
 ): string {
   if (config.apiHost) {
     return `https://${config.apiHost}/v1`;
@@ -142,8 +143,19 @@ export class OpenAiGenericProvider implements ApiProvider {
     };
   }
 
+  getRateLimitPoolId() {
+    return getApiRateLimitPool(
+      {
+        apiBaseUrl: this.getApiUrl(),
+        apiKey: this.getApiKey(),
+        headers: this.getOpenAiRequestHeaders(),
+      },
+      true,
+    );
+  }
+
   getApiUrlDefault(): string {
-    return 'https://api.openai.com/v1';
+    return DEFAULT_OPENAI_URL;
   }
 
   getApiUrl(config: OpenAiSharedOptions = this.config): string {

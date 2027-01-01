@@ -6,6 +6,7 @@ import logger from '../../logger';
 import { fetchWithProxy } from '../../util/fetch/index';
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
+import { hashRateLimitPool } from '../rateLimitPool';
 import { getRequestTimeoutMs } from '../shared';
 import { AzureGenericProvider } from './generic';
 
@@ -198,6 +199,15 @@ export class AzureModerationProvider extends AzureGenericProvider implements Api
           'AZURE_OPENAI_API_KEY',
         ]))
     );
+  }
+
+  override getRateLimitPoolId() {
+    return hashRateLimitPool({
+      endpoint: this.endpoint?.replace(/\/$/, ''),
+      apiKey:
+        this.configWithHeaders.headers?.['Ocp-Apim-Subscription-Key'] ??
+        (this.getContentSafetyApiKey() || this.getApiKey()),
+    });
   }
 
   async callModerationApi(

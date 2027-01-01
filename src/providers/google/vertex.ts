@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { createHmac } from 'crypto';
 
 import { getCache, isCacheEnabled } from '../../cache';
@@ -31,6 +32,7 @@ import {
 } from '../anthropic/util';
 import { GEMINI_ROBOTICS_STANDARD_MODEL } from '../constants';
 import { resolveProviderEnv } from '../env';
+import { hashRateLimitPool } from '../rateLimitPool';
 import {
   getRequestTimeoutMs,
   parseChatPrompt,
@@ -240,6 +242,36 @@ type VertexEmbeddingPredictResponse = {
   }>;
 };
 
+// Resolve only local identifiers. Scheduler lookup must never load a file or request ADC.
+function getVertexQuotaIdentity(config: GoogleProviderConfig, env?: EnvOverrides) {
+  const auth = config.googleAuthOptions;
+  const projectId = GoogleAuthManager.configuredProjectId(config, env) || auth?.projectId;
+  if (projectId) {
+    return { projectId };
+  }
+  let credentials: unknown = config.credentials || auth?.credentials;
+  if (typeof credentials === 'string') {
+    if (credentials.startsWith('file://')) {
+      return { credentialFile: resolve(cliState.basePath || '', credentials.slice(7)) };
+    }
+    try {
+      credentials = JSON.parse(credentials);
+    } catch {
+      return {};
+    }
+  }
+  if (credentials && typeof credentials === 'object') {
+    if ('project_id' in credentials && typeof credentials.project_id === 'string') {
+      return { projectId: credentials.project_id };
+    }
+    if ('client_email' in credentials && typeof credentials.client_email === 'string') {
+      return { credentialAccount: credentials.client_email };
+    }
+  }
+  const file = auth?.keyFilename || auth?.keyFile || config.keyFilename;
+  return file ? { credentialFile: resolve(file) } : {};
+}
+
 function getVertexApiHost(
   region: string,
   configApiHost?: string,
@@ -389,6 +421,18 @@ export class VertexChatProvider extends GoogleGenericProvider {
     return this.modelName === GEMINI_ROBOTICS_STANDARD_MODEL
       ? getVertexGatewayUrl(this.config.apiBaseUrl || apiHost, 'baseUrl')
       : `https://${apiHost}`;
+  }
+
+  getRateLimitPoolId() {
+    const baseUrl = this.getApiRoot(this.getApiHost());
+    if (this.modelName.includes('gemini') && this.isExpressMode()) {
+      return hashRateLimitPool({ baseUrl, apiKey: this.getApiKey() });
+    }
+    return hashRateLimitPool({
+      baseUrl,
+      region: this.getRegion(),
+      ...getVertexQuotaIdentity(this.config, this.env),
+    });
   }
 
   /**
@@ -1646,6 +1690,14 @@ export class VertexEmbeddingProvider implements ApiEmbeddingProvider {
 
   getApiVersion(): string {
     return this.config.apiVersion || 'v1';
+  }
+
+  getRateLimitPoolId() {
+    return hashRateLimitPool({
+      baseUrl: this.getApiHost(),
+      region: this.getRegion(),
+      ...getVertexQuotaIdentity(this.config, this.env),
+    });
   }
 
   getApiHost(): string {

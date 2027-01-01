@@ -191,8 +191,9 @@ export function wrapProviderWithRateLimiting(
 
   const wrappedProvider: ApiProvider = {
     ...provider,
-    // Explicitly delegate id() since prototype methods aren't copied by spread
+    // Keep the provider's quota identity when its methods live on the prototype.
     id: () => provider.id(),
+    getRateLimitPoolId: provider.getRateLimitPoolId?.bind(provider),
     callApi: async (
       prompt: string,
       context?: CallApiContextParams,
