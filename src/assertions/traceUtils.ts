@@ -46,6 +46,9 @@ export function filterTraceSpans<T extends { name: string; attributes?: Record<s
   pattern: string,
   attributes?: unknown,
 ): T[] {
+  if (typeof pattern !== 'string' || !pattern.trim()) {
+    throw new Error('Trace assertion pattern must be a non-empty string');
+  }
   if (attributes !== undefined) {
     if (
       attributes === null ||

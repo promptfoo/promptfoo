@@ -63,6 +63,7 @@ function isErrorSpan(span: TraceSpan): boolean {
 
 export const handleTraceErrorSpans = ({
   assertion,
+  renderedValue = assertion.value,
   assertionValueContext,
   inverse,
 }: AssertionParams): GradingResult => {
@@ -70,7 +71,7 @@ export const handleTraceErrorSpans = ({
     throw new Error('No trace data available for trace-error-spans assertion');
   }
 
-  const value = assertion.value;
+  const value = renderedValue;
   let maxCount: number | undefined;
   let maxPercentage: number | undefined;
   let pattern = '*';
@@ -83,7 +84,7 @@ export const handleTraceErrorSpans = ({
     const objValue = value as TraceErrorSpansValue;
     maxCount = objValue.max_count;
     maxPercentage = objValue.max_percentage;
-    pattern = objValue.pattern || '*';
+    pattern = objValue.pattern === undefined ? '*' : objValue.pattern;
     attributes = objValue.attributes;
   } else if (value !== undefined) {
     throw new Error('trace-error-spans assertion value must be a number or an object');

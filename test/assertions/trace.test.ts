@@ -267,6 +267,8 @@ it.each([
   ['trace-span-count', { pattern: '*', min: '2' }, 'finite non-negative'],
   ['trace-span-count', { pattern: '*', min: 0.5 }, 'integer'],
   ['trace-span-count', { pattern: {} }, 'pattern'],
+  ['trace-span-duration', { max: 5, pattern: ' ' }, 'pattern'],
+  ['trace-error-spans', { pattern: false }, 'pattern'],
   ['trace-error-spans', { max_count: 0.5 }, 'integer'],
   ['trace-span-duration', { max: -1 }, 'finite non-negative'],
   ['trace-error-spans', { max_percentage: -1 }, 'between 0 and 100'],

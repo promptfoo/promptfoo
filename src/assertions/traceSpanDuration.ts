@@ -23,6 +23,7 @@ function calculatePercentile(durations: number[], percentile: number): number {
 
 export const handleTraceSpanDuration = ({
   assertion,
+  renderedValue = assertion.value,
   assertionValueContext,
   inverse,
 }: AssertionParams): GradingResult => {
@@ -30,7 +31,7 @@ export const handleTraceSpanDuration = ({
     throw new Error('No trace data available for trace-span-duration assertion');
   }
 
-  const value = assertion.value as TraceSpanDurationValue;
+  const value = renderedValue as TraceSpanDurationValue;
   if (!value || typeof value !== 'object' || typeof value.max !== 'number') {
     throw new Error('trace-span-duration assertion must have a value object with max property');
   }

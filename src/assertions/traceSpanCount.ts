@@ -13,6 +13,7 @@ interface TraceSpanCountValue {
 
 export const handleTraceSpanCount = ({
   assertion,
+  renderedValue = assertion.value,
   assertionValueContext,
   inverse,
 }: AssertionParams): GradingResult => {
@@ -20,7 +21,7 @@ export const handleTraceSpanCount = ({
     throw new Error('No trace data available for trace-span-count assertion');
   }
 
-  const value = assertion.value as TraceSpanCountValue;
+  const value = renderedValue as TraceSpanCountValue;
   if (!value || typeof value !== 'object' || typeof value.pattern !== 'string' || !value.pattern) {
     throw new Error('trace-span-count assertion must have a value object with pattern property');
   }
