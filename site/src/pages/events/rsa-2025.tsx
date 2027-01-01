@@ -97,12 +97,12 @@ export default function RSA2025(): React.ReactElement {
 
             <div className={page.pointsGrid}>
               <EventPoint number="01" title="OWASP Top 10 for LLMs">
-                Complete coverage of the OWASP Top 10 vulnerabilities for Large Language Models,
-                with automated detection and remediation guidance.
+                Selected tests mapped to OWASP Top 10 for LLM categories. A mapping does not
+                establish complete vulnerability coverage.
               </EventPoint>
-              <EventPoint number="02" title="Continuous Red Teaming">
-                CI/CD integration for continuous AI security testing, ensuring every deployment is
-                protected against emerging threats.
+              <EventPoint number="02" title="Repeatable red-team checks">
+                Run trusted cases from CI/CD and compare results across deployments. Passing cases
+                do not establish that a deployment is protected from every threat.
               </EventPoint>
               <EventPoint number="03" title="Audit-Friendly Reporting">
                 Detailed test logs and repeatable security checks, helping enterprises document AI
