@@ -54,6 +54,7 @@ providers:
 | [Amazon SageMaker](./sagemaker.md)                      | Models deployed on SageMaker endpoints                           | `sagemaker:custom:my-endpoint-name`                                                                                   |
 | [Azure OpenAI](./azure.md)                              | Azure-hosted OpenAI models                                       | `azure:responses:my-deployment-name`                                                                                  |
 | [Cerebras](./cerebras.md)                               | High-performance chat inference API                              | `cerebras:gpt-oss-120b`                                                                                               |
+| [Cheaper Inference](./cheaperinference.md)              | OpenAI-compatible chat gateway                                   | `openai:chat:<model-id>` with `apiBaseUrl`                                                                            |
 | [Cloudflare AI](./cloudflare-ai.md)                     | Cloudflare's OpenAI-compatible AI platform                       | `cloudflare-ai:chat:@cf/deepseek-ai/deepseek-v4.1-flash-1214`                                                         |
 | [Cloudflare AI Gateway](./cloudflare-gateway.md)        | Route requests through Cloudflare AI Gateway                     | `cloudflare-gateway:openai:gpt-5.2`                                                                                   |
 | [Cloudera](./cloudera.md)                               | Cloudera AI Inference Service                                    | `cloudera:llama-2-13b-chat`                                                                                           |
@@ -123,8 +124,6 @@ providers:
 | [Simulated User](./simulated-user.md)                   | Custom - Conversation simulator                                  | `promptfoo:simulated-user`                                                                                            |
 | [WatsonX](./watsonx.md)                                 | IBM's WatsonX                                                    | `watsonx:chat:ibm/granite-4-h-small`                                                                                  |
 | [X.AI](./xai.md)                                        | X.AI's models (text, image, video, voice)                        | `xai:grok-4.7-latest`, `xai:image:grok-imagine-image-2.0`, `xai:video:grok-imagine-video`, `xai:voice:grok-voice-3.0` |
-
-Cheaper Inference can be configured through the generic OpenAI-compatible provider; see the [integration guide](./cheaperinference.md).
 
 ## Provider Syntax
 

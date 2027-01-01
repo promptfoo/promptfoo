@@ -10,20 +10,16 @@ prompts:
 providers:
   - id: openai:chat:claude-sonnet-5
     label: 'Claude Sonnet 5 via Cheaper Inference'
-    config:
+    config: &gateway
       apiBaseUrl: https://api.cheaperinference.com/v1
       headers:
         OpenAI-Organization: ''
       apiKeyEnvar: CHEAPERINFERENCE_API_KEY
+      omitDefaults: true
       max_tokens: 500
   - id: openai:chat:gemini-3.7-flash
     label: 'Gemini 3.7 Flash via Cheaper Inference'
-    config:
-      apiBaseUrl: https://api.cheaperinference.com/v1
-      headers:
-        OpenAI-Organization: ''
-      apiKeyEnvar: CHEAPERINFERENCE_API_KEY
-      max_tokens: 500
+    config: *gateway
 
 tests:
   - description: 'Basic knowledge test'

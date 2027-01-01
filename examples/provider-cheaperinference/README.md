@@ -12,11 +12,11 @@ Compare two chat models through Cheaper Inference using promptfoo's generic Open
 export CHEAPERINFERENCE_API_KEY=your_api_key_here
 npx promptfoo@latest init --example provider-cheaperinference
 cd provider-cheaperinference
-npx promptfoo eval -c promptfooconfig.yaml
+npx promptfoo@latest eval -c promptfooconfig.yaml
 ```
 
-Each provider uses `openai:chat:<model>` with `apiBaseUrl: https://api.cheaperinference.com/v1` and `apiKeyEnvar: CHEAPERINFERENCE_API_KEY`. Keep those settings on each provider when adding models. The empty organization header suppresses any ambient OpenAI organization setting. The example checks basic knowledge and a short technical explanation using deterministic assertions.
+Each provider uses `openai:chat:<model>` with `apiBaseUrl: https://api.cheaperinference.com/v1` and `apiKeyEnvar: CHEAPERINFERENCE_API_KEY`. The YAML anchor shares those settings across both models. The empty organization header suppresses any ambient OpenAI organization setting. The example checks basic knowledge and a short technical explanation using deterministic assertions.
 
-To route requests through your own proxy, change `apiBaseUrl`. To read the token from another environment variable, change `apiKeyEnvar`.
+Changing `apiBaseUrl` sends the configured key to the new destination. Use only a trusted endpoint and a key issued for it.
 
 See the [Promptfoo integration guide](https://www.promptfoo.dev/docs/providers/cheaperinference/) for capability and cost considerations.

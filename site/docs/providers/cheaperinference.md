@@ -6,7 +6,7 @@ description: Compare chat models through Cheaper Inference with Promptfoo. Confi
 
 # Cheaper Inference
 
-[Cheaper Inference](https://www.cheaperinference.com/docs) exposes an OpenAI-compatible chat endpoint. Use promptfoo's `openai:chat` provider with the gateway's base URL and a dedicated API key.
+[Cheaper Inference](https://www.cheaperinference.com/docs) exposes an OpenAI-compatible chat endpoint. Use Promptfoo's [`openai:chat` provider](/docs/providers/openai/) with the gateway's base URL and a dedicated API key.
 
 ## Setup
 
@@ -29,6 +29,7 @@ providers:
       headers:
         OpenAI-Organization: ''
       apiKeyEnvar: CHEAPERINFERENCE_API_KEY
+      omitDefaults: true
       max_tokens: 500
 
 prompts:
@@ -42,7 +43,7 @@ tests:
         value: 'Paris'
 ```
 
-The explicit `openai:chat` prefix selects `/chat/completions`, including for model names that would otherwise select OpenAI's Responses API. Set the same `apiBaseUrl` and `apiKeyEnvar` on each provider when comparing models. A proxy URL or another key variable can be supplied through those same settings.
+The explicit `openai:chat` prefix selects `/chat/completions`, including for model names that would otherwise select OpenAI's Responses API. Set the same `apiBaseUrl` and `apiKeyEnvar` on each provider when comparing models. Only send credentials to an endpoint you trust. Check the gateway’s [retention settings](https://www.cheaperinference.com/docs) before sending sensitive prompts.
 
 ## Model capabilities and costs
 
