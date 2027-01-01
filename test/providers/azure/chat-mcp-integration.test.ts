@@ -45,7 +45,7 @@ describe('MCP tools in Azure chat', () => {
     );
   });
 
-  async function ask(config: {
+  async function runChat(config: {
     mcp?: typeof mcp;
     functionToolCallbacks?: Record<string, string | typeof callback>;
   }) {
@@ -53,12 +53,74 @@ describe('MCP tools in Azure chat', () => {
       config: { apiKey: 'key', apiHost: 'models.example', ...config },
     });
     try {
-      const result = await provider.callApi('Find buttons');
-      return result.output;
+      return await provider.callApi('Find buttons');
     } finally {
       await provider.cleanup();
     }
   }
+
+  async function ask(config: Parameters<typeof runChat>[0]) {
+    return (await runChat(config)).output;
+  }
+
+  it('records only the sanitized arguments and normalized content of executed tools', async () => {
+    const args = { category: 'buttons', apiKey: 'fixture-key' };
+    const request = { ...call, function: { ...call.function, arguments: JSON.stringify(args) } };
+    http.mockResolvedValueOnce(
+      Response.json({ choices: [{ message: { tool_calls: [request] } }] }),
+    );
+    lookup.mockResolvedValue({ content: [{ type: 'text', text: 'available' }] });
+    const result = await runChat({ mcp });
+    expect(lookup).toHaveBeenCalledExactlyOnceWith({ name: 'list_resources', arguments: args });
+    expect(result.metadata?.toolCalls).toEqual([
+      {
+        id: call.id,
+        name: 'list_resources',
+        input: { category: 'buttons', apiKey: '[REDACTED]' },
+        output: 'available',
+        is_error: false,
+      },
+    ]);
+  });
+
+  it('records an executed tool alongside assistant text', async () => {
+    http.mockResolvedValueOnce(
+      Response.json({
+        choices: [
+          { finish_reason: 'tool_calls', message: { content: 'Working', tool_calls: [call] } },
+        ],
+      }),
+    );
+    lookup.mockResolvedValue({ content: [{ type: 'text', text: 'available' }] });
+    const result = await runChat({ mcp });
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(result.metadata?.toolCalls).toEqual([
+      expect.objectContaining({ id: call.id, output: 'available', is_error: false }),
+    ]);
+  });
+
+  it.each(['length', 'content_filter'])(
+    'does not execute or record an interrupted tool on %s',
+    async (reason) => {
+      http.mockResolvedValueOnce(
+        Response.json({
+          choices: [{ finish_reason: reason, message: { content: 'Partial', tool_calls: [call] } }],
+        }),
+      );
+      const result = await runChat({ mcp });
+      expect(result.output).toBe('Partial');
+      expect(lookup).not.toHaveBeenCalled();
+      expect(result.metadata?.toolCalls).toBeUndefined();
+    },
+  );
+
+  it('omits tool metadata when the model replies without calling a tool', async () => {
+    http.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'hi' } }] }));
+    const result = await runChat({ mcp });
+    expect(result.output).toBe('hi');
+    expect(result.metadata?.toolCalls).toBeUndefined();
+    expect(lookup).not.toHaveBeenCalled();
+  });
 
   it('advertises the discovered tool and prefers it over a same-name local callback', async () => {
     lookup.mockResolvedValue({ content: [{ type: 'text', text: 'button-tokens.json' }] });
@@ -86,9 +148,11 @@ describe('MCP tools in Azure chat', () => {
 
   it('returns the MCP diagnostic when the server rejects the tool request', async () => {
     lookup.mockRejectedValue(new Error('resources unavailable'));
-    expect(await ask({ mcp })).toMatch(
-      /^MCP Tool Error \(list_resources\): .*resources unavailable$/,
-    );
+    const result = await runChat({ mcp });
+    expect(result.metadata?.toolCalls).toEqual([
+      expect.objectContaining({ is_error: true, output: 'MCP tool call failed' }),
+    ]);
+    expect(result.output).toMatch(/^MCP Tool Error \(list_resources\): .*resources unavailable$/);
   });
 
   it('returns the error content from the discovered server', async () => {
