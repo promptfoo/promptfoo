@@ -163,9 +163,8 @@ export function resolveImageSource(
     if (image.startsWith('data:')) {
       return image;
     }
-    // Allow base64-ish payloads that are purely non-whitespace and use common base64/url-safe chars
-    // Require a minimum length to avoid misclassifying short strings (e.g., session IDs) as images.
-    if (image.length >= 60 && /^[A-Za-z0-9+/=_-]+$/.test(image)) {
+    // Only infer images from long standard base64 strings. Slugs often contain '-' or '_'.
+    if (image.length >= 60 && /^[A-Za-z0-9+/]+={0,2}$/.test(image)) {
       return `data:image/png;base64,${image}`;
     }
     return undefined;
