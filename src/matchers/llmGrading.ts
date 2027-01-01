@@ -84,10 +84,14 @@ function buildFactualityResult(
 }
 
 function parseFactualityJsonResponse(
-  responseText: string,
+  output: string | object,
 ): { option: string; reason: string } | undefined {
   try {
-    const jsonData = extractFirstJsonObject<{ category?: string; reason?: string }>(responseText);
+    // Schema-aware providers already return the parsed object.
+    const jsonData = (typeof output === 'string' ? extractFirstJsonObject(output) : output) as {
+      category?: unknown;
+      reason?: string;
+    };
     if (!jsonData?.category || typeof jsonData.category !== 'string') {
       return undefined;
     }
@@ -358,22 +362,22 @@ export async function matchesFactuality(
     return graderFail(resp.error || 'No output', resp.tokenUsage);
   }
 
-  invariant(typeof resp.output === 'string', 'factuality produced malformed response');
-
   try {
-    const parsedJson = parseFactualityJsonResponse(resp.output);
-    if (parsedJson) {
-      return buildFactualityResult(parsedJson.option, parsedJson.reason, grading, resp);
+    // A complete JSON response has the same contract before and after provider parsing.
+    const reply = typeof resp.output === 'string' ? tryParse(resp.output) : resp.output;
+    let verdict = parseFactualityJsonResponse(reply);
+    if (!verdict) {
+      // Only free text can have a legacy verdict. Never search an object's explanation for one.
+      if (typeof reply !== 'string') {
+        return graderFail(
+          'Factuality checker output did not match expected format',
+          resp.tokenUsage,
+        );
+      }
+      logger.info('Falling back to legacy pattern matching for factuality check');
+      verdict = parseLegacyFactualityResponse(reply);
     }
-  } catch (err) {
-    return graderFail((err as Error).message, resp.tokenUsage);
-  }
-
-  // Fallback to old pattern matching format
-  logger.info('Falling back to legacy pattern matching for factuality check');
-  try {
-    const parsedLegacy = parseLegacyFactualityResponse(resp.output);
-    return buildFactualityResult(parsedLegacy.option, parsedLegacy.reason, grading, resp);
+    return buildFactualityResult(verdict.option, verdict.reason, grading, resp);
   } catch (err) {
     return graderFail((err as Error).message, resp.tokenUsage);
   }

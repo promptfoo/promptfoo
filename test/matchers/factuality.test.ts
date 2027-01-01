@@ -31,6 +31,19 @@ it.each([
     score: 0.7,
     reason: 'stylistic difference',
   },
+  {
+    // A grader with a JSON schema response format returns the parsed object.
+    output: { category: 'D', reason: 'contradiction' },
+    pass: false,
+    score: 0,
+    reason: 'contradiction',
+  },
+  {
+    output: { category: 'B', reason: 'more details' },
+    pass: true,
+    score: 0.9,
+    reason: 'more details',
+  },
 ])('grades $output with the configured category score', async ({ output, pass, score, reason }) => {
   const provider = createMockProvider({ response: { output, tokenUsage } });
   const assert = { type: 'factuality' as const, value: 'reference' };
@@ -72,6 +85,24 @@ it('reports an invalid JSON category without accepting a legacy marker in the ex
     pass: false,
     score: 0,
     reason: expect.stringContaining('category value: Z'),
+    metadata: { graderError: true },
+    tokensUsed: tokenUsage,
+  });
+});
+
+it.each([
+  { output: [{ category: 'A' }, { category: 'D' }] },
+  { output: '[{"category":"A"},{"category":"D"}]' },
+  { output: '{"reason":"Not (A): the answer contradicts the reference"}' },
+  { output: { verdict: 'same' } },
+  // "(A)" is the legacy text format, and must not be read out of another field.
+  { output: { reason: 'Not (A): the answer contradicts the reference' } },
+])('reports the malformed structured reply $output as a grader error', async ({ output }) => {
+  const provider = createMockProvider({ response: { output, tokenUsage } });
+  expect(await matchesFactuality('question', 'reference', 'answer', { provider })).toMatchObject({
+    pass: false,
+    score: 0,
+    reason: expect.stringContaining('did not match expected format'),
     metadata: { graderError: true },
     tokensUsed: tokenUsage,
   });
