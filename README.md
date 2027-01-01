@@ -74,40 +74,33 @@ It also can generate [security vulnerability reports](https://www.promptfoo.dev/
 
 ## Evaluating Agents, Tool Use, and RAG
 
-Promptfoo evaluates the observable output of agents, tool-calling applications, and retrieval-augmented generation (RAG) pipelines. Put any snippet below in `promptfooconfig.yaml` and run `promptfoo eval`.
+Save one example as `promptfooconfig.yaml` and run `promptfoo eval --no-share` with `OPENAI_API_KEY` set. OpenAI receives the prompts and charges may apply. The RAG example also calls a model to grade the answer.
 
 ### Structured agent output
 
-When an agent must return JSON, request structured output from the provider before asserting on the format:
+Request JSON, then check that the object has an itinerary.
 
 ```yaml
 prompts:
-  - 'Return a JSON object with an itinerary for: {{request}}'
-
+  - 'Return a JSON object with an itinerary for {{destination}}.'
 providers:
   - id: openai:chat:gpt-5.4-mini
     config:
-      response_format:
-        type: json_object
-
+      response_format: { type: json_object }
 tests:
-  - vars:
-      request: 'Book a flight to Paris.'
+  - vars: { destination: Paris }
     assert:
       - type: is-json
-        value:
-          type: object
-          required: [itinerary]
+        value: { type: object, required: [itinerary] }
 ```
 
 ### Tool calling
 
-Configure the tool schema, require a tool call, and validate the returned call against that schema:
+Validate one proposed call against the configured schema, even if the model includes an explanation. This example never schedules a meeting.
 
 ```yaml
 prompts:
   - 'Schedule a meeting for {{request}} using the schedule_meeting tool.'
-
 providers:
   - id: openai:chat:gpt-5.4-mini
     config:
@@ -116,26 +109,23 @@ providers:
         - type: function
           function:
             name: schedule_meeting
-            description: Schedule a calendar meeting
             parameters:
               type: object
               properties:
-                when:
-                  type: string
+                when: { type: string }
               required: [when]
-
 tests:
-  - vars:
-      request: 'tomorrow at 3pm'
+  - vars: { request: 'tomorrow at 3pm' }
     assert:
       - type: is-valid-openai-tools-call
-      - type: javascript
-        value: Array.isArray(output) && output[0]?.function?.name === 'schedule_meeting'
+        transform: |
+          const calls = output?.tool_calls ?? output;
+          return Array.isArray(calls) && calls.length === 1 ? calls : [];
 ```
 
 ### RAG pipelines
 
-Ground the prompt in retrieved context, then test that the answer contains the fact and stays faithful to that context:
+Supply retrieved context and check both the expected fact and whether the context supports the answer.
 
 ```yaml
 prompts:
@@ -143,22 +133,20 @@ prompts:
     Answer the question using only the context.
     Context: {{context}}
     Question: {{query}}
-
 providers:
-  - openai:gpt-5-mini
-
+  - openai:gpt-6.1-terra
 tests:
   - vars:
       query: 'Where is the Eiffel Tower?'
       context: 'The Eiffel Tower is located in Paris.'
     assert:
       - type: contains
-        value: 'Paris'
+        value: Paris
       - type: context-faithfulness
         threshold: 0.8
 ```
 
-See the [RAG evaluation guide](https://www.promptfoo.dev/docs/guides/evaluate-rag/) and the [full RAG example](https://github.com/promptfoo/promptfoo/tree/main/examples/eval-rag-full) for retrieval tests and additional grounding metrics.
+For retrieval tests, see the [RAG guide](https://www.promptfoo.dev/docs/guides/evaluate-rag/) and the [full RAG example](examples/eval-rag-full).
 
 ## Why Promptfoo?
 
