@@ -2,7 +2,7 @@ import { aroundEach, describe, expect, it } from 'vitest';
 import { loadApiProvider } from '../../src/providers';
 import { LocalAiChatProvider, LocalAiCompletionProvider } from '../../src/providers/localai';
 import { mockHttp } from './mockHttp';
-import { withCompletedCache } from './openai/shared';
+import { holdRequest, withCompletedCache } from './openai/shared';
 
 const http = mockHttp('LOCALAI_');
 const request = () => http.mock.lastCall![0];
@@ -49,6 +49,46 @@ describe.each([
       expect(result.error).toContain('Malformed response data');
     },
   );
+
+  it('propagates cancellation to the active request', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    const held = holdRequest(http);
+    const call = new Provider(model).callApi('hi', undefined, { abortSignal: controller.signal });
+    const signal = await held.started;
+    expect(signal.aborted).toBe(false);
+    controller.abort(reason);
+    await expect(call).rejects.toBe(reason);
+    expect(signal.aborted).toBe(true);
+    expect(http).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a late success when the caller bypasses the cache', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    http.mockImplementationOnce(async () => {
+      controller.abort(reason);
+      return Response.json({ choices: [choice] });
+    });
+    await expect(
+      new Provider(model).callApi(
+        'hi',
+        { prompt: { raw: 'hi', label: 'hi' }, vars: {}, bustCache: true },
+        { abortSignal: controller.signal },
+      ),
+    ).rejects.toBe(reason);
+    expect(http).toHaveBeenCalledOnce();
+  });
+
+  it('checks cancellation before parsing the prompt or sending a request', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    controller.abort(reason);
+    await expect(
+      new Provider(model).callApi('- role: [', undefined, { abortSignal: controller.signal }),
+    ).rejects.toBe(reason);
+    expect(http).not.toHaveBeenCalled();
+  });
 });
 
 it.each([

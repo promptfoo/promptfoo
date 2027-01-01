@@ -1,5 +1,6 @@
 import { fetchWithCache } from '../cache';
 import { getEnvFloat, parseEnvFloat } from '../envars';
+import { isCallerAbortError } from '../util/fetch/requestSignal';
 import { resolveProviderEnv } from './env';
 import {
   getRequestTimeoutMs,
@@ -69,7 +70,9 @@ async function generate(
   endpoint: 'chat/completions' | 'completions',
   prompt: string,
   context?: CallApiContextParams,
+  signal?: AbortSignal,
 ): Promise<ProviderResponse> {
+  signal?.throwIfAborted();
   const chat = endpoint === 'chat/completions';
   const input = chat
     ? { messages: parseChatPrompt(prompt, [{ role: 'user', content: prompt }]) }
@@ -91,6 +94,7 @@ async function generate(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal,
       },
       getRequestTimeoutMs(),
       'json',
@@ -101,15 +105,23 @@ async function generate(
     if (output === undefined || output === null) {
       return { error: `Malformed response data: ${JSON.stringify(data)}` };
     }
+    signal?.throwIfAborted();
     return withResponseCacheMetadata({ output }, cached);
   } catch (err) {
+    if (isCallerAbortError(err, signal)) {
+      signal?.throwIfAborted();
+    }
     return { error: `API call error: ${String(err)}` };
   }
 }
 
 export class LocalAiChatProvider extends LocalAiGenericProvider {
-  callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
-    return generate(this, 'chat/completions', prompt, context);
+  callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    return generate(this, 'chat/completions', prompt, context, options?.abortSignal);
   }
 }
 
@@ -163,7 +175,11 @@ export class LocalAiEmbeddingProvider extends LocalAiGenericProvider {
 }
 
 export class LocalAiCompletionProvider extends LocalAiGenericProvider {
-  callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
-    return generate(this, 'completions', prompt, context);
+  callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    return generate(this, 'completions', prompt, context, options?.abortSignal);
   }
 }
