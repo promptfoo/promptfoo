@@ -1894,7 +1894,7 @@ assert:
 
 ### Pi
 
-`pi` sends the prompt, response, and scoring specification to Pi Labs. It passes only when the returned score is strictly greater than the threshold (default `0.5`). `not-pi` does not invert the result. See the [Pi assertion reference](./model-graded/pi.md) for credentials, retention, redirect, and scoring limits.
+`pi` sends the prompt, response, and scoring specification to Pi Labs. It passes when the score meets or exceeds the threshold (default `0.5`). `not-pi` reverses the verdict and reports the complementary score. See the [Pi assertion reference](./model-graded/pi.md) for credentials, retention, redirect, and scoring limits.
 
 ```yaml
 assert:
