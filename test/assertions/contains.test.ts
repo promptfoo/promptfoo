@@ -1,14 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions';
 
-import type { Assertion } from '../../src/types';
+import type { Assertion, Vars } from '../../src/types';
 
-function grade(
-  type: Assertion['type'],
-  value: Assertion['value'],
-  output: string,
-  vars?: Record<string, string | string[]>,
-) {
+function grade(type: Assertion['type'], value: Assertion['value'], output: string, vars?: Vars) {
   return runAssertion({ assertion: { type, value }, test: { vars }, providerResponse: { output } });
 }
 
@@ -47,6 +42,28 @@ it.each([
 ] as const)('%s keeps commas inside array var items for %j', async (type, output, pass) => {
   const cities = ['Paris, France', 'Lyon, France'];
   expect((await grade(type, '{{ cities }}', output, { cities })).pass).toBe(pass);
+});
+
+it('keeps numeric and text terms intact in a mixed array variable', async () => {
+  const cities = [0, 'Paris, France'];
+  expect((await grade('contains-any', '{{ cities }}', 'France', { cities })).pass).toBe(false);
+  const result = await grade('contains-all', '{{ cities }}', '0 Paris, France', { cities });
+  expect(result.pass).toBe(true);
+});
+
+it('does not let a nested empty array match any output', async () => {
+  for (const cities of [
+    [[], 'Paris'],
+    [[''], 'Paris'],
+  ]) {
+    expect((await grade('contains-any', '{{ cities }}', 'London', { cities })).pass).toBe(false);
+  }
+});
+
+it('respects a template literal even if an array variable has the same name', async () => {
+  const vars = { true: ['Paris'] };
+  expect((await grade('contains-any', '{{ true }}', 'Paris', vars)).pass).toBe(false);
+  expect((await grade('contains-any', '{{ true }}', 'true', vars)).pass).toBe(true);
 });
 
 it('keeps quotes inside array var items', async () => {
@@ -92,7 +109,7 @@ describe('contains lists supplied as text', () => {
   });
 
   it('distinguishes a quoted empty field from an empty list', async () => {
-    await expect(grade('contains-any', '"",', '')).rejects.toThrow('empty value');
+    expect((await grade('contains-any', '"",', '')).pass).toBe(true);
     expect((await grade('contains-any', '  , ,  ', '')).pass).toBe(false);
   });
 

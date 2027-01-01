@@ -756,7 +756,7 @@ tests:
 
 ### Passing Arrays to Assertions
 
-By default, array variables expand into multiple test cases. To pass an array directly to assertions like `contains-any`, disable variable expansion:
+By default, array variables expand into multiple test cases. To pass a flat array of strings or numbers directly to assertions like `contains-any`, disable variable expansion:
 
 ```yaml
 defaultTest:

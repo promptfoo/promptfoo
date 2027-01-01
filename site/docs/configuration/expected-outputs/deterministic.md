@@ -145,7 +145,7 @@ assert:
 
 For case insensitive matching, use `icontains-any`.
 
-For `contains-any`, `contains-all` and their case-insensitive forms, [pass an array variable](/docs/configuration/test-cases#passing-arrays-to-assertions) with `disableVarExpansion: true` and `value: '{{ cities }}'` to keep each item intact, including commas and quotes. A string variable still uses comma-separated values. Each item must be nonempty.
+For `contains-any`, `contains-all` and their case-insensitive forms, [pass a flat array variable of strings or numbers](/docs/configuration/test-cases#passing-arrays-to-assertions) with `disableVarExpansion: true` and `value: '{{ cities }}'` to keep each item intact, including commas and quotes. Each array item must be nonempty. A string variable still uses comma-separated values.
 
 Use the structured assertion form in YAML configs:
 

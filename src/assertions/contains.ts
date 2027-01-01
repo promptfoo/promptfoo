@@ -43,11 +43,19 @@ function handleContainsValue(
     if (typeof value === 'string') {
       // `{{ var }}` renders an array var as comma-joined text, so read the array itself.
       const listVar = resolveDirectTestVariable(assertion.value, test.vars);
-      value = Array.isArray(listVar) ? listVar : parseCommaSeparatedValues(value);
+      if (
+        Array.isArray(listVar) &&
+        listVar.every((item) => typeof item === 'string' || typeof item === 'number') &&
+        listVar.join(',') === value
+      ) {
+        invariant(!listVar.includes(''), `"${type}" assertion type must not have an empty value`);
+        value = listVar;
+      } else {
+        value = parseCommaSeparatedValues(value);
+      }
     }
     invariant(Array.isArray(value), `"${type}" assertion type must have an array value`);
     const values = value;
-    invariant(!values.includes(''), `"${type}" assertion type must not have an empty value`);
     if (mode === 'any') {
       matches = values.some(includes);
       expectation = () => `one of "${values.join(', ')}"`;
