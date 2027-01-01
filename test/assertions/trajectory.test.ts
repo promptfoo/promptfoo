@@ -524,6 +524,8 @@ describe('shell tool calls', () => {
     'gen_ai.tool.call.id',
     'tool.description',
     'tool.name.extra',
+    'code.function.name',
+    'notatoolcallname',
     'gen_ai.tool.definitions.0.function.name',
     'tool.result.tool.name',
   ])('does not infer shell use from %s on a command span', async (key) => {
