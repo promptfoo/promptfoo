@@ -28,10 +28,23 @@ export function processConfigField(
   value: unknown,
   processValue: (child: unknown) => unknown,
 ): unknown {
+  // Strategies also keep a copy of a literal input in metadata.originalText.
+  if (key === 'originalText' && getLiteralVarNames(parent, 'inputVars')?.length) {
+    return value;
+  }
+  // Multi-input generation snapshots the __prompt variable in metadata.
+  if (
+    key === '__promptfooMaterializedMultiInputPrompt' &&
+    getLiteralVarNames(parent, 'inputVars')?.includes('__prompt')
+  ) {
+    return value;
+  }
   const keys = getLiteralVarNames(parent, key);
   // Both copies of the policy are data once generation has assigned its policy ID.
   const generatedPolicy =
-    'pluginId' in parent && parent.pluginId === 'policy' && Object.hasOwn(parent, 'policyId');
+    'pluginId' in parent &&
+    parent.pluginId === 'policy' &&
+    Object.prototype.hasOwnProperty.call(parent, 'policyId');
   if (
     key === 'policy' &&
     (generatedPolicy || (parent as Metadata).__promptfoo?.literalPolicy === true)

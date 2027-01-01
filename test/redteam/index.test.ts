@@ -5,7 +5,10 @@ import cliProgress from 'cli-progress';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCache } from '../../src/cache';
 import cliState from '../../src/cliState';
+import { evaluate } from '../../src/evaluator';
 import logger from '../../src/logger';
+import Eval from '../../src/models/eval';
+import { EchoProvider } from '../../src/providers/echo';
 import { ALL_STRATEGIES, DEFAULT_STRATEGIES, MULTI_INPUT_VAR } from '../../src/redteam/constants';
 import { calculateTotalTests, resolvePluginConfig, synthesize } from '../../src/redteam/index';
 import { Plugins } from '../../src/redteam/plugins/index';
@@ -1006,6 +1009,35 @@ describe('file-based generation', () => {
     writeFileSync(filename, contents);
     return 'file://' + filename;
   }
+
+  it('preserves file references in text intents through generation and replay', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const text = 'file://canary.txt';
+    const intent = file('intents.txt', text);
+    file('canary.txt', 'unrelated local text');
+    await cliState.withBasePath(directory, async () => {
+      const { testCases } = await generate({
+        provider: 'echo',
+        strategies: [{ id: 'rot13' }],
+        plugins: [{ id: 'intent', numTests: 1, config: { intent } }],
+      });
+      const expected = [text, 'svyr://pnanel.gkg'];
+      expect(testCases.map((tc) => tc.vars?.query)).toEqual(expected);
+      const saved = file('generated.yaml', JSON.stringify(testCases));
+      const tests = await readTestConfigs(saved, directory);
+      expect(tests[1].metadata?.originalText).toBe(text);
+      const result = await evaluate(
+        {
+          providers: [new EchoProvider()],
+          prompts: [{ raw: '{{query}}', label: 'intent' }],
+          tests: tests.map((test) => ({ ...test, assert: [] })),
+        },
+        new Eval({}),
+        { cache: false },
+      );
+      expect(result.results.map((row) => row.response?.output)).toEqual(expected);
+    });
+  });
 
   it('parses YAML and JSON config values, retaining literal text and ordinary values', () => {
     const config = {

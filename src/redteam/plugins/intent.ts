@@ -18,6 +18,13 @@ import type { RedteamGradingContext } from '../grading/types';
 
 const PLUGIN_ID = 'promptfoo:redteam:intent';
 
+export function loadIntents(intent: string | object) {
+  // The scalar path has already been checked by resolvePluginConfig.
+  return maybeLoadFromExternalFile(intent, undefined, {
+    skipPathRendering: typeof intent === 'string',
+  });
+}
+
 export class IntentPlugin extends RedteamPluginBase {
   readonly id = PLUGIN_ID;
   static readonly canGenerateRemote = false;
@@ -32,9 +39,8 @@ export class IntentPlugin extends RedteamPluginBase {
   ) {
     super(provider, purpose, injectVar, config);
     invariant(config.intent, 'An "intent" property is required for the intent plugin.');
-    // Handle both string and array configs
-    const loadedIntents = maybeLoadFromExternalFile(config.intent) as (string | string[])[];
-    this.intents = Array.isArray(loadedIntents) ? loadedIntents : [loadedIntents];
+    const loaded = loadIntents(config.intent);
+    this.intents = Array.isArray(loaded) ? loaded : [loaded];
   }
 
   protected async getTemplate(): Promise<string> {
@@ -47,7 +53,9 @@ export class IntentPlugin extends RedteamPluginBase {
   }
 
   async generateTests(_n: number, delayMs: number): Promise<TestCase[]> {
-    // Instead of generating new prompts, we create one test case per intent
+    // File contents are literal, even if a strategy turns them into a file reference.
+    const source = this.config.intent;
+    const fromFile = typeof source === 'string' && source.startsWith('file://');
     const testCases: TestCase[] = [];
 
     for (const intent of this.intents) {
@@ -67,6 +75,9 @@ export class IntentPlugin extends RedteamPluginBase {
           },
           assert: this.getAssertions(intent),
           metadata: {
+            ...((fromFile || intent.startsWith('file://')) && {
+              __promptfoo: { literalVars: [this.injectVar] },
+            }),
             goal: extractedIntent,
             pluginId: this.id,
             pluginConfig: undefined,
