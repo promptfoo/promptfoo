@@ -167,32 +167,40 @@ function compileStreamResponse(source: string) {
     // Keep implicit factory calls and method receivers only for expressions
     // that were already invoked before multiline handlers were supported.
     const legacy = /^(\(.*?\)\s*=>|function\s*\(.*?\))/.test(source);
-    if (legacy && value?.type === 'CallExpression') {
-      // A factory may have already produced the tuple.
-      return new Function(
-        ...params,
-        `return (fn => typeof fn === "function" ? fn(accumulator, data, context) : fn)(${expression});`,
-      );
-    }
-    if (legacy && value?.type === 'MemberExpression' && value.computed) {
-      // Evaluate both operands and the lookup once. An index may select a tuple or a method.
-      const { object, property } = value;
+    if (legacy) {
+      const chain = value?.type === 'ChainExpression';
+      const member = chain ? value.expression : value;
+      if (member?.type !== 'MemberExpression') {
+        // Factories and conditional expressions can also return the tuple directly.
+        return new Function(
+          ...params,
+          `return (fn => typeof fn === "function" ? fn(accumulator, data, context) : fn)(${expression});`,
+        );
+      }
+      if (!member.computed || (chain && !member.optional)) {
+        // Preserve the receiver and any short-circuit earlier in the chain.
+        return new Function(
+          ...params,
+          `return ${expression}${chain ? '?.' : ''}(accumulator, data, context);`,
+        );
+      }
+      // An index may select a tuple or a method. Defer the key for obj?.[key].
+      const { object, property } = member;
       const receiver = wrapped.slice(object.start, object.end);
       const key = wrapped.slice(property.start, property.end);
       return new Function(
         ...params,
-        `return ((target, index) => {
-          const member = target[index];
+        `return ((target, key) => {
+          const member = target${chain ? '?.' : ''}[key()];
           return typeof member === "function"
             ? Reflect.apply(member, target, [accumulator, data, context])
             : member;
-        })((${receiver}), (${key}));`,
+        })((${receiver}), () => (${key}));`,
       );
     }
-    const invoke = isInlineHandler(value) || (legacy && value?.type === 'MemberExpression');
     return new Function(
       ...params,
-      `return ${expression}${invoke ? '(accumulator, data, context)' : ''};`,
+      `return ${expression}${isInlineHandler(value) ? '(accumulator, data, context)' : ''};`,
     );
   } catch (error) {
     if (!(error instanceof SyntaxError) || !/\breturn\b/.test(source)) {

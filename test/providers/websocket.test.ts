@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import WebSocket from 'ws';
 import logger from '../../src/logger';
 import { loadApiProvider } from '../../src/providers';
-import { WebSocketProvider } from '../../src/providers/websocket';
+import { createStreamResponse, WebSocketProvider } from '../../src/providers/websocket';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import { DEFAULT_RETRY_POLICY, shouldRetry } from '../../src/scheduler/retryPolicy';
 import { isProviderResponseRateLimited } from '../../src/scheduler/types';
@@ -179,6 +179,11 @@ it.each([
   'function handler(acc, data) { return [{ output: data.data }, true]; }',
   'function payload(e) { return e.data; } return [{ output: payload(data) }, true];',
   '(() => (a, d) => [{ output: d.data }, true])()',
+  '(() => (a, d) => [{ output: d.data }, true])?.()',
+  '(() => null)() ?? ((a, d) => [{ output: d.data }, true])',
+  '((o) => o)({ prefix: "ans", read() { return [{ output: this.prefix + "wer" }, true]; } })?.read',
+  '((o) => o)({ prefix: "ans", read() { return [{ output: this.prefix + "wer" }, true]; } })?.["read"]',
+  '((rows) => rows)([[{ output: data.data }, true]])?.[0]',
   '(() => { return (a, d) => [{ output: d.data }, true]; })()',
   '(() => function (a, d) { return [{ output: d.data }, true]; })()',
   'function named(a, d) { return [{ output: d.data }, true]; }.bind(null)',
@@ -192,6 +197,17 @@ it.each([
   '"custom"; /* keep strict */ "use strict"; const context = data.data; return [{ output: this === undefined ? context : "wrong" }, true];',
 ])('runs the stream transform %s', async (streamResponse) => {
   expect(await fromPeer({ streamResponse }, 'answer')).toEqual({ output: 'answer' });
+});
+
+it('only skips a computed key when the chain short-circuits', async () => {
+  const direct = await createStreamResponse('((o) => o)(data.source)?.[data.key()]');
+  const nested = await createStreamResponse('((o) => o)(data.source)?.child[data.key()]');
+  const key = vi.fn();
+  expect(direct({}, { source: null, key }, undefined)).toBeUndefined();
+  expect(nested({}, { source: null, key }, undefined)).toBeUndefined();
+  expect(key).not.toHaveBeenCalled();
+  expect(() => nested({}, { source: { child: null }, key }, undefined)).toThrow(TypeError);
+  expect(key).toHaveBeenCalledOnce();
 });
 
 it.each([{ transformResponse: 'data' }, { streamResponse: '[JSON.parse(data.data), true]' }])(
