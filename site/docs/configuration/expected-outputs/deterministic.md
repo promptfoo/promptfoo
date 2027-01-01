@@ -1033,7 +1033,7 @@ Note that `latency` requires that the [cache is disabled](/docs/configuration/ca
 
 The `levenshtein` assertion checks if the LLM output is within a given edit distance from an expected value.
 
-This assertion counts insertions, deletions, and substitutions of UTF-16 code units. For example, the distance between `hello` and `hello🙂` is 2.
+Levenshtein distance counts insertions, deletions, and substitutions of UTF-16 code units. Adding `🙂` to `hello` takes two insertions, so a threshold of `1` fails and `2` passes. Use this metric when small differences are acceptable.
 
 - **Fuzzy matching**: When you want to allow minor typos or variations (e.g., "color" vs "colour")
 - **Name matching**: When checking if the model outputs names correctly with some tolerance for spelling
