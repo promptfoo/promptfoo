@@ -21,7 +21,7 @@ Start with a normal eval config:
 
 ```yaml title="promptfooconfig.yaml"
 providers:
-  - openai:gpt-4.1-mini
+  - openai:gpt-6-luna
 
 prompts:
   - |-
