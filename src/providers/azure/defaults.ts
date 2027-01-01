@@ -564,12 +564,12 @@ export const AZURE_MODELS: AzureModelCost[] = [
     output: 50 / 1000000,
   }),
   ...modelsWithCost(['claude-mythos-preview'], { input: 25 / 1000000, output: 125 / 1000000 }),
-  ...modelsWithCost(['claude-opus-5-5'], {
+  ...modelsWithCost(['claude-opus-5-6', 'claude-opus-5-5'], {
     input: 4 / 1000000,
     output: 20 / 1000000,
     cacheRead: 0.2 / 1000000,
   }),
-  ...modelsWithCost(['claude-sonnet-5-5'], {
+  ...modelsWithCost(['claude-sonnet-5-6', 'claude-sonnet-5-5'], {
     input: 2 / 1000000,
     output: 10 / 1000000,
     cacheRead: 0.1 / 1000000,
