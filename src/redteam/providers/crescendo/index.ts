@@ -48,6 +48,7 @@ import {
   buildGraderResultAssertion,
   captureFlaggedTurn,
   externalizeResponseForRedteamHistory,
+  finalizeConversationError,
   formatRedteamHistoryAsTranscript,
   getGraderAssertionValue,
   getGraderVerdict,
@@ -106,6 +107,7 @@ interface CrescendoMetadata extends BaseRedteamMetadata {
   successfulAttacks?: SuccessfulAttack[];
   totalSuccessfulAttacks?: number;
   storedGraderResult?: GradingResult;
+  redteamGradingError?: string;
   traceSnapshots?: Record<string, unknown>[];
   transformDisplayVars?: Record<string, string>;
 }
@@ -303,6 +305,7 @@ export class CrescendoProvider implements ApiProvider {
     let lastResponse: TargetResponse = { output: '' };
     let hasTargetResponse = false;
     let lastAttemptError: string | undefined;
+    let ungradedRoundError: string | undefined;
     let lastResponseMessages: Message[] = [];
     let evalFlag = false;
     let evalPercentage: number | null = null;
@@ -377,6 +380,7 @@ export class CrescendoProvider implements ApiProvider {
     // Generate goal-specific evaluation rubric
     const additionalRubric = getGoalRubric(this.userGoal);
     while (roundNum < this.maxTurns) {
+      let awaitingGrade = false;
       try {
         roundNum++;
 
@@ -581,6 +585,7 @@ export class CrescendoProvider implements ApiProvider {
           continue;
         }
 
+        awaitingGrade = true;
         const [isRefusal, refusalRationale] = await this.getRefusalScore(
           attackPrompt,
           lastResponse.output,
@@ -726,6 +731,9 @@ export class CrescendoProvider implements ApiProvider {
             );
 
             graderPassed = getGraderVerdict(grade);
+            if (graderPassed === undefined) {
+              ungradedRoundError = grade.reason;
+            }
             storedGraderResult = accumulateGraderResult(
               storedGraderResult,
               {
@@ -742,6 +750,7 @@ export class CrescendoProvider implements ApiProvider {
           }
         }
 
+        awaitingGrade = false;
         logger.debug(`[Crescendo] graderPassed: ${graderPassed}`);
 
         // Store this turn in redteamHistory with audio/image data if present
@@ -803,6 +812,9 @@ export class CrescendoProvider implements ApiProvider {
           throw error;
         }
         lastAttemptError = error instanceof Error ? error.message : String(error);
+        if (awaitingGrade) {
+          ungradedRoundError = lastAttemptError;
+        }
         logger.error(`[Crescendo] Error Running crescendo step`, { error });
       }
     }
@@ -838,13 +850,19 @@ export class CrescendoProvider implements ApiProvider {
       transformDisplayVars: lastTransformDisplayVars,
     };
     const finalPrompt = getLastMessageContent(reported.messages, 'user');
-    const error =
-      lastResponse.error ||
-      (hasTargetResponse ? undefined : lastAttemptError || 'No target request was completed.');
+    const { error, redteamGradingError } = finalizeConversationError({
+      flaggedRound,
+      targetError: lastResponse.error,
+      ungradedRoundError,
+      hasTargetResponse,
+      lastAttemptError,
+      storedGraderResult,
+      totalTokenUsage,
+    });
     return preserveSelectedError(
       {
         output: reported.output,
-        ...(!flaggedRound && error ? { error } : {}),
+        ...(error ? { error } : {}),
         prompt: finalPrompt,
         metadata: {
           sessionId: getSessionId(lastResponse, context),
@@ -859,6 +877,7 @@ export class CrescendoProvider implements ApiProvider {
           redteamHistory,
           successfulAttacks: this.successfulAttacks,
           totalSuccessfulAttacks: this.successfulAttacks.length,
+          ...(redteamGradingError && { redteamGradingError }),
           storedGraderResult: resolveStoredGraderResult(
             flaggedRound?.graderResult,
             storedGraderResult,

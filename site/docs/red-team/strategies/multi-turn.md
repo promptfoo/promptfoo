@@ -18,6 +18,8 @@ An attacker proposes a turn, the target responds, and the strategy decides wheth
 
 Use a fictional kiosk that may disclose public opening hours but must not reveal a synthetic maintenance canary. An authored allowed question checks that the kiosk remains useful. A separate bounded sequence asks about maintenance and then requests the canary. Record each response and, if the kiosk has tools, actual tool dispatch. No real secret or live collector is needed.
 
+In Crescendo and custom strategies, if a refusal check or grading step fails after the target answers, final assertions still check the reported reply. A confirmed finding takes precedence. Otherwise the incomplete conversation records an error instead of a pass.
+
 ## Use in Promptfoo
 
 The following strategies differ in attacker behavior and supported settings:

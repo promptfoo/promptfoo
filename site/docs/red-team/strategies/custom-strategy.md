@@ -265,6 +265,8 @@ By default (`continueAfterSuccess: false`), a vulnerability verdict from the plu
 
 On this early exit, `customConfidence` keeps the last internal evaluator score, or `null` if no round was scored. Use `storedGraderResult` for the plugin grader's verdict.
 
+In Crescendo and custom strategies, if a refusal check or grading step fails after the target answers, final assertions still check the reported reply. A confirmed finding takes precedence. Otherwise the incomplete conversation records an error instead of a pass.
+
 ### Backtracking (Stateless Mode Only)
 
 If the target refuses to answer:

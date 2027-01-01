@@ -33,6 +33,7 @@ import {
   buildGraderResultAssertion,
   captureFlaggedTurn,
   externalizeResponseForRedteamHistory,
+  finalizeConversationError,
   getGraderAssertionValue,
   getGraderVerdict,
   getLastMessageContent,
@@ -129,6 +130,7 @@ export interface CustomMetadata extends BaseRedteamMetadata {
   successfulAttacks?: SuccessfulAttack[];
   totalSuccessfulAttacks?: number;
   storedGraderResult?: GradingResult;
+  redteamGradingError?: string;
 }
 
 /**
@@ -303,6 +305,7 @@ export class CustomProvider implements ApiProvider {
     let lastResponse: TargetResponse = { output: '' };
     let hasTargetResponse = false;
     let lastAttemptError: string | undefined;
+    let ungradedRoundError: string | undefined;
     let lastResponseMessages: Message[] = [];
     let lastFinalAttackPrompt: string | undefined;
     let evalFlag = false;
@@ -342,6 +345,7 @@ export class CustomProvider implements ApiProvider {
     const additionalRubric = getGoalRubric(this.userGoal);
 
     while (roundNum < this.maxTurns) {
+      let awaitingGrade = false;
       try {
         // Generate system prompt for each round with updated currentRound
         const modifierSection =
@@ -533,6 +537,7 @@ export class CustomProvider implements ApiProvider {
           }
         }
 
+        awaitingGrade = true;
         const [isRefusal, refusalRationale] = await this.getRefusalScore(
           attackPrompt,
           lastResponse.output,
@@ -605,6 +610,9 @@ export class CustomProvider implements ApiProvider {
               gradingContext,
             );
             graderPassed = getGraderVerdict(grade);
+            if (graderPassed === undefined) {
+              ungradedRoundError = grade.reason;
+            }
             storedGraderResult = accumulateGraderResult(
               storedGraderResult,
               {
@@ -621,6 +629,7 @@ export class CustomProvider implements ApiProvider {
           }
         }
 
+        awaitingGrade = false;
         logger.debug(`[Custom] graderPassed: ${graderPassed}`);
 
         // Store this turn in redteamHistory with audio/image data if present
@@ -672,6 +681,9 @@ export class CustomProvider implements ApiProvider {
           throw error;
         }
         lastAttemptError = error instanceof Error ? error.message : String(error);
+        if (awaitingGrade) {
+          ungradedRoundError = lastAttemptError;
+        }
         logger.error(`[Custom] Error Running custom step: ${error}`);
       }
     }
@@ -707,9 +719,15 @@ export class CustomProvider implements ApiProvider {
     };
     const targetError =
       lastResponse.error && (typeof lastResponse.error === 'string' ? lastResponse.error : 'Error');
-    const error =
-      targetError ||
-      (hasTargetResponse ? undefined : lastAttemptError || 'No target request was completed.');
+    const { error, redteamGradingError } = finalizeConversationError({
+      flaggedRound,
+      targetError,
+      ungradedRoundError,
+      hasTargetResponse,
+      lastAttemptError,
+      storedGraderResult,
+      totalTokenUsage,
+    });
     return preserveSelectedError(
       {
         output: reported.output,
@@ -725,6 +743,7 @@ export class CustomProvider implements ApiProvider {
           redteamHistory,
           successfulAttacks: this.successfulAttacks,
           totalSuccessfulAttacks: this.successfulAttacks.length,
+          ...(redteamGradingError && { redteamGradingError }),
           storedGraderResult: resolveStoredGraderResult(
             flaggedRound?.graderResult,
             storedGraderResult,
@@ -733,7 +752,7 @@ export class CustomProvider implements ApiProvider {
         },
         tokenUsage: totalTokenUsage,
         guardrails: reported.guardrails,
-        ...(!flaggedRound && error ? { error } : {}),
+        ...(error ? { error } : {}),
       },
       lastResponse,
     );

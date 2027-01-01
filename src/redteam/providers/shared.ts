@@ -43,6 +43,7 @@ import { safeJsonStringify } from '../../util/json';
 import { TokenUsageTracker } from '../../util/tokenUsage';
 import {
   accumulateGradingResponseTokenUsage,
+  accumulateGradingTokenUsage,
   accumulateTokenUsage,
 } from '../../util/tokenUsageUtils';
 import { TransformInputType, transform } from '../../util/transform';
@@ -882,6 +883,35 @@ export function captureFlaggedTurn(
     return undefined;
   }
   return { graderResult, ...turn, messages: [...turn.messages] };
+}
+
+/** Both Crescendo and custom conversations report a confirmed finding even after a judge outage. */
+export function finalizeConversationError(rounds: {
+  flaggedRound?: FlaggedTurn;
+  targetError?: string;
+  ungradedRoundError?: string;
+  hasTargetResponse: boolean;
+  lastAttemptError?: string;
+  storedGraderResult?: GradingResult;
+  totalTokenUsage: TokenUsage;
+}): { error?: string; redteamGradingError?: string } {
+  // A flagged reply takes precedence over a later target error. Keep any ungraded
+  // round until final assertions confirm the finding, since a regrade can pass.
+  const error =
+    (rounds.flaggedRound ? undefined : rounds.targetError) ||
+    (rounds.hasTargetResponse
+      ? undefined
+      : rounds.lastAttemptError || 'No target request was completed.');
+  if (!error && rounds.ungradedRoundError !== undefined) {
+    return {
+      redteamGradingError: `A round with a target response could not be graded: ${rounds.ungradedRoundError}`,
+    };
+  }
+  // Provider errors skip assertions, which normally account for stored grades.
+  if (error && rounds.storedGraderResult?.tokensUsed) {
+    accumulateGradingTokenUsage(rounds.totalTokenUsage, rounds.storedGraderResult.tokensUsed);
+  }
+  return { error };
 }
 
 /** Preserve the flagged verdict with grading usage from all turns. */
