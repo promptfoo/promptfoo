@@ -1464,11 +1464,50 @@ function occurrenceAssertionKey(
 // and leaves a redundant emitted copy genuine. Identity
 // matching keeps using occurrenceAssertionKey alone; only
 // state that expands children uses this pair.
+// Interned identifiers for assertion-context keys: a large
+// assertion value makes its key string tens of kilobytes, and
+// serializing the pair on every provenance visit multiplied
+// descendant count by assertion payload size. Each distinct
+// key string earns one small identifier; a context object
+// caches its identifier beside the exact key string it was
+// earned under, so a mutated assertion value re-earns it.
+const assertionKeyIds = new Map<string, number>();
+const contextKeyIds = new WeakMap<InheritedAssertionContext, { key: string; id: number }>();
+let nextAssertionKeyId = 1;
+function assertionKeyId(key: string): number {
+  let id = assertionKeyIds.get(key);
+  if (id === undefined) {
+    // Bound retention of key strings (a rendered script body
+    // can be one) in a long-lived process: identifiers stay
+    // monotonic across a clear, so a re-earned key can split
+    // a memo but never collide with a live one.
+    if (assertionKeyIds.size >= 8192) {
+      assertionKeyIds.clear();
+    }
+    id = nextAssertionKeyId++;
+    assertionKeyIds.set(key, id);
+  }
+  return id;
+}
+function contextKeyId(context: InheritedAssertionContext | undefined): number {
+  if (!context) {
+    return 0;
+  }
+  const key = assertionContextKey(context);
+  const cached = contextKeyIds.get(context);
+  if (cached && cached.key === key) {
+    return cached.id;
+  }
+  const id = key === '' ? 0 : assertionKeyId(key);
+  contextKeyIds.set(context, { key, id });
+  return id;
+}
 function occurrenceStateKey(entry: GradingResult, inherited?: InheritedAssertionContext): string {
-  return JSON.stringify([
-    occurrenceAssertionKey(entry, inherited),
-    assertionContextKey(childAssertionContext(entry, inherited)),
-  ]);
+  const ownContext = assertionContext(entry, inherited);
+  const ownId = ownContext
+    ? contextKeyId(ownContext)
+    : assertionKeyId(effectiveAssertionKey(undefined, entry.metadata?.renderedAssertionValue));
+  return `${ownId}:${contextKeyId(childAssertionContext(entry, inherited))}`;
 }
 
 // Metadata for a flattened copy carrying the rendered label of
@@ -9442,7 +9481,7 @@ function nestedCopyEntryIndexes(
       // tree is garbage-collection work with no verdict in it.
       let repeatIndexes: Set<number> | undefined;
       let candidateIndexesInList: Set<number> | undefined;
-      let genuineSurrogates: Set<GradingResult> | undefined;
+      let genuineSurrogates: Map<GradingResult, Set<string>> | undefined;
       const childContext = childAssertionContext(node, inheritedContext);
       // A recognized copy needs its roles recorded wherever the list
       // now sits, including under a fresh wrapper a scorer returned
@@ -9504,7 +9543,7 @@ function nestedCopyEntryIndexes(
           savedCopyIndexes(node.metadata?.componentResultsCopyEntries) === undefined &&
           rootUnskippedCopyLineage.size > 0
         ) {
-          const genuineSurrogateSet = new Set<GradingResult>();
+          const genuineSurrogateSet = new Map<GradingResult, Set<string>>();
           const copyGroups = new Map<
             GradingResult,
             Map<string, { index: number; resolved: GradingResult; lineage: GradingResult }[]>
@@ -9516,7 +9555,13 @@ function nestedCopyEntryIndexes(
             const resolved = resolveIdentity(component);
             if (!flattenedCopyOriginals.has(resolved)) {
               if (!isSavedCopyEntry(resolved, savedCopyOriginals)) {
-                genuineSurrogateSet.add(entryCanonicalSurrogate(resolved));
+                const surrogate = entryCanonicalSurrogate(resolved);
+                let keys = genuineSurrogateSet.get(surrogate);
+                if (!keys) {
+                  keys = new Set();
+                  genuineSurrogateSet.set(surrogate, keys);
+                }
+                keys.add(occurrenceAssertionKey(component, childContext));
               }
               return;
             }
@@ -9532,10 +9577,18 @@ function nestedCopyEntryIndexes(
             byAssertion.set(assertionKey, group);
           });
           for (const [canonical, byAssertion] of copyGroups) {
-            if (!genuineSurrogateSet.has(canonical)) {
+            const genuineKeys = genuineSurrogateSet.get(canonical);
+            if (!genuineKeys) {
               continue;
             }
-            for (const group of byAssertion.values()) {
+            for (const [groupAssertionKey, group] of byAssertion) {
+              // Support must sit under the copy's own effective
+              // assertion: the same child re-wrapped under a
+              // different assertion is a different observation,
+              // not the original this copy stands for.
+              if (!genuineKeys.has(groupAssertionKey)) {
+                continue;
+              }
               const lineages = new Set(group.map((entry) => entry.lineage));
               if (
                 group.length < 2 ||
@@ -9620,19 +9673,37 @@ function nestedCopyEntryIndexes(
             // Keyed once per list: scanning the list for every
             // copy candidate is quadratic on a wide list.
             if (components !== scoringComponents && !genuineSurrogates) {
-              genuineSurrogates = new Set();
+              genuineSurrogates = new Map();
               for (const entry of components) {
                 if (entry && typeof entry === 'object') {
                   const entryResolved = resolveIdentity(entry);
                   if (!flattenedCopyOriginals.has(entryResolved)) {
-                    genuineSurrogates.add(entryCanonicalSurrogate(entryResolved));
+                    const surrogate = entryCanonicalSurrogate(entryResolved);
+                    let keys = genuineSurrogates.get(surrogate);
+                    if (!keys) {
+                      keys = new Set();
+                      genuineSurrogates.set(surrogate, keys);
+                    }
+                    // The supporting original must sit under
+                    // the copy's own effective assertion and
+                    // rendered label: the same unannotated
+                    // child re-wrapped under a different
+                    // assertion is a different observation,
+                    // and treating it as support suppressed
+                    // the nested copy against the root
+                    // occurrence while the serialized return
+                    // counted both.
+                    keys.add(occurrenceAssertionKey(entry, childContext));
                   }
                 }
               }
             }
             const besideOriginal =
               components !== scoringComponents &&
-              (genuineSurrogates?.has(entryCanonicalSurrogate(resolved)) ?? false);
+              (genuineSurrogates
+                ?.get(entryCanonicalSurrogate(resolved))
+                ?.has(occurrenceAssertionKey(component, childContext)) ??
+                false);
             // An earlier claim only reserves the allowance when
             // that occurrence was unsupported: an unskipped root
             // occurrence, or a nested occurrence with no
@@ -9659,7 +9730,10 @@ function nestedCopyEntryIndexes(
               seen.list === scoringComponents &&
               rootCopies?.has(seen.index) === true &&
               components !== scoringComponents &&
-              (genuineSurrogates?.has(entryCanonicalSurrogate(resolved)) ?? false);
+              (genuineSurrogates
+                ?.get(entryCanonicalSurrogate(resolved))
+                ?.has(occurrenceAssertionKey(component, childContext)) ??
+                false);
             // A copy holding a recorded role in its owner's
             // list keeps that role at this owner occurrence
             // even when an earlier owner of the same received

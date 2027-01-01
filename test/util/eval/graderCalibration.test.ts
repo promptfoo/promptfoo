@@ -15379,5 +15379,94 @@ describe('calculateGraderCalibration', () => {
         );
       }
     });
+
+    it('5115094196 requires matching assertion context for sibling copy support', async () => {
+      // A cat group holding an unannotated cat-predicting
+      // child emits a leaf copy. A scorer dropping the group
+      // and returning [copy, dogWrap([copy, child]), bad]
+      // read three at 1 / 3: the child under the dog wrapper
+      // was treated as support for the cat copy, so the
+      // nested copy took the root occurrence allowance and
+      // was suppressed against it, while serializing the
+      // identical return read four at 1 / 2. Support now
+      // requires the copy's own effective assertion.
+      const child = (): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'cat child',
+        metadata: { classification: { cat: 0.8, dog: 0.2 } },
+      });
+      const expectReading = (result: GradingResult, scored: number, accuracy: number): void => {
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary).toBeDefined();
+          expect(summary!.scoredAssertions).toBe(scored);
+          expect(summary!.accuracy).toBeCloseTo(accuracy);
+        }
+      };
+      const run = async (wrapValue: string, serialize: boolean): Promise<GradingResult> => {
+        const leaf = child();
+        const group: GradingResult = {
+          pass: true,
+          score: 1,
+          reason: 'cat group',
+          assertion: { type: 'classifier', value: 'cat' },
+          componentResults: [leaf],
+        };
+        // First aggregation emits the leaf copy beside the
+        // group; the second scorer drops the group.
+        await aggregate([group, classifier('dog')]);
+        return aggregate([group, classifier('dog')], async (_scores, context) => {
+          const copy = context!.componentResults![1];
+          const wrap: GradingResult = {
+            pass: wrapValue === 'cat',
+            score: wrapValue === 'cat' ? 1 : 0,
+            reason: `${wrapValue} wrap`,
+            assertion: { type: 'classifier', value: wrapValue },
+            componentResults: [copy, leaf],
+          };
+          const out = [copy, wrap, classifier('dog')];
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: serialize ? JSON.parse(JSON.stringify(out)) : out,
+          };
+        });
+      };
+      expectReading(await run('dog', false), 4, 1 / 2);
+      expectReading(await run('dog', true), 4, 1 / 2);
+      // Control: the same child under a cat wrapper is the
+      // original beside its copy, so the nested copy skips
+      // and the root occurrence counts.
+      expectReading(await run('cat', false), 3, 2 / 3);
+      expectReading(await run('cat', true), 3, 2 / 3);
+    });
+
+    it('5115094199 interns occurrence-state keys across inherited descendants', async () => {
+      // Two thousand unannotated descendants inheriting a
+      // 20,000-character javascript assertion serialized the
+      // complete assertion-key pair on every provenance
+      // visit: roughly 0.8 seconds for a 200 KB result.
+      // Interned identifiers keep the state key small; the
+      // reading is unchanged.
+      const leaves = Array.from({ length: 2000 }, () => ({
+        pass: true,
+        score: 1,
+        reason: 'leaf',
+      }));
+      const outer: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'outer',
+        assertion: { type: 'javascript', value: 'x'.repeat(20000) },
+        componentResults: [{ pass: true, score: 1, reason: 'inner', componentResults: leaves }],
+      };
+      const started = performance.now();
+      const result = await aggregate([outer]);
+      const elapsed = performance.now() - started;
+      expect(result.componentResults).toHaveLength(2);
+      expect(elapsed).toBeLessThan(400);
+    });
   });
 });
