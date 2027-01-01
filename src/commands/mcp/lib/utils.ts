@@ -59,6 +59,14 @@ export function withTimeout<T>(
   });
 }
 
+// Measure the textual representation without changing the response returned to MCP clients.
+export function providerOutputText(output: unknown): string {
+  if (output === null || output === undefined) {
+    return '';
+  }
+  return typeof output === 'string' ? output : (JSON.stringify(output) ?? '');
+}
+
 /**
  * Truncate text to specified length with ellipsis.
  * The returned string is guaranteed to be at most maxLength characters.

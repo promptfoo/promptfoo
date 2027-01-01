@@ -1,7 +1,7 @@
 import dedent from 'dedent';
 import { z } from 'zod';
 import { loadApiProvider, loadApiProviders } from '../../../providers/index';
-import { createToolResponse, withTimeout } from '../lib/utils';
+import { createToolResponse, providerOutputText, withTimeout } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 /**
@@ -95,8 +95,8 @@ export function registerTestProviderTool(server: McpServer) {
           const endTime = Date.now();
           const responseTime = endTime - startTime;
 
-          // Evaluate response quality (skip correctness check for custom prompts)
-          const responseQuality = evaluateResponseQuality(response.output, isCustomPrompt);
+          const outputText = providerOutputText(response.output);
+          const responseQuality = evaluateResponseQuality(outputText, isCustomPrompt);
 
           return createToolResponse('test_provider', true, {
             providerId: typeof apiProvider.id === 'function' ? apiProvider.id() : apiProvider.id,
@@ -112,7 +112,7 @@ export function registerTestProviderTool(server: McpServer) {
               model: (response as any).model || 'unknown',
               responseQuality,
               promptLength: defaultPrompt.length,
-              responseLength: response.output?.length || 0,
+              responseLength: outputText.length,
               isCustomPrompt,
             },
           });

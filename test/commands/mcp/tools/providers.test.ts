@@ -38,10 +38,76 @@ describe('testing and comparing providers over MCP', () => {
   });
 
   it('reports an error returned by the provider during a connection test', async () => {
-    vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ error: 'model offline' });
+    vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({
+      error: 'model offline',
+      output: 'partial',
+    });
     expect(await session.error('test_provider', { provider: 'echo', testPrompt })).toContain(
       'Provider test failed: model offline',
     );
+  });
+
+  it('measures a successful response without output as zero characters', async () => {
+    vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({}).mockResolvedValueOnce({});
+    const result = await session.call('test_provider', { provider: 'echo', testPrompt });
+    expect(result).toMatchObject({
+      success: true,
+      metadata: { responseLength: 0, responseQuality: 'no_response' },
+    });
+    expect(result).not.toHaveProperty('response');
+
+    const comparison = await session.call(tool, { providers: ['echo', 'echo'], testPrompt });
+    expect(comparison.summary.successfulResponses).toBe(2);
+    expect(comparison.analysis.rankings.responseDetail).toMatchObject([
+      { responseLength: testPrompt.length },
+      { responseLength: 0 },
+    ]);
+  });
+
+  it.each([
+    { output: { answer: 'Paris', length: 1 }, text: '{"answer":"Paris","length":1}' },
+    { output: ['Paris', 'Lyon'], text: '["Paris","Lyon"]' },
+    { output: [], text: '[]' },
+    { output: false, text: 'false' },
+    { output: 0, text: '0' },
+    { output: 'Paris', text: 'Paris' },
+    { output: null, text: '' },
+  ])('preserves $output when testing a provider', async ({ output, text }) => {
+    vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ output });
+
+    const result = await session.call('test_provider', { provider: 'echo', testPrompt });
+
+    expect(result).toMatchObject({
+      response: output,
+      metadata: { responseLength: text.length, responseQuality: text ? 'poor' : 'no_response' },
+    });
+  });
+
+  it('ranks structured and text responses by the length of their text', async () => {
+    const object = new EchoProvider({ id: 'object' });
+    const list = new EchoProvider({ id: 'list' });
+    const answer = { answer: 'Paris', length: 1 };
+    const cities = ['Paris', 'Lyon'];
+    vi.spyOn(object, 'callApi').mockResolvedValueOnce({ output: answer });
+    vi.spyOn(list, 'callApi').mockResolvedValueOnce({ output: cities });
+    vi.spyOn(providerLoader, 'loadApiProviders').mockResolvedValueOnce([
+      new EchoProvider(),
+      list,
+      object,
+    ]);
+
+    const result = await session.call(tool, { providers: ['echo', 'list', 'object'], testPrompt });
+
+    expect(result.comparison).toMatchObject([
+      { response: testPrompt },
+      { response: cities },
+      { response: answer },
+    ]);
+    expect(result.analysis.rankings.responseDetail).toEqual([
+      { rank: 1, providerId: 'object', responseLength: JSON.stringify(answer).length },
+      { rank: 2, providerId: 'list', responseLength: JSON.stringify(cities).length },
+      { rank: 3, providerId: 'echo', responseLength: testPrompt.length },
+    ]);
   });
 
   it('keeps a returned provider error out of comparison rankings', async () => {
