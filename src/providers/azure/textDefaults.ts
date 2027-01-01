@@ -9,6 +9,7 @@ import type { AzureProviderOptions } from './types';
 // of text models listed by Microsoft. Availability also depends on the resource region.
 // https://learn.microsoft.com/azure/foundry/openai/how-to/responses#supported-models
 const textModelsByVersion = {
+  '2026-12-11': ['gpt-6.3-astra'],
   '2026-11-17': ['gpt-6.2-astra', 'gpt-6.2-sol'],
   '2026-10-26': ['gpt-6.1-terra'],
   '2026-10-07': ['gpt-chat-latest'],

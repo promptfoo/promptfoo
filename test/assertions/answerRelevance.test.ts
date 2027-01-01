@@ -205,6 +205,32 @@ it.each([
 });
 
 it.each([
+  { input: [], question: [], total: 17 },
+  { input: [1, 0], question: [NaN, 0], total: 19 },
+  { input: [1, 0], question: [1], total: 19 },
+  { input: [1e200], question: [1e200], total: 19 },
+])(
+  'rejects invalid embeddings $input and $question without inverting errors',
+  async ({ input, question, total }) => {
+    const provider = createMockProvider({
+      response: { output: 'Generated question', tokenUsage: textUsage },
+      callEmbeddingApi: async (text) => ({
+        embedding: text === query ? input : question,
+        tokenUsage: embeddingUsage,
+      }),
+    });
+    const failure = {
+      pass: false,
+      score: 0,
+      metadata: { graderError: true },
+      tokensUsed: { total },
+    };
+    expect(await grade(provider, 0)).toMatchObject(failure);
+    expect(await grade(provider, undefined, true)).toMatchObject(failure);
+  },
+);
+
+it.each([
   { prompt: undefined, output: answer, message: 'must have a prompt' },
   { prompt: query, output: { answer }, message: 'must evaluate a string output' },
 ])('$message', async ({ prompt, output, message }) => {

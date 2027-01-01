@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import {
+  type BoundaryViolationKind,
   buildArchitectureReport,
   compareEdgesToBaseline,
   computeCrossLayerEdges,
@@ -53,66 +54,51 @@ if (reportMode) {
 }
 const violations = findViolations(repoRoot, config, sourceScan);
 
-const facadeViolations = violations.filter((v) => v.kind === 'facade');
-const leafViolations = violations.filter((v) => v.kind === 'leaf');
-const leafExternalViolations = violations.filter((v) => v.kind === 'leaf-external');
-const layerViolations = violations.filter((v) => v.kind === 'layer');
-const pathViolations = violations.filter((v) => v.kind === 'path');
 const unclassifiedFiles = findUnclassifiedFiles(repoRoot, config, sourceScan.sourceFiles);
 
-if (facadeViolations.length > 0) {
-  console.error('Architecture boundary violations found:');
-  for (const violation of facadeViolations) {
-    console.error(
-      `- ${violation.importer} (${violation.importerLayer}) imports public facade via "${violation.specifier}"`,
-    );
+function reportViolations(kind: BoundaryViolationKind, title: string, guidance: string) {
+  const matches = violations.filter((violation) => violation.kind === kind);
+  if (!matches.length) {
+    return;
   }
-  console.error(
-    '\nInternal modules must import a narrower internal surface instead of src/index.ts.',
-  );
+  console.error(`${title} violations found:`);
+  for (const { importer, importerLayer, imported, importedLayer, specifier } of matches) {
+    const prefix = `- ${importer} (${importerLayer}) imports`;
+    if (kind === 'leaf-external') {
+      console.error(`${prefix} external "${specifier}"`);
+    } else {
+      const target = kind === 'facade' ? 'public facade' : `${imported} (${importedLayer})`;
+      console.error(`${prefix} ${target} via "${specifier}"`);
+    }
+  }
+  console.error(`\n${guidance}`);
 }
 
-if (leafViolations.length > 0) {
-  console.error('Leaf-layer boundary violations found:');
-  for (const violation of leafViolations) {
-    console.error(
-      `- ${violation.importer} (${violation.importerLayer}) imports ${violation.imported} (${violation.importedLayer}) via "${violation.specifier}"`,
-    );
-  }
-  console.error('\nLeaf layers must not import other product layers.');
-}
-
-if (leafExternalViolations.length > 0) {
-  console.error('Leaf-layer external dependency violations found:');
-  for (const violation of leafExternalViolations) {
-    console.error(
-      `- ${violation.importer} (${violation.importerLayer}) imports external "${violation.specifier}"`,
-    );
-  }
-  console.error(
-    '\nLeaf layers may import only their allowlisted external packages (allowedExternal).',
-  );
-}
-
-if (layerViolations.length > 0) {
-  console.error('Layer dependency violations found:');
-  for (const violation of layerViolations) {
-    console.error(
-      `- ${violation.importer} (${violation.importerLayer}) imports ${violation.imported} (${violation.importedLayer}) via "${violation.specifier}"`,
-    );
-  }
-  console.error('\nLayers may import only their explicitly allowed dependencies.');
-}
-
-if (pathViolations.length > 0) {
-  console.error('Restricted layer import violations found:');
-  for (const violation of pathViolations) {
-    console.error(
-      `- ${violation.importer} (${violation.importerLayer}) imports ${violation.imported} (${violation.importedLayer}) via "${violation.specifier}"`,
-    );
-  }
-  console.error('\nRestricted layers may import only their explicitly allowed internal paths.');
-}
+reportViolations(
+  'facade',
+  'Architecture boundary',
+  'Internal modules must import a narrower internal surface instead of src/index.ts.',
+);
+reportViolations(
+  'leaf',
+  'Leaf-layer boundary',
+  'Leaf layers must not import other product layers.',
+);
+reportViolations(
+  'leaf-external',
+  'Leaf-layer external dependency',
+  'Leaf layers may import only their allowlisted external packages (allowedExternal).',
+);
+reportViolations(
+  'layer',
+  'Layer dependency',
+  'Layers may import only their explicitly allowed dependencies.',
+);
+reportViolations(
+  'path',
+  'Restricted layer import',
+  'Restricted layers may import only their explicitly allowed internal paths.',
+);
 
 if (unclassifiedFiles.length > 0) {
   console.error('Unclassified source files found:');

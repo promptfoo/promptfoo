@@ -7,7 +7,7 @@ npx promptfoo@latest init --example compare-gpt-model-tiers-mmlu-pro
 cd compare-gpt-model-tiers-mmlu-pro
 ```
 
-This example demonstrates how to benchmark full, mini, and nano OpenAI GPT model tiers using MMLU-Pro, a more challenging successor to MMLU with up to 10 answer options per question.
+This example demonstrates how to benchmark GPT-6.2 Sol, GPT-6.1 Terra, and GPT-6 Luna using MMLU-Pro, a more challenging successor to MMLU with up to 10 answer options per question.
 
 ## Prerequisites
 
@@ -64,11 +64,11 @@ The configuration in `promptfooconfig.yaml` includes:
 
 1. **Prompt Template**: Renders all available MMLU-Pro options dynamically and asks for a final answer in a fixed format
 2. **Quality Checks**:
-   - 60-second timeout per question
+   - 60-second latency assertion per question
    - Required final answer format (`Therefore, the answer is X`)
    - Deterministic JavaScript scoring that compares the parsed final letter against `answer`
 3. **Model Configuration**:
-   - 1200 max completion tokens for concise reasoning plus the final answer
+   - Low reasoning effort and a 1,200-token output limit per model, including reasoning tokens
 
 ## Customizing
 
@@ -92,8 +92,9 @@ You can modify the test by editing `promptfooconfig.yaml`:
 
    ```yaml
    providers:
-     - id: openai:gpt-5.4
+     - id: openai:gpt-6.2-sol
        config:
+         reasoning_effort: low
          max_output_tokens: 1500
    ```
 

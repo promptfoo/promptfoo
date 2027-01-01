@@ -85,6 +85,19 @@ it('retains plain and structured messages with a custom logger, including after 
   });
 });
 
+it('removes credentials from OpenTelemetry URL fields in structured log contexts', () => {
+  logging.default.info('request', {
+    'url.full': 'https://example.org/path?token=secret-marker&region=us',
+    'url.query': 'token=secret-marker&region=us',
+    'http.target': '/path?token=secret-marker',
+  });
+  expect(readRecord()).toMatchObject({
+    'url.full': 'https://example.org/path?token=%5BREDACTED%5D&region=us',
+    'url.query': 'token=%5BREDACTED%5D&region=us',
+    'http.target': '/path?token=%5BREDACTED%5D',
+  });
+});
+
 it('redacts short credentials in gateway URLs and form bodies delivered to the transport', async () => {
   const keys = [
     'API_KEY',

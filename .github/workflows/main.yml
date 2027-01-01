@@ -20,9 +20,9 @@ concurrency:
 env:
   VITE_TELEMETRY_DISABLED: 1
   NPM_CONFIG_AUDIT: 'false'
-  # Keep required check names stable. Packed builds exercise each supported
-  # major's minimum while unit tests also cover the latest Node 24 and 26.
-  NODE_FLOORS: '{"22.22":"22.22.2","24.x":"24.15.0","26.x":"26.0.0"}'
+  # Keep required check names stable. Packed builds use the CI minimum
+  # for each major. Unit tests also cover the latest Node 24 and 26.
+  NODE_FLOORS: '{"22.22":"22.22.2","24.x":"24.15.0","26.x":"26.15.1"}'
 jobs:
   ci-config:
     name: CI Config
@@ -87,17 +87,18 @@ jobs:
     steps:
       - &checkout-two-commits
         name: Checkout repo
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Explicit dispatch bases may be older than the shallow checkout's parents.
           fetch-depth: ${{ inputs.coverage_base != '' && '0' || '2' }}
           persist-credentials: false
 
       - name: Use Node ${{ matrix.node }}
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: &test-node-version ${{ matrix.node == '22.22' && fromJSON(env.NODE_FLOORS)[matrix.node] || matrix.node }}
-          check-latest: ${{ matrix.node == '24.x' }}
+          # Exclude older cached versions while testing the latest Node 24 and 26.
+          node-version: &test-node-version ${{ matrix.node == '22.22' && fromJSON(env.NODE_FLOORS)[matrix.node] || format('^{0}', fromJSON(env.NODE_FLOORS)[matrix.node]) }}
+          check-latest: ${{ matrix.node != '22.22' }}
           # Windows already caches node_modules below; compressing npm's download cache
           # again can stall post-job cleanup long after the tests finish.
           cache: ${{ runner.os != 'Windows' && 'npm' || '' }}
@@ -111,7 +112,7 @@ jobs:
 
       - &use-ruby
         name: Use Ruby
-        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+        uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: '4.0.9'
 
@@ -119,7 +120,7 @@ jobs:
       # Include copied local dependency bytes as well as platform and locked registry inputs.
       - name: Cache node_modules
         id: cache-node-modules
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: node_modules
           key: node-modules-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('package-lock.json', 'vendor/rimraf-compat/**') }}
@@ -141,16 +142,16 @@ jobs:
           ${{ matrix.node == '26.x' && 'npm rebuild better-sqlite3' || '' }}
 
       - name: Test
-        run: npm run test${{ matrix.shard && format(' -- --shard={0}/3', matrix.shard) || '' }}${{ runner.os == 'Linux' && matrix.node == '22.22' && !matrix.shard && ' -- --coverage' || '' }}${{ startsWith(matrix.os, 'windows-') && ' --exclude=test/release-artifact.test.ts --exclude=test/examples/integrationCrewai.test.ts --exclude=test/examples/integrationInspectOsworldProvider.test.ts --exclude=test/python/python-subprocess-cancellation.test.ts --exclude=test/python/worker.lifecycle.test.ts' || '' }}
+        run: npm run test${{ matrix.shard && format(' -- --shard={0}/3', matrix.shard) || '' }}${{ runner.os == 'Linux' && matrix.node == '22.22' && !matrix.shard && ' -- --coverage' || '' }}${{ startsWith(matrix.os, 'windows-') && ' --exclude=test/evaluator/explicitRuntime.test.ts --exclude=test/release-artifact.test.ts --exclude=test/examples/integrationCrewai.test.ts --exclude=test/examples/integrationInspectOsworldProvider.test.ts --exclude=test/python/python-subprocess-cancellation.test.ts --exclude=test/python/worker.lifecycle.test.ts --exclude=test/scripts/migrationDiagnostics.test.ts' || '' }}
         # Preserve npm's -- separator on Windows so Vitest receives shards and exclusions.
         shell: bash
 
       - name: Test process fixtures without parallel workers
         shell: bash
-        # Cold npm and Python processes can miss deadlines when competing
+        # Cold Node, npm, Python, and PowerShell processes can miss deadlines when competing
         # with test forks. Run these unchanged suites once per Windows Node version.
         if: startsWith(matrix.os, 'windows-') && matrix.shard == 1
-        run: npm run test -- test/release-artifact.test.ts test/examples/integrationCrewai.test.ts test/examples/integrationInspectOsworldProvider.test.ts test/python/python-subprocess-cancellation.test.ts test/python/worker.lifecycle.test.ts --maxWorkers=1
+        run: npm run test -- test/evaluator/explicitRuntime.test.ts test/release-artifact.test.ts test/examples/integrationCrewai.test.ts test/examples/integrationInspectOsworldProvider.test.ts test/python/python-subprocess-cancellation.test.ts test/python/worker.lifecycle.test.ts test/scripts/migrationDiagnostics.test.ts --maxWorkers=1
 
       - name: Test real filesystem MCP integration
         shell: bash
@@ -201,13 +202,13 @@ jobs:
     steps:
       - &checkout-repo-read-only
         name: Checkout repo
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: &no-persisted-credentials
           persist-credentials: false
 
       - &use-build-node
         name: Use Node ${{ matrix.node }}
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ fromJSON(env.NODE_FLOORS)[matrix.node] || matrix.node }}
           cache: 'npm'
@@ -293,7 +294,7 @@ jobs:
           persist-credentials: false
 
       - name: Use Node ${{ matrix.node }}
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: *test-node-version
 
@@ -361,7 +362,7 @@ jobs:
       - *use-ruby
 
       - name: Use Go for installed wrapper acceptance
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/golang/go.mod
 
@@ -418,9 +419,9 @@ jobs:
     steps:
       - *require-package-build
       - &checkout-source-read-only
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: *no-persisted-credentials
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: &min-node-version ${{ fromJSON(env.NODE_FLOORS)['22.22'] }}
       - *use-npm-11
@@ -450,7 +451,7 @@ jobs:
 
       - &use-node
         name: Use Node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
@@ -519,15 +520,25 @@ jobs:
       contents: read
     steps:
       - name: Install shfmt 3.12.0
+        timeout-minutes: 3
         run: |
-          curl --fail --location --retry 3 --connect-timeout 15 --max-time 60 \
-            --header 'Accept: application/octet-stream' \
-            https://api.github.com/repos/mvdan/sh/releases/assets/270490140 \
-            --output "$RUNNER_TEMP/shfmt"
+          # Either public endpoint for the pinned asset can fail on its own: the download
+          # host with a 5xx, the unauthenticated API with a 403. Try both; the checksum
+          # decides whether the result is usable.
+          for url in \
+            https://github.com/mvdan/sh/releases/download/v3.12.0/shfmt_v3.12.0_linux_amd64 \
+            https://api.github.com/repos/mvdan/sh/releases/assets/270490140; do
+            if curl --fail --location --retry 3 --retry-max-time 30 \
+              --connect-timeout 15 --max-time 60 \
+              --header 'Accept: application/octet-stream' \
+              --output "$RUNNER_TEMP/shfmt" "$url"; then
+              break
+            fi
+          done
           printf '%s  %s\n' 'd9fbb2a9c33d13f47e7618cf362a914d029d02a6df124064fff04fd688a745ea' "$RUNNER_TEMP/shfmt" | sha256sum --check
           chmod +x "$RUNNER_TEMP/shfmt"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -599,7 +610,7 @@ jobs:
 
       # setup-python has no CPython 3.9 build for Ubuntu 26.04. uv can install it independently of the runner image.
       - name: Use Python ${{ matrix.python-version }}
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.8'
           python-version: ${{ matrix.python-version }}
@@ -667,7 +678,7 @@ jobs:
       actions: read
     steps:
       - *checkout-source-read-only
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           package-manager-cache: false
@@ -857,7 +868,7 @@ jobs:
       id-token: write
     steps:
       # Codecov needs Git metadata. Keep project code and tools out of the OIDC job.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: /README.md
@@ -866,7 +877,7 @@ jobs:
         with:
           name: coverage-${{ matrix.report }}
           path: ${{ runner.temp }}/coverage
-      - uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: ${{ runner.temp }}/coverage/coverage-final.json
           disable_search: true
@@ -911,7 +922,7 @@ jobs:
       # Keep real unsupported and minimum-supported runtimes available while
       # installing dependencies, building, and running Vitest on the repo Node.
       - name: Set up unsupported Node 20
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '20.20.0'
 
@@ -919,7 +930,7 @@ jobs:
         run: echo "PROMPTFOO_NODE20_BIN=$(node -p process.execPath)" >> "$GITHUB_ENV"
 
       - name: Set up minimum supported Node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: *min-node-version
 
@@ -1120,7 +1131,7 @@ jobs:
       - *checkout-repo-read-only
 
       - name: Use Ruby ${{ matrix.ruby-version }}
-        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+        uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: ${{ matrix.ruby-version }}
 
@@ -1164,7 +1175,7 @@ jobs:
       - *checkout-repo-read-only
 
       - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/golang/go.mod
           check-latest: true

@@ -330,6 +330,8 @@ export type EvaluateOptions = z.infer<typeof EvaluateOptionsSchema> & {
 export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
   /** @internal Limit on top-level tests after range filtering. */
   filterFirstN?: number;
+  /** @internal Test description pattern applied before the range and limit. */
+  filterPattern?: string;
   /** @internal Normalized value of --filter-providers or --filter-targets. */
   providerFilter?: string;
   /** @internal Older evaluations selected providers by result ID or label only. */
