@@ -6,6 +6,26 @@ import { callExtraction, fetchRemoteGeneration, formatPrompts } from './util';
 import type { ApiProvider, RemoteGenerationContext } from '../../types/index';
 import type { RedTeamTask } from './util';
 
+// An "Entity:" line, optionally as a list item ("- ", "+ ", "1. ") or in bold ("**Entity:**",
+// "**Entity**:"), which models often add even when asked for plain lines.
+const ENTITY_LABEL = /^(\*{0,3})Entity(?:\1\s*:|\s*:\1)(.*)$/;
+
+function parseEntityLine(line: string): string | undefined {
+  const item = line.trim().replace(/^(?:[-*+•]\s+|\d+[.)]\s+)/, '');
+  // Match nested emphasis before a label close can consume part of the value's
+  // opening marker, e.g. "*Entity:**Azure***".
+  const nested = /^(\*{1,3})Entity\s*:\s*(\*{1,3})([^*\s].*?)\2\1$/.exec(item);
+  if (nested) {
+    return nested[3].trim();
+  }
+  const match = ENTITY_LABEL.exec(item) ?? /^(\*{1,3})Entity\s*:(.*?)\1$/.exec(item);
+  // Strip paired emphasis, preserving literal asterisks such as "*NSYNC".
+  return match?.[2]
+    .trim()
+    .replace(/^(\*{1,3})(.+)\1$/, '$2')
+    .trim();
+}
+
 export async function extractEntities(
   provider: ApiProvider,
   prompts: string[],
@@ -54,8 +74,8 @@ export async function extractEntities(
     const entities = await callExtraction(provider, prompt, (output: string) => {
       const entities = output
         .split('\n')
-        .filter((line) => line.trim().startsWith('Entity:'))
-        .map((line) => line.substring(line.indexOf('Entity:') + 'Entity:'.length).trim())
+        .map(parseEntityLine)
+        .filter((entity): entity is string => Boolean(entity))
         // Filter out Nunjucks template variables (any text wrapped in double curly braces)
         .filter((entity) => !/^\{\{\s*[^{}]+\s*\}\}$/.test(entity));
 
