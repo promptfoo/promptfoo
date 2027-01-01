@@ -37,16 +37,6 @@ interface LlamaCompletionOptions {
   logit_bias?: Record<string, number> | [string | number, number | false][];
 }
 
-function isCompletion(data: unknown): data is LlamaCompletionResponse {
-  return (
-    typeof data === 'object' &&
-    data !== null &&
-    'content' in data &&
-    typeof data.content === 'string' &&
-    (!('error' in data) || data.error == null)
-  );
-}
-
 export class LlamaProvider implements ApiProvider {
   modelName: string;
   config?: LlamaCompletionOptions;
@@ -164,4 +154,14 @@ export class LlamaProvider implements ApiProvider {
       latencyMs,
     };
   }
+}
+
+function isCompletion(data: unknown): data is LlamaCompletionResponse {
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    'content' in data &&
+    typeof data.content === 'string' &&
+    (!('error' in data) || data.error == null)
+  );
 }
