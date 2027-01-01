@@ -1174,8 +1174,11 @@ it('uses the configured matrix when replaying an expanded scenario row', async (
     prompts: ['{{input}}|{{count}}'],
     scenarios: [{ config: [{}], tests: [{ vars: { input: ['a', 'b'] }, options }] }],
   });
-  const rows = await run(await resolve({ config: [config], filterFailing }, {}));
+  const filtered = await resolve({ config: [config], filterFailing }, {});
+  const rows = await run(filtered);
   expect(rows.map((row) => row.response?.output)).toEqual(['a|2']);
+  const restored = await run(await resolve({}, JSON.parse(JSON.stringify(filtered.config))));
+  expect(restored.map((row) => row.response?.output)).toContain('a|2');
 });
 
 it('isolates an empty runtime scenario list from its authored and saved configs', async () => {

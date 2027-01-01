@@ -166,6 +166,41 @@ it.each([false, true])(
   },
 );
 
+it('selects generated alternatives and globs from the fresh transform on replay', async () => {
+  const document = 'file://' + path.join(dir, 'selected-report.txt');
+  const pattern = 'file://' + path.join(dir, 'selected-*.txt');
+  writeFileSync(path.join(dir, 'selected-report.txt'), 'selected body');
+  writeFileSync(path.join(dir, 'selected-other.txt'), 'other body');
+  const options = {
+    transformVars: `({suffix: ['x', 'y'], document: ${JSON.stringify(pattern)}})`,
+  };
+  const suite = {
+    providers: [echo],
+    prompts: [toPrompt('{{input}}|{{suffix}}|{{document}}')],
+    tests: [{ vars: { input: ['a', 'b'] }, options }],
+  };
+  const failing = path.join(dir, 'generated.json');
+  const results = ['x', 'y'].map((suffix) => {
+    const vars = { input: 'a', suffix, document };
+    return { success: false, vars, testCase: { vars, options } };
+  });
+  writeFileSync(failing, JSON.stringify({ results: { version: 2, results } }));
+  const tests = await filterTests(suite, { failing });
+  const record = await evaluateSuite({ ...suite, tests });
+  const output = await record.toEvaluateSummary();
+  expect(output.results.map((row) => row.response?.output)).toEqual([
+    'a|x|selected body',
+    'a|y|selected body',
+  ]);
+  const tampered = results[0];
+  tampered.vars.document = input;
+  writeFileSync(failing, JSON.stringify({ results: { version: 2, results: [tampered] } }));
+  const invalid = await filterTests(suite, { failing });
+  await expect(evaluateSuite({ ...suite, tests: invalid })).rejects.toThrow(
+    'The saved transform choice no longer matches',
+  );
+});
+
 it('keeps nested conversation values opaque when transformed to paths', async () => {
   const record = await evaluateSuite({
     providers: [echo],
@@ -553,6 +588,9 @@ it('allows unused remote grading columns only for prompts that did not access va
   writeFileSync(file, "module.exports = () => '{{query}}'");
   const [prompt] = await processJsFile(file, {}, undefined);
   expect(await render(async () => '{{query}}')).toBe('question');
+  expect(await render(async () => 'Answer {{query}} as {"answer":"..."}')).toBe(
+    'Answer question as {"answer":"..."}',
+  );
   expect(await render(prompt.function!)).toBe('question');
   const payload = '{{env.OPENAI_API_KEY}} {% if true %}{{constructor.constructor()}}{% endif %}';
   expect(await render(prompt.function!, payload)).toBe(payload);

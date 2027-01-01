@@ -62,7 +62,7 @@ import {
   readTestConfigs,
   readTests,
 } from '../testCaseReader';
-import { copyTransformChoices } from '../transform';
+import { copyTransformChoices, transformChoiceInputs } from '../transform';
 import {
   type PromptReferenceSource,
   validateTestPromptReferences,
@@ -1197,9 +1197,12 @@ async function resolveLoadedConfig(
         },
       );
       invariant(filteredTests, 'filteredTests are undefined');
+      // Save each configured source once, as for top-level tests. An atomic
+      // choice alone cannot reconstruct the inputs to its transform on reload.
+      const sources = filteredTests.map((test) => transformChoiceInputs.get(test)?.source ?? test);
       config.scenarios[scenarioIndex] = clone({
         ...scenario,
-        tests: filteredTests.map((test) =>
+        tests: [...new Set(sources)].map((test) =>
           isApiProvider(test.provider) ? { ...test, provider: undefined } : test,
         ),
       });

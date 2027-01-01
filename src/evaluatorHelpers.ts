@@ -559,6 +559,9 @@ function renderProtectedPrompt(
       return value;
     }
     return value.replace(/\{\{\s*(\w+)\s*\}\}|[{}\\]/g, (token, key) => {
+      if (fixed && key === undefined) {
+        return token;
+      }
       const field = fields.get(key);
       if (
         !(fixed ? fields : remaining).has(key) ||

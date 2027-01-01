@@ -90,7 +90,14 @@ export function getTestCaseDeduplicationKey(testCase: TestCase): string {
   // The same selected value can produce different outputs before expansion.
   const matrix = transformChoiceInputs.get(testCase);
   const transform = matrix && testCase.options?.transformVars;
-  return JSON.stringify({ vars: filteredVars, strategyId, matrix, transform });
+  return JSON.stringify({
+    vars: filteredVars,
+    strategyId,
+    matrix: matrix?.vars,
+    imported: matrix?.imported,
+    generated: matrix?.generated,
+    transform,
+  });
 }
 
 /**

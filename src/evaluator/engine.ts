@@ -1255,7 +1255,32 @@ async function applyInputTransform(
       setLoadedKeys(testCase, [...names]);
     }
   }
+  if (matrix) {
+    selectGeneratedChoices(testCase, vars, matrix.generated);
+  }
   testCase.vars = vars;
+}
+
+// Only the current transform may supply a value. The saved row can select
+// one of its freshly expanded alternatives, but cannot introduce a new source.
+function selectGeneratedChoices(testCase: AtomicTestCase, vars: Vars, selections: Vars) {
+  const literal = literalKeys(testCase);
+  const loaded = loadedKeys(testCase);
+  for (const [name, value] of Object.entries(vars)) {
+    if (Object.hasOwn(testCase.vars ?? {}, name)) {
+      continue;
+    }
+    const choices = expandVariables({ [name]: value }, literal, loaded);
+    if (choices.length === 1 && choices[0].vars[name] === value) {
+      continue;
+    }
+    const selected = choices.find((row) => isDeepStrictEqual(row.vars[name], selections[name]));
+    invariant(
+      selected,
+      'The saved transform choice no longer matches the configured alternatives.',
+    );
+    vars[name] = selected.vars[name];
+  }
 }
 
 function hasConfigRef(value: unknown, seen = new WeakSet<object>()): boolean {

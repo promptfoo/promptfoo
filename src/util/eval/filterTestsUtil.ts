@@ -119,6 +119,12 @@ function matchConfiguredSource(
           const original = mergeDefaultVars(test, defaults).vars ?? {};
           const names = Object.keys(choices);
           transformChoiceInputs.set(row, {
+            source: test,
+            generated: Object.fromEntries(
+              Object.entries(saved).filter(
+                ([name]) => !Object.prototype.hasOwnProperty.call(original, name),
+              ),
+            ),
             // A hook can mutate a default list shared with the selected row.
             vars: cloneVariableInput(
               Object.fromEntries(names.map((name) => [name, original[name]])),
