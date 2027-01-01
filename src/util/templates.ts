@@ -525,9 +525,13 @@ export function extractVariablesFromTemplate(template: string): string[] {
   let commentSearchStart = 0;
   while (true) {
     const commentStart = template.indexOf('{#', commentSearchStart);
-    if (commentStart === -1) break;
+    if (commentStart === -1) {
+      break;
+    }
     const commentEnd = template.indexOf('#}', commentStart + 2);
-    if (commentEnd === -1) break;
+    if (commentEnd === -1) {
+      break;
+    }
     commentRegions.push({ start: commentStart, end: commentEnd + 2 });
     commentSearchStart = commentEnd + 2;
   }
@@ -540,8 +544,10 @@ export function extractVariablesFromTemplate(template: string): string[] {
 
   while (true) {
     // Match {%for %}, {% for %}, {%  for %} etc. by finding {% and then "for"
-    const tagStart = template.indexOf("{%", searchStart);
-    if (tagStart === -1) break;
+    const tagStart = template.indexOf('{%', searchStart);
+    if (tagStart === -1) {
+      break;
+    }
 
     // Skip tags inside {# #} comment regions. commentRegions are sorted by start
     // position, so a monotonic cursor advances through them without rescanning
@@ -559,37 +565,47 @@ export function extractVariablesFromTemplate(template: string): string[] {
     }
 
     // Find "for" after the opening tag
-    const forIdx = template.indexOf("for", tagStart + 2);
-    if (forIdx === -1) { searchStart = tagStart + 1; continue; }
+    const forIdx = template.indexOf('for', tagStart + 2);
+    if (forIdx === -1) {
+      searchStart = tagStart + 1;
+      continue;
+    }
     // Require that "for" is the tag's opening keyword: characters between {% and for
     // must be only whitespace (optionally starting with a whitespace-control dash)
     const between = template.substring(tagStart + 2, forIdx);
-    if (!/^-?\s*$/.test(between)) { searchStart = tagStart + 1; continue; }
+    if (!/^-?\s*$/.test(between)) {
+      searchStart = tagStart + 1;
+      continue;
+    }
 
     // Expect "in" after "for"
-    const inIdx = template.indexOf(" in ", forIdx + 3);
-    if (inIdx === -1) { searchStart = forIdx + 1; continue; }
+    const inIdx = template.indexOf(' in ', forIdx + 3);
+    if (inIdx === -1) {
+      searchStart = forIdx + 1;
+      continue;
+    }
 
     // Extract loop variable names between "for" and "in"
     const varsBeforeIn = template.substring(forIdx + 3, inIdx).trim();
     const loopVars = new Set<string>();
     if (varsBeforeIn) {
-      const parts = varsBeforeIn.split(",");
+      const parts = varsBeforeIn.split(',');
       for (const p of parts) {
         const t = p.trim();
-        if (t) loopVars.add(t);
+        if (t) {
+          loopVars.add(t);
+        }
       }
     }
 
     // Extract iterable after "in" until "%}", ignoring an optional whitespace-control dash
     const afterIn = inIdx + 4;
-    const endIdx = template.indexOf("%}", afterIn);
-    if (endIdx === -1) { searchStart = forIdx + 1; continue; }
-    const iterable = template
-      .substring(afterIn, endIdx)
-      .trim()
-      .replace(/-$/, '')
-      .trim();
+    const endIdx = template.indexOf('%}', afterIn);
+    if (endIdx === -1) {
+      searchStart = forIdx + 1;
+      continue;
+    }
+    const iterable = template.substring(afterIn, endIdx).trim().replace(/-$/, '').trim();
 
     // Track the position: start is the {% position, end is after %}
     loops.push({ vars: loopVars, iterable, start: tagStart, end: endIdx + 2 });
