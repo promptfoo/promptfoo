@@ -5,6 +5,7 @@ import { extractGenAIResponse, getSpanTestContext, withGenAISpan } from '../trac
 import { normalizeFinishReason } from '../util/finishReason';
 import { maybeLoadToolsFromExternalFile } from '../util/index';
 import { resolveProviderEnv } from './env';
+import { getProviderPromptOptions } from './promptOptions';
 import {
   getRequestTimeoutMs,
   parseChatPrompt,
@@ -516,25 +517,28 @@ abstract class OllamaGenerationProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     throwIfAborted(options?.abortSignal);
+    // The evaluator appends a test suffix to the prompt. Only the provider sets Ollama's suffix.
+    const config = { ...this.config, ...getProviderPromptOptions(context?.prompt?.config) };
     return withGenAISpan(
       {
         system: 'ollama',
         operationName: this.operationName,
         model: this.modelName,
         providerId: this.id(),
-        temperature: this.config.temperature,
-        topP: this.config.top_p,
-        maxTokens: this.config.num_predict,
-        stopSequences: this.config.stop,
+        temperature: config.temperature,
+        topP: config.top_p,
+        maxTokens: config.num_predict,
+        stopSequences: config.stop,
         ...getSpanTestContext(context),
       },
-      () => this.callApiInternal(prompt, context, options?.abortSignal),
+      () => this.callApiInternal(prompt, config, context, options?.abortSignal),
       (response) => extractGenAIResponse(response, true),
     );
   }
 
   private async callApiInternal(
     prompt: string,
+    config: OllamaCompletionOptions,
     context?: CallApiContextParams,
     signal?: AbortSignal,
   ): Promise<ProviderResponse> {
@@ -548,17 +552,18 @@ abstract class OllamaGenerationProvider implements ApiProvider {
         }
       : { prompt, stream: false };
 
+    // Raw request overrides and tools loaded from files belong to the provider.
     const { passthroughOptions, passthroughRest } = splitOllamaPassthrough(this.config);
     const payload: Record<string, unknown> = {
       model: this.modelName,
       ...input,
-      options: { ...buildOllamaOptions(this.config, operation), ...passthroughOptions },
+      options: { ...buildOllamaOptions(config, operation), ...passthroughOptions },
     };
     // Use the same endpoint keys for forwarding and diagnostics. Chat tools are
     // resolved separately and take priority over passthrough tools.
     for (const key of OllamaEndpointTopLevelKeys[operation]) {
-      if (key !== 'tools' && this.config[key] !== undefined) {
-        payload[key] = this.config[key];
+      if (key !== 'tools' && config[key] !== undefined) {
+        payload[key] = config[key];
       }
     }
     const params = { ...payload, ...passthroughRest };
@@ -613,7 +618,7 @@ abstract class OllamaGenerationProvider implements ApiProvider {
         thinking = joinText(frames.map((frame) => frame.thinking));
       }
 
-      output = applyOllamaThinking(output, thinking, this.config.showThinking);
+      output = applyOllamaThinking(output, thinking, config.showThinking);
       const finishReason = normalizeFinishReason(finalChunk?.done_reason);
       const tokenUsage = finalChunk ? extractOllamaTokenUsage(finalChunk) : undefined;
 
