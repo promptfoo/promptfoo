@@ -77,3 +77,19 @@ it('prefers the actual Langfuse input over earlier input metadata', () => {
   span.attributes = Object.assign({ 'usage.input_tokens': 17 }, span.attributes);
   expect(step(span)).toMatchObject({ type: 'tool', args: { target: 'ci.log' } });
 });
+
+it('keeps an explicit name even when the observed span has an empty name', () => {
+  const span = observation('tool', { 'app.tool': 'lookup' }, '');
+  expect(getToolNameFromAttributes(span.attributes, span.name)).toBe('lookup');
+  expect(step(span)?.name).toBe('lookup');
+});
+
+it('preserves legacy custom tool names on ordinary spans', () => {
+  expect(step(observation('span', { vendorToolName: 'lookup' }))?.name).toBe('lookup');
+});
+
+it('does not grade token usage as missing Langfuse input', () => {
+  const span = observation('tool', { 'gen_ai.usage.input_tokens': 17 });
+  Reflect.deleteProperty(span.attributes, 'langfuse.observation.input');
+  expect(step(span)?.args).toBeUndefined();
+});

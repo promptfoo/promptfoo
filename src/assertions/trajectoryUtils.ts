@@ -154,7 +154,8 @@ function extractToolArgs(span: TraceSpan): unknown {
     }
   }
 
-  const observationInput = isLangfuseTool(attributes)
+  const observation = isLangfuseTool(attributes);
+  const observationInput = observation
     ? normalizeStructuredAttribute(attributes['langfuse.observation.input'])
     : undefined;
 
@@ -168,7 +169,7 @@ function extractToolArgs(span: TraceSpan): unknown {
       observationInput === undefined
         ? /(^|[._])(arguments|args|input)($|[._])/i.test(key)
         : /(^|[._])(arguments|args)$/i.test(key);
-    if (!isPayload) {
+    if (!isPayload || (observation && /(^|[._])(usage|metadata|tokens?|schema)($|[._])/i.test(key))) {
       continue;
     }
 

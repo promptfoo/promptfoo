@@ -111,7 +111,7 @@ export function getToolNameFromAttributes(
   spanName?: string,
 ): string | undefined {
   const direct = getFirstStringAttribute(attributes, TOOL_NAME_ATTRIBUTE_KEYS);
-  if (direct || !attributes || !spanName || !isLangfuseTool(attributes)) {
+  if (direct || !attributes || spanName === undefined || !isLangfuseTool(attributes)) {
     return direct;
   }
   return getFallbackToolName(attributes, spanName) ?? (spanName.trim() || undefined);
@@ -121,11 +121,14 @@ export function getFallbackToolName(
   attributes: Record<string, unknown>,
   spanName: string,
 ): string | undefined {
+  const observation = isLangfuseTool(attributes);
   for (const [key, value] of Object.entries(attributes)) {
-    const isNameKey =
-      key !== 'code.function.name' &&
-      !/result|output|definition/i.test(key) &&
-      /(^|[._-])(tool|(?:tool|function)(?:[._-]?call)?[._-]?name)$/i.test(key);
+    const isNameKey = observation
+      ? key !== 'code.function.name' &&
+        !/result|output|definition/i.test(key) &&
+        /(^|[._-])(tool|(?:tool|function)(?:[._-]?call)?[._-]?name)$/i.test(key)
+      : /tool.?name|function.?name/i.test(key) ||
+        (/(^|[._])tool($|[._])/i.test(key) && !/result|output|definition/i.test(key));
     if (!isNameKey || typeof value !== 'string') {
       continue;
     }
