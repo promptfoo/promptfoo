@@ -1,5 +1,6 @@
 import { type McpConfigParsed, McpConfigSchema } from '../../contracts/providerConfig/mcp';
 import logger from '../../logger';
+import { parseToolCallArguments } from '../shared';
 import { loadTransformModule } from '../transformUtils';
 import { McpClientSession } from './session';
 import { createTransformResponse, type MCPTransformResponseContext } from './transforms';
@@ -82,10 +83,10 @@ export class MCPProvider implements ApiProvider {
       signal?.throwIfAborted();
 
       // Parse the prompt as JSON to extract tool call information
-      let toolCallData: any;
+      let toolCallData: Record<string, unknown>;
       try {
         const rawToolCall = context?.vars?.prompt ?? prompt;
-        toolCallData = JSON.parse(String(rawToolCall));
+        toolCallData = parseToolCallArguments(rawToolCall);
       } catch {
         return {
           error:
@@ -108,17 +109,20 @@ export class MCPProvider implements ApiProvider {
         };
       }
 
-      // Extract tool arguments from various possible fields
-      let toolArgs =
-        toolCallData.args ||
-        toolCallData.arguments ||
-        toolCallData.params ||
-        toolCallData.parameters ||
-        {};
-
-      // Ensure toolArgs is an object
-      if (typeof toolArgs !== 'object' || toolArgs === null || Array.isArray(toolArgs)) {
-        toolArgs = {};
+      let toolArgs: Record<string, unknown>;
+      try {
+        toolArgs = parseToolCallArguments(
+          [
+            toolCallData.args,
+            toolCallData.arguments,
+            toolCallData.params,
+            toolCallData.parameters,
+          ].find((value) => value !== undefined && !(typeof value === 'string' && !value.trim())),
+        );
+      } catch {
+        return {
+          error: 'MCP provider tool arguments must be a JSON object or a JSON object string.',
+        };
       }
 
       // Merge with default args
