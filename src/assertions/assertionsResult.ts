@@ -332,8 +332,9 @@ export class AssertionsResult {
       // A numeric test threshold overrides the pass/fail status of individual assertions.
       // Honor zero and negative thresholds, but do not coerce an empty YAML threshold
       // (null) to zero. A zero threshold can still fail when the aggregate score is negative.
-      // Scale rounding tolerance to these values so zero still fails a tiny positive threshold.
-      const tolerance = Number.EPSILON * Math.max(Math.abs(score), Math.abs(this.threshold));
+      // Weighting, summing the numerator and denominator, then dividing can each round
+      // by half an epsilon. Scale to the cutoff so zero still fails a tiny positive one.
+      const tolerance = 2 * Number.EPSILON * Math.abs(this.threshold);
       pass =
         score >= this.threshold ||
         (Number.isFinite(tolerance) && this.threshold - score <= tolerance);

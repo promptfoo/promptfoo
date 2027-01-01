@@ -730,6 +730,12 @@ it.each([
     expect(await aggregate(items, undefined, threshold)).toMatchObject({ score: 0.1, pass });
   },
 );
+it('allows rounding in both weighted totals and their quotient', async () => {
+  const items = Array.from({ length: 3 }, () => ({ ...passed, score: 0.05, weight: 0.09 }));
+  expect(await aggregate(items, undefined, 0.05)).toMatchObject({ pass: true });
+  expect(await aggregate(items, undefined, 0.05000000000000003)).toMatchObject({ pass: false });
+});
+
 it.each([
   [0.3, 2, 0.1, true],
   [0.29, 2, 0.1, false],
