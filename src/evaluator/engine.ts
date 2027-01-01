@@ -16,6 +16,7 @@ import { AgentOutcomeCaseSchema } from '../contracts/agentOutcomes';
 import { InputsSchema } from '../contracts/shared';
 import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars';
 import {
+  hasNestedLiteralInputs,
   literalKeys,
   loadedKeys,
   loadedKeysForChoice,
@@ -1177,7 +1178,8 @@ async function applyInputTransform(
 
   const literalVars = literalKeys(testCase);
   const imported = loadedKeys(testCase);
-  const protectChanges = literalVars.length > 0 || imported.length > 0;
+  const protectChanges =
+    literalVars.length > 0 || imported.length > 0 || hasNestedLiteralInputs(testCase);
   // A transform can mutate its input, including nested objects shared with the assigned trial.
   // Keep the originals for comparison and leave the assignment intact.
   const inputVars = protectChanges ? structuredClone(testCase.vars) : testCase.vars;

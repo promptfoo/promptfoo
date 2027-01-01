@@ -714,6 +714,20 @@ def get_assert(output, ctx):
     expect(testSuite.defaultTest).toMatchObject(defaults);
   });
 
+  it('preserves mixed imported choices when cloning a file default', async () => {
+    file('body.txt', 'Hi {{name}}');
+    file('vars.yaml', { name: 'Ada', greeting: ['file://body.txt', 'Hi {{name}}'] });
+    file('default.yaml', { vars: 'vars.yaml' });
+    const config = file('config.json', {
+      ...basic,
+      prompts: ['{{greeting}}'],
+      defaultTest: 'file://default.yaml',
+      tests: [{ vars: { extra: 1 } }],
+    });
+    const rows = await run(await resolve({ config: [config] }, {}));
+    expect(rows.map((row) => row.response?.output)).toEqual(['Hi {{name}}', 'Hi Ada']);
+  });
+
   it('reports the YAML location of an unknown prompt in an inline test', async () => {
     const filename = file(
       'config.yaml',

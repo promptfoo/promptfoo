@@ -54,17 +54,36 @@ export function authoredChoices(name: string, values: unknown[]) {
   return source?.name === name ? source.entries : undefined;
 }
 
+// A config clone or serialized hook can lose the array identity. A JS hook
+// can also borrow a list from another row. Keep only this row's choices.
+export function restoreFileChoices(row: Pick<TestCase, 'vars'>, original: TestCase['vars']) {
+  for (const [name, value] of Object.entries(row.vars ?? {})) {
+    const before = original?.[name];
+    if (!Array.isArray(value) || value === before) {
+      continue;
+    }
+    const source = Array.isArray(before) && authored.get(before);
+    if (source || authored.has(value)) {
+      const copy = value.slice();
+      row.vars = { ...row.vars, [name]: copy };
+      if (source && source.name === name) {
+        authored.set(copy, source);
+      }
+    }
+  }
+}
+
 // A shared object can occur both as a normal input and under literal keys.
-// Remember cycles and aliases separately for each set of exclusions.
-export function fileReferenceCache(root?: object) {
+// Remember cycles and aliases separately for each policy and base directory.
+export function fileReferenceCache(root?: object, result = root) {
   const views = new Map<string, WeakMap<object, object>>();
-  return (literalKeys?: string[]) => {
-    const policy = literalKeys?.length ? JSON.stringify(literalKeys) : '';
+  return (literalKeys?: string[], basePath?: string) => {
+    const policy = literalKeys?.length || basePath ? JSON.stringify([basePath, literalKeys]) : '';
     let seen = views.get(policy);
     if (!seen) {
       seen = new WeakMap();
-      if (root) {
-        seen.set(root, root);
+      if (root && result) {
+        seen.set(root, result);
       }
       views.set(policy, seen);
     }

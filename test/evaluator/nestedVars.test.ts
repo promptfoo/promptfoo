@@ -401,9 +401,13 @@ it('keeps normalized imported paths and renamed copies inert after an input tran
 it('renders inline and file templates again with updated strategy input', async () => {
   const template = path.join(dir, 'template.txt');
   const pointer = path.join(dir, 'pointer.txt');
+  const producer = path.join(dir, 'template.cjs');
+  writeFileSync(producer, "module.exports = () => ({output: 'Hi {{ name | upper }}'});");
   writeFileSync(template, '{{name}} / {{query | upper}}');
   writeFileSync(pointer, input);
-  const prompt = toPrompt('{{greeting}} / {{suffix}} / {{query}} / {{doc}} / {{pointer}}');
+  const prompt = toPrompt(
+    '{{greeting}} / {{suffix}} / {{query}} / {{doc}} / {{produced}} / {{pointer}}',
+  );
   const [result] = await runEval({
     ...options,
     prompt,
@@ -417,6 +421,7 @@ it('renders inline and file templates again with updated strategy input', async 
         tail: 'end',
         doc: 'file://' + template,
         pointer: 'file://' + pointer,
+        produced: 'file://' + producer,
         query: 'one',
       },
     },
@@ -436,9 +441,9 @@ it('renders inline and file templates again with updated strategy input', async 
     },
   });
   expect(result.response?.output).toEqual([
-    'Ada / ONE / Ada / END / one / Ada / ONE / ' + input,
-    'Ada / TWO / Ada / END / two / Ada / TWO / ' + input,
-    'Ada / TWO / Ada / END / two / Ada / TWO / ' + input,
+    'Ada / ONE / Ada / END / one / Ada / ONE / Hi ADA / ' + input,
+    'Ada / TWO / Ada / END / two / Ada / TWO / Hi ADA / ' + input,
+    'Ada / TWO / Ada / END / two / Ada / TWO / Hi ADA / ' + input,
   ]);
 });
 
@@ -676,4 +681,42 @@ it('keeps mixed choices on the original hook row even when a new row aliases the
     'fixture body',
     'Hi {{name}}',
   ]);
+});
+
+it('does not authorize literal input fields unwrapped by a hook', async () => {
+  const hook = path.join(dir, 'unwrap.cjs');
+  writeFileSync(
+    hook,
+    `exports.beforeAll = ({suite}) => {
+    for (const test of suite.tests) {
+      test.vars.payload = test.vars.payload.inputVars;
+    }
+    return {suite};
+  }`,
+  );
+  const payload = { inputVars: { file: input }, __promptfoo: { literalVars: ['file'] } };
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{payload.file}}|{{ordinary.file}}')],
+    extensions: ['file://' + hook + ':beforeAll'],
+    tests: [{ vars: { payload, ordinary: { file: input } } }],
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results[0].response?.output).toBe(input + '|fixture body');
+});
+
+it('keeps a protected nested input literal when a transform unwraps it', async () => {
+  const payload = { inputVars: { file: input }, __promptfoo: { literalVars: ['file'] } };
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{payload.file}}|{{ordinary.file}}')],
+    tests: [
+      {
+        vars: { payload, ordinary: { file: input } },
+        options: { transformVars: '({ payload: vars.payload.inputVars })' },
+      },
+    ],
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results[0].response?.output).toBe(input + '|fixture body');
 });

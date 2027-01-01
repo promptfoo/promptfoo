@@ -591,6 +591,23 @@ describe('test file patterns', () => {
 });
 
 describe('test generators', () => {
+  it('rebases a generator list independently as an alternative and as a nested input', async () => {
+    write(
+      'source/share.cjs',
+      `module.exports = () => {
+      const files = ['file://document.txt'];
+      const payload = {files};
+      return [{vars:{choices: files, payload}}, {vars:{payload, choices: files}}];
+    };`,
+    );
+    const rows = await readTestConfigs('source/share.cjs', base);
+    const expected = {
+      choices: ['file://' + path.join(base, 'document.txt')],
+      payload: { files: ['file://' + path.join(base, 'source', 'document.txt')] },
+    };
+    expect(rows.map((row) => row.vars)).toEqual([expected, expected]);
+  });
+
   it('loads a JS array and resolves generator config against the supplied directory', async () => {
     write('source/rows.cjs', 'module.exports = [{ vars: { n: 1 } }, { vars: { n: 2 } }];');
     write('source/gen.mjs', 'export default async ({ data }) => [{ vars: data }];');
