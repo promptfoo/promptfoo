@@ -9,7 +9,7 @@ npx promptfoo@latest init --example sequential-meeting-grader
 cd sequential-meeting-grader
 npm install promptfoo
 export OPENAI_API_KEY=your_api_key
-npx promptfoo@latest eval --no-cache -o results.json
+npx promptfoo eval --no-cache -o results.json
 ```
 
 The local dependency supplies the public `assertions.runAssertion` API. The echo provider replays two summaries so this run evaluates the grader workflow. Each summary normally makes three paid judge calls. Replace echo with your summarizer when evaluating generated summaries. Model verdicts can vary.
