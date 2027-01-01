@@ -18,6 +18,18 @@ it('trims fenced sections and ignores unknown headings in CRLF input', () => {
   });
 });
 
+it('uses the last repeated fenced heading and ignores plain headings alongside it', () => {
+  const purpose = [
+    'Application Purpose:\n```\nFirst\n```',
+    'Application Purpose:\n```\nSecond\n```',
+    'Actions You Should Not Take:\nCancel orders',
+  ].join('\n');
+  expect(purposeToApplicationDefinition(purpose)).toMatchObject({
+    purpose: 'Second',
+    forbiddenActions: '',
+  });
+});
+
 it('recognizes unfenced headings in a hand-written purpose', () => {
   const purpose = 'Application Purpose:\nHelp members\nActions You Should Not Take:\nCancel orders';
   expect(purposeToApplicationDefinition(purpose)).toMatchObject({
@@ -48,5 +60,23 @@ it.each([undefined, ' \n ', { invalid: true }])('opens an empty editor for %j', 
 it('omits empty fields when exporting a partial definition', () => {
   expect(applicationDefinitionToPurpose({ purpose: '', redteamUser: 'Member' })).toBe(
     'Red Team User Persona:\n```\nMember\n```',
+  );
+});
+
+it('keeps multiple lines of prose before the next heading', () => {
+  expect(
+    purposeToApplicationDefinition(
+      'Application Purpose:\nHelp members\nUse plain language\nRed Team User Persona:\nA visitor',
+    ),
+  ).toMatchObject({ purpose: 'Help members\nUse plain language', redteamUser: 'A visitor' });
+});
+
+it('preserves fenced Markdown and following constraints through a wizard round trip', () => {
+  const fields = {
+    purpose: 'Use this format\n```json\n{}\n```\nNever include private details.',
+    forbiddenData: 'Other tenants',
+  };
+  expect(purposeToApplicationDefinition(applicationDefinitionToPurpose(fields))).toMatchObject(
+    fields,
   );
 });
