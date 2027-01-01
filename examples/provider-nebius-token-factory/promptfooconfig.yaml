@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Evaluate coding answers with Nebius Token Factory
+
+prompts:
+  - 'Write a {{language}} function declaration named fibonacci that returns the nth Fibonacci number.'
+
+providers:
+  - id: openai:chat:openai/gpt-oss-120b
+    label: Nebius Token Factory - GPT OSS 120B
+    config:
+      apiBaseUrl: https://api.tokenfactory.nebius.com/v1
+      headers:
+        OpenAI-Organization: ''
+      apiKeyEnvar: NEBIUS_API_KEY
+      showThinking: false
+      max_tokens: 512
+      temperature: 0
+
+tests:
+  - vars:
+      language: Python
+    assert:
+      - type: regex
+        value: '\bdef\s+fibonacci\s*\('
+
+  - vars:
+      language: TypeScript
+    assert:
+      - type: regex
+        value: '\bfunction\s+fibonacci\s*\('
