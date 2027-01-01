@@ -78,6 +78,8 @@ describe('read-only code scan transport', () => {
     const hiddenTools = [
       'write_file',
       'edit_file',
+      'delete_file',
+      'delete_directory',
       'create_directory',
       'move_file',
       'read_multiple_files',

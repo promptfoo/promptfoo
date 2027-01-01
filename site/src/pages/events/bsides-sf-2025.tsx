@@ -68,20 +68,16 @@ export default function BSidesSF2025(): React.ReactElement {
 
             <div className={page.cardGrid}>
               <EventCard icon="🤝" title="Community Connections">
-                Met with security researchers, bug bounty hunters, and AI enthusiasts who are
-                pushing the boundaries of AI security research.
+                We met security researchers, bug bounty hunters, and people building AI tools.
               </EventCard>
               <EventCard icon="💬" title="AI Security Discussions">
-                Engaged in deep conversations about LLM vulnerabilities, prompt injection, and the
-                future of AI red teaming with the community.
+                We talked about prompt injection, model vulnerabilities, and red team methods.
               </EventCard>
               <EventCard icon="🎤" title="Hallway Track">
-                Some of the best conversations happened between sessions—the hallway track is where
-                the real magic of BSides happens.
+                Some of our best conversations happened between sessions.
               </EventCard>
               <EventCard icon="🍻" title="After-Hours Networking">
-                Connected with the community at evening events, building relationships that extend
-                beyond the conference.
+                We caught up with people at evening events, too.
               </EventCard>
             </div>
           </div>
@@ -97,8 +93,8 @@ export default function BSidesSF2025(): React.ReactElement {
 
             <div className={page.pointsGrid}>
               <EventPoint number="01" title="Grassroots Energy">
-                BSides is community-organized, volunteer-run, and focused on sharing knowledge over
-                selling products.
+                BSides is organized by the security community and volunteers. That leaves room for
+                practical talks and informal conversations.
               </EventPoint>
               <EventPoint number="02" title="Diverse Perspectives">
                 From first-time speakers to industry veterans, BSides brings together voices you
