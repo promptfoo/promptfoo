@@ -1410,7 +1410,7 @@ BLEU (Bilingual Evaluation Understudy) measures n-gram precision against one or 
 
 `not-bleu` fails when the BLEU score equals or exceeds the threshold. Empty or whitespace-only references are ignored. If every reference is blank, the BLEU score is `0`.
 
-Text is split into lowercased words at whitespace. Chinese and Japanese characters (CJK ideographs and kana) are each counted as one word, since those languages are written without spaces between words.
+BLEU lowercases the text and splits it at whitespace. It also counts each CJK ideograph or kana code point as a separate token, including Japanese voicing and length marks. For example, `Go東京` matches `go 東 京`.
 
 Example:
 

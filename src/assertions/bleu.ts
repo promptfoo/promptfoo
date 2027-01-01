@@ -72,12 +72,12 @@ export function calculateBleuScore(
     throw new Error('Weights must sum to 1');
   }
   // Blank candidates and references have no n-gram overlap.
-  if (candidate.trim() === '') {
+  const candidateWords = tokenize(candidate);
+  if (candidateWords.length === 0) {
     return 0;
   }
 
-  const candidateWords = tokenize(candidate);
-  const referenceWordsList = references.filter((r) => r.trim() !== '').map(tokenize);
+  const referenceWordsList = references.map(tokenize).filter((words) => words.length > 0);
   if (referenceWordsList.length === 0) {
     return 0;
   }

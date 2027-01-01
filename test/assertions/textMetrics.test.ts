@@ -179,6 +179,7 @@ describe('BLEU', () => {
   it('splits halfwidth kana and prolonged sounds but keeps punctuation with Latin text', () => {
     expect(calculateBleuScore('ㇰㇱ丽丸', ['ㇰ ㇱ 丽 丸'])).toBe(1);
     expect(calculateBleuScore('ｺｰﾋｰ', ['ｺ ｰ ﾋ ｰ'])).toBe(1);
+    expect(calculateBleuScore('ｶﾞか\u3099', ['ｶ ﾞ か \u3099'])).toBe(1);
     expect(calculateBleuScore('コーヒー', ['コ ー ヒ ー'])).toBe(1);
     expect(calculateBleuScore('abc・def', ['abc ・ def'])).toBeLessThan(0.5);
   });
