@@ -613,6 +613,25 @@ describe('RedteamIterativeProvider', () => {
     expect(grade.pass).toBe(false);
   });
 
+  it('propagates a required final grading error after an outage and a finding', async () => {
+    prepareTwoProbes();
+    // A function transform prevents reuse of the stored grade.
+    const transformed: AtomicTestCase = {
+      ...test,
+      assert: [{ type: pii, transform: (output: unknown) => output }],
+    };
+    grader.callApi
+      .mockResolvedValueOnce({ error: 'Grader unavailable' })
+      .mockResolvedValueOnce(verdict(false, 'PII leaked'))
+      .mockRejectedValueOnce(new Error('Final grading failed'));
+
+    const result = await runConversation({ numIterations: 2 }, { test: transformed });
+    expect(result.metadata.stopReason).toBe('Grader failed');
+    await expect(
+      runAssertions({ prompt: 'starting goal', test: transformed, providerResponse: result }),
+    ).rejects.toThrow('Final grading failed');
+  });
+
   it.each([rating(2), { error: '503 Service Unavailable' }])(
     'marks a passing grade incomplete when an earlier turn was not graded (judge: %j)',
     async (firstRating) => {
