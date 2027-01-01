@@ -126,10 +126,12 @@ describe('CSV expectation syntax', () => {
     expect(parseExpectation(input)).toEqual({ type, value });
   });
 
-  it('recognizes Python file references with and without an entry point', () => {
-    expect(parseExpectation('file://check.py')?.type).toBe('python');
-    expect(parseExpectation('file://check.py:grade')?.type).toBe('python');
-  });
+  it.each(['file://check.py', 'file://check.py:grade', 'file:///C:/checks.py:Grader.score'])(
+    'preserves the Python file reference %s',
+    (value) => {
+      expect(parseExpectation(value)).toEqual({ type: 'python', value });
+    },
+  );
 
   it('uses the configured default for thresholded assertions', () => {
     for (const type of [
