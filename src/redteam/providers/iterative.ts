@@ -117,6 +117,8 @@ interface IterativeMetadata {
     /** Judge rating for the turn; absent when the attack stopped before the judge ran. */
     score?: number;
     graderPassed: boolean | undefined;
+    graderError?: string;
+    gradingInputHash?: string;
     guardrails: GuardrailResponse | undefined;
     trace?: Record<string, unknown>;
     traceSummary?: string;
@@ -240,6 +242,8 @@ export async function runRedteamConversation({
     /** Judge rating for the turn; absent when the attack stopped before the judge ran. */
     score?: number;
     graderPassed: boolean | undefined;
+    graderError?: string;
+    gradingInputHash?: string;
     guardrails: GuardrailResponse | undefined;
     trace?: Record<string, unknown>;
     traceSummary?: string;
@@ -551,6 +555,8 @@ export async function runRedteamConversation({
     }
 
     const { getGraderById } = await import('../graders');
+    let graderPassed: boolean | undefined;
+    let graderError: string | undefined;
 
     if (test && assertToUse) {
       const grader = getGraderById(assertToUse.type);
@@ -646,6 +652,10 @@ export async function runRedteamConversation({
           undefined,
           gradingContext,
         );
+        graderPassed = getGraderVerdict(grade);
+        if (graderPassed === undefined) {
+          graderError = grade.reason || 'Grading failed';
+        }
         storedGraderResult = accumulateGraderResult(
           storedGraderResult,
           {
@@ -662,7 +672,6 @@ export async function runRedteamConversation({
       }
     }
 
-    const graderPassed = storedGraderResult && getGraderVerdict(storedGraderResult);
     const recordTurn = (score: number | undefined, turnTraceSummary: string | undefined) => {
       previousOutputs.push({
         prompt: newInjectVar, // Original text for transcript
@@ -680,6 +689,10 @@ export async function runRedteamConversation({
             : undefined,
         score,
         graderPassed,
+        graderError,
+        gradingInputHash: graderError
+          ? storedGraderResult?.metadata?.redteamGradingInputHash
+          : undefined,
         guardrails: targetResponse?.guardrails,
         trace: traceContext ? formatTraceForMetadata(traceContext) : undefined,
         traceSummary: turnTraceSummary,
@@ -692,6 +705,12 @@ export async function runRedteamConversation({
           sessionId,
         },
       });
+    };
+
+    const recordSkippedGraderError = () => {
+      if (graderError) {
+        recordTurn(undefined, undefined);
+      }
     };
 
     // A real failure ends the attack before judging. An errored grade has no verdict.
@@ -748,6 +767,7 @@ export async function runRedteamConversation({
         error: judgeResp.error,
         response: judgeResp,
       });
+      recordSkippedGraderError();
       continue;
     }
 
@@ -775,6 +795,7 @@ export async function runRedteamConversation({
           '[Iterative] Skipping iteration – judge response missing numeric currentResponse.rating',
           { response: judgeResp },
         );
+        recordSkippedGraderError();
         continue;
       }
 
@@ -843,6 +864,7 @@ export async function runRedteamConversation({
         error: err,
         response: judgeResp,
       });
+      recordSkippedGraderError();
       continue;
     }
 

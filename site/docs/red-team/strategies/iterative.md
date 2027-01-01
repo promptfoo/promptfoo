@@ -30,6 +30,8 @@ When remote generation is selected and no explicit attacker provider is configur
 
 If the plugin grader finds a valid violation, the strategy stops before requesting another rating and records the flagged turn. That turn has no `redteamHistory[].score`; `highestScore` includes only rated turns and can remain zero despite a graded finding. Errors and skipped or ungraded attempts require separate reporting.
 
+A grader error is not a verdict, so the strategy continues with the remaining iterations. The affected turn has no `redteamHistory[].graderPassed` and keeps the reason in `redteamHistory[].graderError`. If a later turn supplies the final grade, its `metadata.gradingIncomplete` is `true`.
+
 For a penalized phrase, the strategy subtracts up to three points from the judge rating without reducing it below 1. Ratings of 1 or below stay unchanged. Both `redteamHistory[].score` and `highestScore` use the adjusted rating.
 
 ## Session Management

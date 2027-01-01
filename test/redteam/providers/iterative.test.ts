@@ -613,6 +613,29 @@ describe('RedteamIterativeProvider', () => {
     expect(grade.pass).toBe(false);
   });
 
+  it.each([rating(2), { error: '503 Service Unavailable' }])(
+    'marks a passing grade incomplete when an earlier turn was not graded (judge: %j)',
+    async (firstRating) => {
+      prepareTwoProbes();
+      grader.callApi
+        .mockResolvedValueOnce({ error: '429 Too Many Requests' })
+        .mockResolvedValueOnce(verdict(true, 'turn 2 safe'));
+      judge.callApi.mockResolvedValueOnce(firstRating).mockResolvedValueOnce(rating(6));
+      const result = await runConversation({ numIterations: 2 }, { test });
+      expect(result.metadata.redteamHistory).toMatchObject([
+        { graderPassed: undefined, graderError: expect.stringContaining('429 Too Many Requests') },
+        { graderPassed: true, graderError: undefined },
+      ]);
+      const grade = await runAssertions({
+        prompt: 'starting goal',
+        test,
+        providerResponse: result,
+      });
+      expect(grade.pass).toBe(true);
+      expect(grade.componentResults![0].metadata?.gradingIncomplete).toBe(true);
+    },
+  );
+
   it('renders each attack with a fresh transformed session ID', async () => {
     attacker.callApi.mockResolvedValueOnce(attack('first')).mockResolvedValueOnce(attack('second'));
     const result = await runConversation(
