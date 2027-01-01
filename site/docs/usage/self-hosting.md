@@ -86,7 +86,7 @@ docker run -d \
 Access the UI at `http://localhost:3000`.
 
 :::note
-Accessing the UI from another machine (for example, `http://your-server-address:3000`) requires adding that hostname to the server's Host allowlist. As a DNS-rebinding countermeasure, the server checks the `Host` header on writes, including SDK requests, and on reads carrying browser headers such as `Sec-Fetch-Site`, `Origin`, or `Referer`. Set `PROMPTFOO_CSRF_ALLOWED_HOSTS=your-server-address` (comma-separated for several names). When the UI is served from a different origin, also allowlist that origin with `PROMPTFOO_CSRF_ALLOWED_ORIGINS`.
+Before upgrading a remote deployment, set `PROMPTFOO_CSRF_ALLOWED_HOSTS` on the server to the comma-separated hostnames used by browsers and SDKs. For example, add `-e PROMPTFOO_CSRF_ALLOWED_HOSTS=promptfoo.example.com` to the Docker command when your authenticated proxy forwards that host. The server checks HTTP requests and Socket.IO handshakes to prevent DNS rebinding. Health probes to `/health` without browser headers still work. If the UI uses a different origin, set `PROMPTFOO_CSRF_ALLOWED_ORIGINS` to the trusted UI origin as well.
 :::
 
 ## Method 2: Using Docker Compose
