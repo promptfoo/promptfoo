@@ -114,6 +114,7 @@ describe('strategy validation', () => {
     await validateStrategies([
       { id: 'basic', config: { enabled: false } },
       { id: 'base64' },
+      { id: 'fullwidth' },
       { id: 'custom', config },
       { id: 'custom:Variant-1_with.dots', config },
       { id: 'file://missing.js' },
