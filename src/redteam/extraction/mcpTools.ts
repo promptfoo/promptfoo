@@ -11,6 +11,12 @@ function isMcpProviderPath(providerPath: string): boolean {
   return providerPath === 'mcp' || providerPath.startsWith('mcp:');
 }
 
+// Discovery also exposes opaque server metadata and cache keys (possibly URLs).
+// Only send the fields needed to construct tool calls to generation providers.
+export function getMcpToolInputs(tools: Awaited<ReturnType<MCPProvider['getAvailableTools']>>) {
+  return tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+}
+
 /**
  * Extract tools information from MCP providers and format for red team purpose
  */
@@ -33,11 +39,7 @@ export async function extractMcpToolsInfo(providers: ApiProvider[]): Promise<str
 
   for (const mcpProvider of mcpProviders) {
     try {
-      // Wait a moment for MCP provider initialization to complete
-      // The MCPProvider initializes automatically in the constructor
-      await mcpProvider;
-
-      const tools = await mcpProvider.getAvailableTools();
+      const tools = getMcpToolInputs(await mcpProvider.getAvailableTools());
 
       if (tools.length > 0) {
         toolsInfo.push('\nAvailable MCP tools:');

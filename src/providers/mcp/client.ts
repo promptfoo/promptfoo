@@ -31,8 +31,31 @@ import type {
   MCPOAuthPasswordAuth,
   MCPServerConfig,
   MCPTool,
+  MCPToolListCacheMetadata,
   MCPToolResult,
 } from './types';
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+// Only display the prompt. Retry handles, private metadata and one-time links stay in raw.
+function displayInputRequest(request: unknown) {
+  if (!isPlainRecord(request) || !isPlainRecord(request.params)) {
+    return {};
+  }
+  const { mode, message, url } = request.params;
+  const link = typeof url === 'string' ? URL.parse(url) : null;
+  return sanitizeMcpToolData({
+    method: request.method === 'elicitation/create' ? request.method : undefined,
+    params: {
+      mode: mode === 'url' || mode === 'form' ? mode : undefined,
+      message:
+        typeof message === 'string' ? message.replace(/https?:\/\/\S+/gi, '[REDACTED]') : undefined,
+      url: link && ['https:', 'http:'].includes(link.protocol) ? link.origin : undefined,
+    },
+  });
+}
 
 const oauthRequestSignal = new AsyncLocalStorage<AbortSignal>();
 
@@ -144,7 +167,7 @@ function getEffectiveRequestOptions(config: MCPConfig): MCPRequestOptions | unde
 
 export class MCPClient {
   private clients: Map<string, Client> = new Map();
-  private tools: Map<string, MCPTool[]> = new Map();
+  private toolLists = new Map<string, { tools: MCPTool[]; cache: MCPToolListCacheMetadata }>();
   private config: McpConfigParsed;
   private transports: Map<
     string,
@@ -212,7 +235,7 @@ export class MCPClient {
     }
     if (this.isVerboseEnabled) {
       const named = [...this.getNamedTools()];
-      for (const serverKey of this.tools.keys()) {
+      for (const serverKey of this.toolLists.keys()) {
         console.log(
           `Connected to MCP server ${serverKey} with tools:`,
           named.filter(([, target]) => target.serverKey === serverKey).map(([name]) => name),
@@ -375,24 +398,35 @@ export class MCPClient {
         undefined, // no pagination params
         requestOptions,
       );
-      const serverTools =
+      const { ttlMs, cacheScope }: Record<string, unknown> = toolsResult ?? {};
+      const cache: MCPToolListCacheMetadata = {};
+      if (typeof ttlMs === 'number' && Number.isFinite(ttlMs) && ttlMs >= 0) {
+        cache.ttlMs = ttlMs;
+      }
+      if (typeof cacheScope === 'string' && cacheScope) {
+        cache.cacheScope = cacheScope;
+      }
+      const serverTools: MCPTool[] =
         toolsResult?.tools?.map((tool) => ({
           name: tool.name,
           description: tool.description || '',
           inputSchema: tool.inputSchema,
+          ...(tool.outputSchema && { outputSchema: tool.outputSchema }),
+          ...(tool.annotations && { annotations: tool.annotations }),
+          ...(tool._meta && { _meta: tool._meta }),
         })) || [];
 
       signal.throwIfAborted();
       this.transports.set(serverKey, transport);
       this.clients.set(serverKey, client);
-      this.tools.set(serverKey, serverTools);
+      this.toolLists.set(serverKey, { tools: serverTools, cache });
     } catch (error) {
       // OAuth, connect, ping, and listTools can fail before these resources are
       // published. They still belong to this connection attempt.
       if (this.clients.get(serverKey) === client) {
         this.clients.delete(serverKey);
         this.transports.delete(serverKey);
-        this.tools.delete(serverKey);
+        this.toolLists.delete(serverKey);
       }
       await close();
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -429,9 +463,11 @@ export class MCPClient {
    */
   private getNamedTools(): Map<string, { serverKey: string; tool: MCPTool }> {
     const named = new Map<string, { serverKey: string; tool: MCPTool }>();
-    const taken = new Set([...this.tools.values()].flat().map((tool) => tool.name));
+    const taken = new Set(
+      [...this.toolLists.values()].flatMap(({ tools }) => tools.map((tool) => tool.name)),
+    );
     const seen = new Set<string>();
-    for (const [index, [serverKey, tools]] of [...this.tools].entries()) {
+    for (const [index, [serverKey, { tools }]] of [...this.toolLists].entries()) {
       // The key is no substitute for a missing name: it can be a URL that holds a credential.
       const prefix = this.config.servers?.[index]?.name || `server${index + 1}`;
       for (const tool of tools) {
@@ -466,6 +502,15 @@ export class MCPClient {
 
   getAllTools(): MCPTool[] {
     return [...this.getNamedTools()].map(([name, { tool }]) => ({ ...tool, name }));
+  }
+
+  /** Local discovery only. As in connectedServers, a key can be a credential-bearing URL. */
+  getToolListCacheMetadata(): Record<string, MCPToolListCacheMetadata> {
+    return Object.fromEntries(
+      [...this.toolLists]
+        .filter(([, { cache }]) => Object.keys(cache).length > 0)
+        .map(([key, { cache }]) => [key, { ...cache }]),
+    );
   }
 
   async callTool(
@@ -534,9 +579,28 @@ export class MCPClient {
         }
       }
 
+      const { resultType, requestState, inputRequests: requests }: Record<string, unknown> = result;
+      const inputRequests = isPlainRecord(requests) ? requests : undefined;
+      const needsInput =
+        resultType === 'input_required' ||
+        (resultType === undefined && inputRequests !== undefined);
+      const empty = !content || (Array.isArray(result.content) && result.content.length === 0);
+      if (!result.isError && needsInput && empty) {
+        // Opaque retry state belongs only in the result, never in graded output or tool spans.
+        content = JSON.stringify({
+          resultType: 'input_required',
+          inputRequests: inputRequests && Object.values(inputRequests).map(displayInputRequest),
+        });
+      }
+
       return {
         content,
         ...(result.isError ? { isError: true } : {}),
+        ...(typeof resultType === 'string'
+          ? { resultType }
+          : needsInput && { resultType: 'input_required' }),
+        ...(inputRequests && { inputRequests }),
+        ...(typeof requestState === 'string' && { requestState }),
         raw: result,
       };
     } catch (error) {
@@ -575,7 +639,7 @@ export class MCPClient {
     }));
     this.clients.clear();
     this.transports.clear();
-    this.tools.clear();
+    this.toolLists.clear();
     for (const { client, transport } of connections) {
       await this.closeConnection(client, transport);
     }

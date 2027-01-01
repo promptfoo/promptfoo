@@ -160,7 +160,10 @@ describe('red team MCP calls', () => {
   });
 
   it('repairs invalid arguments remotely using the linked target, goal and discovered schemas', async () => {
-    const { wrapped, target } = fixture([search, list], 'promptfoo://provider/west-123');
+    const { wrapped, target } = fixture(
+      [{ ...search, _meta: { private: 'server-only' } }, list],
+      'promptfoo://provider/west-123',
+    );
     const input = JSON.stringify(invalid);
     const options = { abortSignal: new AbortController().signal };
     remote(alias);
@@ -168,6 +171,7 @@ describe('red team MCP calls', () => {
     const [url, request] = vi.mocked(cache.fetchWithCache).mock.calls[0];
     expect(url).toBe(endpoint);
     expect(request).toMatchObject({ method: 'POST', signal: options.abortSignal });
+    expect(String(request?.body)).not.toContain('server-only');
     expect(JSON.parse(String(request?.body))).toMatchObject({
       task: 'mcp-materialization',
       email: 'owner@example.test',

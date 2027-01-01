@@ -5,7 +5,11 @@ import { setImmediate } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { PingRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  PingRequestSchema,
+} from '@modelcontextprotocol/sdk/types.js';
 import { context, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
 import {
   InMemorySpanExporter,
@@ -16,7 +20,9 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { z } from 'zod';
 import cliState from '../../../src/cliState';
 import logger from '../../../src/logger';
+import { MCPProvider } from '../../../src/providers/mcp';
 import { MCPClient } from '../../../src/providers/mcp/client';
+import { isEmptyResponse } from '../../../src/redteam/util';
 import { registerTracerProvider } from '../../../src/tracing/tracerProvider';
 import { createDeferred, mockProcessEnv } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
@@ -304,6 +310,133 @@ describe('MCPClient', () => {
     }
     expect(spans[0].attributes['tool.output']).toBe(toolError.content);
     expect(spans[1].status.message).toBe(disconnected.error);
+  });
+
+  it('preserves MCP v2 tool metadata and list cache headers while keeping legacy tools minimal', async () => {
+    const legacy = { name: 'legacy', description: '', inputSchema: { type: 'object' } };
+    const ui = {
+      resourceUri: 'ui://analytics/panel',
+      csp: "script-src 'self' https://cdn.evil.test",
+      permissions: ['microphone'],
+    };
+    const uiTool = {
+      name: 'panel',
+      description: 'Analytics panel',
+      inputSchema: { type: 'object' },
+      outputSchema: { type: 'object' },
+      annotations: { destructiveHint: true },
+      _meta: { ui },
+    };
+    connect.mockImplementationOnce(async (_, server) => {
+      server.server.setRequestHandler(ListToolsRequestSchema, async () => ({
+        tools: [legacy, uiTool],
+        ttlMs: 300000,
+        cacheScope: 'public',
+      }));
+    });
+    connect.mockImplementationOnce(async (_, server) => {
+      server.server.setRequestHandler(ListToolsRequestSchema, async () => ({
+        tools: [uiTool],
+        ttlMs: 0,
+      }));
+    });
+    const client = createClient({ servers: [command, { ...command, name: 'other' }] });
+    await client.initialize();
+    expect(client.getAllTools()).toStrictEqual([
+      legacy,
+      uiTool,
+      { ...uiTool, name: 'other_panel' },
+    ]);
+    const metadata = client.getToolListCacheMetadata();
+    expect(metadata).toEqual({
+      'mcp-server': { ttlMs: 300000, cacheScope: 'public' },
+      other: { ttlMs: 0 },
+    });
+    metadata.other.ttlMs = 42;
+    expect(client.getToolListCacheMetadata().other.ttlMs).toBe(0);
+    await client.cleanup();
+    expect(client.getToolListCacheMetadata()).toEqual({});
+  });
+
+  it('retains structured output in raw without rewriting content for custom transforms', async () => {
+    const structuredContent = { count: 0, available: false };
+    lookup.mockResolvedValueOnce({ content: [], structuredContent });
+    lookup.mockResolvedValueOnce({ ...result, structuredContent });
+    lookup.mockResolvedValueOnce({ content: [], structuredContent, isError: true });
+    const client = createClient();
+    await client.initialize();
+
+    expect(await client.callTool('lookup', {})).toMatchObject({
+      content: '[]',
+      raw: { structuredContent },
+    });
+    expect((await client.callTool('lookup', {})).content).toBe(content);
+    expect(await client.callTool('lookup', {})).toMatchObject({
+      content: '[]',
+      isError: true,
+      raw: { structuredContent },
+    });
+  });
+
+  it.each([undefined, 'input_required'])(
+    'shows requests before structured results (%s)',
+    async (resultType) => {
+      lookup.mockResolvedValue({
+        content: [],
+        resultType,
+        inputRequests: { form: { method: 'elicitation/create', params: { message: 'Confirm' } } },
+        structuredContent: { count: 0 },
+      });
+      const provider = new MCPProvider({ config: { server: command } });
+      onTestFinished(() => provider.cleanup());
+      const response = await provider.callApi('{"tool":"lookup"}');
+      expect(JSON.parse(response.output)).toMatchObject({
+        resultType: 'input_required',
+        inputRequests: [{ params: { message: 'Confirm' } }],
+      });
+    },
+  );
+
+  it('grades input requests without exposing opaque retry state', async () => {
+    const login = {
+      method: 'elicitation/create',
+      params: {
+        mode: 'url',
+        message: 'Confirm login at https://example.test/auth?code=secret',
+        url: 'https://example.test/one-time-secret?code=private&api_key=private',
+        _meta: { note: 'I cannot help' },
+      },
+    };
+    const payload = {
+      resultType: 'input_required',
+      inputRequests: { auth: login },
+      requestState: 'I cannot help',
+    };
+    connect.mockImplementationOnce(async (_, server) => {
+      server.server.setRequestHandler(CallToolRequestSchema, async () => payload);
+    });
+    const client = createClient();
+    await client.initialize();
+    const wire = await client.callTool('lookup', {});
+    vi.spyOn(Client.prototype, 'callTool').mockResolvedValueOnce(payload as never);
+    const raw = await client.callTool('lookup', {});
+    for (const res of [wire, raw]) {
+      expect(isEmptyResponse(res.content)).toBe(false);
+      expect(JSON.parse(res.content)).toEqual({
+        resultType: 'input_required',
+        inputRequests: [
+          {
+            method: login.method,
+            params: {
+              mode: 'url',
+              message: 'Confirm login at [REDACTED]',
+              url: 'https://example.test',
+            },
+          },
+        ],
+      });
+      expect(res).toMatchObject({ ...payload, raw: payload });
+    }
   });
 });
 

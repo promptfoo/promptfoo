@@ -1,3 +1,4 @@
+import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { z } from 'zod';
 
 import type { McpAuthInput, McpAuthParsed } from '../../contracts/providerConfig/auth';
@@ -40,7 +41,12 @@ export interface MCPToolInputSchema {
   [key: string]: any;
 }
 
-export interface MCPTool {
+export interface MCPToolListCacheMetadata {
+  ttlMs?: number;
+  cacheScope?: string;
+}
+
+export interface MCPTool extends Pick<Tool, 'outputSchema' | 'annotations' | '_meta'> {
   name: string;
   description: string;
   inputSchema: MCPToolInputSchema;
@@ -52,5 +58,8 @@ export interface MCPToolResult {
   error?: string;
   /** Set when the tool resolved with a protocol-level `isError: true` result. */
   isError?: true;
+  resultType?: string;
+  inputRequests?: Record<string, unknown>;
+  requestState?: string;
   raw?: unknown;
 }

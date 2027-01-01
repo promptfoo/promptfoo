@@ -12,7 +12,7 @@ import type {
   ProviderResponse,
 } from '../../types/index';
 import type { MCPClient } from './client';
-import type { MCPConfig } from './types';
+import type { MCPConfig, MCPToolListCacheMetadata } from './types';
 
 interface MCPProviderOptions {
   config?: MCPConfig;
@@ -213,15 +213,21 @@ export class MCPProvider implements ApiProvider {
     return this.mcpClient.getAllTools();
   }
 
+  getToolListCacheMetadata(): Record<string, MCPToolListCacheMetadata> {
+    return this.mcpSession.client?.getToolListCacheMetadata() ?? {};
+  }
+
   private async transformToolResult(
     result: Awaited<ReturnType<MCPClient['callTool']>>,
     context: MCPTransformResponseContext,
   ): Promise<ProviderResponse> {
-    const transformedResponse = await (await this.transformResponse)(
-      result.raw ?? result,
-      result.content,
-      context,
-    );
+    // An intermediate request takes precedence over any accompanying structured result.
+    const transformedResponse: ProviderResponse =
+      result.resultType === 'input_required' &&
+      !this.config.transformResponse &&
+      !this.config.responseParser
+        ? { output: result.content }
+        : await (await this.transformResponse)(result.raw ?? result, result.content, context);
 
     return {
       ...transformedResponse,
