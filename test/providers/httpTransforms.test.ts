@@ -61,6 +61,11 @@ describe('response transforms', () => {
     expect(parse(null, 'text')).toEqual({ output: 'text' });
   });
 
+  it.each([false, 0, ''])('keeps parsed %j without a response transform', async (value) => {
+    const parse = await createTransformResponse(undefined);
+    expect(parse(value, JSON.stringify(value))).toEqual({ output: value });
+  });
+
   it('reports runtime failures evaluating expressions', async () => {
     const parse = await createTransformResponse('json.missing.value');
     expect(() => parse({}, 'text')).toThrow('Failed to transform response');
@@ -98,15 +103,4 @@ describe('request transforms', () => {
     const transform = await createTransformRequest('return vars.missing.value');
     await expect(transform('q', {})).rejects.toThrow('Failed to transform request');
   });
-});
-
-it.each([
-  { name: 'false', value: false },
-  { name: 'zero', value: 0 },
-  { name: 'an empty string', value: '' },
-])('should preserve parsed JSON $name when no parser is provided', async ({ value }) => {
-  const parser = await createTransformResponse(undefined);
-  const result = parser(value, JSON.stringify(value));
-
-  expect(result.output).toBe(value);
 });
