@@ -614,6 +614,8 @@ When no explicit `providerPromptMap` is supplied, `beforeAll` receives provider 
 
 Fields like `success`, `score`, and `response.output` are **not** overridable from `afterEach`.
 
+When the per-test timeout (`evaluateOptions.timeoutMs`) expires after `beforeEach` finishes, `afterEach` receives an error result. The response or its output may be missing. Check `context.result.error` and use `context.result.response?.output`. Promptfoo skips this hook if setup is still pending or a global time limit prevents the test from starting.
+
 #### afterAll
 
 The `afterAll` hook is intended for side effects (sending to monitoring, cleanup, etc.) and its return value is not persisted. Use it for read-only operations on the completed evaluation.
