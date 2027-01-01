@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 
 import { Input } from '@app/components/ui/input';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tooltip';
@@ -19,68 +19,44 @@ import type { ProviderOptions } from '../../types';
 interface ProviderTypeSelectorProps {
   provider: ProviderOptions | undefined;
   setProvider: (provider: ProviderOptions, providerType: string) => void;
-  availableProviderIds?: string[];
-  disableModelSelection?: boolean;
   providerType?: string;
 }
+
+type ProviderOption = (typeof allProviderOptions)[number];
+
+const tagFilters: { key: ProviderOption['tag'] | undefined; label: string }[] = [
+  { key: undefined, label: 'All' },
+  { key: 'app', label: 'My Application' },
+  { key: 'agents', label: 'Agent Frameworks' },
+  { key: 'providers', label: 'AI Providers' },
+  { key: 'local', label: 'Local Models' },
+];
 
 export default function ProviderTypeSelector({
   provider,
   providerType,
   setProvider,
-  availableProviderIds,
-  disableModelSelection = false,
 }: ProviderTypeSelectorProps) {
   const { recordEvent } = useTelemetry();
 
-  const [selectedProviderType, setSelectedProviderType] = useState<string | undefined>(
-    providerType,
-  );
-  const [searchTerm, setSearchTerm] = useState<string>('');
-  const [selectedTag, setSelectedTag] = useState<string | undefined>();
+  const [searchTerm, setSearchTerm] = useState('');
+  const [selectedTag, setSelectedTag] = useState<ProviderOption['tag']>();
 
-  useEffect(() => {
-    setSelectedProviderType(providerType);
-  }, [providerType]);
-
-  // Tag filter options - 4 categories based on user intent
-  type TagKey = 'app' | 'agents' | 'providers' | 'local';
-  const tagFilters: Array<{ key: TagKey; label: string }> = [
-    { key: 'app', label: 'My Application' },
-    { key: 'agents', label: 'Agent Frameworks' },
-    { key: 'providers', label: 'AI Providers' },
-    { key: 'local', label: 'Local Models' },
-  ];
-
-  // Handle tag filter toggle
-  const handleTagToggle = (tag: string) => {
+  const handleTagToggle = (tag?: ProviderOption['tag']) => {
     setSelectedTag(tag);
-
-    // Track tag filter usage
-    recordEvent('feature_used', {
-      feature: 'redteam_provider_tag_filtered',
-      tag: tag,
-    });
+    if (tag) {
+      recordEvent('feature_used', { feature: 'redteam_provider_tag_filtered', tag });
+    }
   };
 
-  // Handle provider type selection
-  const handleProviderTypeSelect = (value: string) => {
-    if (disableModelSelection) {
-      return;
-    }
-    setSelectedProviderType(value);
-
+  const handleProviderTypeSelect = (option: ProviderOption) => {
+    const { value } = option;
     const currentLabel = provider?.label;
-
-    // Find the selected option to get its details
-    const selectedOption = allProviderOptions.find((option) => option.value === value);
-
-    // Track provider type selection
     recordEvent('feature_used', {
       feature: 'redteam_provider_type_selected',
       provider_type: value,
-      provider_label: selectedOption?.label,
-      provider_tag: selectedOption?.tag,
+      provider_label: option.label,
+      provider_tag: option.tag,
     });
 
     if (
@@ -102,70 +78,45 @@ export default function ProviderTypeSelector({
     );
   };
 
-  // Filter available options if availableProviderIds is provided, by search term, and by tag
   const filteredProviderOptions = useMemo(() => {
     const normalizedSearch = searchTerm.toLowerCase();
     return allProviderOptions.filter((option) => {
-      const isAvailable = !availableProviderIds || availableProviderIds.includes(option.value);
       const matchesSearch =
         !normalizedSearch ||
         option.label.toLowerCase().includes(normalizedSearch) ||
         option.description.toLowerCase().includes(normalizedSearch);
       const matchesTag = !selectedTag || option.tag === selectedTag;
 
-      return isAvailable && matchesSearch && matchesTag;
+      return matchesSearch && matchesTag;
     });
-  }, [searchTerm, selectedTag, availableProviderIds]);
-
-  // Calculate counts for each tag
-  const getTagCount = (tagKey: TagKey | undefined) => {
-    if (tagKey === undefined) {
-      return allProviderOptions.filter(
-        (opt) => !availableProviderIds || availableProviderIds.includes(opt.value),
-      ).length;
-    }
-    return allProviderOptions.filter(
-      (opt) =>
-        opt.tag === tagKey && (!availableProviderIds || availableProviderIds.includes(opt.value)),
-    ).length;
-  };
+  }, [searchTerm, selectedTag]);
 
   return (
     <div className="space-y-4">
       {/* Filter bar - chips on left, search on right */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
         <div className="flex flex-wrap gap-1.5">
-          <button
-            type="button"
-            onClick={() => setSelectedTag(undefined)}
-            disabled={disableModelSelection}
-            className={cn(
-              'rounded-md border px-3 py-1.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50',
-              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
-              selectedTag === undefined
-                ? 'border-primary bg-primary text-primary-foreground'
-                : 'border-border bg-card text-foreground enabled:hover:border-primary/50 enabled:hover:bg-primary/5',
-            )}
-          >
-            All ({getTagCount(undefined)})
-          </button>
-          {tagFilters.map((filter) => (
-            <button
-              key={filter.key}
-              type="button"
-              onClick={() => handleTagToggle(filter.key)}
-              disabled={disableModelSelection}
-              className={cn(
-                'rounded-md border px-3 py-1.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
-                selectedTag === filter.key
-                  ? 'border-primary bg-primary text-primary-foreground'
-                  : 'border-border bg-card text-foreground enabled:hover:border-primary/50 enabled:hover:bg-primary/5',
-              )}
-            >
-              {filter.label} ({getTagCount(filter.key)})
-            </button>
-          ))}
+          {tagFilters.map(({ key, label }) => {
+            const count = key
+              ? allProviderOptions.filter((option) => option.tag === key).length
+              : allProviderOptions.length;
+            return (
+              <button
+                key={label}
+                type="button"
+                onClick={() => handleTagToggle(key)}
+                className={cn(
+                  'rounded-md border px-3 py-1.5 text-sm font-medium transition-colors',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
+                  selectedTag === key
+                    ? 'border-primary bg-primary text-primary-foreground'
+                    : 'border-border bg-card text-foreground hover:border-primary/50 hover:bg-primary/5',
+                )}
+              >
+                {label} ({count})
+              </button>
+            );
+          })}
         </div>
 
         {/* Search */}
@@ -177,7 +128,6 @@ export default function ProviderTypeSelector({
             placeholder="Search providers..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            disabled={disableModelSelection}
             className="pl-9 pr-9"
           />
           {searchTerm && (
@@ -209,7 +159,7 @@ export default function ProviderTypeSelector({
               index > 0 &&
               tier2Providers.includes(filteredProviderOptions[index - 1].value) &&
               !tier2Providers.includes(option.value);
-            const isSelected = selectedProviderType === option.value;
+            const isSelected = providerType === option.value;
 
             return (
               <Fragment key={option.value}>
@@ -220,23 +170,19 @@ export default function ProviderTypeSelector({
                 )}
                 <div
                   role="button"
-                  tabIndex={disableModelSelection ? -1 : 0}
-                  aria-disabled={disableModelSelection}
-                  onClick={() => handleProviderTypeSelect(option.value)}
+                  tabIndex={0}
+                  onClick={() => handleProviderTypeSelect(option)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      handleProviderTypeSelect(option.value);
+                      handleProviderTypeSelect(option);
                     }
                   }}
                   className={cn(
                     'flex w-full cursor-pointer items-center rounded-lg border p-4 transition-colors',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
                     isSelected ? 'border-2 border-primary bg-primary/5' : 'border-border bg-card',
-                    !isSelected &&
-                      !disableModelSelection &&
-                      'hover:border-primary/50 hover:bg-primary/5',
-                    disableModelSelection && 'cursor-not-allowed bg-muted opacity-60',
+                    !isSelected && 'hover:border-primary/50 hover:bg-primary/5',
                   )}
                 >
                   <div className="min-w-0 flex-1">

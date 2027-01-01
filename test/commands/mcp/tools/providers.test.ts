@@ -37,6 +37,33 @@ describe('testing and comparing providers over MCP', () => {
     expect(retry).toMatchObject({ providerId: 'echo', response: 'recovered' });
   });
 
+  it('reports an error returned by the provider during a connection test', async () => {
+    vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ error: 'model offline' });
+    expect(await session.error('test_provider', { provider: 'echo', testPrompt })).toContain(
+      'Provider test failed: model offline',
+    );
+  });
+
+  it('keeps a returned provider error out of comparison rankings', async () => {
+    const offline = new EchoProvider({ id: 'offline' });
+    vi.spyOn(offline, 'callApi').mockResolvedValueOnce({
+      error: 'model offline',
+      output: 'partial',
+    });
+    const providers = [offline, new EchoProvider()];
+    vi.spyOn(providerLoader, 'loadApiProviders').mockResolvedValueOnce(providers);
+
+    const result = await session.call(tool, { providers: ['offline', 'echo'], testPrompt });
+    expect(result).toMatchObject({
+      summary: { successfulResponses: 1, failedResponses: 1 },
+      comparison: [
+        { providerId: 'offline', success: false, error: 'model offline' },
+        { providerId: 'echo', success: true, response: testPrompt },
+      ],
+      analysis: { rankings: { responseTime: [{ providerId: 'echo' }] } },
+    });
+  });
+
   it('compares the maximum ten providers', async () => {
     const providers = Array(10).fill('echo');
     const result = await session.call(tool, { providers, testPrompt });
