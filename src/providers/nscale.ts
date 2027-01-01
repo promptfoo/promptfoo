@@ -4,7 +4,7 @@ import { createNscaleImageProvider } from './nscale/image';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiCompletionProvider } from './openai/completion';
 import { OpenAiEmbeddingProvider } from './openai/embedding';
-import { splitLocalOptions } from './openai/localOptions';
+import { CHAT_RESOLVED_OPTION_NAMES, splitLocalOptions } from './openai/localOptions';
 
 import type { ApiProvider } from '../types/index';
 import type { ProviderCreatorOptions } from './creator';
@@ -42,37 +42,37 @@ export function createNscaleProvider(
   const splits = providerPath.split(':');
 
   const config = providerOptions.config || {};
-  const { localOptions, modelParameters } = splitLocalOptions(config);
-
-  const nscaleConfig = {
-    ...providerOptions,
-    config: {
-      ...localOptions,
-      // Honor an explicit apiBaseUrl (private/regional Nscale endpoints) instead
-      // of silently ignoring it while still shipping it in the request body.
-      apiBaseUrl: localOptions.apiBaseUrl || 'https://inference.api.nscale.com/v1',
-      passthrough: { ...modelParameters, ...config.passthrough },
-    },
-  };
-
-  if (splits[1] === 'chat') {
-    const modelName = splits.slice(2).join(':');
-    return withNscaleCredentials(new OpenAiChatCompletionProvider(modelName, nscaleConfig));
-  } else if (splits[1] === 'completion') {
-    const modelName = splits.slice(2).join(':');
-    return withNscaleCredentials(new OpenAiCompletionProvider(modelName, nscaleConfig));
-  } else if (splits[1] === 'embedding' || splits[1] === 'embeddings') {
-    const modelName = splits.slice(2).join(':');
-    return withNscaleCredentials(new OpenAiEmbeddingProvider(modelName, nscaleConfig));
-  } else if (splits[1] === 'image') {
+  const type = splits[1];
+  if (type === 'image') {
     return createNscaleImageProvider(providerPath, {
       config,
       id: providerOptions.id,
       env: providerOptions.env,
     });
-  } else {
-    // If no specific type is provided, default to chat
-    const modelName = splits.slice(1).join(':');
+  }
+
+  const embedding = type === 'embedding' || type === 'embeddings';
+  const chat = !embedding && type !== 'completion';
+  const { localOptions, modelParameters } = splitLocalOptions(
+    config,
+    chat ? CHAT_RESOLVED_OPTION_NAMES : [],
+  );
+  const nscaleConfig = {
+    ...providerOptions,
+    config: {
+      ...localOptions,
+      apiBaseUrl: localOptions.apiBaseUrl || 'https://inference.api.nscale.com/v1',
+      passthrough: { ...modelParameters, ...config.passthrough },
+    },
+  };
+
+  // An unrecognized route segment is part of the default chat model name.
+  const modelName = splits.slice(chat && type !== 'chat' ? 1 : 2).join(':');
+  if (embedding) {
+    return withNscaleCredentials(new OpenAiEmbeddingProvider(modelName, nscaleConfig));
+  }
+  if (chat) {
     return withNscaleCredentials(new OpenAiChatCompletionProvider(modelName, nscaleConfig));
   }
+  return withNscaleCredentials(new OpenAiCompletionProvider(modelName, nscaleConfig));
 }

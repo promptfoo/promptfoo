@@ -5,6 +5,8 @@ import { mockProcessEnv } from '../util/utils';
 import { mockHttp } from './mockHttp';
 import { withCompletedCache } from './openai/shared';
 
+import type { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
+
 const http = mockHttp('CEREBRAS_');
 const request = () => http.mock.lastCall![0];
 const usage = { prompt_tokens: 1000, completion_tokens: 500 };
@@ -43,6 +45,32 @@ describe('Cerebras provider', () => {
     const body = await request().json();
     expect(body).toMatchObject({ model: 'model:with:colons', max_tokens: 1024 });
     expect(body).not.toHaveProperty('max_completion_tokens');
+  });
+
+  it('validates function calls against the configured functions', () => {
+    const provider = createCerebrasProvider('cerebras:llama3.1-8b', {
+      config: {
+        config: {
+          functions: [
+            {
+              name: 'get_weather',
+              parameters: {
+                type: 'object',
+                properties: { city: { type: 'string' } },
+                required: ['city'],
+              },
+            },
+          ],
+        },
+      },
+    }) as OpenAiChatCompletionProvider;
+
+    expect(() =>
+      provider.validateFunctionToolCall({ name: 'get_weather', arguments: '{"city":"Paris"}' }),
+    ).not.toThrow();
+    expect(() =>
+      provider.validateFunctionToolCall({ name: 'get_weather', arguments: '{}' }),
+    ).toThrow();
   });
 
   it('uses credentials, endpoint and pricing locally while forwarding model parameters', async () => {

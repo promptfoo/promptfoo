@@ -34,6 +34,16 @@ const LOCAL_OPTIONS = {
 
 const LOCAL_OPTION_NAMES = new Set<string>(Object.keys(LOCAL_OPTIONS));
 
+// Chat resolves files, templates and MCP tools before spreading passthrough last.
+// Raw copies would undo that work. Keep reasoning_effort in passthrough because
+// the shared chat provider only emits it for selected models and endpoints.
+export const CHAT_RESOLVED_OPTION_NAMES = [
+  'functions',
+  'response_format',
+  'tool_choice',
+  'tools',
+] satisfies (keyof OpenAiCompletionOptions)[];
+
 /**
  * Splits an OpenAI-compatible provider config into the settings promptfoo handles itself
  * (auth, routing, headers, cost overrides) and genuine model parameters, so that only the

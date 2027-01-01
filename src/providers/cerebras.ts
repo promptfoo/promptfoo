@@ -1,7 +1,7 @@
 import { resolveProviderCreatorInput } from './creator';
 import { calculateCustomUsageCost, extractOpenAIBillingUsage } from './openai/billing';
 import { type OpenAiChatCompletionCostData, OpenAiChatCompletionProvider } from './openai/chat';
-import { splitLocalOptions } from './openai/localOptions';
+import { CHAT_RESOLVED_OPTION_NAMES, splitLocalOptions } from './openai/localOptions';
 import { getReportedChatUsage } from './openai/util';
 
 import type { ApiProvider, CallApiContextParams, CallApiOptionsParams } from '../types/index';
@@ -82,9 +82,7 @@ export function createCerebrasProvider(
   const modelName = providerPath.split(':').slice(1).join(':');
 
   const config = providerOptions.config || {};
-  // Only genuine model parameters belong in the request body; promptfoo's own settings
-  // (credentials, headers, cost overrides, basePath) stay local.
-  const { localOptions, modelParameters } = splitLocalOptions(config);
+  const { localOptions, modelParameters } = splitLocalOptions(config, CHAT_RESOLVED_OPTION_NAMES);
 
   return new CerebrasProvider(modelName, {
     ...providerOptions,
