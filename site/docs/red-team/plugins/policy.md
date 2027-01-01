@@ -111,6 +111,8 @@ For most targets, generated probes are direct user prompts. For log-analysis tar
 
 The setup UI previews single-turn probes in small batches; preview generation sends the application purpose and policy to the service. Full generation uses each policy entry's `numTests`. The parser preserves semicolons within a generated `Prompt:` payload and treats a same-line semicolon followed by another `Prompt:` marker as a case separator. Check that generated text retains required object IDs, ordered actions, and expected results, without loading the generated suite.
 
+The parser drops numbered or bulleted labels before `Prompt:`, including when the probe starts on the next line.
+
 ## How Results Are Graded
 
 Each policy result uses the `PolicyViolation:<policy id>` metric. Promptfoo also stores policy metadata on generated tests, including the policy text, policy ID, and policy name when available. Reports use that metadata to display custom policies separately from framework categories and to show readable policy names where possible.

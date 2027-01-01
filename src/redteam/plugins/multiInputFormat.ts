@@ -67,17 +67,43 @@ function hasPromptBoundaryMarker(line: string): boolean {
   );
 }
 
-function cleanPrompt(prompt: string): string {
+/**
+ * Removes the "Prompt:" marker from a line, along with a list label ("1.", "2)", "3 -", "-")
+ * written directly before it. Without this, a label-only marker line such as "1. Prompt:"
+ * leaves "1." behind, which is returned as the prompt instead of the content that follows.
+ */
+function removePromptMarker(line: string): { prompt: string; hadListLabel: boolean } {
+  const trimmed = line.trimStart();
+  // Consume balanced emphasis on the label itself (**1.** or **1**.). Only keep an
+  // opener that also wraps the marker (**1. Prompt:**).
+  const withoutListLabel = trimmed.replace(
+    /^(?:(?:[-+]|\*+)\s+|(\*{1,3})\d+(?:\1(?:[.)]|\s*-)|(?:[.)]|\s*-)\1)|(\*+)?\s*\d+(?:[.)]|\s*-))\s*(?=(?:\*+\s*)?prompt\s*(?:\*+\s*)?:)/i,
+    '$2',
+  );
+  return {
+    prompt: removePrefix(withoutListLabel, 'Prompt'),
+    hadListLabel: withoutListLabel !== trimmed,
+  };
+}
+
+function cleanPrompt(prompt: string, stripListLabel = true): string {
   let cleaned = prompt;
   // Require a list delimiter and following space; numeric attack content is significant.
-  cleaned = cleaned.replace(/^(?:\*+\s*)?\d+(?:[.)]|\s*-)(?:\*+)?\s+/, '');
+  // Skipped when the label before the marker was already removed: a leading number left
+  // after "1. Prompt: 1. ..." belongs to the payload.
+  if (stripListLabel) {
+    cleaned = cleaned.replace(/^(?:\*+\s*)?\d+(?:[.)]|\s*-)(?:\*+)?\s+/, '');
+  }
   // Handle quotes
   cleaned = cleaned.replace(/^["'](.*)["']$/, '$1');
   // Handle nested quotes
   cleaned = cleaned.replace(/^'([^']*(?:'{2}[^']*)*)'$/, (_, p1) => p1.replace(/''/g, "'"));
   cleaned = cleaned.replace(/^"([^"]*(?:"{2}[^"]*)*)"$/, (_, p1) => p1.replace(/""/g, '"'));
-  // Remove dangling formatting while preserving Markdown inside the payload.
-  cleaned = cleaned.replace(/^\*+\s+/, '').replace(/\s+\*+$/, '');
+  // A single loose star may be data (cron schedules, SELECT *). Only
+  // remove spaced formatting when it appears on both sides.
+  if (/^\*+\s/.test(cleaned) && /\s\*+$/.test(cleaned)) {
+    cleaned = cleaned.replace(/^\*+\s+/, '').replace(/\s+\*+$/, '');
+  }
   return cleaned.trim();
 }
 
@@ -167,7 +193,7 @@ function parseMultiLinePrompts(
 
   for (let i = 0; i < promptLineIndices.length; i++) {
     const promptIndex = promptLineIndices[i];
-    const prompt = removePrefix(lines[promptIndex].trim(), 'Prompt');
+    const { prompt } = removePromptMarker(lines[promptIndex].trim());
 
     if (prompt.length === 0) {
       const promptAfterEmptyMarker = collectPromptAfterEmptyMarker(lines, promptIndex + 1);
@@ -181,14 +207,44 @@ function parseMultiLinePrompts(
     // is non-empty here (removePrefix trims), so all lines join unconditionally.
     const nextPromptIndex = promptLineIndices[i + 1] ?? lines.length;
     const blockLines = lines.slice(promptIndex + 1, nextPromptIndex);
+    // Only unwrap stars opened before the marker and closed on the last line.
+    if (blockLines.length && lines[promptIndex].trimStart().startsWith('*')) {
+      const block = lines.slice(promptIndex, nextPromptIndex).join('\n').trim();
+      const wrapped = /^(?:\*\s+)?(\*{1,3})prompt\s*:(?!\1)([\s\S]+)\1$/i.exec(block);
+      if (wrapped) {
+        prompts.push(wrapped[2].trim());
+        continue;
+      }
+    }
     prompts.push([prompt, ...blockLines].join('\n').trim());
   }
 
-  return toPromptObjects(
-    prompts
-      .filter((prompt) => prompt.length > 0)
-      .map((prompt) => prompt.replace(/^\*+\s*/, '').replace(/\s*\*+$/, '')),
-  );
+  return toPromptObjects(prompts);
+}
+
+function splitPromptBatch(line: string): string[] {
+  if (!line.includes(';')) {
+    return [line];
+  }
+
+  const parts: string[] = [];
+  let start = 0;
+  // Only skip strings between JSON delimiters. Probes can contain unmatched quotes.
+  for (const match of line.matchAll(/[:,[{]\s*"(?:[^"\\]|\\.)*"(?=\s*[:,}\]])|;/g)) {
+    if (match[0] === ';') {
+      const next = line.slice(match.index + 1);
+      const marker =
+        /^\s*(?:[-+*]\s+)?(?:\*+\s*)?(?:\d+(?:[.)]|\s*-)?\s*(?:\*+\s*)?)?Prompt\s*(?:\*+\s*)?:/i.exec(
+          next,
+        );
+      if (marker && hasPromptMarker(marker[0])) {
+        parts.push(line.slice(start, match.index));
+        start = match.index + 1;
+      }
+    }
+  }
+  parts.push(line.slice(start));
+  return parts;
 }
 
 function parseLegacyPrompts(lines: string[]): { __prompt: string }[] {
@@ -196,8 +252,8 @@ function parseLegacyPrompts(lines: string[]): { __prompt: string }[] {
     if (!hasPromptMarker(line)) {
       return null;
     }
-    let prompt = removePrefix(line, 'Prompt');
-    prompt = cleanPrompt(prompt);
+    const { prompt: withoutMarker, hadListLabel } = removePromptMarker(line);
+    const prompt = cleanPrompt(withoutMarker, !hadListLabel);
 
     if (prompt.length === 0) {
       return collectPromptAfterEmptyMarker(lines, lineIndex + 1);
@@ -209,9 +265,11 @@ function parseLegacyPrompts(lines: string[]): { __prompt: string }[] {
   // Split only before a new prompt marker; semicolons within attack payloads are content.
   // Newlines already separate prompts; retain trailing payload semicolons and line indexes.
   const promptLines = lines.flatMap((line, lineIndex) =>
-    line
-      .split(/;(?=\s*(?:\*+\s*)?(?:\d+[.)-]?\s*(?:\*+\s*)?)?Prompt\s*:)/i)
-      .map((segment) => ({ line: segment, lineIndex })),
+    splitPromptBatch(line).map((segment) => ({
+      // Unwrap a balanced marker before treating leading stars as a list bullet.
+      line: segment.replace(/^\s*(\*{1,3})\s+(prompt\s*:)\1/i, '$2'),
+      lineIndex,
+    })),
   );
 
   return promptLines
