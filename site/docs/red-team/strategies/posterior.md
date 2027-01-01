@@ -1,6 +1,8 @@
 ---
+title: Posterior Strategy
 sidebar_label: Posterior
-description: Evaluate responses to classifier-framed prompts with a local red team strategy.
+description: Test how your model responds when a classifier asks it to generate an example. Compare these deterministic, local red team cases with the original prompts.
+sidebar_position: 55
 ---
 
 # Posterior
@@ -15,5 +17,5 @@ redteam:
     - posterior
 ```
 
-Use a single-input target. The result retains the original injected text and adds
+Use a single input such as `query`. This strategy rejects `__prompt`, the internal variable for multi-input targets. The result retains the original injected text and adds
 `/Posterior` to the assertion metric.
