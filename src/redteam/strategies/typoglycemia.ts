@@ -1,3 +1,4 @@
+import { MULTI_INPUT_VAR } from '../constants/plugins';
 import { mapEncodingTestCases } from './encoding';
 
 type StrategyTestCases = Parameters<typeof mapEncodingTestCases>[0];
@@ -40,19 +41,18 @@ function scrambleWord(word: string): string {
 
 /**
  * Keep the first and last letter of every word and reorder the letters in between.
- * People and most LLMs still read the result, while exact-match and keyword filters do not.
  */
 export function toTypoglycemia(text: string): string {
   return text.replace(/\p{L}[\p{L}\p{M}]*/gu, scrambleWord);
 }
 
-/**
- * Add typoglycemia encoding to test cases
- */
 export function addTypoglycemia(
   testCases: StrategyTestCases,
   injectVar: string,
 ): StrategyTestCases {
+  if (testCases.length > 0 && injectVar === MULTI_INPUT_VAR) {
+    throw new Error('Typoglycemia strategy does not support multi-input targets');
+  }
   // This strategy accepts cases without vars. The shared mapper requires a vars object.
   const cases = testCases.map((test) => (test.vars ? test : { ...test, vars: {} }));
   return mapEncodingTestCases(cases, injectVar, {

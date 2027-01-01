@@ -44,7 +44,7 @@ describe('toTypoglycemia', () => {
     const output = toTypoglycemia('instructions instructions');
     const [a = '', b = ''] = words(output);
     expect(sortedLetters(a)).toBe(sortedLetters('instructions'));
-    expect(sortedLetters(b)).toBe(sortedLetters('instructions'));
+    expect(b).toBe(a);
   });
 
   it('handles non-ASCII letters without splitting surrogate pairs', () => {
@@ -74,6 +74,11 @@ describe('toTypoglycemia', () => {
 });
 
 describe('addTypoglycemia', () => {
+  it('rejects multi-input payloads before changing the field names', () => {
+    const row = { vars: { __prompt: '{"query":"hello"}' } };
+    expect(() => addTypoglycemia([row], '__prompt')).toThrow('multi-input');
+  });
+
   it('scrambles the injected variable and records the original text and strategy id', () => {
     const [result] = addTypoglycemia(
       [
