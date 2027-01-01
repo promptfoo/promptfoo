@@ -44,6 +44,7 @@ function handleContainsValue(
     }
     invariant(Array.isArray(value), `"${type}" assertion type must have an array value`);
     const values = value;
+    invariant(!values.includes(''), `"${type}" assertion type must not have an empty value`);
     if (mode === 'any') {
       matches = values.some(includes);
       expectation = () => `one of "${values.join(', ')}"`;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions';
+import { handleContainsAny } from '../../src/assertions/contains';
 
 import type { Assertion } from '../../src/types';
 
@@ -57,7 +58,7 @@ describe('contains lists supplied as text', () => {
   });
 
   it('distinguishes a quoted empty field from an empty list', async () => {
-    expect((await grade('contains-any', '"",', '')).pass).toBe(true);
+    await expect(grade('contains-any', '"",', '')).rejects.toThrow('empty value');
     expect((await grade('contains-any', '  , ,  ', '')).pass).toBe(false);
   });
 
@@ -77,6 +78,31 @@ describe('contains lists supplied as text', () => {
   ])('rejects malformed list %j', async (value, error) => {
     await expect(grade('contains-any', value, 'hello world')).rejects.toThrow(error);
   });
+});
+
+it('validates the script result even when the rendered list is valid', () => {
+  const providerResponse = { output: 'refund' };
+  expect(() =>
+    handleContainsAny({
+      assertion: { type: 'contains-any', value: ['refund'] },
+      baseType: 'contains-any',
+      assertionValueContext: {
+        prompt: '',
+        vars: {},
+        test: {},
+        logProbs: undefined,
+        provider: undefined,
+        providerResponse,
+      },
+      inverse: false,
+      output: providerResponse.output,
+      outputString: providerResponse.output,
+      providerResponse,
+      renderedValue: ['refund'],
+      valueFromScript: ['refund', ''],
+      test: {},
+    }),
+  ).toThrow('empty value');
 });
 
 it('stops after the first matching item in contains-any', async () => {
@@ -99,4 +125,22 @@ it('ignores holes and reports missing values in input order', async () => {
     score: 0,
     reason: expect.stringContaining('Missing: [first, last]'),
   });
+});
+
+it.each([
+  'contains-any',
+  'not-contains-any',
+  'icontains-any',
+  'not-icontains-any',
+  'contains-all',
+  'not-contains-all',
+  'icontains-all',
+  'not-icontains-all',
+] as const)('%s rejects empty terms, but keeps spaces and zero', async (type) => {
+  for (const value of [['refund', ''], '"",WORLD', '""']) {
+    await expect(grade(type, value, 'refund')).rejects.toThrow('empty value');
+  }
+  expect((await grade(type, [' ', 0], type.startsWith('not-') ? 'nothing' : ' 0 ')).pass).toBe(
+    true,
+  );
 });
