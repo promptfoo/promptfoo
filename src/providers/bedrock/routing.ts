@@ -4,13 +4,7 @@ import { BEDROCK_OPENAI_MANTLE_REGIONS } from './openaiModels';
 // Pure routing helpers shared by the provider factory and browser configuration UI.
 // Keep this module free of SDK, environment, and other server-only imports.
 export type BedrockApiMode =
-  | 'invoke'
-  | 'converse'
-  | 'responses'
-  | 'chat'
-  | 'messages'
-  | 'runtime-chat'
-  | 'runtime-responses';
+  'invoke' | 'converse' | 'responses' | 'chat' | 'messages' | 'runtime-chat' | 'runtime-responses';
 
 const SYSTEM_PROFILE_ARN_PREFIX = /^arn:[^:]+:bedrock:[^:]+:[^:]*:inference-profile\//;
 const FOUNDATION_MODEL_ARN_PREFIX = /^arn:[^:]+:bedrock:[^:]*:[^:]*:foundation-model\//;
@@ -100,14 +94,12 @@ export function getBedrockModelRouteError(
   const gpt = /[:/]/.test(profileModel)
     ? undefined
     : profileModel.slice(profileModel.lastIndexOf('.gpt-') + 1);
-  if (gpt === 'gpt-5.6-cyber' || gpt === 'gpt-daybreak-blue-5.6-sol') {
-    return `Use the Mantle provider bedrock:responses:openai.${gpt} for this model.`;
-  }
   // Validate published GPT profiles while allowing future profile IDs to reach Bedrock.
   const knownGpt = gpt && BEDROCK_OPENAI_MANTLE_REGIONS.has(`openai.${gpt}`);
   const supportedGptProfile =
     profileModel === `us.openai.${gpt}` ||
     profileModel === `global.openai.${gpt}` ||
+    /^us-gov\.openai\.gpt-(?:5\.4|5\.6-cyber)$/.test(profileModel) ||
     /^(?:in|us-gov)\.openai\.gpt-5\.6-(?:luna|terra)$/.test(profileModel);
   if (
     /^(?:openai\.)?gpt-\d/.test(profileModel) ||
@@ -148,25 +140,29 @@ export function isRejectedPrefixedGrokId(
 // Runtime Messages uses the inference profile IDs in each AWS model card. Mantle
 // takes a bare model ID, which can differ from the Runtime ID (for example Haiku 4.5).
 const RUNTIME_MESSAGES_PROFILES = new Map<string, readonly string[]>([
+  ['anthropic.claude-opus-5-6', ['us', 'us-gov', 'global']],
+  ['anthropic.claude-sonnet-5-6', ['us', 'in', 'us-gov', 'global']],
   ['anthropic.claude-fable-5', ['us', 'global']],
   ['anthropic.claude-fable-5-1', ['us', 'global']],
   ['anthropic.claude-mythos-5-1', ['us', 'global']],
-  ['anthropic.claude-fable-5-2', ['us', 'global']],
-  ['anthropic.claude-mythos-5-2', ['us', 'global']],
+  ['anthropic.claude-fable-5-2', ['us', 'eu', 'global']],
+  ['anthropic.claude-mythos-5-2', ['us', 'eu', 'global']],
   ['anthropic.claude-haiku-4-5-20251001-v1:0', ['us', 'eu', 'au', 'jp', 'in', 'global']],
-  ['anthropic.claude-haiku-5-5', ['us', 'ca', 'eu', 'au', 'jp', 'us-gov', 'global']],
+  ['anthropic.claude-haiku-5-5', ['us', 'ca', 'eu', 'au', 'jp', 'in', 'us-gov', 'global']],
   ['anthropic.claude-opus-4-7', ['us', 'eu', 'jp', 'au', 'global']],
   ['anthropic.claude-opus-4-8', ['us', 'eu', 'jp', 'au', 'us-gov', 'global']],
   ['anthropic.claude-opus-5', ['us', 'eu', 'au', 'in', 'global']],
   ['anthropic.claude-opus-5-5', ['us', 'eu', 'au', 'jp', 'us-gov', 'global']],
   ['anthropic.claude-sonnet-5', ['us', 'eu', 'au', 'in', 'global']],
-  ['anthropic.claude-sonnet-5-5', ['us', 'eu', 'au', 'us-gov', 'global']],
+  ['anthropic.claude-sonnet-5-5', ['us', 'ca', 'eu', 'au', 'jp', 'us-gov', 'global']],
 ]);
 
 const IN_REGION_RUNTIME_MESSAGES_MODELS = new Map<string, readonly string[]>([
+  ['anthropic.claude-haiku-5-5', ['eu-west-2']],
   ['anthropic.claude-opus-5', ['ap-northeast-2']],
-  ['anthropic.claude-opus-5-5', ['eu-west-2']],
+  ['anthropic.claude-opus-5-5', ['eu-west-2', 'ap-northeast-2']],
   ['anthropic.claude-sonnet-5', ['eu-west-2', 'ap-northeast-2', 'ap-southeast-1']],
+  ['anthropic.claude-sonnet-5-5', ['eu-west-2']],
 ]);
 
 export function isBedrockRuntimeMessagesModel(modelName: string, region?: string): boolean {
@@ -178,23 +174,24 @@ export function isBedrockRuntimeMessagesModel(modelName: string, region?: string
   return profiles?.includes(modelName.slice(0, separator)) ?? false;
 }
 
+// Bare Messages IDs. A null entry means the adapter has no Mantle region allowlist.
+export const MANTLE_MESSAGES_REGIONS = new Map<string, readonly string[] | null>([
+  ['anthropic.claude-mythos-5', ['us-east-1']],
+  ['anthropic.claude-mythos-preview', ['us-east-1', 'ap-southeast-4']],
+  ['anthropic.claude-fable-5', ['us-east-1', 'eu-north-1']],
+  ['anthropic.claude-fable-5-1', ['us-gov-west-1']],
+  ['anthropic.claude-haiku-5-5', ['us-gov-west-1']],
+  ['anthropic.claude-sonnet-5-5', ['us-gov-west-1']],
+  ['anthropic.claude-haiku-4-5', null],
+  ['anthropic.claude-opus-5-5', null],
+  ['anthropic.claude-opus-4-7', null],
+  ['anthropic.claude-opus-4-8', null],
+  ['anthropic.claude-opus-5', null],
+  ['anthropic.claude-sonnet-5', null],
+]);
+
 export function isBedrockAnthropicMessagesModel(modelName: string): boolean {
-  return (
-    [
-      'anthropic.claude-fable-5',
-      'anthropic.claude-mythos-5',
-      'anthropic.claude-fable-5-1',
-      'anthropic.claude-mythos-preview',
-      'anthropic.claude-haiku-4-5',
-      'anthropic.claude-haiku-5-5',
-      'anthropic.claude-opus-5-5',
-      'anthropic.claude-sonnet-5-5',
-      'anthropic.claude-opus-4-7',
-      'anthropic.claude-opus-4-8',
-      'anthropic.claude-opus-5',
-      'anthropic.claude-sonnet-5',
-    ].includes(modelName) || isBedrockRuntimeMessagesModel(modelName)
-  );
+  return MANTLE_MESSAGES_REGIONS.has(modelName) || isBedrockRuntimeMessagesModel(modelName);
 }
 
 export function isBedrockOpenAiResponsesModel(modelName: string): boolean {

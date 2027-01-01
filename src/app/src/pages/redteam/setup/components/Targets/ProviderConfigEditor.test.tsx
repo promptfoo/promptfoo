@@ -199,6 +199,26 @@ it('refreshes an unfinished path draft for an external replacement with equal pa
   expect(paths()).toHaveValue('');
 });
 
+it('preserves browser step arguments when removing a row and changing the next action', async () => {
+  const { user, select, replace } = renderTarget('browser', {
+    id: 'browser',
+    config: {
+      steps: [
+        { action: 'wait', args: { ms: 10 } },
+        { action: 'click', args: { selector: '#query', optional: true } },
+      ],
+    },
+  });
+  await user.click(button('Remove step 1'));
+  await select(field('Action Type'), 'Type');
+  await replace(field('Text'), '{{prompt}}');
+  await user.click(button('Add Step'));
+  expect(saved().config.steps).toEqual([
+    { action: 'type', args: { selector: '#query', optional: true, text: '{{prompt}}' } },
+    { action: '', args: {} },
+  ]);
+});
+
 const url = 'https://agent.example.test/a2a/v1';
 it.each([
   ['a2a', { url: '{{ env.A2A_URL }}' }],
@@ -222,6 +242,7 @@ it.each([
   ['openinterpreter', 'other:model', {}, /Open Interpreter Provider ID must be/],
   ['openinterpreter', '', {}, /Provider ID is required/],
   ['go', '', {}, /Provider ID is required/],
+  ['sagemaker', '   ', {}, /Provider ID is required/],
   ['bedrock-agent', '', {}, /Provider ID is required/],
   ['claude-agent-sdk', '', {}, /Provider ID is required/],
 ] as const)('blocks an invalid %s destination %j %j', async (type, id, config, error) => {

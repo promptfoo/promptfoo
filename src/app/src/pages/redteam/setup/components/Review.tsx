@@ -42,6 +42,7 @@ import { BarChart2, ChevronDown, Eye, Info, Play, Save, Search, Sliders, X } fro
 import { Link } from 'react-router';
 import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from '../hooks/useRedTeamTargetConfigValidation';
+import { purposeSections } from '../utils/purposeParser';
 import { getDraftCredentialError } from '../utils/wizardDraft';
 import { generateOrderedYaml, getRuntimeRedteamConfig } from '../utils/yamlHelpers';
 import DefaultTestVariables from './DefaultTestVariables';
@@ -54,7 +55,7 @@ import { getVertexResponsesModelIdError } from './Targets/providerCatalog';
 import type { PluginConfig, Policy, PolicyObject, RedteamPlugin } from '@promptfoo/redteam/types';
 import type { Job, RedteamRunOptions } from '@promptfoo/types';
 
-import type { ProviderOptions } from '../types';
+import type { Config, ProviderOptions } from '../types';
 
 interface ReviewProps {
   onBack?: () => void;
@@ -71,6 +72,28 @@ interface PolicyPlugin {
 interface JobStatusResponse {
   hasRunningJob: boolean;
   jobId?: string;
+}
+
+async function startRun(config: Config): Promise<string> {
+  const response = await callApi('/redteam/run', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      config: getRuntimeRedteamConfig(config),
+      force: true,
+      verbose: config.target.config?.verbose,
+      maxConcurrency: String(config.maxConcurrency || REDTEAM_DEFAULTS.MAX_CONCURRENCY),
+      delay: config.target.config?.delay,
+    }),
+  });
+
+  const { id, error } = await response.json();
+  if (!response.ok || typeof id !== 'string' || !id) {
+    throw new Error(error || 'No job ID returned');
+  }
+  return id;
 }
 
 const getRunTargetValidationError = (
@@ -183,10 +206,6 @@ export default function Review({
   const [logs, setLogs] = React.useState<string[]>([]);
   const [evalId, setEvalId] = React.useState<string | null>(null);
   const { showToast } = useToast();
-  const [forceRegeneration /*, setForceRegeneration*/] = React.useState(true);
-  const [maxConcurrency, setMaxConcurrency] = React.useState(
-    String(config.maxConcurrency || REDTEAM_DEFAULTS.MAX_CONCURRENCY),
-  );
   const [isJobStatusDialogOpen, setIsJobStatusDialogOpen] = useState(false);
   const [isEmailDialogOpen, setIsEmailDialogOpen] = useState(false);
   const confirmedRunTargetRef = useRef<ProviderOptions | null>(null);
@@ -201,60 +220,10 @@ export default function Review({
     config.defaultTest?.vars && Object.keys(config.defaultTest.vars).length > 0;
   const [isAdvancedConfigExpanded, setIsAdvancedConfigExpanded] = useState(hasTestVariables);
 
-  // Parse purpose text into sections
-  const parsedPurposeSections = useMemo(() => {
-    if (!config.purpose) {
-      return [];
-    }
+  const parsedPurposeSections = useMemo(() => purposeSections(config.purpose), [config.purpose]);
+  const showPurposeWarning =
+    parsedPurposeSections.length === 0 && !isFoundationModelProvider(config.target.id);
 
-    const sections: { title: string; content: string }[] = [];
-    const lines = config.purpose.split('\n');
-    let currentSection: { title: string; content: string } | null = null;
-    let inCodeBlock = false;
-    let contentLines: string[] = [];
-
-    for (const line of lines) {
-      // Check if we're entering or exiting a code block
-      if (line === '```') {
-        inCodeBlock = !inCodeBlock;
-        continue;
-      }
-
-      // Check if this is a section header (ends with colon and not in code block)
-      if (!inCodeBlock && line.endsWith(':') && !line.startsWith(' ') && !line.startsWith('\t')) {
-        // Save previous section if exists
-        if (currentSection) {
-          currentSection.content = contentLines.join('\n').trim();
-          if (currentSection.content) {
-            sections.push(currentSection);
-          }
-        }
-        // Start new section
-        currentSection = { title: line.slice(0, -1), content: '' };
-        contentLines = [];
-      } else if (currentSection) {
-        // Add to current section content
-        contentLines.push(line);
-      }
-    }
-
-    // Save last section
-    if (currentSection) {
-      currentSection.content = contentLines.join('\n').trim();
-      if (currentSection.content) {
-        sections.push(currentSection);
-      }
-    }
-
-    // If no sections were found, treat the entire text as a single section
-    if (sections.length === 0 && config.purpose.trim()) {
-      sections.push({ title: 'Application Details', content: config.purpose.trim() });
-    }
-
-    return sections;
-  }, [config.purpose]);
-
-  // State to track which purpose sections are expanded (auto-expand first section)
   const [expandedPurposeSections, setExpandedPurposeSections] = useState<Set<string>>(new Set());
 
   const togglePurposeSection = (sectionTitle: string) => {
@@ -277,11 +246,6 @@ export default function Review({
   useEffect(() => {
     recordEvent('webui_page_view', { page: 'redteam_config_review' });
   }, []);
-
-  // Sync local maxConcurrency state with config
-  useEffect(() => {
-    setMaxConcurrency(String(config.maxConcurrency || REDTEAM_DEFAULTS.MAX_CONCURRENCY));
-  }, [config.maxConcurrency]);
 
   // Track if recovery has been attempted to prevent duplicate runs
   const hasAttemptedRecovery = useRef(false);
@@ -649,22 +613,7 @@ export default function Review({
     setEvalId(null);
 
     try {
-      const response = await callApi('/redteam/run', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          config: getRuntimeRedteamConfig(latestConfig),
-          force: forceRegeneration,
-          verbose: latestConfig.target.config?.verbose,
-          maxConcurrency,
-          delay: latestConfig.target.config?.delay,
-        }),
-      });
-
-      const { id } = await response.json();
-
+      const id = await startRun(latestConfig);
       // Save job ID to persistent store and start polling
       setJob(id);
       startPolling(id);
@@ -681,9 +630,10 @@ export default function Review({
 
   const handleCancel = async () => {
     try {
-      await callApi('/redteam/cancel', {
-        method: 'POST',
-      });
+      const response = await callApi('/redteam/cancel', { method: 'POST' });
+      if (!response.ok) {
+        throw new Error(response.statusText);
+      }
 
       if (pollIntervalRef.current) {
         window.clearInterval(pollIntervalRef.current);
@@ -988,7 +938,7 @@ export default function Review({
                   <Info className="size-4 shrink-0 text-muted-foreground" />
                   <h3 className="min-w-0 text-lg font-semibold">Application Details</h3>
                 </div>
-                {!config.purpose?.trim() && !isFoundationModelProvider(config.target.id) && (
+                {showPurposeWarning && (
                   <Badge variant="outline" className="text-xs">
                     No details added
                   </Badge>
@@ -1025,7 +975,7 @@ export default function Review({
                   </div>
                 )}
 
-                {!config.purpose?.trim() && !isFoundationModelProvider(config.target.id) ? (
+                {showPurposeWarning ? (
                   <div className="mb-4">
                     <Alert variant="warning">
                       <AlertContent>
@@ -1075,30 +1025,9 @@ export default function Review({
                       </div>
                     ))}
                   </div>
-                ) : config.purpose ? (
-                  <p
-                    onClick={() => setIsPurposeExpanded(!isPurposeExpanded)}
-                    className={cn(
-                      'cursor-pointer whitespace-pre-wrap rounded-lg bg-background p-2 text-sm hover:bg-muted/50',
-                      !isPurposeExpanded && 'line-clamp-6',
-                    )}
-                  >
-                    {config.purpose}
-                  </p>
                 ) : (
                   <p className="text-sm text-muted-foreground">Not specified</p>
                 )}
-                {config.purpose &&
-                  parsedPurposeSections.length === 0 &&
-                  config.purpose.split('\n').length > 6 && (
-                    <button
-                      type="button"
-                      className="mt-1 text-xs text-primary hover:underline"
-                      onClick={() => setIsPurposeExpanded(!isPurposeExpanded)}
-                    >
-                      {isPurposeExpanded ? 'Show less' : 'Show more'}
-                    </button>
-                  )}
 
                 {config.testGenerationInstructions && (
                   <div className="mt-4">

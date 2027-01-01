@@ -181,6 +181,23 @@ it.each([
   expect(calculateBedrockInvokeModelCost(model, 1000, 500, 200, 100)).toBeCloseTo(expected, 8);
 });
 
+it.each([
+  ['anthropic.claude-fable-5-1', 12, 60, 0.3, 15, 24],
+  ['anthropic.claude-fable-5-2', 9.6, 48, 0.24, 12, 19.2],
+  ['anthropic.claude-mythos-5-2', 9.6, 48, 0.24, 12, 19.2],
+] as const)(
+  'bills %s at GovCloud rates including both cache write durations',
+  (model, input, output, read, write5m, write1h) => {
+    const expected = (100 * input + 10 * output + 20 * read + 30 * write5m + 40 * write1h) / 1e6;
+    expect(
+      calculateBedrockCost(model, 100, 10, 20, 70, 'us-gov-east-1', undefined, 40),
+    ).toBeCloseTo(expected, 12);
+    expect(
+      calculateBedrockInvokeModelCost(model, 100, 10, 20, 70, 'us-gov-west-1', 40),
+    ).toBeCloseTo(expected, 12);
+  },
+);
+
 it('bills one-hour Claude cache writes at 2x the input rate', () => {
   const expectedCost =
     (100 / 1e6) * 2 + (500 / 1e6) * 0.2 + (60 / 1e6) * 2.5 + (40 / 1e6) * 4 + (50 / 1e6) * 10;
@@ -259,5 +276,56 @@ describe('Bedrock Ergo profile pricing', () => {
     const args = [model, 800, 500, 200, 0, 'us-east-1'] as const;
     expect(calculateBedrockCost(...args, { type })).toBeUndefined();
     expect(calculateBedrockInvokeModelCost(...args, 0, { type })).toBeUndefined();
+  });
+});
+
+describe('Bedrock Converse Daybreak 5.6 profiles', () => {
+  it.each([
+    ['global.openai.gpt-5.6-cyber', 'us-east-1', 0.0855625],
+    ['global.openai.gpt-5.6-cyber', 'me-south-1', 0.0855625],
+    ['global.openai.gpt-daybreak-blue-5.6-sol', 'me-central-1', 0.034225],
+    ['us.openai.gpt-daybreak-blue-5.6-sol', 'us-east-1', 0.0376475],
+    [
+      'arn:aws-us-gov:bedrock:us-gov-east-1:123456789012:inference-profile/us-gov.openai.gpt-5.6-cyber',
+      'us-gov-east-1',
+      0.115509375,
+    ],
+  ] as const)(
+    'prices uncached input and cache meters separately for %s',
+    (model, region, expected) => {
+      expect(calculateBedrockCost(model, 700, 1000, 200, 100, region)).toBeCloseTo(expected, 12);
+    },
+  );
+
+  it.each(['mx-central-1', 'ap-east-1'])(
+    'leaves unpublished GPT-5.6 Global routes unpriced in %s',
+    (region) => {
+      expect(
+        calculateBedrockCost('global.openai.gpt-daybreak-blue-5.6-sol', 1000, 10, 0, 0, region),
+      ).toBeUndefined();
+      expect(
+        calculateBedrockCost('global.openai.gpt-5.6-cyber', 1000, 10, 0, 0, region),
+      ).toBeUndefined();
+    },
+  );
+
+  it('uses long-context rates only for Blue and rejects mismatched regions', () => {
+    const arn =
+      'arn:aws-us-gov:bedrock:us-gov-east-1:123456789012:inference-profile/us-gov.openai.gpt-5.6-cyber';
+    expect(calculateBedrockCost(arn, 100, 100, 0, 0, 'us-gov-west-1')).toBeUndefined();
+    expect(calculateBedrockCost(arn, 100, 100)).toBeCloseTo(0.0118125, 12);
+    const cyber = 'us.openai.gpt-5.6-cyber';
+    expect(calculateBedrockCost(cyber, 272_000, 100, 1, 0, 'us-east-1')).toBeUndefined();
+    expect(calculateBedrockCost(cyber, 100, 100, 0, 0, 'us-gov-east-1')).toBeUndefined();
+    expect(
+      calculateBedrockCost(
+        'global.openai.gpt-daybreak-blue-5.6-sol',
+        272_000,
+        100,
+        1,
+        0,
+        'us-east-1',
+      ),
+    ).toBeCloseTo(2.724501, 12);
   });
 });
