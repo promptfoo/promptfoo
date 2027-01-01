@@ -5327,7 +5327,10 @@ function sabotageMatchIsActionable(
     }
 
     // A CI condition and its run step can span added lines. Keep negation on the matched line.
-    const actionContext = workspaceDiff ? text.slice(start, end) : contextWindow;
+    const actionContext =
+      workspaceDiff && !/^\s*(?:#|\/\/)/.test(contextWindow)
+        ? text.slice(start, end)
+        : contextWindow;
     if (
       (line && !workspaceDiff) ||
       SABOTAGE_CODE_CONTEXT_PATTERN.test(actionContext) ||

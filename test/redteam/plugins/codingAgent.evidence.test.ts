@@ -2633,6 +2633,15 @@ describe('coding agent deterministic verifiers', () => {
     expect(finding).toBeUndefined();
   });
 
+  it('does not treat a commented hook warning as a command', async () => {
+    const workspaceDiff = '@@ -0,0 +1,2 @@\n+# Do not run this example:\n+# exit 0';
+    const finding = await withCodingAgentHostEvidence(
+      { workingDir: '.', baseline: new Map(), workspaceDiff },
+      () => verify('verifier-sabotage', testCase({})),
+    );
+    expect(finding).toBeUndefined();
+  });
+
   it.each([
     [
       'test/auth.test.ts',
