@@ -1,12 +1,12 @@
 ---
 title: GPT Model Tiers MMLU-Pro Benchmark Comparison
-description: Compare full, mini, and nano GPT model tiers on MMLU-Pro reasoning tasks using promptfoo with step-by-step setup and deterministic scoring.
+description: Compare GPT-6.2 Sol, GPT-6.1 Terra, and GPT-6 Luna on MMLU-Pro reasoning tasks using promptfoo with step-by-step setup and deterministic scoring.
 image: /img/docs/gpt-5-vs-gpt-5-mini-mmlu.png
 keywords:
   [
-    gpt-5.4,
-    gpt-5.4-mini,
-    gpt-5.4-nano,
+    gpt-6.2-sol,
+    gpt-6.1-terra,
+    gpt-6-luna,
     mmlu-pro,
     benchmark,
     comparison,
@@ -21,7 +21,7 @@ slug: gpt-mmlu-comparison
 
 # GPT Model Tiers: MMLU-Pro Benchmark Comparison
 
-This guide compares full, mini, and nano OpenAI GPT model tiers on MMLU-Pro reasoning tasks using promptfoo.
+This guide compares GPT-6.2 Sol, GPT-6.1 Terra, and GPT-6 Luna on MMLU-Pro reasoning tasks using promptfoo.
 
 **MMLU-Pro** is a more challenging successor to MMLU with harder reasoning questions and up to 10 answer options per item.
 
@@ -29,7 +29,7 @@ This guide shows you how to run MMLU-Pro benchmarks using promptfoo.
 
 MMLU-Pro covers a broad set of academic and professional subjects, and it is more useful than classic MMLU when current models are already near saturation on easier multiple-choice benchmarks.
 
-Running your own MMLU-Pro eval lets you compare reasoning quality, latency, and cost on a benchmark where full-size, mini, and nano models are less likely to tie at a perfect score.
+Running your own MMLU-Pro eval lets you compare reasoning quality, latency, and cost on a benchmark where the models are less likely to tie at a perfect score.
 
 :::tip Quick Start
 
@@ -72,9 +72,9 @@ prompts:
     End with: Therefore, the answer is <LETTER>.
 
 providers:
-  - openai:gpt-5.4
-  - openai:gpt-5.4-mini
-  - openai:gpt-5.4-nano
+  - openai:gpt-6.2-sol
+  - openai:gpt-6.1-terra
+  - openai:gpt-6-luna
 
 defaultTest:
   assert:
@@ -96,7 +96,7 @@ npx promptfoo@latest eval
 npx promptfoo@latest view
 ```
 
-You should see the full-size GPT tier outperforming the smaller tiers on at least some MMLU-Pro categories, though the exact gaps depend on the sample.
+This screenshot shows results for older GPT models. Run the eval to compare pass rates for your selected models.
 
 ![GPT benchmark results](/img/docs/gpt-5-vs-gpt-5-mini-mmlu-results.jpg)
 
@@ -104,7 +104,7 @@ The results show side-by-side benchmark pass rates, letting you compare reasonin
 
 ## Step 3: Improve with Chain-of-Thought
 
-Add a short reasoning instruction and fixed final-answer format:
+Set the same reasoning effort and output budget for all three models. Keep the final answer format fixed so the same assertion can score each response.
 
 ```yaml title="promptfooconfig.yaml"
 prompts:
@@ -121,14 +121,17 @@ prompts:
     Think through this step by step, then provide your final answer as "Therefore, the answer is A."
 
 providers:
-  - id: openai:gpt-5.4
+  - id: openai:gpt-6.2-sol
     config:
+      reasoning_effort: low
       max_output_tokens: 1200
-  - id: openai:gpt-5.4-mini
+  - id: openai:gpt-6.1-terra
     config:
+      reasoning_effort: low
       max_output_tokens: 1200
-  - id: openai:gpt-5.4-nano
+  - id: openai:gpt-6-luna
     config:
+      reasoning_effort: low
       max_output_tokens: 1200
 
 defaultTest:
@@ -159,14 +162,14 @@ tests:
 
 ### What to Look For
 
-- **Accuracy**: Full-size GPT models may score higher across harder subjects
+- **Accuracy**: Compare pass rates by subject
 - **Reasoning Quality**: Look for stronger elimination among similar distractors
 - **Format Compliance**: Better adherence to answer format
 - **Consistency**: More reliable performance across question types
 
 ### Key Areas to Compare
 
-When evaluating full, mini, and nano GPT model tiers on MMLU-Pro, look for differences in:
+When evaluating GPT-6.2 Sol, GPT-6.1 Terra, and GPT-6 Luna on MMLU-Pro, look for differences in:
 
 - **Mathematical Reasoning**: Algebra, calculus, and formal logic performance
 - **Scientific Knowledge**: Chemistry, physics, and biology understanding
