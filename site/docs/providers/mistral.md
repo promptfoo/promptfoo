@@ -179,6 +179,8 @@ providers:
 
 Mistral 5 [Nano](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) and [Flash](https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview) offer `low`, `high` (default), and `max` for `reasoning_effort`. For [Mistral Large 4](https://docs.mistral.ai/inference/conversations/reasoning), use `low`, `medium`, or `high`. Small 4 accepts `none` or `high`.
 
+For Mistral Large 4 and GLM 5.3 (including Flash), Promptfoo omits the default 1,024-token limit so reasoning can finish before the answer. Set `max_tokens` to limit the combined length of the reasoning and answer.
+
 <span id="key-features-of-magistral-models" />
 <span id="magistral-model-variants" />
 
@@ -452,7 +454,7 @@ providers:
 
 ### Cost Management
 
-Promptfoo uses [standard USD rates](https://docs.mistral.ai/inference/pricing?currency=usd), including published discounts for `usage.prompt_tokens_details.cached_tokens`. Estimates exclude regional surcharges.
+Promptfoo uses [standard USD rates](https://docs.mistral.ai/inference/pricing?currency=usd), including published discounts for `usage.prompt_tokens_details.cached_tokens`. For models without a listed cached input rate, Promptfoo uses [Mistral’s default cache rate](https://docs.mistral.ai/inference/conversations/advanced/prompt-caching). Estimates exclude regional surcharges.
 
 Set `inputCost` and `outputCost` in USD per token or use `cost` for both. A custom input rate also applies to cache reads unless you set `cacheReadCost`.
 

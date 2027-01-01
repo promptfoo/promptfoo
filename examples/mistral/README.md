@@ -32,7 +32,7 @@ This example requires:
 
 ### Chat Models
 
-- **Mistral Large 4** (`mistral-large-latest` → `mistral-large-4-0`) supports text, vision, and reasoning.
+- **Mistral Large 4** (`mistral-large-latest` → `mistral-large-4-0`) supports text and vision. Its reasoning counts toward `max_tokens`.
 - **Mistral Small 4** (`mistral-small-latest` → `mistral-small-2603`): Text, vision, and reasoning model
 
 ### Evaluation Models

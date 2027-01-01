@@ -15,6 +15,7 @@ import {
   withGenAISpan,
 } from '../tracing/genaiTracer';
 import { maybeLoadToolsFromExternalFile } from '../util';
+import { HttpRateLimitError, isNonTransientHttpStatus } from '../util/fetch/errors';
 import { resolveApiKeyWithFallback } from './credentials';
 import { resolveProviderEnv } from './env';
 import {
@@ -230,6 +231,20 @@ const MISTRAL_CHAT_MODELS = [
     output: 0.15 / 1000000,
   }),
 ];
+
+// Models that always reason: they reject `reasoning_effort: none` and return a thinking chunk
+// before the answer, so the default 1024-token cap can be spent before any answer text.
+// https://docs.mistral.ai/inference/conversations/reasoning
+const MISTRAL_ALWAYS_REASONING_MODELS = new Set([
+  'mistral-large',
+  'mistral-large-4',
+  'mistral-large-4-0',
+  'mistral-large-latest',
+  'zai-glm-5-3',
+  'zai-glm-5',
+  'zai-glm-latest',
+  'zai-glm-5-3-flash',
+]);
 
 const MISTRAL_EMBEDDING_MODELS = [
   ...modelsWithCost(['mistral-embed', 'mistral-embed-2312'], {
@@ -449,12 +464,76 @@ function getMistralEmbeddingResponseMetadata(data: any) {
   };
 }
 
-function getMistralErrorMetadata(error: any) {
+const MAX_MISTRAL_ERROR_DETAIL_LENGTH = 500;
+
+function isHttpFailure(status: number | undefined): status is number {
+  return status !== undefined && (status < 200 || status >= 300);
+}
+
+/**
+ * Human-readable message from a Mistral error body. Shapes per
+ * https://docs.mistral.ai/resources/error-glossary:
+ * - most errors: `{ object: 'error', message, type, param, code, raw_status_code }`
+ * - 401: `{ detail: 'Invalid API Key' }`
+ * - 422: `{ detail: [{ loc, msg, ... }] }`
+ * - OpenAI-compatible endpoint: the error object wrapped in `error`
+ */
+function getMistralErrorMessage(data: unknown): string | undefined {
+  if (typeof data === 'string') {
+    return data.trim() || undefined;
+  }
+  if (!data || typeof data !== 'object') {
+    return undefined;
+  }
+  const body = data as Record<string, any>;
+  if (typeof body.error === 'string') {
+    return body.error;
+  }
+  const error = body.error && typeof body.error === 'object' ? body.error : body;
+  if (typeof error.message === 'string') {
+    const details = [
+      typeof error.type === 'string' ? error.type : undefined,
+      typeof error.code === 'string' || typeof error.code === 'number'
+        ? `code ${error.code}`
+        : undefined,
+    ].filter(Boolean);
+    return details.length > 0 ? `${error.message} (${details.join(', ')})` : error.message;
+  }
+  if (typeof body.detail === 'string') {
+    return body.detail;
+  }
+  if (Array.isArray(body.detail)) {
+    // Only field locations and messages: a 422 item's `input` echoes the request.
+    const issues = body.detail
+      .map((issue: any) => {
+        const location = Array.isArray(issue?.loc) ? issue.loc.join('.') : undefined;
+        const message = typeof issue?.msg === 'string' ? issue.msg : undefined;
+        return location && message ? `${location}: ${message}` : message;
+      })
+      .filter(Boolean);
+    if (issues.length > 0) {
+      return issues.join('; ');
+    }
+  }
+  return undefined;
+}
+
+function safeErrorText(value: string, apiKey: string): string {
+  // Gateways can echo the rejected key. Redact before truncating to avoid exposing a prefix.
+  return value.split(apiKey).join('[REDACTED]').slice(0, MAX_MISTRAL_ERROR_DETAIL_LENGTH);
+}
+
+function formatMistralHttpError(
+  status: number,
+  text: string | undefined,
+  data: unknown,
+  apiKey: string,
+) {
+  const statusText = safeErrorText(text ?? '', apiKey);
+  const detail = safeErrorText(getMistralErrorMessage(data) ?? '', apiKey);
   return {
-    code:
-      typeof error?.code === 'string' || typeof error?.code === 'number' ? error.code : undefined,
-    hasMessage: typeof error?.message === 'string',
-    type: typeof error?.type === 'string' ? error.type : undefined,
+    message: `${status}${statusText ? ` ${statusText}` : ''}${detail ? `: ${detail}` : ''}`,
+    http: { status, statusText },
   };
 }
 
@@ -465,13 +544,15 @@ function buildMistralChatParams(
   loadedTools: unknown,
 ) {
   const hasTools = Array.isArray(loadedTools) ? loadedTools.length > 0 : loadedTools !== undefined;
+  const maxTokens =
+    config.max_tokens ?? (MISTRAL_ALWAYS_REASONING_MODELS.has(modelName) ? undefined : 1024);
 
   return {
     model: modelName,
     messages,
     temperature: config.temperature,
     top_p: config.top_p ?? 1,
-    max_tokens: config.max_tokens ?? 1024,
+    ...(maxTokens === undefined ? {} : { max_tokens: maxTokens }),
     ...(config.frequency_penalty === undefined
       ? {}
       : { frequency_penalty: config.frequency_penalty }),
@@ -536,9 +617,14 @@ function normalizeMistralContent(content: unknown): MistralNormalizedContent {
   return textChunks.length > 0 ? textChunks.join('') : content;
 }
 
-const MISTRAL_COSTS = new Map(
-  [...MISTRAL_CHAT_MODELS, ...MISTRAL_EMBEDDING_MODELS].map(({ id, cost }) => [id, cost]),
-);
+// Mistral charges 10% of the input rate for cache reads unless it lists a different rate.
+// https://docs.mistral.ai/inference/conversations/advanced/prompt-caching
+const MISTRAL_COSTS = new Map([
+  ...MISTRAL_CHAT_MODELS.map(
+    ({ id, cost }) => [id, { ...cost, cachedInput: cost.cachedInput ?? cost.input * 0.1 }] as const,
+  ),
+  ...MISTRAL_EMBEDDING_MODELS.map(({ id, cost }) => [id, cost] as const),
+]);
 
 type MistralUsage = {
   total_tokens?: number;
@@ -575,6 +661,8 @@ export class MistralChatCompletionProvider implements ApiProvider {
   modelName: string;
   config: MistralChatCompletionOptions;
   env?: EnvOverrides;
+
+  private readonly loggedStatuses = new Set<number>();
 
   static MISTRAL_CHAT_MODELS = MISTRAL_CHAT_MODELS;
 
@@ -653,7 +741,7 @@ export class MistralChatCompletionProvider implements ApiProvider {
     signal?: AbortSignal,
   ): Promise<ProviderResponse> {
     signal?.throwIfAborted();
-    const apiKey = this.getApiKey();
+    const apiKey = this.getApiKey()?.trim();
     if (!apiKey) {
       throw new Error(
         'Mistral API key is not set. Set the MISTRAL_API_KEY environment variable or add `apiKey` or `apiKeyEnvar` to the provider config.',
@@ -687,10 +775,12 @@ export class MistralChatCompletionProvider implements ApiProvider {
     });
 
     let data,
-      cached = false;
+      cached = false,
+      status: number | undefined,
+      statusText: string | undefined;
 
     try {
-      ({ data, cached } = await postMistral(
+      ({ data, cached, status, statusText } = await postMistral(
         url,
         apiKey,
         params,
@@ -699,22 +789,43 @@ export class MistralChatCompletionProvider implements ApiProvider {
       ));
     } catch (err) {
       signal?.throwIfAborted();
+      // The transport throws on a 429. Retain its quota classification for the scheduler.
+      if (err instanceof HttpRateLimitError) {
+        const { message, http } = formatMistralHttpError(
+          err.status,
+          err.statusText,
+          err.body,
+          apiKey,
+        );
+        return {
+          error: `Mistral API error ${message}`,
+          metadata: { http, rateLimitKind: err.kind },
+        };
+      }
       return {
-        error: `API call error: ${String(err)}`,
+        error: `API call error: ${safeErrorText(String(err), apiKey)}`,
       };
     }
 
     logger.debug('Mistral API response', getMistralResponseMetadata(data));
 
-    if (data.error) {
-      return {
-        error: `API call error: ${data.error}`,
-      };
+    if (isHttpFailure(status)) {
+      const { message, http } = formatMistralHttpError(status, statusText, data, apiKey);
+      const error = `Mistral API error ${message}`;
+      // The eval aborts on these statuses and prints only the status code, so show
+      // Mistral's message once per provider.
+      if (isNonTransientHttpStatus(status) && !this.loggedStatuses.has(status)) {
+        this.loggedStatuses.add(status);
+        logger.error('Mistral API error', { status, message: error });
+      }
+      return { error, metadata: { http } };
     }
-    if (!data.choices || !data.choices[0] || !data.choices[0].message) {
-      return {
-        error: `Malformed response data: ${JSON.stringify(data)}`,
-      };
+    if (data?.error) {
+      const detail = getMistralErrorMessage(data) ?? 'Unknown Mistral error';
+      return { error: `API call error: ${safeErrorText(detail, apiKey)}` };
+    }
+    if (!data?.choices?.[0]?.message) {
+      return { error: 'Malformed response data: missing Mistral message' };
     }
 
     const { message, finish_reason: finishReason } = data.choices[0];
@@ -825,7 +936,7 @@ export class MistralEmbeddingProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<ProviderEmbeddingResponse> {
     options?.abortSignal?.throwIfAborted();
-    const apiKey = this.getApiKey();
+    const apiKey = this.getApiKey()?.trim();
     if (!apiKey) {
       throw new Error('Mistral API key must be set for embedding');
     }
@@ -877,12 +988,14 @@ export class MistralEmbeddingProvider implements ApiProvider {
         ));
       } catch (err) {
         options?.abortSignal?.throwIfAborted();
-        logger.error(`API call error: ${err}`);
-        throw err;
+        const message = safeErrorText(String(err), apiKey);
+        logger.error('Mistral embeddings API error', { message });
+        throw message === String(err) ? err : new Error(message);
       }
 
-      if (status !== undefined && (status < 200 || status >= 300)) {
-        throw new Error(`Mistral embeddings API error: ${status} ${statusText}`);
+      if (isHttpFailure(status)) {
+        const { message } = formatMistralHttpError(status, statusText, data, apiKey);
+        throw new Error(`Mistral embeddings API error: ${message}`);
       }
     }
 
@@ -912,7 +1025,7 @@ export class MistralEmbeddingProvider implements ApiProvider {
       }
       return cached ? withResponseCacheMetadata(result, true) : result;
     } catch (err) {
-      logger.error('Mistral embeddings API error', getMistralErrorMetadata(data?.error));
+      logger.error('Mistral embeddings API error', { hasError: data?.error !== undefined });
       throw err;
     }
   }
