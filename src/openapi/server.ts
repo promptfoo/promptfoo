@@ -618,12 +618,19 @@ export function createServerOpenApiRegistry() {
     summary: 'Submit a rating for one result',
     request: {
       params: EvalSchemas.SubmitRating.Params,
+      query: EvalSchemas.SubmitRating.Query,
       body: jsonBody(EvalSchemas.SubmitRating.Request),
     },
     responses: {
       200: jsonResponse(EvalSchemas.SubmitRating.Response),
-      400: jsonResponse(ErrorResponseSchema, 'Validation error'),
-      404: jsonResponse(ErrorResponseSchema, 'Result or evaluation not found'),
+      400: jsonResponse(
+        ErrorResponseSchema,
+        'Invalid rating or missing prompt metrics. Retry an errored result before marking it as passed.',
+      ),
+      404: jsonResponse(
+        ErrorResponseSchema,
+        'Evaluation missing or no unique result at the expected position',
+      ),
       500: jsonResponse(ErrorResponseSchema, 'Server error'),
     },
   });

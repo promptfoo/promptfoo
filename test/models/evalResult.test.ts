@@ -370,6 +370,43 @@ it('writes current linkage on save, updates the same row and removes cleared lin
   expect(unlinked.metadata).toEqual({ source: 'caller' });
 });
 
+it('saves a result without changing a shared copy that has the same result ID', async () => {
+  const add = async (values: Partial<EvaluateResult>) =>
+    (await EvalResult.createManyFromEvaluateResult([createEvaluateResult(values)], 'original'))[0];
+  const row = await add({ testIdx: 3, score: 1 });
+  await add({ testIdx: 3, promptIdx: 1, score: 1 });
+  // An edited import can omit the test index.
+  const unindexed = await add({ testIdx: undefined, score: 1 });
+  const copy = await Eval.create({}, []);
+  await copy.setResults([
+    row,
+    new EvalResult({ ...row, promptIdx: 1, response: { output: 'other' } }),
+  ]);
+  const [shared] = await EvalResult.findManyByEvalId(copy.id);
+  shared.score = 0.75;
+  await shared.save();
+
+  row.score = 0.25;
+  await row.save();
+  unindexed.score = 0.5;
+  await unindexed.save();
+
+  const scores = async (evalId: string) =>
+    (await EvalResult.findManyByEvalId(evalId)).map(({ score }) => score).sort();
+  expect(await scores(copy.id)).toEqual([0.75, 1]);
+  expect(await scores('original')).toEqual([0.25, 0.5, 1]);
+});
+
+it('rejects a save if uploaded rows reuse the same ID and position', async () => {
+  const record = await Eval.create({}, []);
+  const row = await EvalResult.createFromEvaluateResult(record.id, createEvaluateResult());
+  await record.setResults([new EvalResult({ ...row, response: { output: 'other' } })]);
+  const before = await EvalResult.findManyByEvalId(record.id);
+  row.score = 0.25;
+  await expect(row.save()).rejects.toThrow(/ambiguous/);
+  expect(await EvalResult.findManyByEvalId(record.id)).toEqual(before);
+});
+
 it('ignores user-supplied internal linkage on untraced rows and reports collisions with real links', async () => {
   const metadata = {
     __promptfoo: { retained: 42, traceLinkage: { traceId: 'spoofed', evaluationId: 'spoofed' } },

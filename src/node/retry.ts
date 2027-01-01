@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import cliState from '../cliState';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
@@ -7,8 +7,8 @@ import { evaluate } from '../evaluator';
 import logger from '../logger';
 import Eval from '../models/eval';
 import { notifyEvaluationChanged } from '../models/evalMutation';
-import EvalResult from '../models/evalResult';
 import { createShareableUrl, isSharingEnabled } from '../share';
+import { type PromptMetrics, ResultFailureReason } from '../types/index';
 import { ConfigResolutionError, resolveConfigs } from '../util/config/load';
 import {
   filterProviders,
@@ -23,7 +23,6 @@ import { getJsonlOutputPaths } from '../util/outputFormats';
 import { shouldShareResults } from '../util/sharing';
 import { accumulateGradingTokenUsage, accumulateResponseTokenUsage } from '../util/tokenUsageUtils';
 
-import type { PromptMetrics } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 
 export interface RetryCommandOptions {
@@ -119,44 +118,64 @@ async function restoreJsonlOutputsAfterPersistenceFailure(
  * Gets all ERROR results from an evaluation and returns their IDs
  */
 export async function getErrorResultIds(evalId: string): Promise<string[]> {
-  const errorResults = await EvalResult.getErrorIndexRows(evalId);
-  return errorResults.map((r) => r.id);
+  return (await selectRetryErrors(evalId)).ids;
 }
 
-/** Delete prior errors, keeping rows whose replacements failed to persist. */
-export async function deleteErrorResults(resultIds: string[], retried?: Eval): Promise<void> {
-  if (resultIds.length === 0) {
+/** Snapshot IDs and positions for the evaluator, retaining physical row keys for cleanup. */
+export async function selectRetryErrors(evalId: string, ids?: string[]) {
+  const db = await getDb();
+  const { id, testIdx, promptIdx, failureReason } = evalResultsTable;
+  const rows = await db
+    .select({ rowId: sql<number>`rowid`, id, testIdx, promptIdx })
+    .from(evalResultsTable)
+    .where(
+      and(
+        eq(evalResultsTable.evalId, evalId),
+        eq(failureReason, ResultFailureReason.ERROR),
+        ids && inArray(id, sql`(SELECT value FROM json_each(${JSON.stringify(ids)}))`),
+      ),
+    )
+    .all();
+  const scope = rows.map(({ id, testIdx, promptIdx }) => ({ id, testIdx, promptIdx }));
+  return { rows, scope, ids: rows.map((row) => row.id) };
+}
+
+type RetrySelection = Awaited<ReturnType<typeof selectRetryErrors>>;
+
+/** Delete only the original errors whose replacements persisted. */
+export async function deleteErrorResults(selected: RetrySelection | string[], retried: Eval) {
+  // Legacy ID-only callers select at invocation. Both retry flows select before execution.
+  const { rows } = Array.isArray(selected)
+    ? await selectRetryErrors(retried.id, selected)
+    : selected;
+  // Another upload can reuse the exact same ID and position while a retry is running.
+  const replaced: Record<number, string> = {};
+  for (const row of rows) {
+    if (!retried.resultPersistenceFailed || !retried.hasResultPersistenceFailure(row)) {
+      replaced[row.rowId] = row.id;
+    }
+  }
+  if (!Object.keys(replaced).length) {
     return;
   }
 
+  // Bind rowid and ID together in one list, even beyond SQLite's parameter limit.
   const db = await getDb();
-  if (retried?.resultPersistenceFailed) {
-    const { id, testIdx, promptIdx } = evalResultsTable;
-    const previous = await db
-      .select({ id, testIdx, promptIdx })
-      .from(evalResultsTable)
-      .where(inArray(id, resultIds))
-      .all();
-    resultIds = previous
-      .filter((row) => !retried.hasResultPersistenceFailure(row))
-      .map((row) => row.id);
-    if (!resultIds.length) {
-      return;
-    }
+  const { id, evalId, failureReason } = evalResultsTable;
+  const { rowsAffected } = await db
+    .delete(evalResultsTable)
+    .where(
+      and(
+        eq(evalId, retried.id),
+        eq(failureReason, ResultFailureReason.ERROR),
+        sql`(rowid, ${id}) IN (SELECT CAST(key AS INTEGER), value FROM json_each(${JSON.stringify(replaced)}))`,
+      ),
+    )
+    .run();
+  if (rowsAffected > 0) {
+    notifyEvaluationChanged(retried.id);
   }
-  const affectedEvals = await db
-    .selectDistinct({ evalId: evalResultsTable.evalId })
-    .from(evalResultsTable)
-    .where(inArray(evalResultsTable.id, resultIds))
-    .all();
-
-  await db.delete(evalResultsTable).where(inArray(evalResultsTable.id, resultIds)).run();
-
-  for (const { evalId } of affectedEvals) {
-    notifyEvaluationChanged(evalId);
-  }
-
-  logger.debug(`Deleted ${resultIds.length} error results from database`);
+  logger.debug(`Deleted ${rowsAffected} error results from database`);
 }
 
 // Batch size of 1000 balances memory usage vs. database query overhead for large evals (40K+ results)
@@ -293,7 +312,8 @@ export async function retryCommand(evalId: string, cmdObj: RetryCommandOptions) 
   }
 
   // Only delete these rows once their replacements have been saved.
-  const errorResultIds = await getErrorResultIds(evalId);
+  const selected = await selectRetryErrors(evalId);
+  const errorResultIds = selected.ids;
   if (errorResultIds.length === 0) {
     return originalEval;
   }
@@ -306,7 +326,7 @@ export async function retryCommand(evalId: string, cmdObj: RetryCommandOptions) 
     resolvedConfig.config,
     () =>
       cliState.withEnv(resolvedConfig.testSuite.env, () =>
-        retryWithConfig(originalEval, errorResultIds, cmdObj, resolvedConfig),
+        retryWithConfig(originalEval, selected, cmdObj, resolvedConfig),
       ),
     resolvedConfig.selectedProviderConfigs,
   );
@@ -314,7 +334,7 @@ export async function retryCommand(evalId: string, cmdObj: RetryCommandOptions) 
 
 async function retryWithConfig(
   originalEval: Eval,
-  errorResultIds: string[],
+  selected: RetrySelection,
   cmdObj: RetryCommandOptions,
   { testSuite, commandLineOptions, config }: Awaited<ReturnType<typeof resolveRetryConfigs>>,
 ) {
@@ -323,7 +343,7 @@ async function retryWithConfig(
   // Retry only recorded errors that have no committed replacement.
   cliState.resume = true;
   cliState.retryMode = true;
-  cliState._retryErrorResultIds = errorResultIds;
+  cliState._retryErrorResultIds = selected.ids;
 
   // Calculate effective maxConcurrency from CLI or config (commandLineOptions)
   // Priority: CLI flag > config file's commandLineOptions
@@ -354,6 +374,7 @@ async function retryWithConfig(
     delay: effectiveDelay,
     eventSource: 'cli',
     restorePromptColumns: !cmdObj.config,
+    retryErrorRows: selected.scope,
     // Test indices include repetition and the saved range selection.
     repeat: originalEval.runtimeOptions?.repeat ?? originalEval.config.evaluateOptions?.repeat,
     filterRange:
@@ -373,7 +394,7 @@ async function retryWithConfig(
 
     let errorRowsDeleted = false;
     try {
-      await deleteErrorResults(errorResultIds);
+      await deleteErrorResults(selected, retriedEval);
       errorRowsDeleted = true;
       await recalculatePromptMetrics(retriedEval);
     } catch (cleanupError) {

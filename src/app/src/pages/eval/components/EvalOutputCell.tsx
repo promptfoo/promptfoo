@@ -1254,7 +1254,8 @@ export interface EvalOutputCellProps {
   promptIndex: number;
   showStats: boolean;
   isRedteam?: boolean;
-  onRating: (isPass?: boolean | null, score?: number, comment?: string) => void;
+  // A rejected action must not change the locally pressed button.
+  onRating: (isPass?: boolean | null, score?: number, comment?: string) => boolean;
   evaluationId?: string;
   testCaseId?: string;
 }
@@ -1452,11 +1453,9 @@ function EvalOutputCell({
 
   const handleRating = (isPass: boolean) => {
     const newRating = activeRating === isPass ? null : isPass;
-    setActiveRating(newRating);
-    // Defer the API call to allow the UI to update first
-    queueMicrotask(() => {
-      onRating(newRating, undefined, commentText);
-    });
+    if (onRating(newRating, undefined, commentText)) {
+      setActiveRating(newRating);
+    }
   };
 
   const [scoreDialogOpen, setScoreDialogOpen] = React.useState(false);

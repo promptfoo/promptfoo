@@ -263,6 +263,14 @@ export const SubmitRatingParamsSchema = z.object({
   id: z.string().min(1),
 });
 
+export const SubmitRatingQuerySchema = z.object({
+  position: z
+    .string()
+    .regex(/^\d+:\d+$/)
+    .optional()
+    .describe('Expected testIdx:promptIdx of the displayed result to guard against stale ratings'),
+});
+
 /** Permissive grading result schema. */
 export const SubmitRatingRequestSchema = z
   .object({
@@ -385,6 +393,7 @@ export const EvalSchemas = {
   },
   SubmitRating: {
     Params: SubmitRatingParamsSchema,
+    Query: SubmitRatingQuerySchema,
     Request: SubmitRatingRequestSchema,
     Response: SubmitRatingResponseSchema,
   },

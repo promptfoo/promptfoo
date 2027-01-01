@@ -7,6 +7,17 @@ import Eval, { EvalQueries } from '../../models/eval';
 import EvalResult from '../../models/evalResult';
 import { evaluateWithSource } from '../../node';
 import { EvalSchemas } from '../../types/api/eval';
+import {
+  type EvalTableDTO,
+  type EvaluateSummaryV2,
+  type EvaluateTable,
+  type EvaluateTestSuite,
+  type GradingResult,
+  type PromptMetrics,
+  ResultFailureReason,
+  type ResultsFile,
+  type Vars,
+} from '../../types/index';
 import { deleteEval, deleteEvals, updateResult, writeResultsToDatabase } from '../../util/database';
 import {
   ComparisonEvalNotFoundError,
@@ -28,17 +39,6 @@ import { evalJobService } from '../services/evalJobService';
 import { setDownloadHeaders } from '../utils/downloadHelpers';
 import { replyValidationError, sendError } from '../utils/errors';
 import type { Request, Response } from 'express';
-
-import type {
-  EvalTableDTO,
-  EvaluateSummaryV2,
-  EvaluateTable,
-  EvaluateTestSuite,
-  GradingResult,
-  PromptMetrics,
-  ResultsFile,
-  Vars,
-} from '../../types/index';
 
 export const evalRouter = Router();
 
@@ -719,6 +719,11 @@ evalRouter.post(
       return;
     }
 
+    const queryResult = EvalSchemas.SubmitRating.Query.safeParse(req.query);
+    if (!queryResult.success) {
+      replyValidationError(res, queryResult.error);
+      return;
+    }
     const bodyResult = EvalSchemas.SubmitRating.Request.safeParse(req.body);
     if (!bodyResult.success) {
       replyValidationError(res, bodyResult.error);
@@ -729,9 +734,20 @@ evalRouter.post(
       const { evalId, id } = paramsResult.data;
       // Double-cast needed: Zod's .passthrough() adds index signature that doesn't overlap with GradingResult
       const gradingResult = bodyResult.data as unknown as GradingResult;
-      const result = await EvalResult.findById(id);
-      if (!result || result.evalId !== evalId) {
+      const result = await EvalResult.findById(id, evalId);
+      // A retry can leave a different column as the sole owner of a reused ID.
+      const { position } = queryResult.data;
+      if (
+        !result ||
+        (position !== undefined && position !== `${result.testIdx}:${result.promptIdx}`)
+      ) {
         res.status(404).json({ error: 'Result not found' });
+        return;
+      }
+
+      // Provider errors count separately from assertion failures and remain retryable.
+      if (result.failureReason === ResultFailureReason.ERROR && gradingResult.pass) {
+        res.status(400).json({ error: 'Retry the errored result before marking it as passed' });
         return;
       }
 
@@ -754,6 +770,14 @@ evalRouter.post(
       result.gradingResult = gradingResult;
       result.success = gradingResult.pass;
       result.score = gradingResult.score;
+      if (result.failureReason !== ResultFailureReason.ERROR) {
+        result.failureReason = result.success
+          ? ResultFailureReason.NONE
+          : ResultFailureReason.ASSERT;
+        if (result.success) {
+          result.error = null;
+        }
+      }
 
       // Update the prompt metrics
       const prompt = eval_.prompts[result.promptIdx];
@@ -767,33 +791,17 @@ evalRouter.post(
         return;
       }
 
+      const metrics = prompt.metrics;
+      metrics.score += scoreChange;
       if (successChanged) {
-        if (result.success) {
-          // Result changed from fail to pass
-          prompt.metrics.testPassCount += 1;
-          prompt.metrics.testFailCount -= 1;
-          prompt.metrics.assertPassCount += 1;
-          prompt.metrics.score += scoreChange;
-          if (hasExistingManualOverride) {
-            // If there was an existing manual override, we need to decrement the assertFailCount because it changed from fail to pass
-            prompt.metrics.assertFailCount -= 1;
-          }
-        } else {
-          prompt.metrics.testPassCount -= 1;
-          prompt.metrics.testFailCount += 1;
-          prompt.metrics.assertFailCount += 1;
-          prompt.metrics.score += scoreChange;
-          if (hasExistingManualOverride) {
-            // If there was an existing manual override, we need to decrement the assertPassCount because it changed from pass to fail
-            prompt.metrics.assertPassCount -= 1;
-          }
-        }
-      } else if (!hasExistingManualOverride) {
-        // Nothing changed, so the user just added an assertion
-        if (result.success) {
-          prompt.metrics.assertPassCount += 1;
-        } else {
-          prompt.metrics.assertFailCount += 1;
+        const delta = result.success ? 1 : -1;
+        metrics.testPassCount += delta;
+        metrics.testFailCount -= delta;
+      }
+      if (!hasExistingManualOverride || successChanged) {
+        metrics[result.success ? 'assertPassCount' : 'assertFailCount']++;
+        if (hasExistingManualOverride) {
+          metrics[result.success ? 'assertFailCount' : 'assertPassCount']--;
         }
       }
 

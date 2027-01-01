@@ -8,6 +8,7 @@ import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
 import { createApp } from '../../src/server/server';
+import { ResultFailureReason } from '../../src/types/results';
 import { setConfigDirectoryPath } from '../../src/util/config/manage';
 import { clearStandaloneEvalCache } from '../../src/util/database';
 import { STRIPPED_TABLE_CELL_PROMPT } from '../../src/util/eval/evalTableUtils';
@@ -200,6 +201,99 @@ describe('manual ratings', () => {
   const rating = (record: Eval, row: EvalResult) =>
     endpoint(record) + '/results/' + row.id + '/rating';
 
+  it('rates a shared copy independently when the result ID is reused', async () => {
+    const original = await EvalFactory.create();
+    const [row] = await EvalResult.findManyByEvalId(original.id);
+    const copy = await EvalFactory.createEmpty();
+    await copy.setResults([row]);
+
+    await api.post(rating(copy, row)).send({ pass: false, score: 0 }).expect(200);
+    expect((await Eval.findById(original.id))?.prompts).toEqual(original.prompts);
+    await api.post(rating(original, row)).send({ pass: true, score: 0.75 }).expect(200);
+    expect((await Eval.findById(original.id))?.prompts[0].metrics?.score).toBe(0.75);
+    expect((await Eval.findById(copy.id))?.prompts[0].metrics?.score).toBe(0);
+    expect(await EvalResult.findById(row.id, copy.id)).toMatchObject({ success: false, score: 0 });
+    expect(await EvalResult.findById(row.id, original.id)).toMatchObject({
+      success: true,
+      score: 0.75,
+    });
+  });
+
+  it('rejects an ambiguous rating when an upload reuses an ID across prompts', async () => {
+    const record = await EvalFactory.create();
+    const [row] = await EvalResult.findManyByEvalId(record.id);
+    const sibling = new EvalResult({ ...row, promptIdx: 1, response: { output: 'other' } });
+    await record.setResults([sibling]);
+    const before = await EvalResult.findManyByEvalId(record.id);
+
+    await api.post(rating(record, row)).send({ pass: false, score: 0 }).expect(404);
+    expect(await EvalResult.findManyByEvalId(record.id)).toEqual(before);
+    expect((await Eval.findById(record.id))?.prompts).toEqual(record.prompts);
+  });
+
+  it('rejects a stale rating after retry leaves only the sibling with the displayed ID', async () => {
+    const record = await EvalFactory.createEmpty();
+    const row = await EvalResult.createFromEvaluateResult(record.id, createEvaluateResult());
+    const grade = { pass: false, score: 0 };
+    const url = rating(record, row);
+    await api
+      .post(url + '?position=invalid')
+      .send(grade)
+      .expect(400);
+    for (const position of ['0:1', '1:0']) {
+      await api
+        .post(url + '?position=' + position)
+        .send(grade)
+        .expect(404);
+    }
+    expect(await EvalResult.findById(row.id, record.id)).toEqual(row);
+    expect((await Eval.findById(record.id))?.prompts).toEqual(record.prompts);
+    await api
+      .post(url + '?position=0:0')
+      .send(grade)
+      .expect(200);
+  });
+
+  it.each([ResultFailureReason.ASSERT, ResultFailureReason.ERROR])(
+    'clears only assertion failures on a passing rating (failure reason %i)',
+    async (failureReason) => {
+      const record = await EvalFactory.createEmpty();
+      const error = failureReason === ResultFailureReason.ERROR;
+      Object.assign(record.prompts[0].metrics!, {
+        testPassCount: 0,
+        testFailCount: error ? 0 : 1,
+        testErrorCount: error ? 1 : 0,
+        score: 0,
+      });
+      await record.save();
+      const row = await EvalResult.createFromEvaluateResult(
+        record.id,
+        createEvaluateResult({ success: false, score: 0, error: 'Failed', failureReason }),
+      );
+      const previous = { pass: false, score: 0, reason: 'Failed' };
+      const grade = { pass: true, score: 1, componentResults: [previous] };
+      await api
+        .post(rating(record, row))
+        .send(grade)
+        .expect(error ? 400 : 200);
+      const saved = await EvalResult.findById(row.id, record.id);
+      const metrics = (await Eval.findById(record.id))?.prompts[0].metrics;
+      if (error) {
+        expect(saved).toMatchObject({ success: false, score: 0, error: 'Failed' });
+        expect(metrics).toEqual(record.prompts[0].metrics);
+        expect(await EvalResult.getErrorIndexRows(record.id)).toMatchObject([{ id: row.id }]);
+      } else {
+        expect(saved).toMatchObject({
+          success: true,
+          error: null,
+          failureReason: ResultFailureReason.NONE,
+          gradingResult: grade,
+        });
+        expect(metrics).toMatchObject({ testPassCount: 1, testFailCount: 0, testErrorCount: 0 });
+      }
+    },
+  );
+
   it('rejects a rating for a row owned by another eval before updating either record', async () => {
     const first = await EvalFactory.create();
     const second = await EvalFactory.create();
@@ -298,6 +392,7 @@ describe('manual ratings', () => {
       expect(await EvalResult.findById(row.id)).toMatchObject({
         gradingResult,
         score: verdict.score,
+        failureReason: pass ? ResultFailureReason.NONE : ResultFailureReason.ASSERT,
       });
       expect((await Eval.findById(record.id))?.prompts[row.promptIdx].metrics).toMatchObject(
         pass

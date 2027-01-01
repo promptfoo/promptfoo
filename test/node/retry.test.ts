@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { Command } from 'commander';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import {
@@ -11,7 +12,9 @@ import {
   retryCommand,
   setupRetryCommand,
 } from '../../src/commands/retry';
+import { getDb } from '../../src/database/index';
 import { readSignalFile, updateEvalIds } from '../../src/database/signal';
+import { evalResultsTable } from '../../src/database/tables';
 import * as evaluator from '../../src/evaluator';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
@@ -116,9 +119,11 @@ it('deletes selected errors across runs, notifying both and resetting the emptie
   expect(await getTotalResultRowCount(second.id)).toBe(1);
   setConfigDirectoryPath(directory);
   vi.useFakeTimers({ toFake: ['Date'] });
-  await deleteErrorResults([]);
+  await deleteErrorResults([], first);
   expect(await getTotalResultRowCount(first.id)).toBe(4);
-  await deleteErrorResults([deleted, other]);
+  await deleteErrorResults([deleted, other], first);
+  expect(await getTotalResultRowCount(second.id)).toBe(1);
+  await deleteErrorResults([other], second);
   expect(await getTotalResultRowCount(first.id)).toBe(3);
   expect(await getTotalResultRowCount(second.id)).toBe(0);
   expect(await getErrorResultIds(first.id)).toEqual([kept]);
@@ -461,6 +466,20 @@ it.each(['url', 'missing', 'failure', 'disabled'] as const)(
   },
 );
 
+it('scopes large retry batches without exceeding the SQLite parameter limit', async () => {
+  const record = await create();
+  const deleted = await seed(record);
+  const kept = await seed(record, ERROR, 1);
+  // Rows already cleaned up still count towards the parameter limit.
+  const ids = Array.from({ length: 32_765 }, (_, i) => String(i));
+  await deleteErrorResults([...ids, deleted], record);
+  expect(await getErrorResultIds(record.id)).toEqual([kept]);
+
+  record.recordResultPersistenceFailure(createEvaluateResult({ testIdx: 1, promptIdx: 0 }));
+  await deleteErrorResults([...ids, kept, await seed(record, ERROR, 2)], record);
+  expect(await getErrorResultIds(record.id)).toEqual([kept]);
+});
+
 it('keeps the old error for a failed replacement when deleting a batch', async () => {
   const record = await create();
   const ids = [];
@@ -470,4 +489,134 @@ it('keeps the old error for a failed replacement when deleting a batch', async (
   record.recordResultPersistenceFailure(createEvaluateResult({ testIdx: 2, promptIdx: 0 }));
   await deleteErrorResults(ids, record);
   expect(await getErrorResultIds(record.id)).toEqual([ids[2]]);
+});
+
+it('keeps the errors of a shared copy that has the same result IDs', async () => {
+  const record = await create();
+  const id = await seed(record);
+  const copy = await create();
+  await copy.setResults(await EvalResult.findManyByEvalId(record.id));
+  await retryCommand(record.id, flags);
+  expect(await getErrorResultIds(record.id)).toEqual([]);
+  expect(await getErrorResultIds(copy.id)).toEqual([id]);
+});
+
+it('keeps a successful sibling when an uploaded error reuses its result ID', async () => {
+  const record = await create();
+  const id = await seed(record);
+  const [row] = await EvalResult.findManyByEvalId(record.id);
+  const sibling = new EvalResult({
+    ...row,
+    promptIdx: 1,
+    response: { output: 'other' },
+    success: true,
+    failureReason: NONE,
+  });
+  await record.setResults([sibling]);
+  await retryCommand(record.id, flags);
+  expect(await EvalResult.findManyByEvalId(record.id)).toContainEqual(
+    expect.objectContaining({ id, promptIdx: 1, response: { output: 'other' } }),
+  );
+});
+
+it('keeps the failed replacement of two errors with the same ID', async () => {
+  const record = await create();
+  const id = await seed(record);
+  const [row] = await EvalResult.findManyByEvalId(record.id);
+  await record.setResults([new EvalResult({ ...row, promptIdx: 1, response: null })]);
+  record.recordResultPersistenceFailure(createEvaluateResult({ testIdx: 0, promptIdx: 1 }));
+
+  await deleteErrorResults([id], record);
+  expect(await EvalResult.findManyByEvalId(record.id)).toMatchObject([{ id, promptIdx: 1 }]);
+});
+
+it('keeps a new error with the same ID and position uploaded during retry', async () => {
+  const record = await create();
+  const id = await seed(record);
+  const [row] = await EvalResult.findManyByEvalId(record.id);
+  vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementationOnce(async () => {
+    await record.setResults([new EvalResult({ ...row, response: { output: 'later' } })]);
+    return { output: 'recovered' };
+  });
+  await retryCommand(record.id, flags);
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+  expect(await EvalResult.findById(id, record.id)).toMatchObject({ response: { output: 'later' } });
+});
+
+const retryPrompts = ['first', 'second'].map((raw) => ({ raw, label: raw }));
+
+it('retries both saved columns when two ERROR rows reuse an ID', async () => {
+  const record = await create({}, undefined, retryPrompts);
+  await seed(record);
+  const [row] = await EvalResult.findManyByEvalId(record.id);
+  await record.setResults([
+    new EvalResult({ ...row, promptIdx: 1, prompt: record.prompts[1], response: null }),
+  ]);
+  const call = vi.spyOn(EchoProvider.prototype, 'callApi');
+  await retryCommand(record.id, flags);
+  expect(call).toHaveBeenCalledTimes(2);
+  const saved = await EvalResult.findManyByEvalId(record.id);
+  expect(saved.sort((a, b) => a.promptIdx - b.promptIdx)).toMatchObject([
+    { promptIdx: 0, success: true, response: { output: 'first' } },
+    { promptIdx: 1, success: true, response: { output: 'second' } },
+  ]);
+});
+
+it('compares a successful sibling that reuses the ID of a retried error', async () => {
+  const score = { type: 'contains' as const, value: 'first' };
+  const test = { ...testCase, assert: [score, { type: 'max-score' as const }] };
+  const record = await create({ tests: [test] }, undefined, retryPrompts);
+  const id = await seed(record);
+  const [row] = await EvalResult.findManyByEvalId(record.id);
+  const grade = { pass: true, score: 0.5, reason: 'partial credit' };
+  await record.setResults([
+    new EvalResult({
+      ...row,
+      testCase: test,
+      promptIdx: 1,
+      prompt: record.prompts[1],
+      response: { output: 'kept' },
+      success: true,
+      failureReason: NONE,
+      score: grade.score,
+      gradingResult: { ...grade, componentResults: [{ ...grade, assertion: score }] },
+    }),
+  ]);
+  const call = vi.spyOn(EchoProvider.prototype, 'callApi');
+  await retryCommand(record.id, flags);
+  expect(call).toHaveBeenCalledTimes(1);
+  const saved = await EvalResult.findManyByEvalId(record.id);
+  expect(saved.sort((a, b) => a.promptIdx - b.promptIdx)).toMatchObject([
+    { promptIdx: 0, success: true, response: { output: 'first' } },
+    { id, promptIdx: 1, success: false, failureReason: ASSERT, response: { output: 'kept' } },
+  ]);
+});
+
+it.each([{ testIdx: 1 }, { promptIdx: 1 }, { failureReason: ASSERT }])(
+  'preserves an error changed before retry starts (%j)',
+  async (change) => {
+    const record = await create({ tests: [testCase, testCase] }, undefined, retryPrompts);
+    const id = await seed(record);
+    const read = EvalResult.getErrorIndexRows;
+    vi.spyOn(EvalResult, 'getErrorIndexRows').mockImplementationOnce(async (evalId) => {
+      const db = await getDb();
+      await db.update(evalResultsTable).set(change).where(eq(evalResultsTable.evalId, evalId));
+      return read(evalId);
+    });
+    const call = vi.spyOn(EchoProvider.prototype, 'callApi');
+    await expect(retryCommand(record.id, flags)).rejects.toThrow(/recorded ERROR rows changed/);
+    expect(call).not.toHaveBeenCalled();
+    expect(await EvalResult.findManyByEvalId(record.id)).toMatchObject([{ id, ...change }]);
+  },
+);
+
+it('preserves ambiguous ERROR rows sharing an ID and position before retry starts', async () => {
+  const record = await create();
+  const id = await seed(record);
+  const [row] = await EvalResult.findManyByEvalId(record.id);
+  await record.setResults([new EvalResult({ ...row, response: { output: 'other' } })]);
+  const call = vi.spyOn(EchoProvider.prototype, 'callApi');
+  await expect(retryCommand(record.id, flags)).rejects.toThrow(/recorded ERROR rows changed/);
+  expect(call).not.toHaveBeenCalled();
+  expect(await getErrorResultIds(record.id)).toEqual([id, id]);
 });

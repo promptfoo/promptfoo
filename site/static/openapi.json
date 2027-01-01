@@ -2134,6 +2134,17 @@
             "required": true,
             "name": "id",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+:\\d+$",
+              "description": "Expected testIdx:promptIdx of the displayed result to guard against stale ratings"
+            },
+            "required": false,
+            "description": "Expected testIdx:promptIdx of the displayed result to guard against stale ratings",
+            "name": "position",
+            "in": "query"
           }
         ],
         "requestBody": {
@@ -2169,7 +2180,7 @@
             }
           },
           "400": {
-            "description": "Validation error",
+            "description": "Invalid rating or missing prompt metrics. Retry an errored result before marking it as passed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2187,7 +2198,7 @@
             }
           },
           "404": {
-            "description": "Result or evaluation not found",
+            "description": "Evaluation missing or no unique result at the expected position",
             "content": {
               "application/json": {
                 "schema": {
