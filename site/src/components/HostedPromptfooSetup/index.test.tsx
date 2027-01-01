@@ -35,9 +35,12 @@ it('explains enterprise API access and links to the setup guide and OpenAI sales
     'href',
     'https://developers.openai.com/api/docs/guides/promptfoo-enterprise',
   );
-  expect(screen.getByRole('link', { name: 'Sign in with OpenAI' })).toHaveAttribute(
-    'href',
-    'https://promptfoo.openai.com/',
+  const signIn = screen.getByRole('link', { name: 'Sign in with OpenAI' });
+  expect(signIn).toHaveAttribute('href', 'https://promptfoo.openai.com/');
+  expect(signIn.closest('p')).toHaveTextContent('Already enabled for your project?');
+  expect(screen.getByRole('heading', { name: 'Request access' })).toBeVisible();
+  expect(screen.getByText(/Copy the request into a message/)).toHaveTextContent(
+    'fill in the brackets, and send it to your OpenAI account team',
   );
   // Each link leaves the dialog open behind a new tab, so the request text is not lost.
   for (const link of screen.getAllByRole('link')) {
@@ -52,6 +55,7 @@ it('copies just the access request and keeps the API key reminder visible', asyn
   const user = userEvent.setup();
   renderSetup();
   await user.click(screen.getByRole('button', { name: 'Copy request' }));
+  expect(screen.getByRole('button', { name: 'Copied' })).toBeVisible();
   expect(screen.getByRole('status')).toHaveTextContent('Request copied');
   const text = await navigator.clipboard.readText();
   expect(text).toContain('API organization ID');

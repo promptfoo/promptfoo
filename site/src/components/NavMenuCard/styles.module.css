@@ -17,6 +17,14 @@
   font: inherit;
 }
 
+.navMenuCard .navMenuCardButton:hover {
+  color: var(--ifm-color-primary-darker);
+}
+
+[data-theme='dark'] .navMenuCard .navMenuCardButton:hover {
+  color: var(--ifm-color-primary);
+}
+
 /* Dropdown icon */
 .navMenuCardIcon {
   opacity: 0.4;
@@ -37,7 +45,7 @@
   visibility: hidden;
   transition:
     opacity 0.2s ease,
-    visibility 0.2s ease;
+    visibility 0s linear 0.2s;
   padding-top: 8px;
   z-index: 1000;
 }
@@ -87,7 +95,10 @@
   border-radius: 8px;
   text-decoration: none;
   color: var(--ifm-font-color-base);
-  transition: all 0.2s ease;
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    transform 0.2s ease;
   border: 1px solid transparent;
 }
 
@@ -144,6 +155,7 @@
 .navMenuCardDropdown.navMenuCardDropdownOpen {
   opacity: 1;
   visibility: visible;
+  transition-delay: 0s;
 }
 
 /* The account menu sits at the right edge and has short, single-line links. */
@@ -192,10 +204,6 @@
 
   :global(.navbar-sidebar__items) .navMenuCardButton {
     color: var(--ifm-menu-color);
-  }
-
-  :global(.navbar-sidebar__items) .navMenuCardButton:hover {
-    color: var(--ifm-menu-color-active);
   }
 
   .navMenuCardButton {

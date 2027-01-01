@@ -1,21 +1,11 @@
 import React, { useId } from 'react';
 
+import Link from '@docusaurus/Link';
+import { snapshot } from './snapshot';
 import styles from './styles.module.css';
 
-// After each UTC month closes, refresh the totals and cumulative reach, roll the
-// trends forward one month, and update the dates, chart descriptions and tests together.
-const reportingMonth = 'November 2026';
-const trendPeriod = `December 2025 through ${reportingMonth}`;
-const fortune100Count = 48;
-const tests = 45_557_072;
-const runs = 1_973_415;
-const ciRuns = 1_059_768;
-const ciShare = (100 * ciRuns) / runs;
-
-// Index tests and runs to the peak month in each series. CI share is a percentage.
-const testTrend = [21, 28, 28, 34, 38, 45, 47, 60, 65, 73, 90, 100];
-const runTrend = [12, 15, 15, 25, 38, 52, 49, 78, 100, 96, 81, 95];
-const ciTrend = [19, 15, 25, 22, 35, 54, 52, 60, 63, 60, 45, 54];
+const { reportingMonth, fortune100Count, ci, runs, tests } = snapshot;
+const trendPeriod = `${snapshot.firstMonth} through ${reportingMonth}`;
 
 function Trend({ values, description }: { values: number[]; description: string }) {
   const last = values.length - 1;
@@ -53,28 +43,19 @@ export default function HomepageAdoption() {
           </h2>
           <div className={styles.metrics}>
             <div>
-              <strong>{Math.round(ciShare)}%</strong>
+              <strong>{Math.round((100 * ci.total) / runs.total)}%</strong>
               of runs in CI
-              <Trend
-                values={ciTrend}
-                description="The share of runs in CI rose from 19% to 54%, peaking at 63% in August."
-              />
+              <Trend {...ci} />
             </div>
             <div>
-              <strong>{(runs / 1_000_000).toFixed(2)}M</strong>
+              <strong>{(runs.total / 1_000_000).toFixed(2)}M</strong>
               evaluation runs
-              <Trend
-                values={runTrend}
-                description="Monthly evaluation runs peaked in August and ended at 95% of that peak."
-              />
+              <Trend {...runs} />
             </div>
             <div>
-              <strong>{(tests / 1_000_000).toFixed(1)}M</strong>
+              <strong>{(tests.total / 1_000_000).toFixed(1)}M</strong>
               tests run
-              <Trend
-                values={testTrend}
-                description="Tests run per month rose to a 12-month high in November."
-              />
+              <Trend {...tests} />
             </div>
           </div>
         </div>
@@ -91,6 +72,21 @@ export default function HomepageAdoption() {
             <h2>Used at {fortune100Count} of the Fortune 100</h2>
           </div>
         </div>
+        <details className={styles.methodology}>
+          <summary>How we count</summary>
+          <p>
+            <Link to="/docs/configuration/telemetry/">CLI telemetry</Link> records eval runs and
+            flags those in continuous integration (CI). Each pass, failure or error counts as one
+            test. Totals include retries, examples and internal use. Offline runs and runs with
+            telemetry disabled may be missing. Each chart shows monthly values from {trendPeriod}{' '}
+            (UTC) on its own scale.
+          </p>
+          <p>
+            We match email domains from runs and uploads to the {snapshot.fortune100Year} U.S.
+            Fortune 100. We count each parent company once, including its subsidiaries. A match can
+            reflect one person trying Promptfoo.
+          </p>
+        </details>
       </div>
     </section>
   );

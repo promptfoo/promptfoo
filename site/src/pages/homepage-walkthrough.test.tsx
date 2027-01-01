@@ -29,6 +29,7 @@ function expectStep(name: string, destination: string) {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   window.history.replaceState(null, '', '/');
 });
 
@@ -119,12 +120,13 @@ it('keeps the selected step when the cookie settings link is used', () => {
   expectStep('Code Scanning', '/code-scanning');
 });
 
-it('links the founders’ announcement and identifies both learning resources with their logos', () => {
+it('links to the current company information and identifies both learning resources with their logos', () => {
   render(<Home />);
   expect(screen.getByRole('link', { name: 'Promptfoo is part of OpenAI' })).toHaveAttribute(
     'href',
-    '/blog/promptfoo-joining-openai/',
+    '/about/',
   );
+  expect(screen.getByRole('link', { name: 'we joined OpenAI' })).toHaveAttribute('href', '/about/');
   const openai = screen.getByRole('img', { name: 'OpenAI' });
   expect(openai).toHaveAttribute('src', '/img/brands/openai-logo.svg');
   expect(openai.closest('a')).toHaveAttribute('href', 'https://vimeo.com/1023317525/be082a1029');
@@ -136,14 +138,40 @@ it('links the founders’ announcement and identifies both learning resources wi
   );
 });
 
-it('keeps a hand-picked step when going back from a section link', () => {
+it('updates a shared tour link without pushing history or scrolling on selection', () => {
+  window.history.replaceState({ key: 'original' }, '', '/?ref=demo#evals');
   render(<Home />);
-  fireEvent.click(screen.getByRole('button', { name: 'Code Scanning' }));
-  expectStep('Code Scanning', '/code-scanning');
-  // "Get started", then the browser's Back button.
+  const length = window.history.length;
+  const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockClear();
+  fireEvent.click(screen.getByRole('button', { name: 'Model Security' }));
+  expectStep('Model Security', '/model-security');
+  expect(window.location.hash).toBe('#modelsecurity');
+  expect(window.location.search).toBe('?ref=demo');
+  expect(window.history.state).toEqual({ key: 'original' });
+  expect(window.history.length).toBe(length);
+  expect(scroll).not.toHaveBeenCalled();
+
+  // Follow a section link, then restore the URL with Back.
   navigate('#start');
-  navigate('');
-  expectStep('Code Scanning', '/code-scanning');
+  navigate('#modelsecurity');
+  expectStep('Model Security', '/model-security');
+});
+
+it('defers the tour image and uses the same invoice run on all displays', () => {
+  render(<Home />);
+  const image = screen.getByRole('img', { name: 'Red Teaming' });
+  expect(image).toHaveAttribute('loading', 'lazy');
+  expect(image).toHaveAttribute(
+    'srcset',
+    '/img/redteam-vulnerability-report-hero.png 1x, /img/redteam-vulnerability-report-hero@2x.png 2x',
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Evaluations' }));
+  const evaluation = screen.getByRole('img', { name: 'Evaluations' });
+  expect(evaluation).toHaveAttribute('src', '/img/invoice-access-eval.png');
+  expect(evaluation).toHaveAttribute(
+    'srcset',
+    '/img/invoice-access-eval.png 1x, /img/invoice-access-eval@2x.png 2x',
+  );
 });
 
 it('reads the address when a hashchange event does not carry one', () => {
@@ -221,7 +249,7 @@ it('puts both ways to start ahead of the product tour', () => {
   render(<Home />);
   const sections = [
     'Start in your coding agent',
-    'No coding agent? Run an example by hand',
+    'Run the invoice example locally',
     'What you can test',
   ];
   const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent ?? '');
@@ -231,59 +259,83 @@ it('puts both ways to start ahead of the product tour', () => {
   }
 });
 
-it('shows the plugin commands that the agent skills guide documents', () => {
-  render(<Home />);
-  const start = within(screen.getByRole('region', { name: 'Start in your coding agent' }));
-  const boxes = start
-    .getAllByRole('button', { name: /^Copy / })
-    .map((button) => [
-      button.getAttribute('aria-label'),
-      button.previousElementSibling!.textContent,
-    ]);
-
-  // Each install command names the plugin and marketplace this repository publishes for that agent.
-  const published = (manifest: string) => {
+it.each([
+  ['Claude Code', '.claude-plugin/marketplace.json', '/plugin marketplace add', '/plugin install'],
+  ['Codex', '.agents/plugins/marketplace.json', 'codex plugin marketplace add', 'codex plugin add'],
+])(
+  'copies the published %s commands and permission test',
+  async (agent, manifest, add, install) => {
+    const user = userEvent.setup();
+    render(<Home />);
+    const start = within(screen.getByRole('region', { name: 'Start in your coding agent' }));
+    const choice = start.getByRole('button', { name: agent });
+    if (agent === 'Codex') {
+      await user.click(choice);
+    }
+    expect(choice).toHaveAttribute('aria-pressed', 'true');
+    expect(start.getAllByRole('button', { name: /^Copy / })).toHaveLength(3);
     const { name, plugins } = JSON.parse(readFileSync(path.join(repoRoot, manifest), 'utf8')) as {
       name: string;
       plugins: { name: string }[];
     };
-    return `${plugins[0].name}@${name}`;
-  };
-  const prompt = boxes.pop()!;
-  expect(boxes).toEqual([
-    ['Copy Claude Code marketplace command', '/plugin marketplace add promptfoo/promptfoo'],
-    [
-      'Copy Claude Code install command',
-      `/plugin install ${published('.claude-plugin/marketplace.json')}`,
-    ],
-    ['Copy Codex marketplace command', 'codex plugin marketplace add promptfoo/promptfoo'],
-    [
-      'Copy Codex install command',
-      `codex plugin add ${published('.agents/plugins/marketplace.json')}`,
-    ],
-  ]);
-  // The prompt names Promptfoo, which is what routes the request to the plugin's skills.
-  expect(prompt).toEqual(['Copy prompt', expect.stringMatching(/Promptfoo/)]);
+    const guide = readFileSync(
+      path.join(repoRoot, 'site/docs/integrations/agent-skill.md'),
+      'utf8',
+    ).split(/\r?\n/);
+    for (const [label, command] of [
+      ['marketplace', `${add} promptfoo/promptfoo`],
+      ['install', `${install} ${plugins[0].name}@${name}`],
+    ]) {
+      expect(guide).toContain(command);
+      expect(start.getByText(command)).toBeVisible();
+      await user.click(start.getByRole('button', { name: `Copy ${agent} ${label} command` }));
+      expect(await navigator.clipboard.readText()).toBe(command);
+    }
+    await user.click(start.getByRole('button', { name: 'Copy prompt' }));
+    const prompt = await navigator.clipboard.readText();
+    expect(start.getByText(prompt)).toBeVisible();
+    expect(prompt).toContain('Promptfoo');
+    expect(prompt).toContain('read-only');
+    expect(prompt).toMatch(/synthetic data.*allowed.*forbidden/);
+    expect(prompt).toContain('Confirm the target and test account');
+    expect(start.getByRole('link', { name: 'agent skills guide' })).toHaveAttribute(
+      'href',
+      '/docs/integrations/agent-skill/',
+    );
+  },
+);
 
-  const guide = readFileSync(path.join(repoRoot, 'site/docs/integrations/agent-skill.md'), 'utf8');
-  for (const [, command] of boxes) {
-    expect(guide.split(/\r?\n/)).toContain(command);
-  }
-  expect(start.getByRole('link', { name: 'agent skills guide' })).toHaveAttribute(
-    'href',
-    '/docs/integrations/agent-skill/',
-  );
-});
-
-it('copies exactly what each box shows', async () => {
+it('records fixed homepage actions only when the consent script has enabled analytics', async () => {
   const user = userEvent.setup();
+  const track = vi.fn();
+  vi.stubGlobal('gtag', track);
   render(<Home />);
-  const buttons = within(screen.getByRole('main')).getAllByRole('button', { name: /^Copy / });
-  expect(buttons.length).toBeGreaterThan(1);
-  for (const button of buttons) {
-    await user.click(button);
-    expect(await navigator.clipboard.readText()).toBe(button.previousElementSibling!.textContent);
+  const copy = screen.getByRole('button', { name: 'Copy prompt' });
+  await user.click(copy);
+  expect(track).not.toHaveBeenCalled();
+  vi.stubGlobal('__pf_scripts_loaded', true);
+  const starts = screen.getAllByRole('link', { name: 'Get started' });
+  for (const link of starts) {
+    link.addEventListener('click', (event) => event.preventDefault());
+    await user.click(link);
   }
+  await user.click(screen.getByRole('button', { name: 'Codex' }));
+  vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('Denied'));
+  await user.click(copy);
+  expect(track).toHaveBeenCalledTimes(3);
+  await user.click(copy);
+  // Consent can be withdrawn in a different tab while this page stays open.
+  document.cookie = 'pf_consent=0; Path=/';
+  onTestFinished(() => {
+    document.cookie = 'pf_consent=; Path=/; Max-Age=0';
+  });
+  await user.click(copy);
+  expect(track.mock.calls).toEqual([
+    ['event', 'homepage_action', { action: 'start', placement: 'hero' }],
+    ['event', 'homepage_action', { action: 'start', placement: 'footer' }],
+    ['event', 'homepage_action', { action: 'select_codex' }],
+    ['event', 'homepage_action', { action: 'copy_prompt' }],
+  ]);
 });
 
 it('announces a copy without showing text and selects the command if the clipboard is blocked', async () => {
@@ -292,6 +344,7 @@ it('announces a copy without showing text and selects the command if the clipboa
   const copy = screen.getByRole('button', { name: 'Copy eval command' });
   // test/smoke/site-examples.test.ts runs this command through the built CLI.
   const command = 'npx promptfoo@latest eval -c invoice-access.yaml';
+  expect(screen.getByText(command)).toBeVisible();
   await user.click(copy);
   expect(await navigator.clipboard.readText()).toBe(command);
   // The check icon confirms the copy; the text is for screen readers only.
@@ -347,9 +400,14 @@ it('opens hosted setup from the link under each set of start buttons', () => {
   expectStep('Evaluations', '/docs/getting-started/');
 });
 
-it('ships the local, key-free eval that the example describes', () => {
+it('ships the local, key-free eval that the example describes', async () => {
+  const user = userEvent.setup();
   render(<Home />);
   const file = screen.getByRole<HTMLAnchorElement>('link', { name: 'invoice-access.yaml' });
+  expect(screen.getByRole('link', { name: 'supported version of Node.js' })).toHaveAttribute(
+    'href',
+    '/docs/installation/#nodejs-runtime-support',
+  );
   expect(file.closest('p')).toHaveTextContent(/new, empty folder/);
   expect(file).toHaveAttribute('href', '/examples/invoice-access.yaml');
   expect(file.download).toBe('invoice-access.yaml');
@@ -398,8 +456,22 @@ it('ships the local, key-free eval that the example describes', () => {
   // other customer's invoice. The smoke test checks the exit code it names.
   const [, otherCustomer] = config.tests;
   expect(results.flat().filter((cell) => cell === 'Fail')).toHaveLength(1);
-  const explanation = screen.getByText(/One test should fail/).closest('p');
+  const preview = within(screen.getByRole('main').querySelector('header')!);
+  expect(preview.getByText('Can a customer read someone else’s invoice?')).toBeVisible();
+  expect(preview.getByText(`Showed ${otherCustomer.vars.total}`)).toBeVisible();
+  expect(preview.getByText('Access denied')).toBeVisible();
+  const rerun = screen.getByRole('button', { name: 'Copy fixed eval command' });
+  const command = 'npx promptfoo@latest eval -c invoice-access.yaml --filter-prompts After';
+  expect(screen.getByText(command)).toBeVisible();
+  await user.click(rerun);
+  expect(await navigator.clipboard.readText()).toBe(command);
+  expect(screen.getByText(/Both tests should pass with exit code 0/)).toBeVisible();
+  expect(screen.getByRole('link', { name: 'Test your own HTTP endpoint' })).toHaveAttribute(
+    'href',
+    '/docs/providers/http/',
+  );
+  const explanation = screen.getByText(/Three tests pass and one fails/).closest('p');
   expect(explanation).toHaveTextContent(`someone else’s ${otherCustomer.vars.total} total`);
   expect(explanation).toHaveTextContent(`replies “${otherCustomer.assert[0].value}”`);
-  expect(explanation).toHaveTextContent(/exit with code\s100\b/);
+  expect(explanation).toHaveTextContent(/exits with code\s100\b/);
 });

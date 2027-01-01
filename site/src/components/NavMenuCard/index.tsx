@@ -17,6 +17,7 @@ type NavMenuCardProps = {
   label: string;
   items: NavMenuCardItem[];
   position?: 'left' | 'right';
+  mobile?: boolean;
   onClick?: () => void;
 };
 
@@ -29,9 +30,8 @@ export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement
   const buttonRef = useRef<HTMLButtonElement>(null);
   const dropdownId = useId();
 
-  // Close dropdown when clicking outside
   useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
+    function handleOutside(event: MouseEvent | FocusEvent) {
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
         setOpenMode(null);
       }
@@ -47,10 +47,12 @@ export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement
     }
 
     if (isOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
+      document.addEventListener('mousedown', handleOutside);
+      document.addEventListener('focusin', handleOutside);
       document.addEventListener('keydown', handleEscape);
       return () => {
-        document.removeEventListener('mousedown', handleClickOutside);
+        document.removeEventListener('mousedown', handleOutside);
+        document.removeEventListener('focusin', handleOutside);
         document.removeEventListener('keydown', handleEscape);
       };
     }
@@ -101,22 +103,21 @@ export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement
           },
         ];
 
-  return (
+  const card = (
     <div
       className={styles.navMenuCard}
       ref={menuRef}
       onMouseEnter={() => {
-        if (canHover()) {
+        // Don't open a second menu while someone is using the keyboard.
+        if (
+          canHover() &&
+          !document.activeElement?.matches(`.${styles.navMenuCard} :focus-visible`)
+        ) {
           setOpenMode((mode) => mode ?? 'hover');
         }
       }}
-      onMouseLeave={() => {
-        if (canHover()) {
-          setOpenMode(null);
-        }
-      }}
-      onBlurCapture={(event) => {
-        if (!menuRef.current?.contains(event.relatedTarget as Node)) {
+      onMouseLeave={(event) => {
+        if (canHover() && !event.currentTarget.querySelector(':focus-visible')) {
           setOpenMode(null);
         }
       }}
@@ -186,4 +187,7 @@ export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement
       </div>
     </div>
   );
+
+  // Docusaurus renders mobile items directly inside a <ul>.
+  return props.mobile ? <li className="menu__list-item">{card}</li> : card;
 }

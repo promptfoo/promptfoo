@@ -1,28 +1,7 @@
-.request {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--dialog-accent);
-  font-weight: 620;
-  flex-wrap: wrap;
-  margin: 13px 0 9px;
-  padding-top: 13px;
-  border-top: 1px solid var(--ifm-color-emphasis-200);
-}
-
-.request h3 {
-  margin: 0;
-  color: var(--ifm-font-color-base);
-}
-
-.request button:hover {
-  text-decoration: underline;
-}
-
 .message {
   display: block;
   width: 100%;
+  margin-top: 10px;
   padding: 10px 12px;
   border: 1px solid var(--ifm-color-emphasis-300);
   border-radius: 9px;
@@ -42,14 +21,6 @@ p.hint {
 @media (max-width: 500px) {
   .message {
     min-height: 142px;
-  }
-
-  .request {
-    font-size: 13px;
-  }
-
-  .request h3 {
-    font-size: 14px;
   }
 }
 

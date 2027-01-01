@@ -28,13 +28,15 @@
 }
 
 @media screen and (max-width: 768px) {
-  .githubStars {
+  .githubStars,
+  .mobileItem {
     display: none;
   }
 }
 
 @media screen and (max-width: 1280px) {
-  :global(.docs-wrapper) .githubStars {
+  :global(.docs-wrapper) .githubStars,
+  :global(.docs-wrapper) .mobileItem {
     display: none;
   }
 }

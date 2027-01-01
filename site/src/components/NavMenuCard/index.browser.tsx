@@ -36,7 +36,10 @@ it.each([
   expect(getComputedStyle(menu).visibility).toBe('hidden');
 
   fireEvent.click(trigger);
-  await expect.poll(() => getComputedStyle(menu).visibility).toBe('visible');
+  // Tab can arrive before the first frame of the opening animation.
+  const account = screen.getByRole('link', { name: 'Promptfoo account' });
+  account.focus();
+  expect(document.activeElement).toBe(account);
   await expect.poll(() => getComputedStyle(menu).opacity).toBe('1');
   await expect.poll(() => menu.getBoundingClientRect().height).toBeGreaterThan(40);
 });

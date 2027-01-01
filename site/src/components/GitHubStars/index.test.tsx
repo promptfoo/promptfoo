@@ -23,6 +23,17 @@ afterEach(() => {
   localStorage.clear();
 });
 
+it('places the stars link in a list item in the mobile sidebar', () => {
+  seedCache('42.3k', 0);
+  render(
+    <ul>
+      <GitHubStars mobile />
+    </ul>,
+  );
+  expect(screen.getByRole('list').firstElementChild).toBe(screen.getByRole('listitem'));
+  expect(screen.getByRole('listitem')).toContainElement(screen.getByRole('link'));
+});
+
 it('hydrates the build count before displaying a fresh cached count without fetching', () => {
   const container = document.createElement('div');
   container.innerHTML = renderToString(<GitHubStars />);

@@ -42,7 +42,7 @@ function setCachedStars(stars: string): void {
   }
 }
 
-export default function GitHubStars(): React.ReactElement {
+export default function GitHubStars({ mobile }: { mobile?: boolean }): React.ReactElement {
   // Always start from the build-time constant so the first client render matches the
   // server-rendered HTML. Reading localStorage during render would hydrate a returning
   // visitor with their cached count and mismatch the SSR markup on every page.
@@ -81,7 +81,7 @@ export default function GitHubStars(): React.ReactElement {
     };
   }, []);
 
-  return (
+  const link = (
     <a
       href="https://github.com/promptfoo/promptfoo#readme"
       target="_blank"
@@ -100,4 +100,5 @@ export default function GitHubStars(): React.ReactElement {
       <span className={styles.starCount}>{stars}</span>
     </a>
   );
+  return mobile ? <li className={styles.mobileItem}>{link}</li> : link;
 }
