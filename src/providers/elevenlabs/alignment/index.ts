@@ -168,7 +168,7 @@ export class ElevenLabsAlignmentProvider
 
       if (vtt) {
         // WebVTT reserves the literal arrow for timing lines.
-        lines.push(timing.replaceAll(',', '.'), text.replaceAll('-->', '--&gt;'), '');
+        lines.push(timing.replace(/,/g, '.'), text.replace(/-->/g, '--&gt;'), '');
       } else {
         lines.push(String(subtitleNumber++), timing, text, '');
       }
