@@ -413,23 +413,19 @@ export class OTLPTracingExporter implements TracingExporter {
       return '';
     }
 
+    const width = kind === 'span' ? 16 : 32;
+    let bytes: Buffer;
     try {
-      let cleanHex = hex.replace(/^(trace_|span_|group_)/, '');
-      const targetLength = kind === 'span' ? 16 : 32;
-      if (cleanHex.length > targetLength) {
-        cleanHex = cleanHex.substring(0, targetLength);
-      } else if (cleanHex.length < targetLength) {
-        cleanHex = cleanHex.padEnd(targetLength, '0');
-      }
-
-      const bytes = Buffer.from(cleanHex, 'hex');
-      return format === 'protobuf' ? bytes : bytes.toString('hex');
+      const id = hex
+        .replace(/^(trace_|span_|group_)/, '')
+        .slice(0, width)
+        .padEnd(width, '0');
+      bytes = Buffer.from(id, 'hex');
     } catch (error) {
-      logger.error(`[AgentsTracing] Failed to encode ID: ${hex}`, { error });
-      const fallbackLen = kind === 'span' ? 16 : 32;
-      const bytes = Buffer.from(this.generateRandomHex(fallbackLen), 'hex');
-      return format === 'protobuf' ? bytes : bytes.toString('hex');
+      logger.error('[AgentsTracing] Failed to encode ID', { error });
+      bytes = Buffer.from(this.generateRandomHex(width), 'hex');
     }
+    return format === 'protobuf' ? bytes : bytes.toString('hex');
   }
 
   private generateTraceId(): string {
