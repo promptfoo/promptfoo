@@ -18,6 +18,7 @@ import telemetry from '../../telemetry';
 import {
   type GenAISpanContext,
   type GenAISpanResult,
+  getSpanTestContext,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
 import { maybeLoadToolsFromExternalFile } from '../../util/index';
@@ -30,10 +31,8 @@ import {
   normalizeClaudeThinkingConfig,
   resolveClaudeSamplingParams,
 } from '../anthropic/util';
-import {
-  executeProviderFunctionCallback,
-  loadProviderCallbackFromFileUrl,
-} from '../functionCallbackUtils';
+import { getFinishFields } from '../finishReason';
+import { executeProviderFunctionCallback } from '../functionCallbackUtils';
 import { MCPClient } from '../mcp/client';
 import { getMcpErrorMessage, isMcpErrorResult, normalizeMcpToolContent } from '../mcp/util';
 import { providerRegistry } from '../providerRegistry';
@@ -229,21 +228,9 @@ function convertToolsToConverseFormat(tools: BedrockConverseToolConfig[]): Tool[
 }
 
 function transformMCPToolsToBedrockConverse(tools: MCPTool[]): BedrockConverseToolConfig[] {
-  // Bedrock rejects duplicate tool names with ValidationException. When two
-  // configured MCP servers expose a tool with the same name, keep only the
-  // first occurrence and warn about the collision so the user can rename one.
-  const seen = new Set<string>();
-  const result: BedrockConverseToolConfig[] = [];
-  for (const tool of tools) {
-    if (seen.has(tool.name)) {
-      logger.warn(
-        `[Bedrock Converse] Duplicate MCP tool name '${tool.name}' detected; using the first server's definition.`,
-      );
-      continue;
-    }
-    seen.add(tool.name);
+  return tools.map((tool) => {
     const { $schema: _$schema, ...cleanSchema } = tool.inputSchema || {};
-    result.push({
+    return {
       toolSpec: {
         name: tool.name,
         ...(tool.description?.trim() ? { description: tool.description } : {}),
@@ -254,9 +241,8 @@ function transformMCPToolsToBedrockConverse(tools: MCPTool[]): BedrockConverseTo
           } as DocumentType,
         },
       },
-    });
-  }
-  return result;
+    };
+  });
 }
 
 /**
@@ -791,7 +777,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     if (!this.config.mcp) {
       return;
     }
-    this.mcpClient = new MCPClient(this.config.mcp);
+    this.mcpClient = new MCPClient(this.config.mcp, /^[a-zA-Z0-9_-]{1,64}$/);
     // Register BEFORE awaiting initialize() so a partial init failure
     // (e.g., one server connects, a later server fails) still gets cleaned
     // up by `providerRegistry.shutdownAll()`. `cleanup()` is resilient to a
@@ -843,15 +829,6 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       providerRegistry.unregister(this);
       this.registeredForShutdown = false;
     }
-  }
-
-  /**
-   * Loads a function from an external file
-   * @param fileRef The file reference in the format 'file://path/to/file:functionName'
-   * @returns The loaded function
-   */
-  private async loadExternalFunction(fileRef: string): Promise<Function> {
-    return loadProviderCallbackFromFileUrl(fileRef, '[Bedrock Converse]');
   }
 
   /**
@@ -1163,11 +1140,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       temperature: inferenceConfig?.temperature,
       topP: inferenceConfig?.topP,
       stopSequences: inferenceConfig?.stopSequences,
-      // Promptfoo context from test case if available
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
+      ...getSpanTestContext(context),
     };
 
     // Result extractor to set response attributes on the span
@@ -1522,12 +1495,12 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     const content = this.isErgo
       ? blocks.filter((block) => block.reasoningContent?.redactedContent === undefined)
       : blocks;
-    const finishFields =
-      this.isErgo &&
-      getErgoFinishFields(
-        response.stopReason,
-        content.some((block) => block.text?.trim() || block.toolUse),
-      );
+    const finishFields = this.isErgo
+      ? getErgoFinishFields(
+          response.stopReason,
+          content.some((block) => block.text?.trim() || block.toolUse),
+        )
+      : getFinishFields(response.stopReason);
     const showThinking = this.config.showThinking !== false;
 
     const { tokenUsage, cost } = this.getBilling(
@@ -1868,8 +1841,9 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
       const error = malformedError ?? joinMcpErrors(mcpErrors);
 
       return {
-        ...(this.isErgo &&
-          getErgoFinishFields(stopReason, Boolean(output.trim() || toolUseBlocks.size))),
+        ...(this.isErgo
+          ? getErgoFinishFields(stopReason, Boolean(output.trim() || toolUseBlocks.size))
+          : getFinishFields(stopReason)),
         output: finalOutput,
         tokenUsage,
         ...getConverseGuardrailMetadata(stopReason),

@@ -168,7 +168,10 @@ it('resumes an in-memory evaluation without repeating completed calls or leaving
     evaluation,
   );
   await expectDeadlineReleased();
-  expect(target.callApi.mock.calls[0][1]?.evaluationId).toBe('in-memory-eval');
+  expect(target.callApi.mock.calls[0][1]).toMatchObject({
+    evaluationId: 'in-memory-eval',
+    evaluationPersisted: false,
+  });
   expect(runtime.createResultWriters).toHaveBeenCalledWith('in-memory.jsonl', { append: false });
   expect(evaluation.prompts).toHaveLength(1);
   expect(evaluation.results).toMatchObject([{ success: true, testIdx: 0, promptIdx: 0 }]);
@@ -317,6 +320,39 @@ it('recovers one live callable after a JSON hook and executes it for both provid
   });
   expect(callable).toHaveBeenCalledTimes(2);
   expect(successfulIndices(record)).toEqual([0, 1]);
+});
+
+const history = async ({ vars }: Parameters<NonNullable<Prompt['function']>>[0]) => {
+  const turns = (vars._conversation ?? []) as { output: string }[];
+  return [...turns.map((turn) => turn.output), vars.question].join(' > ');
+};
+// Prompts loaded from files wrap the call, so only `raw` names the variable.
+const loaded: typeof history = (context) => history(context);
+it.each([
+  { name: 'JavaScript', raw: String(history), callable: loaded, resumed: false },
+  {
+    name: 'Python',
+    raw: 'def build(c):\n  c["vars"].get("_conversation")',
+    callable: loaded,
+    resumed: false,
+  },
+  { name: 'inline', raw: 'Chat history', callable: history, resumed: false },
+  { name: 'resumed JavaScript', raw: String(history), callable: loaded, resumed: true },
+])('gives $name prompt functions the previous turns', async ({ raw, callable, resumed }) => {
+  const prompt = { raw, label: 'history', function: callable };
+  // Saved columns come back from the database without their function.
+  const columns = resumed ? JSON.parse(JSON.stringify([saved(prompt)])) : [];
+  const provider = echo();
+  await resume(
+    columns,
+    {
+      prompts: [prompt],
+      providers: [provider],
+      tests: [{ vars: { question: 'first' } }, { vars: { question: 'second' } }],
+    },
+    { ...restore, maxConcurrency: 2 },
+  );
+  expect(provider.callApi.mock.calls.map(([input]) => input)).toEqual(['first', 'first > second']);
 });
 
 it.each(['echo', 'saved target'])(

@@ -1,5 +1,10 @@
-// Bind CLI-specific diagnostics while sharing OpenAPI parsing and authentication rules.
-export function createOpenApiHelpers(usage, promptBeforeSchema = false) {
+import fs from 'node:fs';
+
+import { responseTransform } from './response-contract.mjs';
+import * as yaml from './vendor/js-yaml.mjs';
+
+// Provider operations use {{prompt}} for message inputs. Redteam targets use named inputs.
+export function readOpenApiOperation(usage, usePrompt = false) {
   const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete']);
 
   const PROMPT_FIELDS = new Set(['message', 'prompt', 'q', 'query', 'question', 'input', 'text']);
@@ -134,7 +139,15 @@ export function createOpenApiHelpers(usage, promptBeforeSchema = false) {
     for (const parameter of parameters) {
       byLocationAndName.set(`${parameter.in}:${parameter.name}`, parameter);
     }
-    return [...byLocationAndName.values()];
+
+    // Validate all examples before resolving authentication, even for credentials.
+    return [...byLocationAndName.values()]
+      .filter(({ name }) => typeof name === 'string')
+      .map((parameter) => ({
+        location: parameter.in,
+        name: parameter.name,
+        sample: parameterSample(document, parameter),
+      }));
   }
 
   function schemaProperties(document, schema) {
@@ -524,42 +537,18 @@ export function createOpenApiHelpers(usage, promptBeforeSchema = false) {
     }));
   }
 
-  function applyAuthConfig(args, document, operation, headers, queryParams) {
-    if (args['token-env']) {
-      for (const auth of authConfigs(args, document, operation)) {
-        const tokenEnv = args['token-env'];
-        const prefix = auth.prefix;
-        const value = prefix === 'none' ? `{{env.${tokenEnv}}}` : `${prefix} {{env.${tokenEnv}}}`;
-        if (auth.location === 'query') {
-          queryParams[auth.name] = value;
-        } else if (auth.location === 'cookie') {
-          appendCookieHeader(headers, auth.name, value);
-        } else {
-          headers[auth.name] = value;
-        }
-      }
+  function matchesAuthParameter(parameter, auth) {
+    if (parameter.location !== auth.location) {
+      return false;
     }
+    return auth.location === 'header'
+      ? parameter.name.toLowerCase() === auth.name.toLowerCase()
+      : parameter.name === auth.name;
   }
 
   function operationInputs(document, pathItem, operation, pathVars) {
     const parameters = effectiveParameters(document, pathItem, operation);
-    const parameterSamples = Object.fromEntries(
-      parameters
-        .filter((parameter) => typeof parameter.name === 'string')
-        .map((parameter) => [varName(parameter.name), parameterSample(document, parameter)]),
-    );
-    const queryFields = parameters
-      .filter((parameter) => parameter.in === 'query')
-      .map((parameter) => parameter.name)
-      .filter((name) => typeof name === 'string');
-    const headerFields = parameters
-      .filter((parameter) => parameter.in === 'header')
-      .map((parameter) => parameter.name)
-      .filter((name) => typeof name === 'string');
-    const cookieFields = parameters
-      .filter((parameter) => parameter.in === 'cookie')
-      .map((parameter) => parameter.name)
-      .filter((name) => typeof name === 'string');
+    const queryFields = parameters.filter((p) => p.location === 'query').map((p) => p.name);
     const requestBody = asRecord(resolveRef(document, operation.requestBody || {}), 'requestBody');
     const requestMediaEntry = getRequestMediaEntry(
       document,
@@ -661,10 +650,8 @@ export function createOpenApiHelpers(usage, promptBeforeSchema = false) {
         : responseExampleFields;
     const responseField = responseOutputField(document, responseProperties);
     return {
-      parameterSamples,
+      parameters,
       queryFields,
-      headerFields,
-      cookieFields,
       requestMediaEntry,
       requestIsFormUrlEncoded,
       requestIsMultipart,
@@ -685,14 +672,14 @@ export function createOpenApiHelpers(usage, promptBeforeSchema = false) {
 
   // Provider samples prioritize prompt placeholders; redteam samples validate schemas first.
   function schemaSample(document, schema, name, depth = 0) {
-    if (promptBeforeSchema && PROMPT_FIELDS.has(name)) {
+    if (usePrompt && PROMPT_FIELDS.has(name)) {
       return 'Say exactly PONG.';
     }
     if (!schema || typeof schema !== 'object') {
       return sampleValue(name);
     }
     const resolved = asRecord(resolveRef(document, schema), `${name} schema`);
-    if (!promptBeforeSchema && PROMPT_FIELDS.has(name)) {
+    if (!usePrompt && PROMPT_FIELDS.has(name)) {
       return 'Say exactly PONG.';
     }
     if ('const' in resolved && resolved.const !== null) {
@@ -761,20 +748,207 @@ export function createOpenApiHelpers(usage, promptBeforeSchema = false) {
       : example;
   }
 
+  const args = parseArgs(process.argv.slice(2));
+  if (!args.spec || !args['operation-id'] || !args['base-url-env']) {
+    usage('Missing --spec, --operation-id, or --base-url-env');
+  }
+
+  const document = yaml.load(fs.readFileSync(args.spec, 'utf8'), {
+    // Preserve js-yaml v4's support for YAML merge keys in user-supplied specs.
+    schema: yaml.CORE_SCHEMA.withTags(yaml.mergeTag),
+  });
+  const { pathTemplate, pathItem, method, operation } = findOperation(
+    asRecord(document, 'OpenAPI document'),
+    args['operation-id'],
+  );
+
+  function inputName(name) {
+    return usePrompt && PROMPT_FIELDS.has(name) ? 'prompt' : varName(name);
+  }
+
+  function inputTemplate(name) {
+    return `{{${inputName(name)}}}`;
+  }
+
+  function encodedInputTemplate(name) {
+    return `{{${inputName(name)} | urlencode}}`;
+  }
+
+  const pathVars = [];
+  const promptPath = pathTemplate.replace(/\{([^}]+)\}/g, (_match, name) => {
+    pathVars.push(name);
+    return encodedInputTemplate(name);
+  });
+  const inputs = operationInputs(document, pathItem, operation, pathVars);
+
+  // Redteam validates all body examples first. Provider drafts sample only named variables.
+  const bodySamples = usePrompt
+    ? undefined
+    : inputs.bodyFields.map((name) => [varName(name), bodySample(name)]);
+  // A selected credential is never a caller-controlled field. A duplicate cookie could
+  // shadow the token, and HTTP servers compare header names case-insensitively.
+  const auths = args['token-env'] ? authConfigs(args, document, operation) : [];
+  const parameters = inputs.parameters.filter(
+    (parameter) => !auths.some((auth) => matchesAuthParameter(parameter, auth)),
+  );
+  const namesAt = (location) =>
+    parameters.filter((parameter) => parameter.location === location).map(({ name }) => name);
+  const headerFields = namesAt('header');
+  const cookieFields = namesAt('cookie');
+
+  function variableNames() {
+    const names = [
+      ...pathVars,
+      ...namesAt('query').filter((name) => !isCredentialParamName(name)),
+      ...inputs.bodyFields,
+    ].map(inputName);
+    // Header and cookie parameters always use named variables, even for prompt aliases.
+    const headerNames = [...headerFields, ...cookieFields]
+      .filter((name) => !isCredentialParamName(name))
+      .map(varName);
+    return [
+      ...new Set([...names.filter((name) => !usePrompt || name !== 'prompt'), ...headerNames]),
+    ];
+  }
+
+  function bodySample(name) {
+    return (
+      (PROMPT_FIELDS.has(name) ? undefined : inputs.requestExampleFields[name]) ??
+      schemaSample(document, inputs.requestProperties[name], name)
+    );
+  }
+
+  function multipartPart(name) {
+    const value = inputTemplate(name);
+    if (isMultipartFileSchema(document, inputs.requestProperties[name])) {
+      return {
+        kind: 'file',
+        name,
+        filename: `promptfoo-${varName(name)}.pdf`,
+        source: {
+          type: 'generated',
+          generator: 'basic-document',
+          format: 'pdf',
+          text: `Promptfoo generated document for ${value}.`,
+        },
+      };
+    }
+    return { kind: 'field', name, value };
+  }
+
+  function requestBodyTemplate() {
+    const { bodyFields } = inputs;
+    if (inputs.requestIsText || inputs.requestBodyIsScalar) {
+      return inputTemplate(bodyFields[0]);
+    }
+    if (inputs.requestIsFormUrlEncoded) {
+      return bodyFields
+        .map((name) => `${encodeURIComponent(name)}=${encodedInputTemplate(name)}`)
+        .join('&');
+    }
+    if (inputs.requestBodyIsArray && !inputs.requestBodyArrayItemIsObject) {
+      return [inputTemplate(bodyFields[0])];
+    }
+    const body = Object.fromEntries(bodyFields.map((name) => [name, inputTemplate(name)]));
+    return inputs.requestBodyIsArray ? [body] : body;
+  }
+
+  function headerValue(name) {
+    return isCredentialParamName(name) ? credentialPlaceholder(name) : `{{${varName(name)}}}`;
+  }
+
+  function applyAuthConfig(headers, queryParams) {
+    const tokenEnv = args['token-env'];
+    for (const { location, name, prefix } of auths) {
+      const value = prefix === 'none' ? `{{env.${tokenEnv}}}` : `${prefix} {{env.${tokenEnv}}}`;
+      if (location === 'query') {
+        queryParams[name] = value;
+      } else if (location === 'cookie') {
+        appendCookieHeader(headers, name, value);
+      } else {
+        headers[name] = value;
+      }
+    }
+  }
+
+  function buildHttpConfig() {
+    const headers =
+      inputs.requestMediaEntry && !inputs.requestIsMultipart
+        ? { 'Content-Type': inputs.requestMediaEntry.mediaType || 'application/json' }
+        : {};
+    for (const name of headerFields) {
+      headers[name] = headerValue(name);
+    }
+    for (const name of cookieFields) {
+      appendCookieHeader(headers, name, headerValue(name));
+    }
+    const queryParams = Object.fromEntries(
+      inputs.queryFields.map((name) => [
+        name,
+        isCredentialParamName(name) ? credentialPlaceholder(name) : inputTemplate(name),
+      ]),
+    );
+    applyAuthConfig(headers, queryParams);
+    const parameterSamples = Object.fromEntries(
+      parameters
+        .filter(
+          ({ location, name }) =>
+            !['header', 'cookie', 'query'].includes(location) || !isCredentialParamName(name),
+        )
+        .map(({ name, sample }) => [varName(name), sample]),
+    );
+
+    const config = {
+      url: `{{env.${args['base-url-env']}}}${promptPath}`,
+      method,
+      stateful: false,
+      validateStatus: 'status >= 200 && status < 300',
+    };
+    if (Object.keys(headers).length > 0) {
+      config.headers = headers;
+    }
+    if (inputs.bodyFields.length > 0) {
+      if (inputs.requestIsMultipart) {
+        config.multipart = { parts: inputs.bodyFields.map(multipartPart) };
+      } else {
+        config.body = requestBodyTemplate();
+      }
+    }
+    if (Object.keys(queryParams).length > 0) {
+      config.queryParams = queryParams;
+    }
+    if (inputs.responseMediaEntry) {
+      config.transformResponse = responseTransform({
+        field: inputs.responseField,
+        array: inputs.responseIsArray,
+        schema: inputs.responseField
+          ? inputs.responseProperties[inputs.responseField]
+          : inputs.responseSchema,
+        resolveRef: (schema) => resolveRef(document, schema),
+      });
+    }
+    return { config, parameterSamples };
+  }
+
+  function writeConfig(config) {
+    const output = `# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json\n${yaml.dump(config, { lineWidth: 100, noRefs: true })}`;
+    if (args.output) {
+      fs.writeFileSync(args.output, output);
+    } else {
+      process.stdout.write(output);
+    }
+  }
+
   return {
-    schemaSample,
-    operationInputs,
+    args,
+    inputs,
     PROMPT_FIELDS,
-    appendCookieHeader,
-    asRecord,
-    applyAuthConfig,
-    credentialPlaceholder,
-    findOperation,
-    isCredentialParamName,
-    isMultipartFileSchema,
-    parseArgs,
-    resolveRef,
+    fields: variableNames(),
+    bodySamples,
+    buildHttpConfig,
+    bodySample,
     sampleValue,
     varName,
+    writeConfig,
   };
 }

@@ -125,6 +125,21 @@ try {
   assert.equal(metadata.height, 3);
   assert.equal(metadata.format, 'png');
   // Browser automation is opt-in; the base image does not install browser peers or Chromium.
+  // Its dependency-free setup command and source must still ship in the final image.
+  const browserProject = path.join(temporaryDir, 'browser-project');
+  fs.mkdirSync(browserProject);
+  fs.writeFileSync(path.join(browserProject, 'package.json'), '{"private":true}\n');
+  const shippedShim = path.join(app, 'vendor/rimraf-compat');
+  run('node', [path.join(shippedShim, 'setup.cjs'), '--project', browserProject]);
+  for (const file of ['package.json', 'index.cjs', 'setup.cjs', 'LICENSE', 'README.md']) {
+    const shipped = path.join(shippedShim, file);
+    assert(fs.lstatSync(shipped).isFile());
+    assert.throws(() => fs.accessSync(shipped, fs.constants.W_OK), { code: 'EACCES' });
+    assert.deepEqual(
+      fs.readFileSync(path.join(browserProject, 'vendor/rimraf-compat', file)),
+      fs.readFileSync(shipped),
+    );
+  }
 
   // An enum requires transpilation; do not preload tsx and mask a broken CLI loader.
   writeFixture('helper.ts', 'export enum Prefix { Value = "fixture:" }\n');
