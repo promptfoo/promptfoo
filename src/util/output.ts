@@ -37,7 +37,7 @@ import { sanitizeConfigForOutput, sanitizeRuntimeOptions } from './sanitizer';
 import { getNunjucksEngine } from './templates';
 
 import type Eval from '../models/eval';
-import type { EvaluateResult, EvaluateTableOutput } from '../types';
+import type { EvaluateResult, EvaluateTable, EvaluateTableOutput } from '../types';
 
 export interface OutputOptions {
   includeMedia?: boolean;
@@ -311,6 +311,24 @@ const outputToSimpleString = (output: EvaluateTableOutput) => {
     `.trim();
 };
 
+/** Name one Google Sheets column per prompt, numbering repeats such as a provider listed twice. */
+function getSheetOutputColumns({ prompts, vars }: EvaluateTable['head']): string[] {
+  const names = prompts.map((prompt) => `[${prompt.provider}] ${prompt.label}`);
+  // A generated suffix must not claim a literal header that appears later.
+  const literalNames = new Set(names);
+  const nextSuffix = new Map<string, number>(vars.map((name) => [name, 2]));
+  return names.map((name) => {
+    let column = name;
+    let suffix = nextSuffix.get(name) ?? 2;
+    while (nextSuffix.has(column) || (column !== name && literalNames.has(column))) {
+      column = `${name} (${suffix++})`;
+    }
+    nextSuffix.set(column, 2);
+    nextSuffix.set(name, suffix);
+    return column;
+  });
+}
+
 const outputToHtmlReportCell = (output: EvaluateTableOutput) => {
   const status = output.pass
     ? 'pass'
@@ -559,13 +577,15 @@ async function writeReport(
 ) {
   if (outputPath.match(/^https:\/\/docs\.google\.com\/spreadsheets\//)) {
     const table = await evalRecord.getTable();
+    const outputColumns = getSheetOutputColumns(table.head);
     const rows = table.body.map((row) => {
-      const csvRow: CsvRow = {};
-      table.head.vars.forEach((varName, index) => {
-        csvRow[varName] = row.vars[index];
-      });
-      table.head.prompts.forEach((prompt, index) => {
-        csvRow[`[${prompt.provider}] ${prompt.label}`] = outputToSimpleString(row.outputs[index]);
+      const csvRow: CsvRow = Object.fromEntries(
+        table.head.vars.map((name, index) => [name, row.vars[index]]),
+      );
+      outputColumns.forEach((column, index) => {
+        // Tests limited to some providers or prompts have no output for the others.
+        const output = row.outputs[index];
+        csvRow[column] = output ? outputToSimpleString(output) : '';
       });
       return csvRow;
     });

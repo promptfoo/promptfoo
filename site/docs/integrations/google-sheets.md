@@ -82,6 +82,8 @@ If you choose the direct writer for content you have independently established i
 
 The writer includes test variable columns and a column for each prompt/provider output. Headers include the provider and prompt label. Review both headers and cells for sensitive data and formula-like values.
 
+If the same provider and prompt appear more than once (for example, one model at two temperatures), the repeated columns are numbered: `[openai:gpt-5] Translate`, `[openai:gpt-5] Translate (2)`. Set a provider `label` for a more descriptive header.
+
 ## Using Custom Providers for Model-Graded Metrics
 
 For reviewed assertions that need model grading or embeddings, choose those providers explicitly with `defaultTest.options.provider`. Graders and embedding services may receive test content and model responses in addition to the target provider.
