@@ -265,17 +265,6 @@ function stringifyOllamaErrorDetail(data: unknown): string {
   }
 }
 
-/**
- * Ollama reports failures as a JSON body like `{"error":"model 'x' not found"}`.
- * `fetchWithCache` resolves rather than throws on non-2xx, and for the `'text'` format
- * it always hands back a string, so the body has to be inspected explicitly. Otherwise
- * the error body parses as a one-line NDJSON stream with no `message.content` and the
- * caller sees an empty string instead of a failure.
- *
- * Streaming responses complicate this: `/api/chat` can return HTTP 200, stream several
- * records, and only then emit `{"error":"..."}`. The whole body is not parseable as a
- * single JSON value in that case, so scan record by record.
- */
 function extractOllamaErrorMessage(data: unknown): string | undefined {
   if (typeof data === 'object' && data !== null && 'error' in data) {
     const { error } = data as { error: unknown };
@@ -283,23 +272,6 @@ function extractOllamaErrorMessage(data: unknown): string | undefined {
       return error;
     }
     return error == null ? undefined : JSON.stringify(error);
-  }
-  if (typeof data === 'string') {
-    for (const line of data.split('\n')) {
-      const trimmed = line.trim();
-      // Cheap pre-filter so long successful streams are not re-parsed record by record.
-      if (!trimmed.startsWith('{') || !trimmed.includes('"error"')) {
-        continue;
-      }
-      try {
-        const message = extractOllamaErrorMessage(JSON.parse(trimmed));
-        if (message !== undefined) {
-          return message;
-        }
-      } catch {
-        // Not a complete JSON record; keep scanning.
-      }
-    }
   }
   return undefined;
 }
@@ -313,7 +285,10 @@ function getOllamaResponseError(response: {
   status: number;
   statusText: string;
 }): string | undefined {
-  const message = extractOllamaErrorMessage(response.data);
+  // Both successful and failed generation requests can contain NDJSON. Embeddings use JSON.
+  const { data } = response;
+  const parsed = typeof data === 'string' ? parseOllamaGeneration(data) : undefined;
+  const message = parsed && 'message' in parsed ? parsed.message : extractOllamaErrorMessage(data);
   if (isOllamaHttpFailure(response.status)) {
     const detail = message ?? stringifyOllamaErrorDetail(response.data);
     return `Ollama API error: ${response.status} ${response.statusText}${detail ? `: ${detail}` : ''}`;
@@ -449,33 +424,32 @@ function applyOllamaThinking(output: unknown, thinking: string, showThinking?: b
 
 function parseOllamaGeneration(
   data: unknown,
-): { frames: OllamaGenerationFrame[] } | { error: string } {
+): { frames: OllamaGenerationFrame[] } | { error: string } | { message: string } {
   if (typeof data !== 'string') {
     return { error: 'Ollama API response error: expected text' };
   }
   const frames: OllamaGenerationFrame[] = [];
   let invalid: string | undefined;
-  for (const line of data.split('\n')) {
-    if (!line.trim()) {
+  for (const record of data.split('\n')) {
+    const line = record.trim();
+    if (!line) {
       continue;
     }
-    let chunk: unknown;
     try {
-      chunk = JSON.parse(line);
+      const chunk: unknown = JSON.parse(line);
+      if (!chunk || typeof chunk !== 'object' || Array.isArray(chunk)) {
+        invalid ??= 'expected a JSON object';
+        continue;
+      }
+      // An explicit service error takes precedence over earlier malformed or partial frames.
+      const message = extractOllamaErrorMessage(chunk);
+      if (message !== undefined) {
+        return { message };
+      }
+      frames.push(chunk as OllamaGenerationFrame);
     } catch {
       invalid ??= 'invalid JSON';
-      continue;
     }
-    if (!chunk || typeof chunk !== 'object' || Array.isArray(chunk)) {
-      invalid ??= 'expected a JSON object';
-      continue;
-    }
-    // An explicit service error takes precedence over earlier malformed or partial frames.
-    const message = extractOllamaErrorMessage(chunk);
-    if (message !== undefined) {
-      return { error: `Ollama error: ${message}` };
-    }
-    frames.push(chunk as OllamaGenerationFrame);
   }
   if (invalid || !frames.length) {
     return { error: `Ollama API response error: ${invalid ?? 'empty response'}` };
@@ -535,7 +509,7 @@ async function fetchOllamaGeneration(
   }
   // Cache hits, coalesced callers and cache bypass skip canCacheResponse.
   const result = parsed ?? parseOllamaGeneration(response.data);
-  if ('error' in result && response.cached && response.deleteFromCache) {
+  if (!('frames' in result) && response.cached && response.deleteFromCache) {
     // Only stale entries need eviction. A late invalid generation must not delete a fresh one.
     await waitForPromiseWithAbort(
       response.deleteFromCache().catch(() => undefined),
@@ -543,6 +517,9 @@ async function fetchOllamaGeneration(
     );
   }
   throwIfAborted(signal);
+  if ('message' in result) {
+    return { error: `Ollama error: ${result.message}` };
+  }
   return 'error' in result ? result : { ...result, cached: response.cached };
 }
 

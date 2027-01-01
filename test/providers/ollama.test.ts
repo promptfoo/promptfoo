@@ -303,10 +303,17 @@ describe.each([
     expect(http).toHaveBeenCalledTimes(2);
   });
 
-  it('reads escaped service errors after malformed data without exposing the raw body', async () => {
-    reply('malformed\n{"\\u0065rror":"failed","done":true}');
-    expect(await new Provider(model).callApi('hi')).toEqual({ error: 'Ollama error: failed' });
-  });
+  it.each([
+    [200, 'OK', '{"\\u0065rror":"failed"}', 'Ollama error: failed'],
+    [400, 'Bad Request', '{"\\u0065rror":"failed"}', 'Ollama API error: 400 Bad Request: failed'],
+    [400, 'Bad Request', '\uFEFF{"error":"failed"}', 'Ollama API error: 400 Bad Request: failed'],
+  ] as const)(
+    'extracts the HTTP %i %s error in %s without leaking earlier records',
+    async (status, statusText, record, error) => {
+      reply(`private text\n${record}`, { status, statusText });
+      expect(await new Provider(model).callApi('hi')).toEqual({ error });
+    },
+  );
 
   it('preserves the original failure if a stale partial cannot be evicted', async () => {
     const remove = vi.fn().mockRejectedValue(new Error('cache failure'));
