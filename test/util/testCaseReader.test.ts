@@ -400,7 +400,50 @@ describe('structured test files', () => {
     write('code.txt', 'en');
     await expect(readTest('rows/case.yaml', base)).resolves.toEqual({
       description: 'merged',
+      metadata: { __promptfoo: { varsFileKeys: ['code'] } },
       vars: { topic: 'café', version: 'new', code: 'en' },
+    });
+  });
+
+  it('keeps paths in imported data literal across YAML aliases', async () => {
+    write('inputs/vars.yaml', 'doc: &shared { report: file://payload.json }\nalias: *shared');
+    const payload = { path: 'file://from-payload.txt' };
+    write('inputs/payload.json', JSON.stringify(payload));
+    const result = await readTest({ vars: 'inputs/vars.yaml' }, base);
+    expect(result.vars).toEqual({ doc: { report: payload }, alias: { report: payload } });
+    expect(result.metadata?.__promptfoo?.varsFileKeys).toEqual(['doc', 'alias']);
+    expect(resolveTestsWatchPaths([result], base)).toEqual([]);
+  });
+
+  it('marks only file-backed values after merging vars files', async () => {
+    write('first.yaml', 'choices: file://data.txt');
+    write('data.txt', 'package:from-file:fn');
+    write(
+      'inputs/second.yaml',
+      [
+        'choices: [package:one:fn, package:two:fn]',
+        'mixed: [file://data.txt, package:three:fn]',
+        'sessionId: { path: file://missing.txt }',
+      ].join('\n'),
+    );
+    const result = await readTest({ vars: ['first.yaml', 'inputs/second.yaml'] }, base);
+    expect(result.vars).toEqual({
+      choices: ['package:one:fn', 'package:two:fn'],
+      mixed: ['package:from-file:fn', 'package:three:fn'],
+      sessionId: { path: 'file://missing.txt' },
+    });
+    expect(result.metadata?.__promptfoo?.varsFileKeys).toEqual(['mixed']);
+  });
+
+  it('resolves scalar alternatives and structured arrays from their respective directories', async () => {
+    write(
+      'rows/cases.yaml',
+      '- vars: { choices: [file://one.txt, file://two.txt], data: [{ note: file://note.txt }] }',
+    );
+    const [saved] = await readTestConfigs('rows/cases.yaml', base);
+    expect(saved.vars).toEqual({
+      choices: ['one.txt', 'two.txt'].map((name) => `file://${path.join(base, name)}`),
+      data: [{ note: `file://${path.join(base, 'rows', 'note.txt')}` }],
     });
   });
 
@@ -548,6 +591,23 @@ describe('test file patterns', () => {
 });
 
 describe('test generators', () => {
+  it('rebases a generator list independently as an alternative and as a nested input', async () => {
+    write(
+      'source/share.cjs',
+      `module.exports = () => {
+      const files = ['file://document.txt'];
+      const payload = {files};
+      return [{vars:{choices: files, payload}}, {vars:{payload, choices: files}}];
+    };`,
+    );
+    const rows = await readTestConfigs('source/share.cjs', base);
+    const expected = {
+      choices: ['file://' + path.join(base, 'document.txt')],
+      payload: { files: ['file://' + path.join(base, 'source', 'document.txt')] },
+    };
+    expect(rows.map((row) => row.vars)).toEqual([expected, expected]);
+  });
+
   it('loads a JS array and resolves generator config against the supplied directory', async () => {
     write('source/rows.cjs', 'module.exports = [{ vars: { n: 1 } }, { vars: { n: 2 } }];');
     write('source/gen.mjs', 'export default async ({ data }) => [{ vars: data }];');

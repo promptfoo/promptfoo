@@ -1,3 +1,5 @@
+import { deserialize, serialize } from 'node:v8';
+
 import cliState from '../cliState';
 import { importModule } from '../esm';
 import logger from '../logger';
@@ -7,7 +9,7 @@ import { safeJoin } from './pathUtils';
 import { getProcessShim } from './processShim';
 import { isSafeMode, SafeModeError } from './safeMode';
 
-import type { Vars } from '../types/index';
+import type { TestCase, Vars } from '../types/index';
 import type { TransformContext, TransformFunction } from '../types/transform';
 
 export const INLINE_FUNCTION_LABEL = '[inline function]';
@@ -39,6 +41,33 @@ export function getTransformErrorMessage(error: unknown): string {
   const cause = (error as Error & { cause?: unknown })?.cause;
   const raw = error instanceof Error && cause instanceof Error ? cause : error;
   return raw instanceof Error ? raw.message : String(raw);
+}
+
+// Detach mutable inputs without converting Buffers to Uint8Arrays. V8 also
+// preserves aliases and cycles across the entire variable graph.
+export function cloneVariableInput<T>(value: T): T {
+  return deserialize(serialize(value));
+}
+
+// A filtered test holds one validated choice, but transformVars runs before
+// expansion. Report values are selectors only, never executable inputs.
+export const transformChoiceInputs = new WeakMap<
+  TestCase,
+  {
+    source: TestCase;
+    vars: Vars;
+    imported: boolean;
+    generated: Vars;
+  }
+>();
+
+// Keep replay state on the corresponding row when a loader or hook replaces it.
+export function copyTransformChoices<T extends TestCase>(source: TestCase, row: T): T {
+  const matrix = transformChoiceInputs.get(source);
+  if (matrix) {
+    transformChoiceInputs.set(row, matrix);
+  }
+  return row;
 }
 
 export const TransformInputType = {

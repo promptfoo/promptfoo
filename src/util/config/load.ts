@@ -35,7 +35,13 @@ import {
   UnifiedConfigSchema,
 } from '../../types/index';
 import { isApiProvider } from '../../types/providers';
-import { localFilePath, maybeLoadFromExternalFile, pathExists } from '../../util/file';
+import {
+  localFilePath,
+  maybeLoadFromExternalFile,
+  pathExists,
+  restoreFileChoices,
+  variableSourceMarkers,
+} from '../../util/file';
 import { isJavascriptFile } from '../../util/fileExtensions';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
@@ -57,6 +63,7 @@ import {
   readTestConfigs,
   readTests,
 } from '../testCaseReader';
+import { copyTransformChoices, transformChoiceInputs } from '../transform';
 import {
   type PromptReferenceSource,
   validateTestPromptReferences,
@@ -1057,9 +1064,12 @@ async function resolveLoadedConfig(
   config.defaultTest = processedDefaultTest
     ? await readTestConfig(processedDefaultTest, basePath, true, runtimeEnv)
     : undefined;
-  const parsedDefaultTest = config.defaultTest
-    ? await readTest(clone(config.defaultTest), basePath, true, runtimeEnv)
-    : undefined;
+  let parsedDefaultTest: TestCase | undefined;
+  if (config.defaultTest) {
+    const copy = clone(config.defaultTest);
+    restoreFileChoices(copy, config.defaultTest.vars);
+    parsedDefaultTest = await readTest(copy, basePath, true, runtimeEnv);
+  }
 
   // Resolve provider configs: loads file:// references while preserving non-file providers.
   // This enables:
@@ -1155,10 +1165,7 @@ async function resolveLoadedConfig(
     );
   }
   if (Array.isArray(parsedScenarios)) {
-    config.scenarios = [];
-    const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
-    const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
-    for (const [scenarioIndex, scenario] of parsedScenarios.entries()) {
+    for (const scenario of parsedScenarios) {
       if (typeof scenario === 'object' && scenario.tests && typeof scenario.tests === 'string') {
         scenario.tests = await maybeLoadFromExternalFile(scenario.tests);
       }
@@ -1169,10 +1176,41 @@ async function resolveLoadedConfig(
           false,
         );
       }
+    }
+    // The evaluator assigns one conversation per config entry. A failed
+    // selection belongs to that entry. Load shared test sources only once.
+    if (cmdObj.filterFailing) {
+      parsedScenarios = parsedScenarios.flatMap((scenario) =>
+        typeof scenario === 'object' && Array.isArray(scenario.config)
+          ? scenario.config.map((data) => ({ ...scenario, config: [data] }))
+          : [scenario],
+      );
+    }
+    config.scenarios = [];
+    const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
+    const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
+    for (const [scenarioIndex, scenario] of parsedScenarios.entries()) {
       invariant(typeof scenario === 'object', 'scenario must be an object');
+      const data = scenario.config?.[0];
+      const defaults = {
+        ...parsedDefaultTest,
+        ...data,
+        vars: { ...parsedDefaultTest?.vars, ...data?.vars },
+        options: { ...parsedDefaultTest?.options, ...data?.options },
+        metadata: { ...parsedDefaultTest?.metadata, ...data?.metadata },
+      };
+      const sourcesForDefaults = variableSourceMarkers(parsedDefaultTest, data);
+      if (sourcesForDefaults) {
+        defaults.metadata.__promptfoo = {
+          ...defaults.metadata.__promptfoo,
+          ...sourcesForDefaults.markers,
+        };
+      }
       const filteredTests = await filterTests(
         {
-          ...(scenario ?? {}),
+          ...scenario,
+          basePath,
+          defaultTest: defaults,
           providers: parsedProviders,
           prompts: parsedPrompts,
         },
@@ -1180,6 +1218,18 @@ async function resolveLoadedConfig(
           firstN: cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN,
           pattern: cmdObj.filterPattern,
           failing: cmdObj.filterFailing,
+          scenario: {
+            index: scenarioIndex,
+            // The evaluator prepends suite assertions unless disabled. Scenario
+            // assertions still run before the test's own assertions.
+            assertionsFor: (test) => [
+              ...((test.options?.disableDefaultAsserts ?? defaults.options.disableDefaultAsserts)
+                ? []
+                : (parsedDefaultTest?.assert ?? [])),
+              ...(data?.assert ?? []),
+              ...(test.assert ?? []),
+            ],
+          },
           sample: filterSample,
           sampleSeed:
             filterSampleSeed === undefined
@@ -1188,14 +1238,19 @@ async function resolveLoadedConfig(
         },
       );
       invariant(filteredTests, 'filteredTests are undefined');
+      // Save each configured source once, as for top-level tests. An atomic
+      // choice alone cannot reconstruct the inputs to its transform on reload.
+      const sources = filteredTests.map((test) => transformChoiceInputs.get(test)?.source ?? test);
       config.scenarios[scenarioIndex] = clone({
         ...scenario,
-        tests: filteredTests.map((test) =>
+        tests: [...new Set(sources)].map((test) =>
           isApiProvider(test.provider) ? { ...test, provider: undefined } : test,
         ),
       });
       scenario.tests = await Promise.all(
-        filteredTests.map((test) => readTest(test, basePath, false, runtimeEnv)),
+        filteredTests.map(async (test) =>
+          copyTransformChoices(test, await readTest(test, basePath, false, runtimeEnv)),
+        ),
       );
     }
   }

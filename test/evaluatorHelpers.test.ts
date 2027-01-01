@@ -4,7 +4,12 @@ import path from 'node:path';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../src/cliState';
-import { getExtensionHookName, renderPrompt, runExtensionHook } from '../src/evaluatorHelpers';
+import {
+  getExtensionHookName,
+  renderPrompt,
+  resolveVariables,
+  runExtensionHook,
+} from '../src/evaluatorHelpers';
 import logger from '../src/logger';
 import { runDbMigrations } from '../src/migrate';
 import { AIStudioChatProvider } from '../src/providers/google/ai.studio';
@@ -115,6 +120,10 @@ describe('rendering', () => {
   it('renders blocks spanning JSON values via the whole-prompt fallback', async () => {
     const input = '["{% if show %}a", "b{% endif %}"]';
     expect(JSON.parse(await render(input, { show: true }))).toEqual(['a', 'b']);
+  });
+
+  it('bounds self-referential aliases containing multiple placeholders', () => {
+    expect(resolveVariables({ self: '{{self}}{{self}}' }).self).toBe('{{self}}'.repeat(33));
   });
 
   it('inserts replacement-string dollar sequences literally through nested and repeated aliases (#11366)', async () => {
@@ -324,6 +333,17 @@ describe('external variables', () => {
     expect(await render('{{first}} {{second}}', vars)).toBe('common module');
   });
 
+  it.each(sources)('keeps nested file contents literal when forwarded by %s', async (source) => {
+    const text = '{{env.RENDER_TEST}}';
+    await writeFile(path.join(dir, 'forward.txt'), text);
+    const vars = { data: source, result: { output: 'file://forward.txt' } };
+    const output = await renderPrompt(toPrompt('{{data}}'), vars, undefined, provider, [], {
+      nestedFileVarNames: new Set(['result']),
+    });
+    expect(output).toBe(text);
+    expect(await render('{{data}}', { data: source, result: { output: text } })).toBe('preview');
+  });
+
   it.each(sources)('passes variable name, raw prompt and vars to %s', async (source) => {
     const result = await render('{{data}}', { data: source, describe: true, message: 'hello' });
     expect(result).toBe(
@@ -353,6 +373,72 @@ describe('external variables', () => {
   it('identifies a non-callable package export', async () => {
     const data = 'package:@fixture/vars:invalidVariable';
     await expect(render('{{data}}', { data })).rejects.toThrow(data + ' must export a function');
+  });
+});
+
+describe('nested file variables (#1613)', () => {
+  function renderNested(input: string, vars: Record<string, VarValue>, skip?: string[]) {
+    return renderPrompt(toPrompt(input), vars, undefined, provider, skip, {
+      nestedFileVarNames: new Set(Object.keys(vars)),
+    });
+  }
+
+  it('loads authored text and YAML in objects and arrays without modifying other strings', async () => {
+    const report = path.join(dir, 'report.txt');
+    await writeFile(report, '  <h1>Sample Report</h1>\n');
+    await writeFile(path.join(dir, 'schema.yaml'), 'key: value');
+    // Canonical file URLs put a slash before Windows drive letters.
+    const absolute = 'file://' + (process.platform === 'win32' ? '/' : '') + report;
+    const vars = {
+      reporting_period: { previous: { report: 'file://report.txt' } },
+      items: [
+        'literal',
+        'file://schema.yaml',
+        { report: absolute, _conversation: { report: absolute } },
+      ],
+    };
+    expect(
+      await renderNested(
+        '{{reporting_period.previous.report}}|{{items[0]}}|{{items[1]}}|{{items[2].report}}|{{items[2]._conversation.report}}',
+        vars,
+      ),
+    ).toBe('<h1>Sample Report</h1>|literal|{"key":"value"}|<h1>Sample Report</h1>|' + absolute);
+  });
+
+  it('leaves skipped and runtime variables, embedded file URLs and script references untouched', async () => {
+    const vars = {
+      skip: { path: 'file://skipped.txt' },
+      _conversation: [{ output: 'file://history.txt' }],
+      data: ['see file://example.txt', 'file://missing.js:run', 'file://missing.py:run'],
+    };
+    expect(
+      await renderNested('{{skip.path}}|{{_conversation[0].output}}|{{data | join(",")}}', vars, [
+        'skip',
+      ]),
+    ).toBe(
+      'file://skipped.txt|file://history.txt|see file://example.txt,file://missing.js:run,file://missing.py:run',
+    );
+  });
+
+  it('preserves shared references, cycles, own keys and non-plain objects', async () => {
+    await writeFile(path.join(dir, 'label.txt'), 'label');
+    const date = new Date('2024-01-01');
+    const item = JSON.parse(
+      '{"__proto__":"metadata","constructor":"custom","label":"file://label.txt"}',
+    );
+    item.self = item;
+    const vars = { item, alias: [item], date };
+    expect(await renderNested('{{item.label}}/{{alias[0].self.label}}', vars)).toBe('label/label');
+    expect(vars.item).toBe(vars.alias[0]);
+    expect(vars.item.self).toBe(vars.item);
+    expect(Object.hasOwn(vars.item, '__proto__')).toBe(true);
+    expect(vars.item.constructor).toBe('custom');
+    expect(vars.date).toBe(date);
+  });
+
+  it('leaves nested PDF and media inputs for top-level variables', async () => {
+    const paths = ['file://report.pdf', 'file://voice.m4a', 'file://image.png', 'file://clip.mp4'];
+    expect(await renderNested('{{paths | join(",")}}', { paths })).toBe(paths.join(','));
   });
 });
 

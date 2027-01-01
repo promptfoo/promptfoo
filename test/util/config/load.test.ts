@@ -18,7 +18,11 @@ import {
   resolveConfigs,
 } from '../../../src/util/config/load';
 import { filterProviders } from '../../../src/util/eval/filterProviders';
-import { sanitizeTracingConfigForPersistence } from '../../../src/util/sanitizer';
+import { filterTests } from '../../../src/util/eval/filterTests';
+import {
+  sanitizeConfigForOutput,
+  sanitizeTracingConfigForPersistence,
+} from '../../../src/util/sanitizer';
 import { receiveHttp } from '../../providers/http/receiver';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../utils';
 
@@ -714,6 +718,61 @@ def get_assert(output, ctx):
     expect(testSuite.defaultTest).toMatchObject(defaults);
   });
 
+  it.each([false, true])(
+    'replays only unchanged authored templates in an imported list (strip metadata %s)',
+    async (shouldStripMetadata) => {
+      file('body.txt', 'Hi {{name}}');
+      file('vars.yaml', {
+        name: 'Ada',
+        greeting: ['file://body.txt', 'Hi {{name}}', 'Welcome {{name}}'],
+      });
+      const { config } = await resolveFiles({
+        ...basic,
+        prompts: ['{{greeting}}'],
+        tests: [{ vars: 'vars.yaml' }],
+      });
+      const stripped = sanitizeConfigForOutput(config, { shouldStripTestVars: true });
+      expect(JSON.stringify(stripped.tests)).not.toContain('varsFileTemplates');
+      const [row] = JSON.parse(
+        JSON.stringify(sanitizeConfigForOutput(config, { shouldStripMetadata }).tests),
+      );
+      expect(row.metadata.__promptfoo.varsFileTemplates).toHaveLength(2);
+      const edited = structuredClone(row);
+      edited.vars.greeting = ['Changed {{name}}', 'Changed {{name}}', 'file://body.txt'];
+      const projected = sanitizeConfigForOutput({ tests: [edited] }, { shouldStripMetadata: true });
+      expect(JSON.stringify(projected.tests)).not.toContain('varsFileTemplates');
+      const replay = await resolveFiles({
+        ...basic,
+        prompts: ['{{greeting}}'],
+        tests: [row, edited],
+      });
+      const rows = await run(replay);
+      expect(rows.map((r) => r.response?.output)).toEqual([
+        'Hi {{name}}',
+        'Hi Ada',
+        'Welcome Ada',
+        'Changed {{name}}',
+        'Changed {{name}}',
+        'file://body.txt',
+      ]);
+      expect(rows[1].testCase.metadata?.__promptfoo?.varsFileTemplates).toBeUndefined();
+    },
+  );
+
+  it('preserves mixed imported choices when cloning a file default', async () => {
+    file('body.txt', 'Hi {{name}}');
+    file('vars.yaml', { name: 'Ada', greeting: ['file://body.txt', 'Hi {{name}}'] });
+    file('default.yaml', { vars: 'vars.yaml' });
+    const config = file('config.json', {
+      ...basic,
+      prompts: ['{{greeting}}'],
+      defaultTest: 'file://default.yaml',
+      tests: [{ vars: { extra: 1 } }],
+    });
+    const rows = await run(await resolve({ config: [config] }, {}));
+    expect(rows.map((row) => row.response?.output)).toEqual(['Hi {{name}}', 'Hi Ada']);
+  });
+
   it('reports the YAML location of an unknown prompt in an inline test', async () => {
     const filename = file(
       'config.yaml',
@@ -1103,6 +1162,121 @@ tests:
       }
     },
   );
+});
+
+it.each([false, true])(
+  'replays an authored plain choice with an inherited source (scenario: %s)',
+  async (scenario) => {
+    file('vars.yaml', { choice: ['file://body.txt', 'plain'] });
+    const document = 'file://' + file('body.txt', 'authorized');
+    const tests = [{ vars: 'vars.yaml' }];
+    const { config } = await resolveFiles({
+      ...basic,
+      prompts: ['{{document}}|{{choice}}'],
+      defaultTest: { vars: { document } },
+      ...(scenario ? { scenarios: [{ config: [{}], tests }] } : { tests }),
+    });
+    const vars = { document, choice: 'plain' };
+    const filterFailing = file('failed.json', {
+      results: { version: 2, results: [{ success: false, vars, testCase: { vars } }] },
+    });
+    const filtered = await resolve({ filterFailing }, JSON.parse(JSON.stringify(config)));
+    if (!scenario) {
+      filtered.testSuite.tests = await filterTests(filtered.testSuite, { failing: filterFailing });
+    }
+    const rows = await run(filtered);
+    expect(rows.map((row) => row.response?.output)).toEqual(['authorized|plain']);
+  },
+);
+
+it.each([false, true, 'suite'] as const)(
+  'matches the failed scenario assertions for scalar and list files (disable defaults: %s)',
+  async (disableDefaultAsserts) => {
+    const document = 'file://' + file('body.txt', 'original');
+    const inherited = { type: 'contains', value: 'ori' };
+    const scenario = { type: 'contains', value: 'gin' };
+    const failed = { type: 'equals', value: 'wrong' };
+    const options = disableDefaultAsserts === 'suite' ? {} : { disableDefaultAsserts };
+    const vars = { document };
+    const testCase = {
+      vars,
+      options,
+      assert: [...(disableDefaultAsserts ? [] : [inherited]), scenario, failed],
+    };
+    const filterFailing = file('failed.json', {
+      results: { version: 2, results: [{ success: false, vars, testCase }] },
+    });
+    for (const value of [document, [document, 'other']]) {
+      const config = file('suite.json', {
+        ...basic,
+        prompts: ['{{document}}'],
+        defaultTest: {
+          assert: [inherited],
+          options: { disableDefaultAsserts: disableDefaultAsserts === 'suite' },
+        },
+        scenarios: [
+          {
+            config: [{ assert: [scenario] }],
+            tests: [{ type: 'equals', value: 'original' }, failed].map((assert) => ({
+              vars: { document: value },
+              options,
+              assert: [assert],
+            })),
+          },
+        ],
+      });
+      const rows = await run(await resolve({ config: [config], filterFailing }, {}));
+      expect(rows).toHaveLength(1);
+      expect(rows[0].success).toBe(false);
+      expect(rows[0].response?.output).toBe('original');
+      expect(rows[0].testCase.assert).toEqual(testCase.assert);
+    }
+  },
+);
+
+it('matches a saved scenario choice against its own config and the authored list', async () => {
+  file('body.txt', 'Hi {{name}}');
+  file('vars.yaml', { name: 'Ada', greeting: ['file://body.txt', 'Welcome {{name}}'] });
+  const first = 'file://' + file('first.txt', 'first');
+  const second = 'file://' + file('second.txt', 'second');
+  const { config } = await resolveFiles({
+    ...basic,
+    prompts: ['{{document}} {{greeting}}'],
+    scenarios: [
+      { config: [], tests: [{ vars: { greeting: 'unused' } }] },
+      {
+        config: [{ vars: { document: first } }, { vars: { document: second } }],
+        tests: [{ vars: 'vars.yaml' }],
+      },
+    ],
+  });
+  const vars = { document: second, name: 'Ada', greeting: 'Welcome {{name}}' };
+  const testCase = { vars, metadata: { conversationId: '__scenario_1__' } };
+  const filterFailing = file('failed.json', {
+    results: { version: 2, results: [{ success: false, vars, testCase }] },
+  });
+  const filtered = await resolve({ filterFailing }, JSON.parse(JSON.stringify(config)));
+  filtered.testSuite.tests = await filterTests(filtered.testSuite, { failing: filterFailing });
+  const rows = await run(filtered);
+  expect(rows.map((row) => row.response?.output)).toEqual(['second Welcome Ada']);
+});
+
+it('uses the configured matrix when replaying an expanded scenario row', async () => {
+  const options = { transformVars: '({count: vars.count ?? vars.input.length})' };
+  const vars = { input: 'a', count: 2 };
+  const filterFailing = file('failed.json', {
+    results: { version: 2, results: [{ success: false, vars, testCase: { vars, options } }] },
+  });
+  const config = file('matrix.json', {
+    providers: ['echo'],
+    prompts: ['{{input}}|{{count}}'],
+    scenarios: [{ config: [{}], tests: [{ vars: { input: ['a', 'b'] }, options }] }],
+  });
+  const filtered = await resolve({ config: [config], filterFailing }, {});
+  const rows = await run(filtered);
+  expect(rows.map((row) => row.response?.output)).toEqual(['a|2']);
+  const restored = await run(await resolve({}, JSON.parse(JSON.stringify(filtered.config))));
+  expect(restored.map((row) => row.response?.output)).toContain('a|2');
 });
 
 it('isolates an empty runtime scenario list from its authored and saved configs', async () => {

@@ -6,6 +6,7 @@ import deepEqual from 'fast-deep-equal';
 import { AgentOutcomeCaseSchema } from '../contracts/agentOutcomes';
 import { getLiteralVarNames } from '../contracts/literalVars';
 import { createCircularReplacer } from './circularReplacer';
+import { templateChoiceId } from './createHash';
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './gradingProvider';
 
 import type { EvalRuntimeOptions, TestCaseWithVarsFile, UnifiedConfig } from '../types';
@@ -834,12 +835,49 @@ export function projectOperationalMetadata(
       : includeProviderOrigin && typeof internal?.providerBasePath === 'string'
         ? { providerBasePath: internal.providerBasePath }
         : undefined;
-  if (!origin && !literalVars && !agentOutcome) {
+  const varsFileKeys =
+    retainedVars && typeof retainedVars === 'object'
+      ? getLiteralVarNames({ metadata }, 'vars', 'varsFileKeys')?.filter(
+          (key) => key === '[REDACTED]' || Object.prototype.hasOwnProperty.call(retainedVars, key),
+        )
+      : undefined;
+  // Retain only markers verified against the actual values in a local config.
+  // Never copy arbitrary metadata strings or authorize a result row on replay.
+  const templates: string[] = [];
+  if (
+    includeProviderOrigin &&
+    !internal?.remote &&
+    Array.isArray(internal?.varsFileTemplates) &&
+    retainedVars &&
+    typeof retainedVars === 'object' &&
+    !Array.isArray(retainedVars)
+  ) {
+    const saved = new Set(internal.varsFileTemplates);
+    for (const name of varsFileKeys ?? []) {
+      const list = retainedVars[name];
+      if (Array.isArray(list) && !literalVars?.includes(name)) {
+        list.forEach((value, index) => {
+          const id = templateChoiceId(name, index, value);
+          if (id && saved.has(id)) {
+            templates.push(id);
+          }
+        });
+      }
+    }
+  }
+  const hasTextFileInputs = Boolean(retainedVars && internal?.hasTextFileInputs === true);
+  if (!origin && !literalVars && !varsFileKeys && !hasTextFileInputs && !agentOutcome) {
     return undefined;
   }
   return {
-    ...((origin || literalVars) && {
-      __promptfoo: { ...origin, ...(literalVars && { literalVars }) },
+    ...((origin || literalVars || varsFileKeys || hasTextFileInputs) && {
+      __promptfoo: {
+        ...origin,
+        ...(literalVars && { literalVars }),
+        ...(varsFileKeys && { varsFileKeys }),
+        ...(hasTextFileInputs && { hasTextFileInputs }),
+        ...(templates.length && { varsFileTemplates: templates }),
+      },
     }),
     ...(agentOutcome && { agentOutcome }),
     ...(maxCharsPerMessage !== undefined && { pluginConfig: { maxCharsPerMessage } }),
@@ -930,6 +968,9 @@ export function sanitizeConfigForOutput(
     }
     if (stripVars && 'vars' in test) {
       delete test.vars;
+      if ('metadata' in test && test.metadata?.__promptfoo?.varsFileTemplates) {
+        delete test.metadata.__promptfoo.varsFileTemplates;
+      }
     }
     if (stripMetadata && 'metadata' in test) {
       const metadata = projectOperationalMetadata(test.metadata, test.vars, true);

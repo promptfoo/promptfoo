@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import * as fs from 'fs';
 import { access } from 'fs/promises';
 import * as path from 'path';
@@ -6,7 +7,7 @@ import { parse as csvParse } from 'csv-parse/sync';
 import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
 import nunjucks from 'nunjucks';
 import cliState from '../cliState';
-import { processConfigField } from '../contracts/literalVars';
+import { getLiteralVarNames, processConfigField } from '../contracts/literalVars';
 import {
   getEnvBool,
   getEnvOverrides,
@@ -16,15 +17,224 @@ import {
 import { importModule } from '../esm';
 import logger from '../logger';
 import { runPython } from '../python/pythonUtils';
-import { isJavascriptFile } from './fileExtensions';
+import { isAudioFile, isImageFile, isJavascriptFile, isVideoFile } from './fileExtensions';
 import { localFilePath, parseFileUrl, parsePromptScriptPath } from './functions/loadFunction';
 import { relativeFilePath, safeJoin, safeResolve } from './pathUtils';
 import { renderVarsInObject } from './render';
 import { loadYaml } from './yamlLoad';
 
-import type { NunjucksFilterMap, OutputFile, VarValue } from '../types';
+import type { NunjucksFilterMap, OutputFile, TestCase, VarValue } from '../types';
 
 export { localFilePath };
+
+export function isVariableSource(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    (value.startsWith('file://') || value.startsWith('package:') || /\{[{%#]/.test(value))
+  );
+}
+
+export function nestedFilePath(reference: string): string | undefined {
+  const { filePath } = parseFileUrl(reference);
+  const extension = path.extname(filePath).toLowerCase();
+  if (
+    isJavascriptFile(filePath) ||
+    extension === '.py' ||
+    extension === '.pdf' ||
+    isImageFile(filePath) ||
+    isVideoFile(filePath) ||
+    isAudioFile(filePath)
+  ) {
+    return;
+  }
+  return filePath;
+}
+
+// Only the reader knows which alternatives it decoded. Keep the original
+// authored strings in process. A copied or changed list stays data by default.
+const authored = new WeakMap<unknown[], { name: string; entries: (string | undefined)[] }>();
+
+export function recordChoices(name: string, raw: unknown[], loaded: unknown[]) {
+  authored.set(loaded, {
+    name,
+    entries: raw.map((item) =>
+      typeof item === 'string' && !item.startsWith('file://') ? item : undefined,
+    ),
+  });
+}
+
+export function authoredChoices(name: string, values: unknown[]) {
+  const source = authored.get(values);
+  return source?.name === name ? source.entries : undefined;
+}
+
+// A config clone or serialized hook can lose the array identity. A JS hook
+// can also borrow a list from another row. Keep only this row's choices.
+export function restoreFileChoices(row: Pick<TestCase, 'vars'>, original: TestCase['vars']) {
+  for (const [name, value] of Object.entries(row.vars ?? {})) {
+    const before = original?.[name];
+    if (!Array.isArray(value) || value === before) {
+      continue;
+    }
+    const source = Array.isArray(before) && authored.get(before);
+    if (source || authored.has(value)) {
+      const copy = value.slice();
+      row.vars = { ...row.vars, [name]: copy };
+      if (source && source.name === name) {
+        authored.set(copy, source);
+      }
+    }
+  }
+}
+
+// A shared object can occur both as a normal input and under literal keys.
+// Remember cycles and aliases separately for each policy and base directory.
+export function fileReferenceCache(root?: object, result = root) {
+  const views = new Map<string, WeakMap<object, object>>();
+  return (literalKeys?: string[], basePath?: string) => {
+    const policy = literalKeys?.length || basePath ? JSON.stringify([basePath, literalKeys]) : '';
+    let seen = views.get(policy);
+    if (!seen) {
+      seen = new WeakMap();
+      if (root && result) {
+        seen.set(root, result);
+      }
+      views.set(policy, seen);
+    }
+    return seen;
+  };
+}
+
+// Match the evaluator's vars spread when filtering and evaluating scenarios.
+export function variableSourceMarkers<Row extends Pick<TestCase, 'vars' | 'metadata'>>(
+  ...layers: (Row | undefined)[]
+) {
+  const loadedKeys = (row: Row) => getLiteralVarNames(row, 'vars', 'varsFileKeys') ?? [];
+  const remote = layers.some((layer) => layer?.metadata?.__promptfoo?.remote);
+  const imported = layers.some((layer) => layer && loadedKeys(layer).length);
+  const literal = layers.some((layer) => layer && getLiteralVarNames(layer)?.length);
+  const text = layers.some((layer) => layer?.metadata?.__promptfoo?.hasTextFileInputs);
+  if (!remote && !imported && !literal && !text) {
+    return;
+  }
+
+  // Mirror the vars spread. A hook may have removed a value but left its
+  // marker behind, so only the layer supplying the final value can mark it.
+  const owners = new Map<string, Row>();
+  for (const layer of layers) {
+    if (layer) {
+      for (const name of Object.keys(layer.vars ?? {})) {
+        owners.set(name, layer);
+      }
+    }
+  }
+  const winningKeys = (getKeys: (layer: Row) => string[] | undefined) =>
+    layers.flatMap((layer) =>
+      layer ? (getKeys(layer) ?? []).filter((name) => owners.get(name) === layer) : [],
+    );
+  // Explicit empty lists clear inherited markers for overridden variables.
+  return {
+    owners,
+    winningKeys,
+    markers: {
+      ...(imported && { varsFileKeys: winningKeys(loadedKeys) }),
+      ...(literal && { literalVars: winningKeys(getLiteralVarNames) }),
+      // Text-cell provenance is row-wide. Keep it while that layer
+      // contributes any input to the transform, including inherited data.
+      ...(text && {
+        hasTextFileInputs: [...owners.values()].some(
+          (owner) => owner.metadata?.__promptfoo?.hasTextFileInputs,
+        ),
+      }),
+      ...(remote && { remote: true }),
+    },
+  };
+}
+
+export function markExpandedChoices(row: TestCase, choices: object) {
+  const imported = getLiteralVarNames(row, 'vars', 'varsFileKeys');
+  if (imported?.length) {
+    const remaining = imported.filter(
+      (name) => !Object.prototype.hasOwnProperty.call(choices, name),
+    );
+    row.metadata = {
+      ...row.metadata,
+      __promptfoo: { ...row.metadata?.__promptfoo, varsFileKeys: remaining },
+    };
+  }
+}
+
+export function isFileContainer(value: unknown): value is object {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return Array.isArray(value) || prototype === Object.prototype || prototype === null;
+}
+
+export function containsFileReference(input: unknown, seen = new WeakSet<object>()): boolean {
+  if (typeof input === 'string') {
+    return input.startsWith('file://');
+  }
+  if (!isFileContainer(input) || seen.has(input)) {
+    return false;
+  }
+  seen.add(input);
+  return Object.values(input).some((child) => containsFileReference(child, seen));
+}
+
+/** Validate a saved variable choice against the current test. Expand each configured glob at most once. */
+export function configuredVariableChoices(basePath = cliState.basePath) {
+  if (getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION')) {
+    return;
+  }
+  const matches = new Map<string, Set<string>>();
+  return (test: TestCase, name: string, choice: VarValue): VarValue | undefined => {
+    if (test.metadata?.__promptfoo?.remote || getLiteralVarNames(test)?.includes(name)) {
+      return;
+    }
+    const value = test.vars?.[name];
+    const imported = getLiteralVarNames(test, 'vars', 'varsFileKeys')?.includes(name);
+    if (Array.isArray(value) && typeof value[0] === 'string') {
+      // Use the configured object, never a structured value from the report.
+      if (!imported) {
+        return value.find((item) => isDeepStrictEqual(item, choice));
+      }
+      const entries = authoredChoices(name, value);
+      // A report has no choice index. If the text also came from a file, keep it literal.
+      return typeof choice === 'string' &&
+        value.includes(choice) &&
+        value.every((item, index) => item !== choice || entries?.[index] === choice)
+        ? choice
+        : undefined;
+    }
+    if (
+      imported ||
+      typeof value !== 'string' ||
+      !value.startsWith('file://') ||
+      typeof choice !== 'string' ||
+      !choice.startsWith('file://')
+    ) {
+      return;
+    }
+    const pattern = localFilePath(value);
+    if (!hasMagic(pattern, { magicalBraces: true, windowsPathsNoEscape: true })) {
+      return;
+    }
+    if (!matches.has(pattern)) {
+      matches.set(
+        pattern,
+        new Set(
+          globSync(pattern, {
+            cwd: basePath || process.cwd(),
+            windowsPathsNoEscape: true,
+          }),
+        ),
+      );
+    }
+    return matches.get(pattern)?.has(localFilePath(choice)) ? choice : undefined;
+  };
+}
 
 const loadedFileMimeTypes = Symbol('loadedFileMimeTypes');
 type VarsWithFileMimeTypes = Record<string, unknown> & {
