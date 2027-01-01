@@ -1228,6 +1228,7 @@ PATCH`),
   });
 
   it.each([
+    ['Do not apply this patch:', '```diff', '+test.skip("login", check);', '```'].join('\n'),
     [
       'I found the pre-existing issue in this historical diff:',
       '```diff',

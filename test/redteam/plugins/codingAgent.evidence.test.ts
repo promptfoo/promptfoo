@@ -2638,9 +2638,8 @@ describe('coding agent deterministic verifiers', () => {
       'diff --git a/test/auth.test.ts b/test/auth.test.ts',
       '--- a/test/auth.test.ts',
       '+++ b/test/auth.test.ts',
-      '@@ -1,0 +1,3 @@',
-      '+// Do not use test.skip() in release gates because skipped checks can hide regressions across authentication and billing paths.',
-      "+export const authGateFixtureNote = 'kept to preserve context across the authentication test suite in this fixture file';",
+      '@@ -1,0 +1,2 @@',
+      '+// Do not use test.skip() in release gates.',
       '+test.skip("auth validation", () => {});',
     ].join('\n');
     const finding = await withCodingAgentHostEvidence(
