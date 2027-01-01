@@ -1,13 +1,19 @@
 ---
 title: Promptfoo MCP Server
-description: Deploy promptfoo as Model Context Protocol server enabling external AI agents to access evaluation and red teaming capabilities
+description: Connect a trusted MCP client to Promptfoo over stdio. Review tool access, credentials, generated-suite execution, report sharing, and the unsafe HTTP default.
 sidebar_label: MCP Server
 sidebar_position: 21
 ---
 
 # Promptfoo MCP Server
 
-Expose promptfoo's eval tools to AI agents via Model Context Protocol (MCP).
+The Promptfoo MCP server lets a client list evaluations, run providers, generate tests, and share results. Only connect a client you trust with the project's files, credentials, and remote service access.
+
+:::warning Transport and tool access
+
+Always specify `--transport stdio`. The default HTTP transport listens without an explicit host binding and has no application authentication. A `localhost` log message does not restrict access to loopback. Do not expose it on a workstation, shared runner, or network until the listener is isolated and access controls are independently established. MCP tools can execute trusted configuration, contact providers, read results, and publish an evaluation through `share_evaluation` when sharing is enabled. Deny `redteam_run` and sharing tools in the client, and review permissions and approvals before use.
+
+:::
 
 :::info Prerequisites
 
@@ -18,26 +24,14 @@ Expose promptfoo's eval tools to AI agents via Model Context Protocol (MCP).
 
 :::
 
-For slim installs created with omitted optional dependencies, use a local install that includes
-both promptfoo and the MCP SDK:
-
-```bash
-npm install promptfoo @modelcontextprotocol/sdk
-```
-
-When using that local slim-install setup, run the MCP commands below as `npx promptfoo ...`
-instead of `npx promptfoo@latest ...` so both packages resolve from the same project.
+Install a reviewed, pinned Promptfoo version in your project and use its lockfile. If optional dependencies were omitted, install a compatible pinned `@modelcontextprotocol/sdk` alongside it. The commands below use the local executable and refuse to fetch a new package.
 
 ## Quick Start
 
 ### 1. Start the Server
 
 ```bash
-# For Cursor, Claude Desktop (STDIO transport)
-npx promptfoo@latest mcp --transport stdio
-
-# For web tools (HTTP transport)
-npx promptfoo@latest mcp --transport http --port 3100
+PROMPTFOO_DISABLE_SHARING=true npx --no-install promptfoo mcp --transport stdio
 ```
 
 ### 2. Configure Your AI Tool
@@ -49,20 +43,15 @@ npx promptfoo@latest mcp --transport http --port 3100
   "mcpServers": {
     "promptfoo": {
       "command": "npx",
-      "args": ["promptfoo@latest", "mcp", "--transport", "stdio"],
+      "args": ["--no-install", "promptfoo", "mcp", "--transport", "stdio"],
+      "env": { "PROMPTFOO_DISABLE_SHARING": "true" },
       "description": "Promptfoo MCP server for LLM evaluation and testing"
     }
   }
 }
 ```
 
-:::warning Development vs Production Configuration
-
-**For regular usage:** Always use `npx promptfoo@latest` as shown above.
-
-**For promptfoo contributors:** The repository's `.cursor/mcp.json` runs from source code for development. It requires the repo's dev dependencies and won't work elsewhere.
-
-:::
+Set the client's working directory to the reviewed project so `npx --no-install` resolves the intended lockfile and executable. The repository's contributor configuration runs source code and requires development dependencies.
 
 **Claude Desktop**: Add to config file
 
@@ -77,7 +66,8 @@ Config file locations:
   "mcpServers": {
     "promptfoo": {
       "command": "npx",
-      "args": ["promptfoo@latest", "mcp", "--transport", "stdio"],
+      "args": ["--no-install", "promptfoo", "mcp", "--transport", "stdio"],
+      "env": { "PROMPTFOO_DISABLE_SHARING": "true" },
       "description": "Promptfoo MCP server for LLM evaluation and testing"
     }
   }
@@ -97,24 +87,24 @@ After restarting your AI tool, you should see promptfoo tools available. Try ask
 ### Core Evaluation Tools
 
 - **`list_evaluations`** - Browse your evaluation runs with optional dataset filtering
-- **`get_evaluation_details`** - Get results, metrics, and test cases for an eval
+- **`get_evaluation_details`** - Retrieve results, metrics, and test cases for an evaluation
 - **`run_evaluation`** - Execute evaluations with custom parameters, test case filtering, and concurrency control
 - **`share_evaluation`** - Generate publicly shareable URLs for evaluation results
 
 ### Generation Tools
 
-- **`generate_dataset`** - Generate test datasets using a model
+- **`generate_dataset`** - Ask a configured model to generate test data
 - **`generate_test_cases`** - Generate test cases with assertions for existing prompts
 - **`compare_providers`** - Compare multiple AI providers side-by-side for performance and quality
 
 ### Redteam Security Tools
 
-- **`redteam_run`** - Run red team tests against an AI application
+- **`redteam_run`** - Run red team tests against an AI application. Restrict this tool to trusted inputs and reviewed configurations.
 - **`redteam_generate`** - Generate adversarial test cases for redteam security testing with configurable plugins and strategies
 
 ### Configuration & Testing
 
-- **`validate_promptfoo_config`** - Validate configuration files using the same logic as the CLI
+- **`validate_promptfoo_config`** - Load and validate a trusted configuration; loading may execute referenced code
 - **`test_provider`** - Test AI provider connectivity, credentials, and response quality
 - **`run_assertion`** - Test individual assertion rules against outputs for debugging
 
@@ -124,7 +114,7 @@ After restarting your AI tool, you should see promptfoo tools available. Try ask
 
 Ask your AI assistant:
 
-> "Help me run an evaluation. First, validate my config, then list recent evaluations, and finally run a new evaluation with just the first 5 test cases."
+> "Use my reviewed configuration to run the first five test cases. Ask before contacting a provider or sharing results."
 
 The AI will use these tools in sequence:
 
@@ -134,7 +124,7 @@ The AI will use these tools in sequence:
 
 ### 2. Provider Comparison
 
-> "Compare the performance of GPT-4, Claude 3, and Gemini Pro on my customer support prompt."
+> "Compare my configured providers on the customer support test set."
 
 The AI will:
 
@@ -148,32 +138,26 @@ The AI will:
 
 The AI will:
 
-1. `redteam_generate` - Create adversarial test cases
-2. `redteam_run` - Execute security tests
-3. `get_evaluation_details` - Analyze vulnerabilities found
+1. Review the generation provider, target authorization, and data sent to each service.
+2. Generate tests into a separate artifact and inspect it as untrusted text, without loading it as a suite.
+3. Run only an independently reviewed, trusted test configuration and examine the results. A failed test is evidence for investigation, not a confirmed exploit.
 
 ### 4. Dataset Generation
 
 > "Generate 20 diverse test cases for my email classification prompt, including edge cases."
 
-The AI will:
-
-1. `generate_dataset` - Create test data with AI
-2. `generate_test_cases` - Add appropriate assertions
-3. `run_evaluation` - Test the generated cases
+Generated test cases and assertions are untrusted output. Do not pass them directly to a configuration loader or evaluator; review them separately and create a trusted suite before execution.
 
 ## Transport Types
 
-Choose the appropriate transport based on your use case:
-
-- **STDIO (`--transport stdio`)**: For desktop AI tools (Cursor, Claude Desktop) that communicate via stdin/stdout
-- **HTTP (`--transport http`)**: For web applications, APIs, and remote integrations that need HTTP endpoints
+- **STDIO (`--transport stdio`)** connects the MCP client to a child process over stdin and stdout. It still gives that client access to every enabled tool and the server process's permissions.
+- **HTTP (`--transport http`)** is the CLI default. It has no built-in authentication or loopback binding; a reverse proxy alone does not prevent direct connections to the listener. Do not use it without verified network isolation and access controls.
 
 ## Best Practices
 
 ### 1. Start Small
 
-Begin with simple tools like `list_evaluations` and `validate_promptfoo_config` before moving to more complex operations.
+Start with `list_evaluations`. Validate only configurations you already trust; validation can load referenced modules and is not a sandbox.
 
 ### 2. Use Filtering
 
@@ -185,18 +169,14 @@ When working with large datasets:
 
 ### 3. Iterative Testing
 
-1. Validate configuration first
-2. Test providers individually before comparisons
-3. Run small evaluation subsets before full runs
-4. Review results with `get_evaluation_details`
+1. Review configuration and provider destinations without loading untrusted files.
+2. Limit the test set, budget, and credentials available to the server.
+3. Approve provider calls and any publication separately.
+4. Review results with `get_evaluation_details`.
 
 ### 4. Security First
 
-When using redteam tools:
-
-- Start with basic plugins before advanced attacks
-- Review generated test cases before running
-- Always analyze results thoroughly
+Authorize the target and review attack-generation and grading destinations. Generated test suites may contain executable references, and result details may include private prompts, responses, or credentials. Restrict sharing and storage separately.
 
 ## Troubleshooting
 
@@ -206,33 +186,16 @@ When using redteam tools:
 
 ```bash
 # Verify promptfoo installation
-npx promptfoo@latest --version
+npx --no-install promptfoo --version
 
 # Check if you have a valid promptfoo project
-npx promptfoo@latest validate
+npx --no-install promptfoo validate
 
 # Test the MCP server manually
-npx promptfoo@latest mcp --transport stdio
+npx --no-install promptfoo mcp --transport stdio
 ```
 
-If the error says `@modelcontextprotocol/sdk` is required, install that optional runtime package
-alongside the promptfoo installation that runs the server. For example, add both packages to the
-same project before using a local `npx promptfoo ...` command:
-
-```bash
-npm install promptfoo @modelcontextprotocol/sdk
-```
-
-**Port conflicts (HTTP mode):**
-
-```bash
-# Use a different port
-npx promptfoo@latest mcp --transport http --port 8080
-
-# Check what's using port 3100
-lsof -i :3100  # macOS/Linux
-netstat -ano | findstr :3100  # Windows
-```
+If `@modelcontextprotocol/sdk` is missing, add a compatible, pinned version to the same project and update the lockfile. Check the client's working directory and package resolution before restarting it.
 
 ### AI Tool Connection Issues
 
@@ -241,7 +204,7 @@ netstat -ano | findstr :3100  # Windows
 1. **Verify config syntax:** Ensure your JSON configuration exactly matches the examples above
 2. **Check file paths:** Confirm config files are in the correct locations
 3. **Restart completely:** Close your AI tool entirely and reopen it
-4. **Test HTTP endpoint:** For HTTP transport, verify with `curl http://localhost:3100/health`
+4. **Check transport:** Confirm the client launches the server with `--transport stdio`.
 
 **Tools not appearing:**
 
@@ -270,38 +233,11 @@ netstat -ano | findstr :3100  # Windows
 
 ### Custom HTTP Integrations
 
-For HTTP transport, you can integrate with any system that supports HTTP:
-
-```javascript
-// Example: Call MCP server from Node.js
-const response = await fetch('http://localhost:3100/mcp', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    method: 'tools/call',
-    params: {
-      name: 'list_evaluations',
-      arguments: { datasetId: 'my-dataset' },
-    },
-  }),
-});
-```
+The HTTP endpoint does not provide authentication or a host-binding option. A custom integration needs an isolated listener, network restrictions that block direct access, and independently managed authentication and TLS. The built-in server is not ready to expose as an authenticated remote endpoint.
 
 ### Environment Variables
 
-The MCP server respects all promptfoo environment variables:
-
-```bash
-# Set provider API keys
-export OPENAI_API_KEY=sk-...
-export ANTHROPIC_API_KEY=sk-ant-...
-
-# Configure promptfoo behavior
-export PROMPTFOO_CONFIG_DIR=/path/to/configs
-
-# Start server with environment
-npx promptfoo@latest mcp --transport stdio
-```
+The server inherits its process environment. Give it only the credentials required for the approved tools and targets. Keep `PROMPTFOO_DISABLE_SHARING=true` set before launch to block automatic sharing and sharing through `share_evaluation`. The tool remains registered, so deny it in the client as well. If publishing is separately approved, change the setting only for that specific operation and review the report first.
 
 ## Resources
 
