@@ -578,10 +578,12 @@ it('renders template variables inside object-valued trajectory assertions', asyn
 });
 
 it('renders sequence matchers without changing the shared assertion', async () => {
-  const value = [{ name: '{{ expectedTool }}' }, 'compose_reply'];
+  const literal = '{{ env.AUDIT_CANARY }}{% if true %}X{% endif %}';
+  const trace = createTrace([toolSpan('search_orders'), toolSpan(literal)]);
+  const value = [{ name: '{{ expectedTool }}' }, '{{ reply }}'];
   const result = await runAssertion({
     assertion: { type: 'trajectory:tool-sequence', value },
-    test: { vars: { expectedTool: 'search_orders' } },
+    test: { vars: { expectedTool: 'search_orders', reply: literal } },
     providerResponse: { output: '' },
     traceId: trace.traceId,
     traceData: trace,

@@ -37,7 +37,8 @@ import {
 } from '../types/index';
 import { isJavascriptFile } from '../util/fileExtensions';
 import invariant from '../util/invariant';
-import { getNunjucksEngine, renderVarsInObject } from '../util/render';
+import { renderVarsInObject } from '../util/render';
+import { getNunjucksEngine } from '../util/templates';
 import { sleep } from '../util/time';
 import { transform } from '../util/transform';
 import { handleAnswerRelevance } from './answerRelevance';
@@ -485,6 +486,10 @@ async function runAssertionInternal({
   let renderedValue = assertion.value;
   let valueFromScript: ValueFromScriptType;
   const baseType = getAssertionBaseType(assertion);
+  const renderTrajectoryObject = <T>(value: T) =>
+    value && typeof value === 'object' && baseType.startsWith('trajectory:')
+      ? renderVarsInObject(value, resolvedVars, nunjucks)
+      : value;
   const loadValue = (reference: string) => {
     const value = processFileReference(reference);
     const graded =
@@ -548,18 +553,18 @@ async function runAssertionInternal({
       // A script reads a generated row's literal vars from its context, not from its source.
       renderedValue = nunjucks.renderString(renderedValue, resolvedVars);
     }
-  } else if (renderedValue && typeof renderedValue === 'object') {
-    const trajectory = baseType.startsWith('trajectory:');
-    if (Array.isArray(renderedValue)) {
-      renderedValue = renderedValue.map((v) => {
-        if (typeof v === 'string') {
-          return v.startsWith('file://') ? loadValue(v) : nunjucks.renderString(v, resolvedVars);
+  } else if (Array.isArray(renderedValue)) {
+    renderedValue = renderedValue.map((v) => {
+      if (typeof v === 'string') {
+        if (v.startsWith('file://')) {
+          return loadValue(v);
         }
-        return trajectory ? renderVarsInObject(v, resolvedVars, nunjucks) : v;
-      });
-    } else if (trajectory) {
-      renderedValue = renderVarsInObject(renderedValue, resolvedVars, nunjucks);
-    }
+        return nunjucks.renderString(v, resolvedVars);
+      }
+      return renderTrajectoryObject(v);
+    });
+  } else {
+    renderedValue = renderTrajectoryObject(renderedValue);
   }
 
   // Centralized script output resolution
