@@ -365,6 +365,40 @@ it('resolves annotated config references while keeping local schema roots intact
   ]);
 });
 
+it('leaves local schema pointers in a target response format', async () => {
+  const schema = { $ref: '#/%24defs/id', $defs: { id: { type: 'string' } } };
+  const config = {
+    targets: [{ id: 'echo', config: { response_format: { type: 'json_schema', schema } } }],
+  };
+  const result = await dereferenceConfig(config as unknown as UnifiedConfig);
+  expect(result).toMatchObject(config);
+  expect(schema.$ref).toBe('#/%24defs/id');
+});
+
+it('resolves annotated encoded and external config refs under response schemas', async () => {
+  const status = { type: 'string', enum: ['ready'] };
+  const { fileUrl } = await createLocalSchema({ definitions: { status } });
+  const refs = ['#/shared%20schemas/status', `${fileUrl}#/definitions/status`];
+  const providers = refs.map(($ref) => ({
+    id: 'openai:chat:model',
+    config: {
+      response_format: { json_schema: { schema: { $ref, description: 'Status' } } },
+    },
+  }));
+  const result = await dereferenceConfig({
+    'shared schemas': { status },
+    providers,
+  } as unknown as UnifiedConfig);
+  expect(result.providers).toEqual(
+    refs.map(() => ({
+      id: 'openai:chat:model',
+      config: {
+        response_format: { json_schema: { schema: { ...status, description: 'Status' } } },
+      },
+    })),
+  );
+});
+
 describe('reference document origins', () => {
   it('rejects local file access from a remote document before reading the file', async () => {
     const local = await createLocalSchema({ value: 'local file sentinel' });

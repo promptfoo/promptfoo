@@ -193,36 +193,30 @@ export function resolveCliProvidersWithConfig(
 // These fields carry schemas owned by the provider. Their nested references use
 // the schema's root and must also be excluded during external resolution.
 const PROVIDER_SCHEMA_PATH =
-  /^#\/providers\/\d+\/(?:[^/]+\/)?config\/(?:response_format\/json_schema\/schema|text\/format\/schema|output_format\/schema|output_config\/format\/schema|output_schema|outputSchema|responseSchema|generationConfig\/response_schema|format\/schema|agent\/outputType\/schema)$/;
+  /^#\/(?:providers|targets)\/\d+\/(?:[^/]+\/)?config\/(?:response_format\/(?:json_schema\/)?schema|text\/format\/schema|output_format\/schema|output_config\/format\/schema|output_schema|outputSchema|responseSchema|generationConfig\/response_schema|format\/schema|agent\/outputType\/schema)$/;
 
-function isStandaloneProviderSchema(path: string, value: unknown, config: UnifiedConfig): boolean {
-  if (
-    !PROVIDER_SCHEMA_PATH.test(path) ||
-    !value ||
-    typeof value !== 'object' ||
-    Array.isArray(value)
-  ) {
+function isStandaloneProviderSchema(path: string, value: unknown): boolean {
+  if (!PROVIDER_SCHEMA_PATH.test(path) || !value || typeof value !== 'object') {
     return false;
   }
-  if (!('$ref' in value) || typeof value.$ref !== 'string') {
+  // A root $ref can select a config definition or another file, even with annotations.
+  // Leave those to RefParser unless this schema defines its own target or base.
+  if (!('$ref' in value) || typeof value.$ref !== 'string' || value.$ref === '#') {
     return true;
   }
-  // A schema-root config reference may carry sibling annotations. Only protect
-  // it when the schema declares its own base or defines the local target.
-  const ref = value.$ref;
-  if (ref.startsWith('#/')) {
-    const rootKey = ref.split('/')[1].replace(/~1/g, '/').replace(/~0/g, '~');
-    if (
-      Object.prototype.hasOwnProperty.call(value, rootKey) ||
-      Object.prototype.hasOwnProperty.call(value, '$id')
-    ) {
-      return true;
-    }
-    if (Object.prototype.hasOwnProperty.call(config, rootKey)) {
-      return false;
-    }
+  if (Object.prototype.hasOwnProperty.call(value, '$id')) {
+    return true;
   }
-  return ref === '#' || Object.keys(value).length > 1;
+  if (!value.$ref.startsWith('#/')) {
+    return false;
+  }
+  try {
+    const [, key] = decodeURIComponent(value.$ref).split('/');
+    return Object.prototype.hasOwnProperty.call(value, key.replace(/~1/g, '/').replace(/~0/g, '~'));
+  } catch {
+    // Let RefParser handle malformed escapes according to its own URL rules.
+    return false;
+  }
 }
 
 export async function dereferenceConfig(rawConfig: LoadedConfig): Promise<UnifiedConfig> {
@@ -252,7 +246,7 @@ export async function dereferenceConfig(rawConfig: LoadedConfig): Promise<Unifie
 
   // Keep the path check for schemas reached only after resolving a provider $ref.
   const excludedPathMatcher = (path: string, value?: unknown) =>
-    isStandaloneProviderSchema(path, value, rawConfig) ||
+    isStandaloneProviderSchema(path, value) ||
     (value !== null && typeof value === 'object' && schemas.has(value)) ||
     /^#\/(?:providers|targets)\/\d+\/(?:[^/]+\/)?config\/(?:functions\/\d+|tools\/\d+\/function)\/parameters$/.test(
       path,
