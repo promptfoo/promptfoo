@@ -21,6 +21,7 @@ import {
 import { OpenAICodexSDKProvider } from '../src/providers/openai/codex-sdk';
 import { providerRegistry } from '../src/providers/providerRegistry';
 import * as cloud from '../src/util/cloud';
+import { renderGradingProviderConfig } from '../src/util/render';
 import { createResponseMessage } from './factories/literalFixtures';
 import { mockHttp } from './providers/mockHttp';
 import { withoutCache } from './providers/openai/shared';
@@ -227,6 +228,33 @@ describe('provider config files', () => {
 });
 
 describe('cloud providers', () => {
+  it.each([undefined, './local'])(
+    'transforms cloud configs once after merging all env sources (%s)',
+    async (localRoot) => {
+      vi.spyOn(cloud, 'getProviderFromCloud').mockResolvedValue({
+        id: 'echo',
+        env: { EVIDENCE_ROOT: './cloud' },
+        config: { custom: '{{env.CLOUD_ONLY}}' },
+      });
+      const transform = vi.fn((config, env) =>
+        renderGradingProviderConfig(config, { trace_id: 'abc' }, env),
+      );
+      await loadApiProvider(cloudRef, {
+        env: { CLOUD_ONLY: 'suite', EVIDENCE_ROOT: './suite' },
+        options: {
+          env: localRoot ? { EVIDENCE_ROOT: localRoot } : undefined,
+          config: { working_dir: '{{env.EVIDENCE_ROOT}}/{{trace_id}}' },
+        },
+        configTransform: transform,
+      });
+      expect(transform).toHaveBeenCalledOnce();
+      expect(transform.mock.results[0].value).toMatchObject({
+        working_dir: (localRoot ?? './cloud') + '/abc',
+        custom: 'suite',
+      });
+    },
+  );
+
   it('calls the named Python entry point with merged config and preserves local metadata', async () => {
     const basePath = directory({
       'service.py': `

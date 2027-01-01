@@ -1540,6 +1540,7 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
+    isCustomModule: true,
     // An explicit socket URL can end in a module extension, even in its query.
     // Let the WebSocket factory handle it without changing bare module paths.
     test: (providerPath) =>
