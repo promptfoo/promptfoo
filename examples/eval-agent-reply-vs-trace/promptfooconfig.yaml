@@ -5,7 +5,7 @@ prompts:
   - '{{scenario}}'
 
 providers:
-  - file://provider.js
+  - file://provider.cjs
 
 defaultTest:
   assert:

@@ -10,7 +10,7 @@ cd eval-agent-reply-vs-trace
 npx promptfoo@latest eval --no-cache
 ```
 
-No API key is needed. `provider.js` is a stub agent that returns a fixed reply and reports fixed tool spans to promptfoo's local OTLP receiver on port 4318.
+No API key is needed. `provider.cjs` is a stub agent that returns a fixed reply and reports fixed tool spans to promptfoo's local OTLP receiver on port 4318.
 
 ## How it works
 
