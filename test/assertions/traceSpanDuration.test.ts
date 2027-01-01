@@ -82,4 +82,38 @@ describe('trace-span-duration', () => {
       runTraceAssertion({ type, value: { max: 1000, percentile } }, trace),
     ).rejects.toThrow('percentile must be a number between 0 and 100');
   });
+
+  it.each([
+    ['llm.chat', 500, false, 'within 500ms'],
+    ['llm.chat', 499, true, 'exceed duration threshold 499ms'],
+    ['llm.pending', 100, false, 'No spans found'],
+    ['missing', 100, false, 'No spans found'],
+  ] as const)(
+    'negates %s at %sms while preserving the measurement',
+    async (pattern, max, pass, reason) => {
+      const result = await runTraceAssertion(
+        { type: 'not-trace-span-duration', value: { pattern, max } },
+        trace,
+      );
+      expect(result).toMatchObject({
+        pass,
+        score: pass ? 1 : 0,
+        reason: expect.stringContaining(reason),
+      });
+    },
+  );
+
+  it.each([type, 'not-trace-span-duration'] as const)(
+    'checks %s limits even without matching spans',
+    async (type) => {
+      for (const max of [-1, Infinity, NaN]) {
+        await expect(
+          runTraceAssertion({ type, value: { pattern: 'missing', max } }, trace),
+        ).rejects.toThrow('finite non-negative number');
+      }
+      await expect(runTraceAssertion({ type, value: { max: 0.5 } })).rejects.toThrow(
+        'No trace data available',
+      );
+    },
+  );
 });
