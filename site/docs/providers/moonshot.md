@@ -12,14 +12,14 @@ description: Configure Moonshot AI's OpenAI-compatible API to evaluate Kimi reas
 1. Get an API key from the [Kimi (Moonshot) platform](https://platform.kimi.ai/console/api-keys).
 2. Set the `MOONSHOT_API_KEY` environment variable or specify `apiKey` in your config.
 
-Kimi K3 requires a successful account top-up of at least $1; see the [access requirements](https://platform.kimi.ai/docs/guide/kimi-k3-quickstart#access-requirements).
+The K3 series models require a successful account top-up of at least $1; see the [access requirements](https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart#access-requirements).
 
 ```yaml
 providers:
-  - id: moonshot:kimi-k3
+  - id: moonshot:kimi-k3.1-pro
 ```
 
-Both `moonshot:<model>` and `moonshot:chat:<model>` resolve to the chat completions endpoint. If you omit the model, the provider defaults to `kimi-k3`.
+Both `moonshot:<model>` and `moonshot:chat:<model>` resolve to the chat completions endpoint. If you omit the model, the provider defaults to `kimi-k3.1-pro`.
 
 ## Available Models
 
@@ -48,6 +48,8 @@ Commonly forwarded Chat Completions options include:
 
 Only fields emitted by the OpenAI-compatible chat adapter and accepted by the selected Kimi model are sent; arbitrary OpenAI options are not guaranteed to work.
 
+Promptfoo estimates cache costs using Moonshot's [default cache lifetime](https://platform.kimi.ai/docs/pricing/chat) of five minutes. It prices writes as regular input and reads at `cacheReadCost` (or the input rate if omitted). The estimate does not cover higher write rates for extended caching.
+
 ## Kimi thinking models
 
 The `kimi-k3` and `kimi-k2.x` models are reasoning models and behave differently from the `moonshot-v1` family:
@@ -56,19 +58,19 @@ The `kimi-k3` and `kimi-k2.x` models are reasoning models and behave differently
 - **Reasoning output.** Kimi returns a separate `reasoning_content` stream that promptfoo surfaces with a `Thinking: …` prefix. Set `showThinking: false` when you assert on structured output (for example `is-json`) so the reasoning doesn't contaminate the parsed result.
 - **Token budget.** Reasoning tokens count against the output budget. When you leave the token limit unset the provider lets Moonshot apply its server default (32k for K2.x, 131k for K3); if you set one, leave generous headroom for the answer. Moonshot's canonical field is `max_completion_tokens` (`max_tokens` is a deprecated alias) — the provider sends `max_completion_tokens` for `kimi-*` models whichever of the two you configure.
 - **Controlling thinking.** The two generations use different, mutually exclusive controls:
-  - K3 and K3.1 accept a top-level `reasoning_effort` field, which the provider forwards from `config.reasoning_effort`. Supported values are `low`, `high`, and `max` (the default). Do **not** send the K2.x `thinking` parameter to K3 — the API rejects it.
+  - The K3 series (`kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed`, `kimi-k3`) is always thinking and accepts a top-level `reasoning_effort` field, which the provider forwards from `config.reasoning_effort`. Supported values are `low`, `high`, and `max` (the default). Moonshot documents the K2.x `thinking` parameter as unsupported on the K3 series, so don't send it there.
   - `kimi-k2.6` and `kimi-k2.5` support `thinking: { type: disabled }` (pass it via `config.passthrough`); `kimi-k2.7-code` is always thinking. The `thinking` parameter is K2.x-only.
   - Setting `config.reasoning_effort` on a non-K3 model is a configuration error and the provider fails fast with a clear message instead of sending it.
 
 ```yaml
 providers:
-  - id: moonshot:kimi-k3
+  - id: moonshot:kimi-k3.1-pro
     config:
       showThinking: false
       reasoning_effort: max # optional: low, high, or max (default)
 ```
 
-See the [Kimi K3 quickstart](https://platform.kimi.ai/docs/guide/kimi-k3-quickstart) and [Using Thinking Models](https://platform.kimi.ai/docs/guide/use-kimi-k2-thinking-model) for the full behavior matrix.
+See the [Kimi K3.1 Pro quickstart](https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart), the [model parameter reference](https://platform.kimi.ai/docs/api/models-overview), and [Thinking Models](https://platform.kimi.ai/docs/guide/use-thinking-models) for the full behavior matrix.
 
 ## Vision
 
@@ -78,7 +80,7 @@ K3 and K3.1 accept base64-encoded image input using the standard OpenAI `image_u
 
 ```yaml
 providers:
-  - id: moonshot:kimi-k3
+  - id: moonshot:kimi-k3.1-pro
   - id: openai:gpt-6-luna
 
 prompts:
