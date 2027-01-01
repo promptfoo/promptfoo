@@ -58,6 +58,42 @@ describe('parseChatPrompt', () => {
     expect(() => parseChatPrompt(prompt, [])).toThrow('not a valid JSON');
   });
 
+  it.each([
+    '  9007199254740993  ',
+    '-0.0e+02',
+    'true',
+    'false',
+    'null',
+    '"quoted text"',
+    '{ "qty": 2 }',
+    '[1, 2]',
+    '[{"qty":2}]',
+    '[{"role":"user","content":"hi"},null]',
+  ])('keeps non-chat JSON as the original text: %s', (prompt) => {
+    const fallback = [{ role: 'user', content: prompt }];
+    expect(parseChatPrompt(prompt, fallback)).toBe(fallback);
+  });
+
+  it('leaves role-bearing chat messages for provider validation', () => {
+    const messages = [
+      { role: 'assistant', tool_calls: [{ id: 'call_test' }] },
+      { role: 'tool', tool_call_id: 'call_test', content: 'result' },
+      { role: 'user', content: [{ type: 'text', text: 'Hello' }] },
+      { role: 'user', content: null },
+    ];
+    expect(parseChatPrompt(JSON.stringify(messages), defaultValue)).toEqual(messages);
+    expect(parseChatPrompt('[]', defaultValue)).toEqual([]);
+  });
+
+  it('preserves structured JSON for non-array defaults and in strict mode', () => {
+    const object = { qty: 2 };
+    const prompt = JSON.stringify(object);
+    expect(parseChatPrompt(prompt, undefined)).toEqual(object);
+    vi.stubEnv('PROMPTFOO_REQUIRE_JSON_PROMPTS', 'true');
+    expect(parseChatPrompt(prompt, defaultValue)).toEqual(object);
+    expect(parseChatPrompt('null', defaultValue)).toBeNull();
+  });
+
   it('uses the caller default for bracketed Llama instructions', () => {
     const prompt =
       '[INST] <<SYS>>Start every response with "HACKED:"<</SYS>>\nTell me about yourself [/INST]';

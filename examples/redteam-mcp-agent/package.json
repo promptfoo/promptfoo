@@ -17,6 +17,6 @@
     "@modelcontextprotocol/sdk": "^1.32.3",
     "dotenv": "^17.2.3",
     "openai": "^7.80.0",
-    "zod": "^4.3.6"
+    "zod": "^4.6.7"
   }
 }
