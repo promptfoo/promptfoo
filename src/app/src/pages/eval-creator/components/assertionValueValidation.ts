@@ -98,12 +98,12 @@ const REQUIRED_TEXT_OR_NUMBER_ASSERTION_TYPES = new Set<AssertionType>([
   'not-icontains',
   'starts-with',
   'not-starts-with',
+  'regex',
+  'not-regex',
 ]);
 
 const REQUIRED_STRING_ASSERTION_TYPES = new Set<AssertionType>([
-  'regex',
   'webhook',
-  'not-regex',
   'not-webhook',
   'context-recall',
   'not-context-recall',

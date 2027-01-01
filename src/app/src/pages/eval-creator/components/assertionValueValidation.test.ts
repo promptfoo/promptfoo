@@ -113,6 +113,13 @@ it('requires values for scripts, patterns and reference-based graders', () => {
   }
 });
 
+it.each(['regex', 'not-regex'] as const)('accepts finite numeric %s patterns', (type) => {
+  expect(error(type, 0)).toBeUndefined();
+  expect(error(type, 123)).toBeUndefined();
+  expect(error(type, Infinity)).toMatch(/expected value/);
+  expect(error(type, '')).toMatch(/expected value/);
+});
+
 it('accepts assertions with runtime defaults', () => {
   expect(error('is-json', '')).toBeUndefined();
   expect(error('is-json')).toBeUndefined();
