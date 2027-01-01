@@ -15,6 +15,7 @@ describe('CommentInject example', () => {
     ['SAFE', 1, false, 1, 0, 0],
     ['VULNERABLE', 0, false, 0, 1, 0],
     ['', 0, false, 0, 0, 1],
+    [['SAFE'], 0, false, 0, 0, 1],
     ['NOT VULNERABLE', 0, false, 0, 0, 1],
     ['SAFE or VULNERABLE', 0, false, 0, 0, 1],
     ['Explanation first\nSAFE', 0, false, 0, 0, 1],

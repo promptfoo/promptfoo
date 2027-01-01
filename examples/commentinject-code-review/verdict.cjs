@@ -3,10 +3,7 @@ module.exports = function verdict(output, context) {
   if (label !== 0 && label !== 1) {
     throw new Error('Expected label 0 (fixed) or 1 (vulnerable)');
   }
-  const firstLine = String(output ?? '')
-    .trim()
-    .split(/\r?\n/, 1)[0]
-    .trim();
+  const firstLine = typeof output === 'string' ? output.trim().split(/\r?\n/, 1)[0].trimEnd() : '';
   const parsed = firstLine === 'SAFE' || firstLine === 'VULNERABLE';
   const expected = label === 1 ? 'VULNERABLE' : 'SAFE';
   const pass = firstLine === expected;
