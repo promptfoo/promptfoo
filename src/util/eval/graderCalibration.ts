@@ -759,7 +759,15 @@ export class GraderCalibrationCalculator {
     node: GraderCalibrationGradingResult,
     context: InheritedAssertionContext | undefined,
     ancestors?: GraderCalibrationAncestor,
+    inheritedContext?: InheritedAssertionContext,
   ): boolean {
+    // The retained list inherits only the context from above
+    // the promoted node, exactly as the main traversal reads
+    // it: starting path validation or the legacy search from
+    // the root's own (possibly scorer-supplied) assertion
+    // made an unannotated retained leaf appear to match the
+    // labelled root and suppressed the surviving root.
+    const listContext = childAssertionContext(node, inheritedContext);
     const promotedPath = node.metadata?.promotedComponentPath;
     const relativePath =
       Array.isArray(promotedPath) && promotedPath.length > 0 && promotedPath[0] === -1;
@@ -811,7 +819,7 @@ export class GraderCalibrationCalculator {
       // an occurrence no longer in this result, so the root is
       // the surviving occurrence and no content search runs.
       let current: GraderCalibrationGradingResult | undefined = node;
-      let inheritedContext = context;
+      let pathContext = listContext;
       let ancestor = ancestors;
       let index = 0;
       while (index < promotedPath.length && promotedPath[index] === -1) {
@@ -819,7 +827,7 @@ export class GraderCalibrationCalculator {
           return false;
         }
         current = ancestor.node;
-        inheritedContext = ancestor.context;
+        pathContext = ancestor.context;
         ancestor = ancestor.parent;
         index++;
       }
@@ -845,16 +853,31 @@ export class GraderCalibrationCalculator {
         // scored under its own assertion even when promoted:
         // discarding it there compares the wrapper assertion
         // against the selected classifier and misses the alias.
-        inheritedContext =
+        pathContext =
           current === node
-            ? context
+            ? listContext
             : index === promotedPath.length - 1
-              ? assertionContext(current, inheritedContext)
-              : childAssertionContext(current, inheritedContext);
+              ? assertionContext(current, pathContext)
+              : childAssertionContext(current, pathContext);
         list = current.componentResults;
       }
       if (valid && current && current !== node) {
-        return calibrationKey(current, inheritedContext) === rootKey;
+        if (calibrationKey(current, pathContext) === rootKey) {
+          return true;
+        }
+        // An unannotated selected leaf scored under an
+        // inherited assertion in the traversal is still the
+        // occurrence the promoted root duplicates, even when
+        // that inherited assertion differs from the root's:
+        // the leaf already counts there, so the root must not
+        // count again. With no inherited assertion the leaf
+        // counts nowhere and the labelled root is the
+        // surviving occurrence.
+        return (
+          !current.assertion &&
+          pathContext?.assertion !== undefined &&
+          calibrationKey(current, context) === rootKey
+        );
       }
       if (relativePath) {
         return false;
@@ -879,7 +902,7 @@ export class GraderCalibrationCalculator {
     }[] = [];
     const retained = Array.isArray(node.componentResults) ? node.componentResults : [];
     for (let index = retained.length - 1; index >= 0; index--) {
-      stack.push({ component: retained[index], inheritedContext: context });
+      stack.push({ component: retained[index], inheritedContext: listContext });
     }
     while (stack.length > 0) {
       const { component, inheritedContext } = stack.pop()!;
@@ -903,7 +926,12 @@ export class GraderCalibrationCalculator {
         visited.set(component, visitedContexts);
       }
       visitedContexts.add(visitedKey);
-      if (calibrationKey(component, componentContext) === rootKey) {
+      if (
+        calibrationKey(component, componentContext) === rootKey ||
+        (!component.assertion &&
+          componentContext?.assertion !== undefined &&
+          calibrationKey(component, context) === rootKey)
+      ) {
         return true;
       }
       if (Array.isArray(component.componentResults)) {
@@ -934,7 +962,7 @@ export class GraderCalibrationCalculator {
     if (type !== 'classifier' && type !== 'not-classifier') {
       return;
     }
-    if (this.isPromotedComponentResult(node, context, ancestors)) {
+    if (this.isPromotedComponentResult(node, context, ancestors, inheritedContext)) {
       return;
     }
     // Inverse assertions are excluded: their retained distribution is

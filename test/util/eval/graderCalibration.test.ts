@@ -15468,5 +15468,81 @@ describe('calculateGraderCalibration', () => {
       expect(result.componentResults).toHaveLength(2);
       expect(elapsed).toBeLessThan(400);
     });
+
+    it('5115369795 starts promoted-path checks with the list inherited context', async () => {
+      // A scorer labelling an unannotated distribution leaf
+      // classifier: cat while retaining it beside an incorrect
+      // sibling read one at 0: path validation started from
+      // the root's new cat context, so the retained leaf
+      // appeared to match and the surviving labelled root was
+      // suppressed. The list inherits only the context from
+      // above the promoted node, so root plus sibling read
+      // two at 1 / 2, live and after persistence.
+      const leaf: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'leaf',
+        metadata: { classification: { cat: 0.8, dog: 0.2 } },
+      };
+      const result = await aggregate([leaf, classifier('dog')], async (_scores, context) => ({
+        ...context!.componentResults![0],
+        assertion: { type: 'classifier', value: 'cat' },
+      }));
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+      // Control: selecting an annotated cat leaf is a true
+      // promotion and still reads two at 1 / 2.
+      const control = await aggregate(
+        [classifier('cat'), classifier('dog')],
+        async (_scores, context) => context!.componentResults![0],
+      );
+      const controlSummary = calculateGraderCalibration([{ gradingResult: control }]);
+      expect(controlSummary!.scoredAssertions).toBe(2);
+      expect(controlSummary!.accuracy).toBeCloseTo(1 / 2);
+    });
+
+    it('5115369808 refreshes selections using the promoted owner child context', async () => {
+      // An unannotated promoted aggregate selecting a
+      // distribution-only leaf, with a javascript assertion
+      // supplied on its root, retained beneath a
+      // classifier: cat parent: a no-op outer scorer
+      // snapshotted the leaf under the inherited cat context,
+      // but the refresh search started under the owner's
+      // javascript context, missed it, and cleared the
+      // promoted flag, reading one at 0 instead of two at
+      // 1 / 2. The search now starts from the owner's child
+      // context.
+      const leaf: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'leaf',
+        metadata: { classification: { cat: 0.8, dog: 0.2 } },
+      };
+      const inner = await aggregate([leaf, classifier('dog')], async (_scores, context) => ({
+        ...context!.componentResults![0],
+        assertion: { type: 'javascript', value: 'true' },
+      }));
+      const parent: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'cat parent',
+        assertion: { type: 'classifier', value: 'cat' },
+        componentResults: [inner],
+      };
+      const outer = await aggregate([parent], async (_scores, context) => ({
+        pass: true,
+        score: 1,
+        reason: 'noop',
+        componentResults: context!.componentResults,
+      }));
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
   });
 });

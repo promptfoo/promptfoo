@@ -4417,7 +4417,13 @@ function refreshPromotedSelections(
         owner.componentResults ?? [],
         selection,
         path,
-        assertionContext(owner, inheritedContext),
+        // The owner's retained list inherits the context from
+        // above the promoted owner, not the owner's own
+        // (possibly normalizer-supplied) assertion: starting
+        // the search under that assertion missed the selected
+        // leaf snapshotted under the inherited context and
+        // cleared the promoted flag.
+        childAssertionContext(owner, inheritedContext),
         skippedIndexesForPath,
         pathsWithSkippedEntries,
         resolveIdentity,
@@ -4436,7 +4442,13 @@ function refreshPromotedSelections(
             owner.componentResults ?? [],
             entry,
             path,
-            assertionContext(owner, inheritedContext),
+            // The owner's retained list inherits the context from
+            // above the promoted owner, not the owner's own
+            // (possibly normalizer-supplied) assertion: starting
+            // the search under that assertion missed the selected
+            // leaf snapshotted under the inherited context and
+            // cleared the promoted flag.
+            childAssertionContext(owner, inheritedContext),
             skippedIndexesForPath,
             pathsWithSkippedEntries,
             resolveIdentity,
