@@ -4,7 +4,6 @@
  */
 
 import { fetchWithCache } from '../cache';
-import { getEnvString } from '../envars';
 import logger from '../logger';
 
 /**
@@ -75,7 +74,8 @@ export function parseHuggingFaceModel(path: string): { owner: string; repo: stri
  */
 export async function fetchHuggingFaceMetadata(modelId: string): Promise<HuggingFaceMetadata> {
   const url = `https://huggingface.co/api/models/${modelId}`;
-  const token = getEnvString('HF_TOKEN');
+  // Match the scanner subprocess environment, independent of provider overrides.
+  const token = process.env.HF_TOKEN;
   if (token && !/^(?:\w[\w.-]*\/)?\w[\w.-]*$/.test(modelId)) {
     throw new Error('Invalid HuggingFace model ID');
   }
