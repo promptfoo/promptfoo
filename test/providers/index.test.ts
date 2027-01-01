@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { afterEach, aroundEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import cliState from '../../src/cliState';
+import logger from '../../src/logger';
 import { AnthropicCompletionProvider } from '../../src/providers/anthropic/completion';
 import { AzureCompletionProvider } from '../../src/providers/azure/completion';
 import { VertexChatProvider, VertexEmbeddingProvider } from '../../src/providers/google/vertex';
@@ -17,7 +18,7 @@ import { OpenAICodexAppServerProvider } from '../../src/providers/openai/codex-a
 import { VoyageEmbeddingProvider } from '../../src/providers/voyage';
 import { ProviderSchemas } from '../../src/types/api/providers';
 import * as cloud from '../../src/util/cloud';
-import { checkProviderApiKeys } from '../../src/util/provider';
+import { checkProviderApiKeys, isProviderAllowed } from '../../src/util/provider';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 import { mockHttp } from './mockHttp';
 import { withoutCache } from './openai/shared';
@@ -426,6 +427,61 @@ describe('provider configuration', () => {
 });
 
 describe('loadApiProviders', () => {
+  it.each([2.5, 3, 0, false, true, 9n, '1.10'])('uses a string label for %s', async (label) => {
+    const provider = await loadApiProvider('echo', { options: { label: label as string } });
+    expect(provider.label).toBe(String(label));
+    expect(isProviderAllowed(provider, [String(label)])).toBe(true);
+    expect(isProviderAllowed(provider, ['missing'])).toBe(false);
+  });
+
+  it('matches numeric labels in a YAML provider file', async () => {
+    const basePath = directory({
+      'labels.yaml': '- id: echo\n  label: 2.5\n- id: echo\n  label: 3\n',
+    });
+    const providers = await loadApiProviders('file://labels.yaml', { basePath });
+    expect(providers.map((provider) => provider.label)).toEqual(['2.5', '3']);
+    expect(isProviderAllowed(providers[0], ['2.*'])).toBe(true);
+    expect(isProviderAllowed(providers[0], ['3'])).toBe(false);
+  });
+
+  it.each([3, false, 0])(
+    'uses the same string ID and label for a function labeled %s',
+    async (label) => {
+      const fn = async (input: string) => ({ output: input });
+      Object.assign(fn, { label });
+      const id = String(label);
+      expect(getProviderIds(fn)).toEqual([id]);
+      const [single] = await loadApiProviders(fn);
+      const [listed] = await loadApiProviders([fn]);
+      for (const provider of [single, listed, await resolveProvider(fn, {})]) {
+        expect(provider.id()).toBe(id);
+        expect(provider.label).toBe(id);
+        expect(isProviderAllowed(provider, [id])).toBe(true);
+        expect(await provider.callApi('hello')).toEqual({ output: 'hello' });
+      }
+      expect(fn).toHaveProperty('label', label);
+    },
+  );
+
+  it.each([
+    { label: { name: 'ignored' }, kind: 'an object' },
+    { label: ['ignored'], kind: 'an array' },
+  ])(
+    'ignores $kind without including the provider path in the warning',
+    async ({ label, kind }) => {
+      const warn = vi.spyOn(logger, 'warn');
+      // Loading only: this placeholder command is never invoked.
+      const provider = await loadApiProvider('exec:fixture private-marker', {
+        options: { label: label as unknown as string },
+      });
+      expect(provider.label).toBe('');
+      const warnings = warn.mock.calls.map(([message]) => String(message)).join('\n');
+      expect(warnings).toContain('expected a string, got ' + kind);
+      expect(warnings).not.toContain('private-marker');
+      expect(warnings).not.toContain('ignored');
+    },
+  );
+
   it('retains callable metadata in single, listed and grading providers', async () => {
     const metadata = {
       label: 'reviewer',
