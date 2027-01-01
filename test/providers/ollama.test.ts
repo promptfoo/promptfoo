@@ -252,7 +252,7 @@ describe.each([
     const remove = vi.fn(() => eviction.promise);
     vi.spyOn(cache, 'fetchWithCache').mockResolvedValueOnce({
       data: '{"error":"generation failed"}',
-      cached: false,
+      cached: true,
       status: 200,
       statusText: 'OK',
       deleteFromCache: remove,
@@ -277,8 +277,9 @@ describe.each([
 
   it.each([
     ['empty body', '  \n', 'empty response'],
-    ['invalid JSON', 'invalid json', 'invalid JSON'],
+    ['invalid JSON', '{"response":"private text', 'invalid JSON'],
     ['non-object frame', 'null', 'expected a JSON object'],
+    ['array frame', '[]', 'expected a JSON object'],
     ['unfinished stream', JSON.stringify({ ...text('partial'), done: false }) + '\n', 'done: true'],
     [
       'missing final marker',
@@ -295,9 +296,23 @@ describe.each([
     const result = await provider.callApi('hi');
     expect(result.error).toContain('Ollama API response error');
     expect(result.error).toContain(detail);
+    expect(result.error).not.toContain('private text');
     expect(result.output).toBeUndefined();
     expect(await provider.callApi('hi')).toEqual({ cached: false, output: 'recovered' });
     expect(await provider.callApi('hi')).toEqual({ cached: true, output: 'recovered' });
+    expect(http).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a completed generation when a concurrent partial response arrives later', async () => {
+    const provider = new Provider('qwen3');
+    const pending = holdRequest(http);
+    const late = provider.callApi('hi', undefined, { abortSignal: new AbortController().signal });
+    await pending.started;
+    stream({ ...text('complete'), done: true });
+    expect((await provider.callApi('hi')).output).toBe('complete');
+    pending.reply({ ...text('partial'), done: false });
+    expect((await late).error).toContain('done: true');
+    expect(await provider.callApi('hi')).toEqual({ cached: true, output: 'complete' });
     expect(http).toHaveBeenCalledTimes(2);
   });
 

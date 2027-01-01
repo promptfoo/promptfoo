@@ -448,8 +448,15 @@ function applyOllamaThinking(output: unknown, thinking: string, showThinking?: b
 }
 
 function parseOllamaGeneration(
-  data: string,
+  data: unknown,
 ): { frames: OllamaGenerationFrame[] } | { error: string } {
+  const message = extractOllamaErrorMessage(data);
+  if (message !== undefined) {
+    return { error: `Ollama error: ${message}` };
+  }
+  if (typeof data !== 'string') {
+    return { error: 'Ollama API response error: expected text' };
+  }
   const frames: OllamaGenerationFrame[] = [];
   for (const line of data.split('\n')) {
     if (!line.trim()) {
@@ -470,7 +477,7 @@ function parseOllamaGeneration(
     return { error: 'Ollama API response error: empty response' };
   }
   // Compatible endpoints may omit done entirely. Explicit partials need a final frame.
-  if (frames.at(-1)?.done !== true && frames.some((line) => line.done === false)) {
+  if (frames[frames.length - 1].done !== true && frames.some((frame) => frame.done === false)) {
     return { error: 'Ollama API response error: stream ended before done: true' };
   }
   return { frames };
@@ -485,6 +492,7 @@ async function fetchOllamaGeneration(
 ): Promise<{ frames: OllamaGenerationFrame[]; cached: boolean } | { error: string }> {
   const apiKey = getProviderEnvString(env, 'OLLAMA_API_KEY') ?? getEnvString('OLLAMA_API_KEY');
   let response: FetchWithCacheResult<string>;
+  let parsed: ReturnType<typeof parseOllamaGeneration> | undefined;
   try {
     response = await fetchWithCache<string>(
       getOllamaApiUrl(env, endpoint),
@@ -499,7 +507,13 @@ async function fetchOllamaGeneration(
       },
       getRequestTimeoutMs(),
       'text',
-      shouldBustProviderCache(context),
+      {
+        bust: shouldBustProviderCache(context),
+        canCacheResponse(data) {
+          parsed = parseOllamaGeneration(data);
+          return 'frames' in parsed;
+        },
+      },
     );
   } catch (err) {
     throwIfAborted(signal);
@@ -511,10 +525,14 @@ async function fetchOllamaGeneration(
     dataLength: response.data?.length,
   });
 
-  const error = getOllamaResponseError(response);
-  const result = error ? { error } : parseOllamaGeneration(response.data);
-  if ('error' in result && response.deleteFromCache) {
-    // The text cache cannot distinguish a complete generation from a partial HTTP 200 body.
+  throwIfAborted(signal);
+  if (isOllamaHttpFailure(response.status)) {
+    return { error: getOllamaResponseError(response)! };
+  }
+  // Cache hits, coalesced callers and cache bypass skip canCacheResponse.
+  const result = parsed ?? parseOllamaGeneration(response.data);
+  if ('error' in result && response.cached && response.deleteFromCache) {
+    // Only stale entries need eviction. A late invalid generation must not delete a fresh one.
     await waitForPromiseWithAbort(response.deleteFromCache(), signal);
   }
   throwIfAborted(signal);
