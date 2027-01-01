@@ -2,7 +2,7 @@
  * Maps provider types to their specific documentation URLs
  */
 
-import { isCodexSdkProviderId } from './helpers';
+import { getProviderType } from './helpers';
 
 const BASE_DOCS_URL = 'https://www.promptfoo.dev/docs/providers';
 
@@ -111,19 +111,12 @@ export function getProviderDocumentationUrl(providerType?: string): string {
     return BASE_DOCS_URL;
   }
 
-  if (isCodexSdkProviderId(providerType)) {
-    return PROVIDER_DOCUMENTATION_MAP['codex-sdk'];
-  }
+  // OpenAI agent IDs use the same guide as their editor, including model-suffixed aliases.
+  const normalizedType = providerType.startsWith('openai:')
+    ? getProviderType(providerType)
+    : providerType.split(':')[0];
 
-  // Handle provider formats like 'openrouter:openai/gpt-6-sol' or 'azure:chat:'
-  const normalizedType =
-    providerType === 'openai:codex-security' || providerType.startsWith('openai:codex-security:')
-      ? 'codex-security'
-      : providerType.includes(':')
-        ? providerType.split(':')[0]
-        : providerType;
-
-  return PROVIDER_DOCUMENTATION_MAP[normalizedType] || BASE_DOCS_URL;
+  return PROVIDER_DOCUMENTATION_MAP[normalizedType ?? ''] || BASE_DOCS_URL;
 }
 
 /**

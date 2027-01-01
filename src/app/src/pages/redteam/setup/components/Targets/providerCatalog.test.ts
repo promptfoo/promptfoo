@@ -41,6 +41,7 @@ describe('provider catalog', () => {
     ['openai:codex', 'codex-sdk'],
     ['openai:codex-sdk:gpt-6-sol', 'codex-sdk'],
     ['openai:codex:gpt-6-sol', 'codex-sdk'],
+    ['openai:codex-app-server', 'openai'],
     ['openai:codex-security', 'codex-security'],
     ['openai:codex-security:gpt-6-sol', 'codex-security'],
     ['bedrock:responses:model', 'bedrock'],
