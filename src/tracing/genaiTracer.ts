@@ -714,6 +714,15 @@ export function getTraceparent(): string | undefined {
   return `00-${ctx.traceId}-${ctx.spanId}-${traceFlags}`;
 }
 
+/** Link a provider request to its evaluation trace, including legacy test variables. */
+export function getSpanTestContext(context?: CallApiContextParams) {
+  return {
+    testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
+    promptLabel: context?.prompt?.label,
+    traceparent: context?.traceparent,
+  };
+}
+
 /**
  * Build a `chat` GenAISpanContext from the fields every provider shares.
  *
@@ -736,9 +745,7 @@ export function buildChatSpanContext(args: {
     model,
     providerId,
     evalId: context?.evaluationId || (context?.test?.metadata?.evaluationId as string | undefined),
-    testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-    promptLabel: context?.prompt?.label,
-    traceparent: context?.traceparent,
+    ...getSpanTestContext(context),
     requestBody: prompt,
     ...request,
   };
