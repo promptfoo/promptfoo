@@ -165,7 +165,9 @@ export async function handleMeteorAssertion({
   // Validate inputs
   invariant(
     typeof renderedValue === 'string' ||
-      (Array.isArray(renderedValue) && renderedValue.every((v) => typeof v === 'string')),
+      (Array.isArray(renderedValue) &&
+        // Unlike every(), findIndex visits missing entries in sparse arrays.
+        renderedValue.findIndex((v) => typeof v !== 'string') === -1),
     '"meteor" assertion must have a string or array of strings value',
   );
 

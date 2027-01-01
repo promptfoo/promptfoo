@@ -5,6 +5,21 @@ import type { Assertion } from '../../src/types';
 
 const loadDatabase = vi.hoisted(() => vi.fn());
 
+class MockWordNet {
+  constructor() {
+    loadDatabase();
+  }
+
+  lookup(word: string, callback: (records: { synonyms: string[] }[]) => void) {
+    const synonyms: Record<string, string[]> = {
+      feline: ['cat', 'house_cat'],
+      canine: ['dog'],
+      pet: ['cat', 'dog'],
+    };
+    callback(synonyms[word] ? [{ synonyms: synonyms[word] }] : []);
+  }
+}
+
 vi.mock('../../src/util/optionalPackage', () => ({
   loadOptionalPackage: (_name: string, _range: string, path: string) =>
     path === './stemmers/porter_stemmer'
@@ -14,22 +29,7 @@ vi.mock('../../src/util/optionalPackage', () => ({
             return stems[word] ?? word;
           },
         }
-      : {
-          WordNet: class {
-            constructor() {
-              loadDatabase();
-            }
-
-            lookup(word: string, callback: (records: { synonyms: string[] }[]) => void) {
-              const synonyms: Record<string, string[]> = {
-                feline: ['cat', 'house_cat'],
-                canine: ['dog'],
-                pet: ['cat', 'dog'],
-              };
-              callback(synonyms[word] ? [{ synonyms: synonyms[word] }] : []);
-            }
-          },
-        },
+      : { WordNet: MockWordNet },
 }));
 
 interface MeteorOptions {
@@ -62,7 +62,10 @@ describe('METEOR matching', () => {
   });
 
   it('trims trailing periods but preserves long runs inside words', async () => {
-    const word = `a${'.'.repeat(100_000)}b`;
+    const periods = '.'.repeat(100_000);
+    const word = `a${periods}b`;
+    expect((await score('cat' + periods, 'cat')).score).toBe(0.5);
+    expect((await score('cat', 'cat' + periods)).score).toBe(0.5);
     expect((await score(`${word}...`, word)).pass).toBe(true);
     expect((await score(word, 'ab')).pass).toBe(false);
   });
@@ -179,4 +182,45 @@ describe('METEOR matching', () => {
       );
     },
   );
+});
+
+describe('bounded METEOR reference scoring', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('stops synonym lookups once all reference words are matched', async () => {
+    const lookup = vi.spyOn(MockWordNet.prototype, 'lookup');
+    await score('cat cat', 'cat');
+    expect(lookup).not.toHaveBeenCalled();
+    await score('dog feline', 'cat');
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds concurrent WordNet lookups across references', async () => {
+    let active = 0;
+    let maximum = 0;
+    const lookup = vi
+      .spyOn(MockWordNet.prototype, 'lookup')
+      .mockImplementation((_word, callback) => {
+        active++;
+        maximum = Math.max(maximum, active);
+        setImmediate(() => {
+          active--;
+          callback([]);
+        });
+      });
+    const result = await score('candidate', Array<string>(100).fill('unrelated'));
+    expect(result.score).toBe(0);
+    expect(lookup).toHaveBeenCalledTimes(100);
+    expect(maximum).toBe(1);
+  });
+
+  it('finds the best reference beyond the JavaScript argument limit', async () => {
+    const references = Array<string>(200_000).fill('cat');
+    references[references.length - 1] = 'cat cat';
+    const result = await score('cat cat', references);
+    expect(result.pass).toBe(true);
+    expect(result.score).toBe(0.9375);
+  });
 });

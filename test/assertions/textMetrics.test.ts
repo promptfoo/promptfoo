@@ -161,6 +161,17 @@ describe('BLEU', () => {
   });
 });
 
+it.each(['gleu', 'not-gleu', 'meteor', 'not-meteor', 'bleu', 'not-bleu'] as const)(
+  '%s rejects gaps before or after an exact reference',
+  async (type) => {
+    for (const index of [0, 1]) {
+      const value = new Array<string>(2);
+      value[index] = 'answer';
+      await expect(grade({ type, value }, 'answer')).rejects.toThrow(/must.*string/);
+    }
+  },
+);
+
 describe('GLEU', () => {
   it('takes the best normalized reference', async () => {
     const assertion = { type: 'gleu', value: ['bad', 'good dog', 'dog'] } as const;
@@ -216,7 +227,6 @@ describe('GLEU', () => {
   it('scores zero if neither text has n-grams of the requested order', () => {
     expect(calculateGleuScore('a', ['b'], 0, 0)).toBe(0);
     expect(calculateGleuScore('a', ['b'], 2, 2)).toBe(0);
-    expect(calculateGleuScore('a', Array(150_000).fill('a'))).toBe(1);
   });
 });
 
@@ -423,4 +433,10 @@ it.each(['word-count', 'not-word-count'] as const)('%s rejects invalid bounds', 
       'min/max must be finite numbers',
     );
   }
+});
+
+it('finds the best GLEU reference beyond the JavaScript argument limit', () => {
+  const references = Array<string>(200_000).fill('dog');
+  references[references.length - 1] = 'cat';
+  expect(calculateGleuScore('cat', references)).toBe(1);
 });

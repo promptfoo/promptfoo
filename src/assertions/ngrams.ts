@@ -11,7 +11,9 @@ export function ngramGrader(
   return ({ assertion, inverse, outputString, renderedValue }: TextParams): GradingResult => {
     invariant(
       typeof renderedValue === 'string' ||
-        (Array.isArray(renderedValue) && renderedValue.every((v) => typeof v === 'string')),
+        (Array.isArray(renderedValue) &&
+          // Unlike every(), findIndex visits missing entries in sparse arrays.
+          renderedValue.findIndex((v) => typeof v !== 'string') === -1),
       `"${kind}" assertion type must have a string or array of strings value`,
     );
     const threshold = assertion.threshold ?? 0.5;
