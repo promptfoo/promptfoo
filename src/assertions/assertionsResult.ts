@@ -10391,8 +10391,14 @@ function nestedConsumedOriginSlotsFor(
   const ancestorRolesByPath = new Map<string, Set<number>>();
   for (const path of rolesByPath.keys()) {
     const ancestorRoles = new Set<number>();
-    for (const [ancestorPath, roles] of rolesByPath) {
-      if (path.startsWith(`${ancestorPath}.`)) {
+    // Strict-prefix lookup instead of comparing every path
+    // against every other: sibling buckets can never be
+    // ancestors, and rescanning them made shallow results
+    // quadratic.
+    const segments = path.split('.');
+    for (let length = 1; length < segments.length; length++) {
+      const roles = rolesByPath.get(segments.slice(0, length).join('.'));
+      if (roles) {
         for (const role of roles) {
           ancestorRoles.add(role);
         }
@@ -12555,6 +12561,61 @@ export class AssertionsResult {
     // Remember which flattened entries are copies, and of which child of
     // which retained group, so a scoring function that changes the list
     // can have the surviving copy roles recorded exactly.
+    if (
+      !scoringFunction &&
+      this.componentResults.some(
+        (result) =>
+          result.metadata?.promotedComponentResult === true &&
+          Array.isArray(result.metadata?.promotedComponentPath) &&
+          result.metadata.promotedComponentPath[0] === -1,
+      )
+    ) {
+      // A direct input carrying an external promoted path
+      // was detached from the holder that path names: in
+      // this new list the path can alias an unrelated
+      // identical classifier, genuine or not, and no copies
+      // need be emitted for the stale alias to suppress the
+      // surviving verdict. Clear it unless the path still
+      // resolves, in the received inputs, to a known emitted
+      // or saved copy of the selected occurrence.
+      const savedOriginals = snapshotSavedNestedCopyOriginals(this.componentResults);
+      this.componentResults = this.componentResults.map((result) => {
+        const promotedPath = result.metadata?.promotedComponentPath;
+        if (
+          result.metadata?.promotedComponentResult !== true ||
+          !Array.isArray(promotedPath) ||
+          promotedPath[0] !== -1
+        ) {
+          return result;
+        }
+        let list: GradingResult[] | undefined = this.componentResults;
+        let terminal: GradingResult | undefined;
+        let resolved = true;
+        for (let index = 0; index < promotedPath.length; index++) {
+          const segment = promotedPath[index];
+          if (segment === -1 && index === 0) {
+            continue;
+          }
+          if (!Number.isInteger(segment) || segment < 0 || !list?.[segment]) {
+            resolved = false;
+            break;
+          }
+          terminal = list[segment];
+          list = Array.isArray(terminal.componentResults) ? terminal.componentResults : undefined;
+        }
+        if (
+          resolved &&
+          terminal &&
+          (flattenedCopyOriginals.has(terminal) || isSavedCopyEntry(terminal, savedOriginals))
+        ) {
+          return result;
+        }
+        const metadata = { ...result.metadata };
+        delete metadata.promotedComponentResult;
+        delete metadata.promotedComponentPath;
+        return { ...result, metadata };
+      });
+    }
     const flattenedCopyOrigins = new Map<
       GradingResult,
       { parent: GradingResult; original: GradingResult }

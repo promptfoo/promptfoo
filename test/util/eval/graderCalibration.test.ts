@@ -15790,5 +15790,54 @@ describe('calculateGraderCalibration', () => {
         expect(summary!.accuracy).toBeCloseTo(2 / 3);
       }
     });
+
+    it('5115771940 revalidates detached promotions when no copies are emitted', async () => {
+      const inner = await aggregate(
+        [classifier('cat'), classifier('cat')],
+        async (_scores, context) => context!.componentResults![0],
+      );
+      const outer = await aggregate([inner], async (_scores, context) => {
+        const received = context!.componentResults!;
+        const embedded = { ...received[0], componentResults: [] };
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [embedded, received[1]],
+        };
+      });
+      const detached = await aggregate([
+        outer.componentResults![0],
+        classifier('cat'),
+        classifier('dog'),
+      ]);
+      for (const candidate of [detached, JSON.parse(JSON.stringify(detached))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+    });
+
+    it('5115771942 keys promoted aliases by the effective expected label', async () => {
+      const leaf: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'leaf',
+        assertion: { type: 'classifier', value: '{{label}}' },
+        metadata: {
+          classification: { cat: 0.8, dog: 0.2 },
+          renderedAssertionValue: 'cat',
+        },
+      };
+      const result = await aggregate([leaf, classifier('dog')], async (_scores, context) => ({
+        ...context!.componentResults![0],
+        assertion: { type: 'classifier', value: 'cat' },
+      }));
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
   });
 });

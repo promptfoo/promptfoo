@@ -789,8 +789,17 @@ export class GraderCalibrationCalculator {
           : component.assertion
             ? undefined
             : componentContext?.renderedAssertionValue;
+      // Key on the effective expected label: a scorer
+      // normalizing a templated assertion value to its
+      // rendered label still aliases the retained component
+      // carrying the template, since both resolve the same
+      // expected class.
+      const effectiveAssertion =
+        typeof rendered === 'string' && componentContext?.assertion
+          ? { ...componentContext.assertion, value: rendered }
+          : componentContext?.assertion;
       return stableStringify({
-        assertion: calibrationAssertionKey(componentContext?.assertion),
+        assertion: calibrationAssertionKey(effectiveAssertion),
         ...(classification !== undefined &&
           classification !== null &&
           typeof classification === 'object' && {
