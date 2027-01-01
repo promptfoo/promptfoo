@@ -341,6 +341,8 @@ function scanVariable(value: VarValue) {
       }
       for (const [key, child] of Object.entries(entry)) {
         if (key === '_conversation' || isSettled(entry, key, child)) {
+          // Another variable can refer to a message or one of its children.
+          markRuntimeVar(child);
           hasNestedInput = true;
         } else {
           pending.push(child);
