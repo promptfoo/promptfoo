@@ -67,7 +67,7 @@ export interface DiarizationSegment {
  * Word Error Rate calculation result
  */
 export interface WERResult {
-  wer: number; // Word Error Rate (0-1, lower is better)
+  wer: number; // Word error rate, or insertion count for a silent reference. Can exceed 1.
   substitutions: number;
   deletions: number;
   insertions: number;

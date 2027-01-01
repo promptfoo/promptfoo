@@ -31,7 +31,8 @@ export function calculateWER(reference: string, hypothesis: string): WERResult {
   );
 
   const totalWords = refWords.length;
-  const wer = totalWords > 0 ? distance / totalWords : 0;
+  // With a silent reference, each hallucinated word is an insertion (JiWER convention).
+  const wer = totalWords > 0 ? distance / totalWords : insertions;
 
   return {
     wer,
@@ -51,7 +52,7 @@ export function calculateWER(reference: string, hypothesis: string): WERResult {
 /**
  * Normalize text for comparison
  */
-function normalizeText(text: string): string[] {
+export function normalizeText(text: string): string[] {
   return text
     .normalize('NFC')
     .toLowerCase()
