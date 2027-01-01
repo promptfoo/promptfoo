@@ -40,6 +40,30 @@ function parseFiniteNumber(value: string | undefined): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
+// Keep column numbers as strings so even adjacent large numbers stay distinct.
+function assertionNumber(key: string) {
+  return key.match(/^__expected0*([1-9]\d*)$/)?.[1];
+}
+
+function thresholdTarget(name: string, columns: Map<string, Set<string>>) {
+  if (name === '__expected') {
+    return 'first';
+  }
+  const number = assertionNumber(name);
+  if (!number) {
+    return undefined;
+  }
+
+  // Padded spellings are aliases only when one column owns the number.
+  // Otherwise keep exact names separate from positional fallbacks.
+  const names = columns.get(number);
+  if (names?.size === 1) {
+    const [onlyName] = names;
+    return onlyName;
+  }
+  return names?.has(name) ? name : number;
+}
+
 export function assertionFromString(expected: string): Assertion {
   // Legacy options
   if (
@@ -147,30 +171,6 @@ export function assertionFromString(expected: string): Assertion {
 
 const uniqueErrorMessages = new Set<string>();
 
-// Keep column numbers as strings so even adjacent large numbers stay distinct.
-function assertionNumber(key: string) {
-  return key.match(/^__expected0*([1-9]\d*)$/)?.[1];
-}
-
-function thresholdTarget(name: string, columns: Map<string, Set<string>>) {
-  if (name === '__expected') {
-    return 'first';
-  }
-  const number = assertionNumber(name);
-  if (!number) {
-    return undefined;
-  }
-
-  // Padded spellings are aliases only when one column owns the number.
-  // Otherwise keep exact names separate from positional fallbacks.
-  const names = columns.get(number);
-  if (names?.size === 1) {
-    const [onlyName] = names;
-    return onlyName;
-  }
-  return names?.has(name) ? name : number;
-}
-
 export function testCaseFromCsvRow(row: CsvRow): TestCase {
   const vars: Record<string, string> = {};
   const assertions: { name: string; assertion: Assertion }[] = [];
@@ -195,7 +195,9 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
     'config',
   ].map((k) => `_${k}`);
 
-  // Index headers before reading configs, including blank cells and columns to their right.
+  // Remove leading and trailing whitespace from keys, as leading/trailing whitespace interferes with
+  // meta key parsing.
+  // Index all numbered columns, including blank cells and columns to the right of a config.
   const sanitizedRows = Object.entries(row).map(([header, value]) => {
     const key = header.trim();
     const number = assertionNumber(key);
