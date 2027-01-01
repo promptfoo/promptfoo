@@ -1,5 +1,15 @@
 import { assertions } from 'promptfoo';
 
+const shapeCheck = {
+  type: 'is-json',
+  value: {
+    type: 'object',
+    required: ['answer'],
+    properties: { answer: { type: 'string', minLength: 1 } },
+    additionalProperties: false,
+  },
+};
+
 export default async function grade(output, context) {
   const input = {
     prompt: context.prompt,
@@ -7,18 +17,7 @@ export default async function grade(output, context) {
     vars: context.vars,
     providerResponse: { ...context.providerResponse, output },
   };
-  const shape = await assertions.runAssertion({
-    ...input,
-    assertion: {
-      type: 'is-json',
-      value: {
-        type: 'object',
-        required: ['answer'],
-        properties: { answer: { type: 'string', minLength: 1 } },
-        additionalProperties: false,
-      },
-    },
-  });
+  const shape = await assertions.runAssertion({ ...input, assertion: shapeCheck });
   if (!shape.pass) {
     return {
       ...shape,
