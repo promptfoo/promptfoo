@@ -153,3 +153,34 @@ it('identifies the missing key before sending a certificate', () => {
       }),
   ).toThrow('Both certificate and key must be provided');
 });
+
+it('does not send a saved client identity in server-only mode', async () => {
+  const url = await endpoint();
+  await send(url, { tls: credentials });
+  const tls = { ...credentials, certificateType: 'none' };
+  const provider = new HttpProvider(url, { config: { method: 'GET', tls, maxRetries: 0 } });
+  expect(provider.config.tls).toEqual({ ca: credentials.ca, rejectUnauthorized: true });
+  await expect(provider.callApi('test')).rejects.toThrow();
+});
+
+it('ignores stale bundles when the saved editor selects PEM', async () => {
+  await send(await endpoint(), {
+    tls: { ...credentials, certificateType: 'pem', pfxPath: 'retired.pfx', jksPath: 'retired.jks' },
+  });
+});
+
+it('ignores disabled TLS overrides including rejectUnauthorized', () => {
+  const tls = { enabled: false, rejectUnauthorized: false, jksPath: 'retired.jks' };
+  const provider = new HttpProvider('https://example.test', { config: { tls } });
+  expect(provider.config.tls).toBeUndefined();
+});
+
+it.each(['jks', 'pkcs12', 'pfx', 'pem', 'unknown'])(
+  'rejects a missing %s client identity before sending a request',
+  (certificateType) => {
+    const tls = { certificateType, ca: credentials.ca };
+    expect(() => new HttpProvider('https://example.test', { config: { tls } })).toThrow(
+      /selected TLS client certificate/,
+    );
+  },
+);
