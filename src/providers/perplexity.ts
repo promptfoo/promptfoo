@@ -160,8 +160,15 @@ export class PerplexityProvider extends OpenAiChatCompletionProvider {
 
   override getOpenAiRequestHeaders(customHeaders?: Record<string, string>): Record<string, string> {
     const headers = super.getOpenAiRequestHeaders(customHeaders);
-    if (!hasHeaderOverride(headers, 'X-Pplx-Integration')) {
-      headers['X-Pplx-Integration'] = 'promptfoo';
+    const name = 'X-Pplx-Integration';
+    if (!hasHeaderOverride(headers, name)) {
+      // A prompt's headers replace the provider map, even for unrelated overrides.
+      const label = new Headers(this.config.headers).get(name);
+      if (label !== null) {
+        headers[name] = label;
+      } else if (!this.config.apiHost) {
+        headers[name] = 'promptfoo';
+      }
     }
     return headers;
   }

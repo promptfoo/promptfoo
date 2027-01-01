@@ -48,6 +48,7 @@ describe('Perplexity search requests', () => {
     [{}, {}, 'promptfoo'],
     [{}, { 'X-Trace': 'abc' }, 'promptfoo'],
     [{ 'x-pplx-integration': 'custom-app' }, {}, 'custom-app'],
+    [{ 'x-pplx-integration': 'custom-app' }, { 'X-Trace': 'abc' }, 'custom-app'],
     [{}, { 'X-PPLX-Integration': 'custom-prompt' }, 'custom-prompt'],
   ] as const)(
     'sends one attribution header with provider %j and prompt %j',
@@ -67,6 +68,14 @@ describe('Perplexity search requests', () => {
       expect(request().headers.get('x-trace')).toBe('X-Trace' in promptHeaders ? 'abc' : null);
     },
   );
+
+  it('does not add default attribution to a custom host', async () => {
+    const provider = await load('sonar', { apiHost: 'proxy.example' });
+    send.mockResolvedValueOnce(Response.json({ choices }));
+    await provider.callApi('prompt');
+    expect(request().url).toBe('https://proxy.example/v1/chat/completions');
+    expect(request().headers.has('x-pplx-integration')).toBe(false);
+  });
 
   it('defaults to sonar and sends search options to the authenticated endpoint', async () => {
     send.mockResolvedValueOnce(Response.json({ choices }));
