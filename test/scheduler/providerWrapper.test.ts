@@ -101,6 +101,24 @@ it.each([true, false])(
   },
 );
 
+it('uses the explicit retry charge and excludes a cached terminal response', async () => {
+  vi.useFakeTimers();
+  const callApi = vi
+    .fn()
+    .mockResolvedValueOnce({
+      error: 'offline',
+      metadata: { retryableErrorKind: 'transient_availability' },
+      cost: 0.01,
+      incurredCost: 0.004,
+    })
+    .mockResolvedValueOnce({ output: 'Recovered', cost: 0.02, cached: true });
+  const pending = wrap(callApi).callApi('x');
+  await vi.runAllTimersAsync();
+  const result = await pending;
+  expect(result.cost).toBeCloseTo(0.03);
+  expect(result.incurredCost).toBeCloseTo(0.004);
+});
+
 it('adds an exhaustion diagnostic only to a copy of a status-only failure', async () => {
   const result = { ...quota, error: undefined };
   const request = vi.fn().mockResolvedValue(result);
