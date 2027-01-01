@@ -46,7 +46,8 @@ function readExample(filename: string) {
 }
 
 describe('Bedrock model examples', () => {
-  it.each(['nova', 'deepseek', 'nova.multimodal', 'nova.tool', 'inference-profiles'])(
+  const compatible = 'openai-compatible';
+  it.each(['nova', 'deepseek', compatible, 'nova.multimodal', 'nova.tool', 'inference-profiles'])(
     'serializes the configured request in the %s example',
     async (example) => {
       const { config, testSuite } = await resolveConfigs(
@@ -90,7 +91,14 @@ describe('Bedrock model examples', () => {
             body: new TextEncoder().encode(
               JSON.stringify({
                 output: { message: { role: 'assistant', content } },
-                choices: [{ text: 'A short tweet.' }],
+                choices: [
+                  {
+                    message: {
+                      role: 'assistant',
+                      content: example === compatible ? 'Paris' : 'A short tweet.',
+                    },
+                  },
+                ],
                 usage: { inputTokens: 10, outputTokens: 5 },
               }),
             ),
@@ -129,7 +137,13 @@ describe('Bedrock model examples', () => {
               topP: 0.95,
               topK: 50,
             });
+          } else if (example === compatible) {
+            expect(request.path).toMatch(/\/invoke$/);
+            expect(body.messages[0].role).toBe('user');
+            expect(body.max_tokens).toBeGreaterThanOrEqual(2048);
           } else if (example === 'deepseek') {
+            expect(request.path).toContain('deepseek.v3.2');
+            expect(body.messages[0].role).toBe('user');
             expect(body).toMatchObject({ temperature: 0.7, max_tokens: 4096 });
           } else {
             expect(body.inferenceConfig).toMatchObject({ temperature: 0.7, maxTokens: 256 });
