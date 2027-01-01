@@ -9,14 +9,14 @@ export function handleLevenshtein({
   outputString,
   inverse,
 }: AssertionParams): GradingResult {
-  invariant(
-    typeof renderedValue === 'string',
-    '"levenshtein" assertion type must have a string value',
-  );
-  const threshold = assertion.threshold ?? 5;
+  const { threshold = 5 } = assertion;
   invariant(
     Number.isFinite(threshold) && threshold >= 0,
     '"levenshtein" assertion threshold must be a finite, non-negative number',
+  );
+  invariant(
+    typeof renderedValue === 'string',
+    '"levenshtein" assertion type must have a string value',
   );
   const levDistance = distance(outputString, renderedValue);
   const pass = levDistance <= threshold !== inverse;
