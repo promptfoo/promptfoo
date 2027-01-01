@@ -54,14 +54,13 @@ prompts:
 
 providers:
   # OpenAI with structured outputs (response_format)
-  - openai:chat:gpt-4o-mini
+  - openai:chat:gpt-6-luna
 
   # Azure OpenAI with structured outputs (response_format)
-  - id: azure:chat:gpt-4o-2024-08-06
+  - id: azure:chat:YOUR_DEPLOYMENT_NAME
     config:
-      apiHost: 'YOUR_ORG.openai.azure.com'
-      apiVersion: '2024-08-01-preview'
-      deploymentName: 'YOUR_DEPLOYMENT_NAME'
+      modelName: gpt-6.1-terra
+      apiVersion: v1
 
   # Anthropic with structured outputs (output_format) - with steps
   - id: anthropic:messages:claude-sonnet-5
