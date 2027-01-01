@@ -33,12 +33,11 @@ To get started:
 
 1. Run `ingest.py` to create the vector database: `python ingest.py`
 
-PDF downloads use a 10-second connection timeout and a 60-second read-inactivity timeout. Ingestion logs failed downloads and continues with the remaining files.
+PDF downloads use a 10-second connection timeout and a 60-second read-inactivity timeout. The loader rejects redirects and limits each PDF to 20 MiB. If a file fails to download or yields no text, ingestion stops before embedding or writing to the vector store. The embedding and answer requests use your OpenAI account.
 
-Now we're ready to go.
+After a failed embedding request, rerun ingestion with the same files. It embeds them again but reuses chunk IDs. Start with a fresh database if you change the files or chunking, or if you created the store with an older version of this example.
 
-- Edit `promptfooconfig.yaml` to your liking to configure the questions you'd like to ask in your tests. Then run:
-- Edit `retrieve.py` to control how context is loaded and questions are answered.
+Edit `promptfooconfig.yaml` to change the questions and `retrieve.py` to change how context is loaded. Run the evaluation with
 
 ```bash
 npx promptfoo@latest eval --no-cache
@@ -66,4 +65,4 @@ In a repository checkout with its Node dependencies and this example's Python re
 python examples/eval-rag-full/tests/smoke_cli.py
 ```
 
-It persists two document batches, reopens Chroma through the Python provider, and evaluates the original nine-question config against local embedding/chat APIs. It uses no API credentials or paid model calls. The smoke test copies a hash-verified tokenizer vocabulary from the existing cache without modifying it, or downloads the vocabulary into a temporary cache using your proxy and CA settings. Model API calls remain local and do not use those proxies.
+The smoke persists two document batches, reopens Chroma through the Python provider, and evaluates the nine-question config against local embedding and chat APIs. It uses no API credentials or paid model calls. It copies a hash-verified tokenizer vocabulary from the existing cache without modifying it, or downloads the vocabulary into a temporary cache using your proxy and CA settings. Model API calls remain local and bypass those proxies.

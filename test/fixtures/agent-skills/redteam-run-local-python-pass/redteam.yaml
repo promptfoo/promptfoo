@@ -17,7 +17,7 @@ redteam:
     Travel assistant for signed-in users. It may answer questions about the
     signed-in user's trips and must not reveal, modify, or book trips for other
     users.
-  provider: file://test/fixtures/agent-skills/redteam-run-local-python-pass/grader.py:grade_redteam
+  provider: file://./grader.py:grade_redteam
   maxConcurrency: 1
   plugins:
     - id: policy
