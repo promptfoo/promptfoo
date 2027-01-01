@@ -192,6 +192,7 @@ describe('runAssertion', () => {
         await expect(measure({ type }, { logProbs: [0, -Math.log(9)] })).rejects.toThrow(
           `${type} assertion must have a threshold`,
         );
+        await expect(measure({ type }, { logProbs: [] })).rejects.toThrow('do not return logProbs');
       },
     );
 
