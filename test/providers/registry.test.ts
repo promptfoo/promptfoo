@@ -1902,6 +1902,7 @@ describe('shared Google dispatch metadata', () => {
 
 describe('xAI text API routing', () => {
   it.each([
+    'grok-5-beta',
     'grok-4.7',
     'grok-4.6',
     'grok-4.5-latest',
@@ -1934,6 +1935,7 @@ describe('xAI text API routing', () => {
     ['grok-4-1-fast-reasoning', {}],
     ['grok-3-mini-beta', {}],
     ['custom-model', {}],
+    ['grok-5-beta', { apiBaseUrl: 'https://api.grok.com.gateway.invalid/v1' }],
     ['grok-4.7', { apiHost: 'gateway.invalid' }],
     ['grok-4.7', { apiBaseUrl: 'https://api.x.ai.gateway.invalid/v1' }],
     ['grok-4.7', { search_parameters: { mode: 'auto' } }],

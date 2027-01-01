@@ -50,6 +50,69 @@ beforeEach(() => {
 });
 
 describe('xAI Responses requests', () => {
+  it.each(['shorthand', 'responses'])('uses Grok 5 Beta defaults via %s', async (route) => {
+    const model = 'grok-5-beta';
+    const client =
+      route === 'shorthand'
+        ? createXAITextProvider(model, { env: { XAI_API_KEY: 'scoped-key' } })
+        : provider(model);
+    serve(billed);
+    const result = await client.callApi('hello');
+    expect(result).toMatchObject({ output: 'answer', cost: 1.25 });
+    expect(request().url).toBe('https://api.grok.com/v1/responses');
+    expect(request().headers.get('authorization')).toBe('Bearer scoped-key');
+    const body = await request().json();
+    expect(body.model).toBe(model);
+    expect(body).not.toHaveProperty('reasoning');
+    expect(body).not.toHaveProperty('max_output_tokens');
+  });
+
+  it('translates Grok 5 Beta shorthand limits and resolves max effort from test variables', async () => {
+    const client = createXAITextProvider('grok-5-beta', {
+      config: { max_tokens: 8192, reasoning_effort: '{{ effort }}' },
+    });
+    await client.callApi('hello', context({}, {}, { effort: 'max' }));
+    expect(request().url).toBe('https://api.grok.com/v1/responses');
+    const body = await request().json();
+    expect(body).toMatchObject({
+      store: false,
+      reasoning: { effort: 'max' },
+      max_output_tokens: 8192,
+    });
+    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body).not.toHaveProperty('max_tokens');
+  });
+
+  it('uses the Grok 5 Beta endpoint and price for a provider model override', async () => {
+    serve(cachedInput);
+    const client = createXAITextProvider('grok-4.7', {
+      config: { passthrough: { model: 'grok-5-beta' }, reasoning: { effort: 'max' } },
+    });
+    const result = await client.callApi('hello');
+    expect(request().url).toBe('https://api.grok.com/v1/responses');
+    expect(await request().json()).toMatchObject({
+      model: 'grok-5-beta',
+      reasoning: { effort: 'max' },
+    });
+    expect(result.cost).toBeCloseTo(0.0000178, 10);
+  });
+
+  it('omits the inherited sample count when a Grok 5 Beta prompt requests one sample', async () => {
+    const client = createXAITextProvider('grok-5-beta', { config: { passthrough: { n: 2 } } });
+    await client.callApi('hello', context({ n: 1 }));
+    expect(request().url).toBe('https://api.grok.com/v1/responses');
+    expect(await request().json()).not.toHaveProperty('n');
+  });
+
+  it.each([{ n: 2 }, { passthrough: { n: 2 } }])(
+    'rejects multiple Grok 5 Beta samples before dispatch with %j',
+    async (config) => {
+      const result = await createXAITextProvider('grok-5-beta', { config }).callApi('hello');
+      expect(result.error).toContain('grok-5-beta');
+      expect(post).not.toHaveBeenCalled();
+    },
+  );
+
   it('sends the scoped key to the scoped URL before ambient and regional defaults', async () => {
     mockProcessEnv({ XAI_API_BASE_URL: 'https://process.example/v1' });
     const responses = createXAIResponsesProvider('xai:responses:grok-4.7', {
@@ -155,6 +218,13 @@ describe('xAI Responses requests', () => {
 
   it.each([
     [
+      'grok-5-beta',
+      { reasoning: { effort: 'max' }, passthrough: sampling },
+      {},
+      'grok-5-beta',
+      'max',
+    ],
+    [
       'grok-4.7',
       { reasoning: { effort: 'medium' }, passthrough: sampling },
       {},
@@ -179,6 +249,9 @@ describe('xAI Responses requests', () => {
   );
 
   it.each([
+    ['grok-5-beta', 'low'],
+    ['grok-5-beta', 'medium'],
+    ['grok-5-beta', 'high'],
     ['grok-4.3', 'none'],
     ['grok-4.20-multi-agent', 'xhigh'],
     ['grok-4.6', 'xhigh'],
@@ -188,6 +261,9 @@ describe('xAI Responses requests', () => {
   });
 
   it.each([
+    ['grok-5-beta', 'none'],
+    ['grok-5-beta', 'xhigh'],
+    ['grok-4.7', 'max'],
     ['grok-4.6', 'none'],
     ['grok-4.6', 'minimal'],
     ['grok-4.5', 'xhigh'],
@@ -274,6 +350,20 @@ describe('xAI Responses requests', () => {
 });
 
 describe('Responses accounting', () => {
+  it.each([
+    [255_999, 0.168999],
+    [256_000, 0.338],
+  ])('prices all Grok 5 Beta tokens at the rate for %i prompt tokens', async (input, cost) => {
+    serve({
+      input_tokens: input,
+      input_tokens_details: { cached_tokens: 100_000 },
+      output_tokens: 1000,
+      output_tokens_details: { reasoning_tokens: 500 },
+    });
+    const result = await provider('grok-5-beta').callApi('hello');
+    expect(result.cost).toBeCloseTo(cost, 10);
+  });
+
   it('retains encrypted reasoning and bills the US rate on output inclusive of reasoning', async () => {
     post.mockResolvedValue(
       Response.json({

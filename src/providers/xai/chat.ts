@@ -117,9 +117,12 @@ export function assertXAIServiceTier(serviceTier: unknown): void {
   }
 }
 
+const XAI_REASONING_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type XAIReasoningEffort = (typeof XAI_REASONING_EFFORTS)[number];
+
 type XAIConfig = Omit<OpenAiCompletionOptions, 'service_tier'> & {
   region?: string;
-  reasoning_effort?: 'none' | 'low' | 'medium' | 'high' | 'xhigh';
+  reasoning_effort?: XAIReasoningEffort;
   service_tier?: XAIServiceTier;
   search_parameters?: Record<string, any>;
   /** xAI Agent Tools - server-side tools for agentic workflows */
@@ -135,7 +138,25 @@ const GROK_43_AND_420_LONG_CONTEXT_COST = {
   cache_read: 0.4 / 1e6,
 };
 
+export const GROK_5_BETA = 'grok-5-beta';
+
 export const XAI_CHAT_MODELS: XAIModel[] = [
+  {
+    // Promotional beta rates: https://docs.grok.com/developers/grok-5-beta
+    id: GROK_5_BETA,
+    responses: true,
+    cost: {
+      input: 1 / 1e6,
+      output: 3 / 1e6,
+      cache_read: 0.1 / 1e6,
+      longContext: {
+        threshold: 256_000,
+        input: 2 / 1e6,
+        output: 6 / 1e6,
+        cache_read: 0.2 / 1e6,
+      },
+    },
+  },
   ...modelsWithCost(
     [
       // Grok 4.7 (500K context): https://docs.x.ai/developers/release-notes
@@ -393,13 +414,16 @@ const GROK_43_REDIRECTED_CHAT_MODELS = new Set(
 export const GROK_3_MINI_MODELS = modelSlugs('grok-3-mini-beta', 'grok-3-mini-fast-beta');
 const GROK_43_MODELS = modelSlugs('grok-4.3');
 
+// These models resolve request options across provider, prompt, and test scopes.
+export const GROK_47_AND_NEWER: ReadonlySet<string> = new Set([GROK_5_BETA, 'grok-4.7']);
+
 // Grok 4.5 and newer models cannot disable reasoning. Keep the original export name.
 export const GROK_45_MODELS: ReadonlySet<string> = new Set(
-  modelSlugs('grok-4.7', 'grok-4.6', 'grok-4.5'),
+  modelSlugs(...GROK_47_AND_NEWER, 'grok-4.6', 'grok-4.5'),
 );
 
 // Models that support reasoning_effort on the chat-completions-compatible API.
-// Grok 4.6 and 4.7 additionally support `xhigh`; Grok 4.3 accepts `none`.
+// Grok 5 Beta supports `max`, 4.6 and 4.7 support `xhigh`, and 4.3 accepts `none`.
 export const GROK_REASONING_EFFORT_MODELS = [
   ...GROK_45_MODELS,
   ...GROK_43_MODELS,
@@ -409,6 +433,10 @@ export const GROK_REASONING_EFFORT_MODELS = [
 export class XAIRequestConfigError extends Error {}
 
 export function omitUnsupportedXAISampling(model: string, body: Record<string, unknown>) {
+  if (model === GROK_5_BETA) {
+    // Single-sample requests need no n field, including one inherited from passthrough.
+    delete body.n;
+  }
   if (GROK_4_MODELS.includes(model)) {
     delete body.presence_penalty;
     delete body.frequency_penalty;
@@ -426,40 +454,42 @@ export function validateXAIReasoningEffort(
     return;
   }
 
-  const supportsXHigh = modelName === 'grok-4.7' || modelName === 'grok-4.6';
-  const allowed = supportsXHigh
-    ? ['low', 'medium', 'high', 'xhigh']
-    : supportsNone
-      ? ['none', 'low', 'medium', 'high']
-      : ['low', 'medium', 'high'];
+  const allowed = ['low', 'medium', 'high'];
+  if (modelName === GROK_5_BETA) {
+    allowed.push('max');
+  } else if (modelName === 'grok-4.7' || modelName === 'grok-4.6') {
+    allowed.push('xhigh');
+  } else if (supportsNone) {
+    allowed.unshift('none');
+  }
   if (typeof effort !== 'string' || !allowed.includes(effort)) {
-    const choices = supportsXHigh
-      ? '"low", "medium", "high", or "xhigh"'
-      : supportsNone
-        ? '"none", "low", "medium", or "high"'
-        : '"low", "medium", or "high"';
+    const choices = new Intl.ListFormat('en', { type: 'disjunction' }).format(
+      allowed.map((value) => `"${value}"`),
+    );
+    const defaultEffort = modelName === GROK_5_BETA ? 'medium' : 'high';
     const guidance = supportsNone
       ? `Use ${choices}, or omit ${parameter}.`
-      : `Use ${choices}, or omit ${parameter} to use the default "high".`;
+      : `Use ${choices}, or omit ${parameter} to use the default "${defaultEffort}".`;
     throw new XAIRequestConfigError(
       `xAI model ${modelName} does not support ${parameter} with the supplied value. ${guidance}`,
     );
   }
 }
 
-export function resolveGrok47ReasoningEffort(
+export function resolveXAIReasoningEffort(
   value: unknown,
   vars?: Record<string, unknown>,
-): string | undefined {
+): XAIReasoningEffort | undefined {
   if (value == null) {
     return undefined;
   }
-  value = resolveDirectTestVariable(value, vars);
-  if (typeof value === 'string' && ['none', 'low', 'medium', 'high', 'xhigh'].includes(value)) {
-    return value;
+  const resolved = resolveDirectTestVariable(value, vars);
+  const effort = XAI_REASONING_EFFORTS.find((candidate) => candidate === resolved);
+  if (effort) {
+    return effort;
   }
   throw new XAIRequestConfigError(
-    'xAI Grok 4.7 reasoning effort must be a supported value or a simple test variable',
+    'xAI reasoning effort must be a supported value or a simple test variable',
   );
 }
 
@@ -645,35 +675,50 @@ function hasXAICostOverrides(config?: XAICostConfig): boolean {
   );
 }
 
+export function getXAIDefaultApiUrl(
+  modelName: string,
+  config: { region?: string; passthrough?: object },
+) {
+  if (config.region) {
+    return `https://${config.region}.api.x.ai/v1`;
+  }
+  return getXAIRequestModel(modelName, config) === GROK_5_BETA
+    ? 'https://api.grok.com/v1'
+    : 'https://api.x.ai/v1';
+}
+
 /** Keep the existing xai:<model> destination when switching protocols. */
-export function getXAIChatApiUrl(config?: Pick<XAIConfig, 'apiHost' | 'apiBaseUrl' | 'region'>) {
-  if (config?.apiHost) {
+export function getXAIChatApiUrl(
+  modelName: string,
+  config: Pick<XAIConfig, 'apiHost' | 'apiBaseUrl' | 'region'> & { passthrough?: object },
+) {
+  if (config.apiHost) {
     return `https://${config.apiHost}/v1`;
   }
-  return (
-    config?.apiBaseUrl ??
-    (config?.region ? `https://${config.region}.api.x.ai/v1` : 'https://api.x.ai/v1')
-  );
+  return config.apiBaseUrl ?? getXAIDefaultApiUrl(modelName, config);
 }
 
 export function isNativeXAIEndpoint(baseUrl: string) {
   const url = URL.parse(baseUrl);
   return (
     url?.protocol === 'https:' &&
-    /^(?:[\w-]+\.)?api\.x\.ai$/.test(url.host) &&
+    (url.host === 'api.grok.com' || /^(?:[\w-]+\.)?api\.x\.ai$/.test(url.host)) &&
     /^\/v1\/?$/.test(url.pathname) &&
     !url.search &&
     !url.hash
   );
 }
 
-export function normalizeXAIConfig(options: ProviderOptions['config']): Record<string, unknown> {
+export function normalizeXAIConfig(
+  modelName: string,
+  options: ProviderOptions['config'],
+): Record<string, unknown> {
   const { config: nested, ...outer } = options ?? {};
   const config: Record<string, unknown> = { ...outer, ...nested };
   return {
     ...config,
     apiKeyEnvar: 'XAI_API_KEY',
-    apiBaseUrl: getXAIChatApiUrl(config),
+    apiBaseUrl: getXAIChatApiUrl(modelName, config),
   };
 }
 
@@ -689,11 +734,17 @@ export function getXAIRequestSettings<T extends { passthrough?: object }>(
 ) {
   const promptConfig = context?.prompt?.config;
   const config = { ...providerConfig, ...promptConfig };
-  return {
-    config,
-    model: getXAIRequestModel(modelName, config),
-    scopes: [context?.test?.options, promptConfig, providerConfig],
-  };
+  const model = getXAIRequestModel(modelName, config);
+  const scopes = [context?.test?.options, promptConfig, providerConfig];
+  if (model === GROK_5_BETA) {
+    const n = getXAIRequestOption('n', ...scopes);
+    if (n != null && n !== 1) {
+      throw new XAIRequestConfigError(
+        'grok-5-beta supports only one sample per request. Set n to 1 or omit it.',
+      );
+    }
+  }
+  return { config, model, scopes };
 }
 
 type XAIRequestSettings = ReturnType<typeof getXAIRequestSettings>;
@@ -730,14 +781,19 @@ export function getXAIReasoningOption({ model, scopes }: XAIRequestSettings) {
 
 function usesXAIChatLimitAliases(model: string, config: { passthrough?: object }): boolean {
   return (
-    model === 'grok-4.7' ||
+    GROK_47_AND_NEWER.has(model) ||
     GROK_BUILD_CHAT_MODELS.has(model) ||
     (getXAIRequestModel('', config) === model && GROK_REASONING_MODELS.includes(model))
   );
 }
 
 type XAIRequestOption =
-  'reasoning' | 'reasoning_effort' | 'max_completion_tokens' | 'max_tokens' | 'max_output_tokens';
+  | 'reasoning'
+  | 'reasoning_effort'
+  | 'max_completion_tokens'
+  | 'max_tokens'
+  | 'max_output_tokens'
+  | 'n';
 
 export function getXAIRequestOption(
   key: XAIRequestOption | readonly XAIRequestOption[],
@@ -782,7 +838,7 @@ export function getXAIRequestOption(
         source.max_tokens !== source.max_completion_tokens
       ) {
         throw new XAIRequestConfigError(
-          'xAI Grok 4.7 received conflicting max_tokens and max_completion_tokens; use one spelling',
+          'xAI received conflicting max_tokens and max_completion_tokens; use one spelling',
         );
       }
       const value = source[name];
@@ -820,14 +876,13 @@ class XAIProvider extends OpenAiChatCompletionProvider {
     const supportsEffort = GROK_REASONING_EFFORT_MODELS.includes(model);
     const scopedEffort =
       supportsEffort &&
-      (model === 'grok-4.7' ||
+      (GROK_47_AND_NEWER.has(model) ||
         typeof config.passthrough?.model === 'string' ||
         getXAIRequestOption('reasoning', ...scopes) !== undefined);
     const configuredEffort = scopedEffort ? getXAIReasoningOption(settings)?.effort : undefined;
-    const effort =
-      model === 'grok-4.7'
-        ? resolveGrok47ReasoningEffort(configuredEffort, context?.vars)
-        : renderVarsInObject(configuredEffort, context?.vars);
+    const effort = GROK_47_AND_NEWER.has(model)
+      ? resolveXAIReasoningEffort(configuredEffort, context?.vars)
+      : renderVarsInObject(configuredEffort, context?.vars);
 
     const result = await super.getOpenAiBody(prompt, context, callApiOptions);
     const { body } = result;
@@ -884,7 +939,7 @@ class XAIProvider extends OpenAiChatCompletionProvider {
   ) {
     super(modelName, {
       ...providerOptions,
-      config: normalizeXAIConfig(providerOptions.config),
+      config: normalizeXAIConfig(modelName, providerOptions.config),
     });
   }
 

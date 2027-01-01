@@ -32,7 +32,7 @@ promptfoo view
 
 This example includes configurations to test different Grok capabilities:
 
-- **Text Generation** (`promptfooconfig.yaml`) - Grok 4.3 and Grok 4.20, with optional Grok 4.7 Chat and Responses, Grok 4.6, and Grok 4.5
+- **Text Generation** (`promptfooconfig.yaml`) - Grok 4.3 and Grok 4.20, with optional Grok 5 Beta, Grok 4.7 Chat and Responses, Grok 4.6, and Grok 4.5
 - **Image Generation** (`promptfooconfig.images.yaml`) - Artistic image creation using Grok's image models
 - **Search Tools** (`promptfooconfig.search.yaml`) - Real-time web and X search using the Responses API
 - **Agent Tools (Responses API)** (`promptfooconfig.responses.yaml`) - Autonomous web and X search using Agent Tools
@@ -61,9 +61,13 @@ promptfoo eval -c promptfooconfig.promptfoo-search.yaml
 
 ## Featured Models
 
+### Grok 5 Beta
+
+If your team has [Grok 5 Beta access](https://docs.grok.com/developers/grok-5-beta), uncomment the `xai:grok-5-beta` block in `promptfooconfig.yaml`. It uses the global Responses API with your `XAI_API_KEY`. Set `reasoning.effort` to `low`, `medium` (default), `high`, or `max`.
+
 ### Grok 4.7
 
-xAI's current flagship supports text and image input with a 500K context window:
+Grok 4.7 supports text and image input with a 500K context window:
 
 - `xai:grok-4.7` uses Responses. Set `reasoning.effort` to `low`, `medium`, `high` (default), or `xhigh`.
 - `xai:chat:grok-4.7` uses Chat Completions. Set `reasoning_effort` to the same values.

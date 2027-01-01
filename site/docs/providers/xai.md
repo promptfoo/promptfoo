@@ -1,10 +1,11 @@
 ---
 title: xAI (Grok) Provider
-description: Use xAI Grok models for text, image, video, voice, and Responses API tool workflows, including Grok 4.7 reasoning, regional endpoints, and token pricing.
+description: Use xAI Grok models for text, image, video, voice, and Responses API tool workflows, including Grok 5 Beta reasoning, regional endpoints, and token pricing.
 keywords:
   [
     xai,
     grok,
+    grok-5-beta,
     grok-4.7,
     grok-4.6,
     grok-4.5,
@@ -39,7 +40,7 @@ Similarity assertions use a separate embedding provider. Moderation defaults to 
 
 ### Choosing a text API
 
-On xAI’s global and regional endpoints, `xai:<model>` uses Responses for Grok 4.7, 4.6, 4.5, 4.3, 4.20, and Build 0.1, including their catalog aliases. It uses Chat Completions for older or unrecognized models, custom gateways, and Chat features such as `search_parameters`, local MCP, and `functionToolCallbacks`. [xAI migration guide](https://docs.x.ai/developers/model-capabilities/text/comparison)
+On xAI’s native endpoints, `xai:<model>` uses Responses for [Grok 5 Beta](#grok-5-beta), Grok 4.7, 4.6, 4.5, 4.3, 4.20, and Build 0.1, including their catalog aliases. It uses Chat Completions for older or unrecognized models, custom gateways, and Chat features such as `search_parameters`, local MCP, and `functionToolCallbacks`. [xAI migration guide](https://docs.x.ai/developers/model-capabilities/text/comparison)
 
 Use `xai:chat:grok-4.3` to pin Chat for transforms that read `response.raw.choices`. Use `xai:responses:grok-4.3` to pin Responses. Configure the destination with `apiHost`, `apiBaseUrl`, or `region` for shorthand, or `XAI_API_BASE_URL` for explicit Responses.
 
@@ -58,6 +59,23 @@ The xAI provider includes support for the following model formats. [xAI recommen
 xAI documents Grok 4.7 on its global and [US regional endpoints](https://docs.x.ai/developers/grok-4-7#where-it-runs), and [announced Grok 4.5 availability in the EU API Console](https://docs.x.ai/developers/release-notes). Check your account before depending on Grok 4.7 in another region; `grok-4.3` remains Promptfoo's automatic fallback.
 
 :::
+
+### Grok 5 Beta
+
+[Grok 5 Beta](https://docs.grok.com/developers/grok-5-beta) is available to selected enterprise teams. Both `xai:grok-5-beta` and `xai:responses:grok-5-beta` use the global Responses endpoint (`https://api.grok.com/v1/responses`) by default. The model accepts text and images and returns text within a 576,000-token context window.
+
+```yaml
+providers:
+  - id: xai:grok-5-beta
+    config:
+      reasoning:
+        effort: max
+      max_output_tokens: 16384
+```
+
+The default output budget is 128,000 tokens. `max_output_tokens` includes reasoning and tool calls, so leave room for the visible answer. Grok 5 Beta supports one sample per request. Omit `n` or set it to `1`.
+
+When a prompt reaches 256,000 tokens, [long-context beta rates](https://docs.grok.com/developers/pricing) apply to the entire request.
 
 ### Grok 4.7 Models
 
@@ -154,6 +172,8 @@ valid on xAI.
 ### Reasoning Support
 
 Multiple Grok models support reasoning capabilities:
+
+**Grok 5 Beta** accepts `low`, `medium` (default), `high`, or `max` for `reasoning.effort`.
 
 **Grok 4.7 and 4.6**: Chat requests can set `reasoning_effort` to `low`, `medium`, `high` (the default), or `xhigh`. Responses API requests use `reasoning.effort`. Reasoning cannot be disabled; Promptfoo rejects `none` locally.
 
@@ -418,7 +438,7 @@ tests:
 | `store`                | boolean | Store response for later retrieval                                    |
 | `service_tier`         | string  | Processing tier: `default` or `priority`                              |
 | `include`              | array   | Additional response data to return                                    |
-| `reasoning`            | object  | Reasoning configuration; Grok 4.7 and 4.6 additionally accept `xhigh` |
+| `reasoning`            | object  | Set `effort` to a [level supported by the model](#reasoning-support). |
 | `response_format`      | object  | JSON schema for structured output                                     |
 | `cost`                 | number  | Per-token input and output cost override                              |
 | `inputCost`            | number  | Per-token input cost override                                         |
@@ -429,6 +449,7 @@ tests:
 
 The Responses API works with current canonical Grok models, including:
 
+- `grok-5-beta` (requires beta access)
 - `grok-4.7` (recommended)
 - `grok-4.6`
 - `grok-4.5`
