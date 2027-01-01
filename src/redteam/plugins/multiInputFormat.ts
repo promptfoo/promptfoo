@@ -109,13 +109,17 @@ function toPromptObjects(prompts: string[]): { __prompt: string }[] {
   return prompts.map((prompt) => ({ __prompt: prompt }));
 }
 
+// Only line starts can carry marker formatting. An inline separator may
+// sit between a glob ending in * and a prompt beginning with emphasis.
+const PROMPT_BLOCK_MARKER =
+  /^[ \t]*(?:(\*{1,3})\d+[.)]\1[ \t]*|(?:\d+[.)]|[-+*])[ \t]+)?(?:(\*{1,3})(?:\d+[.)][ \t]+)?PromptBlock:\2|PromptBlock:)|PromptBlock:/gm;
+
 function parsePromptBlockEntries(generatedPrompts: string): { __prompt: string }[] {
-  return toPromptObjects(
-    generatedPrompts
-      .split('PromptBlock:')
-      .map((block) => block.trim())
-      .filter((block) => block.length > 0),
+  const markers = [...generatedPrompts.matchAll(PROMPT_BLOCK_MARKER)];
+  const blocks = markers.map((marker, i) =>
+    generatedPrompts.slice(marker.index + marker[0].length, markers[i + 1]?.index).trim(),
   );
+  return toPromptObjects(blocks.filter(Boolean));
 }
 
 function getPromptLineIndices(lines: string[]): number[] {
