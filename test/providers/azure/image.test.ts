@@ -125,6 +125,24 @@ describe('Azure MAI images', () => {
     expect(http).toHaveBeenCalledTimes(2);
   });
 
+  it.each([200, 403])('retains a completed HTTP %i diagnostic on late abort', async (status) => {
+    const controller = new AbortController();
+    const response = Response.json(
+      { error: { code: 'refused', message: 'image policy' } },
+      { status },
+    );
+    const read = response.text.bind(response);
+    response.text = async () => {
+      const text = await read();
+      controller.abort();
+      return text;
+    };
+    http.mockResolvedValueOnce(response);
+    const result = await provider().callApi('cube', undefined, { abortSignal: controller.signal });
+    expect(result.error).toBe('API response error: refused image policy');
+    expect(http).toHaveBeenCalledOnce();
+  });
+
   it('prices legacy top-level usage', async () => {
     http.mockResolvedValueOnce(Response.json({ ...image, num_output_tokens: 512 }));
     const result = await provider({ model: 'MAI-Image-2.5' }).callApi('cube');

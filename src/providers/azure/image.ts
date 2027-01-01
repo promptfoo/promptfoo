@@ -238,7 +238,6 @@ export class AzureImageProvider extends AzureGenericProvider {
       };
     }
 
-    throwIfAborted(signal);
     try {
       if (data?.error) {
         // Don't persist an error response in the cache.
@@ -258,6 +257,7 @@ export class AzureImageProvider extends AzureGenericProvider {
         return { error: `No image data found in response: ${summarizeImageResponse(data)}` };
       }
 
+      throwIfAborted(signal);
       const dataUrl = `data:image/png;base64,${b64}`;
       const images: ImageOutput[] = [{ data: dataUrl, mimeType: 'image/png' }];
 
@@ -310,6 +310,7 @@ export class AzureImageProvider extends AzureGenericProvider {
         },
       };
     } catch (err) {
+      rethrowCallerAbort(err, signal);
       return {
         error: `API response error: ${String(err)}: ${summarizeImageResponse(data)}`,
       };
