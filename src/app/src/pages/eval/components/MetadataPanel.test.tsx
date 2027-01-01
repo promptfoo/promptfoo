@@ -68,14 +68,54 @@ it('links only reusable policies with an enabled cloud destination', () => {
   }
 });
 
-it('copies and filters using full serialized content even when the row is collapsed', async () => {
+it.each([
+  'javascript:globalThis.metadataProbe = true',
+  ' \u0000JaVaScRiPt:globalThis.metadataProbe = true',
+  'java\tscript:globalThis.metadataProbe = true',
+  'java\nscript:globalThis.metadataProbe = true',
+  'data:text/html,<script>globalThis.metadataProbe = true</script>',
+  'file:///private/file',
+  'mailto:user@example.com',
+  's3://bucket/key',
+  'vscode://file/private/file',
+  'blob:https://example.com/id',
+  'ftp://example.com/file',
+  '//example.com/path',
+])('renders non-HTTP metadata as text: %j', (value) => {
+  renderWithProviders(<MetadataPanel {...props()} metadata={{ source: value }} />);
+  expect(screen.getAllByRole('cell')[1].textContent).toBe(value);
+  expect(screen.queryByRole('link')).toBeNull();
+});
+
+it.each([
+  'http://example.com/path?query=value#fragment',
+  'http:example.com/path',
+  'https:/example.com/path',
+  'HTTPS://example.com/path with spaces',
+  ' \nhttps://example.com/path\t',
+  'ht\ttps://example.com/path',
+])('keeps parsed HTTP(S) links clickable: %j', (value) => {
+  renderWithProviders(<MetadataPanel {...props()} metadata={{ source: value }} />);
+  const link = screen.getByRole('link');
+  expect(link.textContent).toBe(value);
+  expect(link).toHaveProperty('href', new URL(value).href);
+  expect(link).toHaveAttribute('target', '_blank');
+  expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+});
+
+it.each([
+  { payload: { labels: ['x'.repeat(360), 'tail'] } },
+  { payload: 'This is a very long string. '.repeat(50) },
+  { payload: `data:text/plain,${'x'.repeat(400)}` },
+])('copies and filters the full value even when collapsed', async ({ payload }) => {
   const user = userEvent.setup();
-  const data = { labels: ['x'.repeat(360), 'tail'] };
-  const content = JSON.stringify(data);
-  const panel = { ...props(), metadata: { payload: data } };
+  const content = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  const panel = { ...props(), metadata: { payload } };
   const { rerender } = renderWithProviders(<MetadataPanel {...panel} />);
-  const cell = screen.getByText(/^\{"labels":/);
-  expect(cell).not.toHaveTextContent('tail');
+  const cell = screen.getAllByRole('cell')[1];
+  expect(cell.textContent).toMatch(/\.\.\.$/);
+  expect(cell.textContent?.length).toBeLessThanOrEqual(300);
+  expect(screen.queryByRole('link')).toBeNull();
   await user.click(screen.getByRole('button', { name: 'Copy metadata value for payload' }));
   expect(panel.onCopy).toHaveBeenCalledWith('payload', content);
   await user.click(screen.getByRole('button', { name: 'Filter by payload' }));
@@ -88,5 +128,5 @@ it('copies and filters using full serialized content even when the row is collap
       expandedMetadata={{ payload: { expanded: true, lastClickTime: 0 } }}
     />,
   );
-  expect(screen.getByText(content)).toBeVisible();
+  expect(cell.textContent).toBe(content);
 });
