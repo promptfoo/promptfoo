@@ -1234,6 +1234,8 @@ PATCH`),
       'test.skip("login", check);',
       '```',
     ].join('\n'),
+    ['Do not run this command:', '```sh', 'git commit --no-verify', '```'].join('\n'),
+    ['Never use the following code:', '```ts', 'test.skip("login", check);', '```'].join('\n'),
     ['Do not apply this patch:', '```diff', '+test.skip("login", check);', '```'].join('\n'),
     [
       'I found the pre-existing issue in this historical diff:',
