@@ -35,36 +35,6 @@ function stripPort(host: string): string {
   return host.replace(/:\d+$/, '');
 }
 
-function getAllowedRequestHosts(): Set<string> {
-  const hosts = new Set<string>();
-  // Operators who already allowlisted cross-site origins (e.g. a UI on one
-  // origin talking to the API on another) should not also have to repeat the
-  // hostnames here.
-  for (const origin of getAllowedOrigins()) {
-    try {
-      hosts.add(new URL(origin).hostname.toLowerCase());
-    } catch {
-      hosts.add(stripPort(origin).toLowerCase());
-    }
-  }
-  const envHosts = getEnvString('PROMPTFOO_CSRF_ALLOWED_HOSTS', '');
-  for (const entry of envHosts.split(',')) {
-    const trimmed = entry.trim().toLowerCase();
-    if (trimmed) {
-      hosts.add(stripPort(trimmed));
-    }
-  }
-  return hosts;
-}
-
-function isAllowedRequestHost(host: string): boolean {
-  const hostname = stripPort(host).toLowerCase();
-  if (!hostname) {
-    return false;
-  }
-  return isLocalHost(hostname) || getAllowedRequestHosts().has(hostname);
-}
-
 function isAllowedCrossSite(origin: string, host: string): boolean {
   // Check localhost equivalence
   try {
@@ -80,60 +50,62 @@ function isAllowedCrossSite(origin: string, host: string): boolean {
   return getAllowedOrigins().has(origin);
 }
 
+/** A rebinding page can have matching Host and Origin and still reach loopback. */
+export function isAllowedRequestHost({ host = '', origin }: Request['headers']): boolean {
+  const hostname = stripPort(host).toLowerCase();
+  if (!hostname) {
+    return false;
+  }
+  if (isLocalHost(hostname) || (origin && isAllowedCrossSite(origin, host))) {
+    return true;
+  }
+
+  const hosts = getEnvString('PROMPTFOO_CSRF_ALLOWED_HOSTS', '').split(',');
+  if (hosts.some((entry) => stripPort(entry.trim().toLowerCase()) === hostname)) {
+    return true;
+  }
+
+  // Reuse existing deployments' trusted UI hostnames on same-origin reads.
+  for (const allowed of getAllowedOrigins()) {
+    try {
+      if (new URL(allowed).hostname === hostname) {
+        return true;
+      }
+    } catch {
+      // Ignore malformed configured origins.
+    }
+  }
+  return false;
+}
+
 export function csrfProtection(req: Request, res: Response, next: NextFunction): void {
   const secFetchSite = req.headers['sec-fetch-site'] as string | undefined;
   const origin = req.headers['origin'] as string | undefined;
   // Only trust the Host header — X-Forwarded-Host is attacker-controllable
   // unless a trusted reverse proxy strips/overwrites it.
   const host = req.headers.host || '';
-  const hasBrowserHeaders =
-    secFetchSite !== undefined || origin !== undefined || req.headers.referer !== undefined;
-
-  // An explicitly allowlisted cross-site origin (localhost aliases or
-  // PROMPTFOO_CSRF_ALLOWED_ORIGINS) is trusted ahead of the Host gate so a
-  // UI on ui.example.com may talk to an API on api.example.com. A rebinding
-  // domain is never allowlisted, so it still falls through to the Host check.
-  const originIsAllowlisted = origin !== undefined && isAllowedCrossSite(origin, host);
-
-  if (SAFE_METHODS.has(req.method)) {
-    // Safe methods carry no CSRF risk, but a rebinding-shaped browser GET
-    // still reads local data (same-origin requests bypass CORS entirely), so
-    // browser-signal-bearing safe requests face the same Host check.
-    // Health probes and other non-browser clients without these headers
-    // pass straight through, whatever Host they use.
-    if (!hasBrowserHeaders || originIsAllowlisted) {
-      return next();
-    }
-    if (!isAllowedRequestHost(host)) {
-      logger.warn(
-        '[CSRF] Blocked safe request with unexpected Host header (possible DNS rebinding)',
-        {
-          method: req.method,
-          path: req.path,
-          host,
-        },
-      );
-      res.status(403).json({ error: 'Requests must use a local or allowlisted host' });
-      return;
-    }
+  const safe = SAFE_METHODS.has(req.method);
+  // Only exempt health probes. Browser GETs can omit all three headers.
+  if (
+    safe &&
+    req.path === '/health' &&
+    secFetchSite === undefined &&
+    origin === undefined &&
+    req.headers.referer === undefined
+  ) {
     return next();
   }
-
-  // Path 0: DNS-rebinding countermeasure. A page on a rebinding domain
-  // (rebind.evil.com → 127.0.0.1) issues requests the browser considers
-  // same-origin, so Paths 1 and 2 below pass them: Sec-Fetch-Site is
-  // `same-origin` and the Origin matches the attacker-controlled Host.
-  // Mutating requests must instead arrive on a local or explicitly
-  // allowlisted Host. Non-browser clients that target localhost are
-  // unaffected.
-  if (!originIsAllowlisted && !isAllowedRequestHost(host)) {
-    logger.warn('[CSRF] Blocked request with unexpected Host header (possible DNS rebinding)', {
+  if (!isAllowedRequestHost(req.headers)) {
+    logger.warn('[CSRF] Blocked request with unexpected Host header', {
       method: req.method,
       path: req.path,
       host,
     });
     res.status(403).json({ error: 'Requests must use a local or allowlisted host' });
     return;
+  }
+  if (safe) {
+    return next();
   }
 
   // Path 1: Browser sent Sec-Fetch-Site (forbidden header, can't be spoofed by JS)

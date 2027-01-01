@@ -7,6 +7,7 @@ const api = setupTestServer(createApp);
 const crossSite = { 'Sec-Fetch-Site': 'cross-site' };
 const foreign = { Origin: 'https://foreign.example' };
 const host = 'viewer.example:15500';
+const hostError = { error: 'Requests must use a local or allowlisted host' };
 
 it.each(['get', 'head', 'options'] as const)(
   'allows cross-site %s health checks',
@@ -79,7 +80,7 @@ it.each(remoteClients)(
       .set('Host', targetHost)
       .set(headers)
       .send({})
-      .expect(403);
+      .expect(403, hostError);
   },
 );
 
@@ -113,10 +114,41 @@ it('allows remote health probes but requires an allowed host on browser reads', 
     mockProcessEnv({ PROMPTFOO_CSRF_ALLOWED_HOSTS: '', PROMPTFOO_CSRF_ALLOWED_ORIGINS: '' }),
   );
   await api.get('/health').set('Host', host).expect(200);
-  await api.get('/health').set('Host', host).set('Sec-Fetch-Site', 'same-origin').expect(403);
+  await api.head('/health').set('Host', host).expect(200);
+  await api.get('/api/openapi.json').set('Host', host).expect(403, hostError);
+  await api
+    .get('/health')
+    .set('Host', host)
+    .set('Referer', 'http://' + host)
+    .expect(403, hostError);
+  await api
+    .get('/health')
+    .set('Host', host)
+    .set('Sec-Fetch-Site', 'same-origin')
+    .expect(403, hostError);
 });
 
 it('recognizes the host of an explicitly configured origin', async () => {
   onTestFinished(mockProcessEnv({ PROMPTFOO_CSRF_ALLOWED_ORIGINS: 'https://viewer.example' }));
   await api.post('/api/dataset/generate').set('Host', host).send({}).expect(400);
+});
+
+it('uses the actual Host for SDK reads and honors an explicitly trusted cross-host UI', async () => {
+  onTestFinished(
+    mockProcessEnv({
+      PROMPTFOO_CSRF_ALLOWED_HOSTS: 'viewer.example',
+      PROMPTFOO_CSRF_ALLOWED_ORIGINS: 'https://ui.example',
+    }),
+  );
+  await api.get('/api/openapi.json').set('Host', host).expect(200);
+  await api
+    .get('/api/openapi.json')
+    .set('Host', 'other.example')
+    .set('X-Forwarded-Host', host)
+    .expect(403, hostError);
+  await api
+    .get('/api/openapi.json')
+    .set('Host', 'other.example')
+    .set('Origin', 'https://ui.example')
+    .expect(200);
 });

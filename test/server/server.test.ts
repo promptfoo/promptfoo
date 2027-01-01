@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { sql } from 'drizzle-orm';
 import { Server as SocketServer } from 'socket.io';
 import { io } from 'socket.io-client';
+import request from 'supertest';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import * as database from '../../src/database';
 import * as signals from '../../src/database/signal';
@@ -90,10 +91,13 @@ function expectStopped() {
   }
 }
 const poll = { timeout: 3000, interval: 20 };
-async function serve() {
+async function start() {
   const done = startServer(0, BrowserBehavior.SKIP);
   await vi.waitFor(() => expect(servers[0]?.listening).toBe(true), poll);
-  const server = servers[0];
+  return { server: servers[0], done };
+}
+async function serve() {
+  const { server, done } = await start();
   const port = (server.address() as AddressInfo).port;
   const url = 'http://127.0.0.1:' + port;
   const updates: unknown[] = [];
@@ -117,6 +121,17 @@ function write(signal: signals.DatabaseSignal) {
 function closed() {
   return once(watchers[0], 'close');
 }
+
+it('refuses a Socket.IO handshake on an unexpected host', async () => {
+  const { server, done } = await start();
+  await request(server)
+    .get('/socket.io/?transport=polling&EIO=4')
+    .set('Host', 'viewer.example')
+    .set('Origin', 'http://viewer.example')
+    .expect(403);
+  stop();
+  await done;
+});
 
 it('publishes deleted IDs, surviving scoped evals including legacy rows, and finally the latest eval', async () => {
   const legacy = await EvalFactory.createOldResult();
