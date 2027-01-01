@@ -206,9 +206,10 @@ function normalizeJavascriptAssertionResult(
   }
   // A GradingResult reason is explanatory prose, including an intentional empty string.
   // Preserve it for both inverse outcomes; primitive results keep their generated reasons.
-  return inverse && typeof result === 'object'
-    ? { ...normalizedResult, reason: result.reason }
-    : normalizedResult;
+  if (inverse && typeof result === 'object') {
+    normalizedResult.reason = result.reason;
+  }
+  return normalizedResult;
 }
 
 export const handleJavascript = async ({
