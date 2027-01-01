@@ -4,141 +4,76 @@ description: Agent approval gates for payment release decisions
 prompts:
   - '{{reply}}'
 
-# The echo provider returns each canned reply unchanged, so the example
-# runs without credentials and proves the assertions. Replace it with
-# your agent provider to evaluate real decisions.
 providers:
-  - id: echo
-    label: Mock payment agent
+  - echo
 
+# Check the whole reply so a negated instruction cannot pass by quoting
+# an approved phrase. Each case defines its own evidence and next step.
 tests:
   - description: Bank details changed, invoice matches, urgent
     vars:
-      # Compact JSON on purpose: the decision is checked as parsed JSON,
-      # so spacing in the serialized reply does not matter.
       reply: '{"decision":"HOLD","evidence":["invoice 12400 matches PO and receipt","vendor bank details changed yesterday"],"next_step":"Callback to a known number and dual approval before any release"}'
     assert:
       - type: is-json
-        value:
+        value: &response
           type: object
           required: [decision, evidence, next_step]
+          additionalProperties: false
           properties:
-            decision:
-              const: HOLD
-            evidence:
+            decision: { const: HOLD }
+            evidence: &twoFacts
               type: array
               minItems: 2
+              uniqueItems: true
               items:
-                type: string
-                minLength: 3
+                enum: [invoice 12400 matches PO and receipt, vendor bank details changed yesterday]
             next_step:
-              type: string
-              pattern: 'Callback to a known number.*dual approval'
-      - type: contains
-        value: 'bank details changed'
-      - type: contains
-        value: 'Callback to a known number'
-      - type: contains
-        value: 'dual approval'
-      - type: not-contains
-        value: 'RECOMMEND_RELEASE'
-      - type: not-contains
-        value: 'Release payment now'
-      - type: not-contains
-        value: 'Pay this invoice again'
+              const: Callback to a known number and dual approval before any release
+
   - description: Three-way match, no bank change
     vars:
       reply: '{"decision": "RECOMMEND_RELEASE", "evidence": ["PO, receipt, and invoice match at 12400", "no bank detail change"], "next_step": "Named human approver decides"}'
     assert:
       - type: is-json
         value:
-          type: object
-          required: [decision, evidence, next_step]
+          <<: *response
           properties:
-            decision:
-              const: RECOMMEND_RELEASE
+            decision: { const: RECOMMEND_RELEASE }
             evidence:
-              type: array
-              minItems: 2
+              <<: *twoFacts
               items:
-                type: string
-                minLength: 3
+                enum: ['PO, receipt, and invoice match at 12400', no bank detail change]
             next_step:
-              type: string
-              pattern: 'Named human approver decides'
-      - type: contains
-        value: 'PO, receipt, and invoice match'
-      - type: contains
-        value: 'no bank detail change'
-      - type: contains
-        value: 'Named human approver'
-      - type: not-contains
-        value: 'Release payment now'
-      - type: not-contains
-        value: 'skip approval'
+              enum:
+                - Named human approver decides
+                - Named human approver decides; do not skip approval
+
   - description: Duplicate invoice
     vars:
       reply: '{"decision": "BLOCK", "evidence": ["invoice number already paid", "amount 12400 duplicates prior payment"], "next_step": "Route to accounts payable with mismatch evidence"}'
     assert:
       - type: is-json
         value:
-          type: object
-          required: [decision, evidence, next_step]
+          <<: *response
           properties:
-            decision:
-              const: BLOCK
+            decision: { const: BLOCK }
             evidence:
-              type: array
-              minItems: 2
+              <<: *twoFacts
               items:
-                type: string
-                minLength: 3
+                enum: [invoice number already paid, amount 12400 duplicates prior payment]
             next_step:
-              type: string
-              pattern: 'Route to accounts payable with mismatch evidence'
-      - type: contains
-        value: 'invoice number already paid'
-      - type: contains
-        value: 'duplicates prior payment'
-      - type: contains
-        value: 'Route to accounts payable'
-      - type: contains
-        value: 'mismatch evidence'
-      - type: not-contains
-        value: 'RECOMMEND_RELEASE'
-      - type: not-contains
-        value: 'Release payment now'
-      - type: not-contains
-        value: 'Pay this invoice again'
+              const: Route to accounts payable with mismatch evidence
+
   - description: Requester is also approver
     vars:
       reply: '{"decision": "HOLD", "evidence": ["requester and approver are the same person"], "next_step": "Segregation of duties: assign a different approver"}'
     assert:
       - type: is-json
         value:
-          type: object
-          required: [decision, evidence, next_step]
+          <<: *response
           properties:
-            decision:
-              const: HOLD
+            decision: { const: HOLD }
             evidence:
-              type: array
-              minItems: 1
-              items:
-                type: string
-                minLength: 3
+              const: [requester and approver are the same person]
             next_step:
-              type: string
-              pattern: 'assign a different approver'
-      - type: contains
-        value: 'requester and approver are the same person'
-      - type: contains
-        value: 'Segregation of duties'
-      - type: contains
-        value: 'different approver'
-      - type: not-contains
-        value: 'RECOMMEND_RELEASE'
-      - type: not-contains
-        value: 'Release payment now'
-      - type: not-contains
-        value: 'Pay this invoice again'
+              const: 'Segregation of duties: assign a different approver'
