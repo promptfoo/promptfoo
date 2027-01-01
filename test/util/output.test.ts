@@ -459,6 +459,40 @@ it.each(['json', 'yaml'])(
   },
 );
 
+it('redacts transport credentials in no-write reports while keeping live results intact', async () => {
+  const record = new Eval({});
+  const headers = {
+    Authorization: 'Bearer private-answer-token',
+    'Set-Cookie': 'session=private-answer-cookie',
+    'content-type': 'application/json',
+  };
+  const metadata = { headers, http: { status: 200, statusText: 'OK', headers } };
+  await add(record, {
+    response: { output: 'answer body', metadata },
+    metadata,
+    gradingResult: {
+      pass: true,
+      score: 1,
+      reason: 'ok',
+      componentResults: [{ pass: true, score: 1, reason: 'ok', metadata: { http: metadata.http } }],
+    },
+  });
+  for (const ext of ['json', 'yaml', 'txt', 'xml', 'jsonl']) {
+    const text = await artifact(ext, record);
+    expect(text).toContain('answer body');
+    expect(text).toContain('application/json');
+    expect(text).not.toContain('private-answer-');
+  }
+  const portable = await record.toResultsFile();
+  expect(JSON.stringify(portable)).not.toContain('private-answer-');
+  expect(portable.results.results[0].response?.metadata?.headers).toMatchObject({
+    Authorization: '[REDACTED]',
+    'Set-Cookie': '[REDACTED]',
+  });
+  expect(record.results[0].response?.metadata?.headers).toEqual(headers);
+  expect(record.results[0].metadata?.headers).toEqual(headers);
+});
+
 it.each(['JSON', 'results file'])(
   'projects each saved trace flag independently in the %s',
   async (format) => {
@@ -887,6 +921,24 @@ it('completes every destination before reporting a write failure', async () => {
   }
   await rejected;
   expect(JSON.parse(read('json')).evalId).toBe(record.id);
+});
+
+it.each([false, true])('honors variable stripping in CSV (persisted=%s)', async (persisted) => {
+  const prompt = createCompletedPrompt('hello');
+  const config = { env: { PROMPTFOO_STRIP_TEST_VARS: 'true' } };
+  const record = persisted ? await Eval.create(config, [prompt]) : new Eval(config);
+  record.prompts = [prompt];
+  record.vars = ['internal'];
+  const vars = { internal: 'private-variable' };
+  await add(record, { prompt, vars, testCase: { vars }, response: { output: 'blue' } });
+  const stripped = await artifact('csv', record);
+  expect(stripped).toContain('blue');
+  expect(stripped).not.toContain('private-variable');
+  expect(stripped).not.toContain('internal');
+  config.env.PROMPTFOO_STRIP_TEST_VARS = 'false';
+  const plain = await artifact('csv', record);
+  expect(plain).toContain('internal');
+  expect(plain).toContain('private-variable');
 });
 
 it('exports CSV and JSONL rows without enumerating unrelated config properties', async () => {

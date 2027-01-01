@@ -39,8 +39,7 @@ interface CliState {
    *
    * Retry mode is a specialized form of resume mode with these differences:
    * - `resume` mode skips all completed (testIdx, promptIdx) pairs
-   * - `retryMode` additionally excludes ERROR results from "completed" pairs,
-   *   so they get re-evaluated instead of skipped
+   * - `retryMode` runs only pairs with recorded ERROR results and no replacement
    *
    * When `retryMode` is true, `resume` should also be true.
    * The evaluator's `getCompletedIndexPairs()` uses this flag to exclude ERROR

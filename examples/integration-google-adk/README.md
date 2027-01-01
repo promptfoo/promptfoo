@@ -12,7 +12,7 @@ It demonstrates:
 
 ## Prerequisites
 
-- Python 3.10+
+- Python 3.10 or later. Python 3.10 uses ADK 2.11. Python 3.11 and later use ADK 2.17.1 or newer in the 2.x series.
 - A [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support)
 - A Google API key for the default Gemini model
 
@@ -46,9 +46,9 @@ npx promptfoo@latest eval -c promptfooconfig.workflow.yaml --no-cache
 npx promptfoo@latest view
 ```
 
-The default model is `gemini-2.5-flash`, using ADK 2.x.
+The source defaults to `gemini-3.5-flash-lite` with ADK 2.x.
 
-ADK 2.9.2 still supports `SequentialAgent`, but deprecates it in favor of
+ADK 2.x still supports `SequentialAgent`, but deprecates it in favor of
 `Workflow`. This example retains the original sequential-agent trace contract;
 new graph-based apps should use [ADK workflows](https://adk.dev/workflows/).
 
@@ -113,7 +113,7 @@ ADK 2.x emits OpenTelemetry spans for the important framework steps:
 
 ADK 2.13 defaults to telemetry v2. Tool names remain visible when content capture is off. Leave `PROMPTFOO_ENABLE_OTEL` off to avoid recording provider request and response bodies in separate Python worker spans.
 
-ADK 2.9.2 and 2.12 store tool arguments in `gcp.vertex.agent.tool_call_args` and emit `call_llm`. ADK 2.13’s v2 schema uses `gen_ai.tool.call.arguments` and drops `call_llm`. Use `generate_content <model>` to count model calls across these releases.
+ADK 2.11 and 2.12 store tool arguments in `gcp.vertex.agent.tool_call_args` and emit `call_llm`. ADK 2.13’s v2 schema uses `gen_ai.tool.call.arguments` and drops `call_llm`. Use `generate_content <model>` to count model calls across these releases.
 
 After an eval, open the Trace Timeline for the row and inspect:
 
