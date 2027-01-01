@@ -161,7 +161,7 @@ export function splitIntoSentences(text: string) {
  */
 const ENUMERATION_MARKER_ONLY = /^\d+[.)]$/;
 // Check for the end of a punctuation run before scanning back over any ASCII marks.
-const SENTENCE_BOUNDARY = /(?<=[.!?])\s+|(?![。！？!?」』）”’])(?<=[。！？][!?]*)\s*/;
+const SENTENCE_BOUNDARY = /(?<=[.!?])\s+|(?![。！？.!?"'\p{Pe}\p{Pf}])(?<=[。！？][.!?]*)\s*/u;
 
 export function splitTextIntoSentences(text: string): string[] {
   const lines = text.split('\n').filter((line) => line.trim() !== '');
