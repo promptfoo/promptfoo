@@ -32,17 +32,7 @@ import type { OpenAiCompletionOptions } from './types';
 
 type CompletionReply =
   | Parameters<typeof formatOpenAiError>[0]
-  | {
-      error?: never;
-      choices?: {
-        0?: Pick<OpenAI.CompletionChoice, 'text'> & {
-          finish_reason?: unknown;
-          logprobs?: { token_logprobs?: unknown } | null;
-        };
-      };
-      usage?: unknown;
-      service_tier?: string | null;
-    };
+  | (OpenAI.Completion & { error?: never; service_tier?: string | null });
 
 export class OpenAiCompletionProvider extends OpenAiGenericProvider {
   static OPENAI_COMPLETION_MODELS = OPENAI_COMPLETION_MODELS;
@@ -204,12 +194,11 @@ export class OpenAiCompletionProvider extends OpenAiGenericProvider {
         passthrough: { model: body.model },
       });
       const billingLookupModel = normalizeOpenAiBillingModelName(billingModelName);
-      const tokenLogProbs = choice.logprobs?.token_logprobs;
+      const tokenLogProbs: unknown = choice.logprobs?.token_logprobs;
       // Preserve text from indexed objects, but only infer a reason from a choices array.
-      const reason = Array.isArray(data.choices) ? choice.finish_reason : undefined;
       return {
         output: choice.text,
-        ...getFinishFields(typeof reason === 'string' ? reason : undefined),
+        ...getFinishFields(Array.isArray(data.choices) ? choice.finish_reason : undefined),
         tokenUsage: getTokenUsage(data, cached),
         cached,
         latencyMs,
