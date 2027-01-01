@@ -1,33 +1,33 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: TokenLab provider example
+description: Compare two TokenLab request formats
 
 prompts:
-  - 'Answer in one concise paragraph: {{question}}'
+  - |-
+    Classify the gateway task as latency or discovery.
+    Reply with exactly one lowercase word.
+    Task: {{task}}
 
 providers:
   - id: openai:chat:gpt-5.4-mini
     label: tokenlab-chat-gpt-5.4-mini
-    config:
+    config: &tokenlab
       apiBaseUrl: https://api.tokenlab.sh/v1
-      apiKey: '{{env.TOKENLAB_API_KEY}}'
+      apiKeyEnvar: TOKENLAB_API_KEY
+      headers:
+        OpenAI-Organization: ''
+      omitDefaults: true
   - id: openai:responses:gpt-5.5
     label: tokenlab-responses-gpt-5.5
-    config:
-      apiBaseUrl: https://api.tokenlab.sh/v1
-      apiKey: '{{env.TOKENLAB_API_KEY}}'
+    config: *tokenlab
 
 tests:
   - vars:
-      question: What are two practical ways to evaluate an LLM gateway?
+      task: Measure the time to the first response token.
     assert:
-      - type: contains-any
-        value:
-          - latency
-          - reliability
-          - cost
-          - quality
+      - type: equals
+        value: latency
   - vars:
-      question: Why is model discovery useful for AI applications?
+      task: List all available models.
     assert:
-      - type: icontains-any
-        value: [available models, supported models, model capabilities]
+      - type: equals
+        value: discovery
