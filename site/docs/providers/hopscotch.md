@@ -7,7 +7,7 @@ description: 'Use Promptfoo to evaluate models through Hopscotch, an OpenAI-comp
 
 # Hopscotch
 
-[Hopscotch](https://hopscotchlabs.ai) is an OpenAI-compatible LLM router that serves models from many providers through one API key. Use the [OpenAI provider](/docs/providers/openai/) with `apiBaseUrl` set to the Hopscotch `/v1` root:
+Set `HOPSCOTCH_API_KEY` to a Hopscotch key in your environment. Use the [OpenAI chat provider](/docs/providers/openai/#connection-settings) with the [Hopscotch gateway](https://docs.hopscotchlabs.ai/integrations/overview) and a model ID from `GET https://api.hopscotchlabs.ai/v1/models`.
 
 ```yaml
 providers:
@@ -18,13 +18,14 @@ providers:
       headers:
         OpenAI-Organization: ''
       max_tokens: 1024
+      showThinking: false
 ```
 
-Everything after `openai:chat:` is sent to Hopscotch unchanged as the model ID. IDs name the provider that serves the model, such as `z-ai/glm-5.3` or `anthropic/claude-sonnet-5-5`; a bare ID such as `gpt-4o-mini` returns a `400` with the code `model_id_not_pinned`. `GET https://api.hopscotchlabs.ai/v1/models` lists the IDs your key can use. Models that return reasoning, such as `z-ai/glm-5.3`, put it before the answer in the output; set `showThinking: false` to keep only the answer.
+Keep the provider prefix after `openai:chat:`. Promptfoo sends `z-ai/glm-5.3` as the model ID. A bare ID can trigger `400 model_id_not_pinned`. The output limit includes reasoning tokens. Raise it if the model runs out of tokens before answering. `showThinking: false` excludes separate reasoning text from the answer you grade.
 
-Keep `max_tokens` set: without an output limit, a request holds the model's full output limit against your account's spend cap until it finishes. To grade `llm-rubric` and other model-graded assertions through Hopscotch, [set the grader](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader) in `defaultTest.options.provider` with the same `config`.
+To use Hopscotch for `llm-rubric`, [set the grader](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader) separately in `defaultTest.options.provider` with the same chat configuration.
 
-Hopscotch also serves embedding models, so embedding-based assertions such as `similar` can use it too. Set an `openai:embedding:` provider with an embedding model ID such as `cohere/embed-english-v3.0`:
+For [`similar` assertions](/docs/configuration/expected-outputs/similar/), check that your account supports `/v1/embeddings` and the chosen model before using this example. Otherwise, configure a separate embedding provider.
 
 ```yaml
 defaultTest:
@@ -38,5 +39,3 @@ defaultTest:
           headers:
             OpenAI-Organization: ''
 ```
-
-See the [Hopscotch integration docs](https://docs.hopscotchlabs.ai/integrations/overview) for the model ID format and the endpoints it serves.
