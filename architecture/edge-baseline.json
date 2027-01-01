@@ -45,7 +45,7 @@
   "providers -> redteam": 5,
   "redteam -> contracts": 5,
   "redteam -> core": 3,
-  "redteam -> legacy-contracts": 158,
+  "redteam -> legacy-contracts": 157,
   "redteam -> legacy-runtime": 143,
   "redteam -> node": 224,
   "redteam -> providers": 38,

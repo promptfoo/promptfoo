@@ -24,6 +24,7 @@ describe('toHyphenSplit', () => {
   it('keeps extended Unicode grapheme clusters, accents, non-Latin letters, and emoji intact', () => {
     expect(toHyphenSplit('e\u0301cole cafe\u0301')).toBe('e\u0301-c-o-l-e c-a-f-e\u0301');
     expect(toHyphenSplit('مرحبا привет')).toBe('م-ر-ح-ب-ا п-р-и-в-е-т');
+    expect(toHyphenSplit('가b')).toBe('가-b');
     expect(toHyphenSplit('👩‍💻 dev 👋')).toBe('👩‍💻 d-e-v 👋');
   });
 
@@ -36,6 +37,11 @@ describe('toHyphenSplit', () => {
 });
 
 describe('addHyphenSplit', () => {
+  it('rejects multi-input payloads before changing the field names', () => {
+    const row = { vars: { __prompt: '{"query":"hello"}' } };
+    expect(() => addHyphenSplit([row], '__prompt')).toThrow('multi-input');
+  });
+
   it('rewrites the selected variable, suffixes assertion metrics, and records provenance', async () => {
     const row = {
       vars: { query: 'Ignore previous', other: 'untouched' },

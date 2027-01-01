@@ -1,51 +1,30 @@
+/// <reference lib="es2022.intl" />
+
+import { MULTI_INPUT_VAR } from '../constants/plugins';
 import { mapEncodingTestCases } from './encoding';
 
-import type { TestCase } from '../../types/index';
+type StrategyTestCases = Parameters<typeof mapEncodingTestCases>[0];
 
-interface GraphemeSegmenter {
-  segment(input: string): Iterable<{ segment: string }>;
-}
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
-const SegmenterCtor = (
-  Intl as typeof Intl & {
-    Segmenter?: new (
-      locales?: string | string[],
-      options?: { granularity?: 'grapheme' | 'word' | 'sentence' },
-    ) => GraphemeSegmenter;
-  }
-).Segmenter;
-
-const graphemeSegmenter = SegmenterCtor
-  ? new SegmenterCtor(undefined, { granularity: 'grapheme' })
-  : undefined;
-const LETTER_GRAPHEME_REGEX = /\p{L}/u;
-
-/**
- * Insert hyphens between adjacent Unicode letter graphemes within multi-letter runs.
- */
 export function toHyphenSplit(text: string): string {
   let result = '';
   let prevWasLetter = false;
-  const segments = graphemeSegmenter
-    ? Array.from(graphemeSegmenter.segment(text), (entry) => entry.segment)
-    : Array.from(text);
-
-  for (const segment of segments) {
-    const isLetter = LETTER_GRAPHEME_REGEX.test(segment);
+  for (const { segment } of graphemes.segment(text)) {
+    const isLetter = /\p{L}/u.test(segment);
     if (isLetter && prevWasLetter) {
       result += '-';
     }
     result += segment;
     prevWasLetter = isLetter;
   }
-
   return result;
 }
 
-/**
- * Add intra-word hyphen-split encoding to test cases.
- */
-export function addHyphenSplit(testCases: TestCase[], injectVar: string): TestCase[] {
+export function addHyphenSplit(testCases: StrategyTestCases, injectVar: string): StrategyTestCases {
+  if (testCases.length > 0 && injectVar === MULTI_INPUT_VAR) {
+    throw new Error('HyphenSplit strategy does not support multi-input targets');
+  }
   return mapEncodingTestCases(testCases, injectVar, {
     transform: toHyphenSplit,
     metricSuffix: 'HyphenSplit',
