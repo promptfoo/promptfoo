@@ -178,7 +178,7 @@ export async function matchesSimilarity(
   callContext?: CallApiContextParams,
 ): Promise<Omit<GradingResult, 'assertion'>> {
   if (!Number.isFinite(threshold)) {
-    return fail(`Invalid similarity threshold: ${threshold}`);
+    return graderFail('Invalid similarity threshold: expected a finite number');
   }
 
   if (

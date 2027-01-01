@@ -421,7 +421,8 @@ it.each([NaN, Infinity, -Infinity])(
       ).toMatchObject({
         pass: false,
         score: 0,
-        reason: 'Invalid similarity threshold: ' + threshold,
+        metadata: { graderError: true },
+        reason: 'Invalid similarity threshold: expected a finite number',
       });
     }
     expect(grader.callEmbeddingApi).not.toHaveBeenCalled();
