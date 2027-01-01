@@ -7,6 +7,23 @@ description: 'Configure Snowflake Cortex text generation through its REST API wi
 
 [Snowflake Cortex](https://docs.snowflake.com/en/user-guide/snowflake-cortex/overview) provides access to language models without requiring a dedicated warehouse. The `snowflake:` provider sends chat requests to `/api/v2/cortex/inference:complete`. This differs from Snowflake's newer OpenAI-compatible `/api/v2/cortex/v1/chat/completions` endpoint.
 
+## Cortex AI Gateway
+
+Snowflake recommends [Cortex AI Gateway](https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-ai-gateway/inference) for new applications. Run `DESCRIBE AI GATEWAY SNOWFLAKE` in your account and save the endpoint URL as `SNOWFLAKE_GATEWAY_URL`. Set `SNOWFLAKE_API_KEY` to a Snowflake bearer token. Your role needs `USAGE` on the gateway and access to the selected model.
+
+For GPT-6.3 Astra, use the OpenAI Chat Completions provider with the gateway URL and Snowflake model name.
+
+```yaml
+providers:
+  - id: openai:chat:openai-gpt-6.3-astra
+    config:
+      apiBaseUrl: '{{env.SNOWFLAKE_GATEWAY_URL}}/v1'
+      apiKeyEnvar: SNOWFLAKE_API_KEY
+      omitDefaults: true
+```
+
+Claude models on the gateway require the Messages API. Check [model and region availability](https://docs.snowflake.com/en/user-guide/snowflake-cortex/aisql-regional-availability) and run `SHOW CORTEX BASE MODELS` to see lifecycle status and retirement dates. The rest of this guide covers the `snowflake:` provider.
+
 ## Setup
 
 1. Obtain your Snowflake account identifier (format: `orgname-accountname`)
