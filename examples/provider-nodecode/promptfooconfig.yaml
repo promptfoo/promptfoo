@@ -26,7 +26,7 @@ tests:
       - type: regex
         value: '\b22\b'
   - vars:
-      question: What does the nmap -sV flag do?
+      question: What does the nmap -sV flag detect?
     assert:
-      - type: icontains-any
-        value: [version, service]
+      - type: icontains
+        value: version

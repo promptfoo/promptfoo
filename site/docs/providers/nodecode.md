@@ -1,12 +1,13 @@
 ---
 title: Nodecode
 sidebar_label: Nodecode
-description: Configure Nodecode's Cyber v1 security model in promptfoo with the OpenAI-compatible provider, including reasoning effort, token limits, and a runnable example.
+sidebar_position: 60
+description: Configure Nodecode's Cyber v1 security model in Promptfoo with the OpenAI-compatible provider, including reasoning effort, token limits, and a runnable example.
 ---
 
 # Nodecode
 
-Use promptfoo's [OpenAI provider](/docs/providers/openai/) with [Nodecode Cyber v1](https://nodecode.ai/docs/cyber).
+Use Promptfoo's [OpenAI provider](/docs/providers/openai/) with [Nodecode Cyber v1](https://nodecode.ai/docs/cyber).
 
 :::warning
 
@@ -44,7 +45,7 @@ providers:
 - Put `reasoning_effort` under `passthrough` to forward it to Nodecode.
 - `showThinking: false` excludes reasoning text from assertions.
 
-`GET https://api.nodecode.ai/v1/models` lists the available model IDs. Nodecode has no embeddings endpoint, so use another provider for [similarity assertions](/docs/configuration/expected-outputs/similar/).
+`GET https://api.nodecode.ai/v1/models` lists the available model IDs. Choose an approved embedding provider for [similarity assertions](/docs/configuration/expected-outputs/similar/).
 
 ## Example
 
