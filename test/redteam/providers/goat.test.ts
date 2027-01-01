@@ -2,6 +2,7 @@ import path from 'node:path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { runAssertions } from '../../../src/assertions/index';
+import { isRuntimeVarTagged } from '../../../src/evaluatorHelpers';
 import { PolicyViolationGrader } from '../../../src/redteam/plugins/policy/index';
 import GoatProvider from '../../../src/redteam/providers/goat';
 import { redteamProviderManager } from '../../../src/redteam/providers/shared';
@@ -63,6 +64,15 @@ describe('GoatProvider', () => {
     vi.stubEnv('PROMPTFOO_REMOTE_GENERATION_URL', endpoint);
     remote.mockImplementation(async () => attack('Who?'));
     await redteamProviderManager.setGradingProvider(grader);
+  });
+
+  it('tags structured target session data', async () => {
+    const sessionId = { content: 'file://missing-model-output.txt' };
+    target.callApi.mockResolvedValue({ output: 'Answer', sessionId: sessionId as never });
+    const result = await run({ stateful: true });
+    expect(result.metadata.sessionId).toBe(JSON.stringify(sessionId));
+    expect(context.vars.sessionId).toEqual(sessionId);
+    expect(isRuntimeVarTagged(context.vars.sessionId)).toBe(true);
   });
 
   it('requires an injection variable', () => {

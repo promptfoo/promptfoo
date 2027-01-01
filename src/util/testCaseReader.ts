@@ -21,6 +21,7 @@ import { runPython } from '../python/pythonUtils';
 import telemetry from '../telemetry';
 import { isApiProvider } from '../types/providers';
 import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } from './azureBlob';
+import { isRuntimeVar } from './comparison';
 import { maybeLoadConfigFromExternalFile } from './file';
 import { isJavascriptFile } from './fileExtensions';
 import { renderEnvOnlyInObject } from './render';
@@ -65,9 +66,64 @@ function isRemoteTestCase(test: TestCaseWithVarsFile): boolean {
   return test.metadata?.__promptfoo?.remote === true;
 }
 
+// Both kinds of file input can supply data to a transform. Plain text
+// can still be an authored template when rendered directly.
+type ImportedVariable = 'text' | 'literal';
+
+function markImportedVars(test: TestCase, imports: Map<string, ImportedVariable>): void {
+  if (imports.size) {
+    const literal = [...imports].filter(([, kind]) => kind === 'literal').map(([name]) => name);
+    test.metadata = {
+      ...test.metadata,
+      __promptfoo: {
+        ...test.metadata?.__promptfoo,
+        ...(literal.length && { literalVars: [...(getLiteralVarNames(test) ?? []), ...literal] }),
+        importedVars: [...imports.keys()],
+      },
+    };
+  }
+}
+
+function importedVariable(
+  parent: object,
+  key: string,
+  value: unknown,
+  decodedSources: ReadonlySet<string>,
+): ImportedVariable | undefined {
+  // Literal markers belong to the parent, even when the data field is a
+  // top-level column. Keep that information when separating the variables.
+  if (getLiteralVarNames(parent, key)?.length) {
+    return 'literal';
+  }
+  const original: unknown = Object.getOwnPropertyDescriptor(parent, key)?.value;
+  if (typeof original === 'string' && decodedSources.has(original)) {
+    return 'literal';
+  }
+  if (value === original) {
+    return;
+  }
+  if (typeof original === 'string' && original.startsWith('file://')) {
+    return typeof value !== 'string' || /^(?:file:\/\/|package:)/.test(value.trimStart())
+      ? 'literal'
+      : 'text';
+  }
+  if (value && typeof value === 'object' && original && typeof original === 'object') {
+    let kind: ImportedVariable | undefined;
+    for (const [name, child] of Object.entries(value)) {
+      kind = importedVariable(original, name, child, decodedSources) ?? kind;
+      if (kind === 'literal') {
+        break;
+      }
+    }
+    return kind;
+  }
+}
+
 export async function readTestFiles(
   pathOrGlobs: string | string[],
   basePath: string = cliState.basePath || '',
+  imported?: Map<string, ImportedVariable>,
+  literalVars?: string[],
 ): Promise<Record<string, string | string[] | object>> {
   if (typeof pathOrGlobs === 'string') {
     pathOrGlobs = [pathOrGlobs];
@@ -82,9 +138,31 @@ export async function readTestFiles(
     });
 
     for (const p of paths) {
-      const rawData = loadYaml(await fsPromises.readFile(p, 'utf-8'));
-      const yamlData = maybeLoadConfigFromExternalFile(rawData);
-      Object.assign(ret, yamlData);
+      const rawData = loadYaml(await fsPromises.readFile(p, 'utf-8')) ?? {};
+      const decodedSources = new Set<string>();
+      for (const [name, input] of Object.entries(rawData)) {
+        const value =
+          isRuntimeVar(name) || literalVars?.includes(name)
+            ? input
+            : processConfigField(rawData, name, input, (child) =>
+                maybeLoadConfigFromExternalFile(child, undefined, undefined, { decodedSources }),
+              );
+        // A later vars file can replace a previously imported field.
+        if (imported) {
+          const kind = importedVariable(rawData, name, value, decodedSources);
+          if (kind) {
+            imported.set(name, kind);
+          } else {
+            imported.delete(name);
+          }
+        }
+        Object.defineProperty(ret, name, {
+          value,
+          writable: true,
+          configurable: true,
+          enumerable: true,
+        });
+      }
     }
   }
   return ret;
@@ -271,17 +349,35 @@ async function readLocalStandaloneTestsFile(
     telemetry.record('feature_used', {
       feature: 'yaml tests file',
     });
-    const rawContent = loadYaml(await fsPromises.readFile(resolvedVarsPath, 'utf-8'));
-    const rows = maybeLoadConfigFromExternalFile(rawContent) as unknown as CsvRow[];
-    return csvRowsToTestCases(rows);
+    const raw = loadYaml(await fsPromises.readFile(resolvedVarsPath, 'utf-8')) as CsvRow[];
+    const decodedSources = new Set<string>();
+    const rows = maybeLoadConfigFromExternalFile(raw, undefined, undefined, { decodedSources });
+    return csvRowsToTestCases(rows, { raw, decodedSources });
   }
 
   return [];
 }
 
-function csvRowsToTestCases(rows: CsvRow[]): TestCase[] {
+function csvRowsToTestCases(
+  rows: CsvRow[],
+  source?: { raw: CsvRow[]; decodedSources: ReadonlySet<string> },
+): TestCase[] {
   return rows.map((row, idx) => {
     const test = testCaseFromCsvRow(row);
+    // Flat YAML rows decode file references before their columns become vars.
+    if (source) {
+      const imported = new Map<string, ImportedVariable>();
+      for (const [key, value] of Object.entries(row)) {
+        const name = key.trim();
+        if (Object.prototype.hasOwnProperty.call(test.vars, name)) {
+          const kind = importedVariable(source.raw[idx], key, value, source.decodedSources);
+          if (kind) {
+            imported.set(name, kind);
+          }
+        }
+      }
+      markImportedVars(test, imported);
+    }
     test.description ||= `Row #${idx + 1}`;
     return test;
   });
@@ -487,7 +583,10 @@ async function loadTestWithVars(
 ): Promise<TestCase> {
   const ret: TestCase = { ...testCase, vars: undefined };
   if (typeof testCase.vars === 'string' || Array.isArray(testCase.vars)) {
-    ret.vars = await readTestFiles(testCase.vars, testBasePath);
+    const imported = new Map<string, ImportedVariable>();
+    const literal = getLiteralVarNames(testCase);
+    ret.vars = await readTestFiles(testCase.vars, testBasePath, imported, literal);
+    markImportedVars(ret, imported);
   } else {
     ret.vars = testCase.vars;
   }

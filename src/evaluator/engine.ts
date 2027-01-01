@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from 'util';
 
 import async from 'async';
 import chalk from 'chalk';
-import { globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import {
   getAssertionBaseType,
@@ -16,7 +15,13 @@ import { AgentOutcomeCaseSchema } from '../contracts/agentOutcomes';
 import { getLiteralVarNames } from '../contracts/literalVars';
 import { InputsSchema } from '../contracts/shared';
 import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars';
-import { runExtensionHook } from '../evaluatorHelpers';
+import {
+  prepareVariableSources,
+  protectedTransformInput,
+  runExtensionHook,
+  runtimeVarKeys,
+  withFreshVariableSources,
+} from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
 import { selectMaxScore } from '../matchers/comparison';
 import { CIProgressReporter } from '../progress/ciProgressReporter';
@@ -70,6 +75,7 @@ import {
 import { type ApiProvider, isApiProvider } from '../types/providers';
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { isNonTransientHttpStatus } from '../util/fetch/errors';
+import { fileVariableChoices, getNonExpandingVarNames, mergeVariableOrigins } from '../util/file';
 import { filterByRange, parseFilterRange } from '../util/filterRange';
 import { warnEmptyFilterRange } from '../util/filterRangeWarn';
 import { loadFunction, parseFileUrl } from '../util/functions/loadFunction';
@@ -326,31 +332,27 @@ export function generateVarCombinations(
   literalVars?: string[],
 ): Record<string, VarValue>[] {
   const keys = Object.keys(vars);
+  const row = vars as Record<string, VarValue>;
+  const runtimeKeys = new Set(runtimeVarKeys(row));
   const combinations: Record<string, VarValue>[] = [{}];
 
   for (const key of keys) {
-    let values: Array<string | object> = [];
+    let values: VarValue[];
 
-    const literal = literalVars?.includes(key);
+    const literal = literalVars?.includes(key) || runtimeKeys.has(key);
     if (!literal && typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
       const filePath = vars[key].slice('file://'.length);
 
       // For glob patterns, we need to resolve the base directory and use relative patterns
       const basePath = cliState.basePath || '';
-      const filePaths =
-        globSync(filePath, {
-          cwd: basePath || process.cwd(),
-          windowsPathsNoEscape: true,
-        }) || [];
-
-      values = filePaths.map((path: string) => `file://${path}`);
+      values = fileVariableChoices(filePath, basePath);
       if (values.length === 0) {
         throw new Error(
           `No files found for variable ${key} at path ${filePath} in directory ${basePath || process.cwd()}`,
         );
       }
     } else {
-      values = Array.isArray(vars[key]) ? vars[key] : [vars[key]];
+      values = Array.isArray(vars[key]) ? vars[key] : [row[key]];
     }
 
     // A literal array is one payload, even when every item is a string.
@@ -1066,7 +1068,7 @@ function mergeScenarioTest(
   };
   mergedMetadata.conversationId ??= `__scenario_${scenarioIndex}__`;
 
-  return {
+  const merged = {
     ...(defaultTest || {}),
     ...data,
     ...test,
@@ -1083,6 +1085,8 @@ function mergeScenarioTest(
     assert: [...(data.assert || []), ...(test.assert || [])],
     metadata: mergedMetadata,
   } as AtomicTestCase;
+  mergeVariableOrigins(merged, defaultTest ?? {}, data, test);
+  return merged;
 }
 
 async function prepareTestVariables(
@@ -1093,6 +1097,7 @@ async function prepareTestVariables(
   const inputTransformDefault = getDefaultTest(testSuite)?.options?.transformVars;
 
   for (const testCase of tests) {
+    mergeVariableOrigins(testCase, getDefaultTest(testSuite) ?? {}, testCase);
     testCase.vars = {
       ...(getDefaultTest(testSuite)?.vars || {}),
       ...testCase?.vars,
@@ -1119,10 +1124,8 @@ async function applyInputTransform(
     return;
   }
 
-  const literalVars = getLiteralVarNames(testCase);
-  // A transform can mutate its input, including nested objects shared with the assigned trial.
-  // Keep the originals for comparison and leave the assignment intact.
-  const inputVars = literalVars?.length ? structuredClone(testCase.vars) : testCase.vars;
+  const protectedInput = protectedTransformInput(testCase);
+  const inputVars = protectedInput ?? testCase.vars;
   const transformedVars = await transform(
     inputTransform,
     inputVars,
@@ -1138,10 +1141,10 @@ async function applyInputTransform(
     'Transform function did not return a valid object',
   );
   const vars = { ...inputVars, ...transformedVars };
-  if (literalVars?.length) {
+  if (protectedInput) {
     // Arbitrary transforms can derive a value from any input. Only unchanged operator vars
     // may still be interpreted as files, scripts or templates, including on replay.
-    const names = new Set(literalVars);
+    const names = new Set(getLiteralVarNames(testCase));
     for (const [name, value] of Object.entries(vars)) {
       if (
         !Object.hasOwn(testCase.vars ?? {}, name) ||
@@ -1334,7 +1337,7 @@ function appendRunEvalOptionsForTestCase({
   const varCombinations =
     getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
       ? [testCase.vars]
-      : generateVarCombinations(testCase.vars || {}, getLiteralVarNames(testCase));
+      : generateVarCombinations(testCase.vars || {}, getNonExpandingVarNames(testCase));
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
   const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);
@@ -2557,10 +2560,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite: TestSuite;
     },
   ) {
-    const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
-      test: evalStep.test,
-    });
-    evalStep.test = beforeEachOut.test;
+    if (testSuite.extensions?.length) {
+      const { test } = await runExtensionHook(testSuite.extensions, 'beforeEach', {
+        test: evalStep.test,
+      });
+      evalStep.test = test;
+    }
     // Resolve graders after the hook: Python hooks get the test as JSON, which strips
     // provider instances down to plain objects.
     resolveRuntimeGradingProviderReferences(
@@ -4073,6 +4078,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       ? MetaTicketRevisions.operatorArms(testSuite.redteam)
       : undefined;
     const originalProviders = testSuite.providers;
+    // Keep inherited defaults out of the original external row on repeat runs.
+    if (testSuite.tests) {
+      testSuite = { ...testSuite, tests: testSuite.tests.map((test) => ({ ...test })) };
+    }
+    prepareVariableSources(testSuite);
     testSuite = await runBeforeAllExtensions(testSuite);
     if (cliState.retryMode) {
       const retryError = ticketRevisionRetryError(this.store.config.redteam, testSuite.redteam);
@@ -4582,7 +4592,7 @@ export function evaluate<
           // Capture this entry point's policy for providers and graders loaded
           // through another package copy, including extension-hook imports.
           return withCacheEnabled(options.cache === false ? false : isCacheEnabled(), () =>
-            ev.evaluate(),
+            withFreshVariableSources(() => ev.evaluate()),
           );
         },
         testSuite.providers.map((provider) => ({ id: provider.id(), config: provider.config })),

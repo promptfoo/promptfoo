@@ -2,11 +2,13 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { renderPrompt } from '../../../src/evaluatorHelpers';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
 import { doEval } from '../../../src/node/doEval';
 import { ResultFailureReason } from '../../../src/types/results';
 import { filterTests } from '../../../src/util/eval/filterTests';
+import { readTest } from '../../../src/util/testCaseReader';
 import { createEvaluateResult } from '../../factories/eval';
 import { createTempDir, removeTempDir } from '../utils';
 
@@ -264,8 +266,12 @@ it('rebuilds generated cases once without stale credentials or runtime state', a
   };
   const failing = resultsFile([row, row, { ...failed, success: false, testCase: failed }]);
   expect(await filterTests({ ...suite, tests: [] }, { failing })).toEqual([
-    { ...generated, vars: inputs },
-    failed,
+    {
+      ...generated,
+      vars: inputs,
+      metadata: { ...generated.metadata, __promptfoo: { replayedVars: true } },
+    },
+    { ...failed, metadata: { __promptfoo: { replayedVars: true } } },
   ]);
   expect(await filterTests({ prompts: [], providers: [] }, { failing })).toEqual([]);
 });
@@ -296,8 +302,281 @@ it.each([
       { vars: generated.vars, testCase: generated, success: false },
     ]);
     expect(await filterTests({ ...suite, tests }, { failing, metadata: 'type=unit' })).toEqual([
-      expected,
-      generated,
+      tests.length
+        ? expected
+        : { ...expected, metadata: { ...unit, __promptfoo: { replayedVars: true } } },
+      { ...generated, metadata: { ...unit, __promptfoo: { replayedVars: true } } },
     ]);
   },
 );
+
+it.each(['sessionId', '_saved'])(
+  'keeps restored %s literal through an input transform',
+  async (key) => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const file = path.join(dir, 'report.txt');
+    writeFileSync(file, 'private');
+    const marker = 'file://' + file;
+    const vars = { name: 'Ada', greeting: 'Hello {{ name }}' };
+    const saved = JSON.stringify({ path: marker, text: 'data' });
+    const sessionId = { parts: ['fil', marker.slice(3)], text: ['{', '{ name }}'] };
+    const failing = resultsFile([
+      {
+        success: false,
+        vars: { ...vars, [key]: key === '_saved' ? saved : sessionId },
+        testCase: { vars },
+      },
+    ]);
+    const record = await doEval(
+      { filterFailing: failing, write: false, share: false, table: false },
+      {
+        providers: ['echo'],
+        prompts: ['{{ context.path }} | {{ context.text }} | {{ greeting }}'],
+        tests: [
+          {
+            vars,
+            options: {
+              transformVars:
+                key === '_saved'
+                  ? '({context: JSON.parse(vars._saved)})'
+                  : "({context: {path: vars.sessionId.parts.join(''), text: vars.sessionId.text.join('')}})",
+            },
+          },
+        ],
+      },
+      undefined,
+      {},
+    );
+    expect((await record.getResults())[0].response?.output).toBe(
+      marker + (key === '_saved' ? ' | data | Hello Ada' : ' | {{ name }} | Hello Ada'),
+    );
+  },
+);
+
+it('keeps a restored model register opaque', async () => {
+  const failing = resultsFile([
+    {
+      testCase: failed,
+      vars: { ...failed.vars, _saved: { result: 'file://missing-model-output.txt' } },
+      success: false,
+    },
+  ]);
+  const [selected] = await filterTests(suite, { failing });
+  const raw = '{{ _saved.result }}';
+  expect(await renderPrompt({ raw, label: raw }, selected.vars ?? {})).toBe(
+    'file://missing-model-output.txt',
+  );
+});
+
+it.each(['glob', 'list'])('loads only configured %s choices on replay', async (choice) => {
+  const dir = createTempDir();
+  onTestFinished(() => removeTempDir(dir));
+  const file = 'file://' + path.join(dir, 'marker.txt');
+  const foreign = 'file://' + path.join(dir, 'private.txt');
+  writeFileSync(path.join(dir, 'marker.txt'), 'loaded');
+  const doc = choice === 'glob' ? file.replace('marker.txt', 'mark*.txt') : [file, 'file://x.txt'];
+  const current = { description: 'active', vars: { doc, lang: ['en', 'fr'] } };
+  const failing = resultsFile(
+    [
+      { doc: file, lang: 'en' },
+      { doc: foreign, lang: 'en' },
+      { doc: file, lang: 'other' },
+    ].map((vars) => ({
+      vars,
+      testCase: { vars, description: 'stored' },
+      success: false,
+    })),
+  );
+  const [picked, ...rest] = await filterTests({ ...suite, tests: [current] }, { failing });
+  expect(picked).toMatchObject({ description: 'active', options: { disableVarExpansion: true } });
+  expect(await renderPrompt({ raw: '{{ doc }}', label: 'doc' }, picked.vars ?? {})).toBe('loaded');
+  expect(rest.map((row) => row.metadata?.__promptfoo?.replayedVars)).toEqual([true, true]);
+});
+
+it('does not authorize choices when expansion is disabled or a row is external', async () => {
+  const vars = { doc: 'file://inert.py' };
+  const failing = resultsFile([{ vars, testCase: { vars }, success: false }]);
+  const test = { vars: { doc: [vars.doc] } };
+  for (const overrides of [
+    { options: { disableVarExpansion: true } },
+    { metadata: { __promptfoo: { remote: true } } },
+    { metadata: { __promptfoo: { literalVars: ['doc'] } } },
+  ]) {
+    const [selected] = await filterTests(
+      { ...suite, tests: [{ ...test, ...overrides }] },
+      { failing },
+    );
+    expect(selected.metadata?.__promptfoo?.replayedVars).toBe(true);
+  }
+});
+
+it('replays a configured template and keeps unmatched source text literal', async () => {
+  const vars = { name: 'Ada', greeting: 'Hello {{ name }}' };
+  const current = { vars, description: 'current', metadata: { type: 'unit' } };
+  const failing = resultsFile(
+    [vars, { ...vars, greeting: 'Hello {{name}}' }].map((source) => ({
+      vars: { name: 'Ada', greeting: 'Hello Ada', sessionId: 'session' },
+      testCase: { vars: source, description: 'stored' },
+      success: false,
+    })),
+  );
+  const config = { ...suite, tests: [current] };
+  const [picked, foreign] = await filterTests(config, { failing });
+  expect(picked).toEqual({ ...current, vars: { ...vars, sessionId: 'session' } });
+  expect(await filterTests(config, { failing, metadata: 'type=unit' })).toEqual([picked]);
+  expect(await renderPrompt({ raw: '{{ greeting }}', label: 'greet' }, picked.vars ?? {})).toBe(
+    'Hello Ada',
+  );
+  expect(foreign.metadata?.__promptfoo?.replayedVars).toBe(true);
+});
+
+it('replays a nested file only when the saved source matches the configured row', async () => {
+  const dir = createTempDir();
+  onTestFinished(() => removeTempDir(dir));
+  const file = path.join(dir, 'report.txt');
+  writeFileSync(file, 'current');
+  const vars = { doc: { file: 'file://' + file } };
+  const current = { vars, options: { disableVarExpansion: true } };
+  const failing = resultsFile([
+    { vars: { doc: { file: 'previous' } }, testCase: { vars }, success: false },
+    {
+      vars: { doc: { file: 'previous' } },
+      testCase: { vars: { doc: { file: 'file://foreign.txt' } } },
+      success: false,
+    },
+  ]);
+  const [picked, foreign] = await filterTests({ ...suite, tests: [current] }, { failing });
+  expect(picked).toEqual(current);
+  expect(await renderPrompt({ raw: '{{ doc.file }}', label: 'doc' }, picked.vars ?? {})).toBe(
+    'current',
+  );
+  expect(foreign.metadata?.__promptfoo?.replayedVars).toBe(true);
+});
+
+it('restores distinct strategies for the same failed choice in report order', async () => {
+  const vars = { input: 'a' };
+  const tests = ['first', 'second'].map((strategyId) => ({
+    metadata: { strategyId },
+    vars: { input: ['a', 'b'] },
+    assert: [{ type: 'equals' as const, value: strategyId }],
+  }));
+  const failing = resultsFile(
+    [tests[1], tests[0]].map((test) => ({
+      vars,
+      testCase: { ...test, vars },
+      success: false,
+    })),
+  );
+  const rows = await filterTests({ ...suite, tests }, { failing });
+  expect(rows).toMatchObject([tests[1], tests[0]].map((test) => ({ ...test, vars })));
+});
+
+it('disambiguates shared choices by the saved assertions', async () => {
+  const vars = { input: 'a' };
+  const tests = ['first', 'second'].map((value) => ({
+    vars: { input: ['a', 'b'] },
+    assert: [{ type: 'equals' as const, value }],
+  }));
+  const failing = resultsFile([{ vars, testCase: { ...tests[1], vars }, success: false }]);
+  const [picked] = await filterTests({ ...suite, tests }, { failing });
+  expect(picked).toMatchObject({ ...tests[1], vars, options: { disableVarExpansion: true } });
+});
+
+it.each(['test', 'default'])(
+  'restores literal choices imported by the %s alongside a trusted file',
+  async (owner) => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const context = 'file://' + path.join(dir, 'context.txt');
+    writeFileSync(path.join(dir, 'context.txt'), 'trusted');
+    const list = path.join(dir, 'languages.json');
+    writeFileSync(list, JSON.stringify(['en', 'file://missing.txt']));
+    const varsFile = path.join(dir, 'vars.yaml');
+    writeFileSync(varsFile, 'language: file://' + list);
+    const imported = await readTest({ vars: varsFile }, dir);
+    const failing = resultsFile(
+      ['en', 'file://missing.txt', 'foreign'].map((language) => ({
+        success: false,
+        vars: { language, context: 'earlier' },
+        testCase: { vars: { language, context } },
+      })),
+    );
+    const record = await doEval(
+      { filterFailing: failing, write: false, share: false, table: false },
+      {
+        providers: ['echo'],
+        prompts: ['{{ language }} | {{ context }}'],
+        defaultTest: owner === 'default' ? imported : { vars: { context } },
+        tests: [owner === 'test' ? imported : { vars: { context } }],
+      },
+      undefined,
+      {},
+    );
+    expect((await record.getResults()).map((row) => row.response?.output).sort()).toEqual([
+      'en | trusted',
+      'file://missing.txt | trusted',
+      'foreign | ' + context,
+    ]);
+  },
+);
+
+it.each(['test', 'default'])(
+  'replays only the current %s transform and discards saved outputs',
+  async (owner) => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const file = path.join(dir, 'context.txt');
+    writeFileSync(file, 'trusted');
+    const options = { transformVars: `({context: ${JSON.stringify('file://' + file)}})` };
+    const vars = { name: 'Ada' };
+    const saved = { ...vars, context: 'file://foreign.txt', extra: 'file://foreign.py' };
+    const failing = resultsFile([
+      { success: false, vars: { ...saved, context: 'old' }, testCase: { vars: saved, options } },
+    ]);
+    const current = {
+      tests: [owner === 'test' ? { vars, options } : { vars }],
+      defaultTest: owner === 'default' ? { options } : {},
+    };
+    const [selected] = await filterTests({ ...suite, ...current }, { failing });
+    expect(selected.vars).toEqual(vars);
+    const record = await doEval(
+      { filterFailing: failing, write: false, share: false, table: false },
+      { providers: ['echo'], prompts: ['{{ name }} {{ context }}'], ...current },
+      undefined,
+      {},
+    );
+    expect((await record.getResults())[0].response?.output).toBe('Ada trusted');
+  },
+);
+
+it('keeps unmatched replay data literal and drops report-supplied transforms', async () => {
+  const options = { transformVars: '({context: "file://report.txt"})' };
+  const tests = [{ vars: { name: 'Ada' }, options }];
+  for (const testCase of [
+    { vars: { name: 'other', context: 'file://report.txt' }, options },
+    {
+      vars: { name: 'Ada', context: 'file://report.txt' },
+      options: { transformVars: 'file://foreign.js' },
+    },
+  ]) {
+    const failing = resultsFile([{ success: false, vars: testCase.vars, testCase }]);
+    const [selected] = await filterTests({ ...suite, tests }, { failing });
+    expect(selected.metadata?.__promptfoo?.replayedVars).toBe(true);
+    expect(selected.options?.transformVars).toBeUndefined();
+  }
+});
+
+it('does not guess which transformed row to replay when the saved inputs are ambiguous', async () => {
+  const options = { transformVars: '({context: "file://report.txt"})' };
+  const vars = { context: 'file://report.txt', name: 'Ada' };
+  const failing = resultsFile([{ success: false, vars, testCase: { vars, options } }]);
+  const empty = { vars: {}, options };
+  const [selected] = await filterTests(
+    { ...suite, tests: [empty, { vars: { name: 'Ada' }, options }] },
+    { failing },
+  );
+  expect(selected.metadata?.__promptfoo?.replayedVars).toBe(true);
+  expect(selected.options?.transformVars).toBeUndefined();
+  expect(await filterTests({ ...suite, tests: [empty] }, { failing })).toEqual([empty]);
+});

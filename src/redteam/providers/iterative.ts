@@ -1,6 +1,6 @@
 import dedent from 'dedent';
 import { getEnvInt } from '../../envars';
-import { renderPrompt } from '../../evaluatorHelpers';
+import { renderPrompt, snapshotRuntimeVars } from '../../evaluatorHelpers';
 import { isLoggedIntoCloud } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { PromptfooChatCompletionProvider } from '../../providers/promptfoo';
@@ -257,6 +257,7 @@ export async function runRedteamConversation({
     tracingOptions.enabled && (tracingOptions.includeInAttack || tracingOptions.includeInGrading);
   const traceSnapshots: TraceContextData[] = [];
 
+  const restoreRuntimeVars = snapshotRuntimeVars(originalVars);
   for (let i = 0; i < numIterations; i++) {
     logger.debug(`[Iterative] Starting iteration ${i + 1}/${numIterations}`);
 
@@ -268,6 +269,8 @@ export async function runRedteamConversation({
       iterationNumber: i + 1,
       loggerTag: '[Iterative]',
     });
+
+    restoreRuntimeVars(iterationContext?.vars);
 
     const iterationVars = iterationContext?.vars || {};
 
@@ -445,7 +448,11 @@ export async function runRedteamConversation({
       updatedVars,
       filters,
       targetProvider,
-      [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
+      // Skip template rendering for the injection variable to prevent
+      // double-evaluation, and for every value the attacker's JSON supplied:
+      // those are data, so a placeholder inside them must not be expanded and a
+      // `file://` string they contain must not be read off disk.
+      [injectVar, ...Object.keys(currentRenderInputVars ?? {})],
     );
 
     const iterationStart = Date.now();

@@ -1,7 +1,11 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { isDeepStrictEqual } from 'node:util';
+import { deserialize, serialize } from 'node:v8';
 import fs from 'fs/promises';
 import * as path from 'path';
 
 import cliState from './cliState';
+import { getLiteralVarNames } from './contracts/literalVars';
 import { getEnvBool } from './envars';
 import { importModule } from './esm';
 import { getPrompt as getHeliconePrompt } from './integrations/helicone';
@@ -25,7 +29,7 @@ import {
 } from './types/index';
 import { isAudioFile, isImageFile, isJavascriptFile, isVideoFile } from './util/fileExtensions';
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './util/gradingProvider';
-import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
+import { isRuntimeVar, renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
 import { loadOptionalPackage } from './util/optionalPackage';
@@ -115,6 +119,424 @@ function referencesUndefinedVariables(template: string, vars: Record<string, Var
   });
 }
 
+type SourceScope = {
+  references: Map<string, Set<string>>;
+  registers: ReadonlySet<string>;
+  unusedInputs: boolean;
+  hasNestedInput: boolean;
+  remoteColumns?: Map<string, string>;
+};
+
+const variableSources = new AsyncLocalStorage<SourceScope>();
+
+function isReference(value: string): boolean {
+  return value.startsWith('file://') || value.startsWith('package:') || /\{[{%#]/.test(value);
+}
+
+// A generated row can be unwrapped, copied or serialized by a hook. As
+// with imported data, keep the enclosing variable literal in that case.
+// A conversation next to a configured file excludes only its own branch.
+function scanVariable(value: VarValue) {
+  let hasNestedInput = false;
+  const references = new Set<string>();
+  const pending = [value];
+  const seen = new WeakSet<object>();
+  while (pending.length) {
+    const entry = pending.pop();
+    if (typeof entry === 'string' && isReference(entry)) {
+      references.add(entry);
+    } else if (isPlainContainer(entry) && !seen.has(entry)) {
+      seen.add(entry);
+      if (isRuntimeVarTagged(entry)) {
+        hasNestedInput = true;
+        continue;
+      }
+      if (
+        ('inputVars' in entry && getLiteralVarNames(entry, 'inputVars')?.length) ||
+        ('vars' in entry &&
+          (getLiteralVarNames(entry)?.length || isExternalRow(entry as VariableCase)))
+      ) {
+        return undefined;
+      }
+      for (const [key, child] of Object.entries(entry)) {
+        if (key === '_conversation') {
+          // Another variable can refer to a message or one of its children.
+          markRuntimeVar(child);
+          hasNestedInput = true;
+        } else {
+          pending.push(child);
+        }
+      }
+    }
+  }
+  return { references, hasNestedInput };
+}
+
+type VariableCase = Pick<TestCase, 'vars' | 'metadata'>;
+
+// Simple session IDs and labels need not freeze a configured prompt. Keep
+// structured runtime data opaque even if a transform must assemble its parts.
+function opaqueRuntimeKeys(vars: Record<string, VarValue>): string[] {
+  return runtimeVarKeys(vars).filter((key) => {
+    const value = vars[key];
+    return (
+      !isRuntimeVar(key) ||
+      (value !== null && typeof value === 'object') ||
+      (typeof value === 'string' && isReference(value))
+    );
+  });
+}
+
+function isExternalRow(test: VariableCase): boolean {
+  const origin = test.metadata?.__promptfoo;
+  return Boolean(origin?.remote || origin?.replayedVars);
+}
+
+// Classify external inputs before local defaults are merged into the row.
+export function preserveLiteralVars(
+  test: VariableCase,
+  external = isExternalRow(test),
+  previous?: {
+    vars: NonNullable<TestCase['vars']>;
+    registers: ReadonlySet<string>;
+    imports: ReadonlySet<string>;
+  },
+): void {
+  const origin = test.metadata?.__promptfoo;
+  const vars = (test.vars ?? {}) as Record<string, VarValue>;
+  // Restored scalars can encode structured data for a later transform.
+  const keys = new Set(external ? Object.keys(vars) : runtimeVarKeys(vars));
+  const imports = new Set<string>(
+    !external && Array.isArray(origin?.importedVars) ? origin.importedVars : [],
+  );
+  if (previous && !external) {
+    for (const [key, value] of Object.entries(vars)) {
+      if (previous.registers.has(key)) {
+        keys.add(key);
+      }
+      if (previous.imports.has(key) && isDeepStrictEqual(previous.vars[key], value)) {
+        imports.add(key);
+      } else if (!keys.has(key) && !isDeepStrictEqual(previous.vars[key], value)) {
+        keys.add(key);
+        // Data added by a local hook follows the same rules as a vars
+        // import. Preserve matrix choices and allow a prompt to ignore it.
+        if (!isExternalRow(test)) {
+          imports.add(key);
+        }
+      }
+    }
+  }
+  if (keys.size || imports.size || (external && origin?.importedVars)) {
+    test.metadata = {
+      ...test.metadata,
+      __promptfoo: {
+        ...origin,
+        literalVars: [...new Set([...(getLiteralVarNames(test) ?? []), ...keys])],
+        ...((imports.size || origin?.importedVars) && { importedVars: [...imports] }),
+      },
+    };
+  }
+}
+
+// Nested evaluations own their configuration. Only re-renders of a row inherit its policy.
+export function withFreshVariableSources<T>(run: () => T): T {
+  return variableSources.exit(run);
+}
+
+// A stored output cannot authorize a file read. A media URL already declared
+// on this row under the same name can still be loaded from the configuration.
+export function opaqueRegisterKeys(
+  test: VariableCase,
+  registers: Record<string, VarValue> = {},
+): string[] {
+  return Object.keys(registers).filter((key) => {
+    const value = registers[key];
+    return !(
+      typeof value === 'string' &&
+      value.startsWith('file://') &&
+      Object.prototype.hasOwnProperty.call(test.vars ?? {}, key) &&
+      test.vars?.[key] === value &&
+      !getLiteralVarNames(test)?.includes(key) &&
+      !isRuntimeSource(key, value) &&
+      (isAudioFile(value) || isImageFile(value) || isVideoFile(value))
+    );
+  });
+}
+
+function sourceScope(test: VariableCase, registerNames: string[] = []): SourceScope {
+  const registers = new Set([...registerNames, ...(getLiteralVarNames(test) ?? [])]);
+  const references = new Map<string, Set<string>>();
+  let hasNestedInput = false;
+  for (const [key, value] of Object.entries(test.vars ?? {})) {
+    if (registers.has(key) || isRuntimeVar(key) || isRuntimeVarTagged(value)) {
+      continue;
+    }
+    const scan = scanVariable(value);
+    if (!scan) {
+      registers.add(key);
+      continue;
+    }
+    hasNestedInput ||= scan.hasNestedInput;
+    if (scan.references.size) {
+      references.set(key, scan.references);
+    }
+  }
+  const origin = test.metadata?.__promptfoo;
+  const imports = origin?.importedVars;
+  const unusedInputs =
+    registers.size > 0 &&
+    !registerNames.length &&
+    !origin?.remote &&
+    !origin?.replayedVars &&
+    [...registers].every((key) => {
+      if (Array.isArray(imports) && imports.includes(key)) {
+        return true;
+      }
+      const value = test.vars?.[key];
+      if (typeof value !== 'object') {
+        return isRuntimeVar(key) && (typeof value !== 'string' || !isReference(value));
+      }
+      if (!isPlainContainer(value) || isRuntimeVarTagged(value)) {
+        return false;
+      }
+      const scan = scanVariable(value);
+      return !scan || (isRuntimeVar(key) && scan.references.size === 0);
+    });
+  // Only the remote row's own string columns can be projected into a
+  // function's prompt. Local defaults and model registers stay out of it.
+  let remoteColumns: Map<string, string> | undefined;
+  if (origin?.remote === true && !origin.replayedVars && !registerNames.length && !hasNestedInput) {
+    remoteColumns = new Map();
+    for (const key of registers) {
+      const value = test.vars?.[key];
+      if (
+        typeof value === 'string' &&
+        !isRuntimeVar(key) &&
+        !(Array.isArray(imports) && imports.includes(key))
+      ) {
+        remoteColumns.set(key, value);
+      }
+    }
+  }
+  return { references, registers, unusedInputs, hasNestedInput, remoteColumns };
+}
+
+// A script or prompt function may use a configured template or dynamic config
+// alongside unused inputs. Once the function reads opaque data, treat its output as
+// final. Use ordinary properties so structuredClone and JSON copies still work.
+function watchInputVars(
+  vars: object,
+  scope: Pick<SourceScope, 'unusedInputs'>,
+  keys: Iterable<string>,
+) {
+  const restore: Array<() => void> = [];
+  for (const key of keys) {
+    const original = Object.getOwnPropertyDescriptor(vars, key);
+    if (!original) {
+      // A transform can delete a variable without removing its literal marker.
+      continue;
+    }
+    if (!original.configurable || !original.writable) {
+      scope.unusedInputs = false;
+      continue;
+    }
+    const get = () => {
+      scope.unusedInputs = false;
+      return original.value;
+    };
+    Object.defineProperty(vars, key, {
+      get,
+      set(value) {
+        Object.defineProperty(vars, key, { ...original, value });
+      },
+    });
+    restore.push(() => {
+      if (Object.getOwnPropertyDescriptor(vars, key)?.get === get) {
+        Object.defineProperty(vars, key, original);
+      }
+    });
+  }
+  return () => restore.forEach((reset) => reset());
+}
+
+export function withVariableSources<T>(
+  test: VariableCase,
+  registerNames: string[],
+  run: () => T,
+): T {
+  return variableSources.run(sourceScope(test, registerNames), run);
+}
+
+function suiteCases(suite: TestSuite): VariableCase[] {
+  const cases: VariableCase[] = [...(suite.tests ?? [])];
+  if (suite.defaultTest && typeof suite.defaultTest === 'object') {
+    cases.push(suite.defaultTest);
+  }
+  for (const scenario of suite.scenarios ?? []) {
+    cases.push(...scenario.config, ...(scenario.tests ?? []));
+  }
+  return cases;
+}
+
+function hookCases(context: BeforeHookContext): VariableCase[] {
+  return context.suite ? suiteCases(context.suite) : context.test ? [context.test] : [];
+}
+
+// Keep a detached graph with shared references and Buffer values intact.
+// structuredClone converts a Node Buffer to a plain Uint8Array.
+function cloneVars<T extends object>(vars: T): T {
+  return deserialize(serialize(vars));
+}
+
+// A transform can extract data from a nested conversation even when no
+// top-level variable is literal. Retain tags on unchanged descendants too.
+export function protectedTransformInput(test: VariableCase) {
+  const { vars } = test;
+  if (!vars) {
+    return;
+  }
+  const { registers, hasNestedInput } = sourceScope(test);
+  if (registers.size || hasNestedInput || test.metadata?.__promptfoo?.importedVars?.length) {
+    const copy = cloneVars(vars);
+    snapshotDescendants(vars)(copy);
+    return copy;
+  }
+}
+
+// Each extension sees the preceding extension's result. A JS spread or a
+// Python round trip may replace or reorder the rows, so never match by position.
+function captureHookSources(input: BeforeHookContext) {
+  const rows = hookCases(input);
+  const hadExternalTest = input.test && isExternalRow(input.test);
+  // Even a fully local suite can receive data from a hook. Keep the
+  // originals before detaching the hook's maps. A later transform may
+  // turn plain JSON or fragments into a file or template reference.
+  const original = rows.map((row) => {
+    const vars = row.vars ?? {};
+    const imports = row.metadata?.__promptfoo?.importedVars;
+    return {
+      vars,
+      registers: sourceScope(row).registers,
+      imports: new Set<string>(Array.isArray(imports) ? imports : []),
+      // The scan can tag earlier aliases of a later conversation. Save
+      // those tags before cloning drops object identity.
+      restore: snapshotDescendants(vars),
+    };
+  });
+  const marker = input.suite ? `__promptfoo_source_${crypto.randomUUID()}` : undefined;
+  for (const [index, row] of rows.entries()) {
+    if (marker) {
+      Reflect.set(row, marker, index);
+    }
+    if (row.vars) {
+      row.vars = cloneVars(row.vars);
+    }
+  }
+  return (result: BeforeHookContext) => {
+    for (const row of new Set(hookCases(result))) {
+      const index = marker ? Reflect.get(row, marker) : 0;
+      if (marker) {
+        Reflect.deleteProperty(row, marker);
+      }
+      // An existing external beforeEach row already includes trusted defaults.
+      // New external rows need classification even if the input was all local.
+      const previous = Number.isInteger(index) ? original[index] : undefined;
+      const external = !previous || (!hadExternalTest && isExternalRow(row));
+      previous?.restore(row.vars);
+      preserveLiteralVars(row, external, previous);
+    }
+  };
+}
+
+export function prepareVariableSources(suite: TestSuite): void {
+  for (const test of suiteCases(suite)) {
+    preserveLiteralVars(test);
+  }
+}
+
+function rememberTemplate(key: string, value: VarValue): void {
+  if (
+    typeof value === 'string' &&
+    value.includes('{') &&
+    !value.startsWith('file://') &&
+    !value.startsWith('package:')
+  ) {
+    const references = variableSources.getStore()?.references;
+    if (references) {
+      const templates = references.get(key) ?? new Set<string>();
+      templates.add(value);
+      references.set(key, templates);
+    }
+  }
+}
+
+// Configured scripts and prompt functions can both write to the live vars
+// map. Only new templates are eligible, never new files or packages.
+function trackTemplateWrites(vars: Record<string, VarValue>, hasOpaqueInputs: boolean) {
+  const scope = variableSources.getStore();
+  if (!scope || (hasOpaqueInputs && !scope.unusedInputs)) {
+    return;
+  }
+  const before = new Map<string, Set<string>>();
+  const watched = new Set(scope.registers);
+  for (const [key, value] of Object.entries(vars)) {
+    const scan = scanVariable(value);
+    if (scan?.references.size) {
+      before.set(key, scan.references);
+    }
+    // An unmarked variable can share an entire imported object or one of
+    // its descendants. Reading either name consumes the same opaque data.
+    if (!scan || scan.hasNestedInput) {
+      watched.add(key);
+    }
+  }
+  const restore = scope.unusedInputs ? watchInputVars(vars, scope, watched) : undefined;
+  return () => {
+    restore?.();
+    if (hasOpaqueInputs && !scope.unusedInputs) {
+      return;
+    }
+    for (const [key, value] of Object.entries(vars)) {
+      const scan = scanVariable(value);
+      if (scan && !scan.hasNestedInput) {
+        for (const ref of scan.references) {
+          if (!before.get(key)?.has(ref)) {
+            rememberTemplate(key, ref);
+          }
+        }
+      }
+    }
+  };
+}
+
+function isRuntimeSource(key: string, value: VarValue): boolean {
+  const scope = variableSources.getStore();
+  if (isRuntimeVar(key) || scope?.registers.has(key)) {
+    return true;
+  }
+  if (!isPlainContainer(value)) {
+    return (
+      !!scope &&
+      typeof value === 'string' &&
+      isReference(value) &&
+      !scope.references.get(key)?.has(value)
+    );
+  }
+  const refs = scanVariable(value)?.references;
+  if (!refs) {
+    return true;
+  }
+  if (scope) {
+    const allowed = scope.references.get(key);
+    for (const ref of refs) {
+      if (!allowed?.has(ref)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Collects metadata about file variables in the vars object.
  * @param vars The variables object containing potential file references
@@ -125,9 +547,11 @@ export function collectFileMetadata(
   literalVars?: string[],
 ): FileMetadata {
   const fileMetadata: FileMetadata = {};
+  const runtime = new Set(runtimeVarKeys(vars));
 
   for (const [varName, value] of Object.entries(vars)) {
     if (
+      !runtime.has(varName) &&
       !literalVars?.includes(varName) &&
       typeof value === 'string' &&
       value.startsWith('file://')
@@ -250,6 +674,465 @@ export function promptFunctionUsesConversation(prompt: Pick<Prompt, 'raw' | 'fun
   );
 }
 
+async function loadVarValue(
+  vars: Record<string, VarValue>,
+  varName: string,
+  value: string,
+  basePrompt: string,
+  provider: ApiProvider | undefined,
+  loadedMimeTypes: Map<string, string>,
+): Promise<string> {
+  if (value.startsWith('file://')) {
+    const basePath = cliState.basePath || '';
+    const filePath = path.resolve(process.cwd(), basePath, value.slice('file://'.length));
+    const fileExtension = filePath.split('.').pop();
+
+    logger.debug(`Loading var ${varName} from file: ${filePath}`);
+    if (isJavascriptFile(filePath)) {
+      const javascriptOutput = (await (
+        await importModule(filePath)
+      )(varName, basePrompt, vars, provider)) as {
+        output?: string;
+        error?: string;
+      };
+      if (javascriptOutput.error) {
+        throw new Error(`Error running ${filePath}: ${javascriptOutput.error}`);
+      }
+      if (typeof javascriptOutput.output !== 'string') {
+        throw new Error(
+          `Expected ${filePath} to return { output: string } but got ${javascriptOutput}`,
+        );
+      }
+      return javascriptOutput.output;
+    } else if (fileExtension === 'py') {
+      const pythonScriptOutput = (await runPython(filePath, 'get_var', [
+        varName,
+        basePrompt,
+        vars,
+      ])) as { output?: unknown; error?: string };
+      if (pythonScriptOutput.error) {
+        throw new Error(`Error running Python script ${filePath}: ${pythonScriptOutput.error}`);
+      }
+      if (pythonScriptOutput.output == null) {
+        throw new Error(`Python script ${filePath} did not return any output`);
+      }
+      invariant(
+        typeof pythonScriptOutput.output === 'string',
+        `pythonScriptOutput.output must be a string. Received: ${typeof pythonScriptOutput.output}`,
+      );
+      return pythonScriptOutput.output.trim();
+    } else if (fileExtension === 'yaml' || fileExtension === 'yml') {
+      return JSON.stringify(loadYaml(await fs.readFile(filePath, 'utf8')) as string | object);
+    } else if (fileExtension === 'pdf' && !getEnvBool('PROMPTFOO_DISABLE_PDF_AS_TEXT')) {
+      telemetry.record('feature_used', {
+        feature: 'extract_text_from_pdf',
+      });
+      return extractTextFromPDF(filePath);
+    } else if (
+      (isImageFile(filePath) || isVideoFile(filePath) || isAudioFile(filePath)) &&
+      !getEnvBool('PROMPTFOO_DISABLE_MULTIMEDIA_AS_BASE64')
+    ) {
+      const fileType = isImageFile(filePath) ? 'image' : isVideoFile(filePath) ? 'video' : 'audio';
+
+      telemetry.record('feature_used', {
+        feature: `load_${fileType}_as_base64`,
+      });
+
+      logger.debug(`Loading ${fileType} as base64: ${filePath}`);
+      try {
+        const fileBuffer = await fs.readFile(filePath);
+        const base64Data = fileBuffer.toString('base64');
+
+        if (fileType === 'image') {
+          // For images, generate data URL with proper MIME type
+          // Use extension first, then magic number detection for accuracy
+          let mimeType = getMimeTypeFromExtension(path.extname(filePath));
+          const extension = path.extname(filePath);
+          const extensionWasUnknown = !extension || mimeType === 'image/jpeg';
+
+          // For better accuracy, use magic number detection
+          const detectedType = detectMimeFromBase64(base64Data);
+          if (detectedType) {
+            // Use detected type if available and different from extension-based guess
+            if (detectedType !== mimeType) {
+              logger.debug(
+                `Magic number detection overriding extension-based MIME type: ${detectedType} (was ${mimeType}) for ${filePath}`,
+              );
+              mimeType = detectedType;
+            }
+          } else if (extensionWasUnknown) {
+            // Could not detect format and extension was unknown/ambiguous
+            logger.warn(
+              `Could not detect image format for ${filePath}, defaulting to image/jpeg. Supported formats: JPEG, PNG, GIF, WebP, BMP, TIFF, ICO, AVIF, HEIC, SVG`,
+            );
+          }
+
+          return `data:${mimeType};base64,${base64Data}`;
+        } else {
+          // Keep existing behavior for video/audio files (raw base64)
+          if (
+            fileType === 'audio' &&
+            fileExtension?.toLowerCase() === 'm4a' &&
+            provider?.getAudioInputFormat?.() === 'google'
+          ) {
+            loadedMimeTypes.set(base64Data, 'audio/mp4');
+          }
+          return base64Data;
+        }
+      } catch (error) {
+        throw new Error(
+          `Failed to load ${fileType} ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    } else {
+      return (await fs.readFile(filePath, 'utf8')).trim();
+    }
+  } else {
+    const basePath = cliState.basePath || '';
+    const requiredModule = await loadFromPackage(value, basePath);
+    if (typeof requiredModule !== 'function') {
+      throw new Error(
+        `Variable source malformed: ${value} must export a function. Received: ${typeof requiredModule}`,
+      );
+    }
+
+    const javascriptOutput = (await requiredModule(varName, basePrompt, vars, provider)) as {
+      output?: string;
+      error?: string;
+    };
+    if (javascriptOutput.error) {
+      throw new Error(`Error running ${value}: ${javascriptOutput.error}`);
+    }
+    if (typeof javascriptOutput.output !== 'string') {
+      throw new Error(`Expected ${value} to return { output: string } but got ${javascriptOutput}`);
+    }
+    return javascriptOutput.output;
+  }
+}
+
+// Weak identity tags also work on frozen model responses. A local visited set
+// lets a later turn tag newly appended conversation entries or replaced children.
+const runtimeVars = new WeakSet<object>();
+
+export function markRuntimeVar<T extends VarValue>(value: T): T {
+  const seen = new WeakSet<object>();
+  const pending: VarValue[] = [value];
+  while (pending.length) {
+    const entry = pending.pop();
+    if (!entry || typeof entry !== 'object' || seen.has(entry)) {
+      continue;
+    }
+    seen.add(entry);
+    runtimeVars.add(entry);
+    if (isPlainContainer(entry)) {
+      for (const child of Object.values(entry)) {
+        if (child && typeof child === 'object') {
+          pending.push(child);
+        }
+      }
+    }
+  }
+  return value;
+}
+
+export function runtimeVarKeys(vars: Record<string, VarValue> | undefined): string[] {
+  if (!vars) {
+    return [];
+  }
+  return Object.keys(vars).filter(
+    (key) => isRuntimeVarTagged(vars[key]) || isRuntimeSource(key, vars[key]),
+  );
+}
+
+// Snapshot register names before a transform can replace or clone the original values.
+export function carryRuntimeVars(
+  keys: string[],
+  to: Record<string, VarValue> | undefined,
+  from?: Record<string, VarValue>,
+): void {
+  if (!to) {
+    return;
+  }
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(to, key)) {
+      markRuntimeVar(to[key]);
+    }
+  }
+  if (from && variableSources.getStore()?.hasNestedInput) {
+    snapshotDescendants(from)(to);
+  }
+}
+
+// Save only the container graph and its protection flags. An in-place edit
+// can disconnect a descendant even when its top-level parent never changes.
+function snapshotDescendants(root: object) {
+  type Snapshot = {
+    runtime: boolean;
+    children: Map<string, Snapshot>;
+    source: Record<string, VarValue>;
+  };
+  const captured = new WeakMap<object, Snapshot>();
+  function capture(value: object): Snapshot {
+    const existing = captured.get(value);
+    if (existing) {
+      return existing;
+    }
+    const node: Snapshot = {
+      runtime: isRuntimeVarTagged(value),
+      children: new Map(),
+      source: value as Record<string, VarValue>,
+    };
+    captured.set(value, node);
+    if (!node.runtime) {
+      for (const [key, child] of Object.entries(value)) {
+        if (isPlainContainer(child)) {
+          node.children.set(key, capture(child));
+        }
+      }
+    }
+    return node;
+  }
+
+  const snapshot = capture(root);
+  // Iterative providers reuse the snapshot. Only skip cycles within this pass.
+  function restore(
+    node: Snapshot,
+    target: VarValue | undefined,
+    seen = new WeakMap<Snapshot, WeakSet<object>>(),
+  ): void {
+    if (!isPlainContainer(target)) {
+      return;
+    }
+    const copies = seen.get(node) ?? new WeakSet<object>();
+    if (copies.has(target)) {
+      return;
+    }
+    copies.add(target);
+    seen.set(node, copies);
+    if (node.runtime) {
+      markRuntimeVar(target);
+      return;
+    }
+    for (const [key, child] of node.children) {
+      if (Object.prototype.hasOwnProperty.call(target, key)) {
+        // A moved child keeps its identity in the input, even if the transform
+        // returns a clone. Fall back to its recorded position for replacements.
+        const current = node.source[key];
+        const moved = isPlainContainer(current) ? captured.get(current) : undefined;
+        restore(moved ?? child, (target as Record<string, VarValue>)[key], seen);
+      }
+    }
+  }
+  return (target: VarValue | undefined) => restore(snapshot, target);
+}
+
+// A transform may replace a register in place or return a JSON copy. Protect
+// both the current result and the input reused on the next turn.
+export function snapshotRuntimeVars(vars: Record<string, VarValue>) {
+  const direct = variableSources.getStore() ? undefined : sourceScope({ vars });
+  const keys = runtimeVarKeys(vars);
+  const restore = snapshotDescendants(vars);
+  return (transformed?: Record<string, VarValue>) => {
+    carryRuntimeVars(keys, vars);
+    carryRuntimeVars(keys, transformed);
+    restore(vars);
+    restore(transformed);
+    // A transform can reorder only its copy, leaving no matching identity
+    // or path. Direct calls lack the evaluator's configured source check.
+    if (direct?.hasNestedInput) {
+      variableSources.run(direct, () => {
+        carryRuntimeVars(runtimeVarKeys(vars), vars);
+        carryRuntimeVars(runtimeVarKeys(transformed), transformed);
+      });
+    }
+  };
+}
+
+/** Whether `value` carries the register tag that `markRuntimeVar` applies. */
+export function isRuntimeVarTagged(value: VarValue): boolean {
+  return value !== null && typeof value === 'object' && runtimeVars.has(value);
+}
+
+/**
+ * Whether a variable value is a plain object or an array, i.e. a container whose
+ * nested entries should be walked. Buffers, dates and class instances are left
+ * alone: only containers built from JSON/YAML test cases are rebuilt.
+ */
+function isPlainContainer(value: unknown): value is object {
+  if (Array.isArray(value)) {
+    return true;
+  }
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+// Scan synchronously so a large variable with no files never enters the async
+// walker. Only scripts need a per-position result (their variable path is an input).
+type SourceKind = 'none' | 'file' | 'script';
+
+function scanSources(value: VarValue, kinds: Map<object, SourceKind>): SourceKind {
+  if (typeof value === 'string' && value.startsWith('file://')) {
+    return isJavascriptFile(value) || value.endsWith('.py') ? 'script' : 'file';
+  }
+  if (!isPlainContainer(value) || isRuntimeVarTagged(value)) {
+    return 'none';
+  }
+  const cached = kinds.get(value);
+  if (cached) {
+    return cached;
+  }
+  kinds.set(value, 'none');
+  let kind: SourceKind = 'none';
+  for (const [key, child] of Object.entries(value)) {
+    if (key === '_conversation') {
+      continue;
+    }
+    const next = scanSources(child, kinds);
+    if (next === 'script' || kind === 'none') {
+      kind = next;
+    }
+  }
+  kinds.set(value, kind);
+  return kind;
+}
+
+async function loadVariableSources(
+  vars: Record<string, VarValue>,
+  prompt: string,
+  provider: ApiProvider | undefined,
+  skipped: Set<string>,
+  hasOpaqueInputs: boolean,
+): Promise<void> {
+  const mimeTypes = setLoadedFileMimeTypes(vars);
+  const scope = variableSources.getStore();
+  // A script can replace or delete a pending source. Never load the stale
+  // reference or interpret its replacement as another source.
+  for (const [name, value] of Object.entries(vars)) {
+    if (skipped.has(name) || vars[name] !== value) {
+      continue;
+    }
+    // A prior script may have copied model output into a later variable.
+    if (isRuntimeVarTagged(value) || isRuntimeSource(name, value)) {
+      skipped.add(name);
+      continue;
+    }
+    const load = async (path: string, ref: string) => {
+      const script = ref.endsWith('.py') || isJavascriptFile(ref) || isPackagePath(ref);
+      const finish = script ? trackTemplateWrites(vars, hasOpaqueInputs) : undefined;
+      let result;
+      try {
+        result = await loadVarValue(vars, path, ref, prompt, provider, mimeTypes);
+      } finally {
+        finish?.();
+      }
+      if (script && hasOpaqueInputs && !scope?.unusedInputs) {
+        // A script can synthesize part of a template from opaque input
+        // and copy it to any key before a prompt function runs.
+        skipped.add(name);
+        if (scope) {
+          scope.unusedInputs = false;
+        }
+      } else {
+        rememberTemplate(name, result);
+      }
+      return result;
+    };
+    if (typeof value === 'string') {
+      if (value.startsWith('file://') || isPackagePath(value)) {
+        vars[name] = await load(name, value);
+      }
+      continue;
+    }
+    // A shared subtree can be trusted under one name and literal under another.
+    const kinds = new Map<object, SourceKind>();
+    const kind = scanSources(value, kinds);
+    if (kind === 'none' || !isPlainContainer(value)) {
+      continue;
+    }
+    const resolved = new Map<object, VarValue>();
+    const active = new Set<object>();
+
+    // Keep the top-level script context live. Copy nested containers before
+    // descending so scripts see siblings and results already loaded.
+    const visit = async (
+      source: object,
+      path: string,
+      parent: Record<string, VarValue>,
+      key: string,
+    ): Promise<void> => {
+      const sourceKind = kinds.get(source);
+      if (
+        !sourceKind ||
+        sourceKind === 'none' ||
+        active.has(source) ||
+        isRuntimeVarTagged(source)
+      ) {
+        return;
+      }
+      const cached = resolved.get(source);
+      if (cached !== undefined) {
+        parent[key] = cached;
+        return;
+      }
+      active.add(source);
+      const copy = (Array.isArray(source) ? source.slice() : { ...source }) as Record<
+        string,
+        VarValue
+      >;
+      parent[key] = copy;
+      for (const [childKey, child] of Object.entries(copy)) {
+        if (childKey === '_conversation' || copy[childKey] !== child) {
+          continue;
+        }
+        const childPath = Array.isArray(source) ? `${path}[${childKey}]` : `${path}.${childKey}`;
+        if (child && typeof child === 'object') {
+          await visit(child, childPath, copy, childKey);
+        } else if (
+          typeof child === 'string' &&
+          child.startsWith('file://') &&
+          !isRuntimeSource(name, child)
+        ) {
+          copy[childKey] = await load(childPath, child);
+        }
+      }
+      active.delete(source);
+      if (sourceKind !== 'script') {
+        resolved.set(source, copy);
+      }
+    };
+    await visit(value, name, vars, name);
+  }
+  if (mimeTypes.size) {
+    setLoadedFileMimeTypes(vars, mimeTypes);
+  }
+}
+
+// Fill referenced remote columns once across the entire prompt.
+// Never run a template engine on the inserted data or splice it into JSON.
+function fillRemoteColumns(prompt: string, columns: ReadonlyMap<string, string>): string {
+  if (!prompt.includes('{{') || getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')) {
+    return prompt;
+  }
+  const remaining = new Set(columns.keys());
+  const fill = (text: string) =>
+    text.replace(/\{\{\s*(\w+)\s*\}\}/g, (token, key) =>
+      remaining.delete(key) ? columns.get(key)! : token,
+    );
+  let rendered: string;
+  try {
+    const parsed = JSON.parse(prompt, (_key, value) =>
+      typeof value === 'string' ? fill(value) : value,
+    );
+    rendered = JSON.stringify(parsed);
+  } catch {
+    rendered = fill(prompt);
+  }
+  return remaining.size === columns.size ? prompt : rendered;
+}
+
 /**
  * Renders a prompt template with variable substitution using Nunjucks.
  *
@@ -273,6 +1156,28 @@ export async function renderPrompt(
   skipRenderVars?: string[],
   options?: { literalFunctionResult?: boolean },
 ): Promise<string> {
+  // Direct callers (including strategies) may render without an evaluator row.
+  // Snapshot their configured sources before scripts can copy runtime values.
+  const scope = variableSources.getStore();
+  if (!scope) {
+    const direct = sourceScope({ vars });
+    const runtime = [...(skipRenderVars ?? [])];
+    for (const [key, value] of Object.entries(vars)) {
+      if (isRuntimeVar(key) || isRuntimeVarTagged(value)) {
+        runtime.push(key);
+      }
+    }
+    if (runtime.length || direct.registers.size || direct.hasNestedInput) {
+      return variableSources.run(direct, () =>
+        renderPrompt(prompt, vars, nunjucksFilters, provider, runtime, options),
+      );
+    }
+  }
+  const skipped = new Set([...(skipRenderVars ?? []), ...(scope?.registers ?? [])]);
+  for (const key of skipped) {
+    // A second key can reference the very same object or one of its children.
+    markRuntimeVar(vars[key]);
+  }
   const nunjucks = getNunjucksEngine();
   let inCustomFilter = false;
   for (const [name, filter] of Object.entries(nunjucksFilters ?? {})) {
@@ -286,8 +1191,6 @@ export async function renderPrompt(
       return result;
     });
   }
-  const loadedMimeTypes = setLoadedFileMimeTypes(vars);
-
   let basePrompt = prompt.raw;
   // Check now, because a script variable or the prompt function can remove it from `vars`.
   const receivesConversation =
@@ -295,198 +1198,96 @@ export async function renderPrompt(
     (Array.isArray(vars._conversation) ||
       (vars._conversation !== undefined && promptFunctionUsesConversation(prompt)));
 
-  // Load files
-  for (const [varName, value] of Object.entries(vars)) {
-    if (skipRenderVars?.includes(varName)) {
-      continue;
-    }
-
-    if (typeof value === 'string' && value.startsWith('file://')) {
-      const basePath = cliState.basePath || '';
-      const filePath = path.resolve(process.cwd(), basePath, value.slice('file://'.length));
-      const fileExtension = filePath.split('.').pop();
-
-      logger.debug(`Loading var ${varName} from file: ${filePath}`);
-      if (isJavascriptFile(filePath)) {
-        const javascriptOutput = (await (
-          await importModule(filePath)
-        )(varName, basePrompt, vars, provider)) as {
-          output?: string;
-          error?: string;
-        };
-        if (javascriptOutput.error) {
-          throw new Error(`Error running ${filePath}: ${javascriptOutput.error}`);
-        }
-        if (typeof javascriptOutput.output !== 'string') {
-          throw new Error(
-            `Expected ${filePath} to return { output: string } but got ${javascriptOutput}`,
-          );
-        }
-        vars[varName] = javascriptOutput.output;
-      } else if (fileExtension === 'py') {
-        const pythonScriptOutput = (await runPython(filePath, 'get_var', [
-          varName,
-          basePrompt,
-          vars,
-        ])) as { output?: unknown; error?: string };
-        if (pythonScriptOutput.error) {
-          throw new Error(`Error running Python script ${filePath}: ${pythonScriptOutput.error}`);
-        }
-        if (pythonScriptOutput.output == null) {
-          throw new Error(`Python script ${filePath} did not return any output`);
-        }
-        invariant(
-          typeof pythonScriptOutput.output === 'string',
-          `pythonScriptOutput.output must be a string. Received: ${typeof pythonScriptOutput.output}`,
-        );
-        vars[varName] = pythonScriptOutput.output.trim();
-      } else if (fileExtension === 'yaml' || fileExtension === 'yml') {
-        vars[varName] = JSON.stringify(
-          loadYaml(await fs.readFile(filePath, 'utf8')) as string | object,
-        );
-      } else if (fileExtension === 'pdf' && !getEnvBool('PROMPTFOO_DISABLE_PDF_AS_TEXT')) {
-        telemetry.record('feature_used', {
-          feature: 'extract_text_from_pdf',
-        });
-        vars[varName] = await extractTextFromPDF(filePath);
-      } else if (
-        (isImageFile(filePath) || isVideoFile(filePath) || isAudioFile(filePath)) &&
-        !getEnvBool('PROMPTFOO_DISABLE_MULTIMEDIA_AS_BASE64')
-      ) {
-        const fileType = isImageFile(filePath)
-          ? 'image'
-          : isVideoFile(filePath)
-            ? 'video'
-            : 'audio';
-
-        telemetry.record('feature_used', {
-          feature: `load_${fileType}_as_base64`,
-        });
-
-        logger.debug(`Loading ${fileType} as base64: ${filePath}`);
-        try {
-          const fileBuffer = await fs.readFile(filePath);
-          const base64Data = fileBuffer.toString('base64');
-
-          if (fileType === 'image') {
-            // For images, generate data URL with proper MIME type
-            // Use extension first, then magic number detection for accuracy
-            let mimeType = getMimeTypeFromExtension(path.extname(filePath));
-            const extension = path.extname(filePath);
-            const extensionWasUnknown = !extension || mimeType === 'image/jpeg';
-
-            // For better accuracy, use magic number detection
-            const detectedType = detectMimeFromBase64(base64Data);
-            if (detectedType) {
-              // Use detected type if available and different from extension-based guess
-              if (detectedType !== mimeType) {
-                logger.debug(
-                  `Magic number detection overriding extension-based MIME type: ${detectedType} (was ${mimeType}) for ${filePath}`,
-                );
-                mimeType = detectedType;
-              }
-            } else if (extensionWasUnknown) {
-              // Could not detect format and extension was unknown/ambiguous
-              logger.warn(
-                `Could not detect image format for ${filePath}, defaulting to image/jpeg. Supported formats: JPEG, PNG, GIF, WebP, BMP, TIFF, ICO, AVIF, HEIC, SVG`,
-              );
-            }
-
-            vars[varName] = `data:${mimeType};base64,${base64Data}`;
-          } else {
-            // Keep existing behavior for video/audio files (raw base64)
-            vars[varName] = base64Data;
-            if (
-              fileType === 'audio' &&
-              fileExtension?.toLowerCase() === 'm4a' &&
-              provider?.getAudioInputFormat?.() === 'google'
-            ) {
-              loadedMimeTypes.set(base64Data, 'audio/mp4');
-              setLoadedFileMimeTypes(vars, loadedMimeTypes);
-            }
-          }
-        } catch (error) {
-          throw new Error(
-            `Failed to load ${fileType} ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-      } else {
-        vars[varName] = (await fs.readFile(filePath, 'utf8')).trim();
-      }
-    } else if (isPackagePath(value)) {
-      const basePath = cliState.basePath || '';
-      const requiredModule = await loadFromPackage(value, basePath);
-      if (typeof requiredModule !== 'function') {
-        throw new Error(
-          `Variable source malformed: ${value} must export a function. Received: ${typeof requiredModule}`,
-        );
-      }
-
-      const javascriptOutput = (await requiredModule(varName, basePrompt, vars, provider)) as {
-        output?: string;
-        error?: string;
-      };
-      if (javascriptOutput.error) {
-        throw new Error(`Error running ${value}: ${javascriptOutput.error}`);
-      }
-      if (typeof javascriptOutput.output !== 'string') {
-        throw new Error(
-          `Expected ${value} to return { output: string } but got ${javascriptOutput}`,
-        );
-      }
-      vars[varName] = javascriptOutput.output;
-    }
+  // Scripts and prompt functions can see the entire row. Check it before
+  // loading adds ordinary evaluation bookkeeping keys to the skip set.
+  const hasOpaqueInputs =
+    scope?.hasNestedInput || skipped.size > 0 || opaqueRuntimeKeys(vars).length > 0;
+  if (
+    scope?.unusedInputs &&
+    (scope.hasNestedInput ||
+      receivesConversation ||
+      [...skipped].some((key) => !scope.registers.has(key)))
+  ) {
+    scope.unusedInputs = false;
   }
+  await loadVariableSources(vars, basePrompt, provider, skipped, hasOpaqueInputs);
 
   // Apply prompt functions
   if (prompt.function) {
-    const result = await prompt.function({ vars, provider });
-    if (typeof result === 'string') {
-      basePrompt = result;
-    } else if (typeof result === 'object') {
-      // Check if it's using the structured PromptFunctionResult format
-      if ('prompt' in result) {
-        basePrompt =
-          typeof result.prompt === 'string' ? result.prompt : JSON.stringify(result.prompt);
-
-        // Merge config if provided
-        if (result.config) {
-          if (options?.literalFunctionResult && Object.keys(result.config).length) {
-            throw new Error(
-              'Move dynamic prompt config to static config when using generated literal variables.',
-            );
-          }
-          prompt.config = {
-            ...(prompt.config || {}),
-            ...result.config,
-          };
-        }
-      } else {
-        // Direct object/array format
-        basePrompt = JSON.stringify(result);
+    const finish = receivesConversation ? undefined : trackTemplateWrites(vars, hasOpaqueInputs);
+    // A function that reads protected data can return the data itself,
+    // including text that happens to look like a complete set of slots.
+    const projection = { unusedInputs: true };
+    const restore =
+      scope?.remoteColumns?.size && !receivesConversation && !options?.literalFunctionResult
+        ? watchInputVars(vars, projection, Object.keys(vars))
+        : undefined;
+    const context = { vars, provider };
+    // Reading only the column names can also construct a slot. Keep the
+    // variable map itself cloneable, including in JavaScript prompt files.
+    const restoreContext = restore && watchInputVars(context, projection, ['vars']);
+    try {
+      const result = await prompt.function(context);
+      if (typeof result !== 'string' && (!result || typeof result !== 'object')) {
+        throw new Error(`Prompt function must return a string or object, got ${typeof result}`);
       }
-    } else {
-      throw new Error(`Prompt function must return a string or object, got ${typeof result}`);
+      const structured = typeof result === 'object' && 'prompt' in result ? result : undefined;
+      const body = structured ? structured.prompt : result;
+      basePrompt = typeof body === 'string' ? body : JSON.stringify(body);
+      const config = structured?.config && { ...structured.config };
+
+      // A JSON prompt can contain the vars object itself. Finish serialization
+      // before deciding whether the function consumed any opaque data.
+      if (
+        options?.literalFunctionResult ||
+        (scope && scope.registers.size > 0 && !scope.unusedInputs)
+      ) {
+        if (config && Object.keys(config).length) {
+          throw new Error(
+            'Move dynamic prompt config to static config when using generated literal variables.',
+          );
+        }
+        return restore && projection.unusedInputs && scope?.remoteColumns
+          ? fillRemoteColumns(basePrompt, scope.remoteColumns)
+          : basePrompt;
+      }
+      if (config) {
+        prompt.config = { ...prompt.config, ...config };
+      }
+    } finally {
+      restoreContext?.();
+      restore?.();
+      finish?.();
     }
-    // The function had access to the raw payload. Rendering its output again could execute
-    // attacker-supplied Nunjucks tags, even inside an otherwise valid JSON prompt.
-    if (options?.literalFunctionResult) {
-      return basePrompt;
-    }
+  }
+
+  // Scripts and prompt functions can mutate existing keys or add new ones.
+  // Check the values that will actually enter the template engine.
+  for (const key of runtimeVarKeys(vars)) {
+    skipped.add(key);
   }
 
   // Remove any trailing newlines from vars, as this tends to be a footgun for JSON prompts.
   for (const key of Object.keys(vars)) {
-    if (typeof vars[key] === 'string' && !skipRenderVars?.includes(key)) {
+    if (typeof vars[key] === 'string' && !skipped.has(key)) {
       vars[key] = (vars[key] as string).replace(/\n$/, '');
     }
   }
   // Resolve variable mappings
   const varsResolvedFromSkipped = new Set<string>();
-  resolveVariables(vars, skipRenderVars, varsResolvedFromSkipped);
+  resolveVariables(vars, [...skipped], varsResolvedFromSkipped);
   // The result can contain earlier model output, which must never run as a template.
   if (receivesConversation) {
     return basePrompt;
+  }
+  // Remember trusted templates after file loading and ordinary substitutions
+  // for strategy re-renders. Never authorize a new file, package or injected value.
+  if (scope) {
+    for (const key of scope.references.keys()) {
+      if (!skipped.has(key) && !varsResolvedFromSkipped.has(key)) {
+        rememberTemplate(key, vars[key]);
+      }
+    }
   }
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {
@@ -582,11 +1383,7 @@ export async function renderPrompt(
     // Vars values can be template strings, so we need to render them first:
     const renderedVars = Object.fromEntries(
       Object.entries(vars).map(([key, value]) => {
-        if (
-          typeof value !== 'string' ||
-          skipRenderVars?.includes(key) ||
-          varsResolvedFromSkipped.has(key)
-        ) {
+        if (typeof value !== 'string' || skipped.has(key) || varsResolvedFromSkipped.has(key)) {
           return [key, value];
         }
 
@@ -957,6 +1754,12 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
   logger.debug(`Running ${hookName} hook with ${extensions.length} extension(s)`);
 
   let updatedContext: ExtensionHookContextMap[HookName] = { ...context };
+  const before = hookName === 'beforeAll' || hookName === 'beforeEach';
+  if (before) {
+    // Reusable suites and sibling dispatches can share nested variables.
+    // Detach those maps while retaining live providers and prompt functions.
+    updatedContext = mapHookLiveValues(hookName, context, (value) => value);
+  }
 
   for (const extension of extensions) {
     invariant(typeof extension === 'string', 'extension must be a string');
@@ -998,6 +1801,7 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
       ? extension.slice(0, -extensionHookName.length - 1)
       : extension;
 
+    const classify = before ? captureHookSources(updatedContext as BeforeHookContext) : undefined;
     let extensionReturnValue;
     try {
       const { input, restore } = extensionPath.endsWith('.py')
@@ -1087,6 +1891,7 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
         // intentionally ignored since there is no downstream consumer.
       }
     }
+    classify?.(updatedContext as BeforeHookContext);
   }
 
   return updatedContext;

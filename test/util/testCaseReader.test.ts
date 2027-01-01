@@ -401,6 +401,344 @@ describe('structured test files', () => {
     await expect(readTest('rows/case.yaml', base)).resolves.toEqual({
       description: 'merged',
       vars: { topic: 'café', version: 'new', code: 'en' },
+      metadata: { __promptfoo: { importedVars: ['code'] } },
+    });
+  });
+
+  it('keeps decoded data literal in flat YAML while loading authored text templates', async () => {
+    await runDbMigrations();
+    const marker = 'file://' + write('private.txt', 'private');
+    write('input.json', JSON.stringify({ path: marker, text: '{{ secret }}' }));
+    write('title.txt', 'Hello {{ secret }}');
+    write('rows.yaml', '- doc: file://input.json\n  title: file://title.txt\n  secret: Ada');
+    const tests = await readTests({ path: 'rows.yaml' }, base);
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ doc.path }} | {{ doc.text }} | {{ title }}')],
+      tests,
+    });
+    expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+      marker + ' | {{ secret }} | Hello Ada',
+    );
+  });
+
+  it.each(['constructor', 'toString', '__proto__'])(
+    'does not treat inherited %s as an authored field',
+    async (key) => {
+      write('input.json', JSON.stringify({ [key]: '{{ secret }}' }));
+      write('vars.yaml', 'doc: file://input.json');
+      const test = await readTest({ vars: 'vars.yaml' }, base);
+      expect(test.metadata?.__promptfoo?.literalVars).toEqual(['doc']);
+    },
+  );
+
+  it('keeps decoded JSON literal but lets a test override an imported default', async () => {
+    await runDbMigrations();
+    const marker = 'file://' + write('marker.txt', 'private');
+    const override = 'file://' + write('override.txt', 'loaded');
+    write('input.json', JSON.stringify({ path: marker, template: '{{ secret }}' }));
+    write('vars.yaml', 'doc: file://input.json');
+    write('defaults-row.yaml', 'vars: vars.yaml');
+    const defaults = await readTest('defaults-row.yaml', base, true);
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ doc.path or doc }} | {{ doc.template }}')],
+      defaultTest: defaults,
+      tests: [{ vars: { secret: 'hidden' } }, { vars: { secret: 'hidden', doc: override } }],
+    });
+    expect((await record.toEvaluateSummary()).results.map((row) => row.response?.output)).toEqual([
+      marker + ' | {{ secret }}',
+      'loaded | ',
+    ]);
+  });
+
+  it.each(['vars', 'flat'])(
+    'protects data parsed from a text file in %s rows without freezing templates',
+    async (kind) => {
+      await runDbMigrations();
+      const marker = 'file://' + write('private.txt', 'private');
+      write('payload.txt', JSON.stringify({ path: marker }));
+      write('title.txt', 'Hello {{ name }}');
+      const row = { raw: 'file://payload.txt', title: 'file://title.txt', name: 'Ada' };
+      write('rows.yaml', JSON.stringify(kind === 'vars' ? row : [row]));
+      const tests =
+        kind === 'vars'
+          ? [await readTest({ vars: 'rows.yaml' }, base)]
+          : await readTests({ path: 'rows.yaml' }, base);
+      const record = await evaluateSuite({
+        providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+        prompts: [toPrompt('{{ context.path }} | {{ title }}')],
+        defaultTest: { options: { transformVars: '({context: JSON.parse(vars.raw)})' } },
+        tests,
+      });
+      expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+        marker + ' | Hello Ada',
+      );
+    },
+  );
+
+  it.each(['vars', 'flat'])(
+    'keeps structured %s imports literal after parsing and joining',
+    async (kind) => {
+      await runDbMigrations();
+      const marker = 'file://' + write('marker.txt', 'private');
+      write(
+        'input.json',
+        JSON.stringify({
+          data: JSON.stringify({ content: marker }),
+          source: ['fil', marker.slice(3)],
+          parts: ['{', '{ secret }}'],
+        }),
+      );
+      write('vars.yaml', 'doc: file://input.json');
+      write('rows.yaml', '- doc: file://input.json');
+      const tests =
+        kind === 'vars'
+          ? [await readTest({ vars: 'vars.yaml' }, base)]
+          : await readTests({ path: 'rows.yaml' }, base);
+      const record = await evaluateSuite({
+        providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+        prompts: [toPrompt('{{ context.content }} | {{ nested.path }} | {{ nested.text }}')],
+        defaultTest: {
+          vars: { secret: 'hidden' },
+          options: {
+            transformVars: `return {
+              context: JSON.parse(vars.doc.data),
+              nested: { path: vars.doc.source.join(''), text: vars.doc.parts.join('') }
+            }`,
+          },
+        },
+        tests,
+      });
+      expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+        marker + ' | ' + marker + ' | {{ secret }}',
+      );
+    },
+  );
+
+  it.each(['vars', 'flat'])('tracks decoded %s sources after path rendering', async (kind) => {
+    await runDbMigrations();
+    restoreEnv = mockProcessEnv({ DOC_PATH: 'input.json', TITLE_PATH: 'title.txt' });
+    const marker = 'file://' + write('marker.txt', 'private');
+    write('input.json', JSON.stringify(JSON.stringify({ file: marker })));
+    write('title.txt', 'Hello {{ name }}');
+    const row = {
+      doc: 'file://{{ env.DOC_PATH }}',
+      title: 'file://{{ env.TITLE_PATH }}',
+      name: 'Ada',
+    };
+    write('vars.yaml', JSON.stringify(kind === 'vars' ? row : [row]));
+    const tests =
+      kind === 'vars'
+        ? [await readTest({ vars: 'vars.yaml' }, base)]
+        : await readTests({ path: 'vars.yaml' }, base);
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ context.file }} | {{ title }}')],
+      defaultTest: { options: { transformVars: '({context: JSON.parse(vars.doc)})' } },
+      tests,
+    });
+    expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+      marker + ' | Hello Ada',
+    );
+  });
+
+  it('renders a configured prompt beside an unused structured import', async () => {
+    await runDbMigrations();
+    write('input.json', '{"body":"inert"}');
+    write('vars.yaml', 'doc: file://input.json\nname: Ada');
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [
+        {
+          ...toPrompt('greet'),
+          function: async () => ({ prompt: 'Hello {{ name }}', config: { temperature: 0 } }),
+        },
+      ],
+      defaultTest: await readTest({ vars: 'vars.yaml' }, base),
+      tests: [
+        {},
+        await readTest({ vars: 'vars.yaml' }, base),
+        { options: { transformVars: '(delete vars.doc, vars)' } },
+      ],
+    });
+    expect((await record.toEvaluateSummary()).results.map((row) => row.response?.output)).toEqual([
+      'Hello Ada',
+      'Hello Ada',
+      'Hello Ada',
+    ]);
+  });
+
+  it.each([
+    ['vars file', 'inputVars'],
+    ['vars file', 'vars'],
+    ['flat YAML', 'inputVars'],
+    ['flat YAML', 'vars'],
+  ])('preserves literal fields at the root of a %s row with %s', async (kind, field) => {
+    await runDbMigrations();
+    const marker = 'file://' + write('marker.txt', 'private');
+    const origin = { __promptfoo: { literalVars: ['text'] } };
+    const row = {
+      [field]: { text: marker },
+      ...(field === 'inputVars' ? origin : { metadata: origin }),
+      greeting: 'Hello {{ name }}',
+      name: 'Ada',
+    };
+    write('vars.yaml', JSON.stringify(kind === 'vars file' ? row : [row]));
+    const tests =
+      kind === 'vars file'
+        ? [await readTest({ vars: 'vars.yaml' }, base)]
+        : await readTests({ path: 'vars.yaml' }, base);
+    expect(tests[0].vars?.[field]).toEqual({ text: marker });
+    expect(tests[0].metadata?.__promptfoo?.literalVars).toContain(field);
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ greeting }} | {{ ' + field + '.text }}')],
+      tests,
+    });
+    expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+      'Hello Ada | ' + marker,
+    );
+  });
+
+  it('preserves nested inputVars marked as literal in a vars file', async () => {
+    await runDbMigrations();
+    const marker = 'file://' + write('marker.txt', 'private');
+    write(
+      'protected-row.yaml',
+      JSON.stringify({
+        doc: { inputVars: { text: marker }, __promptfoo: { literalVars: ['text'] } },
+        name: 'Ada',
+        greeting: 'Hello {{ name }}',
+      }),
+    );
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ greeting }} | {{ doc.inputVars.text }}')],
+      tests: [await readTest({ vars: 'protected-row.yaml' }, base)],
+    });
+    expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+      'Hello Ada | ' + marker,
+    );
+  });
+
+  it('expands imported string choices without interpreting their contents as sources', async () => {
+    await runDbMigrations();
+    const marker = 'file://' + write('marker.txt', 'private');
+    const choices = ['French', 'German', marker, '{{ secret }}'];
+    write('languages.json', JSON.stringify(choices));
+    write('vars.yaml', 'language: file://languages.json');
+    const test = await readTest({ vars: 'vars.yaml' }, base);
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ language }}')],
+      defaultTest: { vars: { secret: 'private' } },
+      tests: [
+        test,
+        { ...test, options: { disableVarExpansion: true } },
+        { vars: { language: choices }, metadata: { __promptfoo: { literalVars: ['language'] } } },
+      ],
+    });
+    expect((await record.toEvaluateSummary()).results.map((row) => row.response?.output)).toEqual([
+      ...choices,
+      choices.join(','),
+      choices.join(','),
+    ]);
+  });
+
+  it('keeps imported choices when beforeAll replaces the row metadata', async () => {
+    await runDbMigrations();
+    write('languages.json', '["French","German"]');
+    write('vars.yaml', 'language: file://languages.json');
+    vi.spyOn(esm, 'importModule').mockResolvedValue({
+      beforeAll: ({ suite }: { suite: { tests: object[] } }) => ({
+        suite: {
+          ...suite,
+          tests: suite.tests.map((row) => ({ ...row, metadata: { group: 'x' } })),
+        },
+      }),
+    });
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ language }}')],
+      extensions: ['file://metadata.js:beforeAll'],
+      tests: [await readTest({ vars: 'vars.yaml' }, base)],
+    });
+    expect((await record.toEvaluateSummary()).results.map((row) => row.response?.output)).toEqual([
+      'French',
+      'German',
+    ]);
+  });
+
+  it('expands imported defaults beside a remote payload but keeps remote arrays intact', async () => {
+    await runDbMigrations();
+    write('languages.json', '["French","German"]');
+    write('vars.yaml', 'language: file://languages.json');
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ language }} | {{ payload }}')],
+      defaultTest: await readTest({ vars: 'vars.yaml' }, base),
+      tests: [
+        {
+          vars: { payload: ['one', 'two'] },
+          metadata: { __promptfoo: { remote: true, importedVars: ['payload'] } },
+        },
+      ],
+    });
+    expect((await record.toEvaluateSummary()).results.map((row) => row.response?.output)).toEqual([
+      'French | one,two',
+      'German | one,two',
+    ]);
+  });
+
+  it('expands imported scenario choices and keeps an overriding literal list intact', async () => {
+    await runDbMigrations();
+    write('languages.json', '["en","fr"]');
+    write('topics.json', '["math","history"]');
+    write('defaults.yaml', 'language: file://languages.json');
+    write('scenario.yaml', 'topic: file://topics.json');
+    const topics = await readTest({ vars: 'scenario.yaml' }, base);
+    const override = {
+      vars: { language: ['es', 'it'] },
+      metadata: { __promptfoo: { literalVars: ['language'] } },
+    };
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ language }} {{ topic }}')],
+      defaultTest: await readTest({ vars: 'defaults.yaml' }, base),
+      scenarios: [
+        { config: [{}], tests: [topics] },
+        { config: [topics], tests: [override] },
+      ],
+    });
+    expect(
+      (await record.toEvaluateSummary()).results.map((row) => row.response?.output).sort(),
+    ).toEqual(['en history', 'en math', 'es,it history', 'es,it math', 'fr history', 'fr math']);
+  });
+
+  it('keeps a normalized path in imported data literal', async () => {
+    await runDbMigrations();
+    const marker = 'file://' + write('marker.txt', 'private');
+    write('input.json', JSON.stringify({ path: '  ' + marker + '\n' }));
+    write('vars.yaml', 'doc: file://input.json');
+    const test = await readTest({ vars: 'vars.yaml' }, base);
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ doc.path }}')],
+      tests: [{ ...test, options: { transformVars: '({doc: {path: vars.doc.path.trim()}})' } }],
+    });
+    expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(marker);
+  });
+
+  it('lets the last vars file replace loaded data without freezing text templates or lists', async () => {
+    write('input.json', '{"path":"file://private.txt"}');
+    write('greeting.txt', 'Hi {{ name }}');
+    write('first.yaml', 'doc: file://input.json');
+    write('second.yaml', 'doc: file://greeting.txt\nlang: [en, fr]');
+    const test = await readTest({ vars: ['first.yaml', 'second.yaml'] }, base);
+    expect(test).toEqual({
+      vars: { doc: 'Hi {{ name }}', lang: ['en', 'fr'] },
+      metadata: { __promptfoo: { importedVars: ['doc'] } },
     });
   });
 

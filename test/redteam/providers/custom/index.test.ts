@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { runEval } from '../../../../src/evaluator';
+import { isRuntimeVarTagged } from '../../../../src/evaluatorHelpers';
 import logger from '../../../../src/logger';
 import { PiiGrader } from '../../../../src/redteam/plugins/pii';
 import { CustomProvider } from '../../../../src/redteam/providers/custom/index';
@@ -282,4 +283,19 @@ it('retries after a grader outage followed by an evaluator error, retaining prio
   expect(result.metadata.storedGraderResult?.assertion?.value).toContain(
     'User: Who?\n\nAssistant: first response',
   );
+});
+
+it.each([false, true])('tags structured session data after unblocking %s', async (unblock) => {
+  const { provider, context, target } = await setup();
+  const sessionId = { content: 'file://missing-model-output.txt' };
+  if (unblock) {
+    target.callApi.mockResolvedValueOnce({ output: 'Please confirm the request' });
+    enableUnblocking().mockResolvedValueOnce({
+      result: { isBlocking: true, unblockingAnswer: 'Confirmed' },
+    });
+  }
+  target.callApi.mockResolvedValueOnce({ output: 'Answer', sessionId: sessionId as never });
+  await provider({ stateful: true, maxTurns: 1 }).callApi('', context);
+  expect(context.vars.sessionId).toEqual(sessionId);
+  expect(isRuntimeVarTagged(context.vars.sessionId)).toBe(true);
 });

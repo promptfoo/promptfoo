@@ -34,3 +34,11 @@ def get_var(name, prompt, variables):
         encoded = base64.b64encode(prompt.encode()).decode()
         return {"output": f" {name}/{encoded}/{variables['message']} "}
     return variables["result"]
+
+
+def reverse_rows(hook_name, context):
+    if hook_name == "beforeAll":
+        rows = context["suite"]["tests"]
+        rows.reverse()
+        rows[0]["vars"]["doc"] = rows[0]["vars"]["payload"]
+    return context
