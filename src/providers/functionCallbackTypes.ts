@@ -35,6 +35,8 @@ export type FunctionCallbackConfig = Record<string, FunctionCallback | string>;
 export interface FunctionCallResult {
   output: string | any;
   isError: boolean;
+  /** The handler returned the original call because no callback ran or the callback failed. */
+  returnedOriginalCall?: true;
 }
 
 /** A callback result before conversion to a provider's tool-result wire format. */

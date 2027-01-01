@@ -234,7 +234,21 @@ function isNovaToolCall(output: Record<string, unknown>): boolean {
   );
 }
 
-function collectToolNames(output: unknown, names: Set<string>): void {
+function directCallName(output: Record<string, unknown>, legacyName?: string) {
+  // Assistant text and callback results can look like a serialized function_call.
+  // Match only the name the provider confirmed it returned to the caller.
+  if (typeof legacyName === 'string' && output.type === undefined) {
+    const call = output.role === 'assistant' ? output.function_call : output;
+    if (isObject(call) && call.name === legacyName && typeof call.arguments === 'string') {
+      return legacyName;
+    }
+  }
+  if (output.type === 'tool_use' || output.type === 'function_call' || isNovaToolCall(output)) {
+    return typeof output.name === 'string' ? output.name : undefined;
+  }
+}
+
+function collectToolNames(output: unknown, names: Set<string>, legacyName?: string): void {
   if (typeof output === 'string') {
     let parsed: unknown;
     try {
@@ -242,11 +256,11 @@ function collectToolNames(output: unknown, names: Set<string>): void {
     } catch {
       // Providers join serialized calls at line boundaries.
       for (const block of extractJsonBlocks(output)) {
-        collectToolNames(block, names);
+        collectToolNames(block, names, legacyName);
       }
       return;
     }
-    return collectToolNames(parsed, names);
+    return collectToolNames(parsed, names, legacyName);
   }
   if (!isObject(output)) {
     return;
@@ -260,11 +274,12 @@ function collectToolNames(output: unknown, names: Set<string>): void {
         addName(names, call);
       }
     }
-  } else if (
-    (output.type === 'tool_use' || output.type === 'function_call' || isNovaToolCall(output)) &&
-    typeof output.name === 'string'
-  ) {
-    names.add(output.name);
+    return;
+  }
+
+  const name = directCallName(output, legacyName);
+  if (name !== undefined) {
+    names.add(name);
   } else if ('functionCall' in output && isObject(output.functionCall)) {
     addName(names, output.functionCall);
   } else if ('toolCall' in output && isObject(output.toolCall)) {
@@ -305,6 +320,7 @@ function collectToolNames(output: unknown, names: Set<string>): void {
 export const handleToolCallF1 = ({
   assertion,
   output,
+  providerResponse,
   renderedValue,
   inverse,
 }: AssertionParams): GradingResult => {
@@ -334,7 +350,11 @@ export const handleToolCallF1 = ({
   const expected = new Set(expectedTools);
   const actual = new Set<string>();
   try {
-    collectToolNames(output, actual);
+    const legacyName =
+      providerResponse?.finishReason === 'tool_calls'
+        ? providerResponse.metadata?.legacyFunctionCallName
+        : undefined;
+    collectToolNames(output, actual, legacyName);
   } catch (error) {
     if (!(error instanceof ToolCallParseError)) {
       throw error;

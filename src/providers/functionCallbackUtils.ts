@@ -153,6 +153,7 @@ export class FunctionCallbackHandler {
       // No callback available - return stringified original
       return {
         output: typeof call === 'string' ? call : JSON.stringify(call),
+        returnedOriginalCall: true,
         isError: false,
       };
     }
@@ -194,6 +195,7 @@ export class FunctionCallbackHandler {
       // Return original call on error
       return {
         output: typeof call === 'string' ? call : JSON.stringify(call),
+        returnedOriginalCall: true,
         isError: true,
       };
     }
