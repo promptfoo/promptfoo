@@ -245,7 +245,18 @@ assert:
     value: file://relative/path/to/script.js:customFunction
 ```
 
-The JavaScript file must export an assertion function. Here are examples:
+A grader method can use `this` to read fields on the exported object. For example, `file://grader.cjs:grade` passes when the output is `ready`.
+
+```js title="grader.cjs"
+module.exports = {
+  expected: 'ready',
+  grade(output) {
+    return output === this.expected;
+  },
+};
+```
+
+You can also export a standalone function. The grader calls it without a receiver.
 
 ```js
 // Default export
