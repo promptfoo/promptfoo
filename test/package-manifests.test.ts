@@ -2,6 +2,7 @@ import { execFileSync, execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { load } from 'js-yaml';
 import { intersects, minVersion, satisfies, validRange } from 'semver';
 import { describe, expect, it } from 'vitest';
 import packageJson from '../package.json';
@@ -377,68 +378,68 @@ describe('package manifests', () => {
     expect(readPackageJson('tsconfig.json')).toHaveProperty('compilerOptions.noEmit', true);
   });
 
-  const renovateConfig = readPackageJson<{
-    npmrc: string;
-    packageRules: Array<{
-      matchDatasources?: string[];
-      minimumReleaseAge?: string;
-      enabled?: boolean;
-      matchManagers?: string[];
-      matchFileNames?: string[];
-      matchPackageNames?: string[];
-    }>;
-  }>('renovate.json');
+  describe('Dependabot', () => {
+    const { updates } = load(fs.readFileSync('.github/dependabot.yml', 'utf8')) as {
+      updates: Array<{
+        'package-ecosystem': string;
+        directory?: string;
+        directories?: string[];
+        cooldown?: { 'default-days': number };
+        schedule: { interval: string };
+        ignore?: Array<{ 'dependency-name': string }>;
+        allow?: Array<{ 'dependency-name': string }>;
+      }>;
+    };
 
-  it('applies the release-age policy to npm and Go proposals and npm lockfile maintenance', () => {
-    for (const source of ['npm', 'go']) {
-      const rule = renovateConfig.packageRules.find((rule) =>
-        rule.matchDatasources?.includes(source),
+    function updateFor(ecosystem: string, directory: string) {
+      const matches = updates.filter(
+        (update) =>
+          update['package-ecosystem'] === ecosystem &&
+          (update.directory === directory ||
+            update.directories?.some((pattern) => path.posix.matchesGlob(directory, pattern))),
       );
-      expect(rule?.minimumReleaseAge).toBe('10 days');
+      expect(matches, `${ecosystem} in ${directory}`).toHaveLength(1);
+      return matches[0];
     }
-    expect(renovateConfig.npmrc).toMatch(/^min-release-age=10$/m);
+
+    it.each([
+      ['npm', '/'],
+      ['npm', '/code-scan-action'],
+      ['gomod', '/src/golang'],
+      ['pip', '/scripts'],
+    ])('waits ten days for %s releases in %s', (ecosystem, directory) => {
+      expect(updateFor(ecosystem, directory).cooldown).toEqual({ 'default-days': 10 });
+    });
+
+    it.each([
+      ['npm', '/examples/config-websockets/basic/test-server'],
+      ['gomod', '/examples/provider-golang'],
+      ['pip', '/examples/integration-opentelemetry/python'],
+      ['pip', '/examples/redteam-api-top-10'],
+    ])('checks %s examples in %s monthly after the cooldown', (ecosystem, directory) => {
+      const update = updateFor(ecosystem, directory);
+      expect(update.schedule.interval).toBe('monthly');
+      expect(update.cooldown).toEqual({ 'default-days': 10 });
+    });
+
+    it('leaves the standalone Agents examples on the SDK used by the published CLI', () => {
+      for (const example of ['openai-agents-basic', 'openai-agents-advanced']) {
+        expect(updateFor('npm', `/examples/${example}`).ignore).toContainEqual({
+          'dependency-name': '@openai/agents',
+        });
+      }
+      expect(updateFor('npm', '/').ignore).not.toContainEqual({
+        'dependency-name': '@openai/agents',
+      });
+    });
+
+    it('only proposes ModelAudit updates for the schema generator', () => {
+      expect(updateFor('pip', '/scripts').allow).toEqual([{ 'dependency-name': 'modelaudit' }]);
+    });
   });
 
-  it('packs the local browser cleanup dependency during Renovate lockfile updates', () => {
-    // Renovate replaces the project .npmrc when it generates the lockfile.
-    expect(renovateConfig.npmrc).toMatch(/^install-links=true$/m);
-  });
-
-  it('applies the example cooldown to Python manifests and subprocess tools', () => {
-    const { packageRules } = renovateConfig;
-    expect(packageRules).toContainEqual(
-      expect.objectContaining({
-        matchManagers: expect.arrayContaining([
-          'pip_requirements',
-          'pep621',
-          'poetry',
-          'custom.regex',
-        ]),
-        matchFileNames: expect.arrayContaining([
-          'examples/**/requirements*.txt',
-          'examples/**/pyproject.toml',
-          'examples/redteam-api-top-10/app/mcp_client.py',
-          'examples/claude-agent-sdk/mcp/promptfooconfig.yaml',
-        ]),
-        automerge: false,
-        schedule: ['before 6am on the first day of the month'],
-        minimumReleaseAge: '10 days',
-      }),
-    );
-  });
-
-  function protectedNodeRule(workflow: string) {
-    return renovateConfig.packageRules.find(
-      (rule) =>
-        rule.enabled === false &&
-        rule.matchManagers?.includes('github-actions') &&
-        rule.matchFileNames?.includes(workflow) &&
-        ['node', 'actions/node-versions'].every((name) => rule.matchPackageNames?.includes(name)),
-    );
-  }
-
-  it('keeps Renovate from automatically changing the code-scan runtime', () => {
-    expect(protectedNodeRule('.github/workflows/promptfoo-code-scan.yml')).toBeDefined();
+  it('packs the local browser cleanup dependency when regenerating the lockfile', () => {
+    expect(fs.readFileSync('.npmrc', 'utf8')).toMatch(/^install-links=true$/m);
   });
 
   it('keeps private npm registry endpoints out of the published lockfile', () => {
