@@ -16,6 +16,7 @@ providers:
       headers:
         OpenAI-Organization: ''
       omitDefaults: true
+      showThinking: false
   - id: openai:responses:gpt-5.5
     label: tokenlab-responses-gpt-5.5
     config: *tokenlab
