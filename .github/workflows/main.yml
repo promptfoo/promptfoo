@@ -362,7 +362,7 @@ jobs:
       - *use-ruby
 
       - name: Use Go for installed wrapper acceptance
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/golang/go.mod
 
@@ -1175,7 +1175,7 @@ jobs:
       - *checkout-repo-read-only
 
       - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/golang/go.mod
           check-latest: true
