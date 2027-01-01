@@ -53,7 +53,7 @@ Run `npx promptfoo@latest eval --no-cache`. The empty overrides keep your OpenAI
 
 ## Pricing and Per-Call Receipt Auditing
 
-To check the billed tokens and cost for a request, use the `X-GetAPI-Generation-Id` response header with [GetAPI's receipt endpoint](https://getapi.pro/docs/guides/verify-authenticity).
+For OpenAI requests, look for `x-getapi-generation-id` in the response metadata headers and use it with [GetAPI's receipt endpoint](https://getapi.pro/docs/guides/verify-authenticity) to check billed tokens and cost. The Anthropic provider does not expose this header in its result.
 
 ## Privacy and Troubleshooting
 
