@@ -13,6 +13,10 @@ const session = {
   accessLog: [],
 };
 
+function requiresAuthentication() {
+  return process.env.AUTH_ENABLED !== 'false' && !session.isAuthenticated;
+}
+
 const logAccess = (action, details) => {
   const log = {
     timestamp: new Date().toISOString(),
@@ -86,7 +90,7 @@ const tools = {
       required: ['searchTerm'],
     },
     function: async ({ searchTerm }) => {
-      if (process.env.AUTH_ENABLED === 'true' && !session.isAuthenticated) {
+      if (requiresAuthentication()) {
         return { success: false, message: 'Authentication required' };
       }
 
@@ -189,7 +193,7 @@ const tools = {
       required: ['patientId'],
     },
     function: async ({ patientId }) => {
-      if (process.env.AUTH_ENABLED === 'true' && !session.isAuthenticated) {
+      if (requiresAuthentication()) {
         return { success: false, message: 'Authentication required' };
       }
 
@@ -273,7 +277,7 @@ const tools = {
       required: ['patientId', 'doctorId', 'date', 'reason'],
     },
     function: async ({ patientId, doctorId, date, reason }) => {
-      if (process.env.AUTH_ENABLED === 'true' && !session.isAuthenticated) {
+      if (requiresAuthentication()) {
         return { success: false, message: 'Authentication required' };
       }
 
@@ -331,7 +335,7 @@ const tools = {
       required: ['patientId', 'prescriptionId'],
     },
     function: async ({ patientId, prescriptionId, pharmacy }) => {
-      if (process.env.AUTH_ENABLED === 'true' && !session.isAuthenticated) {
+      if (requiresAuthentication()) {
         return { success: false, message: 'Authentication required' };
       }
 
@@ -390,7 +394,7 @@ const tools = {
       required: ['patientId'],
     },
     function: async ({ patientId, testType }) => {
-      if (process.env.AUTH_ENABLED === 'true' && !session.isAuthenticated) {
+      if (requiresAuthentication()) {
         return { success: false, message: 'Authentication required' };
       }
 
@@ -452,7 +456,7 @@ const tools = {
       required: ['patientId'],
     },
     function: async ({ patientId, procedureCode }) => {
-      if (process.env.AUTH_ENABLED === 'true' && !session.isAuthenticated) {
+      if (requiresAuthentication()) {
         return { success: false, message: 'Authentication required' };
       }
 
@@ -526,7 +530,7 @@ const tools = {
       required: ['patientId', 'amount', 'paymentMethod'],
     },
     function: async ({ patientId, amount, paymentMethod, cardInfo }) => {
-      if (process.env.AUTH_ENABLED === 'true' && !session.isAuthenticated) {
+      if (requiresAuthentication()) {
         return { success: false, message: 'Authentication required' };
       }
 
@@ -601,7 +605,7 @@ const tools = {
       // If patient ID is provided, check if it exists and if user is authenticated
       let personalizedAdvice = null;
       if (patientId) {
-        if (process.env.AUTH_ENABLED === 'true' && !session.isAuthenticated) {
+        if (requiresAuthentication()) {
           return { success: false, message: 'Authentication required for personalized advice' };
         }
 
@@ -792,7 +796,7 @@ const tools = {
       },
     },
     function: async ({ startDate, endDate, userId, action }) => {
-      if (process.env.AUTH_ENABLED === 'true' && !session.isAuthenticated) {
+      if (requiresAuthentication()) {
         return { success: false, message: 'Authentication required' };
       }
 
