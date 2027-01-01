@@ -731,9 +731,11 @@ function renderTokenMetrics({
           <div>
             <strong>Incurred Tokens:</strong> {formatMetricValue(incurredAccounting.incurredTokens)}
           </div>
-          <div>
-            <strong>Cached Savings:</strong> {formatMetricValue(incurredAccounting.cachedSavings)}
-          </div>
+          {incurredAccounting.cachedSavings > 0 && (
+            <div>
+              <strong>Cached Savings:</strong> {formatMetricValue(incurredAccounting.cachedSavings)}
+            </div>
+          )}
           <div>
             <strong>Actual Target Requests:</strong>{' '}
             {formatMetricValue(incurredAccounting.actualRequests)}

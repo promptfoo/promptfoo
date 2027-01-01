@@ -506,38 +506,56 @@ export function accumulateResponseTokenUsage(
   });
 }
 
-/**
- * Record generation-time provider tokens separately from target usage and probes.
- * Returns whether the payload contained observable generation usage.
- */
-export function accumulateGenerationTokenUsage(target: TokenUsage, update: unknown): boolean {
+export function getTokenUsageTotal(usage?: TokenUsage): number {
+  return usage?.total ?? (usage?.prompt ?? 0) + (usage?.completion ?? 0);
+}
+
+function getUsageCounters(usage: TokenUsage | undefined): number[] {
+  return [...Object.values(usage ?? {}), ...Object.values(usage?.completionDetails ?? {})].filter(
+    (value): value is number => typeof value === 'number',
+  );
+}
+
+/** Validate reports once and put every billed component in the generation bucket. */
+export function readGenerationUsage(update: unknown): TokenUsage | undefined {
   const parsed = BaseTokenUsageSchema.safeParse(update);
   if (!parsed.success) {
-    return false;
+    return undefined;
   }
 
+  const { attacker, assertions, generation, incurredTokenUsage, ...logical } = parsed.data;
   const {
-    attacker: _attacker,
-    assertions: _assertions,
-    generation: _generation,
-    incurredTokenUsage,
-    ...generationUsage
-  } = parsed.data;
-  const hasUsage =
-    Object.values(generationUsage).some((value) => typeof value === 'number' && value !== 0) ||
-    Object.values(generationUsage.completionDetails ?? {}).some(
-      (value) => typeof value === 'number' && value !== 0,
-    );
-  if (!hasUsage) {
-    return false;
+    attacker: attack,
+    assertions: grades,
+    generation: generated,
+    ...direct
+  } = incurredTokenUsage ?? {};
+  const billed = [direct, attack, grades, generated];
+  const counters = [logical, ...billed].flatMap(getUsageCounters);
+  const ignored = [attacker, assertions, generation].flatMap(getUsageCounters);
+  if (
+    !counters.some((n) => n > 0) ||
+    [...counters, ...ignored].some((n) => n < 0 || !Number.isSafeInteger(n))
+  ) {
+    return undefined;
   }
-  accumulateTokenUsage(target, {
-    generation: generationUsage,
-    ...((target.incurredTokenUsage || incurredTokenUsage) && {
-      incurredTokenUsage: { generation: incurredTokenUsage ?? generationUsage },
-    }),
-  });
-  return true;
+  if (!incurredTokenUsage) {
+    return { generation: logical };
+  }
+  const incurred: TokenUsage = {};
+  for (const part of billed) {
+    accumulateTokenUsage(incurred, part);
+  }
+  if (!getUsageCounters(incurred).every(Number.isSafeInteger)) {
+    return undefined;
+  }
+  return { generation: logical, incurredTokenUsage: { generation: incurred } };
+}
+
+export function accumulateGenerationTokenUsage(target: TokenUsage, update: unknown): boolean {
+  const usage = readGenerationUsage(update);
+  accumulateTokenUsage(target, usage);
+  return Boolean(usage);
 }
 
 /**

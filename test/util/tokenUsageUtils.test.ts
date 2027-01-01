@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   accumulateAssertionTokenUsage,
   accumulateAttackerTokenUsage,
+  accumulateGenerationTokenUsage,
   accumulateGradingRequest,
   accumulateGradingResponseTokenUsage,
   accumulateResponseTokenUsage,
@@ -31,6 +32,63 @@ describe('tokenUsageUtils', () => {
     };
     expect(createEmptyTokenUsage()).toEqual({ ...empty, assertions: empty });
     expect(normalizeTokenUsage(undefined)).toEqual({ ...empty, assertions: empty });
+  });
+
+  it.each([
+    {},
+    { incurredTokenUsage: {} },
+    { incurredTokenUsage: { total: 0, numRequests: 0 } },
+    { incurredTokenUsage: { completionDetails: { reasoning: 0 } } },
+    { total: 7, assertions: { total: -1 } },
+    { incurredTokenUsage: { numRequests: 0.5 } },
+    { total: Number.MAX_VALUE },
+    { incurredTokenUsage: { total: Number.MAX_SAFE_INTEGER, attacker: { total: 1 } } },
+    { incurredTokenUsage: { total: -1, numRequests: -1 } },
+    { incurredTokenUsage: { total: 10, attacker: { completionDetails: { reasoning: -1 } } } },
+    { incurredTokenUsage: { numRequests: 1, completionDetails: { reasoning: Infinity } } },
+    { completionDetails: { reasoning: '4' }, numRequests: 1 },
+    { completionDetails: { unknownField: 4 } },
+  ])('ignores empty or invalid generation reports (%j)', (usage) => {
+    const target = createEmptyTokenUsage();
+    expect(accumulateGenerationTokenUsage(target, usage)).toBe(false);
+    expect(target).toEqual(createEmptyTokenUsage());
+  });
+
+  it.each([
+    { total: 12, prompt: 9, completion: 3, numRequests: 1 },
+    { numRequests: 2 },
+    { completionDetails: { reasoning: 5 } },
+  ])('retains partial generation billing (%j)', (incurredTokenUsage) => {
+    const target = { ...createEmptyTokenUsage(), total: 10, numRequests: 1 };
+    const usage = { total: 0, numRequests: 0, incurredTokenUsage };
+    expect(accumulateGenerationTokenUsage(target, usage)).toBe(true);
+    expect(target).toMatchObject({
+      total: 10,
+      numRequests: 1,
+      generation: { total: 0, numRequests: 0 },
+      incurredTokenUsage: { total: 10, numRequests: 1, generation: incurredTokenUsage },
+    });
+  });
+
+  it('attributes each nested billed component once to generation', () => {
+    const target = createEmptyTokenUsage();
+    accumulateGenerationTokenUsage(target, {
+      incurredTokenUsage: {
+        total: 7,
+        numRequests: 2,
+        attacker: { prompt: 3, numRequests: 1 },
+        assertions: { total: 2 },
+        generation: { completionDetails: { reasoning: 1 } },
+      },
+    });
+    expect(target.incurredTokenUsage).toMatchObject({
+      total: 0,
+      numRequests: 0,
+      generation: { total: 12, numRequests: 3, completionDetails: { reasoning: 1 } },
+    });
+    accumulateGenerationTokenUsage(target, { prompt: 4, completion: 3 });
+    expect(target.generation?.total).toBe(7);
+    expect(target.incurredTokenUsage?.generation?.total).toBe(19);
   });
 
   describe('accumulateTokenUsage', () => {

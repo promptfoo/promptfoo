@@ -320,16 +320,31 @@ it('counts generation once across targets while the selected target subtotal cha
   expect(tooltip).toHaveTextContent('Selected Target Subtotal: 150');
 });
 
-it('shows unmetered generation requests separately from target probes and scan tokens', async () => {
-  await renderReport([], [target('First', { numRequests: 10, total: 100 })], {
+it('preserves cached target savings alongside billed-only generation', async () => {
+  await renderReport([], [target('First', { total: 100 })], {
     total: 100,
-    generation: { total: 0, numRequests: 1 },
+    incurredTokenUsage: { total: 0, numRequests: 0, generation: { total: 12, numRequests: 1 } },
   });
-  expect(screen.getByLabelText('10 target probes')).toHaveTextContent('Depth: 10 probes');
   const tooltip = await breakdown(100);
-  expect(tooltip).toHaveTextContent('Generation Tokens (scan-wide): Unavailable (1 request)');
-  expect(tooltip).toHaveTextContent('Scan Total Tokens: 100');
+  expect(tooltip).toHaveTextContent('Incurred Tokens: 12');
+  expect(tooltip).toHaveTextContent('Cached Savings: 100');
+  expect(tooltip).toHaveTextContent('Actual Target Requests: 0');
 });
+
+it.each([false, true])(
+  'shows unmetered generation requests separately from target probes (billed only %s)',
+  async (billed) => {
+    await renderReport([], [target('First', { numRequests: 10, total: 100 })], {
+      total: 100,
+      generation: { total: 0, numRequests: billed ? 0 : 1 },
+      incurredTokenUsage: billed ? { total: 100, generation: { numRequests: 1 } } : undefined,
+    });
+    expect(screen.getByLabelText('10 target probes')).toHaveTextContent('Depth: 10 probes');
+    const tooltip = await breakdown(100);
+    expect(tooltip).toHaveTextContent('Generation Tokens (scan-wide): Unavailable (1 request)');
+    expect(tooltip).toHaveTextContent('Scan Total Tokens: 100');
+  },
+);
 
 it('sorts strategies by attack success and shows the selected strategy’s plugin counts and examples', async () => {
   const user = userEvent.setup();

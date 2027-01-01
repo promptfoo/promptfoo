@@ -932,6 +932,22 @@ describe('evaluator', () => {
       });
     });
 
+    it('retains billed-only generation once across persisted summaries', async () => {
+      const billed = { total: 12, prompt: 9, completion: 3, numRequests: 1 };
+      const generationAccounting = { id: 'generated', tokenUsage: { incurredTokenUsage: billed } };
+      const record = await Eval.create({ metadata: { generationAccounting } }, []);
+      const restored = (await Eval.findById(record.id))!;
+      expect(restored.config.metadata?.generationAccounting).toEqual(generationAccounting);
+      const first = restored.getStats();
+      expect(first.tokenUsage).toMatchObject({
+        total: 0,
+        numRequests: 0,
+        generation: { total: 0, numRequests: 0 },
+        incurredTokenUsage: { total: 0, numRequests: 0, generation: billed },
+      });
+      expect(restored.getStats()).toEqual(first);
+    });
+
     it('records generation requests that carry no tokens', () => {
       const generationAccounting = { id: 'generated', tokenUsage: { numRequests: 3 } };
       const evaluation = new Eval({ metadata: { generationAccounting } });

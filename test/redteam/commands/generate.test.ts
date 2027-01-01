@@ -504,6 +504,22 @@ describe('generated configuration', () => {
     expect(saved.tests).toMatchObject([{ vars: { prompt: 'Book a train' } }]);
   });
 
+  it.each([
+    { numRequests: 1 },
+    { numRequests: 0, total: 12 },
+    { numRequests: 0, incurredTokenUsage: { prompt: 12 } },
+    { numRequests: 0, total: 0, incurredTokenUsage: { numRequests: 1, total: 12 } },
+  ])('persists partial generation usage (%j)', async (usage) => {
+    synthesize.mockResolvedValue({ ...synthesisResult(), generationTokenUsage: usage });
+    await doGenerateRedteam(files);
+    const { metadata } = readConfig(files.output);
+    if (!usage.numRequests) {
+      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('12 total'));
+    }
+    expect(metadata?.generationTokenUsage).toMatchObject(usage);
+    expect(metadata?.generation?.tokenUsage).toEqual(metadata?.generationTokenUsage);
+  });
+
   it.each([files.output, files.config])('drops stale accounting in %s', async (destination) => {
     const options = destination === files.output ? files : { config: files.config, write: true };
     const tokenUsage = { total: 20, numRequests: 2 };

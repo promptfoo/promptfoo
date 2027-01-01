@@ -123,8 +123,28 @@ describe('token usage', () => {
     expect(output).toContain('Actual Target Requests: 1');
   });
 
-  it('reports an unmetered generation request without a target probe', () => {
-    const output = summary({ isRedteam: true, tokenUsage: { generation: { numRequests: 1 } } });
+  it.each([0, 20])('separates generation billing from %i cached target tokens', (total) => {
+    const output = summary({
+      isRedteam: true,
+      tokenUsage: {
+        total,
+        incurredTokenUsage: { total: 0, generation: { total: 12, numRequests: 1 } },
+      },
+    });
+    expect(output).toContain('Incurred Tokens: 12');
+    expect(output).toContain('Actual Target Requests: 0');
+    expect(output).not.toContain('Probes:');
+    expect(output.includes('Cached Savings:')).toBe(total > 0);
+    if (total) {
+      expect(output).toContain('Cached Savings: 20');
+    }
+  });
+
+  it.each([
+    { generation: { numRequests: 1 } },
+    { generation: { numRequests: 0 }, incurredTokenUsage: { generation: { numRequests: 1 } } },
+  ])('reports unmetered generation without a target probe (%j)', (tokenUsage) => {
+    const output = summary({ isRedteam: true, tokenUsage });
     expect(output).toContain('Total Tokens: 0');
     expect(output).toContain('Generation: token usage unavailable (1 request)');
     expect(output).not.toContain('Probes:');

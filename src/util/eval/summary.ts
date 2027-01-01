@@ -1,5 +1,6 @@
 import chalk from 'chalk';
 import { formatDuration } from '../../util/formatDuration';
+import { getTokenUsageTotal } from '../tokenUsageUtils';
 
 import type { RepeatStabilitySummary, TokenUsage } from '../../types/index';
 import type { TokenUsageTracker } from '../../util/tokenUsage';
@@ -53,10 +54,6 @@ type TokenUsageBreakdown = Pick<
   TokenUsage,
   'prompt' | 'completion' | 'total' | 'cached' | 'numRequests' | 'completionDetails'
 >;
-
-function getTokenUsageTotal(usage: TokenUsageBreakdown | undefined): number {
-  return usage?.total ?? (usage?.prompt ?? 0) + (usage?.completion ?? 0);
-}
 
 function getCompletionMessage({
   completionType,
@@ -188,31 +185,22 @@ function getTokenUsageLines(
 ): string[] {
   const primaryTokens = getTokenUsageTotal(tokenUsage);
   const gradingUsageLine = getGradingUsageLine(tokenUsage.assertions);
-  const hasGradingTokens = gradingUsageLine !== undefined;
   const attackerTokens = getTokenUsageTotal(tokenUsage.attacker);
   const generationTokens = getTokenUsageTotal(tokenUsage.generation);
-  const generationRequests = tokenUsage.generation?.numRequests ?? 0;
+  const generationRequests =
+    tokenUsage.generation?.numRequests ||
+    tokenUsage.incurredTokenUsage?.generation?.numRequests ||
+    0;
+  const incurredUsage = tokenUsage.incurredTokenUsage;
+  const incurredGenerationTokens = getTokenUsageTotal(incurredUsage?.generation);
+  const evaluationTokens =
+    primaryTokens + attackerTokens + getTokenUsageTotal(tokenUsage.assertions);
 
-  if (
-    primaryTokens === 0 &&
-    !hasGradingTokens &&
-    attackerTokens === 0 &&
-    generationTokens === 0 &&
-    generationRequests === 0
-  ) {
+  const total = evaluationTokens + generationTokens;
+  if (!total && !gradingUsageLine && !generationRequests && !incurredGenerationTokens) {
     return [];
   }
-
-  const lines = [
-    `${chalk.bold('Total Tokens:')} ${chalk.white.bold(
-      (
-        primaryTokens +
-        attackerTokens +
-        getTokenUsageTotal(tokenUsage.assertions) +
-        generationTokens
-      ).toLocaleString(),
-    )}`,
-  ];
+  const lines = [`${chalk.bold('Total Tokens:')} ${chalk.white.bold(total.toLocaleString())}`];
 
   if (isRedteam && tokenUsage.numRequests) {
     lines.push(
@@ -253,21 +241,26 @@ function getTokenUsageLines(
     lines.push(gradingUsageLine);
   }
 
-  const incurredUsage = tokenUsage.incurredTokenUsage;
   if (incurredUsage) {
-    const incurredTokens =
+    const incurredEvaluationTokens =
       getTokenUsageTotal(incurredUsage) +
       getTokenUsageTotal(incurredUsage.attacker) +
-      getTokenUsageTotal(incurredUsage.assertions) +
-      getTokenUsageTotal(incurredUsage.generation);
-    const evaluationTokens =
-      primaryTokens + attackerTokens + getTokenUsageTotal(tokenUsage.assertions) + generationTokens;
-    const cachedSavings = Math.max(evaluationTokens - incurredTokens, 0);
+      getTokenUsageTotal(incurredUsage.assertions);
+    const incurredTokens = incurredEvaluationTokens + incurredGenerationTokens;
+    const cachedSavings =
+      Math.max(evaluationTokens - incurredEvaluationTokens, 0) +
+      Math.max(generationTokens - incurredGenerationTokens, 0);
 
-    if (cachedSavings > 0) {
+    if (cachedSavings > 0 || incurredGenerationTokens > generationTokens) {
       lines.push(
         `${chalk.bold('Incurred Tokens:')} ${chalk.white.bold(incurredTokens.toLocaleString())}`,
-        `  ${chalk.gray('Cached Savings:')} ${chalk.white(cachedSavings.toLocaleString())}`,
+      );
+      if (cachedSavings > 0) {
+        lines.push(
+          `  ${chalk.gray('Cached Savings:')} ${chalk.white(cachedSavings.toLocaleString())}`,
+        );
+      }
+      lines.push(
         `  ${chalk.gray('Actual Target Requests:')} ${chalk.white((incurredUsage.numRequests ?? 0).toLocaleString())}`,
       );
     }

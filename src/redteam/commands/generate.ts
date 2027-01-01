@@ -43,7 +43,11 @@ import { printBorder, renderVarsInObject, setupEnv } from '../../util/index';
 import invariant from '../../util/invariant';
 import { promptfooCommand } from '../../util/promptfooCommand';
 import { checkRedteamProbeLimit, MONTHLY_PROBE_LIMIT } from '../../util/redteamProbeLimit';
-import { accumulateTokenUsage } from '../../util/tokenUsageUtils';
+import {
+  accumulateTokenUsage,
+  getTokenUsageTotal,
+  readGenerationUsage,
+} from '../../util/tokenUsageUtils';
 import { isUuid } from '../../util/uuid';
 import { loadYaml } from '../../util/yamlLoad';
 import { RedteamConfigSchema, RedteamGenerateOptionsSchema } from '../../validators/redteam';
@@ -889,25 +893,30 @@ async function doGenerateRedteamInternal(
       }),
       ...(contexts && contexts.length > 0 ? { contexts } : {}),
     };
-    const generationRequestCount = generationTokenUsage.numRequests ?? 0;
-    const generation = {
-      id: options.generationRunId ?? randomUUID(),
-      generatedAt: new Date().toISOString(),
-      ...(generationRequestCount > 0 ? { tokenUsage: generationTokenUsage } : {}),
+    const usage = readGenerationUsage(generationTokenUsage);
+    const tokenUsage = usage && generationTokenUsage;
+    const generationMetadata = {
+      ...(tokenUsage && { generationTokenUsage: tokenUsage }),
+      generation: {
+        id: options.generationRunId ?? randomUUID(),
+        generatedAt: new Date().toISOString(),
+        ...(tokenUsage && { tokenUsage }),
+      },
     };
-    if (generationRequestCount > 0) {
-      const hasReportedGenerationTokens =
-        (generationTokenUsage.total ?? 0) > 0 ||
-        (generationTokenUsage.prompt ?? 0) > 0 ||
-        (generationTokenUsage.completion ?? 0) > 0 ||
-        (generationTokenUsage.cached ?? 0) > 0;
+    const billed = usage?.incurredTokenUsage?.generation;
+    const requests = tokenUsage?.numRequests || billed?.numRequests;
+    const observed = getTokenUsageTotal(tokenUsage) ? tokenUsage : billed;
+    const total = getTokenUsageTotal(observed);
+    if (total) {
+      const { prompt = 0, completion = 0 } = observed ?? {};
+      const count = requests ? ` across ${requests.toLocaleString()} request(s)` : '';
       logger.info(
-        hasReportedGenerationTokens
-          ? `Observed generation token usage: ${(generationTokenUsage.total ?? 0).toLocaleString()} total ` +
-              `(${(generationTokenUsage.prompt ?? 0).toLocaleString()} input, ` +
-              `${(generationTokenUsage.completion ?? 0).toLocaleString()} output) across ` +
-              `${generationRequestCount.toLocaleString()} request(s)`
-          : `Observed generation requests: ${generationRequestCount.toLocaleString()} (provider did not report token usage)`,
+        `Observed generation token usage: ${total.toLocaleString()} total ` +
+          `(${prompt.toLocaleString()} input, ${completion.toLocaleString()} output)${count}`,
+      );
+    } else if (requests) {
+      logger.info(
+        `Observed generation requests: ${requests.toLocaleString()} (provider did not report token usage)`,
       );
     }
 
@@ -958,8 +967,7 @@ async function doGenerateRedteamInternal(
           ...(configPath && redteamTests.length > 0
             ? { configHash: await getConfigHash(configPath, options) }
             : { configHash: 'force-regenerate' }),
-          ...((generationTokenUsage.numRequests ?? 0) > 0 && { generationTokenUsage }),
-          generation,
+          ...generationMetadata,
           ...(pluginSeverityOverridesId ? { pluginSeverityOverridesId } : {}),
         },
       };
@@ -1028,8 +1036,7 @@ async function doGenerateRedteamInternal(
       existingConfig.metadata = {
         ...existingMetadata,
         configHash: await getConfigHash(configPath, options),
-        ...((generationTokenUsage.numRequests ?? 0) > 0 && { generationTokenUsage }),
-        generation,
+        ...generationMetadata,
       };
       const author = getAuthor();
       const userEmail = getUserEmail();
@@ -1071,10 +1078,7 @@ async function doGenerateRedteamInternal(
         {
           ...(options.description ? { description: options.description } : {}),
           ...(parsedConfig.data.frameworks && { redteam: updatedRedteamConfig }),
-          metadata: {
-            ...((generationTokenUsage.numRequests ?? 0) > 0 ? { generationTokenUsage } : {}),
-            generation,
-          },
+          metadata: generationMetadata,
           tests: redteamTests,
         },
         'redteam.yaml',
