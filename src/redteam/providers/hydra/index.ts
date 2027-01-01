@@ -1074,7 +1074,7 @@ export class HydraProvider implements ApiProvider {
     const targetProbeCount = totalTokenUsage.numRequests ?? 0;
     const roundsCompleted = this.conversationHistory.filter((m) => m.role === 'user').length;
     const failClosedError =
-      targetProbeCount === 0
+      targetProbeCount === 0 && stopReason !== 'Target error'
         ? agentFailureError ||
           `${this.providerOptions.strategyName} did not execute any target probes`
         : undefined;

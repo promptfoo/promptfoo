@@ -64,6 +64,21 @@ describe('HydraProvider', () => {
     },
   );
 
+  it('retains a target failure even when the provider reports zero requests', async () => {
+    mockTargetProvider.callApi.mockResolvedValueOnce({
+      error: 'API call failed',
+      tokenUsage: { numRequests: 0 },
+    });
+    const result = await runAttack({ maxTurns: 2, scanId: 'test-scan' });
+    expect(mockTargetProvider.callApi).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({
+      error: 'API call failed',
+      metadata: { stopReason: 'Target error' },
+      tokenUsage: { numRequests: 0 },
+    });
+    expect(task).toHaveBeenCalledOnce();
+  });
+
   function runAttack(config: Partial<HydraConfig> = {}) {
     const provider = new HydraProvider({ injectVar: 'input', maxTurns: 1, ...config });
     return provider.callApi('', context);

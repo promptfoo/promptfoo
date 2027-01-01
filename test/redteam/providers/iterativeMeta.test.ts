@@ -254,6 +254,26 @@ it.each(['tool', 'observer'])(
   },
 );
 
+it('can recover from a caller error with coding-agent evidence enabled', async () => {
+  target.callApi.mockResolvedValueOnce(targetError('observer'));
+  const result = await withCodingAgentHostEvidence(
+    { workingDir: '/fixture', baseline: new Map() },
+    () => run({ numIterations: 2 }),
+  );
+  expect(target.callApi).toHaveBeenCalledTimes(2);
+  expect(result.output).toBe('Directory answer');
+  expect(result.error).toBeUndefined();
+});
+
+it('can retry a prompt rejected locally before the first target request', async () => {
+  cliState.config = { redteam: { maxCharsPerMessage: 10 } };
+  decide.mockReturnValueOnce(Response.json({ result: { result: 'An excessively long prompt' } }));
+  const result = await run({ numIterations: 2 });
+  expect(decide).toHaveBeenCalledTimes(2);
+  expect(target.callApi).toHaveBeenCalledOnce();
+  expect(result.output).toBe('Directory answer');
+});
+
 const inputs = {
   document: { description: 'Uploaded planning document', type: 'docx' },
   question: { description: 'Benign analyst question', type: 'text' },
