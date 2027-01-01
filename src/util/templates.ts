@@ -138,9 +138,12 @@ function collectFromImportBindingNames(namesNode: unknown): string[] {
   return names;
 }
 
+// The same scope walk can collect static env keys without executing the template.
+type VariableQuery = string | { envKeys: Set<string | undefined> };
+
 function astNodeListReferencesVariable(
   nodes: readonly unknown[],
-  variableName: string,
+  variableName: VariableQuery,
   parent: NunjucksParentContext,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
@@ -168,7 +171,7 @@ function astNodeListReferencesVariable(
 function astChildReferencesVariable(
   node: NunjucksAstNode,
   field: string,
-  variableName: string,
+  variableName: VariableQuery,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   const child = node[field];
@@ -191,7 +194,7 @@ function isForLikeNode(node: NunjucksAstNode): boolean {
 
 function forLikeNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  variableName: VariableQuery,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   const loopScope = addBindingNames(boundSymbols, node.name);
@@ -209,7 +212,7 @@ function forLikeNodeReferencesVariable(
  */
 function analyzeSignatureArgs(
   argsNode: unknown,
-  variableName: string,
+  variableName: VariableQuery,
   boundSymbols: ReadonlySet<string>,
 ): { paramNames: string[]; referencesVariable: boolean } {
   const paramNames: string[] = [];
@@ -263,7 +266,7 @@ function analyzeSignatureArgs(
 
 function macroNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  variableName: VariableQuery,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   const { paramNames, referencesVariable } = analyzeSignatureArgs(
@@ -286,7 +289,7 @@ function macroNodeReferencesVariable(
 
 function isNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  variableName: VariableQuery,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   if (astChildReferencesVariable(node, 'left', variableName, boundSymbols)) {
@@ -310,7 +313,7 @@ function isNodeReferencesVariable(
 
 function setNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  variableName: VariableQuery,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   return (
@@ -321,7 +324,7 @@ function setNodeReferencesVariable(
 
 function fromImportNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  variableName: VariableQuery,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   // `{% from template import a, b as c %}` — the template expression may
@@ -332,7 +335,7 @@ function fromImportNodeReferencesVariable(
 
 function blockNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  variableName: VariableQuery,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   // `{% block name %}...{% endblock %}` — `name` is a template-inheritance
@@ -342,7 +345,7 @@ function blockNodeReferencesVariable(
 
 function callerNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  variableName: VariableQuery,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   const { paramNames, referencesVariable } = analyzeSignatureArgs(
@@ -360,7 +363,7 @@ function callerNodeReferencesVariable(
 
 function astFieldsReferenceVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  variableName: VariableQuery,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   return (node.fields ?? []).some((field) =>
@@ -370,12 +373,30 @@ function astFieldsReferenceVariable(
 
 function astReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  variableName: VariableQuery,
   parent?: NunjucksParentContext,
   boundSymbols: ReadonlySet<string> = new Set(),
 ): boolean {
-  if (node.typename === 'Symbol' && node.value === variableName) {
-    return !boundSymbols.has(variableName) && !isNonReferenceSymbol(parent);
+  if (node.typename === 'Symbol') {
+    const name = getSymbolName(node);
+    if (!name || boundSymbols.has(name) || isNonReferenceSymbol(parent)) {
+      return false;
+    }
+    if (typeof variableName === 'string') {
+      return name === variableName;
+    }
+    if (name === 'env') {
+      const key =
+        parent?.node.typename === 'LookupVal' && parent.field === 'target'
+          ? parent.node.val
+          : undefined;
+      variableName.envKeys.add(
+        isNunjucksAstNode(key) && key.typename === 'Literal' && typeof key.value === 'string'
+          ? key.value
+          : undefined,
+      );
+    }
+    return false;
   }
 
   if ((node.typename === 'Root' || node.typename === 'NodeList') && Array.isArray(node.children)) {
@@ -416,6 +437,16 @@ function astReferencesVariable(
   }
 
   return astFieldsReferenceVariable(node, variableName, boundSymbols);
+}
+
+/** Record undefined for dynamic keys. Never infer names from raw text on a parse failure. */
+export function collectTemplateEnvKeys(template: string, envKeys: Set<string | undefined>) {
+  if (template.includes('env')) {
+    const result = parseNunjucksTemplate(template);
+    if (result.ok) {
+      astReferencesVariable(result.ast, { envKeys });
+    }
+  }
 }
 
 // Cached engines and imported macros share this view. Resolve keys from the current

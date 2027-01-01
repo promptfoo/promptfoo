@@ -257,6 +257,9 @@ async function createApiProvider(
     env: mergedEnv,
   };
 
+  // The schema renderer has already consumed these replay-only values.
+  delete providerOptions.config.__promptfooResponseFormatEnv;
+
   // Extra names from a saved evaluation are selectors only, never adapter settings.
   const aliases = providerOptions.config.__promptfooProviderAliases;
   if (Array.isArray(aliases)) {

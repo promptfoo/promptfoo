@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { toSerializableProviderRef } from '../../src/evaluator/resultProcessing';
 import { loadApiProviders } from '../../src/providers/index';
+import { prepareOpenAiResponseFormat } from '../../src/providers/openai/prepare';
+import { renderEnvOnlyInObject } from '../../src/util/render';
 
 import type { ApiProvider } from '../../src/types/providers';
 
@@ -105,5 +107,126 @@ it.each(['openai:chat:gpt-4o', 'novita:chat:example'])(
       await expect(loadApiProviders([saved])).rejects.toThrow(/redacted provider credential/);
     }
     expect(fetch).not.toHaveBeenCalled();
+  },
+);
+
+it('replays deferred schema values without recapturing secrets or reinterpreting templates', async () => {
+  const literal = '{{ env.FORMAT_CANARY }}';
+  vi.stubEnv('FORMAT_CANARY', 'unexpected-second-lookup');
+  const [provider] = await loadApiProviders([
+    {
+      id: 'openai:responses:gpt-4o',
+      env: {
+        CATEGORY: 'a',
+        FORMAT_FLAG: 'on',
+        'VAR-NAME': literal,
+        UNUSED: 'outside-the-schema',
+        PRIVATE_TOKEN: 'sensitive-value',
+      },
+      config: {
+        response_format: {
+          type: 'json_schema',
+          schema: {
+            type: 'string',
+            enum: ['{{ env.CATEGORY }}', '{{ choice }}'],
+            description: '{{ env["VAR-NAME"] }}',
+            title: "{{ 'env.UNUSED' }}{% raw %}{{ env.UNUSED }}{% endraw %}",
+            active: "{{ env.FORMAT_FLAG == 'on' }}",
+          },
+        },
+      },
+    },
+  ]);
+  const schema = (api: ApiProvider, choice: string) =>
+    prepareOpenAiResponseFormat(api.config.response_format, { choice })?.schema;
+  expect(schema(provider, 'b')).toMatchObject({ enum: ['a', 'b'], description: literal });
+  for (const saved of snapshots(provider)) {
+    expect(JSON.stringify(saved)).not.toMatch(/outside-the-schema|sensitive-value/);
+    const [replayed] = await loadApiProviders(renderEnvOnlyInObject([saved]));
+    expect(replayed.config).not.toHaveProperty('__promptfooResponseFormatEnv');
+    expect(schema(replayed, 'c')).toMatchObject({
+      enum: ['a', 'c'],
+      description: literal,
+      active: 'true',
+    });
+    const [again] = await loadApiProviders([snapshots(replayed)[0]]);
+    expect(schema(again, 'd')).toMatchObject({ enum: ['a', 'd'], description: literal });
+    const [changed] = await loadApiProviders([saved], { env: { CATEGORY: 'updated' } });
+    expect(schema(changed, 'e')).toMatchObject({ enum: ['updated', 'e'] });
+  }
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('requires replacements for redacted schema values even when ambient values exist', async () => {
+  vi.stubEnv('PRIVATE_TOKEN', 'ambient');
+  const [provider] = await loadApiProviders([
+    {
+      id: 'openai:responses:gpt-4o',
+      env: { PRIVATE_TOKEN: 'sensitive-value', CATEGORY: 'sk-abcdefghijklmnopqrstuvwxyz' },
+      config: {
+        response_format: {
+          type: 'json_schema',
+          schema: { enum: ['{{ env.PRIVATE_TOKEN }}', '{{ env.CATEGORY }}'] },
+        },
+      },
+    },
+  ]);
+  for (const saved of snapshots(provider)) {
+    expect(JSON.stringify(saved)).not.toMatch(/sensitive-value|sk-abc/);
+    await expect(loadApiProviders([saved])).rejects.toThrow(/redacted schema/);
+    const env = { PRIVATE_TOKEN: 'new-value', CATEGORY: 'new-category' };
+    const [replayed] = await loadApiProviders([saved], { env });
+    expect(prepareOpenAiResponseFormat(replayed.config.response_format)?.schema).toEqual({
+      enum: ['new-value', 'new-category'],
+    });
+  }
+});
+
+it.each([
+  { apiKeyEnvar: 'CATEGORY' },
+  { apiKey: '{{ env.CATEGORY }}' },
+  { headers: { Authorization: 'Bearer {{ env.CATEGORY }} ' } },
+])('never snapshots a credential as schema data with %o', async (credential) => {
+  const [provider] = await loadApiProviders([
+    {
+      id: 'openai:responses:gpt-4o',
+      env: { CATEGORY: '  private-credential  ', 'TEST-TOKEN': 'private-token' },
+      config: {
+        ...credential,
+        response_format: {
+          type: 'json_schema',
+          schema: { enum: ['{{ env.CATEGORY }}', "{{ env['TEST-TOKEN'] }}"] },
+        },
+      },
+    },
+  ]);
+  expect(JSON.stringify(snapshots(provider))).not.toMatch(/private-credential|private-token/);
+});
+
+it.each(['{{ env[field] }}', '{% set e = env %}{{ e[field] }}'])(
+  'requires fresh inputs for a dynamic scoped lookup with %s',
+  async (lookup) => {
+    vi.stubEnv('CATEGORY', 'ambient');
+    const [provider] = await loadApiProviders([
+      {
+        id: 'openai:responses:gpt-4o',
+        env: { CATEGORY: 'scoped-value' },
+        config: {
+          response_format: { type: 'json_schema', schema: { enum: [lookup] } },
+        },
+      },
+    ]);
+    const vars = { field: 'CATEGORY' };
+    expect(prepareOpenAiResponseFormat(provider.config.response_format, vars)?.schema).toEqual({
+      enum: ['scoped-value'],
+    });
+    for (const saved of snapshots(provider)) {
+      expect(JSON.stringify(saved)).not.toContain('scoped-value');
+      await expect(loadApiProviders([saved])).rejects.toThrow(/provider environment/);
+      const [replayed] = await loadApiProviders([saved], { env: { CATEGORY: 'replacement' } });
+      expect(prepareOpenAiResponseFormat(replayed.config.response_format, vars)?.schema).toEqual({
+        enum: ['replacement'],
+      });
+    }
   },
 );
