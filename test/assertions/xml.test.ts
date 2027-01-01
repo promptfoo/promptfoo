@@ -131,6 +131,24 @@ describe('XML fragment extraction', () => {
     expect((await grade('contains-xml', 'result: <item/>', paths)).pass).toBe(false);
   });
 
+  it('keeps top-level siblings grouped across a mismatched wrapper', async () => {
+    const output = '<x/><orphan><a/><b/></wrong><y/>';
+    const paths = ['x', 'orphan.a', 'orphan.b', 'y'];
+    expect((await grade('contains-xml', output, paths)).pass).toBe(true);
+    expect((await grade('contains-xml', output, ['a', 'b'])).pass).toBe(false);
+
+    const rejected = '<x/><constructor><a/><b/></wrong><y/>';
+    expect((await grade('contains-xml', rejected, ['a', 'b'])).pass).toBe(true);
+  });
+
+  it('tries sibling groups before reparsing individual fragments', async () => {
+    const parse = vi.spyOn(XMLParser.prototype, 'parse');
+    onTestFinished(() => parse.mockRestore());
+    const output = '<p><a/></wrong>'.repeat(100) + '<q><b/><c/></wrong>';
+    expect((await grade('contains-xml', output, ['b', 'c'])).pass).toBe(true);
+    expect(parse).toHaveBeenCalledTimes(1);
+  });
+
   it('finds a Unicode element and its attribute after an unclosed tag', async () => {
     const input =
       'Text <unclosed><élément label="Crème brûlée 東京">Café 東京 مرحبا</élément> more';
