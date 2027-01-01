@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import * as fs from 'fs';
 import { access } from 'fs/promises';
 import * as path from 'path';
@@ -140,35 +141,41 @@ export function containsFileReference(input: unknown, seen = new WeakSet<object>
 export function configuredVariableChoices(basePath = cliState.basePath) {
   const disabled = getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION');
   const matches = new Map<string, Set<string>>();
-  return (test: TestCase, name: string, choice: string) => {
-    if (disabled) {
-      return false;
+  return (test: TestCase, name: string, choice: VarValue): VarValue | undefined => {
+    if (
+      disabled ||
+      test.metadata?.__promptfoo?.remote ||
+      getLiteralVarNames(test)?.includes(name)
+    ) {
+      return;
     }
     const value = test.vars?.[name];
-    if (test.metadata?.__promptfoo?.remote || getLiteralVarNames(test)?.includes(name)) {
-      return false;
-    }
     const imported = getLiteralVarNames(test, 'vars', 'varsFileKeys')?.includes(name);
-    if (Array.isArray(value)) {
+    if (Array.isArray(value) && typeof value[0] === 'string') {
+      // Use the configured object, never a structured value from the report.
+      if (!imported) {
+        return value.find((item) => isDeepStrictEqual(item, choice));
+      }
       const entries = authoredChoices(name, value);
       // A report has no choice index. If the text also came from a file, keep it literal.
-      return (
-        typeof value[0] === 'string' &&
+      return typeof choice === 'string' &&
         value.includes(choice) &&
-        (!imported || value.every((item, index) => item !== choice || entries?.[index] === choice))
-      );
+        value.every((item, index) => item !== choice || entries?.[index] === choice)
+        ? choice
+        : undefined;
     }
     if (
       imported ||
       typeof value !== 'string' ||
       !value.startsWith('file://') ||
+      typeof choice !== 'string' ||
       !choice.startsWith('file://')
     ) {
-      return false;
+      return;
     }
     const pattern = localFilePath(value);
     if (!hasMagic(pattern, { magicalBraces: true, windowsPathsNoEscape: true })) {
-      return false;
+      return;
     }
     if (!matches.has(pattern)) {
       matches.set(
@@ -181,7 +188,7 @@ export function configuredVariableChoices(basePath = cliState.basePath) {
         ),
       );
     }
-    return matches.get(pattern)?.has(localFilePath(choice));
+    return matches.get(pattern)?.has(localFilePath(choice)) ? choice : undefined;
   };
 }
 

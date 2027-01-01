@@ -333,6 +333,28 @@ it('replays only glob matches and alternatives authorized by the current config'
   expect(tests[1].metadata?.__promptfoo?.literalVars).toEqual(['report', 'lang']);
 });
 
+it('restores only configured non-string alternatives in mixed lists', async () => {
+  const document = 'file://report.txt';
+  const choice = { id: 1 };
+  const current = { vars: { document, choice: ['plain', choice, false, 0] } };
+  const failing = resultsFile(
+    [choice, false, 0, { ...choice, path: 'file://private.txt' }].map((choice) => {
+      const vars = { document, choice };
+      return { success: false, vars, testCase: { vars } };
+    }),
+  );
+  const rows = await filterTests({ ...suite, tests: [current] }, { failing });
+  expect(rows).toHaveLength(4);
+  expect(rows[0].vars?.choice).toBe(choice);
+  for (const [index, selected] of [choice, false, 0].entries()) {
+    expect(rows[index]).toEqual({
+      vars: { document, choice: selected },
+      options: { disableVarExpansion: true },
+    });
+  }
+  expect(rows[3].metadata?.__promptfoo?.literalVars).toEqual(['document', 'choice']);
+});
+
 it('replays additive transforms only for authorized list and glob choices', async () => {
   const dir = createTempDir();
   onTestFinished(() => removeTempDir(dir));

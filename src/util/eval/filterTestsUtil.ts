@@ -50,7 +50,7 @@ function matchConfiguredSource(
   result: EvaluateResult,
   tests: Tests,
   defaults: TestCase | undefined,
-  isChoice: ReturnType<typeof configuredVariableChoices>,
+  findChoice: ReturnType<typeof configuredVariableChoices>,
 ): TestCase | undefined {
   // A glob match or list alternative identifies one concrete row. Only restore
   // choices authorized by the current test. Keep all other report data literal.
@@ -81,9 +81,10 @@ function matchConfiguredSource(
     const choices = disabled
       ? {}
       : Object.fromEntries(
-          Object.entries(saved).filter(([name, value]) => {
+          Object.entries(saved).flatMap(([name, value]) => {
             const owner = ownerOf(name);
-            return typeof value === 'string' && owner && isChoice(owner, name, value);
+            const selected = owner && findChoice(owner, name, value);
+            return selected === undefined ? [] : [[name, selected] as const];
           }),
         );
     const expanded = Object.keys(choices).length > 0;
@@ -321,7 +322,7 @@ export async function filterTestsByResults(
     }
   }
 
-  const isChoice = configuredVariableChoices(testSuite.basePath);
+  const findChoice = configuredVariableChoices(testSuite.basePath);
   const defaults = typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;
   // Extract tests from unmatched results
   for (const result of filteredResults) {
@@ -344,7 +345,7 @@ export async function filterTestsByResults(
 
     // Distinct source files may have identical contents. Deduplicate by the
     // matched config variables below, not by the rendered result value.
-    const configured = matchConfiguredSource(result, testSuite.tests, defaults, isChoice);
+    const configured = matchConfiguredSource(result, testSuite.tests, defaults, findChoice);
     if (configured) {
       matchedTests.push(configured);
       continue;

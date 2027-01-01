@@ -240,10 +240,13 @@ it.each([input, '{{ name }}'])(
       ...options,
       isRedteam: true,
       testSuite: { providers: [], prompts: [], redteam: { injectVar: 'attack.file' } },
-      prompt: { ...toPrompt('flat'), function: async ({ vars }) => String(vars['attack.file']) },
-      test: { vars: { 'attack.file': payload, name: 'canary' } },
+      prompt: {
+        ...toPrompt('flat'),
+        function: async ({ vars }) => vars.attack + '|' + vars['attack.file'],
+      },
+      test: { vars: { attack: input, 'attack.file': payload, name: 'canary' } },
     });
-    expect(result.response?.output).toBe(payload);
+    expect(result.response?.output).toBe('fixture body|' + payload);
   },
 );
 

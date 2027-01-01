@@ -453,8 +453,12 @@ async function renderRunEvalPrompt({
   const skipRenderVars = dataKeys(test);
   if (shouldSkipRedteamInjectVar(test, testSuite, isRedteam)) {
     const inject = getRedteamInjectVar(test, promptForRender, testSuite);
-    // An injection name may refer to an exact key or a nested property.
-    skipRenderVars.push(inject, inject.split(/[.[]/, 1)[0]);
+    // A literal key such as "attack.file" takes precedence over a nested path.
+    skipRenderVars.push(
+      Object.prototype.hasOwnProperty.call(test.vars ?? {}, inject)
+        ? inject
+        : inject.split(/[.[]/, 1)[0],
+    );
   }
   const renderedPrompt = await renderPrompt(
     promptForRender,
