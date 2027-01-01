@@ -13,8 +13,10 @@ import {
   SimpleSpanProcessor,
   TracerProvider,
 } from '@opentelemetry/sdk-trace';
+import { Agent } from 'undici';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCache, disableCache, enableCache, isCacheEnabled } from '../../../src/cache';
+import { loadApiProvider } from '../../../src/providers';
 import { AnthropicLlmRubricProvider } from '../../../src/providers/anthropic/defaults';
 import { AnthropicMessagesProvider } from '../../../src/providers/anthropic/messages';
 import { CloudflareGatewayAnthropicProvider } from '../../../src/providers/cloudflare-gateway';
@@ -461,6 +463,56 @@ describe('Anthropic Messages SDK transport', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { maxRetries: 0, attempts: 1 },
+    { maxRetries: ' 0 ', attempts: 1 },
+    { maxRetries: 1, attempts: 2 },
+    { maxRetries: undefined, attempts: 3 },
+  ])(
+    'limits resends after HTTP 200 with a dropped body (maxRetries=$maxRetries)',
+    async ({ maxRetries, attempts }) => {
+      function interruptedResponse() {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"id":"msg_local",'));
+          },
+          pull(controller) {
+            controller.error(new TypeError('terminated'));
+          },
+        });
+        return new Response(body, { headers: { 'content-type': 'application/json' } });
+      }
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(interruptedResponse())
+        .mockResolvedValueOnce(interruptedResponse())
+        .mockResolvedValue(Response.json(messagePayload('end_turn')));
+      const provider = await loadApiProvider('anthropic:messages:claude-sonnet-4-6', {
+        options: {
+          config: { apiKey: 'local-qa-key', apiBaseUrl: 'http://127.0.0.1:12345', maxRetries },
+        },
+      });
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const pending = provider.callApi('ping');
+        await vi.runAllTimersAsync();
+        const result = await pending;
+        expect(fetchSpy).toHaveBeenCalledTimes(attempts);
+        if (maxRetries === undefined) {
+          expect(result.output).toBe('pong');
+        } else {
+          expect(result.error).toContain('Connection error');
+          expect(result.output).toBeUndefined();
+        }
+      } finally {
+        // Finish span exports so the next test can flush the shared tracer.
+        await vi.runOnlyPendingTimersAsync();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each([true, false])(
     'honors the response retry policy when a non-streaming body times out (retry=%s)',
     async (retry) => {
@@ -758,6 +810,20 @@ describe('Anthropic Messages SDK transport', () => {
     },
   );
 
+  it('keeps the SDK dispatcher when enforcing the redirect policy', async ({ onTestFinished }) => {
+    const { baseUrl } = await createMessagesServer({});
+    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', {
+      config: { apiKey: 'local-key', apiBaseUrl: baseUrl },
+    });
+    const dispatcher = new Agent();
+    onTestFinished(() => dispatcher.close());
+    const dispatch = vi.spyOn(dispatcher, 'dispatch');
+    provider.anthropic.fetchOptions = { dispatcher };
+
+    expect(await provider.callApi('ping')).toMatchObject({ output: 'pong' });
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+
   it('preserves application baggage for MCP callbacks between SDK requests', async () => {
     const { baseUrl, requests } = await createMessagesServer({
       stopReasons: ['tool_use', 'end_turn'],
@@ -810,7 +876,9 @@ describe('Anthropic Messages SDK transport', () => {
     const gatewayUrls: string[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       gatewayUrls.push(String(input));
-      return loopbackFetch(`${baseUrl}/v1/messages`, init);
+      // Forward only the wire request. The SDK dispatcher is bound to the real gateway.
+      const { method, headers, body, signal } = init ?? {};
+      return loopbackFetch(`${baseUrl}/v1/messages`, { method, headers, body, signal });
     });
     // Anthropic-scoped custom headers never reach a third-party host.
     const gateway = new CloudflareGatewayAnthropicProvider('claude-sonnet-4-6', {
