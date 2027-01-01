@@ -4,11 +4,10 @@ import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiCompletionProvider } from './openai/completion';
 import { OpenAiEmbeddingProvider } from './openai/embedding';
 
-import type { EnvVarKey } from '../envars';
 import type { EnvOverrides } from '../types/env';
 import type { ApiProvider } from '../types/index';
 import type { ProviderCreatorOptions } from './creator';
-import type { OpenAiCompletionOptions } from './openai/types';
+import type { OpenAiCompletionOptions, OpenAiSharedOptions } from './openai/types';
 
 const NOVITA_API_BASE_URL = 'https://api.novita.ai/openai/v1';
 const NOVITA_API_KEY_ENV_VAR = 'NOVITA_API_KEY';
@@ -21,13 +20,13 @@ type NovitaProviderOptions = {
 };
 
 function getNovitaApiKey(
-  config: OpenAiCompletionOptions,
+  config: OpenAiSharedOptions,
   env: EnvOverrides | undefined,
 ): string | undefined {
   if (config.apiKey !== undefined) {
     return config.apiKey;
   }
-  const apiKeyEnvar = (config.apiKeyEnvar ?? NOVITA_API_KEY_ENV_VAR) as EnvVarKey;
+  const apiKeyEnvar = config.apiKeyEnvar ?? NOVITA_API_KEY_ENV_VAR;
   return getProviderEnvString(env, apiKeyEnvar) ?? getEnvString(apiKeyEnvar);
 }
 
@@ -43,7 +42,7 @@ function getNovitaConfig(
   };
 }
 
-function getNovitaMissingApiKeyErrorMessage(config: OpenAiCompletionOptions): string {
+function getNovitaMissingApiKeyErrorMessage(config: OpenAiSharedOptions): string {
   return `Novita API key is not set. Set the ${config.apiKeyEnvar ?? NOVITA_API_KEY_ENV_VAR} environment variable or add \`apiKey\` to the provider config.`;
 }
 
@@ -61,10 +60,6 @@ export class NovitaChatCompletionProvider extends OpenAiChatCompletionProvider {
 
   override getApiKey(): string | undefined {
     return getNovitaApiKey(this.config, this.env);
-  }
-
-  override getOrganization(): undefined {
-    return undefined;
   }
 
   override getApiUrl(): string {
@@ -92,10 +87,6 @@ export class NovitaCompletionProvider extends OpenAiCompletionProvider {
     return getNovitaApiKey(this.config, this.env);
   }
 
-  override getOrganization(): undefined {
-    return undefined;
-  }
-
   override getApiUrl(): string {
     return this.config.apiBaseUrl ?? NOVITA_API_BASE_URL;
   }
@@ -121,10 +112,6 @@ export class NovitaEmbeddingProvider extends OpenAiEmbeddingProvider {
 
   override getApiKey(): string | undefined {
     return getNovitaApiKey(this.config, this.env);
-  }
-
-  override getOrganization(): undefined {
-    return undefined;
   }
 
   override getApiUrl(): string {

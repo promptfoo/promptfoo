@@ -1,499 +1,91 @@
 import { describe, expect, it } from 'vitest';
-import { handleTraceErrorSpans } from '../../src/assertions/traceErrorSpans';
-import { createMockProvider, createProviderResponse } from '../factories/provider';
+import { createTrace, runTraceAssertion } from '../factories/trace';
 
-import type { AssertionParams, AtomicTestCase } from '../../src/types/index';
-import type { TraceData } from '../../src/types/tracing';
+describe('trace-error-spans', () => {
+  const type = 'trace-error-spans';
+  const trace = createTrace([
+    { name: 'lookup', statusCode: 2 },
+    { name: 'op', statusCode: 200, statusMessage: 'Operation failed' },
+    { name: 'cache', attributes: { 'http.status_code': 404 } },
+    { name: 'http.request', statusCode: 400 },
+    { name: 'parse', statusMessage: 'Exception: Invalid token' },
+    { name: 'service', attributes: { 'otel.status_code': 'ERROR' } },
+    { name: 'db', attributes: { error: true } },
+    { name: 'worker', attributes: { exception: { type: 'RuntimeError' } } },
+    { name: 'success.http', statusCode: 200 },
+    { name: 'success.otel', statusCode: 1 },
+  ]);
 
-const createNoErrorSpansAssertion = () => ({
-  type: 'trace-error-spans' as const,
-  value: { max_count: 0 },
-});
-
-const mockProvider = createMockProvider({
-  id: 'mock',
-  response: createProviderResponse({ output: 'mock' }),
-});
-
-const mockTraceDataWithErrors: TraceData = {
-  traceId: 'test-trace-id',
-  evaluationId: 'test-evaluation-id',
-  testCaseId: 'test-test-case-id',
-  metadata: { test: 'value' },
-  spans: [
-    {
-      spanId: 'span-1',
-      name: 'http.request',
-      startTime: 1000,
-      endTime: 1500,
-      statusCode: 200,
+  it.each([400, '503', 302])(
+    'prefers HTTP response status %s to the legacy status',
+    async (status) => {
+      const attributes = {
+        'http.response.status_code': status,
+        'http.status_code': Number(status) < 400 ? 500 : 200,
+      };
+      const result = await runTraceAssertion({ type }, createTrace([{ name: 'http', attributes }]));
+      expect(result.pass).toBe(Number(status) < 400);
     },
-    {
-      spanId: 'span-2',
-      name: 'api.call',
-      startTime: 1600,
-      endTime: 2000,
-      statusCode: 500,
-      statusMessage: 'Internal Server Error',
-    },
-    {
-      spanId: 'span-3',
-      name: 'database.query',
-      startTime: 2100,
-      endTime: 2200,
-      attributes: {
-        error: true,
-        'error.message': 'Connection timeout',
-      },
-    },
-    {
-      spanId: 'span-4',
-      name: 'cache.get',
-      startTime: 2300,
-      endTime: 2400,
-      attributes: {
-        'http.status_code': 404,
-      },
-    },
-    {
-      spanId: 'span-5',
-      name: 'service.process',
-      startTime: 2500,
-      endTime: 2600,
-      attributes: {
-        'otel.status_code': 'ERROR',
-      },
-    },
-    {
-      spanId: 'span-6',
-      name: 'llm.completion',
-      startTime: 2700,
-      endTime: 3000,
-      statusCode: 200,
-    },
-  ],
-};
-
-const defaultParams = {
-  baseType: 'trace-error-spans' as const,
-  assertionValueContext: {
-    vars: {},
-    test: {} as AtomicTestCase,
-    prompt: 'test prompt',
-    logProbs: undefined,
-    provider: mockProvider,
-    providerResponse: { output: 'test output' },
-  },
-  output: 'test output',
-  outputString: 'test output',
-  providerResponse: { output: 'test output' },
-  test: {} as AtomicTestCase,
-  inverse: false,
-};
-
-describe('handleTraceErrorSpans', () => {
-  it('should pass when no errors exist and max_count is 0', () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: createNoErrorSpansAssertion(),
-      renderedValue: { max_count: 0 },
-      assertionValueContext: {
-        ...defaultParams.assertionValueContext,
-        trace: {
-          traceId: 'no-errors',
-          evaluationId: 'test-evaluation-id',
-          testCaseId: 'test-test-case-id',
-          metadata: { test: 'value' },
-          spans: [
-            { spanId: '1', name: 'op1', startTime: 0, endTime: 100, statusCode: 200 },
-            { spanId: '2', name: 'op2', startTime: 100, endTime: 200, statusCode: 201 },
-          ],
-        },
-      },
-    };
-
-    const result = handleTraceErrorSpans(params);
-    expect(result).toEqual({
-      pass: true,
-      score: 1,
-      reason: 'No errors found in 2 spans matching pattern "*"',
-      assertion: params.assertion,
-    });
+  );
+  it('counts independent error signals and reports the first three with details', async () => {
+    const assertion = { type, value: { max_count: 7 } } as const;
+    const result = await runTraceAssertion(assertion, trace);
+    expect(result).toMatchObject({ pass: false, score: 0, assertion });
+    expect(result.reason).toContain('8 error spans');
+    expect(result.reason).toContain('lookup (status: 2), op (Operation failed), cache and 5 more');
   });
 
-  it('should fail when errors exceed max_count', () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'trace-error-spans',
-        value: { max_count: 2 },
-      },
-      renderedValue: { max_count: 2 },
-      assertionValueContext: {
-        ...defaultParams.assertionValueContext,
-        trace: mockTraceDataWithErrors,
-      },
-    };
-
-    const result = handleTraceErrorSpans(params);
-    expect(result).toEqual({
+  it('defaults to zero tolerated errors', async () => {
+    const result = await runTraceAssertion({ type, value: { pattern: 'lookup' } }, trace);
+    expect(result).toMatchObject({
       pass: false,
-      score: 0,
-      reason:
-        'Found 4 error spans, expected at most 2. Errors: api.call (Internal Server Error), database.query, cache.get and 1 more',
-      assertion: params.assertion,
+      reason: expect.stringContaining('expected at most 0'),
     });
   });
 
-  it('should detect errors by status code', () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: createNoErrorSpansAssertion(),
-      renderedValue: { max_count: 0 },
-      assertionValueContext: {
-        ...defaultParams.assertionValueContext,
-        trace: {
-          traceId: 'status-errors',
-          evaluationId: 'test-evaluation-id',
-          testCaseId: 'test-test-case-id',
-          metadata: { test: 'value' },
-          spans: [
-            { spanId: '1', name: 'api.call', startTime: 0, endTime: 100, statusCode: 500 },
-            { spanId: '2', name: 'api.call', startTime: 100, endTime: 200, statusCode: 403 },
-          ],
-        },
-      },
-    };
-
-    const result = handleTraceErrorSpans(params);
-    expect(result).toEqual({
-      pass: false,
-      score: 0,
-      reason:
-        'Found 2 error spans, expected at most 0. Errors: api.call (status: 500), api.call (status: 403)',
-      assertion: params.assertion,
-    });
-  });
-
-  it('should detect OTLP error status codes', () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: createNoErrorSpansAssertion(),
-      renderedValue: { max_count: 0 },
-      assertionValueContext: {
-        ...defaultParams.assertionValueContext,
-        trace: {
-          traceId: 'otlp-status-errors',
-          evaluationId: 'test-evaluation-id',
-          testCaseId: 'test-test-case-id',
-          metadata: { test: 'value' },
-          spans: [
-            {
-              spanId: '1',
-              name: 'tool.lookup',
-              startTime: 0,
-              endTime: 100,
-              statusCode: 2,
-              statusMessage: 'Tool failed',
-            },
-          ],
-        },
-      },
-    };
-
-    const result = handleTraceErrorSpans(params);
-    expect(result).toEqual({
-      pass: false,
-      score: 0,
-      reason: 'Found 1 error spans, expected at most 0. Errors: tool.lookup (Tool failed)',
-      assertion: params.assertion,
-    });
-  });
-
-  it('should detect errors by attributes', () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: createNoErrorSpansAssertion(),
-      renderedValue: { max_count: 0 },
-      assertionValueContext: {
-        ...defaultParams.assertionValueContext,
-        trace: {
-          traceId: 'attr-errors',
-          evaluationId: 'test-evaluation-id',
-          testCaseId: 'test-test-case-id',
-          metadata: { test: 'value' },
-          spans: [
-            {
-              spanId: '1',
-              name: 'op1',
-              startTime: 0,
-              endTime: 100,
-              attributes: { error: true },
-            },
-            {
-              spanId: '2',
-              name: 'op2',
-              startTime: 100,
-              endTime: 200,
-              attributes: { exception: { type: 'RuntimeError', message: 'Failed' } },
-            },
-          ],
-        },
-      },
-    };
-
-    const result = handleTraceErrorSpans(params);
-    expect(result).toEqual({
-      pass: false,
-      score: 0,
-      reason: 'Found 2 error spans, expected at most 0. Errors: op1, op2',
-      assertion: params.assertion,
-    });
-  });
-
-  it('should check error percentage when max_percentage is specified', () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'trace-error-spans',
-        value: { max_percentage: 50 },
-      },
-      renderedValue: { max_percentage: 50 },
-      assertionValueContext: {
-        ...defaultParams.assertionValueContext,
-        trace: {
-          ...mockTraceDataWithErrors,
-          evaluationId: 'test-evaluation-id',
-          testCaseId: 'test-test-case-id',
-          metadata: { test: 'value' },
-        },
-      },
-    };
-
-    const result = handleTraceErrorSpans(params);
-    expect(result).toEqual({
-      pass: false,
-      score: 0,
-      reason: 'Error rate 66.7% exceeds threshold 50% (4 errors out of 6 spans)',
-      assertion: params.assertion,
-    });
-  });
-
-  it('should pass when error percentage is within limit', () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'trace-error-spans',
-        value: { max_percentage: 70 },
-      },
-      renderedValue: { max_percentage: 70 },
-      assertionValueContext: {
-        ...defaultParams.assertionValueContext,
-        trace: {
-          ...mockTraceDataWithErrors,
-          evaluationId: 'test-evaluation-id',
-          testCaseId: 'test-test-case-id',
-          metadata: { test: 'value' },
-        },
-      },
-    };
-
-    const result = handleTraceErrorSpans(params);
-    expect(result).toEqual({
-      pass: true,
-      score: 1,
-      reason: 'Found 4 error(s) in 6 spans (66.7%), within threshold of 70%',
-      assertion: params.assertion,
-    });
-  });
-
-  it('should filter spans by pattern', () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'trace-error-spans',
-        value: { pattern: '*api*', max_count: 0 },
-      },
-      renderedValue: { pattern: '*api*', max_count: 0 },
-      assertionValueContext: {
-        ...defaultParams.assertionValueContext,
-        trace: {
-          ...mockTraceDataWithErrors,
-          evaluationId: 'test-evaluation-id',
-          testCaseId: 'test-test-case-id',
-          metadata: { test: 'value' },
-        },
-      },
-    };
-
-    const result = handleTraceErrorSpans(params);
-    expect(result).toEqual({
-      pass: false,
-      score: 0,
-      reason: 'Found 1 error spans, expected at most 0. Errors: api.call (Internal Server Error)',
-      assertion: params.assertion,
-    });
-  });
-
-  it('should handle simple number value for backwards compatibility', () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'trace-error-spans',
-        value: 1,
-      },
-      renderedValue: 1,
-      assertionValueContext: {
-        ...defaultParams.assertionValueContext,
-        trace: {
-          ...mockTraceDataWithErrors,
-          evaluationId: 'test-evaluation-id',
-          testCaseId: 'test-test-case-id',
-          metadata: { test: 'value' },
-        },
-      },
-    };
-
-    const result = handleTraceErrorSpans(params);
-    expect(result).toEqual({
-      pass: false,
-      score: 0,
-      reason:
-        'Found 4 error spans, expected at most 1. Errors: api.call (Internal Server Error), database.query, cache.get and 1 more',
-      assertion: params.assertion,
-    });
-  });
-
-  it('should detect errors by status message', () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: createNoErrorSpansAssertion(),
-      renderedValue: { max_count: 0 },
-      assertionValueContext: {
-        ...defaultParams.assertionValueContext,
-        trace: {
-          traceId: 'msg-errors',
-          evaluationId: 'test-evaluation-id',
-          testCaseId: 'test-test-case-id',
-          metadata: { test: 'value' },
-          spans: [
-            {
-              spanId: '1',
-              name: 'op1',
-              startTime: 0,
-              endTime: 100,
-              statusMessage: 'Operation failed due to timeout',
-            },
-            {
-              spanId: '2',
-              name: 'op2',
-              startTime: 100,
-              endTime: 200,
-              statusMessage: 'Exception: NullPointerException',
-            },
-          ],
-        },
-      },
-    };
-
-    const result = handleTraceErrorSpans(params);
-    expect(result).toEqual({
-      pass: false,
-      score: 0,
-      reason:
-        'Found 2 error spans, expected at most 0. Errors: op1 (Operation failed due to timeout), op2 (Exception: NullPointerException)',
-      assertion: params.assertion,
-    });
-  });
-
-  it('should fail when no trace data is available', () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: createNoErrorSpansAssertion(),
-      renderedValue: { max_count: 0 },
-    };
-
-    expect(() => handleTraceErrorSpans(params)).toThrow(
-      'No trace data available for trace-error-spans assertion',
+  it('excludes errors outside the pattern', async () => {
+    const result = await runTraceAssertion(
+      { type, value: { pattern: 'success.*', max_count: 0 } },
+      trace,
     );
-  });
-
-  it('should handle empty trace spans', () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: createNoErrorSpansAssertion(),
-      renderedValue: { max_count: 0 },
-      assertionValueContext: {
-        ...defaultParams.assertionValueContext,
-        trace: {
-          traceId: 'empty-trace',
-          evaluationId: 'test-evaluation-id',
-          testCaseId: 'test-test-case-id',
-          metadata: { test: 'value' },
-          spans: [],
-        },
-      },
-    };
-
-    const result = handleTraceErrorSpans(params);
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       pass: true,
       score: 1,
-      reason: 'No spans found matching pattern "*"',
-      assertion: params.assertion,
+      reason: expect.stringContaining('No errors found in 2 spans'),
     });
   });
 
-  it('should default to max_count 0 when no value specified', () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'trace-error-spans',
-        value: {},
-      },
-      renderedValue: {},
-      assertionValueContext: {
-        ...defaultParams.assertionValueContext,
-        trace: {
-          ...mockTraceDataWithErrors,
-          evaluationId: 'test-evaluation-id',
-          testCaseId: 'test-test-case-id',
-          metadata: { test: 'value' },
-        },
-      },
-    };
-
-    const result = handleTraceErrorSpans(params);
-    expect(result).toEqual({
+  it('accepts a numeric maximum error count', async () => {
+    expect(await runTraceAssertion({ type, value: 8 }, trace)).toMatchObject({
+      pass: true,
+      score: 1,
+    });
+    expect(await runTraceAssertion({ type, value: 7 }, trace)).toMatchObject({
       pass: false,
       score: 0,
-      reason:
-        'Found 4 error spans, expected at most 0. Errors: api.call (Internal Server Error), database.query, cache.get and 1 more',
-      assertion: params.assertion,
     });
   });
 
-  it('should handle both max_count and max_percentage', () => {
-    const params: AssertionParams = {
-      ...defaultParams,
-      assertion: {
-        type: 'trace-error-spans',
-        value: { max_count: 5, max_percentage: 50 },
-      },
-      renderedValue: { max_count: 5, max_percentage: 50 },
-      assertionValueContext: {
-        ...defaultParams.assertionValueContext,
-        trace: mockTraceDataWithErrors, // 4 errors, 66.7%
-      },
-    };
+  it('applies the percentage limit even when the error count is within bounds', async () => {
+    const result = await runTraceAssertion(
+      { type, value: { max_count: 2, max_percentage: 66 } },
+      createTrace([
+        { name: 'a', statusCode: 500 },
+        { name: 'b', statusCode: 403 },
+        { name: 'c', statusCode: 200 },
+      ]),
+    );
+    expect(result).toMatchObject({ pass: false, score: 0 });
+    expect(result.reason).toContain('66.7%');
+    expect(result.reason).toContain('2 errors out of 3 spans');
+  });
 
-    const result = handleTraceErrorSpans(params);
-    // Should fail on percentage even though count is OK
-    expect(result).toEqual({
-      pass: false,
-      score: 0,
-      reason: 'Error rate 66.7% exceeds threshold 50% (4 errors out of 6 spans)',
-      assertion: params.assertion,
+  it('distinguishes an empty trace from an unavailable trace', async () => {
+    expect(await runTraceAssertion({ type }, createTrace([]))).toMatchObject({
+      pass: true,
+      score: 1,
+      reason: expect.stringContaining('No spans'),
     });
+    await expect(runTraceAssertion({ type })).rejects.toThrow('No trace data available');
   });
 });

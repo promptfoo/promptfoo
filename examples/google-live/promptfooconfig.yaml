@@ -1,12 +1,18 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Compare Gemini 3.8 Live models
+description: Compare Gemini Live thinking levels
 
 prompts:
   - 'Answer briefly: {{question}}'
 
 providers:
-  - google:live:gemini-3.8-live
-  - google:live:gemini-3.8-live-extended-thinking
+  - id: google:live:gemini-4-live
+    label: Fast dialogue
+  - id: google:live:gemini-4-live
+    label: Background reasoning
+    config:
+      generationConfig:
+        thinkingConfig:
+          thinkingLevel: LOW
 
 defaultTest:
   assert:
