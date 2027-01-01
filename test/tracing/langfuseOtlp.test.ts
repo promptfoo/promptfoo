@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { extractTrajectorySteps } from '../../src/assertions/trajectoryUtils';
 import { isRelevantSpan } from '../../src/tracing/spanFilter';
+import { getToolNameFromAttributes } from '../../src/tracing/toolAttributes';
 
 function observation(type: string, extra: Record<string, unknown> = {}, name = 'read') {
   return {
@@ -39,9 +40,17 @@ it.each(['app.tool', 'toolName'])(
   'prefers a custom %s attribute over the Langfuse span name',
   (key) => {
     const span = observation('tool', { [key]: 'lookup_customer' }, 'invoke');
+    expect(getToolNameFromAttributes(span.attributes, span.name)).toBe('lookup_customer');
     expect(step(span)).toMatchObject({ type: 'tool', name: 'lookup_customer' });
   },
 );
+
+it.each([true, false])('prefers framework arguments when input comes first: %s', (first) => {
+  const extra = { 'gcp.vertex.agent.tool_call_args': '{"id":1}', 'gen_ai.tool.call.id': 'abc' };
+  const span = observation('tool');
+  span.attributes = first ? { ...span.attributes, ...extra } : { ...extra, ...span.attributes };
+  expect(step(span)).toMatchObject({ type: 'tool', name: 'read', args: { id: 1 } });
+});
 
 it('preserves the parsed MCP tool name on Langfuse observations', () => {
   const span = observation('tool', {}, 'mcp server/lookup_customer');

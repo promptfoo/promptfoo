@@ -1,7 +1,7 @@
 import {
   COMMAND_ATTRIBUTE_KEYS,
+  getFallbackToolName,
   getFirstStringAttribute,
-  getLangfuseToolName,
   getToolNameFromAttributes,
   isLangfuseTool,
   SEARCH_ATTRIBUTE_KEYS,
@@ -139,45 +139,9 @@ function getCommandExecutable(command: string): string | undefined {
 function extractToolName(span: TraceSpan): string | undefined {
   const attributes = span.attributes || {};
 
-  const directMatch = getToolNameFromAttributes(attributes);
-  if (directMatch) {
-    return directMatch;
-  }
-
-  for (const [key, value] of Object.entries(attributes)) {
-    const isNameKey =
-      /tool.?name|function.?name/i.test(key) ||
-      (/(^|[._])tool($|[._])/i.test(key) && !/result|output|definition/i.test(key));
-    if (!isNameKey || typeof value !== 'string') {
-      continue;
-    }
-    const trimmed = value.trim();
-    if (!trimmed) {
-      continue;
-    }
-
-    // A trace may advertise available tools as a JSON array or object (#9523).
-    // Only scalar identifiers describe a tool invocation.
-    if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
-      try {
-        JSON.parse(trimmed);
-        continue;
-      } catch {
-        // Not JSON — fall through and treat it as an ordinary string tool name.
-      }
-    }
-
-    return trimmed;
-  }
-
-  if (span.name.startsWith('mcp ')) {
-    const slashIndex = span.name.lastIndexOf('/');
-    if (slashIndex !== -1 && slashIndex < span.name.length - 1) {
-      return span.name.slice(slashIndex + 1).trim();
-    }
-  }
-
-  return getLangfuseToolName(attributes, span.name);
+  return (
+    getToolNameFromAttributes(attributes, span.name) ?? getFallbackToolName(attributes, span.name)
+  );
 }
 
 function extractToolArgs(span: TraceSpan): unknown {
@@ -190,19 +154,21 @@ function extractToolArgs(span: TraceSpan): unknown {
     }
   }
 
-  if (isLangfuseTool(attributes)) {
-    const input = normalizeStructuredAttribute(attributes['langfuse.observation.input']);
-    if (input !== undefined) {
-      return input;
-    }
-  }
+  const observationInput = isLangfuseTool(attributes)
+    ? normalizeStructuredAttribute(attributes['langfuse.observation.input'])
+    : undefined;
 
   for (const [key, rawValue] of Object.entries(attributes)) {
     if (PROCESS_COMMAND_ATTRIBUTES.has(key) || /result|output|error|status/i.test(key)) {
       continue;
     }
 
-    if (!/(^|[._])(arguments|args|input)($|[._])/i.test(key)) {
+    // Prefer explicit framework arguments over observation input, and input over metadata.
+    const isPayload =
+      observationInput === undefined
+        ? /(^|[._])(arguments|args|input)($|[._])/i.test(key)
+        : /(^|[._])(arguments|args)$/i.test(key);
+    if (!isPayload) {
       continue;
     }
 
@@ -212,7 +178,7 @@ function extractToolArgs(span: TraceSpan): unknown {
     }
   }
 
-  return undefined;
+  return observationInput;
 }
 
 function extractCommand(span: TraceSpan, toolArgs: unknown): string | undefined {

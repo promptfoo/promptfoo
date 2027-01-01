@@ -106,20 +106,54 @@ export function isLangfuseTool(attributes: Record<string, unknown> | undefined):
   return typeof type === 'string' && type.toLowerCase() === 'tool';
 }
 
-export function getLangfuseToolName(
-  attributes: Record<string, unknown> | undefined,
-  spanName?: string,
-): string | undefined {
-  return isLangfuseTool(attributes) ? spanName?.trim() || undefined : undefined;
-}
-
 export function getToolNameFromAttributes(
   attributes: Record<string, unknown> | undefined,
   spanName?: string,
 ): string | undefined {
-  // Raw Langfuse SDK spans carry the tool name on the span itself.
-  return (
-    getFirstStringAttribute(attributes, TOOL_NAME_ATTRIBUTE_KEYS) ??
-    getLangfuseToolName(attributes, spanName)
-  );
+  const direct = getFirstStringAttribute(attributes, TOOL_NAME_ATTRIBUTE_KEYS);
+  if (direct || !attributes || !spanName || !isLangfuseTool(attributes)) {
+    return direct;
+  }
+  return getFallbackToolName(attributes, spanName) ?? (spanName.trim() || undefined);
+}
+
+export function getFallbackToolName(
+  attributes: Record<string, unknown>,
+  spanName: string,
+): string | undefined {
+  for (const [key, value] of Object.entries(attributes)) {
+    const isNameKey =
+      key !== 'code.function.name' &&
+      !/result|output|definition/i.test(key) &&
+      /(^|[._-])(tool|(?:tool|function)(?:[._-]?call)?[._-]?name)$/i.test(key);
+    if (!isNameKey || typeof value !== 'string') {
+      continue;
+    }
+    const trimmed = value.trim();
+    if (!trimmed) {
+      continue;
+    }
+
+    // A trace may advertise available tools as a JSON array or object (#9523).
+    // Only scalar identifiers describe a tool invocation.
+    if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+      try {
+        JSON.parse(trimmed);
+        continue;
+      } catch {
+        // Not JSON — fall through and treat it as an ordinary string tool name.
+      }
+    }
+
+    return trimmed;
+  }
+
+  if (spanName.startsWith('mcp ')) {
+    const slashIndex = spanName.lastIndexOf('/');
+    if (slashIndex !== -1 && slashIndex < spanName.length - 1) {
+      return spanName.slice(slashIndex + 1).trim();
+    }
+  }
+
+  return undefined;
 }
