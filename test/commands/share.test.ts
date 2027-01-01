@@ -84,10 +84,16 @@ afterEach(() => {
 async function saveEval(
   id: string,
   timestamp: number,
-  { complete = true, sharing }: { complete?: boolean; sharing?: boolean } = {},
+  {
+    complete = true,
+    sharing,
+    online,
+  }: { complete?: boolean; sharing?: boolean; online?: boolean } = {},
 ) {
   const prompt = createCompletedPrompt();
-  const evaluation = await Eval.create({ sharing }, [prompt], {
+  // `promptfoo online watch` marks the evals it records with `metadata.online`.
+  const config = { sharing, ...(online && { metadata: { online: true } }) };
+  const evaluation = await Eval.create(config, [prompt], {
     id,
     createdAt: new Date(timestamp),
     completedPrompts: complete ? [prompt] : [],
@@ -175,6 +181,30 @@ describe('share', () => {
     expect(messages('error')).toContain('Could not load results');
     expect(process.exitCode).toBe(1);
     expect(await uploads()).toEqual([]);
+  });
+
+  it('uploads agent turns graded by the online worker only when asked for by id', async () => {
+    await saveEval('eval-mine', 1000);
+    await saveScan('scan-older', 2000);
+    await saveEval('eval-agent-turns', 3000, { online: true });
+    await share();
+    expect(messages('error')).toContain('promptfoo share eval-agent-turns');
+    expect(messages()).not.toContain('Sharing eval');
+    expect(process.exitCode).toBe(1);
+    expect(await uploads()).toEqual([]);
+
+    process.exitCode = 0;
+    await share('eval-agent-turns');
+    await expectEvalUpload('eval-agent-turns', api + '/api/eval');
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('still shares a model audit that is newer than the online eval', async () => {
+    await saveEval('eval-agent-turns', 1000, { online: true });
+    await saveScan('scan-new', 2000);
+    await share();
+    expect(await uploads()).toMatchObject([{ body: { scanId: 'scan-new' } }]);
+    expect(process.exitCode).toBe(0);
   });
 
   it.each([
@@ -581,6 +611,16 @@ describe('sharing saved evaluations over MCP', () => {
     expect(JSON.stringify(shared)).not.toContain('canary');
     expect(shared).toMatchObject({ evalId, shareUrl: app + '/eval/remote-eval' });
     await expectEvalUpload(evalId, api + '/api/eval');
+  });
+
+  it('uploads agent turns graded by the online worker only when asked for by id', async () => {
+    await saveEval(evalId, 1000);
+    await saveEval('eval-agent-turns', 2000, { online: true });
+    expect(await session.error(tool)).toContain('eval-agent-turns, holds agent turns');
+    expect(send).not.toHaveBeenCalled();
+    const shared = await session.call(tool, { evalId: 'eval-agent-turns' });
+    expect(shared).toMatchObject({ evalId: 'eval-agent-turns' });
+    await expectEvalUpload('eval-agent-turns', api + '/api/eval');
   });
 });
 
