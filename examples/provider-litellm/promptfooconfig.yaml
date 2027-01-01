@@ -13,9 +13,9 @@ prompts:
 
 providers:
   # All providers use the litellm: prefix and connect through the proxy
-  - litellm:gpt-4.1
+  - litellm:gpt-6-luna
   - litellm:claude-sonnet-5
-  - litellm:gemini-2.5-pro
+  - litellm:gemini-3.8-flash
 
 # Configure embedding provider for similarity assertions
 # This also goes through the LiteLLM proxy
