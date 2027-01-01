@@ -253,6 +253,8 @@ promptfoo eval --output results.xml
 
 **Use when:** A downstream system specifically requires the full Promptfoo export in XML. This is not a JUnit-compatible CI report format; use JUnit XML for CI dashboards and test-report viewers.
 
+XML element names preserve valid unprefixed keys. Keys such as `Expected answer` that cannot be represented by an unprefixed XML element name are written as `_promptfoo_key_` followed by the original key in UTF-16LE hexadecimal. Literal keys starting with `_promptfoo_key_` use the same encoding to keep the mapping reversible.
+
 ## Configuration Options
 
 ### Setting Output Path in Config

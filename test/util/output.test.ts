@@ -1051,3 +1051,34 @@ it('ignores missing, negative and nonfinite legacy latency when summing JUnit su
   expect(suites.testsuite['@_time']).toBe('2');
   expect(suites['@_time']).toBe('2');
 });
+
+it('preserves variable values whose keys need encoding in a Promptfoo XML report', async () => {
+  const vars = {
+    question: 'How many?',
+    'Expected answer': '42',
+    'locale:code': 'en',
+    入力: '例',
+    '1st variant': 'A',
+    _promptfoo_key_reserved: 'literal',
+  };
+  const testCase = { vars, metadata: { matrix: [['a', 'b']] } };
+  const eval_ = new Eval({ tests: [testCase] });
+  await add(eval_, { vars, testCase });
+
+  const xml = await artifact('xml', eval_);
+  expect(() => new SaxesParser({ xmlns: true }).write(xml).close()).not.toThrow();
+  const parsed = new XMLParser({ parseTagValue: false }).parse(xml);
+  const decodeKeys = (fields: Record<string, string>) =>
+    Object.fromEntries(
+      Object.entries(fields).map(([key, value]) => [
+        key.startsWith('_promptfoo_key_')
+          ? Buffer.from(key.slice('_promptfoo_key_'.length), 'hex').toString('utf16le')
+          : key,
+        value,
+      ]),
+    );
+  expect(parsed.promptfoo.config.tests.vars).toMatchObject({ question: 'How many?', 入力: '例' });
+  expect(decodeKeys(parsed.promptfoo.config.tests.vars)).toEqual(vars);
+  expect(decodeKeys(parsed.promptfoo.config.tests.metadata.matrix)).toEqual({ 0: 'a', 1: 'b' });
+  expect(decodeKeys(parsed.promptfoo.results.results.vars)).toEqual(vars);
+});
