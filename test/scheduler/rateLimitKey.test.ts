@@ -89,8 +89,11 @@ describe('getRateLimitKey', () => {
     });
 
     it('uses the scoped Ollama server and normalizes trailing slashes', () => {
-      const pool = (url: string) =>
-        getRateLimitKey(new OllamaChatProvider('model', { env: { OLLAMA_BASE_URL: url } }));
+      const pool = (url: string, apiKey?: string) =>
+        getRateLimitKey(
+          new OllamaChatProvider('model', { env: { OLLAMA_BASE_URL: url, OLLAMA_API_KEY: apiKey } }),
+        );
+      expect(pool('https://ollama.com', 'a')).not.toBe(pool('https://ollama.com', 'b'));
       expect(pool('http://localhost:11434/')).toBe(pool('http://localhost:11434'));
       expect(pool('http://localhost:11434')).not.toBe(pool('http://remote-gpu:11434'));
     });

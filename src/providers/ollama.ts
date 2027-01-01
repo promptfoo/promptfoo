@@ -26,6 +26,10 @@ import type {
   TokenUsage,
 } from '../types/index';
 
+function getOllamaApiKey(env?: EnvOverrides) {
+  return getProviderEnvString(env, 'OLLAMA_API_KEY') ?? getEnvString('OLLAMA_API_KEY');
+}
+
 function getOllamaBaseUrl(env: EnvOverrides | undefined): string {
   return (resolveProviderEnv(env, ['OLLAMA_BASE_URL'])?.value || 'http://localhost:11434').replace(
     /\/+$/,
@@ -461,7 +465,7 @@ async function fetchOllamaGeneration(
   context?: CallApiContextParams,
   signal?: AbortSignal,
 ): Promise<FetchWithCacheResult<string> | { error: string }> {
-  const apiKey = getProviderEnvString(env, 'OLLAMA_API_KEY') ?? getEnvString('OLLAMA_API_KEY');
+  const apiKey = getOllamaApiKey(env);
   let response: FetchWithCacheResult<string>;
   try {
     response = await fetchWithCache<string>(
@@ -515,7 +519,10 @@ abstract class OllamaGenerationProvider implements ApiProvider {
   }
 
   getRateLimitPoolId() {
-    return hashRateLimitPool({ baseUrl: getOllamaBaseUrl(this.env) });
+    return hashRateLimitPool({
+      baseUrl: getOllamaBaseUrl(this.env),
+      apiKey: getOllamaApiKey(this.env),
+    });
   }
 
   abstract id(): string;
@@ -699,8 +706,7 @@ export class OllamaEmbeddingProvider extends OllamaCompletionProvider {
       prompt_eval_count?: number;
     }
 
-    const apiKey =
-      getProviderEnvString(this.env, 'OLLAMA_API_KEY') ?? getEnvString('OLLAMA_API_KEY');
+    const apiKey = getOllamaApiKey(this.env);
     let response: FetchWithCacheResult<OllamaEmbedResponse>;
     try {
       response = await fetchWithCache<OllamaEmbedResponse>(
