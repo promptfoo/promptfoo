@@ -511,6 +511,38 @@ describe('structured test files', () => {
     ]);
   });
 
+  it.each([
+    ['vars file', 'inputVars'],
+    ['vars file', 'vars'],
+    ['flat YAML', 'inputVars'],
+    ['flat YAML', 'vars'],
+  ])('preserves literal fields at the root of a %s row with %s', async (kind, field) => {
+    await runDbMigrations();
+    const marker = 'file://' + write('marker.txt', 'private');
+    const origin = { __promptfoo: { literalVars: ['text'] } };
+    const row = {
+      [field]: { text: marker },
+      ...(field === 'inputVars' ? origin : { metadata: origin }),
+      greeting: 'Hello {{ name }}',
+      name: 'Ada',
+    };
+    write('vars.yaml', JSON.stringify(kind === 'vars file' ? row : [row]));
+    const tests =
+      kind === 'vars file'
+        ? [await readTest({ vars: 'vars.yaml' }, base)]
+        : await readTests({ path: 'vars.yaml' }, base);
+    expect(tests[0].vars?.[field]).toEqual({ text: marker });
+    expect(tests[0].metadata?.__promptfoo?.literalVars).toContain(field);
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ greeting }} | {{ ' + field + '.text }}')],
+      tests,
+    });
+    expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+      'Hello Ada | ' + marker,
+    );
+  });
+
   it('preserves nested inputVars marked as literal in a vars file', async () => {
     await runDbMigrations();
     const marker = 'file://' + write('marker.txt', 'private');

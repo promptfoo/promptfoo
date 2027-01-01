@@ -66,12 +66,6 @@ function isRemoteTestCase(test: TestCaseWithVarsFile): boolean {
   return test.metadata?.__promptfoo?.remote === true;
 }
 
-function ownField(value: unknown, key: string): unknown {
-  return value && typeof value === 'object'
-    ? Object.getOwnPropertyDescriptor(value, key)?.value
-    : undefined;
-}
-
 function markImportedVars(test: TestCase, names: Set<string>): void {
   if (names.size) {
     test.metadata = {
@@ -88,7 +82,13 @@ function markImportedVars(test: TestCase, names: Set<string>): void {
 // Track decoded structures at the file boundary. A transform can join
 // fragments or parse another layer of JSON. Direct text templates and
 // authored lists remain usable.
-function containsImportedData(value: unknown, original: unknown): boolean {
+function containsImportedData(parent: object, key: string, value: unknown): boolean {
+  // Literal markers belong to the parent, even when the data field is a
+  // top-level column. Keep that information when separating the variables.
+  if (getLiteralVarNames(parent, key)?.length) {
+    return true;
+  }
+  const original: unknown = Object.getOwnPropertyDescriptor(parent, key)?.value;
   if (value === original) {
     return false;
   }
@@ -99,14 +99,12 @@ function containsImportedData(value: unknown, original: unknown): boolean {
       /^(?:file:\/\/|package:)/.test(value.trimStart())
     );
   }
-  if (!value || typeof value !== 'object') {
-    return false;
-  }
-  if (getLiteralVarNames(value, 'inputVars')?.length || getLiteralVarNames(value)?.length) {
-    return true;
-  }
-  return Object.entries(value).some(([key, child]) =>
-    containsImportedData(child, ownField(original, key)),
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      original &&
+      typeof original === 'object' &&
+      Object.entries(value).some(([name, child]) => containsImportedData(original, name, child)),
   );
 }
 
@@ -129,15 +127,15 @@ export async function readTestFiles(
     });
 
     for (const p of paths) {
-      const rawData = loadYaml(await fsPromises.readFile(p, 'utf-8'));
-      for (const [name, input] of Object.entries(rawData ?? {})) {
+      const rawData = loadYaml(await fsPromises.readFile(p, 'utf-8')) ?? {};
+      for (const [name, input] of Object.entries(rawData)) {
         const value =
           isRuntimeVar(name) || literalVars?.includes(name)
             ? input
-            : maybeLoadConfigFromExternalFile(input);
+            : processConfigField(rawData, name, input, maybeLoadConfigFromExternalFile);
         // A later vars file can replace a previously imported field.
         imported?.delete(name);
-        if (imported && containsImportedData(value, input)) {
+        if (imported && containsImportedData(rawData, name, value)) {
           imported.add(name);
         }
         Object.defineProperty(ret, name, {
@@ -350,7 +348,7 @@ function csvRowsToTestCases(rows: CsvRow[], originals?: CsvRow[]): TestCase[] {
         const name = key.trim();
         if (
           Object.prototype.hasOwnProperty.call(test.vars, name) &&
-          containsImportedData(value, ownField(originals[idx], key))
+          containsImportedData(originals[idx], key, value)
         ) {
           imported.add(name);
         }
