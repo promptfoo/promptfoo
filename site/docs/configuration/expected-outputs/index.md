@@ -253,8 +253,6 @@ In this example, the `equals` assertion is twice as important as the `contains` 
 
 If the LLM output is `Goodbye world`, the `equals` assertion fails but the `contains` assertion passes, and the final score is 0.33 (1/3).
 
-Set `weight: 0` to record a grade without letting that assertion fail the test. This also applies to red team assertions. If you set `metric`, the measured score remains available in `namedScores`.
-
 ### Setting a score requirement
 
 Test cases support an optional `threshold` property. If set, the pass/fail status of a test case is determined by whether the combined weighted score of all assertions is greater than or equal to the threshold value. This can override individual assertion verdicts. Omit the test-level threshold to require every nonzero-weight assertion to pass.
@@ -278,7 +276,7 @@ If the LLM outputs `Goodbye world`, the `equals` assertion fails but the `contai
 A `threshold` of `0` passes only when the combined score is nonnegative; negative scores can still fail. The same applies to an `assert-set` threshold. To collect a metric without requiring that individual assertion to pass, set `weight: 0` on the assertion instead.
 
 :::info
-Setting `weight: 0` on an individual assertion makes it pass and excludes its score from the aggregate. On an `assert-set`, zero weight excludes the set's score, but the set can still fail based on its children or its own `threshold`. Named metrics retain their measured values in both cases, with unit weight used in place of zero for metric aggregation.
+Setting `weight: 0` on an individual assertion makes it pass and excludes its score from the aggregate. This includes red team grades. Red team grader errors still surface when no verdict is available. On an `assert-set`, zero weight excludes the set's score, but the set can still fail based on its children or its own `threshold`. Named metrics retain their measured values in both cases, with unit weight used in place of zero for metric aggregation.
 
 A zero-weight assertion or a permissive aggregate threshold can also hide unavailable grading evidence. Inspect component results and grader errors separately before treating a passing aggregate as a completed check.
 :::
