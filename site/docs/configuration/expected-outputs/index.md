@@ -146,7 +146,7 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [gleu](/docs/configuration/expected-outputs/deterministic/#gleu)                                                   | GLEU >= threshold (default 0.5); trims trailing full stops                      |
 | [levenshtein](/docs/configuration/expected-outputs/deterministic/#levenshtein-distance)                            | Levenshtein distance is below a threshold                                       |
 | [latency](/docs/configuration/expected-outputs/deterministic/#latency)                                             | latency is at most the threshold (milliseconds)                                 |
-| [meteor](/docs/configuration/expected-outputs/deterministic/#meteor)                                               | METEOR score meets the threshold (default 0.5). Requires `natural`.             |
+| [meteor](/docs/configuration/expected-outputs/deterministic/#meteor)                                               | METEOR >= threshold (default 0.5). Trims whitespace. Requires `natural`.        |
 | [perplexity](/docs/configuration/expected-outputs/deterministic/#perplexity)                                       | Perplexity is below a threshold                                                 |
 | [perplexity-score](/docs/configuration/expected-outputs/deterministic/#perplexity-score)                           | Normalized perplexity                                                           |
 | [cost](/docs/configuration/expected-outputs/deterministic/#cost)                                                   | Finite, non-negative cost is at or below a limit or recorded as a metric        |
