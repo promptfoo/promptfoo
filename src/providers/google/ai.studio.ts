@@ -208,7 +208,12 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
       this.config,
       context?.prompt?.config as Partial<CompletionOptions> | undefined,
     );
-    const messages = parseChatPrompt(prompt, [{ content: prompt }]);
+    const messages = parseChatPrompt(
+      prompt,
+      [{ content: prompt }],
+      (value) =>
+        Array.isArray(value) && value.every((message) => typeof message?.content === 'string'),
+    );
     const body = {
       prompt: { messages },
       temperature: config.temperature,

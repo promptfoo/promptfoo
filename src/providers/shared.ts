@@ -234,16 +234,27 @@ function looksLikeJson(prompt: string): boolean {
   return false;
 }
 
+function isChatMessageArray(value: unknown): boolean {
+  return Array.isArray(value) && value.every((message) => typeof message?.role === 'string');
+}
+
 /**
  * Parses a chat prompt string into a structured format.
  *
  * @template T The expected return type of the parsed prompt.
  * @param {string} prompt The input prompt string to parse.
- * @param {T} defaultValue The default value to return if parsing fails.
+ * @param {T} defaultValue The fallback for plain text. An array expects chat messages by default.
+ * @param acceptJson Override the expected JSON shape or leave validation to the caller.
  * @returns {T} The parsed prompt or the default value.
  * @throws {Error} If the prompt is invalid YAML or JSON (when required).
  */
-export function parseChatPrompt<T>(prompt: string, defaultValue: T): T {
+export function parseChatPrompt<T>(
+  prompt: string,
+  defaultValue: T,
+  acceptJson: 'passthrough' | ((value: unknown) => boolean) = Array.isArray(defaultValue)
+    ? isChatMessageArray
+    : 'passthrough',
+): T {
   const trimmedPrompt = prompt.trim();
   if (trimmedPrompt.startsWith('- role:')) {
     try {
@@ -254,8 +265,12 @@ export function parseChatPrompt<T>(prompt: string, defaultValue: T): T {
     }
   } else {
     try {
-      // Try JSON
-      return JSON.parse(prompt) as T;
+      const parsed: unknown = JSON.parse(prompt);
+      return acceptJson === 'passthrough' ||
+        acceptJson(parsed) ||
+        getEnvBool('PROMPTFOO_REQUIRE_JSON_PROMPTS')
+        ? (parsed as T)
+        : defaultValue;
     } catch (err) {
       if (getEnvBool('PROMPTFOO_REQUIRE_JSON_PROMPTS') || looksLikeJson(trimmedPrompt)) {
         throw new Error(`Chat Completion prompt is not a valid JSON string: ${err}\n\n${prompt}`);
