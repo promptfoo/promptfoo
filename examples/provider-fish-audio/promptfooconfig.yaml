@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Check Fish Audio WAV output
+
+prompts:
+  - '{{announcement}}'
+providers:
+  - id: fish-audio:tts:s3-pro
+    config:
+      format: wav
+tests:
+  - vars:
+      announcement: Flight 208 to Boston now departs from gate B12 at 6:45 p.m.
+    assert:
+      - type: javascript
+        value: Boolean(context.providerResponse.audio?.data) && context.providerResponse.audio.format === 'wav'

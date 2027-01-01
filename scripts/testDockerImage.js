@@ -55,6 +55,23 @@ let serverLog = '';
 let modelAuditStub;
 try {
   assert.notEqual(process.getuid(), 0, 'The final image must run as its non-root user');
+  for (const file of ['.', 'dist', 'dist/src/entrypoint.js', 'node_modules', 'package.json']) {
+    assert.throws(() => fs.accessSync(file, fs.constants.W_OK), { code: 'EACCES' });
+  }
+  const expectedNode = process.env.PROMPTFOO_TEST_NODE_VERSION;
+  if (expectedNode) {
+    assert(require('semver').gte(process.versions.node, expectedNode), 'Stale Node image digest');
+  }
+  const includeNpm = process.env.PROMPTFOO_TEST_INCLUDE_NPM === '1';
+  for (const command of ['corepack', 'yarn', 'yarnpkg', ...(includeNpm ? [] : ['npm', 'npx'])]) {
+    assert.equal(spawnSync(command, ['--version']).error?.code, 'ENOENT', `Unexpected ${command}`);
+  }
+  assert(!fs.existsSync('/usr/local/lib/node_modules/corepack'));
+  assert(!fs.readdirSync('/opt').some((name) => name.startsWith('yarn-v')));
+  assert.equal(fs.existsSync('/usr/local/lib/node_modules/npm'), includeNpm);
+  if (includeNpm) {
+    assert.equal(run('npx', ['--version']), run('npm', ['--version']));
+  }
   const manifest = require('./package.json');
   const { version } = manifest;
   // npm's dev+optional overlap must not silently remove supported runtime SDKs.
@@ -108,6 +125,21 @@ try {
   assert.equal(metadata.height, 3);
   assert.equal(metadata.format, 'png');
   // Browser automation is opt-in; the base image does not install browser peers or Chromium.
+  // Its dependency-free setup command and source must still ship in the final image.
+  const browserProject = path.join(temporaryDir, 'browser-project');
+  fs.mkdirSync(browserProject);
+  fs.writeFileSync(path.join(browserProject, 'package.json'), '{"private":true}\n');
+  const shippedShim = path.join(app, 'vendor/rimraf-compat');
+  run('node', [path.join(shippedShim, 'setup.cjs'), '--project', browserProject]);
+  for (const file of ['package.json', 'index.cjs', 'setup.cjs', 'LICENSE', 'README.md']) {
+    const shipped = path.join(shippedShim, file);
+    assert(fs.lstatSync(shipped).isFile());
+    assert.throws(() => fs.accessSync(shipped, fs.constants.W_OK), { code: 'EACCES' });
+    assert.deepEqual(
+      fs.readFileSync(path.join(browserProject, 'vendor/rimraf-compat', file)),
+      fs.readFileSync(shipped),
+    );
+  }
 
   // An enum requires transpilation; do not preload tsx and mask a broken CLI loader.
   writeFixture('helper.ts', 'export enum Prefix { Value = "fixture:" }\n');
@@ -203,6 +235,7 @@ def call_api(prompt, options, context):
   }
 
   // pip puts CLIs such as modelaudit in the non-root user's script directory.
+  run('python', ['-m', 'pip', '--version']);
   const userScripts = path.join(run('python3', ['-m', 'site', '--user-base']), 'bin');
   const stub = path.join(userScripts, 'modelaudit');
   fs.mkdirSync(userScripts, { recursive: true });
