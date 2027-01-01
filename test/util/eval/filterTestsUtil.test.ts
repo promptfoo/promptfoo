@@ -381,6 +381,20 @@ it('replays additive transforms only for authorized list and glob choices', asyn
   }
 });
 
+it('keeps an ambiguous transformed choice literal when the original lists differ', async () => {
+  const options = { transformVars: '({doc: vars.doc ?? vars.input[1]})' };
+  const tests = ['first', 'second'].map((entry) => ({
+    vars: { input: ['picked', entry] },
+    options,
+  }));
+  const vars = { input: 'picked', doc: 'second' };
+  const failing = resultsFile([{ vars, testCase: { vars, options }, success: false }]);
+  const [selected] = await filterTests({ ...suite, tests }, { failing });
+  expect(selected.vars).toEqual(vars);
+  expect(selected.options?.transformVars).toBeUndefined();
+  expect(selected.metadata?.__promptfoo?.literalVars).toEqual(['input', 'doc']);
+});
+
 it('keeps disabled alternatives inert on replay', async () => {
   const vars = { doc: 'file://canary.js' };
   const failing = resultsFile([{ vars, testCase: { vars }, success: false }]);

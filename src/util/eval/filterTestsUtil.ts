@@ -132,8 +132,16 @@ function matchConfiguredSource(
       matches.push(row);
     }
   }
-  if (matches.every((row) => isDeepStrictEqual(row, matches[0]))) {
-    return matches[0];
+  // Identical atomic choices can come from different transform inputs.
+  const [first] = matches;
+  if (
+    matches.every(
+      (row) =>
+        isDeepStrictEqual(row, first) &&
+        isDeepStrictEqual(transformChoiceInputs.get(row), transformChoiceInputs.get(first)),
+    )
+  ) {
+    return first;
   }
   // An expanded choice can occur in multiple rows. Compare the assertions the
   // evaluator actually used, including inherited defaults. Never guess by order.

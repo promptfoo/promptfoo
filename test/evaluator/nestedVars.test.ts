@@ -563,6 +563,28 @@ it('allows unused remote grading columns only for prompts that did not access va
   expect(await render(async ({ vars }) => '{{' + vars.query + '}}', 'answer')).toBe('{{answer}}');
 });
 
+it('fills fixed scalar slots from remote rows and local defaults in one pass', async () => {
+  const record = await evaluateSuite({
+    providers: [echo],
+    defaultTest: { vars: { language: 'English' } },
+    prompts: [
+      { ...toPrompt('fixed'), function: async () => '{{id}} {{active}} {{query}} in {{language}}' },
+      { ...toPrompt('copied'), function: async ({ vars }) => vars.query },
+    ],
+    tests: [
+      {
+        vars: { query: '{{language}}', id: 0, active: false },
+        metadata: { __promptfoo: { remote: true } },
+      },
+    ],
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results.map((row) => row.response?.output)).toEqual([
+    '0 false {{language}} in English',
+    '{{language}}',
+  ]);
+});
+
 it('fills both remote columns once without running expressions from their values', async () => {
   const metadata = { __promptfoo: { remote: true } };
   const messages = (system: string, user: string) => [

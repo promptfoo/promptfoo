@@ -306,7 +306,7 @@ const rowSources = new AsyncLocalStorage<{
   allowed: Map<string, string>;
   protectedKeys: Set<string>;
   inputKeys: Set<string>;
-  remoteColumns?: Set<string>;
+  datasetColumns?: Set<string>;
 }>();
 
 export function withVariableSources<T>(test: Row, registers: EvalRegisters = {}, run: () => T): T {
@@ -326,13 +326,11 @@ export function withVariableSources<T>(test: Row, registers: EvalRegisters = {},
   return rowSources.run(
     {
       allowed,
-      remoteColumns: test.metadata?.__promptfoo?.remote
+      datasetColumns: test.metadata?.__promptfoo?.remote
         ? new Set(
             Object.keys(test.vars ?? {}).filter(
               (name) =>
-                !test[localKeys]?.has(name) &&
-                !isRuntimeVar(name) &&
-                !Object.prototype.hasOwnProperty.call(registers, name),
+                !isRuntimeVar(name) && !Object.prototype.hasOwnProperty.call(registers, name),
             ),
           )
         : undefined,
@@ -531,15 +529,25 @@ function renderProtectedPrompt(
   prompt: string,
   fields: Map<string, VarValue>,
   readVars: boolean,
+  vars: Vars,
 ): string {
   if (!prompt.includes('{{') || getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')) {
     return prompt;
   }
-  const columns = rowSources.getStore()?.remoteColumns;
-  // A function that read vars can turn part of a payload into placeholders
-  // for other columns, even when every field occurs exactly once.
-  if (fields.size > 1 && (readVars || [...fields.keys()].some((name) => !columns?.has(name)))) {
+  // Only a fixed prompt can combine multiple dataset columns. A function
+  // that read vars may have copied a placeholder from an untrusted payload.
+  const columns = rowSources.getStore()?.datasetColumns;
+  const fixed = !readVars && columns && [...fields.keys()].every((name) => columns.has(name));
+  if (fields.size > 1 && !fixed) {
     return prompt;
+  }
+  if (fixed) {
+    // Include inherited defaults without replacing the original protected values.
+    for (const [name, value] of Object.entries(vars)) {
+      if (columns.has(name) && !fields.has(name)) {
+        fields.set(name, value);
+      }
+    }
   }
   const payloads = [...fields.values()].filter(
     (value): value is string => typeof value === 'string' && value.includes('{{'),
@@ -550,12 +558,15 @@ function renderProtectedPrompt(
   const remaining = new Set(fields.keys());
   let valid = true;
   function fill(value: string): string {
-    if (!value.includes('{{') || payloads.some((payload) => value.includes(payload))) {
+    if (!value.includes('{{') || (!fixed && payloads.some((payload) => value.includes(payload)))) {
       return value;
     }
     return value.replace(/\{\{\s*(\w+)\s*\}\}|[{}\\]/g, (token, key) => {
       const field = fields.get(key);
-      if (!remaining.delete(key) || (fields.size > 1 && typeof field !== 'string')) {
+      if (
+        !remaining.delete(key) ||
+        (fields.size > 1 && !['string', 'number', 'boolean'].includes(typeof field))
+      ) {
         valid = false;
         return token;
       }
@@ -948,7 +959,7 @@ export async function renderPrompt(
     return basePrompt;
   }
   if (fields) {
-    return renderProtectedPrompt(basePrompt, fields, readVars);
+    return renderProtectedPrompt(basePrompt, fields, readVars, vars);
   }
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {
