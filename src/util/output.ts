@@ -298,11 +298,10 @@ const outputToSimpleString = (output: EvaluateTableOutput) => {
     namedScoresText.length > 0
       ? `(${output.score?.toFixed(2)}, ${namedScoresText})`
       : `(${output.score?.toFixed(2)})`;
-  const gradingResultText = output.gradingResult
-    ? `${output.pass ? 'Pass' : 'Fail'} Reason: ${output.gradingResult.reason}`
-    : '';
-  // Not dedent: it would also strip indentation and decode backslashes in the model output.
-  return `${passFailText} ${scoreText}\n\n${output.text}\n\n${gradingResultText}`.trim();
+  const cell = `${passFailText} ${scoreText}\n\n${output.text}`;
+  return output.gradingResult
+    ? `${cell}\n\n${output.pass ? 'Pass' : 'Fail'} Reason: ${output.gradingResult.reason}`
+    : cell;
 };
 
 const outputToHtmlReportCell = (output: EvaluateTableOutput) => {
