@@ -11,16 +11,15 @@ export function handlePerplexity({ logProbs, assertion, inverse }: AssertionPara
   const perplexity = Math.exp(-avgLogProb);
 
   const { threshold } = assertion;
-  const pass = threshold === undefined ? true : perplexity <= threshold !== inverse;
+  const pass = threshold === undefined || perplexity <= threshold !== inverse;
   return {
     pass,
     score: pass ? 1 : 0,
-    reason:
-      pass || threshold === undefined
-        ? 'Assertion passed'
-        : `Perplexity ${formatAgainstThreshold(perplexity, threshold, 'toFixed')} is ${
-            inverse ? 'less than or equal to' : 'greater than'
-          } threshold ${threshold}`,
+    reason: pass
+      ? 'Assertion passed'
+      : `Perplexity ${formatAgainstThreshold(perplexity, threshold, 'toFixed')} is ${
+          inverse ? 'less than or equal to' : 'greater than'
+        } threshold ${threshold}`,
     assertion,
   };
 }
@@ -41,19 +40,18 @@ export function handlePerplexityScore({
   const perplexityNorm = 1 / (1 + perplexity);
 
   const { threshold } = assertion;
-  const pass = threshold === undefined ? true : perplexityNorm >= threshold !== inverse;
+  const pass = threshold === undefined || perplexityNorm >= threshold !== inverse;
   return {
     pass,
     // Invert the graded score under `not-` so a passing inverse assertion contributes a high
     // score and a failing one a low score, matching the sibling graded assertions (bleu/gleu/
     // rouge/similarity) and keeping `perplexity-score` aggregate-friendly ("higher is better").
     score: inverse ? 1 - perplexityNorm : perplexityNorm,
-    reason:
-      pass || threshold === undefined
-        ? 'Assertion passed'
-        : `Perplexity score ${formatAgainstThreshold(perplexityNorm, threshold, 'toFixed')} is ${
-            inverse ? 'greater than or equal to' : 'less than'
-          } threshold ${threshold}`,
+    reason: pass
+      ? 'Assertion passed'
+      : `Perplexity score ${formatAgainstThreshold(perplexityNorm, threshold, 'toFixed')} is ${
+          inverse ? 'greater than or equal to' : 'less than'
+        } threshold ${threshold}`,
     assertion,
   };
 }
