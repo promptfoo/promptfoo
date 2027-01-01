@@ -193,6 +193,8 @@ Keep `replicaCount: 1` (the default) as the self-hosted server uses a local SQLi
 
 The chart creates a PVC named `promptfoo` requesting 1Gi with the explicitly named `default` StorageClass. Verify that class exists in your cluster. Keep the service internal and restrict cluster access with network policy or an authenticated proxy.
 
+The chart sets `PROMPTFOO_CSRF_ALLOWED_HOSTS` to the ingress hostname in `domainName`. If you reuse values from an older release, set both `livenessProbe.httpGet.path` and `readinessProbe.httpGet.path` to `/health` so probes using the pod IP still succeed.
+
 Customize the installation using a `values.yaml` file or `--set` flags.
 The chart pins the image by digest. Setting `image.tag` replaces the entire pin for both the server and the Helm test. Use `<tag>@sha256:<digest>` to pin another image.
 
