@@ -104,12 +104,11 @@ function extractRunnableExamples(tree: GitHubTreeItem[]): string[] {
   return [...examples].sort((a, b) => a.localeCompare(b));
 }
 
-async function hasRootPromptfooConfig(exampleDir: string): Promise<boolean> {
+async function getExampleRootFiles(exampleDir: string): Promise<Set<string>> {
   try {
-    const entries = await fs.readdir(exampleDir);
-    return entries.some((entry) => EXAMPLE_CONFIG_FILENAMES.has(entry));
+    return new Set(await fs.readdir(exampleDir));
   } catch {
-    return false;
+    return new Set();
   }
 }
 
@@ -278,14 +277,16 @@ async function logExampleInstructions(
   const readmeExists = await pathExists(readmePath);
   const docsUrl = getExampleDocsUrl(exampleName, refs);
   const cdCommand = `cd ${examplePath}`;
-  const isRunnableFromRoot = await hasRootPromptfooConfig(examplePath);
+  const rootFiles = await getExampleRootFiles(examplePath);
+  const isRunnableFromRoot = [...rootFiles].some((entry) => EXAMPLE_CONFIG_FILENAMES.has(entry));
+  const hasCustomRunner = rootFiles.has('run-e2e.sh');
 
   const requiresPeer = [
     'config-pdf-variables',
     'eval-sql-validation',
     'integration-vercel/ai-gateway',
   ].includes(exampleName.replaceAll('\\', '/'));
-  if (requiresPeer || exampleName.includes('redteam') || !isRunnableFromRoot) {
+  if (hasCustomRunner || requiresPeer || exampleName.includes('redteam') || !isRunnableFromRoot) {
     if (readmeExists) {
       logger.info(`View the README file at ${chalk.bold(readmePath)} to get started!`);
     } else {

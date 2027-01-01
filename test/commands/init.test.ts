@@ -274,10 +274,10 @@ it.each([
   expect(info).not.toContain('\u0008');
 });
 
-it.each(['config-pdf-variables', 'eval-sql-validation'])(
-  'points to the parser setup in the README for %s',
+it.each(['config-pdf-variables', 'eval-sql-validation', 'custom-runner'])(
+  'points to setup instructions in the README for %s',
   async (name) => {
-    directory(name, [config, 'README.md']);
+    directory(name, [config, 'README.md', ...(name === 'custom-runner' ? ['run-e2e.sh'] : [])]);
     await run(name);
     expect(logs('info')).toContain(path.join(name, 'README.md'));
     expect(logs('info')).not.toContain('promptfoo eval');

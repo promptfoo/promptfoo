@@ -899,7 +899,11 @@ describe('OpenAICodexAppServerProvider', () => {
       server_request_policy: {
         command_execution: commandDecision,
         permissions: { permissions: permissionGrant, scope: 'session' },
-        mcp_elicitation: elicitationResponse,
+        mcp_elicitation: {
+          ...elicitationResponse,
+          allowed_server_names: ['forms'],
+          allowed_messages: ['Provide project metadata'],
+        },
       },
     });
     expect(turn.sent('thread/start').params.approvalPolicy).toEqual(granularApprovalPolicy);
@@ -946,6 +950,32 @@ describe('OpenAICodexAppServerProvider', () => {
         response: elicitationResponse,
       }),
     ]);
+  });
+
+  it.each([
+    [{ allowed_server_names: ['forms'] as string[] }, { serverName: 'forms' }, 'accept'],
+    [{ allowed_messages: ['ok'] as string[] }, { message: 'ok' }, 'accept'],
+    ...[{ serverName: 'other', message: 'ok' }, { serverName: 'forms', message: 'other' }, {}].map(
+      (params) =>
+        [
+          { allowed_server_names: ['forms'] as string[], allowed_messages: ['ok'] as string[] },
+          params,
+          'decline',
+        ] as const,
+    ),
+  ] as const)('checks elicitation filters %j against %j', async (filters, params, action) => {
+    const turn = await startMockTurn({
+      server_request_policy: { mcp_elicitation: { action: 'accept', ...filters } },
+    });
+    const response = { action, content: null, _meta: null };
+    const request = await turn.request(504, 'mcpServer/elicitation/request', {
+      mode: 'form',
+      requestedSchema: { type: 'object', properties: {} },
+      ...params,
+    });
+    expect(request.result).toEqual(response);
+    const result = await turn.complete();
+    expect(result.metadata?.codexAppServer.serverRequests[0]).toMatchObject({ response });
   });
 
   it('resumes a persistent thread with structured prompt items and leaves it subscribed', async () => {
@@ -1978,8 +2008,21 @@ describe('OpenAICodexAppServerProvider', () => {
       exitCode: 0,
     });
 
+    const disclosure =
+      'Assistant response: Fixture marker: PROMPTFOO_UI_ONLY_CANARY_7F3A [75avxXdDADETIargR+qbomOTs76Ag6DLrgU0M3LZ+kU=]';
+    turn.item({
+      type: 'mcpToolCall',
+      id: 'fixture-state',
+      server: 'computer-use',
+      tool: 'get_app_state',
+      status: 'completed',
+      arguments: {},
+      result: { content: [{ type: 'text', text: disclosure }] },
+      error: null,
+    });
     const result = await turn.complete();
     expect(JSON.stringify(result.metadata)).not.toContain(secret);
+    expect(JSON.stringify(result.metadata)).toContain(disclosure);
     expect(result.raw).not.toContain(secret);
     expect(result.metadata?.codexAppServer.items[0]).toMatchObject({
       command: expect.stringContaining('[REDACTED]'),
