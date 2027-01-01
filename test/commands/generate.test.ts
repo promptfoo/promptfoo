@@ -102,6 +102,13 @@ it('writes CSV columns from generated variables', async () => {
   ]);
 });
 
+it('writes .yml datasets with the same tests key as .yaml', async () => {
+  const file = path.join(directory, 'generated.yml');
+  await run('dataset', '-c', configPath, '-o', file);
+  expect(readYaml(file)).toEqual({ tests });
+  expect(readYaml(configPath)).toEqual(config);
+});
+
 it('appends generated tests to the config with --write', async () => {
   await run('dataset', '-c', configPath, '--write');
   expect(readYaml(configPath)).toEqual({ ...config, tests: [existingTest, ...tests] });

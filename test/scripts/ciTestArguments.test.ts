@@ -12,11 +12,13 @@ const workflow = load(fs.readFileSync(file, 'utf8')) as {
   jobs: { test: { steps: Step[] } };
 };
 const serial = [
+  'test/evaluator/explicitRuntime.test.ts',
   'test/release-artifact.test.ts',
   'test/examples/integrationCrewai.test.ts',
   'test/examples/integrationInspectOsworldProvider.test.ts',
   'test/python/python-subprocess-cancellation.test.ts',
   'test/python/worker.lifecycle.test.ts',
+  'test/scripts/migrationDiagnostics.test.ts',
 ];
 
 it.each([
