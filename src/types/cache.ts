@@ -11,6 +11,8 @@ type SanitizableResponse = {
 export type CacheOptions = {
   /** Whether to bypass cache usage for this fetch */
   bust?: boolean;
+  /** Measure through the response body and replay that duration on cache hits. */
+  includeBodyInLatency?: boolean;
   /** Name of a credential parameter to redact in cache and transport logs for this request. */
   sensitiveQueryKey?: string;
   /** Repeat index for per-repeat caching. Repeats > 0 get unique cache keys. */

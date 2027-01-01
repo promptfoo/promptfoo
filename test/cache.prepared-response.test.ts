@@ -60,6 +60,31 @@ function expectObservation(
   expect(observed.headers).toBe(headers);
 }
 
+it.each([undefined, 'tenant'])('shares responses across timing modes for %s', async (cacheKey) => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance'] });
+  transport.mockImplementation(async () => {
+    vi.advanceTimersByTime(5);
+    const response = Response.json('ok');
+    const read = response.text.bind(response);
+    response.text = () => {
+      vi.advanceTimersByTime(20);
+      return read();
+    };
+    return response;
+  });
+  const request = (includeBodyInLatency: boolean, bust = false) =>
+    fetchWithCache(url, {}, 1000, 'json', { cacheKey, includeBodyInLatency, bust });
+  await withCacheEnabled(true, async () => {
+    const [leader, joined] = await Promise.all([request(false), request(true)]);
+    expect(leader).toMatchObject({ cached: false, latencyMs: 5 });
+    expect(joined).toMatchObject({ cached: false, coalesced: true, latencyMs: 25 });
+    expect(await request(true)).toMatchObject({ cached: true, latencyMs: 25 });
+    expect(await request(true, true)).toMatchObject({ cached: false, latencyMs: 25 });
+    expect(await request(false)).toMatchObject({ cached: true, latencyMs: 5 });
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('fresh response observations', () => {
   it('notifies both coalesced consumers before cancellation and observes a later publication failure', async () => {
     const publication = createDeferred<string>();

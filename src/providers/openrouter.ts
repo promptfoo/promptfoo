@@ -268,7 +268,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
         },
         getRequestTimeoutMs(),
         'json',
-        context?.bustCache ?? context?.debug,
+        { bust: context?.bustCache ?? context?.debug, includeBodyInLatency: true },
         undefined,
         (response) => {
           if (
@@ -530,7 +530,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
       cached,
       cost: this.calculateResponseCost(data, config),
       metadata: getOpenRouterBillingMetadata(data),
-      ...(latencyMs !== undefined && { latencyMs }),
+      latencyMs,
       ...(finishReason && { finishReason }),
     };
   }

@@ -182,14 +182,21 @@ describe('OpenRouter requests', () => {
 
 describe('OpenRouter completions', () => {
   it('preserves the original response latency on cache hits', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.useFakeTimers({ toFake: ['Date', 'performance'] });
     try {
       fetch.mockImplementationOnce(async () => {
-        vi.setSystemTime(Date.now() + 43);
-        return Response.json({
+        vi.advanceTimersByTime(43);
+        const response = Response.json({
           ...completion,
           usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 },
         });
+        const read = response.text.bind(response);
+        response.text = () => {
+          vi.setSystemTime(Date.now() - 10_000);
+          vi.advanceTimersByTime(5000);
+          return read();
+        };
+        return response;
       });
 
       const instance = provider();
@@ -197,7 +204,7 @@ describe('OpenRouter completions', () => {
       expect(first).toMatchObject({
         cached: false,
         output: 'Complete',
-        latencyMs: 43,
+        latencyMs: 5043,
         finishReason: 'stop',
       });
       expect(fetch).toHaveBeenCalledTimes(1);
