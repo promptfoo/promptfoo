@@ -22,13 +22,13 @@ import { throwIfTargetPromptExceedsMaxChars } from '../shared/promptLength';
 import { getSessionId, isEmptyResponse } from '../util';
 import { callTargetProvider } from './shared';
 
-import type { AtomicTestCase } from '../../types/index';
 import type {
   ApiProvider,
+  AtomicTestCase,
   CallApiContextParams,
   CallApiOptionsParams,
   ProviderResponse,
-} from '../../types/providers';
+} from '../../types/index';
 
 interface BestOfNResponse {
   modifiedPrompts: string[];
