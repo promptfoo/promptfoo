@@ -86,6 +86,13 @@ describe('implicit grader warnings', () => {
     expect(logger.warn).toHaveBeenCalledTimes(2);
   });
 
+  it('stays silent when only the grader slot supplies a provider', async () => {
+    cliState.config = { defaultTest: { options: { provider: { text: 'echo' } } } };
+    vi.mocked(providers.loadApiProvider).mockResolvedValue(mockProvider);
+    expect(await getGradingProvider('text', undefined, null)).toBe(mockProvider);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
   it('should not warn when an explicit provider selects the grader', async () => {
     const graderProvider = createMockProvider({ id: 'openai:gpt-5.6' });
 

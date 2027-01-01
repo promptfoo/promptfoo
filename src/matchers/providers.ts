@@ -243,18 +243,12 @@ export async function getGradingProvider(
     const defaultTest = cliState.config?.defaultTest;
     const defaultTestObj = typeof defaultTest === 'object' ? (defaultTest as TestCase) : null;
     const fallbackProviders = [
-      { provider: defaultTestObj?.provider || undefined, source: 'defaultTest.provider' },
-      {
-        provider: defaultTestObj?.options?.provider?.text || undefined,
-        source: 'defaultTest.options.provider.text',
-      },
-      {
-        provider: defaultTestObj?.options?.provider || undefined,
-        source: 'defaultTest.options.provider',
-      },
+      defaultTestObj?.provider || undefined,
+      defaultTestObj?.options?.provider?.text || undefined,
+      defaultTestObj?.options?.provider || undefined,
     ];
 
-    const fallback = fallbackProviders.find(({ provider: candidateProvider }) => {
+    const cfg = fallbackProviders.find((candidateProvider) => {
       if (!candidateProvider) {
         return false;
       }
@@ -267,7 +261,6 @@ export async function getGradingProvider(
       return true;
     });
 
-    const cfg = fallback?.provider;
     if (cfg) {
       // Recursively call getGradingProvider to handle all provider types (string, object, etc.)
       finalProvider = await getGradingProvider(type, cfg, defaultProvider);
@@ -276,12 +269,12 @@ export async function getGradingProvider(
         finalProvider &&
         scope &&
         type === 'text' &&
-        fallback?.source === 'defaultTest.provider' &&
+        cfg === fallbackProviders[0] &&
         !warnedImplicitGraders.has(scope)
       ) {
         warnedImplicitGraders.add(scope);
         logger.warn(
-          '[Grading] defaultTest.provider is being used as the grader because no explicit grader is configured. Set --grader, defaultTest.options.provider, or an assertion-level provider to choose a separate grader.',
+          '[Grading] defaultTest.provider is being used as the grader because no explicit grader is configured. Set an assertion-level provider to choose a separate grader.',
         );
       }
     } else {
