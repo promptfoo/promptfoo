@@ -20,7 +20,7 @@ The server may download model weights on first use. This command binds to loopba
 curl http://localhost:8000/v1/models
 ```
 
-Use the returned ID after `openai:chat:`. This example reuses the local model as the [grader](/docs/configuration/expected-outputs/model-graded/) for the `llm-rubric` assertion.
+Use the returned ID after `openai:chat:`. This smoke test reuses the local model as the [grader](/docs/configuration/expected-outputs/model-graded/) for the `llm-rubric` assertion.
 
 ```yaml title="promptfooconfig.yaml"
 prompts:
@@ -48,6 +48,6 @@ tests:
         value: The answer identifies Paris as the capital of France.
 ```
 
-Run `npx promptfoo@latest eval` from the directory containing the file.
+Run `npx promptfoo@latest eval` from the directory containing the file. This checks local routing. For an independent quality assessment, choose a separate grader.
 
 The placeholder key and empty organization header keep the [OpenAI provider](/docs/providers/openai/) from sending your default OpenAI key and organization to the local server. To require authentication, set `RAPID_MLX_API_KEY` in both terminals before starting Rapid-MLX. Replace `apiKey: local-placeholder` with `apiKeyEnvar: RAPID_MLX_API_KEY` and add `-H "Authorization: Bearer $RAPID_MLX_API_KEY"` to the curl command.
