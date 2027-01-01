@@ -1,10 +1,10 @@
 import dedent from 'dedent';
 import { z } from 'zod';
-import { synthesizeFromTestSuite } from '../../../testCase/synthesis';
+import { prepareTestCaseGeneration, synthesizeFromTestSuite } from '../../../testCase/synthesis';
 import { createToolResponse, DEFAULT_TOOL_TIMEOUT_MS, withTimeout } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
-import type { TestSuite, VarMapping } from '../../../types/index';
+import type { VarMapping } from '../../../types/index';
 
 /**
  * A generated test case with variables and assertions
@@ -82,11 +82,7 @@ export function registerGenerateTestCasesTool(server: McpServer) {
       const { prompt, instructions, numTestCases = 5, assertionTypes, provider, outputPath } = args;
 
       try {
-        // Extract variables from the prompt
-        const variableMatches = prompt.match(/\{\{(\w+)\}\}/g);
-        const variables = variableMatches
-          ? [...new Set(variableMatches.map((v) => v.slice(2, -2)))]
-          : [];
+        const { testSuite, variables } = prepareTestCaseGeneration(prompt);
 
         if (variables.length === 0) {
           return createToolResponse(
@@ -96,13 +92,6 @@ export function registerGenerateTestCasesTool(server: McpServer) {
             'No variables found in prompt. Use {{variable}} syntax to define variables.',
           );
         }
-
-        // Create a test suite for generation
-        const testSuite: TestSuite = {
-          prompts: [{ label: 'test-case-generation', raw: prompt }],
-          providers: [],
-          tests: [], // Will be generated
-        };
 
         // Generate test cases with variables (with timeout protection)
         const results = await withTimeout(

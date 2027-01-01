@@ -1,7 +1,9 @@
 import { stringify as csvStringify } from 'csv-stringify/sync';
 import { ResultFailureReason } from '../../types/index';
+import { convertEvalResultToCsvCell } from '../exportToFile';
 
 import type Eval from '../../models/eval';
+import type EvalResult from '../../models/evalResult';
 import type {
   CompletedPrompt,
   EnvOverrides,
@@ -252,15 +254,7 @@ function scanBatchForDiscovery(
 
 type StreamRow = {
   vars: string[];
-  outputs: Array<{
-    text: string;
-    pass: boolean;
-    score?: number;
-    namedScores?: Record<string, number>;
-    failureReason?: ResultFailureReason;
-    gradingResult?: { reason?: string; comment?: string } | null;
-    metadata?: Record<string, unknown>;
-  } | null>;
+  outputs: Array<ReturnType<typeof convertEvalResultToCsvCell> | null>;
   test: { description?: string };
 };
 
@@ -271,18 +265,7 @@ type StreamRow = {
  * with prompts even when results arrive out of promptIdx order.
  */
 function batchToStreamRows(
-  batchResults: Iterable<{
-    testIdx: number;
-    promptIdx: number;
-    testCase?: { vars?: Record<string, unknown>; description?: string };
-    response?: { output?: unknown };
-    success: boolean;
-    score?: number;
-    namedScores?: Record<string, number>;
-    failureReason?: ResultFailureReason;
-    gradingResult?: { reason?: string; comment?: string } | null;
-    metadata?: Record<string, unknown>;
-  }>,
+  batchResults: Iterable<EvalResult>,
   varNames: string[],
   numPrompts: number,
 ): StreamRow[] {
@@ -300,16 +283,7 @@ function batchToStreamRows(
       };
       rowsByTestIdx.set(result.testIdx, row);
     }
-    const output = result.response?.output ?? '';
-    row.outputs[result.promptIdx] = {
-      text: typeof output === 'object' ? JSON.stringify(output) : String(output),
-      pass: result.success,
-      score: result.score,
-      namedScores: result.namedScores,
-      failureReason: result.failureReason,
-      gradingResult: result.gradingResult,
-      metadata: result.metadata,
-    };
+    row.outputs[result.promptIdx] = convertEvalResultToCsvCell(result);
   }
   return Array.from(rowsByTestIdx.values());
 }
@@ -500,7 +474,7 @@ export function escapeCsvFormula(value: string): string {
  * Generates CSV data from evaluation table data.
  *
  * Column structure per prompt:
- * - Output: Pure LLM output text (no pass/fail prefix)
+ * - Output: LLM output text or error, chosen by `getTableCellText` (no pass/fail prefix)
  * - Status: PASS | FAIL | ERROR
  * - Score: Numeric score (e.g., "1.00")
  * - Named Scores: JSON object with per-assertion scores (e.g., {"clarity": 0.90, "accuracy": 0.85})
@@ -724,6 +698,8 @@ export async function generateEvalCsv(
  * Options for streaming CSV export.
  */
 export interface StreamCsvOptions {
+  /** Omit variable columns from the header and each row. */
+  stripTestVars?: boolean;
   /** Whether this is a redteam eval */
   isRedteam?: boolean;
   /** Callback to write a chunk of CSV data */
@@ -745,7 +721,7 @@ export interface StreamCsvOptions {
 export async function streamEvalCsv(eval_: Eval, options: StreamCsvOptions): Promise<void> {
   const { isRedteam = false, write } = options;
   const env = eval_.config?.env;
-  const varNames = eval_.vars;
+  const varNames = options.stripTestVars ? [] : eval_.vars;
   const prompts = eval_.prompts;
   const numPrompts = prompts.length;
   // Derive metric column names from `namedScoresCount` so derived/aggregate-only

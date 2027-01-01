@@ -1,6 +1,6 @@
 ---
 title: Layer Strategy
-description: Compose multiple red team strategies in order (e.g., base64 → rot13) to stack transformations and agentic techniques
+description: Compose ordered red-team strategy steps while checking agentic and media placement rules, additional calls, and whether the target receives valid typed content.
 sidebar_label: Layer
 ---
 
@@ -76,34 +76,24 @@ Agentic strategies (hydra, crescendo, goat, jailbreak) must come first (max 1), 
 
 ### Valid Patterns
 
-```yaml
-# Transform chain (no agentic)
-steps: [base64, rot13]
+Each line below is an alternative `config.steps` value, not a combined configuration:
 
-# Transform + multi-modal
-steps: [leetspeak, audio]
-
-# Agentic only
-steps: [jailbreak:hydra]
-
-# Agentic + multi-modal (recommended for voice/vision targets)
-steps: [jailbreak:hydra, audio]
+```text
+[base64, rot13]
+[leetspeak, audio]
+[jailbreak:hydra]
+[jailbreak:hydra, audio]
 ```
 
 ### Invalid Patterns
 
-```yaml
-# ❌ Wrong: Agentic not first (transforms will corrupt the goal)
-steps: [base64, jailbreak:hydra]
+These alternatives violate the ordering or count rules:
 
-# ❌ Wrong: Multi-modal not last
-steps: [audio, base64]
-
-# ❌ Wrong: Multiple agentic strategies
-steps: [hydra, crescendo]
-
-# ❌ Wrong: Multiple multi-modal strategies
-steps: [audio, image]
+```text
+[base64, jailbreak:hydra]  # Agentic step is not first
+[audio, base64]            # Media step is not last
+[jailbreak:hydra, crescendo] # More than one agentic step
+[audio, image]             # More than one media step
 ```
 
 :::warning

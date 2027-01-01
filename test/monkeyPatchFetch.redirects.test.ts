@@ -2,7 +2,7 @@ import { MockAgent } from 'undici';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchWithCache, getCache } from '../src/cache';
 import { CLOUD_API_HOST, cloudConfig } from '../src/globalConfig/cloud';
-import { CloudAuthRedirectError } from '../src/util/fetch/cloudAuthRedirects';
+import { AuthRedirectError } from '../src/util/fetch/authRedirects';
 import { fetchWithProxy, fetchWithRetries } from '../src/util/fetch/index';
 import { monkeyPatchFetch } from '../src/util/fetch/monkeyPatchFetch';
 import { sleep } from '../src/util/time';
@@ -72,7 +72,7 @@ function receivedHeaders() {
 }
 
 async function expectBlocked(response: Promise<unknown>, ...urls: string[]) {
-  await expect(response).rejects.toBeInstanceOf(CloudAuthRedirectError);
+  await expect(response).rejects.toBeInstanceOf(AuthRedirectError);
   expect(visited()).toEqual(urls);
 }
 

@@ -30,9 +30,10 @@ describe(type, () => {
 
   it('requires every skill in a list', async () => {
     expect((await grade({ type, value: [token, check] })).pass).toBe(true);
-    expect(await grade({ type, value: [token, 'missing'] })).toMatchObject({
+    const value = [token, 'missing', ' token-* ', 'missing'];
+    expect(await grade({ type, value })).toMatchObject({
       pass: false,
-      reason: expect.stringContaining('Missing required skill(s): missing'),
+      reason: expect.stringContaining('Missing required skill(s): missing, token-*, missing.'),
     });
   });
 
@@ -59,9 +60,10 @@ describe(type, () => {
 
   it('rejects any forbidden skill in a list', async () => {
     expect((await grade({ type: inverse, value: 'missing' })).pass).toBe(true);
-    expect(await grade({ type: inverse, value: ['missing', token] })).toMatchObject({
+    const value = ['missing', token, ' token-skill ', 'project-*:*'];
+    expect(await grade({ type: inverse, value })).toMatchObject({
       pass: false,
-      reason: expect.stringContaining('Forbidden skill(s) were used: token-skill'),
+      reason: expect.stringContaining('Forbidden skill(s) were used: token-skill, token-skill.'),
     });
   });
 

@@ -1,4 +1,3 @@
-import TruncatedText from '@app/pages/eval/components/TruncatedText';
 import { mockWindowLocation } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, screen, waitFor } from '@testing-library/react';
@@ -79,13 +78,41 @@ it.each(['build', 'server'])(
   },
 );
 
-it('masks plain evaluation output in session recordings', async () => {
+it('keeps replay disabled when remote settings enable recording for every session', async () => {
   await visitMissingPage(false);
   await waitFor(() => expect(sdk.init).toHaveBeenCalled());
-  renderWithProviders(<TruncatedText text="Blue jay" maxLength={100} />);
-  const output = screen.getByText('Blue jay');
-  const { maskTextFn } = sdk.init.mock.calls[0][1].session_recording;
-  expect(maskTextFn(output.textContent, output)).toBe('********');
+  const { default: client } =
+    await vi.importActual<typeof import('./telemetryClient')>('./telemetryClient');
+  // Exercise the SDK's remote settings and event pipeline without sending any requests.
+  const send = vi.spyOn(client, '_send_request').mockImplementation(() => {});
+  client.init('test-key', {
+    ...sdk.init.mock.calls[0][1],
+    loaded: () => {},
+    persistence: 'memory',
+    opt_out_capturing_by_default: false,
+    request_batching: false,
+  });
+  client._onRemoteConfig({
+    sessionRecording: { sampleRate: '1', endpoint: '/s/' },
+    supportedCompression: [],
+    siteApps: [],
+    isAuthenticated: false,
+    toolbarParams: {},
+    toolbarVersion: 'toolbar',
+  });
+
+  expect(client.sessionRecordingStarted()).toBe(false);
+  expect(client.capture('$pageview')).toBeDefined();
+  send.mockClear();
+  expect(
+    client.capture('$snapshot', {
+      $snapshot_data: [{ textContent: 'Private evaluation output' }],
+    }),
+  ).toBeUndefined();
+  expect(send).not.toHaveBeenCalled();
+
+  client.opt_out_capturing();
+  expect(client.capture('$pageview')).toBeUndefined();
 });
 
 it('reports one pageview per visit when the SDK is ready and routes missing pages to the eval list', async () => {
@@ -101,6 +128,7 @@ it('reports one pageview per visit when the SDK is ready and routes missing page
       api_host: 'https://metrics.example',
       capture_pageview: false,
       disable_external_dependency_loading: true,
+      disable_session_recording: true,
     }),
   );
   expect(sdk.capture).not.toHaveBeenCalled();
@@ -137,7 +165,6 @@ it('pauses telemetry when the server revokes it and resumes without overriding b
 
   await refresh(false);
   expect(config.before_send(event)).toBeNull();
-  expect(sdk.set_config).toHaveBeenLastCalledWith({ disable_session_recording: true });
   expect(sdk.identify).not.toHaveBeenCalledWith('user-123', { email: 'updated@example.com' });
   sdk.capture.mockClear();
   await userEvent.click(screen.getByRole('button', { name: 'See Evals' }));
@@ -146,7 +173,7 @@ it('pauses telemetry when the server revokes it and resumes without overriding b
 
   await refresh(true);
   expect(sdk.init).toHaveBeenCalledTimes(1);
-  expect(sdk.set_config).toHaveBeenLastCalledWith({ disable_session_recording: false });
+  expect(sdk.set_config).not.toHaveBeenCalled();
   expect(config.before_send(event)).toBe(event);
   expect(sdk.identify).toHaveBeenLastCalledWith('user-123', { email: 'updated@example.com' });
   expect(sdk.capture).toHaveBeenCalledWith(
