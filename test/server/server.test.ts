@@ -128,7 +128,7 @@ it('refuses a Socket.IO handshake on an unexpected host', async () => {
     .get('/socket.io/?transport=polling&EIO=4')
     .set('Host', 'viewer.example')
     .set('Origin', 'http://viewer.example')
-    .expect(403);
+    .expect(403, { code: 4, message: 'Forbidden' });
   stop();
   await done;
 });
