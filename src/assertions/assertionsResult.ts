@@ -1344,7 +1344,11 @@ function effectiveAssertionKey(
     } catch {
       cachedValueKey = typeof assertionObject.value;
     }
-    const key = JSON.stringify([assertionObject.type ?? null, cachedValueKey, rendered ?? null]);
+    const key = JSON.stringify([
+      assertionObject.type ?? null,
+      cachedValueKey,
+      assertionObject.type === 'classifier' ? null : (rendered ?? null),
+    ]);
     assertionKeyCache.set(assertion, {
       type: assertionObject.type,
       value: assertionObject.value,
@@ -1356,11 +1360,18 @@ function effectiveAssertionKey(
   const fallback = assertion as { type?: unknown; value?: unknown } | undefined;
   let valueKey: string;
   try {
-    valueKey = assertionValueKey(fallback?.value);
+    valueKey =
+      fallback?.type === 'classifier' && rendered !== undefined
+        ? assertionValueKey(rendered)
+        : assertionValueKey(fallback?.value);
   } catch {
     valueKey = typeof fallback?.value;
   }
-  return JSON.stringify([fallback?.type ?? null, valueKey, rendered ?? null]);
+  return JSON.stringify([
+    fallback?.type ?? null,
+    valueKey,
+    fallback?.type === 'classifier' ? null : (rendered ?? null),
+  ]);
 }
 
 // The assertion an entry is scored under, with the rendered
@@ -4260,6 +4271,7 @@ function refreshPromotedSelections(
   resolveIdentity: ResolveIdentity,
   savedCopyOriginals: Map<GradingResult, GradingResult>,
   returnedRoot?: GradingResult,
+  resolveLineage: ResolveIdentity = identityResolve,
 ): void {
   if (selections.size === 0) {
     return;
@@ -4308,9 +4320,9 @@ function refreshPromotedSelections(
         // selected occurrence, with its former owner nested
         // beneath it.
         const rootAssertionKey = occurrenceAssertionKey(returnedRoot, undefined);
-        const resolvedRoot = resolveIdentity(returnedRoot);
+        const resolvedRoot = resolveLineage(returnedRoot);
         for (const canonical of new Set([
-          canonicalWithSaved(returnedRoot, resolveIdentity, savedCopyOriginals),
+          canonicalWithSaved(returnedRoot, resolveLineage, savedCopyOriginals),
           resolvedRoot,
           entryCanonicalSurrogate(resolvedRoot),
           flattenedOriginal(resolvedRoot),
@@ -4383,15 +4395,11 @@ function refreshPromotedSelections(
         }
       }
     }
-    if (
-      returnedRoot &&
-      occurrenceAssertionKey(returnedRoot, undefined) === selection.assertionKey &&
-      returnedRoot.pass === selection.canonical.pass &&
-      returnedRoot.score === selection.canonical.score &&
-      returnedRoot.reason === selection.canonical.reason
-    ) {
-      return '';
-    }
+    // A fresh returned root identical in fields to the
+    // selected occurrence has no received provenance and
+    // is a genuine addition: only the canonical-indexed
+    // root entry above (emitted copy, original, or stamp
+    // clone resolving to the selection) survives outside.
     const paths =
       outsideIndex.get(selection.canonical)?.get(selection.assertionKey) ??
       outsideIndex.get(entryCanonicalSurrogate(selection.canonical))?.get(selection.assertionKey) ??
@@ -4587,11 +4595,17 @@ function refreshPromotedSelections(
           // list survives JSON reload: owner and terminal
           // carry one token, which a detached owner beside an
           // identical fresh entry cannot match.
+          // Reuse the terminal token when one is already
+          // recorded: several owners can select the same
+          // terminal, and a per-owner token overwrote the
+          // earlier owners' provenance on the terminal.
           const token =
-            typeof metadata.promotedComponentExternalSelectionToken === 'string'
-              ? metadata.promotedComponentExternalSelectionToken
-              : (globalThis.crypto?.randomUUID?.() ??
-                `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+            typeof terminal.metadata?.promotedComponentExternalSelectionToken === 'string'
+              ? terminal.metadata.promotedComponentExternalSelectionToken
+              : typeof metadata.promotedComponentExternalSelectionToken === 'string'
+                ? metadata.promotedComponentExternalSelectionToken
+                : (globalThis.crypto?.randomUUID?.() ??
+                  `${Date.now()}-${Math.random().toString(36).slice(2)}`);
           metadata.promotedComponentExternalSelectionToken = token;
           if (terminal.metadata?.promotedComponentExternalSelectionToken !== token) {
             let parentList: GradingResult[] = finalComponents;
@@ -13349,6 +13363,7 @@ export class AssertionsResult {
             resolveIdentity,
             savedCopyOriginals,
             scoringResult,
+            resolveLineage,
           );
         }
         const rootPromotedSelections = promotedSelections.get(
@@ -13561,7 +13576,12 @@ export class AssertionsResult {
         this.result.score = 0;
         this.result.reason = `Scoring function error: ${(err as Error).message}`;
       }
-    } else if (flattenedCopyOrigins.size > 0) {
+    } else if (
+      flattenedCopyOrigins.size > 0 ||
+      flattenedComponentResults.some(
+        (entry) => entry && typeof entry === 'object' && flattenedCopyOriginals.has(entry),
+      )
+    ) {
       // No scoring function ran, so the flattened list stands as
       // emitted. Record its copy roles anyway: this result can be
       // embedded as a component of an outer aggregation, as when a
@@ -13575,16 +13595,158 @@ export class AssertionsResult {
       // entries get the same recording a scorer run would leave.
       const savedCopyOriginals = snapshotSavedNestedCopyOriginals(flattenedComponentResults);
       const receivedSnapshot = snapshotNestedComponentLists(flattenedComponentResults);
-      const { copyEntryIndexes, nestedCopyEntries } = resolveCopyRoles(
+      // Incoming copies carry registered lineage from the
+      // aggregation that emitted them: count their originating
+      // occurrences beside this call's emitted copies, or a
+      // multi-group allowance collapses and an emitted copy
+      // beside an incoming copy reads genuine.
+      const unscoredCopyOrigins = new Map(flattenedCopyOrigins);
+      {
+        const seenIncoming = new WeakSet<GradingResult>();
+        const incomingStack: {
+          entry: GradingResult;
+          supported?: boolean;
+          depth: number;
+        }[] = flattenedComponentResults.map((entry) => ({ entry, depth: 0 }));
+        while (incomingStack.length > 0) {
+          const { entry, supported, depth } = incomingStack.pop()!;
+          if (!entry || typeof entry !== 'object' || seenIncoming.has(entry)) {
+            continue;
+          }
+          seenIncoming.add(entry);
+          // A lone incoming copy in its holder is the
+          // surviving occurrence: counting its origin would
+          // make this call's emitted copy genuine beside it.
+          const supportedIncoming = supported !== false;
+          if (
+            depth <= 1 &&
+            supportedIncoming &&
+            !unscoredCopyOrigins.has(entry) &&
+            flattenedCopyOriginals.has(entry)
+          ) {
+            const origin = flattenedCopyOriginParents.get(entry);
+            const parent =
+              origin?.parent.deref() ?? origin?.canonical ?? entryCanonicalSurrogate(entry);
+            const original = origin?.slotEntry?.deref() ?? flattenedOriginal(entry) ?? entry;
+            unscoredCopyOrigins.set(entry, { parent, original });
+          }
+          if (depth === 0 && Array.isArray(entry.componentResults)) {
+            const childSet = new WeakSet<GradingResult>();
+            for (const child of entry.componentResults) {
+              if (child && typeof child === 'object') childSet.add(child);
+            }
+            for (const child of entry.componentResults) {
+              if (!child || typeof child !== 'object') continue;
+              const original =
+                flattenedCopyOriginParents.get(child)?.slotEntry?.deref() ??
+                flattenedOriginal(child);
+              incomingStack.push({
+                entry: child,
+                supported: original !== undefined && childSet.has(original),
+                depth: depth + 1,
+              });
+            }
+          }
+        }
+      }
+      const resolvedRoles = resolveCopyRoles(
         flattenedComponentResults,
-        (entry) => flattenedCopyOrigins.has(entry) || isSavedCopyEntry(entry, savedCopyOriginals),
+        (entry) =>
+          flattenedCopyOrigins.has(entry) ||
+          flattenedCopyOriginals.has(entry) ||
+          isSavedCopyEntry(entry, savedCopyOriginals),
         new Set(),
         identityResolve,
         savedCopyOriginals,
         new Set(receivedSnapshot.keys()),
         receivedSnapshot,
-        flattenedCopyOrigins,
+        unscoredCopyOrigins,
       );
+      const copyEntryIndexes = [...resolvedRoles.copyEntryIndexes];
+      const nestedCopyEntries = resolvedRoles.nestedCopyEntries;
+      // A root copy emitted from an incoming copy that is
+      // itself skipped inside its holder duplicates that
+      // skipped occurrence, not a surviving evaluation:
+      // record it beside the nested skip.
+      if (unscoredCopyOrigins.size > flattenedCopyOrigins.size) {
+        const nestedSkippedEntries = new Set<GradingResult>();
+        for (const [path, indexes] of Object.entries(nestedCopyEntries)) {
+          let owner: GradingResult | undefined;
+          for (const part of path.split('.')) {
+            const segment = Number(part);
+            owner =
+              owner === undefined
+                ? flattenedComponentResults[segment]
+                : owner.componentResults?.[segment];
+            if (!owner) break;
+          }
+          for (const index of indexes) {
+            const entry = owner?.componentResults?.[index];
+            if (entry) nestedSkippedEntries.add(entry);
+          }
+        }
+        const incomingAllowance = new Map<GradingResult, Set<GradingResult>>();
+        for (const [copy, origin] of unscoredCopyOrigins) {
+          if (flattenedCopyOrigins.has(copy)) continue;
+          const canonical = canonicalWithSaved(copy, identityResolve, savedCopyOriginals);
+          let parents = incomingAllowance.get(canonical);
+          if (!parents) {
+            parents = new Set();
+            incomingAllowance.set(canonical, parents);
+          }
+          parents.add(origin.parent);
+        }
+        const skippedCanonicals = new Set(
+          [...nestedSkippedEntries, ...copyEntryIndexes.map((i) => flattenedComponentResults[i])]
+            .filter((entry) => entry && typeof entry === 'object')
+            .map((entry) => canonicalWithSaved(entry, identityResolve, savedCopyOriginals)),
+        );
+        const copyEntryIndexSet = new Set(copyEntryIndexes);
+        flattenedComponentResults.forEach((entry, index) => {
+          if (
+            entry &&
+            typeof entry === 'object' &&
+            !copyEntryIndexSet.has(index) &&
+            flattenedCopyOrigins.has(entry)
+          ) {
+            const canonical = canonicalWithSaved(entry, identityResolve, savedCopyOriginals);
+            if (incomingAllowance.get(canonical)?.size === 1 && skippedCanonicals.has(canonical)) {
+              copyEntryIndexes.push(index);
+              copyEntryIndexSet.add(index);
+            }
+          }
+        });
+        // Earliest incoming copies are the genuine
+        // occurrences, later ones the duplicates, matching
+        // the scored reading of the same list.
+        const incomingByCanonical = new Map<GradingResult, number[]>();
+        flattenedComponentResults.forEach((entry, index) => {
+          if (
+            entry &&
+            typeof entry === 'object' &&
+            !flattenedCopyOrigins.has(entry) &&
+            flattenedCopyOriginals.has(entry)
+          ) {
+            const canonical = canonicalWithSaved(entry, identityResolve, savedCopyOriginals);
+            const indexes = incomingByCanonical.get(canonical) ?? [];
+            indexes.push(index);
+            incomingByCanonical.set(canonical, indexes);
+          }
+        });
+        for (const indexes of incomingByCanonical.values()) {
+          const skipped = indexes.filter((index) => copyEntryIndexSet.has(index));
+          if (skipped.length === 0 || skipped.length === indexes.length) continue;
+          const genuineCount = indexes.length - skipped.length;
+          for (const index of skipped) {
+            copyEntryIndexSet.delete(index);
+          }
+          for (const index of indexes.slice(genuineCount)) {
+            copyEntryIndexSet.add(index);
+          }
+        }
+        copyEntryIndexes.length = 0;
+        copyEntryIndexes.push(...[...copyEntryIndexSet].sort((a, b) => a - b));
+      }
       // An external promoted path recorded against a previous
       // holder can detach from that holder when only the
       // embedded aggregate is passed to a new aggregation:

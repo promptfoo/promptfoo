@@ -16246,5 +16246,223 @@ describe('calculateGraderCalibration', () => {
         }
       }
     });
+
+    it('5116394664 requires provenance before matching a fresh returned root', async () => {
+      for (const mode of ['fresh', 'emitted', 'serialized'] as const) {
+        const leaf = classifier('cat');
+        const inner = await aggregate(
+          [leaf, classifier('dog')],
+          async (_scores, context) => context!.componentResults![0],
+        );
+        const result = await aggregate([inner], async (_scores, context) => {
+          const owner = { ...context!.componentResults![0], componentResults: [classifier('dog')] };
+          if (mode === 'fresh') {
+            return { ...classifier('cat'), componentResults: [owner] };
+          }
+          const copy = context!.componentResults!.find(
+            (entry) => entry !== context!.componentResults![0] && entry.reason === 'cat',
+          )!;
+          const root = { ...copy, componentResults: [owner] };
+          return mode === 'serialized' ? JSON.parse(JSON.stringify(root)) : root;
+        });
+        const expected = mode === 'fresh' ? [3, 2 / 3] : [2, 1 / 2];
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(expected[0]);
+          expect(summary!.accuracy).toBeCloseTo(expected[1]);
+        }
+      }
+    });
+
+    it('5116394668 reuses terminal provenance across multiple promoted owners', async () => {
+      const leaf = classifier('cat');
+      const inners: GradingResult[] = [];
+      for (let i = 0; i < 3; i++) {
+        inners.push(
+          await aggregate(
+            [leaf, classifier('dog')],
+            async (_scores, context) => context!.componentResults![0],
+          ),
+        );
+      }
+      const outer = await aggregate(inners, async (_scores, context) => ({
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: [
+          ...context!
+            .componentResults!.filter((entry) => entry.metadata?.promotedComponentResult === true)
+            .slice(0, 3)
+            .map((owner) => ({
+              ...owner,
+              componentResults: [],
+            })),
+          leaf,
+          classifier('dog'),
+        ],
+      }));
+      for (const inputs of [
+        outer.componentResults!,
+        JSON.parse(JSON.stringify(outer.componentResults!)) as GradingResult[],
+      ]) {
+        const reaggregated = await aggregate(inputs);
+        for (const candidate of [reaggregated, JSON.parse(JSON.stringify(reaggregated))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(2);
+          expect(summary!.accuracy).toBeCloseTo(1 / 2);
+        }
+      }
+    });
+
+    it('5116394674 carries incoming copy roles into unscored aggregation', async () => {
+      const leaf = classifier('cat');
+      const group = (reason: string): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason,
+        componentResults: [leaf],
+      });
+      const lifted = await aggregate(
+        [group('g1'), group('g2'), classifier('dog')],
+        async (_s, context) => {
+          const copies = context!.componentResults!.filter(
+            (entry) => entry !== leaf && entry.reason === 'pass' && !entry.componentResults,
+          );
+          return {
+            pass: true,
+            score: 1,
+            reason: 'custom scoring',
+            componentResults: [leaf, ...copies, classifier('dog')],
+          };
+        },
+      );
+      const reaggregated = await aggregate(lifted.componentResults!);
+      expect(reaggregated.metadata?.componentResultsCopyEntries).toEqual([2]);
+      for (const candidate of [reaggregated, JSON.parse(JSON.stringify(reaggregated))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(3);
+        expect(summary!.accuracy).toBeCloseTo(2 / 3);
+      }
+      const single = await aggregate([group('g1'), classifier('dog')], async (_s, context) => {
+        const copy = context!.componentResults!.find(
+          (entry) => entry !== leaf && entry.reason === 'pass' && !entry.componentResults,
+        )!;
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [leaf, copy],
+        };
+      });
+      const wrap: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'wrap',
+        componentResults: single.componentResults,
+      };
+      const nested = await aggregate([wrap, classifier('dog')]);
+      for (const candidate of [nested, JSON.parse(JSON.stringify(nested))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('5116394675 ignores redundant rendered metadata in copy-context keys', async () => {
+      const leaf: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'leaf',
+        assertion: { type: 'classifier', value: '{{label}}' },
+        metadata: {
+          classification: { cat: 0.8, dog: 0.2 },
+          renderedAssertionValue: 'cat',
+        },
+      };
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group',
+        componentResults: [leaf],
+      };
+      const result = await aggregate([group, classifier('dog')], async (_s, context) => {
+        leaf.assertion = { type: 'classifier', value: 'cat' };
+        delete leaf.metadata!.renderedAssertionValue;
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: context!.componentResults,
+        };
+      });
+      expect(result.metadata?.componentResultsCopyEntries).toEqual([1]);
+      const reaggregated = await aggregate(result.componentResults!);
+      for (const candidate of [result, reaggregated, JSON.parse(JSON.stringify(reaggregated))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('5116394675 keeps templated classifiers rendering different labels distinct', async () => {
+      const templated = (label: string, pass: boolean): GradingResult => ({
+        pass,
+        score: pass ? 1 : 0,
+        reason: label,
+        assertion: { type: 'classifier', value: '{{label}}' },
+        metadata: {
+          classification: { cat: 0.8, dog: 0.2 },
+          renderedAssertionValue: label,
+        },
+      });
+      const group = (leaf: GradingResult): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group',
+        componentResults: [leaf],
+      });
+      const result = await aggregate([
+        group(templated('cat', true)),
+        group(templated('dog', false)),
+      ]);
+      for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('5116394674 carries incoming copy roles through two nested holders', async () => {
+      const leaf = classifier('cat');
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group',
+        componentResults: [leaf],
+      };
+      const single = await aggregate([group, classifier('dog')], async (_s, context) => {
+        const copy = context!.componentResults!.find(
+          (entry) => entry !== leaf && entry.reason === 'pass' && !entry.componentResults,
+        )!;
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [leaf, copy],
+        };
+      });
+      const wrap = (inner: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'wrap',
+        componentResults: inner,
+      });
+      const nested = await aggregate([wrap([wrap(single.componentResults!)]), classifier('dog')]);
+      for (const candidate of [nested, JSON.parse(JSON.stringify(nested))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
   });
 });
