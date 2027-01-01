@@ -74,6 +74,8 @@ This normally makes one hosted target request and no judge request. `--no-share`
 The v1 adapter still emits legacy empty connector/search fields by default; current service acceptance must be checked separately. Cohere chat requests bypass Promptfoo’s local response cache. Repeated evals call the API again,
 even when caching is enabled, and may incur additional charges.
 
+For v1 responses, token usage includes `meta.tokens` (or `meta.billed_units` when raw token counts are unavailable). Legacy endpoints that return `token_count` retain their existing usage mapping.
+
 ## Audio transcription
 
 Set `COHERE_API_KEY` and choose a recording you can share with [Cohere Transcribe](https://docs.cohere.com/v2/docs/transcribe).
