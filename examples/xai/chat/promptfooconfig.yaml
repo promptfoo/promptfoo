@@ -6,6 +6,13 @@ prompts:
   - file://./prompt.yaml
 
 providers:
+  # Optional. Requires Grok 5 Beta access on the global endpoint.
+  # - id: xai:grok-5-beta
+  #   config:
+  #     reasoning:
+  #       effort: max
+  #     max_output_tokens: 16384
+
   # Optional flagship models. Check availability in your xAI region before enabling them.
   # - id: xai:grok-4.7
   #   config:
