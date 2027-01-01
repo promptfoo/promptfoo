@@ -174,11 +174,17 @@ describe('Azure Content Safety', () => {
   it('retains distinct hits when both blocklist fields are present', async () => {
     http.mockResolvedValueOnce(
       Response.json({
-        blocklistsMatch: [blocklist],
-        blocklists_match: [blocklist, { ...blocklist, blocklistName: 'second' }],
+        blocklistsMatch: [blocklist, blocklist],
+        blocklists_match: [
+          blocklist,
+          { ...blocklist, blocklistItemId: '18' },
+          { ...blocklist, blocklistName: 'second' },
+        ],
       }),
     );
     expect((await analyze()).flags).toMatchObject([
+      { code: 'blocklist:terms' },
+      { code: 'blocklist:terms' },
       { code: 'blocklist:terms' },
       { code: 'blocklist:second' },
     ]);
@@ -191,6 +197,8 @@ describe('Azure Content Safety', () => {
 
   it.each([
     { name: 'an error object', body: { error: { message: 'upstream overloaded' } } },
+    { name: 'an error alongside scores', body: { ...safe, error: { message: 'incomplete' } } },
+    { name: 'an error alongside a hit', body: { blocklistsMatch: [blocklist], error: {} } },
     { name: 'no classification', body: { categoriesAnalysis: [], blocklistsMatch: [] } },
     { name: 'unknown category', body: { categoriesAnalysis: [{ category: 'none', severity: 0 }] } },
     { name: 'missing severity', body: { categoriesAnalysis: [{ category: 'Hate' }] } },

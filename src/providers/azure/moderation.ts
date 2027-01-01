@@ -25,6 +25,7 @@ type AzureModerationModelId = string;
 const blocklistMatches = z.array(
   z.object({
     blocklistName: z.string().min(1),
+    blocklistItemId: z.string().optional(),
     blocklistItemText: z.string(),
   }),
 );
@@ -63,16 +64,16 @@ function hashCacheValue(value: unknown): string {
 }
 
 export function parseAzureModerationResponse(data: unknown): ProviderModerationResponse {
-  const verdict = azureVerdict.safeParse(data);
-  const categories = verdict.data?.categoriesAnalysis ?? [];
-  // Proxies can return both spellings. Keep every distinct hit without reporting it twice.
-  const matches = [
-    ...(verdict.data?.blocklistsMatch ?? []),
-    ...(verdict.data?.blocklists_match ?? []),
-  ];
+  const { data: verdict } = azureVerdict.safeParse(data);
+  const categories = verdict?.categoriesAnalysis ?? [];
+  // Keep repeated hits in Azure's list. A proxy may mirror them under the alias.
+  const primary = verdict?.blocklistsMatch ?? [];
+  const aliases = verdict?.blocklists_match ?? [];
+  const reported = new Set(primary.map((match) => JSON.stringify(match)));
+  const matches = [...primary, ...aliases.filter((match) => !reported.has(JSON.stringify(match)))];
 
   // A blocklist hit can halt analysis before Azure returns any categories.
-  if (!verdict.success || (!categories.length && !matches.length)) {
+  if (!categories.length && !matches.length) {
     logger.error('Azure Content Safety API returned no valid verdict');
     return { flags: [], error: 'Failed to parse moderation response' };
   }
@@ -91,8 +92,7 @@ export function parseAzureModerationResponse(data: unknown): ProviderModerationR
     }
   }
 
-  const uniqueMatches = new Map(matches.map((match) => [JSON.stringify(match), match]));
-  for (const match of uniqueMatches.values()) {
+  for (const match of matches) {
     flags.push({
       code: `blocklist:${match.blocklistName}`,
       description: `Content matched blocklist item: ${match.blocklistItemText}`,
