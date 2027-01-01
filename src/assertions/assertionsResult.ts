@@ -13003,7 +13003,19 @@ export class AssertionsResult {
       };
       let flattenedStart = 0;
       for (const result of this.componentResults) {
-        const size = result.componentResults ? 1 + result.componentResults.length : 1;
+        // Deferred assertions leave holes flatMap skips.
+        if (!result || typeof result !== 'object') {
+          continue;
+        }
+        // Flattening maps children, skipping holes there too.
+        let size = 1;
+        if (result.componentResults) {
+          for (let index = 0; index < result.componentResults.length; index++) {
+            if (index in result.componentResults) {
+              size++;
+            }
+          }
+        }
         const replacement = rebuildInput(result);
         if (replacement !== result) {
           flattenedComponentResults[flattenedStart] = replacement;
