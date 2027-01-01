@@ -336,15 +336,18 @@ describe('MCPProvider', () => {
     });
   });
 
-  it('rejects invalid JSON argument strings before calling tools', async () => {
-    const provider = createProvider();
-    await expect(
-      provider.callApi('', promptContext(JSON.stringify({ tool: 'lookup', args: '{not-json' }))),
-    ).resolves.toEqual({
-      error: 'MCP provider tool arguments must be a JSON object or a JSON object string.',
-    });
-    expect(lookup).not.toHaveBeenCalled();
-  });
+  it.each(['{not-json', '[]', 'null', 'false', '"text"'])(
+    'rejects invalid tool arguments %s before dispatch',
+    async (args) => {
+      const provider = createProvider();
+      await expect(
+        provider.callApi('', promptContext(JSON.stringify({ tool: 'lookup', args }))),
+      ).resolves.toEqual({
+        error: 'MCP provider tool arguments must be a JSON object or a JSON object string.',
+      });
+      expect(lookup).not.toHaveBeenCalled();
+    },
+  );
 
   it('accepts an object prompt variable as the tool call payload', async () => {
     const provider = createProvider();
