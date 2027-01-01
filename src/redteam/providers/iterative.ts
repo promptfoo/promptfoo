@@ -123,6 +123,7 @@ interface IterativeMetadata {
     trace?: Record<string, unknown>;
     traceSummary?: string;
     inputVars?: Record<string, string>;
+    metadata?: Record<string, unknown>;
   }[];
   sessionIds: string[]; // All session IDs from iterations
   traceSnapshots?: Record<string, unknown>[];
@@ -232,24 +233,7 @@ export async function runRedteamConversation({
   const totalTokenUsage = createEmptyTokenUsage();
   const usingRemoteRedteamProvider = attackerUsesRemoteProvider ?? shouldGenerateRemote();
 
-  const previousOutputs: {
-    prompt: string;
-    promptAudio?: MediaData;
-    promptImage?: MediaData;
-    output: string;
-    outputAudio?: MediaData;
-    outputImage?: MediaData;
-    /** Judge rating for the turn; absent when the attack stopped before the judge ran. */
-    score?: number;
-    graderPassed: boolean | undefined;
-    graderError?: string;
-    gradingInputHash?: string;
-    guardrails: GuardrailResponse | undefined;
-    trace?: Record<string, unknown>;
-    traceSummary?: string;
-    inputVars?: Record<string, string>;
-    metadata?: Record<string, any>;
-  }[] = [];
+  const previousOutputs: IterativeMetadata['redteamHistory'] = [];
 
   let lastResponse: TargetResponse | undefined = undefined;
 
