@@ -347,11 +347,13 @@ export function resolvePluginConfig(config: Record<string, any> | undefined): Re
       if (!fs.existsSync(filePath)) {
         throw new Error(`File not found: ${filePath}`);
       }
-
       if (key === 'intent') {
         // Keep the checked path intact. Only the intent loader should parse the rows.
         config[key] = 'file://' + path.resolve(filePath);
-      } else if (filePath.endsWith('.yaml')) {
+        continue;
+      }
+
+      if (filePath.endsWith('.yaml')) {
         config[key] = loadYaml(fs.readFileSync(filePath, 'utf8'));
       } else if (filePath.endsWith('.json')) {
         config[key] = JSON.parse(fs.readFileSync(filePath, 'utf8'));

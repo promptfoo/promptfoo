@@ -6,7 +6,7 @@ import { parse as csvParse } from 'csv-parse/sync';
 import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
 import nunjucks from 'nunjucks';
 import cliState from '../cliState';
-import { getLiteralVarNames, processConfigField } from '../contracts/literalVars';
+import { processConfigField } from '../contracts/literalVars';
 import {
   getEnvBool,
   getEnvOverrides,
@@ -119,13 +119,13 @@ function parseExternalFileContents(
   if (filePath.endsWith('.yaml') || filePath.endsWith('.yml')) {
     return loadYaml(contents);
   }
+  if (options?.csvFirstColumn && filePath.endsWith('.csv')) {
+    // Preserve column positions even for duplicate or numeric header names.
+    return csvParse<string[]>(contents, { bom: true, from: 2, skip_empty_lines: true })
+      .map(([first]) => first)
+      .filter((value) => value.trim());
+  }
   if (filePath.endsWith('.csv')) {
-    if (options?.csvFirstColumn) {
-      // Preserve column positions even for duplicate or numeric header names.
-      return csvParse(contents, { bom: true, from: 2, skip_empty_lines: true })
-        .map(([first]) => first)
-        .filter((value) => value.trim());
-    }
     const records = csvParse<Record<string, string>>(contents, { bom: true, columns: true });
     // A single CSV column represents a list of values.
     if (records.length > 0 && Object.keys(records[0]).length === 1) {
@@ -309,11 +309,6 @@ export function maybeLoadConfigFromExternalFile(
   if (typeof config === 'object' && config !== null) {
     const result: Record<string, any> = {};
     for (const key of Object.keys(config)) {
-      // Encoding strategies keep the literal input in metadata.originalText.
-      if (key === 'originalText' && getLiteralVarNames(config, 'inputVars')?.length) {
-        result[key] = config[key];
-        continue;
-      }
       // Detect assertion contexts: if we have a sibling 'type' key with 'python' or 'javascript'
       // and current key is 'value', switch to assertion context
       const isAssertionValue =

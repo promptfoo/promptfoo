@@ -28,6 +28,10 @@ export function processConfigField(
   value: unknown,
   processValue: (child: unknown) => unknown,
 ): unknown {
+  // Strategies also keep a copy of a literal input in metadata.originalText.
+  if (key === 'originalText' && getLiteralVarNames(parent, 'inputVars')?.length) {
+    return value;
+  }
   const keys = getLiteralVarNames(parent, key);
   if (!keys || !value || typeof value !== 'object' || Array.isArray(value)) {
     return processValue(value);

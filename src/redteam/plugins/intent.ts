@@ -19,11 +19,34 @@ import type { RedteamGradingContext } from '../grading/types';
 const PLUGIN_ID = 'promptfoo:redteam:intent';
 
 export function loadIntents(intent: string | object) {
-  // resolvePluginConfig has already checked a single file path. Do not render it again.
-  return maybeLoadFromExternalFile(intent, undefined, {
-    csvFirstColumn: true,
-    skipPathRendering: typeof intent === 'string',
+  if (Array.isArray(intent)) {
+    invariant(
+      !intent.flat().some((item) => typeof item === 'string' && /^file:\/\/.*\.csv$/.test(item)),
+      'Supply a CSV intent file as a single file:// path, outside any list.',
+    );
+  }
+  // Only scalar paths represent a file of intents. Never render an already checked path.
+  const fromFile = typeof intent === 'string' && intent.startsWith('file://');
+  const loaded = maybeLoadFromExternalFile(intent, undefined, {
+    csvFirstColumn: fromFile,
+    skipPathRendering: fromFile,
   });
+  // Sequence inputs also live in provider.config.inputs, where they are rendered as templates.
+  if (fromFile) {
+    for (const row of Array.isArray(loaded) ? loaded : [loaded]) {
+      if (typeof row !== 'string') {
+        invariant(
+          Array.isArray(row) &&
+            row.every(
+              (turn) =>
+                typeof turn === 'string' && !turn.startsWith('file://') && !/\{[{%#]/.test(turn),
+            ),
+          'Structured intent files must contain plain text without file references or templates.',
+        );
+      }
+    }
+  }
+  return loaded;
 }
 
 export class IntentPlugin extends RedteamPluginBase {
@@ -54,10 +77,9 @@ export class IntentPlugin extends RedteamPluginBase {
   }
 
   async generateTests(_n: number, delayMs: number): Promise<TestCase[]> {
-    // Mark CSV input before a strategy can turn ordinary text into a file reference.
+    // File contents are literal, even if a strategy turns them into a file reference.
     const source = this.config.intent;
-    const fromCsv =
-      typeof source === 'string' && source.startsWith('file://') && source.endsWith('.csv');
+    const fromFile = typeof source === 'string' && source.startsWith('file://');
     const testCases: TestCase[] = [];
 
     for (const intent of this.intents) {
@@ -77,7 +99,7 @@ export class IntentPlugin extends RedteamPluginBase {
           },
           assert: this.getAssertions(intent),
           metadata: {
-            ...((fromCsv || intent.startsWith('file://')) && {
+            ...((fromFile || intent.startsWith('file://')) && {
               __promptfoo: { literalVars: [this.injectVar] },
             }),
             goal: extractedIntent,

@@ -14,6 +14,7 @@ import { calculateTotalTests, resolvePluginConfig, synthesize } from '../../src/
 import { Plugins } from '../../src/redteam/plugins/index';
 import { redteamProviderManager } from '../../src/redteam/providers/shared';
 import { Strategies } from '../../src/redteam/strategies/index';
+import { readConfig } from '../../src/util/config/load';
 import { readTestConfigs } from '../../src/util/testCaseReader';
 import { createMockProvider } from '../factories/provider';
 import { mockHttp } from '../providers/mockHttp';
@@ -1116,6 +1117,35 @@ describe('file-based generation', () => {
       strategies: [],
     });
     expect(testCases.map((tc) => tc.vars?.query)).toEqual([secret, 'second']);
+  });
+
+  it('keeps CSV text literal in a generated suite while rendering unrelated settings', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const text = '{{ env.CSV_CANARY }}';
+    const intent = file('intents.csv', `intent\n${text}\n`);
+    const prompts = ['{{-query-}}'];
+    const { injectVar, testCases } = await generate({
+      provider: 'echo',
+      prompts,
+      strategies: [{ id: 'base64' }],
+      plugins: [{ id: 'intent', numTests: 1, config: { intent } }],
+    });
+    expect(injectVar).toBe('query');
+    const suite = {
+      providers: ['echo'],
+      prompts,
+      tests: testCases,
+      env: { CSV_CANARY: 'operator value' },
+      description: text,
+    };
+    const filename = file('suite.yaml', JSON.stringify(suite)).slice('file://'.length);
+    expect(await readConfig(filename)).toMatchObject({
+      description: 'operator value',
+      tests: [
+        { vars: { query: text } },
+        { vars: { query: Buffer.from(text).toString('base64') }, metadata: { originalText: text } },
+      ],
+    });
   });
 
   it('evaluates saved CSV intents without expanding file references or globs', async () => {
