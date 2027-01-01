@@ -1,4 +1,5 @@
 import logger from '../logger';
+import { preserveResponseHeaderState } from '../util/fetch/responseHeadersObserver';
 import invariant from '../util/invariant';
 import { ProviderCosts } from '../util/providerCosts';
 import { getNunjucksEngine } from '../util/templates';
@@ -68,7 +69,8 @@ export class SequenceProvider implements ApiProvider {
 
       costs.add(response);
       if (response.error) {
-        return costs.apply({ ...response, cached, tokenUsage: accumulatedTokenUsage });
+        const result = costs.apply({ ...response, cached, tokenUsage: accumulatedTokenUsage });
+        return preserveResponseHeaderState(response, result);
       }
       responses.push(response.output);
     }

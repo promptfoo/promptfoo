@@ -5,7 +5,10 @@
  * code paths that bypass the main evaluator.
  */
 
-import { composeResponseHeadersObservers } from '../util/fetch/responseHeadersObserver';
+import {
+  composeResponseHeadersObservers,
+  preserveResponseHeaderState,
+} from '../util/fetch/responseHeadersObserver';
 import { isSafeTokenCount } from '../util/numeric';
 import { ProviderCosts } from '../util/providerCosts';
 import { parseProviderRetryAfter } from './headerParser';
@@ -87,11 +90,13 @@ function accumulateRetryTokenUsage(target: Partial<TokenUsage>, response: Provid
     }
   }
 
-  const requests = response.cached
-    ? 0
-    : isSafeTokenCount(usage?.numRequests)
-      ? usage.numRequests
-      : 1;
+  // Aggregates with separate incurred usage already report logical requests.
+  const requests =
+    response.cached && !usage?.incurredTokenUsage
+      ? 0
+      : isSafeTokenCount(usage?.numRequests)
+        ? usage.numRequests
+        : 1;
   const totalRequests = addSafeTokenMetric(target.numRequests, requests);
   if (totalRequests !== undefined) {
     target.numRequests = totalRequests;
@@ -193,7 +198,7 @@ export function createProviderRateLimitOptions(
       if (!combined.cached && combined.incurredCost === combined.cost) {
         delete combined.incurredCost;
       }
-      return combined;
+      return preserveResponseHeaderState(result, combined);
     },
   };
 }

@@ -154,6 +154,34 @@ describe('SequenceProvider', () => {
     });
   });
 
+  it('retains logical requests when a retry replays an entire sequence', async () => {
+    const step = { output: 'cached', cached: true };
+    const { result } = await runSequence(step, step);
+    const retried = createProviderRateLimitOptions().finalizeResult!(result, [{ error: 'retry' }]);
+    expect(retried.tokenUsage).toMatchObject({
+      numRequests: 3,
+      incurredTokenUsage: { numRequests: 1 },
+    });
+  });
+
+  it.each([true, false])('uses only live quota headers (cached=%s)', async (cached) => {
+    const headers = { 'x-ratelimit-remaining-requests': '0', 'retry-after': '60' };
+    const http = { status: 200, statusText: 'OK', headers };
+    const failure = { error: 'rate limit reached', cached, metadata: { http } };
+    const { result } = await runSequence({ output: 'one', cost: 0.02 }, failure);
+    const limits = createProviderRateLimitOptions();
+    const retried = limits.finalizeResult!(failure, [{ error: 'retry', cost: 0.02 }]);
+
+    expect(result.cached).toBe(false);
+    expect(retried.cached).toBe(false);
+    for (const response of [failure, result, retried]) {
+      expect(response.metadata?.http).toEqual(http);
+      expect(limits.isRateLimited?.(response)).toBe(!cached);
+      expect(limits.getHeaders?.(response)).toEqual(cached ? undefined : headers);
+      expect(limits.getRetryAfter?.(response)).toBe(cached ? undefined : 60_000);
+    }
+  });
+
   it('keeps a charge without a reported cost', async () => {
     const { result } = await runSequence({ error: 'failed', incurredCost: 0.02 });
     expect(result.cost).toBeUndefined();
