@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { aroundEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import cliState from '../../../src/cliState';
+import logger from '../../../src/logger';
 import { BedrockRuntimeChatProvider } from '../../../src/providers/bedrock/runtimeOpenai';
 import { CloudflareGatewayOpenAiProvider } from '../../../src/providers/cloudflare-gateway';
 import { createLiteLLMProvider } from '../../../src/providers/litellm';
@@ -201,6 +202,53 @@ describe('Chat requests', () => {
     });
     expect(body).not.toHaveProperty('temperature');
     expect(body).not.toHaveProperty('max_tokens');
+  });
+
+  it.each(['none', 'low', 'medium', 'high', 'max'])(
+    'sends rendered effort %s to a custom endpoint without changing sampling',
+    async (effort) => {
+      reply(answer());
+      const provider = chat({ apiBaseUrl: proxy, temperature: 0.5, max_tokens: 512 }, 'qwen3');
+      await provider.callApi('Ready?', {
+        ...context({ reasoning_effort: '{{ effort }}' }),
+        vars: { effort },
+      });
+      expect(await request().json()).toMatchObject({
+        reasoning_effort: effort,
+        max_tokens: 512,
+        temperature: 0.5,
+      });
+    },
+  );
+
+  it('keeps an explicit passthrough override for a custom model', async () => {
+    const provider = chat(
+      { apiBaseUrl: proxy, reasoning_effort: 'high', passthrough: { reasoning_effort: 'none' } },
+      'qwen3',
+    );
+    expect((await provider.getOpenAiBody('Ready?')).body.reasoning_effort).toBe('none');
+  });
+
+  it.each([
+    'api.openai.com',
+    'api.openai.com.',
+    'westus.privatelink.api.openai.com.',
+    'privatelink.enterprise.unified-1.api.openai.com',
+    'fixture.openai.azure.com.',
+  ])('checks the transport host %s even with a prompt URL override', async (host) => {
+    const warn = vi.spyOn(logger, 'warn');
+    onTestFinished(() => warn.mockRestore());
+    const apiBaseUrl = `https://${host}/v1`;
+    reply(answer());
+    await chat({ apiBaseUrl, reasoning_effort: 'high' }, 'gpt-4.1').callApi(
+      'Ready?',
+      context({ apiBaseUrl: proxy }),
+    );
+    expect(request().url).toBe(`${apiBaseUrl}/chat/completions`);
+    expect(await request().json()).not.toHaveProperty('reasoning_effort');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Ignoring reasoning_effort'), {
+      model: 'gpt-4.1',
+    });
   });
 
   it('leaves max_tokens out of GPT-5 without substituting a completion cap', async () => {

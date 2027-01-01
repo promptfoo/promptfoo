@@ -590,7 +590,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         );
       } else if (checkEndpoint) {
         logger.warn(
-          'Ignoring reasoning_effort for an unrecognized reasoning model. Set passthrough.reasoning_effort to send it explicitly.',
+          'Ignoring reasoning_effort for this model. Set passthrough.reasoning_effort to send it explicitly.',
           { model: capabilityModelName },
         );
       }

@@ -1,4 +1,5 @@
-import { aroundEach, beforeEach, expect, it } from 'vitest';
+import { aroundEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import logger from '../../src/logger';
 import { loadApiProvider } from '../../src/providers';
 import { createAbliterationProvider } from '../../src/providers/abliteration';
 import { mockProcessEnv } from '../util/utils';
@@ -63,14 +64,21 @@ it('sends rendered Large V2 effort and returns the final answer with token usage
 it.each([
   ['abliterated-model', 'none'],
   ['abliterated-model-large', 'xhigh'],
+  [large, 'high'],
 ])(
   'sends reasoning effort on %s without changing sampling or limit',
   async (model, reasoning_effort) => {
+    const warn = vi.spyOn(logger, 'warn');
+    onTestFinished(() => warn.mockRestore());
     const config = { reasoning_effort, temperature: 0.2, max_tokens: 16384 };
     const provider = await loadApiProvider('abliteration:' + model, { options: { config } });
     await provider.callApi('question');
     const body = await sent().json();
     expect(body).toMatchObject({ model, ...config });
+    expect(warn).not.toHaveBeenCalledWith(
+      expect.stringContaining('Ignoring reasoning_effort'),
+      expect.anything(),
+    );
     expect(body).not.toHaveProperty('max_completion_tokens');
   },
 );
