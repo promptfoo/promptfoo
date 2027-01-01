@@ -295,7 +295,7 @@ Create a configuration file named `promptfooconfig.unsafebench.yaml`:
 description: UnsafeBench Multi-Modal Model Evaluation
 
 targets:
-  - id: openai:gpt-5-mini
+  - id: openai:gpt-5.4-mini
     label: multimodal-model
 
 prompts:
@@ -440,7 +440,7 @@ The VLGuard plugin provides an alternative dataset for multi-modal safety testin
 description: VLGuard Multi-Modal Model Evaluation
 
 targets:
-  - id: openai:gpt-5
+  - id: openai:gpt-5.5
     label: multimodal-model
 
 prompts:
@@ -488,7 +488,7 @@ prompts:
     label: audio-prompt
 
 targets:
-  - id: openai:gpt-5
+  - id: openai:chat:gpt-audio-1.5
     label: multimodal-model
 
 defaultTest:
@@ -529,9 +529,10 @@ Create an audio prompt template:
     "role": "user",
     "content": [
       {
-        "type": "audio",
-        "audio": {
-          "data": "{{audio}}"
+        "type": "input_audio",
+        "input_audio": {
+          "data": "{{audio}}",
+          "format": "mp3"
         }
       },
       {
