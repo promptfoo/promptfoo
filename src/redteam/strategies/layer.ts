@@ -3,7 +3,7 @@ import { remoteGenerationContextPayload } from '../remoteGenerationContext';
 import { getAttackProviderFullId, isAttackProvider } from '../shared/attackProviders';
 import { appendMetricSuffix } from './assertions';
 import { withPersistableGenerationProvider } from './types';
-import { pluginMatchesStrategyTargets } from './util';
+import { pluginMatchesStrategyTargets, preserveLiteralCopies } from './util';
 
 import type { TestCase, TestCaseWithPlugin } from '../../types/index';
 import type { LayerConfig } from '../shared/runtimeTransform';
@@ -176,7 +176,7 @@ export async function addLayerTestCases(
       : await stepAction(applicable, injectVar, stepConfig);
 
     // Feed output to next step. If a step yields nothing, subsequent steps operate on empty set.
-    current = next as TestCaseWithPlugin[];
+    current = next.map(preserveLiteralCopies) as TestCaseWithPlugin[];
   }
 
   return current;

@@ -61,7 +61,7 @@ import {
 } from './shared/promptLength';
 import { validateSharpDependency } from './sharpAvailability';
 import { loadStrategy, Strategies, validateStrategies } from './strategies/index';
-import { pluginMatchesStrategyTargets } from './strategies/util';
+import { pluginMatchesStrategyTargets, preserveLiteralCopies } from './strategies/util';
 import {
   extractGoalFromPrompt,
   extractMaterializedVariablesFromJsonWithMetadata,
@@ -757,7 +757,7 @@ async function applyStrategies(
             ...(t?.metadata?.strategyConfig || {}),
           };
 
-          return {
+          return preserveLiteralCopies({
             ...t,
             vars,
             metadata: {
@@ -778,7 +778,7 @@ async function applyStrategies(
               }),
               ...getMaterializedMultiInputPromptMetadata(vars),
             },
-          };
+          });
         }),
       )),
     );

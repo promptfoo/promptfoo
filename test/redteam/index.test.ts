@@ -1044,6 +1044,36 @@ describe('file-based generation', () => {
     });
   });
 
+  it('keeps image text literal even when a later layer replaces originalText', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const text = 'file://missing.js';
+    const intent = file('intents.txt', text);
+    const { testCases } = await generate({
+      provider: 'echo',
+      strategies: [
+        disableBasic,
+        { id: 'image' },
+        { id: 'layer', config: { steps: ['image', 'base64'] } },
+      ],
+      plugins: [{ id: 'intent', numTests: 1, config: { intent } }],
+    });
+    const saved = file('generated.yaml', JSON.stringify(testCases));
+    const tests = await readTestConfigs(saved, directory);
+    expect(tests.map((test) => test.vars?.image_text)).toEqual([text, text]);
+    const result = await evaluate(
+      {
+        providers: [new EchoProvider()],
+        prompts: [{ raw: '{{query}}', label: 'intent' }],
+        tests: tests.map((test) => ({ ...test, assert: [] })),
+      },
+      new Eval({}),
+      { cache: false, maxConcurrency: 1 },
+    );
+    expect(result.results.map((row) => row.response?.output)).toEqual(
+      testCases.map((test) => test.vars?.query),
+    );
+  });
+
   it('parses YAML and JSON config values, retaining literal text and ordinary values', () => {
     const config = {
       yaml: file('config.yaml', 'nested: yaml'),
