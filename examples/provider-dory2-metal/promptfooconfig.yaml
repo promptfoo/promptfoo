@@ -8,7 +8,7 @@ providers:
   - id: openai:chat:dory2-4b-k1
     label: 1 loop
     config: &server
-      apiBaseUrl: http://localhost:8427/v1
+      apiBaseUrl: http://127.0.0.1:8427/v1
       apiKeyRequired: false
       useDefaultApiKey: false # keep OPENAI_API_KEY away from this server
       headers:
@@ -24,8 +24,8 @@ providers:
 
 defaultTest:
   assert:
-    - type: javascript
-      value: output.trim().split(/\s+/).pop().replace(/^\*+|[*.]+$/g, '') === context.vars.answer
+    - type: regex
+      value: '(?:^|\s)\**{{answer}}[*.]*\s*$'
 
 tests:
   - vars:

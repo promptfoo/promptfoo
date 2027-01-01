@@ -13,23 +13,23 @@ The model runs locally on a Mac with Apple silicon in [dory2-metal](https://gith
 
 ## Setup
 
+Use a Mac with Apple silicon running macOS 14 or later. Allow 13 GB of free disk space during installation.
+
 ```bash
 brew install maralski/tap/dory2-metal
 dory pull    # downloads 8.2 GB, keeps 4 GB
-dory serve   # listens on http://localhost:8427
+dory serve   # listens on http://127.0.0.1:8427
 ```
 
-No API key is needed.
+No API key is needed. Leave the server running and open a second terminal in the example directory.
 
 ## Usage
 
-The server answers one request at a time, so run one evaluation at a time to get latencies you can compare:
+Run requests sequentially because the server handles one at a time. The eval checks the final word against each expected answer and reports latency for each loop count.
 
 ```bash
 npx promptfoo@latest eval -j 1 --no-cache
 npx promptfoo@latest view
 ```
 
-On a MacBook Pro with M3 Max, all three settings answered these four questions correctly. One loop took 94 seconds in total and four loops took 155, so for questions like these one loop is enough. Harder tasks can turn out differently.
-
-Replace the questions in `promptfooconfig.yaml` with some of your own before you decide on a loop count: four questions are enough to show the method, not to rank the settings.
+Compare the pass rate and latency across the three settings. All four sample questions have whole-number answers. Replace them with questions from your own task before choosing a loop count.
