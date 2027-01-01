@@ -267,6 +267,8 @@ Use trajectory assertions when your spans identify tools, commands, searches, re
 
 To check how the host process started, match OpenTelemetry attributes such as `process.command` with `trace-span-count`. Trajectory assertions ignore these attributes when identifying agent commands and tool arguments.
 
+For spans without standard tool attributes, trajectory assertions look for tool names and argument fields such as `app.tool`, `mcp.arguments`, and `input.value`. Tool selection metadata such as `gen_ai.request.tool_choice` and token counts such as `gen_ai.usage.input_tokens` do not indicate a tool call or supply its arguments.
+
 The three raw-span assertions accept `value.attributes` to select spans by exact attributes in addition to their name pattern. For example, `attributes: { 'gen_ai.tool.name': 'search' }` limits a count, duration, or error-rate check to the search tool even when every tool emits a span named `execute_tool`. All supplied attributes must match; missing attributes are excluded. See the [attribute-filter examples](/docs/configuration/expected-outputs/deterministic/#trace-span-count) for supported values and presence checks.
 
 Name patterns in these trace assertions and `trajectory:step-count` support `*` and `?` wildcards that also match line breaks, so multiline span names and command steps are included.

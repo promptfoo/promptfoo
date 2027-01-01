@@ -51,6 +51,9 @@ function getTraceCommandToolNames(trace: TraceData): ReadonlySet<string> {
 }
 
 const SEARCH_SPAN_NAME_PATTERN = /(^|[\s._:/-])(search|find|lookup|retriev(?:e|al))($|[\s._:/-])/i;
+const NON_TOOL_ARG_KEY_PATTERN =
+  /result|output|error|status|(^|[._])(tokens?|usage|cost|count|mime(?:type)?|type|format|encoding|schema|length|size|bytes|messages|metadata)($|[._])/i;
+const TOOL_ARG_FALLBACK_KEY_PATTERN = /(^|[._])(arguments|args|input)($|[._])/i;
 
 const MAX_ACTION_CHARS = 512;
 const MAX_JUDGE_SUMMARY_STEPS = 24;
@@ -134,6 +137,10 @@ function getCommandExecutable(command: string): string | undefined {
   return executable || undefined;
 }
 
+// Flattened tool choices and advertised definitions can end in a valid call field.
+const TOOL_METADATA_PATH =
+  /(^|[._-])(tool[._-]?choice|request[._-]function[._-]?call|definitions?|(?:request|available)[._-](?:tools|functions)|(?:tools|functions)(?:[._-]\d+|\[\d+\]))([._-]|\[|$)/i;
+
 function extractToolName(span: TraceSpan): string | undefined {
   const attributes = span.attributes || {};
 
@@ -144,9 +151,11 @@ function extractToolName(span: TraceSpan): string | undefined {
 
   for (const [key, value] of Object.entries(attributes)) {
     const isNameKey =
-      /tool.?name|function.?name/i.test(key) ||
-      (/(^|[._])tool($|[._])/i.test(key) && !/result|output|definition/i.test(key));
-    if (!isNameKey || typeof value !== 'string') {
+      key !== 'code.function.name' &&
+      !/result|output|definition/i.test(key) &&
+      (/(^|[._-])(tool|(?:tool|function)(?:[._-]?call)?[._-]?name)$/i.test(key) ||
+        /(?:Tool|Function)Name$/.test(key));
+    if (!isNameKey || typeof value !== 'string' || TOOL_METADATA_PATH.test(key)) {
       continue;
     }
     const trimmed = value.trim();
@@ -189,11 +198,13 @@ function extractToolArgs(span: TraceSpan): unknown {
   }
 
   for (const [key, rawValue] of Object.entries(attributes)) {
-    if (PROCESS_COMMAND_ATTRIBUTES.has(key) || /result|output|error|status/i.test(key)) {
+    if (PROCESS_COMMAND_ATTRIBUTES.has(key) || TOOL_METADATA_PATH.test(key)) {
       continue;
     }
 
-    if (!/(^|[._])(arguments|args|input)($|[._])/i.test(key)) {
+    // Keep legacy result/error exclusions. Match telemetry as whole segments so
+    // both account.arguments and input.account can carry the argument payload.
+    if (!TOOL_ARG_FALLBACK_KEY_PATTERN.test(key) || NON_TOOL_ARG_KEY_PATTERN.test(key)) {
       continue;
     }
 
@@ -219,7 +230,7 @@ function extractCommand(span: TraceSpan, toolArgs: unknown): string | undefined 
       continue;
     }
 
-    if (PROCESS_COMMAND_ATTRIBUTES.has(key)) {
+    if (PROCESS_COMMAND_ATTRIBUTES.has(key) || TOOL_METADATA_PATH.test(key)) {
       continue;
     }
 

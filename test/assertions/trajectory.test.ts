@@ -132,6 +132,88 @@ describe('trajectory:tool-sequence', () => {
     expect(await runTraceAssertion({ type, value }, calls)).toMatchObject({ pass: true, score: 1 });
   });
 
+  it.each(['gen_ai.request.tool_choice', 'gen_ai.request.tools.0', 'tools[0]'])(
+    'ignores flattened declarations under %s while keeping actual calls',
+    async (prefix) => {
+      const declaration = {
+        [`${prefix}.function.name`]: 'shell',
+        [`${prefix}.function.parameters.properties.command.type`]: 'string',
+      };
+      const actual = { 'gen_ai.tool.call.name': 'read' };
+      const calls = createTrace([
+        { name: 'chat', attributes: declaration },
+        { name: 'invoke', attributes: { ...declaration, ...actual } },
+        { name: 'invoke', attributes: { ...actual, ...declaration } },
+      ]);
+      const command = { type: 'command', max: 0 };
+      expect(
+        (await runTraceAssertion({ type: 'trajectory:step-count', value: command }, calls)).pass,
+      ).toBe(true);
+      const value = { mode: 'exact', steps: ['read', 'read'] };
+      expect((await runTraceAssertion({ type, value }, calls)).pass).toBe(true);
+    },
+  );
+
+  it('distinguishes a requested function from an observed function call', async () => {
+    const calls = createTrace([
+      { name: 'chat', attributes: { 'gen_ai.request.function_call.name': 'read' } },
+      { name: 'invoke', attributes: { 'gen_ai.function_call.name': 'read' } },
+    ]);
+    const value = { mode: 'exact', steps: ['read'] };
+    expect((await runTraceAssertion({ type, value }, calls)).pass).toBe(true);
+  });
+
+  it('ignores OTEL GenAI and tool metadata attributes when extracting tool names', async () => {
+    const calls = createTrace([
+      {
+        name: 'chat gpt-4o',
+        attributes: {
+          'gen_ai.operation.name': 'chat',
+          'result.function.call.name': 'result',
+          'tool.definition.function.call.name': 'definition',
+          notatoolcallname: 'metadata',
+          'code.function.name': 'method',
+          'tool.provider': 'fixture',
+          'gen_ai.request.tool_choice': 'auto',
+          'gen_ai.tool.type': 'function',
+          'gen_ai.tool.call.id': 'call_chat',
+          'tool.description': 'Select a tool',
+          'tool.error': 'none',
+        },
+      },
+      {
+        name: 'mcp inventory/search_inventory',
+        attributes: {
+          'gen_ai.tool.call.id': 'call_123',
+        },
+      },
+      {
+        name: 'execute_tool',
+        attributes: {
+          'gen_ai.tool.call.name': 'lookup_order',
+        },
+      },
+      {
+        name: 'invoke',
+        attributes: {
+          'app.tool': 'compose_reply',
+        },
+      },
+      { name: 'send', attributes: { 'vendor.function-name': 'notify' } },
+      { name: 'invoke', attributes: { vendorToolName: 'deliver' } },
+    ]);
+    const value = {
+      mode: 'exact',
+      steps: ['search_inventory', 'lookup_order', 'compose_reply', 'notify', 'deliver'],
+    };
+    const count = {
+      type: 'trajectory:step-count' as const,
+      value: { type: 'tool', min: 5, max: 5 },
+    };
+    expect(await runTraceAssertion(count, calls)).toMatchObject({ pass: true, score: 1 });
+    expect(await runTraceAssertion({ type, value }, calls)).toMatchObject({ pass: true, score: 1 });
+  });
+
   it('uses timestamp order and retains input order for tied timestamps (#8140)', async () => {
     const calls = createTrace([
       { ...toolSpan('finalize'), startTime: 20 },
@@ -197,6 +279,64 @@ describe('trajectory:tool-args-match', () => {
       expect(result.reason).toContain('"include_history":false');
     },
   );
+
+  it.each(['account.arguments', 'formatter.input', 'customer_typeahead.args', 'input.account'])(
+    'accepts argument namespaces containing metadata substrings in %s',
+    async (key) => {
+      const trace = createTrace([
+        {
+          name: 'execute_tool',
+          attributes: {
+            'tool.name': 'lookup',
+            'gen_ai.usage.input': 42,
+            [key]: '{"id":7}',
+          },
+        },
+      ]);
+      const value = { name: 'lookup', args: { id: 7 } };
+      expect(await runTraceAssertion({ type, value }, trace)).toMatchObject({ pass: true });
+    },
+  );
+
+  it.each([
+    {
+      'gen_ai.usage.input_tokens': 150,
+      'gen_ai.usage.cache_read.input_tokens': 40,
+      'mcp.arguments': '{"order_id":"123"}',
+    },
+    { 'input.mime_type': 'application/json', 'input.value': '{"order_id":"123"}' },
+    {
+      'tool.input_schema': '{"type":"object"}',
+      'langfuse.observation.input': '{"order_id":"123"}',
+    },
+    { 'input.metadata': 'ignored', 'input.value': '{"order_id":"123"}' },
+    { 'tools.0.function.arguments': '{}', 'mcp.arguments': '{"order_id":"123"}' },
+    {
+      'gen_ai.tool.definitions.0.function.arguments': '{}',
+      'app.tools.arguments': '{"order_id":"123"}',
+    },
+  ])('prefers recorded arguments over telemetry in %j', async (attributes) => {
+    const calls = createTrace([
+      { name: 'invoke', attributes: { 'gen_ai.tool.name': 'search_orders', ...attributes } },
+    ]);
+    const value = { name: 'search_orders', mode: 'exact', args: { order_id: '123' } };
+    expect(await runTraceAssertion({ type, value }, calls)).toMatchObject(
+      verdict(true, 'tool:search_orders'),
+    );
+  });
+
+  it('reports missing arguments when only usage is recorded', async () => {
+    const calls = createTrace([
+      {
+        name: 'invoke',
+        attributes: { 'tool.name': 'search_orders', 'gen_ai.usage.input_tokens': 42 },
+      },
+    ]);
+    const value = { name: 'search_orders', args: { order_id: '123' } };
+    expect(await runTraceAssertion({ type, value }, calls)).toMatchObject(
+      verdict(false, 'no arguments were captured'),
+    );
+  });
 
   it.each([
     [['doc_1', 'doc_2'], true],
