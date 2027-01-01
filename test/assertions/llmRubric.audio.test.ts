@@ -94,6 +94,17 @@ describe('llm-rubric audio grading', () => {
     },
   );
 
+  it('sends Lyria MPEG audio as MP3 without changing the original response', async () => {
+    const sample = { data: 'SUQzAQID', format: 'mpeg', transcript: 'Hello.' };
+    expect(await grade({ output: 'Hello.', audio: sample })).toMatchObject(calm);
+    const body = await send.mock.calls[0][0].json();
+    expect(body.messages[1].content).toContainEqual({
+      type: 'input_audio',
+      input_audio: { data: sample.data, format: 'mp3' },
+    });
+    expect(sample.format).toBe('mpeg');
+  });
+
   it('caches the verdict for each MP3 by its bytes without including them in grading metadata', async () => {
     const clipped = { pass: false, score: 0.2, reason: 'Speech is clipped.' };
     send.mockResolvedValueOnce(reply(clipped));

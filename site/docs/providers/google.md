@@ -301,7 +301,7 @@ A model ID selects a provider route; it does not enable every operation offered 
 | Native Gemini images                                          | Model-specific image provider; the legacy `google:image:` prefix instead selects Imagen's prediction format                                               |
 | Cached content                                                | Reference an existing cache with `passthrough.cachedContent`; cache creation and deletion are not provided                                                |
 | File management, Batch jobs, token counting, voice management | No dedicated provider operations; supplying an existing file URI or voice does not upload a file or create a voice                                        |
-| [Music generation](#music-generation)                         | `google:lyria-4` generates songs through `generateContent` on the paid Gemini API tier.                                                                   |
+| [Music generation](#music-generation)                         | `google:lyria-4` and `google:lyria-3.5` generate songs through `generateContent` on the paid Gemini API tier.                                             |
 
 Use a [custom provider](/docs/providers/custom-api) when you need an operation or response format outside these routes. `passthrough` adds request fields to an existing route; it does not change the API protocol. Consult the [Gemini API reference](https://ai.google.dev/api) for upstream capabilities.
 
@@ -411,6 +411,7 @@ Use distinct serving models when comparing results. Google can redirect a Gemini
 - `google:gemini-3-flash-preview` - Gemini 3.0 Flash preview with frontier intelligence, Pro-grade reasoning at Flash-level speed, thinking, and grounding
 - `google:gemini-2.5-flash-lite` - Available only with prior Gemini 2.5 usage. For new projects, use `google:gemini-3.5-flash-lite`.
 - `google:gemini-3.8-flash-tts` and `google:gemini-3.8-flash-lite-tts` - [Text-to-speech generation](#text-to-speech)
+- `google:lyria-4`, `google:lyria-3.5`, and `google:lyria-3-clip-preview` - [Music generation](#music-generation)
 - `google:gemini-pro-latest` - Google-maintained alias for the latest Gemini Pro release
 - `google:gemini-flash-latest` - Google-maintained alias for the current Gemini Flash release
 - `google:gemini-flash-lite-latest` - Google-maintained alias for the latest Gemini Flash-Lite release
@@ -506,6 +507,27 @@ For Vertex AI, including the allowlisted Carbon, Neon, and Argon Cyber Permissiv
 ### Music generation
 
 Use [`google:lyria-4`](https://aistudio.google.com/docs/music-generation?generate-content=true) with a paid Gemini API key to generate music from text. Promptfoo returns `audio` and estimates $0.10 per song. Set `REQUEST_TIMEOUT_MS=300000` to allow five minutes per request.
+
+Use `google:lyria-3.5` for full-length songs or `google:lyria-3-clip-preview` for 30-second clips. The legacy `google:lyria-3-pro-preview` full-song model is also supported. Lyria returns 44.1 kHz stereo MP3 audio in `providerResponse.audio`, which plays in the web viewer. The generated lyrics, including section markers, are the text output and the audio transcript. Instrumental tracks return `<instrumental>`.
+
+Describe the genre, instruments, tempo, mood, structure, and target duration in the prompt; Lyria 3.5 treats duration as guidance rather than an exact length. Custom lyrics can use section tags such as `[Verse]` and `[Chorus]`, and timestamps such as `[0:00 - 0:10] Intro` control timing. To compose from images, include up to 10 images in the prompt, for example with a `file://` variable:
+
+```yaml
+providers:
+  - google:lyria-3.5
+prompts:
+  - |
+    {{image}}
+    An atmospheric ambient track inspired by the mood and colors in this image.
+tests:
+  - vars:
+      image: file://desert_sunset.jpg
+    assert:
+      - type: javascript
+        value: context.providerResponse.audio?.format === 'mpeg'
+```
+
+Promptfoo reports Google's [per-song price](https://ai.google.dev/gemini-api/docs/pricing#lyria-3-5) for each response that contains audio. The `vertex:` provider does not accept Lyria model IDs. Google [retired Lyria RealTime](https://ai.google.dev/gemini-api/docs/deprecations#lyria-deprecated-models) on December 15, 2026. See Google's [music generation guide](https://ai.google.dev/gemini-api/docs/music-generation) and the [google-lyria example](https://github.com/promptfoo/promptfoo/tree/main/examples/google-lyria).
 
 ### Text-to-speech
 
