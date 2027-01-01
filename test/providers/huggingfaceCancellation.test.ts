@@ -59,43 +59,38 @@ it('reports unrelated transport failures', async () => {
   expect(response.error).toContain('fixture unavailable');
 });
 
-it.each(['success', 'uncached success', 'aborted read', 'API error', 'invalid JSON', 'malformed'])(
-  'handles cancellation at body completion with %s',
-  async (stage) => {
-    const controller = new AbortController();
-    const response = new Response(null, { status: stage === 'API error' ? 400 : 200 });
-    response.text = async () => {
-      controller.abort('stop reading');
-      if (stage === 'aborted read') {
-        throw controller.signal.reason;
-      }
-      if (stage === 'invalid JSON') {
-        return '{';
-      }
-      if (stage === 'malformed') {
-        return '{}';
-      }
-      return JSON.stringify(
-        stage === 'API error' ? { error: 'rejected' } : [{ generated_text: 'answer' }],
-      );
-    };
-    http.mockResolvedValueOnce(response);
-    const provider = new HuggingfaceTextGenerationProvider('fixture/model');
-    const context = {
-      prompt: { raw: 'hello', label: 'hello' },
-      vars: {},
-      bustCache: stage === 'uncached success',
-    };
-    const result = provider.callApi('hello', context, { abortSignal: controller.signal });
-    if (stage === 'malformed') {
-      await expect(result).resolves.toMatchObject({ error: expect.stringContaining('Malformed') });
-      http.mockResolvedValueOnce(Response.json([{ generated_text: 'retry' }]));
-      await expect(provider.callApi('hello')).resolves.toMatchObject({ output: 'retry' });
-    } else if (stage === 'API error' || stage === 'invalid JSON') {
-      const diagnostic = stage === 'API error' ? 'rejected' : 'Error parsing response';
-      await expect(result).resolves.toMatchObject({ error: expect.stringContaining(diagnostic) });
-    } else {
-      await expect(result).rejects.toMatchObject({ name: 'AbortError', message: 'stop reading' });
+it.each([
+  ['success', '[{"generated_text":"answer"}]', undefined],
+  ['uncached success', '[{"generated_text":"answer"}]', undefined],
+  ['aborted read', null, undefined],
+  ['API error', '{"error":"rejected"}', 'rejected'],
+  ['invalid JSON', '{', 'Error parsing response'],
+  ['malformed', '{}', 'Malformed'],
+] as const)('handles cancellation at body completion with %s', async (stage, body, diagnostic) => {
+  const controller = new AbortController();
+  const response = new Response(null, { status: stage === 'API error' ? 400 : 200 });
+  response.text = async () => {
+    controller.abort('stop reading');
+    if (body === null) {
+      throw controller.signal.reason;
     }
-  },
-);
+    return body;
+  };
+  http.mockResolvedValueOnce(response);
+  const provider = new HuggingfaceTextGenerationProvider('fixture/model');
+  const context = {
+    prompt: { raw: 'hello', label: 'hello' },
+    vars: {},
+    bustCache: stage === 'uncached success',
+  };
+  const result = provider.callApi('hello', context, { abortSignal: controller.signal });
+  if (diagnostic) {
+    await expect(result).resolves.toMatchObject({ error: expect.stringContaining(diagnostic) });
+  } else {
+    await expect(result).rejects.toMatchObject({ name: 'AbortError', message: 'stop reading' });
+  }
+  if (stage === 'malformed') {
+    http.mockResolvedValueOnce(Response.json([{ generated_text: 'retry' }]));
+    await expect(provider.callApi('hello')).resolves.toMatchObject({ output: 'retry' });
+  }
+});
