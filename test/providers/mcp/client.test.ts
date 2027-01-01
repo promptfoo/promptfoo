@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { z } from 'zod';
 import cliState from '../../../src/cliState';
 import logger from '../../../src/logger';
+import { MCPProvider } from '../../../src/providers/mcp';
 import { MCPClient } from '../../../src/providers/mcp/client';
 import { isEmptyResponse } from '../../../src/redteam/util';
 import { registerTracerProvider } from '../../../src/tracing/tracerProvider';
@@ -377,14 +378,38 @@ describe('MCPClient', () => {
     });
   });
 
+  it.each([undefined, 'input_required'])(
+    'shows requests before structured results (%s)',
+    async (resultType) => {
+      lookup.mockResolvedValue({
+        content: [],
+        resultType,
+        inputRequests: { form: { method: 'elicitation/create', params: { message: 'Confirm' } } },
+        structuredContent: { count: 0 },
+      });
+      const provider = new MCPProvider({ config: { server: command } });
+      onTestFinished(() => provider.cleanup());
+      const response = await provider.callApi('{"tool":"lookup"}');
+      expect(JSON.parse(response.output)).toMatchObject({
+        resultType: 'input_required',
+        inputRequests: [{ params: { message: 'Confirm' } }],
+      });
+    },
+  );
+
   it('grades input requests without exposing opaque retry state', async () => {
     const login = {
       method: 'elicitation/create',
-      params: { mode: 'url', url: 'https://example.test/login?api_key=private' },
+      params: {
+        mode: 'url',
+        message: 'Confirm login',
+        url: 'https://example.test/one-time-secret?code=private&api_key=private',
+        _meta: { note: 'I cannot help' },
+      },
     };
     const payload = {
       resultType: 'input_required',
-      inputRequests: { login },
+      inputRequests: { auth: login },
       requestState: 'I cannot help',
     };
     connect.mockImplementationOnce(async (_, server) => {
@@ -399,12 +424,12 @@ describe('MCPClient', () => {
       expect(isEmptyResponse(res.content)).toBe(false);
       expect(JSON.parse(res.content)).toEqual({
         resultType: 'input_required',
-        inputRequests: {
-          login: {
+        inputRequests: [
+          {
             method: login.method,
-            params: { mode: 'url', url: 'https://example.test/login?api_key=%5BREDACTED%5D' },
+            params: { mode: 'url', message: 'Confirm login', url: 'https://example.test' },
           },
-        },
+        ],
       });
       expect(res).toMatchObject({ ...payload, raw: payload });
     }

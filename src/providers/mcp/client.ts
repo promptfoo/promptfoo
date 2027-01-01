@@ -39,6 +39,23 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+// Only display the prompt. Retry handles, private metadata and one-time links stay in raw.
+function displayInputRequest(request: unknown) {
+  if (!isPlainRecord(request) || !isPlainRecord(request.params)) {
+    return {};
+  }
+  const { mode, message, url } = request.params;
+  const link = typeof url === 'string' ? URL.parse(url) : null;
+  return sanitizeMcpToolData({
+    method: typeof request.method === 'string' ? request.method : undefined,
+    params: {
+      mode: typeof mode === 'string' ? mode : undefined,
+      message: typeof message === 'string' ? message : undefined,
+      url: link && ['https:', 'http:'].includes(link.protocol) ? link.origin : undefined,
+    },
+  });
+}
+
 const oauthRequestSignal = new AsyncLocalStorage<AbortSignal>();
 
 /** Bedrock Converse has the lowest limit of the supported APIs. */
@@ -571,14 +588,16 @@ export class MCPClient {
         // Opaque retry state belongs only in the result, never in graded output or tool spans.
         content = JSON.stringify({
           resultType: 'input_required',
-          inputRequests: sanitizeMcpToolData(inputRequests),
+          inputRequests: inputRequests && Object.values(inputRequests).map(displayInputRequest),
         });
       }
 
       return {
         content,
         ...(result.isError ? { isError: true } : {}),
-        ...(typeof resultType === 'string' && { resultType }),
+        ...(typeof resultType === 'string'
+          ? { resultType }
+          : needsInput && { resultType: 'input_required' }),
         ...(inputRequests && { inputRequests }),
         ...(typeof requestState === 'string' && { requestState }),
         raw: result,

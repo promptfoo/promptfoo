@@ -221,11 +221,13 @@ export class MCPProvider implements ApiProvider {
     result: Awaited<ReturnType<MCPClient['callTool']>>,
     context: MCPTransformResponseContext,
   ): Promise<ProviderResponse> {
-    const transformedResponse = await (await this.transformResponse)(
-      result.raw ?? result,
-      result.content,
-      context,
-    );
+    // An intermediate request takes precedence over any accompanying structured result.
+    const transformedResponse: ProviderResponse =
+      result.resultType === 'input_required' &&
+      !this.config.transformResponse &&
+      !this.config.responseParser
+        ? { output: result.content }
+        : await (await this.transformResponse)(result.raw ?? result, result.content, context);
 
     return {
       ...transformedResponse,
