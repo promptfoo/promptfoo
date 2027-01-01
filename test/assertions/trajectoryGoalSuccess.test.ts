@@ -88,11 +88,8 @@ describe(type, () => {
     });
   });
 
-  it('sends a templated object goal to the judge without exposing it in the result', async () => {
-    const provider = createMockProvider({
-      response: { output: '{"pass":true,"score":0.85,"reason":"private-goal"}' },
-    });
-    const result = await runAssertion({
+  function gradePrivateGoal(provider: ReturnType<typeof createMockProvider>) {
+    return runAssertion({
       assertion: { type, value: { goal: '{{ objective }}' } },
       test: {
         vars: { objective: 'private-goal' },
@@ -102,11 +99,78 @@ describe(type, () => {
       traceId: trace.traceId,
       traceData: trace,
     });
+  }
+
+  it('sends a templated object goal to the judge without exposing it in the result', async () => {
+    const provider = createMockProvider({
+      response: {
+        output: JSON.stringify({
+          pass: true,
+          score: 0.85,
+          reason: 'private-goal',
+          tokensUsed: { completionDetails: { reasoning: 2, note: 'private-goal' } },
+        }),
+        metadata: { choices: [{ message: { content: 'private-goal' } }] },
+        cached: true,
+        tokenUsage: { total: 9, prompt: 5, completion: 4 },
+      },
+    });
+    const result = await gradePrivateGoal(provider);
 
     expect(provider.callApi.mock.calls[0][0]).toBe('private-goal');
-    expect(result).toMatchObject({ pass: true, score: 0.85 });
+    expect(result).toMatchObject({
+      pass: true,
+      score: 0.85,
+      metadata: { cachedResponse: true },
+      tokensUsed: { total: 9, completionDetails: { reasoning: 2 } },
+    });
     expect(result.metadata?.renderedGradingPrompt).toBeDefined();
     expect(JSON.stringify(result)).not.toContain('private-goal');
+  });
+
+  it('keeps only valid token counters on a failed templated goal', async () => {
+    const details = { reasoning: 2, note: 'private-goal' };
+    const incurredTokenUsage = { total: 9, note: 'private-goal' };
+    const provider = createMockProvider({
+      response: {
+        error: 'failed',
+        tokenUsage: { total: 9, completionDetails: details, incurredTokenUsage },
+      },
+    });
+    const result = await gradePrivateGoal(provider);
+    expect(result).toMatchObject({
+      pass: false,
+      metadata: { graderError: true },
+      tokensUsed: {
+        total: 9,
+        completionDetails: { reasoning: 2 },
+        incurredTokenUsage: { total: 9 },
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain('private-goal');
+  });
+
+  it('does not expose a private value when a template filter fails', async () => {
+    await expect(
+      runAssertion({
+        assertion: { type, value: { goal: '{{ objective | load }}' } },
+        test: { vars: { objective: 'private-goal' } },
+        providerResponse: { output: '' },
+      }),
+    ).rejects.toThrow('Failed to render trajectory:goal-success template');
+  });
+
+  it.each(['Error', 'AbortError'])('keeps the templated goal out of a judge %s', async (name) => {
+    const provider = createMockProvider({
+      callApi: async (prompt) => {
+        throw Object.assign(new Error(prompt), { name });
+      },
+    });
+    await expect(gradePrivateGoal(provider)).rejects.toMatchObject({
+      name,
+      stack: expect.not.stringContaining('private-goal'),
+    });
+    expect(provider.callApi.mock.calls[0][0]).toBe('private-goal');
   });
 
   it('uses the object goal and applies the assertion threshold', async () => {

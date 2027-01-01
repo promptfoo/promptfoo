@@ -430,6 +430,15 @@ describe('trajectory:tool-args-match', () => {
 describe('trajectory:step-count', () => {
   const type = 'trajectory:step-count';
 
+  it.each(['type', 'name', 'pattern'])('rejects empty %s before inversion', async (key) => {
+    const value = { [key]: '{{ missing }}', min: 1 };
+    for (const assertionType of [type, 'not-trajectory:step-count'] as const) {
+      await expect(runTraceAssertion({ type: assertionType, value }, trace)).rejects.toThrow(
+        'selector rendered empty',
+      );
+    }
+  });
+
   it.each(['process.command', 'process.command_line', 'process.command_args'])(
     'does not count %s as a command on a chat span',
     async (key) => {
@@ -597,6 +606,26 @@ it('keeps rendered arguments out of trajectory mismatch reasons', async () => {
     assertion: {
       type: 'trajectory:tool-args-match',
       value: { name: 'search_orders', args: { order_id: '{{ privateId }}' } },
+    },
+    test: { vars: { privateId: 'private-order-id' } },
+    providerResponse: { output: '' },
+    traceId: trace.traceId,
+    traceData: trace,
+  });
+  expect(result.pass).toBe(false);
+  expect(JSON.stringify(result)).not.toContain('private-order-id');
+});
+
+const privateTool = 'lookup_{{ privateId }}';
+it.each([
+  { value: { mode: 'exact', steps: [{ name: privateTool }] } },
+  { value: { mode: 'in_order', steps: [{ name: privateTool }] } },
+  { value: [privateTool, { name: 'next' }] },
+])('keeps dynamic tool names out of $value mismatches', async ({ value }) => {
+  const result = await runAssertion({
+    assertion: {
+      type: 'trajectory:tool-sequence',
+      value,
     },
     test: { vars: { privateId: 'private-order-id' } },
     providerResponse: { output: '' },
