@@ -56,6 +56,10 @@ export function sanitizeTraceAttributes(
   ];
 
   const sanitizeValue = (key: string, value: any): any => {
+    // Match OTLP ProtoJSON and preserve these values through JSON-backed storage.
+    if (typeof value === 'number' && !Number.isFinite(value)) {
+      return String(value);
+    }
     if (typeof value === 'string') {
       const text = sanitizeUrlAttribute(key, value);
       return truncateValues && text.length > 400 ? `${text.slice(0, 400)}…` : text;

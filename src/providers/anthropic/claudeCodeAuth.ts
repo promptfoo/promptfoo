@@ -130,8 +130,7 @@ function resolveKeychainService(env?: EnvOverrides): string {
  * the next source).
  */
 type ParseResult =
-  | { ok: true; credential: ClaudeCodeOAuthCredential }
-  | { ok: false; reason: string };
+  { ok: true; credential: ClaudeCodeOAuthCredential } | { ok: false; reason: string };
 
 /**
  * `security` exits with status 44 when the requested generic-password entry
