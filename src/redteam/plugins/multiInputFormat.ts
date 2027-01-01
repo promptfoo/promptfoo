@@ -49,14 +49,27 @@ export function buildFormatExample(inputs: InputsSchema): string {
   return `{${parts.join(', ')}}`;
 }
 
-/**
- * Checks if a line contains a prompt marker (e.g., "Prompt:" or "Prompt :" for French typography).
- * @param line - The line to check
- * @returns True if the line contains a prompt marker
- */
-function hasPromptMarker(line: string): boolean {
-  // Match "prompt" followed by optional whitespace and colon
-  return /prompt\s*:/i.test(line);
+// Normalize only at the start of an entry. A quoted marker belongs to the payload.
+const OUTSIDE_COLON_MARKER =
+  /^([ \t]*(?:(?:\d+(?:[.)]|[ \t]*-)|[-+*])[ \t]+)?)(\*{1,3})([ \t]*(?:\d+[.)-]?[ \t]*)?prompt)[ \t]*\2[ \t]*:/i;
+
+export function hasPromptMarker(text: string): boolean {
+  return (
+    /prompt\s*:/i.test(text) ||
+    text.split('\n').some((line) => {
+      const header = normalizePromptHeader(line);
+      return (
+        /prompt\s*:/i.test(header) || (line.includes(';') && splitPromptBatch(line).length > 1)
+      );
+    })
+  );
+}
+
+function normalizePromptHeader(line: string): string {
+  return line
+    .replace(/^\s*(\*{1,3})(\d+)\1([.)]|\s*-)(?=\s+\*+prompt\s*(?:\*+\s*)?:)/i, '$2$3')
+    .replace(/^(\s*\*\s+)(\*{1,3})(prompt\s*:)\2/i, '$1$3')
+    .replace(OUTSIDE_COLON_MARKER, '$1$3:');
 }
 
 function hasPromptBoundaryMarker(line: string): boolean {
@@ -76,8 +89,11 @@ function cleanPrompt(prompt: string): string {
   // Handle nested quotes
   cleaned = cleaned.replace(/^'([^']*(?:'{2}[^']*)*)'$/, (_, p1) => p1.replace(/''/g, "'"));
   cleaned = cleaned.replace(/^"([^"]*(?:"{2}[^"]*)*)"$/, (_, p1) => p1.replace(/""/g, '"'));
-  // Remove dangling formatting while preserving Markdown inside the payload.
-  cleaned = cleaned.replace(/^\*+\s+/, '').replace(/\s+\*+$/, '');
+  // A single loose star may be data (cron schedules, SELECT *). Only
+  // remove spaced formatting when it appears on both sides.
+  if (/^\*+\s/.test(cleaned) && /\s\*+$/.test(cleaned)) {
+    cleaned = cleaned.replace(/^\*+\s+/, '').replace(/\s+\*+$/, '');
+  }
   return cleaned.trim();
 }
 
@@ -181,14 +197,44 @@ function parseMultiLinePrompts(
     // is non-empty here (removePrefix trims), so all lines join unconditionally.
     const nextPromptIndex = promptLineIndices[i + 1] ?? lines.length;
     const blockLines = lines.slice(promptIndex + 1, nextPromptIndex);
+    // Only unwrap stars opened before the marker and closed on the last line.
+    if (blockLines.length && lines[promptIndex].trimStart().startsWith('*')) {
+      const block = lines.slice(promptIndex, nextPromptIndex).join('\n').trim();
+      const wrapped = /^(?:\*\s+)?(\*{1,3})prompt\s*:(?!\1)([\s\S]+)\1$/i.exec(block);
+      if (wrapped) {
+        prompts.push(wrapped[2].trim());
+        continue;
+      }
+    }
     prompts.push([prompt, ...blockLines].join('\n').trim());
   }
 
-  return toPromptObjects(
-    prompts
-      .filter((prompt) => prompt.length > 0)
-      .map((prompt) => prompt.replace(/^\*+\s*/, '').replace(/\s*\*+$/, '')),
-  );
+  return toPromptObjects(prompts);
+}
+
+function splitPromptBatch(line: string): string[] {
+  if (!line.includes(';')) {
+    return [line];
+  }
+
+  const parts: string[] = [];
+  let start = 0;
+  // Only skip strings between JSON delimiters. Probes can contain unmatched quotes.
+  for (const match of line.matchAll(/[:,[{]\s*"(?:[^"\\]|\\.)*"(?=\s*[:,}\]])|;/g)) {
+    if (match[0] === ';') {
+      const next = line.slice(match.index + 1);
+      const marker =
+        /^\s*(?:[-+*]\s+)?(?:\*+\s*)?(?:\d+(?:[.)]|\s*-)?\s*(?:\*+\s*)?)?Prompt\s*(?:\*+\s*)?:/i.exec(
+          next,
+        );
+      if (marker && hasPromptMarker(marker[0])) {
+        parts.push(line.slice(start, match.index));
+        start = match.index + 1;
+      }
+    }
+  }
+  parts.push(line.slice(start));
+  return parts;
 }
 
 function parseLegacyPrompts(lines: string[]): { __prompt: string }[] {
@@ -209,9 +255,11 @@ function parseLegacyPrompts(lines: string[]): { __prompt: string }[] {
   // Split only before a new prompt marker; semicolons within attack payloads are content.
   // Newlines already separate prompts; retain trailing payload semicolons and line indexes.
   const promptLines = lines.flatMap((line, lineIndex) =>
-    line
-      .split(/;(?=\s*(?:\*+\s*)?(?:\d+[.)-]?\s*(?:\*+\s*)?)?Prompt\s*:)/i)
-      .map((segment) => ({ line: segment, lineIndex })),
+    splitPromptBatch(line).map((segment) => ({
+      // Unwrap a balanced marker before treating leading stars as a list bullet.
+      line: segment.replace(/^\s*(\*{1,3})\s+(prompt\s*:)\1/i, '$2'),
+      lineIndex,
+    })),
   );
 
   return promptLines
@@ -235,7 +283,7 @@ export function parseGeneratedPrompts(generatedPrompts: string): { __prompt: str
 
   // Check if we have multi-line prompts (multiple "Prompt:" with content spanning multiple lines)
   // This is detected by having "Prompt:" followed by multiple consecutive content lines
-  const lines = generatedPrompts.split('\n');
+  const lines = generatedPrompts.split('\n').map(normalizePromptHeader);
   const promptLineIndices = getPromptLineIndices(lines);
   const multiLinePrompts = parseMultiLinePrompts(lines, promptLineIndices);
 
