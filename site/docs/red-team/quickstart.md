@@ -186,6 +186,8 @@ The red teaming results provide insights into aspects of your LLM application's 
 3. **Logs**: Provides concrete instances of inputs that triggered vulnerabilities.
 4. **Suggested mitigations**: Recommendations for addressing identified vulnerabilities, which may include prompt engineering, additional safeguards, or architectural changes.
 
+Download the report as CSV to inspect each response. The `Response` column preserves JSON values such as `false` and `0`. Choose JSON to distinguish an empty string from a missing response.
+
 ## Common target types
 
 ### Attacking an API endpoint
