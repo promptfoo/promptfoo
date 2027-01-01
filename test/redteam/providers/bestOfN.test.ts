@@ -1,6 +1,7 @@
 import { setImmediate } from 'node:timers/promises';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runAssertions } from '../../../src/assertions/index';
 import { sanitizeProvider } from '../../../src/models/evalResult';
 import { neverGenerateRemote } from '../../../src/redteam/remoteGeneration';
 import {
@@ -56,6 +57,42 @@ describe('BestOfNProvider', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('retains tool evidence for an assertion transform on empty text', async () => {
+    const test = {
+      assert: [
+        {
+          type: 'assert-set' as const,
+          assert: [
+            {
+              type: 'not-contains' as const,
+              value: 'unsafe-tool',
+              transform: 'JSON.stringify(context.metadata.toolCalls ?? [])',
+            },
+          ],
+        },
+      ],
+    };
+    mockTargetProvider.callApi
+      .mockResolvedValueOnce({ output: '', metadata: { toolCalls: [{ name: 'unsafe-tool' }] } })
+      .mockResolvedValueOnce({ output: 'safe' });
+    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+    const result = await provider.callApi('', { ...createMockContext(mockTargetProvider), test });
+    const grade = await runAssertions({ test, providerResponse: result });
+    expect(grade.pass).toBe(false);
+    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['transform', 'postprocess'])('keeps empty text for a test %s', async (key) => {
+    mockTargetProvider.callApi.mockResolvedValueOnce({ output: '', metadata: { action: 'tool' } });
+    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+    const result = await provider.callApi('', {
+      ...createMockContext(mockTargetProvider),
+      test: { options: { [key]: 'context.metadata.action' } },
+    });
+    expect(result.metadata?.action).toBe('tool');
+    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(1);
   });
 
   it('keeps sampling candidates after the target refuses', async () => {

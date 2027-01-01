@@ -87,9 +87,16 @@ export default class BestOfNProvider implements ApiProvider {
     let targetCost: number | undefined;
     let incurredTargetCost: number | undefined;
     const sessionIds: string[] = [];
-    // A refusal can violate a policy, and coding-agent verifiers grade actions even without text.
+    // Transforms can expose metadata, and policy or coding-agent checks can grade empty replies.
     const pluginId = context.test?.metadata?.pluginId;
     const gradeRefusals =
+      context.test?.options?.transform ||
+      context.test?.options?.postprocess ||
+      context.test?.assert?.some((entry) =>
+        entry.type === 'assert-set'
+          ? entry.assert.some((assertion) => assertion.transform)
+          : entry.transform,
+      ) ||
       pluginId === 'policy' ||
       (typeof pluginId === 'string' && pluginId.startsWith('coding-agent:')) ||
       hasCodingAgentAssertion(context.test?.assert, [...CODING_AGENT_PLUGINS, 'policy']);
