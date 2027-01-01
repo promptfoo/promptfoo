@@ -17,7 +17,7 @@ spec:
   containers:
     - name: health
       image: {{ include "promptfoo.image" . | quote }}
-      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      imagePullPolicy: {{ include "promptfoo.imagePullPolicy" . }}
       securityContext:
         {{- toYaml .Values.securityContext | nindent 8 }}
       command: ['node', '-e']
