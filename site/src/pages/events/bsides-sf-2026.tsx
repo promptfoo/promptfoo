@@ -19,12 +19,12 @@ export default function BSidesSF2026(): React.ReactElement {
   return (
     <Layout
       title="Promptfoo at BSides SF 2026"
-      description="Recap of Promptfoo at BSides San Francisco 2026. Community connections, AI security workshops, and hacker culture during RSA week."
+      description="Recap of Promptfoo at BSides San Francisco 2026 during RSA week."
     >
       <EventHead
         slug="bsides-sf-2026"
         title="Promptfoo at BSides SF 2026"
-        description="Recap of Promptfoo at BSides San Francisco 2026. Community-driven security and AI workshops."
+        description="Recap of Promptfoo at BSides San Francisco 2026 during RSA week."
         keywords="BSides SF 2026, BSides San Francisco, security conference, AI security, hacker community, RSA week"
       />
 
@@ -76,7 +76,7 @@ export default function BSidesSF2026(): React.ReactElement {
         <section id="highlights" className={styles.highlightsSection}>
           <div className={page.container}>
             <SectionHeader
-              title="What to Expect"
+              title="Event recap"
               subtitle="Two days of community-driven AI security"
             />
 
@@ -86,12 +86,10 @@ export default function BSidesSF2026(): React.ReactElement {
                 red teaming into an existing workflow.
               </EventCard>
               <EventCard icon="🤝" title="Conversations with AI Teams">
-                We met AI security professionals working on evals, guardrails, and MCP security, and
-                heard how they protect AI applications in production.
+                We met people working on evals, guardrails, and MCP integrations.
               </EventCard>
               <EventCard icon="🎬" title="Demos on the Floor">
-                Quick-fire demos of the latest AI security research, tools, and techniques from our
-                red teaming engineers.
+                Our engineers showed the red team workflow on the conference floor.
               </EventCard>
             </div>
           </div>
@@ -104,8 +102,7 @@ export default function BSidesSF2026(): React.ReactElement {
               <div className={page.ctaCard}>
                 <h3 className={page.ctaCardTitle}>Want the same walkthrough?</h3>
                 <p className={page.ctaCardText}>
-                  Book time with our AI security and red teaming engineers and we'll run it against
-                  your stack.
+                  Ask the team about a walkthrough using an authorized target and synthetic data.
                 </p>
                 <Link to="/contact" className={page.primaryCta}>
                   Book a Demo
@@ -113,7 +110,9 @@ export default function BSidesSF2026(): React.ReactElement {
               </div>
               <div className={page.ctaCard}>
                 <h3 className={page.ctaCardTitle}>Can't make it?</h3>
-                <p className={page.ctaCardText}>Connect with our team and community on Discord.</p>
+                <p className={page.ctaCardText}>
+                  Ask questions and connect with our team and community on Discord.
+                </p>
                 <a
                   href="https://discord.gg/gHPS9jjfbs"
                   target="_blank"

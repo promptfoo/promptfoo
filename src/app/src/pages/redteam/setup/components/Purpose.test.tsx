@@ -1,6 +1,7 @@
 import { useTestTimers } from '@app/tests/timers';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { useRedTeamConfig } from '../hooks/useRedTeamConfig';
 import { localModelTarget } from './Targets/testFixtures';
 import {
   back,
@@ -35,6 +36,25 @@ async function details() {
   await user.click(screen.getByRole('tab', { name: 'Application Details' }));
   return user;
 }
+
+it('counts filled optional fields in their own section independently of the required purpose', async () => {
+  const user = await details();
+  const core = button(/Core Application Details/);
+  const business = button(/Business Context/);
+  await user.type(screen.getByPlaceholderText(/Healthcare, Financial Services/), '  ');
+  expect(core).toHaveTextContent('0%');
+  await user.paste('Retail');
+  expect(core).toHaveTextContent('33%');
+  await user.click(business);
+  await user.type(screen.getByPlaceholderText(/Epic Systems/), 'Acme');
+  expect(business).toHaveTextContent('100%');
+  expect(core).toHaveTextContent('33%');
+  expect(settings().config.applicationDefinition).toMatchObject({
+    industry: '  Retail',
+    competitors: 'Acme',
+  });
+  expect(next()).toBeDisabled();
+});
 
 it('requires a purpose only for application testing and keeps it through navigation', async () => {
   const user = await details();
@@ -100,6 +120,19 @@ it('isolates local discovery credentials and applies results to their matching f
     attackConstraints: 'No renewals',
     hasAccessTo: expect.stringContaining('catalog()'),
   });
+});
+
+it('requires the restored target credential before discovery', async () => {
+  importTarget({
+    id: 'openai:chat:gateway',
+    label: 'Service',
+    config: { apiBaseUrl: 'https://gateway.example.test', apiKey: 'local-key' },
+  });
+  await useRedTeamConfig.persist.rehydrate();
+  const user = await details();
+  await user.click(discover());
+  expect(requests()).toHaveLength(0);
+  expect(discover()).toBeDisabled();
 });
 
 it('blocks discovery when a saved target acquires a malformed draft', async () => {
