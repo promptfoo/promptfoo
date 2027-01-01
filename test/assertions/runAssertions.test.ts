@@ -55,6 +55,66 @@ describe('runAssertions', () => {
     expect(result).toMatchObject({ ...failure, componentResults: [failure, failure] });
   });
 
+  describe('shared config', () => {
+    it('supplies defaults to every child and lets children replace complete values', async () => {
+      const set = {
+        type: 'assert-set' as const,
+        config: { expected: 'answer', enabled: true, limit: 5, nested: { a: 1 }, ids: [1] },
+        assert: [
+          { type: 'javascript' as const, value: 'context.config?.expected === output' },
+          {
+            type: 'javascript' as const,
+            config: { enabled: false, limit: 0, nested: { b: 2 }, ids: [] },
+            value: `return context.config.expected === output &&
+              context.config.enabled === false && context.config.limit === 0 &&
+              context.config.nested.b === 2 && context.config.nested.a === undefined &&
+              context.config.ids.length === 0;`,
+          },
+        ],
+      };
+      const original = structuredClone(set);
+      const result = await grade([set]);
+      expect(result).toMatchObject({ pass: true, score: 1 });
+      expect(result.componentResults?.map((part) => part.pass)).toEqual([true, true, true]);
+      expect(set).toEqual(original);
+    });
+
+    it('isolates a nested mutation from later siblings and the source', async () => {
+      vi.stubEnv('PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY', '1');
+      const config = { nested: { expected: 'answer' } };
+      const result = await grade([
+        {
+          type: 'assert-set',
+          config,
+          assert: [
+            {
+              type: 'javascript',
+              value: 'context.config.nested.expected = "changed";\nreturn true;',
+            },
+            { type: 'javascript', value: 'context.config?.nested.expected === output' },
+          ],
+        },
+      ]);
+      expect(result).toMatchObject({ pass: true, score: 1 });
+      expect(config.nested.expected).toBe('answer');
+    });
+
+    it.each([false, true])('keeps child-only config (in set: %s)', async (inSet) => {
+      const child = {
+        type: 'javascript' as const,
+        config: { expected: 'answer' },
+        value: 'context.config.expected === output',
+      };
+      const result = await grade(inSet ? [{ type: 'assert-set', assert: [child] }] : [child]);
+      expect(result).toMatchObject({ pass: true, score: 1 });
+    });
+
+    it('keeps config absent when neither level defines it', async () => {
+      const assert = [{ type: 'javascript' as const, value: 'context.config === undefined' }];
+      expect(await grade([{ type: 'assert-set', assert }])).toMatchObject({ pass: true, score: 1 });
+    });
+  });
+
   it('reports a nested assertion failure on object output', async () => {
     const result = await grade(
       [{ type: 'assert-set', assert: [wrong] }],
