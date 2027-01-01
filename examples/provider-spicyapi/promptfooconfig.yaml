@@ -1,0 +1,49 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: SpicyAPI chat and embedding models
+
+prompts:
+  - 'Answer in one short sentence: {{question}}'
+
+# Both chat models and the embedding grader run on a single `SPICY_API_KEY`.
+providers:
+  - id: openai:chat:deepseek/v4.1-flash/chat
+    label: 'DeepSeek V4.1 Flash (SpicyAPI)'
+    config: &spicyapi
+      apiBaseUrl: https://api.spicyapi.ai/v1
+      apiKeyEnvar: SPICY_API_KEY
+      headers:
+        OpenAI-Organization: ''
+      temperature: 0
+      max_tokens: 1024
+      showThinking: false
+      passthrough:
+        reasoning_effort: none
+  - id: openai:chat:alibaba/qwen-4-35b-a3b/chat
+    label: 'Qwen 4 35B A3B (SpicyAPI)'
+    config: *spicyapi
+
+defaultTest:
+  options:
+    provider:
+      embedding:
+        id: openai:embedding:openai/text-embedding-3-small/embedding
+        config:
+          apiBaseUrl: https://api.spicyapi.ai/v1
+          apiKeyEnvar: SPICY_API_KEY
+          headers:
+            OpenAI-Organization: ''
+
+tests:
+  - vars:
+      question: What is the chemical symbol for gold?
+    assert:
+      - type: regex
+        value: \bAu\b
+  - vars:
+      question: Why does ice float on liquid water?
+    assert:
+      - type: icontains-any
+        value: [less dense, lower density]
+      - type: similar
+        value: Ice floats because it is less dense than liquid water.
+        threshold: 0.6
