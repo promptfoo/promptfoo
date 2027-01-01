@@ -393,7 +393,7 @@ describe('model selection and pricing', () => {
   it.each([
     [
       { passthrough: { model: 'models/gemini-3.5-transcribe-live' } },
-      'Model "gemini-3.5-transcribe-live" requires the Gemini Live API. Use google:live:gemini-3.5-transcribe-live.',
+      'Model "gemini-3.5-transcribe-live" requires google:live:gemini-3.5-transcribe-live or vertex:live:gemini-3.5-transcribe-live.',
     ],
     [{ vertexai: true }, 'For file transcription on Vertex AI, use vertex:gemini-3.5-transcribe.'],
     [
@@ -402,7 +402,7 @@ describe('model selection and pricing', () => {
     ],
     [
       { passthrough: { model: 'models/gemini-transcribe-live-1' } },
-      'Model "gemini-transcribe-live-1" requires the Gemini Live API. Use google:live:gemini-transcribe-live-1.',
+      'Model "gemini-transcribe-live-1" requires google:live:gemini-transcribe-live-1 or vertex:live:gemini-transcribe-live-1.',
     ],
     [
       { passthrough: { tools: [{ type: 'google_search' }] } },

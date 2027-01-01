@@ -20,6 +20,7 @@ import {
   OPENAI_REALTIME_MODELS,
   resolveMaxToolIterations,
 } from './util';
+import { createOpenAiWebSocket } from './websocket';
 import type OpenAI from 'openai';
 
 import type { EnvOverrides } from '../../types/env';
@@ -63,7 +64,7 @@ export function sumRealtimeUsage(events: RealtimeUsage[], numRequests = events.l
 
 function createSocket(url: string, headers: Record<string, string>): WebSocket {
   logger.debug('Connecting to WebSocket', { url: sanitizeUrlForLogging(url) });
-  return new WebSocket(url, { headers, handshakeTimeout: 10000, perMessageDeflate: false });
+  return createOpenAiWebSocket(url, { headers, handshakeTimeout: 10000, perMessageDeflate: false });
 }
 
 function logRealtimeClose(code: number, reason: Buffer) {
@@ -127,6 +128,7 @@ export interface OpenAiRealtimeOptions extends OpenAiCompletionOptions {
         interrupt_response?: boolean;
       }
     | null;
+  speed?: number;
   voice?: OpenAI.Realtime.RealtimeAudioConfigOutput['voice'];
   max_response_output_tokens?: number | 'inf';
   parallel_tool_calls?: boolean;
@@ -322,6 +324,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       output: {
         format: this.getRealtimeAudioFormat(this.config.output_audio_format || 'pcm16'),
         voice: this.config.voice || 'alloy',
+        ...(this.config.speed !== undefined && { speed: this.config.speed }),
       },
     };
   }
@@ -553,7 +556,9 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
       }
     }
     return {
-      ...(omitBearer ? {} : { Authorization: `Bearer ${this.getApiKey()}` }),
+      ...(omitBearer || hasHeaderOverride(headers, 'Authorization')
+        ? {}
+        : { Authorization: `Bearer ${this.getApiKey()}` }),
       'User-Agent': 'promptfoo Realtime API Client',
       Origin: this.getWebSocketOrigin(),
       ...requestHeaders,
@@ -608,7 +613,7 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
     if (signal?.aborted) {
       throw getCallerAbortError(signal);
     }
-    if (!this.getApiKey()) {
+    if (!this.getApiKey() && !hasHeaderOverride(this.config.headers, 'Authorization')) {
       throw new Error(this.getMissingApiKeyErrorMessage());
     }
 
@@ -725,7 +730,9 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
         if (persistent) {
           ws.off('error', fail);
         }
-        if (!reuse) {
+        if (mode === 'direct' && signal?.aborted) {
+          ws.terminate();
+        } else if (!reuse) {
           ws.close();
         }
       };
@@ -1013,10 +1020,12 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
               ) {
                 messageId = message.item.id;
                 const { type: _type, model: _model, audio, ...common } = await sessionConfig;
+                // Playback speed is a session setting. response.create accepts only format and voice.
+                const { format, voice } = audio.output;
                 expectingResponse = true;
                 sendEvent({
                   type: 'response.create',
-                  response: { ...common, audio: { output: audio.output } },
+                  response: { ...common, audio: { output: { format, voice } } },
                 });
                 resetTimeout();
               }
