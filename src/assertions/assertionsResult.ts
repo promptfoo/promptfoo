@@ -142,6 +142,12 @@ interface FlattenedCopyOriginal {
 }
 
 const flattenedCopyOriginals = new WeakMap<GradingResult, FlattenedCopyOriginal>();
+// The live terminal occurrence an external promoted path was
+// recorded against, by owner: reaggregating the complete
+// holder list keeps that alias, while detaching the owner
+// beside an identical fresh entry does not, and content
+// alone cannot tell the two apart.
+const externalSelectionTerminals = new WeakMap<GradingResult, WeakRef<GradingResult>>();
 const entryCanonicalSurrogates = new WeakMap<GradingResult, GradingResult>();
 
 function entryCanonicalSurrogate(entry: GradingResult): GradingResult {
@@ -4499,6 +4505,18 @@ function refreshPromotedSelections(
           ...Array.from({ length: ownerSegments.length - common }, () => -1),
           ...outsideSegments.slice(common),
         ];
+        let terminal: GradingResult | undefined;
+        let terminalList: GradingResult[] | undefined = finalComponents;
+        for (const segment of outsideSegments) {
+          terminal = terminalList?.[segment];
+          terminalList =
+            terminal && Array.isArray(terminal.componentResults)
+              ? terminal.componentResults
+              : undefined;
+        }
+        if (terminal) {
+          externalSelectionTerminals.set(owner, new WeakRef(terminal));
+        }
       }
       const refreshedRecord = JSON.stringify([
         metadata.promotedComponentResult ?? null,
@@ -12606,7 +12624,9 @@ export class AssertionsResult {
         if (
           resolved &&
           terminal &&
-          (flattenedCopyOriginals.has(terminal) || isSavedCopyEntry(terminal, savedOriginals))
+          (flattenedCopyOriginals.has(terminal) ||
+            isSavedCopyEntry(terminal, savedOriginals) ||
+            externalSelectionTerminals.get(result)?.deref() === terminal)
         ) {
           return result;
         }
@@ -13278,26 +13298,36 @@ export class AssertionsResult {
       // before retaining the new list.
       {
         const rootCopyIndexes = new Set(copyEntryIndexes);
-        const walkStack: {
+        // Parent-linked frames, with path strings built only
+        // for an external promotion actually found: copying
+        // the ancestor chain (or its path) for every pending
+        // child made deep/wide results quadratic even with
+        // no promoted results at all.
+        interface WalkFrame {
           node: GradingResult;
-          path: string;
           parentList: GradingResult[];
           index: number;
-          ancestors: { node: GradingResult; path: string }[];
-        }[] = [];
+          parent?: WalkFrame;
+        }
+        const framePath = (frame: WalkFrame): string => {
+          const segments: number[] = [];
+          for (let current: WalkFrame | undefined = frame; current; current = current.parent) {
+            segments.push(current.index);
+          }
+          return segments.reverse().join('.');
+        };
+        const walkStack: WalkFrame[] = [];
         for (let index = flattenedComponentResults.length - 1; index >= 0; index--) {
           walkStack.push({
             node: flattenedComponentResults[index],
-            path: `${index}`,
             parentList: flattenedComponentResults,
             index,
-            ancestors: [],
           });
         }
         const seenWalk = new Set<GradingResult>();
         while (walkStack.length > 0) {
           const frame = walkStack.pop()!;
-          const { node, path, parentList, index, ancestors } = frame;
+          const { node, parentList, index } = frame;
           if (!node || typeof node !== 'object' || seenWalk.has(node)) {
             continue;
           }
@@ -13308,23 +13338,20 @@ export class AssertionsResult {
             Array.isArray(promotedPath) &&
             promotedPath[0] === -1
           ) {
-            let holderPath = path;
-            let holder: GradingResult | undefined = node;
+            let holderFrame: WalkFrame | undefined = frame;
             let segmentIndex = 0;
-            const climb = [...ancestors];
             while (segmentIndex < promotedPath.length && promotedPath[segmentIndex] === -1) {
-              const ancestor = climb.pop();
-              holder = ancestor?.node;
-              holderPath = ancestor?.path ?? '';
+              holderFrame = holderFrame?.parent;
               segmentIndex++;
             }
+            const holder = holderFrame?.node;
             let list: GradingResult[] | undefined =
               segmentIndex > 0 && holder === undefined
                 ? flattenedComponentResults
                 : holder && Array.isArray(holder.componentResults)
                   ? holder.componentResults
                   : undefined;
-            let listPath = holder === undefined ? '' : holderPath;
+            let listPath = holderFrame === undefined ? '' : framePath(holderFrame);
             let terminalIsRecordedCopy = false;
             let resolved = list !== undefined;
             for (; resolved && segmentIndex < promotedPath.length; segmentIndex++) {
@@ -13360,10 +13387,9 @@ export class AssertionsResult {
             for (let childIndex = node.componentResults.length - 1; childIndex >= 0; childIndex--) {
               walkStack.push({
                 node: node.componentResults[childIndex],
-                path: `${path}.${childIndex}`,
                 parentList: node.componentResults,
                 index: childIndex,
-                ancestors: [...ancestors, { node, path }],
+                parent: frame,
               });
             }
           }

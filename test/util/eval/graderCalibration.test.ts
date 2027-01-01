@@ -15839,5 +15839,56 @@ describe('calculateGraderCalibration', () => {
         expect(summary!.accuracy).toBeCloseTo(1 / 2);
       }
     });
+
+    it('5115864084 retains valid external selections during unscored reaggregation', async () => {
+      const leaf = classifier('cat');
+      const inner = await aggregate(
+        [leaf, classifier('cat')],
+        async (_scores, context) => context!.componentResults![0],
+      );
+      const outer = await aggregate([inner], async (_scores, context) => {
+        const received = context!.componentResults!;
+        const promoted = { ...received[0], componentResults: [] };
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [promoted, leaf, classifier('dog')],
+        };
+      });
+      const reaggregated = await aggregate(outer.componentResults!);
+      for (const candidate of [reaggregated, JSON.parse(JSON.stringify(reaggregated))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('5115864089 shares ancestor frames instead of copying them for every child', async () => {
+      const leaf: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'leaf',
+        assertion: { type: 'contains', value: 'x' },
+      };
+      let node: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'level',
+        componentResults: [leaf],
+      };
+      for (let level = 0; level < 1000; level++) {
+        node = {
+          pass: true,
+          score: 1,
+          reason: 'level',
+          componentResults: [node, ...Array.from({ length: 40 }, () => leaf)],
+        };
+      }
+      const started = performance.now();
+      const result = await aggregate([node]);
+      expect(result.componentResults).toHaveLength(42);
+      expect(performance.now() - started).toBeLessThan(600);
+    });
   });
 });
