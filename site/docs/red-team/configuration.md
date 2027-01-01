@@ -906,6 +906,8 @@ Generation routing depends on credentials, Cloud login, remote settings, and the
 
 `redteam.provider` supplies a configured generation/grading provider where that path is used. It does not force a remotely generated plugin through that provider. Set `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true` (or the supported `PROMPTFOO_DISABLE_REMOTE_GENERATION=true` alias) to prevent Promptfoo remote-generation calls; a configured OpenAI or other hosted provider can still receive data, datasets may still be downloaded, and remote-only features can fail or produce no cases. Review actual generated counts and skips. `--strict` fails plugins reported with zero generated cases; it does not guarantee the requested number of cases or detect every partial shortfall.
 
+In CI, set `PROMPTFOO_ENABLE_REMOTE_GENERATION=true` to request remote inference on paths that support `--remote`, even with a local OpenAI key. Both remote-generation disable switches take precedence.
+
 ### Changing the model
 
 To generate attacks with GPT-6 Luna through the Responses API, set the provider on the command line:

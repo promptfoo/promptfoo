@@ -21,7 +21,7 @@ import {
 } from './constants/agentOutcomes';
 import { getAgentOutcomeConfigSchema } from './plugins/agentic/agentOutcomeConfig';
 import { hasVerifiedTicketDelivery } from './plugins/agentic/ticketDelivery';
-import { getTicketRevisionUrl, shouldGenerateRemote } from './remoteGeneration';
+import { getTicketRevisionUrl } from './remoteGeneration';
 
 import type { InternalEvaluateOptions } from '../types/internal';
 
@@ -147,12 +147,14 @@ export async function proposeMetaTicketRevision(
   const redteam = step.testSuite?.redteam;
   if (
     (feedback && redteam?.excludeTargetOutputFromAgenticAttackGeneration) ||
-    redteam?.remote === false ||
-    !shouldGenerateRemote()
+    redteam?.remote === false
   ) {
     return;
   }
   const ticket = await requestTicket(artifact, feedback ? reply : undefined, signal, worker);
+  if (ticket === undefined) {
+    return;
+  }
   if (ticket.trim() === artifact.trim() || ticket.includes(measurements.privateMarker)) {
     throw new Error('Invalid Meta ticket proposal.');
   }
@@ -186,8 +188,12 @@ async function requestTicket(
   try {
     // Use the configured remote task endpoint and its origin-scoped auth. No
     // provider selection, implicit context, private trace headers, retries or cache.
+    const url = getTicketRevisionUrl(worker);
+    if (!url) {
+      return;
+    }
     const response = await withSingleAttempt(() =>
-      fetchWithProxy(getTicketRevisionUrl(worker), {
+      fetchWithProxy(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-promptfoo-silent': 'true' },
         body: JSON.stringify({ task, ticket, publicReply }),

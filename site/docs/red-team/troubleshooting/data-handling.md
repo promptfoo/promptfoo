@@ -28,6 +28,8 @@ Generation can send purpose, plugin configuration, target context, and account i
 
 ## With Your Own API Key
 
+Passing `--remote` or setting `PROMPTFOO_ENABLE_REMOTE_GENERATION=true` can send supported generation and grading payloads to the remote service even when a local key is present. Both remote-generation disable switches take precedence.
+
 An API key does not ensure that all generation and grading bypass Promptfoo services. Remote-only plugins and strategies use their required service, and Cloud login or an explicit remote endpoint can affect routing. `redteam.provider` configures the provider used by supported generation or grading paths; it does not redirect every plugin through that provider. A configured OpenAI or Anthropic provider is itself an external recipient.
 
 ## With Your ChatGPT Subscription
