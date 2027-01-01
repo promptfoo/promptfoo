@@ -23,7 +23,6 @@ providers:
       apiKeyEnvar: OBSCURIFY_API_KEY
       headers:
         OpenAI-Organization: ''
-      omitDefaults: true
       temperature: 0
       max_tokens: 2048
       showThinking: false
@@ -36,8 +35,7 @@ providers:
 ## Configuration
 
 - Copy the model ID from `GET https://obscurify.ai/v1/models` after `openai:chat:`. Check the [model list](https://obscurify.ai/models) for current prices and plan requirements.
-- `omitDefaults: true` omits Promptfoo's default output limit and temperature. Explicit settings and `OPENAI_MAX_TOKENS` / `OPENAI_TEMPERATURE` still apply.
 - Use `max_tokens` to cap output, including reasoning tokens. Increase it if reasoning uses up the budget before an answer appears.
 - Put `reasoning_effort` under `passthrough` to send it regardless of model-name detection. Check which effort levels the selected model supports.
 - `showThinking: false` keeps Promptfoo from prepending separate reasoning fields to the answer used by assertions.
-- Tool calling works through the same endpoint on models that support tools; pass `tools` in the provider config as with the OpenAI provider.
+- For models that support tool calling, set [`tools`](/docs/providers/openai/) in the provider config.
