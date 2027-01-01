@@ -1,4 +1,9 @@
-import { filterTraceSpans, traceVerdict, validateTraceCount, validateTraceLimit } from './traceUtils';
+import {
+  filterTraceSpans,
+  traceVerdict,
+  validateTraceCount,
+  validateTraceLimit,
+} from './traceUtils';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 import type { TraceSpan } from '../types/tracing';
