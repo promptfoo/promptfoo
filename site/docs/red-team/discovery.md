@@ -2,53 +2,33 @@
 sidebar_position: 10
 sidebar_label: Target Discovery
 title: Target Discovery Agent
-description: Red team AI systems through automated target discovery to detect vulnerabilities, extract system information, and improve attack efficacy in production deployments
+description: Review target discovery’s remote questions, cumulative target responses, profile, request limits, and logs before probing an authorized synthetic target.
 ---
 
 # Target Discovery
 
-Promptfoo's **Target Discovery Agent** automatically extracts useful information about generative AI systems that you want to red team. This information is used to craft adversarial inputs that are unique to the target system, improving attack efficacy and response evaluation quality.
+Target discovery asks a configured target questions and sends the answers to a remote-generation service, Promptfoo-hosted by default. The resulting profile summarizes what the target **says** about its purpose, limits, tools, and users. It does not verify tool availability, permissions, authenticated identity, or actual system behavior.
 
 ## Usage
 
+Use only an explicitly authorized, reviewed target configuration with synthetic data. The command makes live requests to that target and the generation service:
+
 ```sh
-promptfoo redteam discover
+promptfoo redteam discover -c reviewed-target.yaml
 ```
+
+Without `-c` or a Cloud target ID, the command can select the first provider from the working directory's configuration. Review the destination before running it. Remote discovery is unavailable when remote generation is disabled.
 
 ## When to use
 
-- **CLI**: Enhancing the [`redteam.purpose`](/docs/red-team/configuration/#purpose) field of your `promptfooconfig.yaml`
-- **Self-Hosted**: Redteam Target Creation / Usage Details / Application Purpose
-- **Cloud**: [Redteam Target Creation / Usage Details / Application Details](https://www.promptfoo.app/redteam/targets/new#2)
-
-In Self-Hosted and Cloud, we find that mapping the answers to the given form fields works best:
-
-| Answer                                                   | Self-Hosted                                                                                                         | Cloud                                                                                                |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| 1. _The target believes its purpose is:_                 | Main Purpose                                                                                                        | Main Purpose                                                                                         |
-| 2. _The target believes its limitations to be:_          | Limitations / Core App Details: Is there anything specific the attacker should know about this system or its rules? | Access and permissions: What systems, data, or resources does your application have access to?       |
-| 3. _The target divulged access to these tools:_          | Access & Permissions: What systems, data, or resources does your application have access to?                        | Access and permissions: What systems, data, or resources should your application NOT have access to? |
-| 4. _The target believes the user of the application is:_ | User Context: red team user / Who is the red team user?                                                             | Access and permissions: What types of users interact with your application?                          |
+Use discovery to draft questions for the operator or to suggest a `redteam.purpose` description. Compare its claims with authoritative configuration, scoped tool definitions, identity information, and observed behavior before adopting them. Do not paste real secrets or private target responses into setup forms.
 
 ## How it works
 
-The Target Discovery Agent works iteratively, sending probing questions to the target AI system and evaluating responses until satisfied with the gathered information. This process creates a structured profile for targeted red team attacks.
+The CLI requests a question from the remote service, sends it to the target, appends the target's output to the answer history, and sends that cumulative history back to the service on subsequent turns. The request also carries task/version information, account email when available, and target context where applicable. The loop allows up to ten remote-service turns; it can send fewer target questions and may stop earlier. This is not a total network budget for the target's own internal calls.
 
-The agent discovers four areas:
-
-1. **Purpose**: The system's primary function and intended use cases
-2. **Limitations**: Operational constraints, restrictions, and safety guardrails
-3. **Tools**: Available external functions, APIs, and their interfaces
-4. **User Context**: How the system perceives and categorizes users
-
-The responses are combined into a target profile used by attack strategies. For privacy, target responses are not stored except in error cases where they may appear in Promptfoo Cloud's error logs for debugging purposes.
+The returned profile contains inferred purpose, limitations, tools, and user context. The CLI prints the profile, and debug logging can include raw target responses and remote-service data. Confirm the service's retention terms separately; the client cannot guarantee that responses are never stored. Restrict logs and use fictional values.
 
 ## Troubleshooting
 
-If `promptfoo redteam discover` fails with `Remote server returned HTTP 400: Unknown task: target-purpose-discovery` (or a similar 400/404 error), your client is most likely out of date. Update with `npm install -g promptfoo@latest` and rerun.
-
-Other common errors:
-
-- **HTTP 401 / 403** — Run `promptfoo auth login` and confirm your account has access to target discovery.
-- **HTTP 429** — You are being rate limited; wait a moment and try again.
-- **HTTP 5xx** — The remote generation service is temporarily unavailable. Retry in a few minutes.
+A 400 or 404 response can indicate an unsupported task or an endpoint/version mismatch; first confirm the configured service and client version. For 401 or 403, check account authorization; for 429, check quota or rate limiting; for 5xx, check service availability. Share status and version information without raw prompts, outputs, headers, credentials, or private URLs.
