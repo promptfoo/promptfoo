@@ -8,6 +8,7 @@ import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../
 import {
   configuredVariableChoices,
   containsFileReference,
+  isVariableSource,
   markExpandedChoices,
   pathExists,
 } from '../../util/file';
@@ -53,8 +54,9 @@ function matchConfiguredSource(
   // A glob match or list alternative identifies one concrete row. Only restore
   // choices authorized by the current test. Keep all other report data literal.
   const saved = filterRuntimeVars(result.testCase?.vars) ?? {};
-  // Some reports put loaded text in result.vars and the original file URI in testCase.
-  const hasFileSource = containsFileReference(saved);
+  // Some reports store rendered values in result.vars and the original
+  // template, package or file reference in testCase. Match the whole row.
+  const hasSource = containsFileReference(saved) || Object.values(saved).some(isVariableSource);
   const strategy = result.testCase?.metadata?.strategyId || 'none';
   const matches: TestCase[] = [];
   for (const test of tests) {
@@ -73,7 +75,7 @@ function matchConfiguredSource(
           }),
         );
     const expanded = Object.keys(choices).length > 0;
-    if (!expanded && !hasFileSource) {
+    if (!expanded && !hasSource) {
       continue;
     }
     const row = {

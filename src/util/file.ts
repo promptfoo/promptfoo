@@ -27,6 +27,13 @@ import type { NunjucksFilterMap, OutputFile, TestCase, VarValue } from '../types
 
 export { localFilePath };
 
+export function isVariableSource(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    (value.startsWith('file://') || value.startsWith('package:') || /\{[{%#]/.test(value))
+  );
+}
+
 export function nestedFilePath(reference: string): string | undefined {
   const { filePath } = parseFileUrl(reference);
   const extension = path.extname(filePath).toLowerCase();
