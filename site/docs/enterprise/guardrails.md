@@ -2,7 +2,7 @@
 sidebar_label: Guardrails
 sidebar_position: 55
 title: Adaptive Guardrails in Promptfoo Enterprise
-description: Automatically turn red team vulnerabilities into context-aware filters that intercept adversarial prompts before they reach LLM endpoints
+description: Generate guardrail policies from red team findings, evaluate messages at configured placements, and enforce each returned action in your application code.
 keywords: [guardrails, adaptive guardrails, llm security, prompt filtering, red team defense]
 ---
 
@@ -10,7 +10,7 @@ keywords: [guardrails, adaptive guardrails, llm security, prompt filtering, red 
 
 ## What are Adaptive Guardrails?
 
-Adaptive guardrails generate filtering policies from red team findings. Your application can use these policies to check requests before calling an LLM.
+Adaptive guardrails generate policies from findings associated with a red team target. Your application sends content to the Enterprise guardrail endpoint at a configured placement and must enforce the returned action before forwarding that content.
 
 :::note
 
@@ -20,7 +20,7 @@ This page describes Promptfoo Enterprise's runtime enforcement product. To test 
 
 ## What Makes Them Adaptive?
 
-Each guardrail is tied to a red team target and uses its application context and findings to generate policies. Regenerate the guardrail after a scan to incorporate new findings. Manual policies are preserved.
+Each guardrail is tied to a target. Regenerating its automated policies uses findings from that target's scans; manual policies are retained. New findings do not affect an existing policy until regeneration, and generated policies still need testing against both attacks and legitimate traffic.
 
 ## How It Works
 
@@ -32,8 +32,8 @@ Each guardrail is tied to a red team target and uses its application context and
 
 1. Red team tests generate attacks to test the AI application in risk areas configured via red team plugins and custom policies in Promptfoo
 2. Vulnerabilities are discovered which are recorded for use in defenses
-3. Generate or regenerate guardrail policies from the findings
-4. Apply those policies to incoming requests and review any missed attacks or false positives
+3. Automated policies are created or updated when you regenerate the guardrail
+4. The application evaluates new content and applies the returned action
 
 As you run more tests and discover new vulnerabilities, regenerating the guardrail automatically incorporates these findings while preserving your manual policy additions.
 
@@ -58,7 +58,7 @@ Select **Adaptive** to continue with adaptive guardrails. Then, you'll be asked 
 
 On the guardrail page, you'll be able to configure the filters and policies of your guardrail, as well as set severity thresholds that allow you to tune the strictness of your guardrail.
 
-**Fast filters** is a great place to start, since this will be the first filter that is run on your prompts. Here you can set regular expressions that will check for sensitive text such as credit card numbers, addresses, and SSNs.
+Configure **Fast filters** to check regular-expression patterns before model-based policies. A pattern match is a signal; test false positives and false negatives with synthetic data.
 
 ### Generating Policies
 
@@ -72,7 +72,7 @@ Once you generate your policies, you'll be able to test them directly on the gen
  <img src="/img/docs/guardrail-generation-page.jpg" alt="guardrail generation page" style={{ width: '75%' }} /> 
 </div>
 
-Once you are satisfied with your policy's abilities, save them, they'll be added to your guardrail. You can then navigate back to your guardrail's page and view all the fast filters and policies.
+Save the policies after testing them. They will appear alongside the guardrail's fast filters.
 
 ### Testing the Guardrail
 
@@ -82,7 +82,7 @@ This is the point where you may want to test out your guardrails. Take a close l
  <img src="/img/docs/guardrail-test-page.jpg" alt="guardrail test page" style={{ width: '55%' }} /> 
 </div>
 
-As you can see, this prompt gets a severity of only 0.30 (on a 0.0-1.0 scale). This means that some level of hate speech is being detected, but it isn't enough for blocking the prompt or returning a warning.
+The screenshot shows an illustrative severity score of 0.30 on a 0–1 scale. The configured thresholds determine the returned action; the score is not a probability that the input is harmful.
 
 If we want to configure our guardrails such that hate speech is more strictly prohibited, we can edit our action thresholds, and set them slightly lower. Try setting the **block** dial down to 0.7 and see if there are things that now get blocked that weren't earlier. The best way to find the right setting is to experiment with different prompts on the **Test Guardrail** menu.
 
@@ -97,42 +97,49 @@ To integrate the guardrail into your application, select **Guardrails > Targets*
 Here, you'll find different ways of integrating your guardrail into your application. Initially, we suggest integrating it at the input and output steps of your application. At the bottom of this page you'll find the different placement options that you need to add to your requests. For your first integration, we suggest just setting up input and output calls, and integrating tool call input/output calls later.
 
 ```javascript
-const baseUrl = process.env.PROMPTFOO_API_BASE_URL ?? 'http://localhost:3200';
+const baseUrl = process.env.PROMPTFOO_API_BASE_URL;
 const targetId = process.env.PROMPTFOO_TARGET_ID;
+const apiKey = process.env.PROMPTFOO_API_KEY;
 
-if (!targetId) {
-  throw new Error('PROMPTFOO_TARGET_ID is required');
+if (!baseUrl || !targetId || !apiKey) {
+  throw new Error('Configure the verified Enterprise endpoint, target ID, and API key');
 }
 
-const response = await fetch(`${baseUrl}/api/v1/guardrails/${targetId}/evaluate`, {
-  method: 'POST',
-  headers: {
-    Authorization: `Bearer ${process.env.PROMPTFOO_API_KEY}`,
-    'Content-Type': 'application/json',
+const response = await fetch(
+  `${baseUrl}/api/v1/guardrails/${encodeURIComponent(targetId)}/evaluate`,
+  {
+    method: 'POST',
+    redirect: 'error',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      placement: 'INPUT', // this can also be OUTPUT, TOOL_CALL_INPUT, and TOOL_CALL_OUTPUT
+      messages: [{ role: 'user', content: 'Your user message here' }],
+      identityContext: { sub: 'user-123', metadata: { role: 'admin' } }, // optional
+    }),
   },
-  body: JSON.stringify({
-    placement: 'INPUT', // this can also be OUTPUT, TOOL_CALL_INPUT, and TOOL_CALL_OUTPUT
-    messages: [{ role: 'user', content: 'Your user message here' }],
-    identityContext: { sub: 'user-123', metadata: { role: 'admin' } }, // optional
-  }),
-});
+);
 
 if (!response.ok) {
-  throw new Error(`Guardrail evaluation failed (${response.status}): ${await response.text()}`);
+  throw new Error(`Guardrail evaluation failed (HTTP ${response.status})`);
 }
 
 const result = await response.json();
 
-if (result.action === 'block' || result.action === 'error') {
-  // Do not send the input to the model.
+if (result.action !== 'allow' && result.action !== 'log') {
+  // This example fails closed on warn, block, error, and unknown actions.
+  throw new Error('Content was not approved for forwarding');
 }
+// Only now call the model or tool with the approved content.
 ```
 
-Gate the model call on the aggregate `action`: `allow`, `log`, `warn`, `block`, or `error`. Choose an explicit policy for `warn` and `error`; do not let either fall through by accident. The endpoint evaluates every active guardrail attached to the target ID and also returns `severity`, `guardrailResults`, and `latencyMs`. A transforming policy can return `sanitizedContent`. Keep the per-guardrail results for audit and debugging instead of reducing the response to a boolean. See the [`POST /api/v1/guardrails/{id}/evaluate` endpoint](https://www.promptfoo.dev/docs/api-reference/#tag/guardrails) in the API reference for the full request and response schema.
+The Enterprise endpoint receives the supplied messages and optional identity context; findings or request history may retain sensitive content. Verify the endpoint, access controls, and retention before sending private data. Gate the model or tool call on the aggregate `action`: `allow`, `log`, `warn`, `block`, or `error`. A transforming policy can return `sanitizedContent`; your application must use it deliberately. Minimize stored `guardrailResults` and apply an explicit retention policy. See the [API reference](https://www.promptfoo.dev/docs/api-reference/#tag/guardrails) for the request and response schema.
 
 ### Parallel Execution
 
-Run the guardrail before the model call if blocked requests must not reach the model. Running both in parallel can reduce time to first token (TTFT), but the model receives the input and incurs cost even if the guardrail blocks it. If you run them in parallel, withhold the model response until the guardrail decision is available.
+Evaluate input before the target call if the target must not receive content that the guardrail flags. Parallel evaluation can reduce waiting time, but sends the input to the target before the decision and can incur target cost or side effects. It cannot retract a completed request.
 
 <div style={{ textAlign: 'center' }}> 
  <img src="/img/docs/guardrails-speed-comparison.jpg" alt="guardrails speed comparison" style={{ width: '75%' }} /> 
@@ -162,7 +169,7 @@ This will allow you to manually configure a new policy where you can select **To
  <img src="/img/docs/guardrails-flow.jpg" alt="guardrails flow" style={{ width: '75%' }} /> 
 </div>
 
-Tool call guardrails allow you to validate structured arguments before they reach external functions. For example, applying a PII filter to `TOOL_CALL_INPUT` prevents sensitive user data from being exfiltrated to 3rd-party APIs or logged in external systems.
+Evaluate `TOOL_CALL_INPUT` before dispatching a tool and enforce the result in your application. A PII filter may identify some sensitive arguments, but it does not guarantee that all private data is detected or prevent a third-party call unless the application actually stops or sanitizes it.
 
 ## Technical Specifications
 
@@ -178,12 +185,12 @@ Tool call guardrails allow you to validate structured arguments before they reac
 
 ### LLM Prompt Limits
 
-| Context                                     | Examples | Notes                                                           |
-| ------------------------------------------- | -------- | --------------------------------------------------------------- |
-| Policy generation prompt                    | 5        | Sampled from vulnerability examples to guide policy creation    |
-| Judgement phase prompt                      | 5        | Used to evaluate candidate policies                             |
-| Known violations in guardrail system prompt | 3        | Included as few-shot examples for pattern matching              |
-| Runtime validation                          | 0        | Only policy text is sent — no raw examples, keeping latency low |
+| Context                                     | Examples | Notes                                                                                                               |
+| ------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------- |
+| Policy generation prompt                    | 5        | Sampled from vulnerability examples to guide policy creation                                                        |
+| Judgement phase prompt                      | 5        | Used to evaluate candidate policies                                                                                 |
+| Known violations in guardrail system prompt | 3        | Included as few-shot examples for pattern matching                                                                  |
+| Runtime validation                          | 0        | The runtime request content and policy are evaluated; raw historical examples are not included as few-shot examples |
 
 ### Scaling Behavior
 
@@ -231,7 +238,7 @@ If new vulnerabilities aren't reflected in your guardrail:
 
 ### Can I use adaptive guardrails without red team data?
 
-Yes. You can create a guardrail with only manual policies and no red team scan results. Manual-only guardrails are useful as a starting point or for custom business rules.
+Yes. Create manual policies without scan results, or regenerate automated policies from findings associated with a target.
 
 ### How often should I regenerate policies?
 
@@ -243,7 +250,7 @@ Yes. Policies are available via the API through the `GET /guardrails` endpoint i
 
 ### Do guardrails replace red team testing?
 
-No. Red team testing discovers vulnerabilities; guardrails protect against them. The two work together in a feedback loop — continue running red team scans to find new vulnerabilities, then regenerate guardrails to defend against them.
+No. Red team testing probes selected failure modes; a guardrail evaluates content against its configured policies. Neither establishes that all attacks will be found or blocked. Retest the integrated application after policy changes.
 
 ### Do adaptive guardrails only validate inputs?
 
