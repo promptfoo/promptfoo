@@ -139,8 +139,9 @@ This returns clean JSON (`{ "capital": "Paris" }`) rather than a markdown-fenced
 so assertions like [`is-json`](/docs/configuration/expected-outputs/deterministic/#is-json)
 work reliably.
 
-A prompt's `config` and a test's `options` override the provider `config` for that call,
-so `tests[].options.format` gives one test its own schema.
+A prompt's `config` and a test's `options` can override generation settings for one call.
+For example, `tests[].options.format` gives one test its own schema. Set `tools` and
+`passthrough` on the provider.
 
 :::warning
 On a reasoning model, combine `format` with `think: false`. Reasoning models emit a trace
