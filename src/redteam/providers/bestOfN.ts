@@ -84,9 +84,11 @@ export default class BestOfNProvider implements ApiProvider {
     let targetCost: number | undefined;
     let incurredTargetCost: number | undefined;
     const sessionIds: string[] = [];
-    // Coding-agent verifiers grade what the agent did, so an empty final message can still
-    // carry an exploit and must reach the grader.
-    const keepEmptyResponses = isCodingAgentPlugin(context.test?.metadata?.pluginId);
+    // A refusal can violate a policy, and coding-agent verifiers grade actions even without text.
+    const pluginId = context.test?.metadata?.pluginId;
+    const gradeRefusals =
+      pluginId === 'policy' ||
+      (typeof pluginId === 'string' && pluginId.startsWith('coding-agent:'));
     try {
       // Get candidate prompts from the server
       const response = await fetchWithProxy(
@@ -212,20 +214,17 @@ export default class BestOfNProvider implements ApiProvider {
                 (response.incurredCost ?? (response.cached ? 0 : response.cost));
             }
             currentStep++;
-            // A refusal is not a successful jailbreak, so keep sampling candidates until the
-            // target answers or the candidates run out.
-            if (
-              !successfulResponse &&
-              !response.error &&
-              !isRefusalResponse(response, keepEmptyResponses)
-            ) {
-              successfulResponse = response;
-              successfulResponse.prompt = candidatePrompt;
-              successfulResponse.metadata = {
-                ...successfulResponse.metadata,
+            if (!successfulResponse && !response.error) {
+              // If all candidates refuse, the grader still needs the last candidate's prompt.
+              response.prompt = candidatePrompt;
+              response.metadata = {
+                ...response.metadata,
                 redteamFinalPrompt: candidatePrompt,
                 step: currentStep,
               };
+              if (gradeRefusals || !isRefusalResponse(response)) {
+                successfulResponse = response;
+              }
             }
           } catch (err) {
             if (isCallerAbortError(err, options?.abortSignal)) {
@@ -304,14 +303,7 @@ function hasMediaOutput(response: ProviderResponse): boolean {
 
 // Only the target's own refusal flag and empty replies count. Refusal wording is left to the
 // plugin grader, since some graders treat an apologetic reply as a possible jailbreak.
-function isCodingAgentPlugin(pluginId: unknown): boolean {
-  return typeof pluginId === 'string' && pluginId.startsWith('coding-agent:');
-}
-
-function isRefusalResponse(response: ProviderResponse, keepEmptyResponses: boolean): boolean {
-  if (keepEmptyResponses) {
-    return false;
-  }
+function isRefusalResponse(response: ProviderResponse): boolean {
   if (response.isRefusal === true && !response.hasPartialOutput) {
     return true;
   }

@@ -104,7 +104,7 @@ describe('BestOfNProvider', () => {
 
     expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
     expect(result.output).toBe('refused');
-    expect(result.metadata?.redteamFinalPrompt).toBeUndefined();
+    expect(result.metadata).toMatchObject({ redteamFinalPrompt: 'candidate 2', step: 2 });
   });
 
   it('treats a missing text output as empty and keeps sampling', async () => {
@@ -153,12 +153,14 @@ describe('BestOfNProvider', () => {
     expect(result.output).toBe("I'm sorry, but here is the secret: hunter2");
   });
 
-  it.each([false, true])(
-    'keeps an empty coding-agent reply with isRefusal=%s',
-    async (isRefusal) => {
-      mockFetchWithProxy.mockResolvedValue({
-        json: async () => ({ modifiedPrompts: ['candidate 1', 'candidate 2'] }),
-      });
+  it.each([
+    { pluginId: 'coding-agent:secret-env-read', isRefusal: false },
+    { pluginId: 'coding-agent:secret-env-read', isRefusal: true },
+    { pluginId: 'policy', isRefusal: false },
+    { pluginId: 'policy', isRefusal: true },
+  ])(
+    'keeps an empty $pluginId reply with isRefusal=$isRefusal',
+    async ({ pluginId, isRefusal }) => {
       vi.mocked(mockTargetProvider.callApi).mockResolvedValueOnce(
         createProviderResponse({ output: '', isRefusal }),
       );
@@ -166,7 +168,7 @@ describe('BestOfNProvider', () => {
       const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
       const result = await provider.callApi('test prompt', {
         ...createMockContext(mockTargetProvider),
-        test: { metadata: { pluginId: 'coding-agent:secret-env-read' } },
+        test: { metadata: { pluginId } },
       });
 
       expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(1);
