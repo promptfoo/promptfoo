@@ -276,6 +276,10 @@ async function readLocalStandaloneTestsFile(
     return csvRowsToTestCases(rows);
   }
 
+  if (!varsPath || isRemoteTestsReference(varsPath)) {
+    return [];
+  }
+
   // Returning no tests here would let the eval fall back to one empty test and pass.
   const stats = fs.statSync(resolvedVarsPath, { throwIfNoEntry: false });
   if (!stats) {

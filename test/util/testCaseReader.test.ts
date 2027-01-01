@@ -478,6 +478,11 @@ describe('structured test files', () => {
     }
   });
 
+  it('only checks local paths for directories', async () => {
+    await expect(readTests('', base)).resolves.toEqual([]);
+    await expect(readTests('https://example.test/suite', base)).resolves.toEqual([]);
+  });
+
   it('rejects primitive rows from a test file', async () => {
     write('invalid.yaml', '- 123');
     await expect(readTests('invalid.yaml', base)).rejects.toThrow('Test case must contain');
