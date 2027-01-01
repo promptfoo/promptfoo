@@ -126,7 +126,8 @@ export function getFallbackToolName(
     const isNameKey = observation
       ? key !== 'code.function.name' &&
         !/result|output|definition/i.test(key) &&
-        /(^|[._-])(tool|(?:tool|function)(?:[._-]?call)?[._-]?name)$/i.test(key)
+        (/(^|[._-])(tool|(?:tool|function)(?:[._-]?call)?[._-]?name)$/i.test(key) ||
+          /(?:Tool|Function)Name$/.test(key))
       : /tool.?name|function.?name/i.test(key) ||
         (/(^|[._])tool($|[._])/i.test(key) && !/result|output|definition/i.test(key));
     if (!isNameKey || typeof value !== 'string') {

@@ -36,7 +36,7 @@ it('preserves explicit tool names and arguments ahead of Langfuse fallbacks', ()
   expect(step(span)).toMatchObject({ type: 'tool', name: 'lookup', args: { id: 4 } });
 });
 
-it.each(['app.tool', 'toolName'])(
+it.each(['app.tool', 'toolName', 'vendorToolName'])(
   'prefers a custom %s attribute over the Langfuse span name',
   (key) => {
     const span = observation('tool', { [key]: 'lookup_customer' }, 'invoke');
