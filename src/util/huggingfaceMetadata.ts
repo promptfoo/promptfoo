@@ -20,66 +20,91 @@ export interface HuggingFaceMetadata {
   modelId: string;
 }
 
-/**
- * Check if a path is a HuggingFace model reference
- * @param path - Model path to check
- * @returns true if path refers to a HuggingFace model
- */
+const modelPrefix = /^(?:hf:\/\/|https:\/\/(?:huggingface|hf)\.co\/)/;
+
 export function isHuggingFaceModel(path: string): boolean {
-  return (
-    path.startsWith('hf://') ||
-    path.startsWith('https://huggingface.co/') ||
-    path.startsWith('https://hf.co/')
-  );
+  return modelPrefix.test(path);
 }
 
-/**
- * Parse HuggingFace model path into owner and repo
- * @param path - HuggingFace model path (hf://owner/repo or https://huggingface.co/owner/repo)
- * @returns Object with owner and repo, or null if not a valid HuggingFace path
- */
-export function parseHuggingFaceModel(path: string): { owner: string; repo: string } | null {
-  // Handle hf:// protocol
-  if (path.startsWith('hf://')) {
-    const parts = path.slice(5).split('/');
-    if (parts.length >= 2) {
-      return { owner: parts[0], repo: parts[1] };
-    }
+/** Like ModelAudit, accept both a bare repository and an owner/repository pair. */
+export function parseHuggingFaceModel(
+  path: string,
+): { owner: string; repo: string; revision?: string } | null {
+  const prefix = modelPrefix.exec(path)?.[0];
+  if (!prefix || /\p{Cc}/u.test(path)) {
+    return null;
   }
-
-  // Handle https://huggingface.co/ URLs
-  if (path.startsWith('https://huggingface.co/')) {
-    const parts = path.slice(23).split('/');
-    if (parts.length >= 2) {
-      return { owner: parts[0], repo: parts[1] };
+  try {
+    // Read the raw path before URL normalization can remove a dot segment.
+    const parts = path.slice(prefix.length).split(/[?#]/, 1)[0].split('/');
+    if (parts.length <= 3 && parts.at(-1) === '') {
+      parts.pop();
     }
-  }
-
-  // Handle https://hf.co/ URLs (short form)
-  if (path.startsWith('https://hf.co/')) {
-    const parts = path.slice(14).split('/');
-    if (parts.length >= 2) {
-      return { owner: parts[0], repo: parts[1] };
+    const bare = parts.length === 1 || (parts.length >= 4 && parts[1] === 'resolve');
+    const repository = parts.splice(0, bare ? 1 : 2).map(decodeURIComponent);
+    if (!repository.length || repository.some((id) => !/^\w[\w.-]*$/.test(id))) {
+      return null;
     }
-  }
+    const [owner, repo] = bare ? ['', repository[0]] : repository;
 
-  return null;
+    let revision: string | undefined;
+    if (parts.length) {
+      // ModelAudit requires a filename and rejects ambiguous /resolve/resolve/ paths.
+      if (
+        prefix === 'hf://' ||
+        parts[0] !== 'resolve' ||
+        parts.length < 3 ||
+        parts.includes('') ||
+        (bare && parts[1] === 'resolve' && parts.length > 3)
+      ) {
+        return null;
+      }
+      revision = decodeURIComponent(parts[1]);
+    } else {
+      // ModelAudit decodes only revision values and treats a literal plus as a plus.
+      for (const pair of new URL(path).search.slice(1).split('&')) {
+        const [key, ...value] = pair.split('=');
+        if (decodeURIComponent(key) !== 'revision') {
+          continue;
+        }
+        const next = decodeURIComponent(value.join('='));
+        if (revision !== undefined && revision !== next) {
+          return null;
+        }
+        revision = next;
+      }
+    }
+    if (
+      revision !== undefined &&
+      (/[\\\p{Cc}]/u.test(revision) ||
+        revision.split('/').some((part) => !part || part === '.' || part === '..'))
+    ) {
+      return null;
+    }
+    return { owner, repo, ...(revision === undefined ? {} : { revision }) };
+  } catch {
+    return null;
+  }
 }
 
 /**
  * Fetch metadata from HuggingFace Hub API
  * @param modelId - Model ID in format "owner/repo" (e.g., "meta-llama/Llama-2-7b-hf")
+ * @param revision - Optional branch, tag, or commit to look up
  * @returns HuggingFace metadata including Git SHA and last modified time
  * @throws Error if API request fails or model not found
  */
-export async function fetchHuggingFaceMetadata(modelId: string): Promise<HuggingFaceMetadata> {
+export async function fetchHuggingFaceMetadata(
+  modelId: string,
+  revision?: string,
+): Promise<HuggingFaceMetadata> {
   const url = `https://huggingface.co/api/models/${modelId}`;
 
   try {
     logger.debug(`Fetching HuggingFace metadata for ${modelId}`);
 
     const response = await fetchWithCache<any>(
-      url,
+      revision === undefined ? url : `${url}/revision/${encodeURIComponent(revision)}`,
       {
         method: 'GET',
         headers: {
@@ -137,10 +162,10 @@ export async function getHuggingFaceMetadata(
 
   const parsed = parseHuggingFaceModel(modelPath);
   if (!parsed) {
-    logger.warn(`Failed to parse HuggingFace model path: ${modelPath}`);
+    logger.warn('Failed to parse HuggingFace model path');
     return null;
   }
 
-  const modelId = `${parsed.owner}/${parsed.repo}`;
-  return await fetchHuggingFaceMetadata(modelId);
+  const modelId = parsed.owner ? `${parsed.owner}/${parsed.repo}` : parsed.repo;
+  return await fetchHuggingFaceMetadata(modelId, parsed.revision);
 }
