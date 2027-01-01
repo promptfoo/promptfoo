@@ -61,6 +61,24 @@ describe('METEOR matching', () => {
     expect((await score('  cat  ', 'cat')).score).toBe(0.5);
   });
 
+  it.each(['', ' \t\n ', '\u00a0'])('scores blank output %j before inversion', async (output) => {
+    expect(await score(output, 'cat')).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: 'METEOR score 0.0000 did not meet threshold 0.5',
+    });
+    expect(await score(output, 'cat', { inverse: true })).toMatchObject({ pass: true, score: 1 });
+  });
+
+  it('applies a zero threshold to empty output and still rejects missing references', async () => {
+    expect(await score('', 'cat', { threshold: 0 })).toMatchObject({ pass: true, score: 0 });
+    expect(await score('', 'cat', { inverse: true, threshold: 0 })).toMatchObject({
+      pass: false,
+      score: 1,
+    });
+    await expect(score('', [])).rejects.toThrow('Invalid inputs');
+  });
+
   it('trims trailing periods but preserves long runs inside words', async () => {
     const word = `a${'.'.repeat(100_000)}b`;
     expect((await score(`${word}...`, word)).pass).toBe(true);

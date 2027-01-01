@@ -1526,7 +1526,7 @@ METEOR evaluates text by:
    - Unigram recall (coverage of reference words)
    - Word order/fragmentation (how well the word order matches)
 
-Leading, trailing, and repeated whitespace is ignored during tokenization. Empty or whitespace-only output receives a METEOR score of 0.
+Empty or whitespace-only output scores 0. At the default threshold, `meteor` fails and `not-meteor` passes with a score of 1.
 
 #### Basic Usage
 
