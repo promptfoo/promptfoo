@@ -395,16 +395,14 @@ export function getFirstTrajectoryCountBoundsError(
       if (error) {
         return error;
       }
-    } else if (
-      [
-        'trajectory:tool-used',
-        'not-trajectory:tool-used',
-        'trajectory:step-count',
-        'not-trajectory:step-count',
-      ].includes(assertion.type) &&
-      isRecord(assertion.value)
-    ) {
-      const error = getTrajectoryCountBoundsError(assertion.value);
+    } else {
+      const type = assertion.type.replace(/^not-/, '');
+      const error =
+        type === 'trajectory:step-count'
+          ? getTrajectoryStepCountValueError(assertion.value)
+          : type === 'trajectory:tool-used' && isRecord(assertion.value)
+            ? getTrajectoryCountBoundsError(assertion.value)
+            : undefined;
       if (error) {
         return error;
       }

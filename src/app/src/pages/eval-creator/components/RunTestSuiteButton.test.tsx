@@ -423,6 +423,17 @@ it('blocks inherited reversed trajectory bounds before submitting', async () => 
   expect(getCallApiMock()).not.toHaveBeenCalled();
   expect(screen.getByRole('alert')).toHaveTextContent(/cannot exceed/);
 });
+
+it('blocks a negated step count without either bound', async () => {
+  useStore.getState().updateConfig({
+    tests: [{ assert: [{ type: 'not-trajectory:step-count', value: { type: 'tool' } }] }],
+  });
+  render(<RunTestSuiteButton />);
+  await clickRun();
+  expect(getCallApiMock()).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert')).toHaveTextContent(/minimum or maximum/);
+});
+
 it('allows disabling an invalid default trajectory check', async () => {
   await submit({
     defaultTest: { assert: [{ type: 'trajectory:step-count', value: { min: -1 } }] },
