@@ -9,7 +9,7 @@ export interface HeliconeGatewayOptions extends OpenAiCompletionOptions {
   baseUrl?: string;
   /** Router name for custom routing (optional, uses /ai endpoint if not specified) */
   router?: string;
-  /** Model name in provider/model format (e.g., openai/gpt-4o, anthropic/claude-sonnet-5) */
+  /** Model name in provider/model format (e.g., openai/gpt-6.1-terra, anthropic/claude-sonnet-5) */
   model?: string;
 }
 
