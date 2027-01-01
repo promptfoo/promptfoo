@@ -1641,13 +1641,13 @@ function ResultsTable({
     return config?.redteam !== undefined;
   }, [config?.redteam]);
 
-  const hasFilteredResultView =
+  const isFilteringActive =
     Boolean(debouncedSearchText) || filterMode !== 'all' || filters.appliedCount > 0;
 
   // Auto-hide columns only from the full filtered-result summary. The loaded body is
   // page-scoped and cannot distinguish missing results from valid empty-text outputs.
   const effectiveColumnVisibility = React.useMemo(() => {
-    if (inComparisonMode || !hasFilteredResultView || nonEmptyPromptIndices == null) {
+    if (inComparisonMode || !isFilteringActive || nonEmptyPromptIndices == null) {
       return columnVisibility;
     }
 
@@ -1659,13 +1659,7 @@ function ResultsTable({
       }
     });
     return visibility;
-  }, [
-    columnVisibility,
-    hasFilteredResultView,
-    head.prompts,
-    inComparisonMode,
-    nonEmptyPromptIndices,
-  ]);
+  }, [columnVisibility, isFilteringActive, head.prompts, inComparisonMode, nonEmptyPromptIndices]);
 
   const visiblePromptCount = React.useMemo(
     () =>
@@ -1887,9 +1881,6 @@ function ResultsTable({
       })),
     );
   }, [filters.values]);
-
-  const isFilteringActive =
-    Boolean(debouncedSearchText) || filterMode !== 'all' || filters.appliedCount > 0;
 
   // Reset only when these controls change. Strict Mode replays effects in dev
   // with the same inputs, and that replay must not clear an initial deep link.

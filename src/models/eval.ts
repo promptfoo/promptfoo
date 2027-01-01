@@ -65,6 +65,7 @@ import {
   notifyEvaluationsDeleted,
 } from './evalMutation';
 import {
+  buildOptimizedFilterWhereSql,
   getCachedResultsCount,
   getCachedResultsCounts,
   getTotalResultRowCount,
@@ -1313,32 +1314,24 @@ export default class Eval {
     });
   }
 
-  /**
-   * Returns prompt columns with persisted outputs anywhere in the complete filtered row set.
-   * This is intentionally based on result existence, not output text, because an executed
-   * provider may legitimately return an empty string or non-text media.
-   */
+  // Match getTablePage's row selection, then include every persisted sibling output,
+  // even when its text is empty or a different prompt matched the filter.
   async getFilteredNonEmptyPromptIndices(opts: {
     filterMode?: EvalResultsFilterMode;
     searchQuery?: string;
     filters?: string[];
   }): Promise<number[]> {
-    const whereSql = this.buildFilterWhereSql(opts);
+    const whereSql = opts.filters?.length
+      ? this.buildFilterWhereSql(opts)
+      : buildOptimizedFilterWhereSql(this.id, opts);
     const db = await getDb();
     const rows = await db.all<PromptIndexRow>(sql`
-      WITH filtered_test_indices AS (
-        SELECT DISTINCT test_idx
-        FROM eval_results
-        WHERE ${whereSql}
-      )
-      SELECT DISTINCT results.prompt_idx AS prompt_idx
-      FROM eval_results AS results
-      JOIN filtered_test_indices AS filtered
-        ON filtered.test_idx = results.test_idx
-      WHERE results.eval_id = ${this.id}
-      ORDER BY results.prompt_idx
+      SELECT DISTINCT prompt_idx
+      FROM eval_results
+      WHERE eval_id = ${this.id}
+        AND test_idx IN (SELECT test_idx FROM eval_results WHERE ${whereSql})
+      ORDER BY prompt_idx
     `);
-
     return rows.map((row) => row.prompt_idx);
   }
 

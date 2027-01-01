@@ -363,13 +363,8 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
     }
   }
 
-  const table = await eval_.getTablePage({
-    offset,
-    limit,
-    filterMode,
-    searchQuery: searchText,
-    filters,
-  });
+  const filterOptions = { filterMode, searchQuery: searchText, filters };
+  const table = await eval_.getTablePage({ offset, limit, ...filterOptions });
 
   const indices = table.body.map((row) => row.testIdx);
 
@@ -427,11 +422,7 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
 
   if (hasActiveFilters) {
     try {
-      filteredMetrics = await eval_.getFilteredMetrics({
-        filterMode,
-        searchQuery: searchText,
-        filters,
-      });
+      filteredMetrics = await eval_.getFilteredMetrics(filterOptions);
       logger.debug('[GET /:id/table] Calculated filtered metrics', {
         evalId: id,
         filterMode,
@@ -464,11 +455,7 @@ evalRouter.get('/:id/table', async (req: Request, res: Response): Promise<void> 
     // full-result summary, keep all selected columns visible instead of using page data.
     if (comparisonEvalIds.length === 0) {
       try {
-        nonEmptyPromptIndices = await eval_.getFilteredNonEmptyPromptIndices({
-          filterMode,
-          searchQuery: searchText,
-          filters,
-        });
+        nonEmptyPromptIndices = await eval_.getFilteredNonEmptyPromptIndices(filterOptions);
       } catch (error) {
         logger.error('[GET /:id/table] Failed to calculate non-empty prompt columns', {
           error,

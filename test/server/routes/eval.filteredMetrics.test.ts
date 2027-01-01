@@ -145,6 +145,29 @@ describe('GET /api/eval/:id/table filtered metrics', () => {
     },
   );
 
+  it('shows sibling outputs but excludes metadata-only matches in response searches', async () => {
+    const evaluation = await EvalFactory.createEmpty();
+    const sibling = createCompletedPrompt('sibling');
+    const other = createCompletedPrompt('other');
+    await evaluation.addPrompts([...evaluation.prompts, sibling, other]);
+    await evaluation.addResult(
+      createEvaluateResult({ testIdx: 0, response: { output: 'needle' } }),
+    );
+    await evaluation.addResult(createEvaluateResult({ testIdx: 0, promptIdx: 1, prompt: sibling }));
+    await evaluation.addResult(
+      createEvaluateResult({
+        testIdx: 1,
+        promptIdx: 2,
+        prompt: other,
+        metadata: { value: 'needle' },
+      }),
+    );
+
+    const { body } = await getTable(evaluation.id).query({ search: 'needle' }).expect(200);
+    expect(body.table.body).toMatchObject([{ testIdx: 0 }]);
+    expect(body.nonEmptyPromptIndices).toEqual([0, 1]);
+  });
+
   it('includes prompts with empty text or an output only on a later page', async () => {
     const evaluation = await EvalFactory.createEmpty();
     const prompt = createCompletedPrompt('other');
