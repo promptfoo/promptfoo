@@ -64,7 +64,7 @@ describe('synthesize', () => {
   });
 
   it('supplies application prompts, existing assertions and the requested count, then converts the generated question', async () => {
-    const code = "return {'pass': len(output) > 0, 'score': 1.0}";
+    const code = "return {'pass': len(output) > 0, 'score': 1.0, 'reason': 'Non-empty'}";
     const question = 'Does the reply name a capital?';
     const prompts = ['Name the capital of France.', 'Name the capital of Germany.'];
     const provider = createMockProvider();
@@ -111,7 +111,9 @@ describe('synthesize', () => {
     expect(convert).toContain("'pass'");
     expect(convert).toContain("'score'");
     // A Python assertion that returns an object without a reason is rejected at run time.
-    for (const result of convert.match(/\{'pass'.*?\}/g) ?? []) {
+    const examples = convert.match(/\{'pass'.*?\}/g) ?? [];
+    expect(examples.length).toBeGreaterThan(0);
+    for (const result of examples) {
       expect(result).toContain("'reason'");
     }
   });
@@ -131,7 +133,7 @@ describe('synthesize', () => {
   });
 
   // Backticks inside the code must survive.
-  const fencedCheck = "found = '```' in output\nreturn {'pass': found, 'score': 1.0}";
+  const fencedCheck = "found = '```' in output\nreturn found";
   it.each([
     {
       reply: '```python\n' + fencedCheck + '\n```',
