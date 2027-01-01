@@ -2,7 +2,7 @@ import { execFile } from 'child_process';
 import { stat as fsStat, readFile } from 'fs/promises';
 
 import { getCache, isCacheEnabled } from '../../cache';
-import { getProcessEnv } from '../../envars';
+import { getScriptExecutionOptions } from '../../integrations/interpreter';
 import { getFileHashes, parseScriptParts, stripText } from '../../providers/scriptCompletion';
 import invariant from '../../util/invariant';
 import { safeJsonStringify } from '../../util/json';
@@ -47,9 +47,8 @@ export const executablePromptFunction = async (
 
     const options = {
       cwd: context.config?.basePath,
-      env: getProcessEnv(),
+      ...getScriptExecutionOptions(),
       timeout: context.config?.timeout || 60000, // Default 60 second timeout
-      maxBuffer: 100_000_000, // Bytes per stream; Node stops the script at 1 MiB by default
     };
 
     execFile(command, scriptArgs, options, async (error, stdout, stderr) => {

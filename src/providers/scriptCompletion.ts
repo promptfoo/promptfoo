@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 
 import { getCache, isCacheEnabled } from '../cache';
-import { getProcessEnv } from '../envars';
+import { getScriptExecutionOptions } from '../integrations/interpreter';
 import logger from '../logger';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
@@ -103,8 +103,7 @@ export class ScriptCompletionProvider implements ApiProvider {
       ]);
       const options = {
         cwd: this.options?.config.basePath || undefined,
-        env: getProcessEnv(),
-        maxBuffer: 100_000_000, // Bytes per stream; Node stops the script at 1 MiB by default
+        ...getScriptExecutionOptions(),
       };
 
       const child = execFile(command, scriptArgs, options, async (error, stdout, stderr) => {

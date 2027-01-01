@@ -5,8 +5,8 @@ import path from 'path';
 import util from 'util';
 
 import { getCache, isCacheEnabled } from '../cache';
-import { getProcessEnv } from '../envars';
 import { getWrapperDir } from '../esm';
+import { getScriptExecutionOptions } from '../integrations/interpreter';
 import logger from '../logger';
 import { sha256 } from '../util/createHash';
 import { pathExists } from '../util/file';
@@ -142,13 +142,12 @@ export class GolangProvider implements ApiProvider {
         );
         const tempScriptPath = path.join(tempDir, relativeScriptPath);
         const goExecutable = this.config.goExecutable || 'go';
-        const env = getProcessEnv();
+        const scriptOptions = getScriptExecutionOptions();
         const runCommand = async (file: string, args: string[], cwd?: string) => {
           abortSignal?.throwIfAborted();
           const execution = execFileAsync(file, args, {
             ...(cwd ? { cwd } : {}),
-            env,
-            maxBuffer: 100_000_000, // Bytes per stream; Node stops the script at 1 MiB by default
+            ...scriptOptions,
             ...(abortSignal ? { signal: abortSignal } : {}),
           });
           const closed =

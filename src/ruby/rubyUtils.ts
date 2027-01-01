@@ -1,9 +1,13 @@
 import fs from 'fs/promises';
 import path from 'path';
 
-import { getEnvString, getProcessEnv } from '../envars';
+import { getEnvString } from '../envars';
 import { getWrapperDir } from '../esm';
-import { cacheInvocationValidation, createInterpreter } from '../integrations/interpreter';
+import {
+  cacheInvocationValidation,
+  createInterpreter,
+  getScriptExecutionOptions,
+} from '../integrations/interpreter';
 import logger from '../logger';
 import { safeJsonStringify } from '../util/json';
 import {
@@ -133,8 +137,7 @@ export async function runRuby<T = unknown>(
       rubyPath,
       [wrapperPath, absPath, method, tempJsonPath, outputPath],
       {
-        env: getProcessEnv(),
-        maxBuffer: 100_000_000, // Bytes per stream; Node stops the script at 1 MiB by default
+        ...getScriptExecutionOptions(),
         ...(options.abortSignal ? { signal: options.abortSignal } : {}),
       },
     );
