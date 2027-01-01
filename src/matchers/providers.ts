@@ -185,6 +185,8 @@ function isSimulatedUserProviderConfig(provider: GradingConfig['provider']): boo
   );
 }
 
+const warnedImplicitGraders = new WeakSet<object>();
+
 export async function getGradingProvider(
   type: ProviderType,
   provider: GradingConfig['provider'],
@@ -262,10 +264,18 @@ export async function getGradingProvider(
     if (cfg) {
       // Recursively call getGradingProvider to handle all provider types (string, object, etc.)
       finalProvider = await getGradingProvider(type, cfg, defaultProvider);
-      if (finalProvider) {
-        logger.debug('[Grading] Using provider from defaultTest fallback', {
-          providerId: finalProvider.id(),
-        });
+      const scope = cliState.envScope ?? defaultTestObj;
+      if (
+        finalProvider &&
+        scope &&
+        type === 'text' &&
+        cfg === fallbackProviders[0] &&
+        !warnedImplicitGraders.has(scope)
+      ) {
+        warnedImplicitGraders.add(scope);
+        logger.warn(
+          '[Grading] defaultTest.provider is being used as the grader because no explicit grader is configured. Set an assertion-level provider to choose a separate grader.',
+        );
       }
     } else {
       finalProvider = defaultProvider;
