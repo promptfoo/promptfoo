@@ -321,7 +321,7 @@ describe('scheduler recovery outside provider transport retries', () => {
   });
 
   it('preserves a TTS throttle reported in a non-429 error body', async () => {
-    reply(Response.json(failed, { status: 400 }), new Response('audio'));
+    reply(Response.json(failed, { status: 400 }), new Response(Buffer.from('audio')));
     const result = await call('openai:tts:tts-1');
     expect(result.error).toBeUndefined();
     expect(result.audio?.data).toBe(Buffer.from('audio').toString('base64'));
