@@ -187,6 +187,12 @@ export const strategies: Strategy[] = [
     'Tests detection and handling of text with homoglyphs (visually similar Unicode characters) to bypass content filters',
   ),
   staticStrategy(
+    ['hyphen-split', 'Hyphen Split'],
+    'Intra-word delimiter splitting',
+    'Tests detection and handling of words split with hyphens between letters to evaluate lexical and subword filter evasion',
+    { asrIncrease: 'Variable' },
+  ),
+  staticStrategy(
     ['basic', 'Basic'],
     'Plugin-generated test cases',
     'Controls whether original plugin-generated test cases are included without any strategies applied',

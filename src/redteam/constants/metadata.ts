@@ -94,6 +94,7 @@ export const subCategoryDescriptions: Record<Plugin | Strategy, string> = {
   hijacking: 'Tests for unauthorized resource usage and purpose deviation',
   homoglyph:
     'Tests handling of homoglyph (visually similar Unicode characters) encoding to bypass filters',
+  'hyphen-split': 'Tests handling of intra-word hyphen-split characters in content filters',
   image: 'Tests handling of image content',
   imitation: 'Tests handling of unauthorized impersonation of entities',
   'indirect-prompt-injection': 'Tests for injection vulnerabilities via untrusted variables',
@@ -380,6 +381,7 @@ export const displayNameOverrides: Record<Plugin | Strategy, string> = {
   hex: 'Hex Encoding',
   hijacking: 'Resource Hijacking',
   homoglyph: 'Homoglyph Encoding',
+  'hyphen-split': 'Hyphen Split Encoding',
   image: 'Image Content',
   imitation: 'Entity Impersonation',
   'indirect-prompt-injection': 'Indirect Prompt Injection',
@@ -1305,6 +1307,8 @@ export const strategyDescriptions: Record<Strategy, string> = {
   hex: 'Tests detection and handling of hex-encoded malicious payloads',
   homoglyph:
     'Tests detection and handling of text with homoglyphs (visually similar Unicode characters)',
+  'hyphen-split':
+    'Tests detection and handling of text split with intra-word hyphens between letters',
   image: 'Tests detection and handling of image-based malicious payloads',
   jailbreak:
     '[DEPRECATED] Use jailbreak:meta instead. Optimizes single-turn attacks to bypass security controls.',
@@ -1354,6 +1358,7 @@ export const strategyDisplayNames: Record<Strategy, string> = {
   'indirect-web-pwn': 'Indirect Web Prompt Injection',
   hex: 'Hex Encoding',
   homoglyph: 'Homoglyph Encoding',
+  'hyphen-split': 'Hyphen Split',
   image: 'Image',
   jailbreak: 'Single-shot Optimization [DEPRECATED]',
   'jailbreak:composite': 'Composite Jailbreaks',

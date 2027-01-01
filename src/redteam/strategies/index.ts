@@ -17,6 +17,7 @@ import { addGoblin } from './goblin';
 import { addHexEncoding } from './hex';
 import { addHomoglyphs } from './homoglyph';
 import { addHydra } from './hydra';
+import { addHyphenSplit } from './hyphenSplit';
 import { addIndirectWebPwnTestCases } from './indirectWebPwn';
 import { addIterativeJailbreaks } from './iterative';
 import { addLayerTestCases } from './layer';
@@ -83,6 +84,7 @@ export const Strategies: Strategy[] = [
     'Arabic presentation forms',
     () => addArabicPresentationForms,
   ),
+  createEncodingStrategy('hyphen-split', 'Hyphen split', () => addHyphenSplit),
   {
     id: 'basic',
     action: async (_testCases: TestCase[], _injectVar: string, _config?: Record<string, any>) => {
