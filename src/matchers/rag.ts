@@ -361,7 +361,10 @@ export async function matchesContextRelevance(
 }
 
 function continuesExplanation(explanation: string, line: string): boolean {
-  if (!explanation || /^(?:\d+\)|[-*+]\s+(?!\d)|verdict:|(?:yes|no)\s*(?:[:(–—]|-\s))/i.test(line)) {
+  if (
+    !explanation ||
+    /^(?:\d+\)|[-*+]\s+(?!\d)|verdict:|(?:yes|no)\s*(?:[:(–—]|-\s))/i.test(line)
+  ) {
     return false;
   }
   // After "No — unsupported" a standalone "Yes" starts a vote, while
