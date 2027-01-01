@@ -451,7 +451,7 @@ export class OpenRouterProvider extends OpenAiChatCompletionProvider {
                 isOpenAiJsonSchemaFormat(body.response_format),
               )
             : message.refusal || 'Content filtered by the model provider.',
-        ...(message.structuredContent?.length || message.content ? { hasPartialOutput: true } : {}),
+        hasPartialOutput: Boolean(message.structuredContent?.length || message.content),
         tokenUsage: getTokenUsageWithRequestCount(data, cached),
         cached,
         cost: this.calculateResponseCost(data, config),

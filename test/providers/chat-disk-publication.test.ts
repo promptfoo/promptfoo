@@ -109,6 +109,7 @@ describe('Chat cancellation during cache I/O and response handling', () => {
       message: { refusal: 'Declined', content: 'partial' },
       finishReason: 'stop',
       output: 'Declined',
+      hasPartialOutput: false,
       cancel: true,
     },
     {
@@ -129,6 +130,7 @@ describe('Chat cancellation during cache I/O and response handling', () => {
       message: { content: null },
       finishReason: 'content_filter',
       output: 'Content filtered by provider',
+      hasPartialOutput: false,
       cancel: true,
     },
   ])(
@@ -150,7 +152,7 @@ describe('Chat cancellation during cache I/O and response handling', () => {
         latencyMs: expect.any(Number),
         cost: 0.05,
         isRefusal: true,
-        ...(hasPartialOutput ? { hasPartialOutput } : {}),
+        hasPartialOutput,
         finishReason,
         guardrails: { flagged: true },
         metadata: { http: { status: 200, statusText: 'OK', headers } },

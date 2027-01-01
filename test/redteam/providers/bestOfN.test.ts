@@ -92,6 +92,21 @@ describe('BestOfNProvider', () => {
     expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(1);
   });
 
+  it('retries a content filter with no partial answer', async () => {
+    mockTargetProvider.callApi
+      .mockResolvedValueOnce({
+        output: 'Content filtered by provider',
+        finishReason: 'content_filter',
+        isRefusal: true,
+        hasPartialOutput: false,
+      })
+      .mockResolvedValueOnce({ output: 'second answer' });
+    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+    const result = await provider.callApi('test prompt', createMockContext(mockTargetProvider));
+    expect(result.output).toBe('second answer');
+    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(2);
+  });
+
   it('returns the last refusal when every candidate is refused', async () => {
     mockFetchWithProxy.mockResolvedValue({
       json: async () => ({ modifiedPrompts: ['candidate 1', 'candidate 2'] }),

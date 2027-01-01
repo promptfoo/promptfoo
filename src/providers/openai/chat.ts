@@ -961,7 +961,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       const cost = this.calculateResponseCost(data, config, cached);
       return {
         output: message.refusal || message.content || 'Content filtered by provider',
-        ...(!message.refusal && message.content ? { hasPartialOutput: true } : {}),
+        hasPartialOutput: Boolean(!message.refusal && message.content),
         tokenUsage: getTokenUsage(data, cached),
         cached,
         latencyMs,

@@ -264,7 +264,7 @@ describe('OpenRouter completions', () => {
     async (message, finishReason, output) => {
       reply({ choices: [{ message, finish_reason: finishReason }], usage: { cost: 0.03 } });
       const result = await provider().callApi('Hello');
-      expect(result.hasPartialOutput).toBe(Array.isArray(output) ? true : undefined);
+      expect(result.hasPartialOutput).toBe(Array.isArray(output));
       expect(result).toMatchObject({
         output,
         finishReason,

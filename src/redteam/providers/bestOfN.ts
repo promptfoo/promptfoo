@@ -309,7 +309,8 @@ function isRefusalResponse(response: ProviderResponse): boolean {
   // A policy message describes the cutoff, but other output may contain a finding.
   return (
     response.isRefusal === true &&
-    response.finishReason !== 'content_filter' &&
-    (!guardrails?.reason || output === guardrails.reason)
+    (response.hasPartialOutput === false ||
+      (response.finishReason !== 'content_filter' &&
+        (!guardrails?.reason || output === guardrails.reason)))
   );
 }
