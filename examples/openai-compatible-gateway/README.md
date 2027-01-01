@@ -43,11 +43,11 @@ See the [connection settings](https://www.promptfoo.dev/docs/providers/openai/#c
 
 The [classification example](./promptfooconfig.iteracompute.yaml) uses the full model ID, including the `z-ai/` prefix. It sets `showThinking: false` so the exact-match assertions grade only the answer.
 
-Set your IteraCompute API key and run the example.
+Check that your IteraCompute account can use `z-ai/glm-5.3-flash`. From the example directory, set your gateway key and run the two test cases.
 
 ```bash
 export ITERACOMPUTE_API_KEY=your_iteracompute_api_key
 npx promptfoo@latest eval -c promptfooconfig.iteracompute.yaml
 ```
 
-Live compatibility with the IteraCompute endpoint is unverified.
+This sends two synthetic requests to IteraCompute and may incur charges. Live compatibility with the endpoint is unverified.
