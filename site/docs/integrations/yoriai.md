@@ -11,7 +11,7 @@ description: Compare the votes of multiple model graders in a Promptfoo results 
 
 ## Name each judge
 
-Use the [multi-judge voting example](/docs/guides/llm-as-a-judge#multi-judge-voting) and give each `llm-rubric` assertion a distinct `metric`. Keep the same metric for that judge across test cases. Each test, prompt and provider combination is a separate question.
+Use the [multi-judge voting example](/docs/guides/llm-as-a-judge#multi-judge-voting) and give each `llm-rubric` assertion a distinct `metric`. Keep the same metric for that judge across test cases. Each test, prompt and provider combination is a separate question. Measurement requires at least two questions. To extend the single-row example, move its `assert` list to `defaultTest.assert` and add another test with a different article.
 
 YORIAI counts each supported model-graded assertion inside an [assert-set](/docs/configuration/expected-outputs/deterministic#assert-set) once. It ignores the aggregate verdict and deterministic checks such as `contains`. A grader error marked with `metadata.graderError` contributes no vote.
 
