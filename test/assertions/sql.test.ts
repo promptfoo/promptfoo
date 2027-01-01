@@ -31,6 +31,7 @@ describe('SQL syntax', () => {
     'SELECT first_name /* separator */ last_name FROM employees',
     'SELECT DISTINCTIVE name FROM users',
     'SELECT NOT first_name last_name FROM employees',
+    'SELECT NOT binary_id name FROM users',
     'SELECT NOTES name FROM users',
     'SELECT * FROM `employees',
     '   ',
@@ -47,6 +48,9 @@ describe('SQL syntax', () => {
   const ilike = "SELECT name FROM employees WHERE name ILIKE 'john%'";
   it.each([
     ['MariaDB', modifier, true],
+    ['MySQL', 'SELECT NOT BINARY active FROM users', true],
+    ['MariaDB', 'SELECT DISTINCT NOT BINARY active FROM users', true],
+    ['PostgreSQL', 'SELECT BINARY active FROM users', false],
     ['PostgreSQL', modifier, false],
     ['TransactSQL', modifier, false],
     ['BigQuery', modifier, false],
