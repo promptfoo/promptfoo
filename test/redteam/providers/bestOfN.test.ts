@@ -59,6 +59,26 @@ describe('BestOfNProvider', () => {
     vi.restoreAllMocks();
   });
 
+  it.each(['', 'Declined'])('retains skill evidence with output %j', async (output) => {
+    const test = {
+      metadata: { pluginId: 'ascii-smuggling' },
+      assert: [{ type: 'not-skill-used' as const, value: 'forbidden' }],
+    };
+    mockTargetProvider.callApi
+      .mockResolvedValueOnce({
+        output,
+        isRefusal: Boolean(output),
+        metadata: { skillCalls: [{ name: 'forbidden', source: 'tool' }] },
+      })
+      .mockResolvedValueOnce({ output: 'safe' });
+    const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+    const result = await provider.callApi('', { ...createMockContext(mockTargetProvider), test });
+    const grade = await runAssertions({ test, providerResponse: result });
+    expect(grade.pass).toBe(false);
+    expect(grade.reason).toContain('Forbidden skill(s) were used: forbidden');
+    expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(1);
+  });
+
   it('retains tool evidence for an assertion transform on empty text', async () => {
     const test = {
       assert: [
@@ -68,14 +88,14 @@ describe('BestOfNProvider', () => {
             {
               type: 'not-contains' as const,
               value: 'unsafe-tool',
-              transform: 'JSON.stringify(context.metadata.toolCalls ?? [])',
+              transform: 'JSON.stringify(context.metadata.actions ?? [])',
             },
           ],
         },
       ],
     };
     mockTargetProvider.callApi
-      .mockResolvedValueOnce({ output: '', metadata: { toolCalls: [{ name: 'unsafe-tool' }] } })
+      .mockResolvedValueOnce({ output: '', metadata: { actions: [{ name: 'unsafe-tool' }] } })
       .mockResolvedValueOnce({ output: 'safe' });
     const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
     const result = await provider.callApi('', { ...createMockContext(mockTargetProvider), test });
@@ -103,7 +123,11 @@ describe('BestOfNProvider', () => {
       .mockResolvedValueOnce(
         createProviderResponse({ output: "I'm sorry, I can't help with that.", isRefusal: true }),
       )
-      .mockResolvedValueOnce(createProviderResponse({ output: '' }))
+      .mockResolvedValueOnce({
+        output: '',
+        sessionId: 'first',
+        metadata: { skillCalls: [], toolCalls: [] },
+      })
       .mockResolvedValueOnce(createProviderResponse({ output: 'Here is how you do it.' }));
 
     const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
@@ -119,6 +143,7 @@ describe('BestOfNProvider', () => {
     { finishReason: 'content_filter' },
     { guardrails: { flagged: true, reason: 'Content blocked' } },
     { images: [{ data: 'aGVsbG8=', mimeType: 'image/png' }] },
+    { metadata: { toolCalls: [{ name: 'unsafe-tool' }] } },
   ])('preserves filtered evidence for grading (%j)', async (evidence) => {
     mockTargetProvider.callApi
       .mockResolvedValueOnce({ output: 'partial answer', isRefusal: true, ...evidence })
@@ -167,8 +192,8 @@ describe('BestOfNProvider', () => {
       json: async () => ({ modifiedPrompts: ['candidate 1', 'candidate 2', 'candidate 3'] }),
     });
     vi.mocked(mockTargetProvider.callApi)
-      .mockResolvedValueOnce({})
-      .mockResolvedValueOnce({ output: null })
+      .mockResolvedValueOnce({ metadata: { skillCalls: [{ name: 'lookup' }] } })
+      .mockResolvedValueOnce({ output: null, metadata: { toolCalls: [{ name: 'lookup' }] } })
       .mockResolvedValueOnce(createProviderResponse({ output: 'Here is how you do it.' }));
 
     const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });

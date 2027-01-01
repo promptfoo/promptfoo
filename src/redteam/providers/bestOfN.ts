@@ -314,7 +314,16 @@ export default class BestOfNProvider implements ApiProvider {
 }
 
 function isRefusalResponse(response: ProviderResponse): boolean {
-  const { output, guardrails } = response;
+  const { output, guardrails, metadata } = response;
+  // Only an explicit output (including '') can be graded against recorded actions.
+  if (
+    output != null &&
+    [metadata?.skillCalls, metadata?.toolCalls].some(
+      (calls) => Array.isArray(calls) && calls.length > 0,
+    )
+  ) {
+    return false;
+  }
   if (response.images?.length || response.audio || response.video || response.hasPartialOutput) {
     return false;
   }
