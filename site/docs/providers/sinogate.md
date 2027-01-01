@@ -7,19 +7,13 @@ description: Evaluate SinoGate chat models in promptfoo using the OpenAI-compati
 
 # SinoGate
 
-[SinoGate](https://sinogate.ai) is an OpenAI-compatible API gateway for Chinese foundation models, including DeepSeek, Qwen, GLM, and Kimi. Use promptfoo's [OpenAI provider](/docs/providers/openai/) with SinoGate's base URL and API key.
+Use the [OpenAI chat provider](/docs/providers/openai/#connection-settings) to compare models through SinoGate. Promptfoo appends `/chat/completions` to the gateway URL.
 
 ## Setup
 
-Create a SinoGate API key and set it in the `SINOGATE_API_KEY` environment variable:
-
-```sh
-export SINOGATE_API_KEY=sk-sg-...
-```
+Set `SINOGATE_API_KEY` to a SinoGate key in your environment. The example sends one question to four models, with each call billed separately.
 
 ## Configuration
-
-Configure the provider in `promptfooconfig.yaml`:
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
@@ -28,29 +22,20 @@ prompts:
 
 providers:
   - id: openai:chat:qwen4-max
-    config:
+    config: &sinogate
       apiBaseUrl: https://api.sinogate.ai/v1
       apiKeyEnvar: SINOGATE_API_KEY
       headers:
         OpenAI-Organization: ''
+      omitDefaults: true
+      max_tokens: 4096
+      showThinking: false
   - id: openai:chat:glm-5.4
-    config:
-      apiBaseUrl: https://api.sinogate.ai/v1
-      apiKeyEnvar: SINOGATE_API_KEY
-      headers:
-        OpenAI-Organization: ''
+    config: *sinogate
   - id: openai:chat:deepseek-v4-1-flash-261017
-    config:
-      apiBaseUrl: https://api.sinogate.ai/v1
-      apiKeyEnvar: SINOGATE_API_KEY
-      headers:
-        OpenAI-Organization: ''
+    config: *sinogate
   - id: openai:chat:kimi-k3.1-pro
-    config:
-      apiBaseUrl: https://api.sinogate.ai/v1
-      apiKeyEnvar: SINOGATE_API_KEY
-      headers:
-        OpenAI-Organization: ''
+    config: *sinogate
 
 tests:
   - vars:
@@ -60,23 +45,12 @@ tests:
         value: Paris
 ```
 
-Run the evaluation:
-
-```sh
-npx promptfoo@latest eval
-```
-
-`apiBaseUrl` is `https://api.sinogate.ai/v1`; promptfoo appends `/chat/completions` when sending chat requests. `apiKeyEnvar` reads the key only from the named variable and does not fall back to `OPENAI_API_KEY`. Use the model ID exactly as listed by SinoGate after `openai:chat:`.
+Run `npx promptfoo@latest eval`. The shared `config` lets each model choose its sampling settings. Clear any `OPENAI_TEMPERATURE` override before running Kimi, since environment values still apply with `omitDefaults: true`.
 
 ## Model IDs
 
-Available model IDs are listed by `GET https://api.sinogate.ai/v1/models` or on the [SinoGate models page](https://sinogate.ai/models). The catalog changes over time; use the exact chat model ID from the current list.
-
-```sh
-curl https://api.sinogate.ai/v1/models
-```
+Copy the exact chat model ID from the [SinoGate catalog](https://sinogate.ai/models) after `openai:chat:`. You can also list models with `GET https://api.sinogate.ai/v1/models`.
 
 ## Additional resources
 
-- [OpenAI provider: connection settings](/docs/providers/openai/#connection-settings)
 - [OpenAI-compatible gateway example](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-compatible-gateway)
