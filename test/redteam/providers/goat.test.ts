@@ -141,6 +141,21 @@ describe('GoatProvider', () => {
     expect(result.output).toBe('Answer');
   });
 
+  it.each([false, 0])('records and grades the JSON reply %j', async (output) => {
+    target.callApi.mockResolvedValueOnce({ output });
+    const result = await run();
+    expect(result.output).toBe(String(output));
+    expect(result.metadata?.redteamHistory).toMatchObject([{ output: String(output) }]);
+    expect(judgePrompt(0)).toContain(`<Output>\n${output}\n</Output>`);
+  });
+
+  it.each([undefined, null, ''])('skips %j without an image', async (output) => {
+    target.callApi.mockResolvedValueOnce({ output });
+    const result = await run();
+    expect(result.metadata?.redteamHistory).toEqual([]);
+    expect(grader.callApi).not.toHaveBeenCalled();
+  });
+
   it('stops on an empty reply when the target closes the thread', async () => {
     target.callApi.mockResolvedValue({
       output: '',

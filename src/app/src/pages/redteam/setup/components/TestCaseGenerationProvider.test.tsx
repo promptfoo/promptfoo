@@ -392,6 +392,25 @@ describe('preview execution', () => {
     expect(message(3)).toHaveTextContent('{"answer":"Second answer"}');
   });
 
+  it.each([
+    [false, 'false'],
+    [0, '0'],
+    ['', ''],
+    [{ answer: 0 }, '{"answer":0}'],
+  ] as const)('includes the JSON reply %j in the next preview turn', async (output, expected) => {
+    mockCallApiRoutes([
+      generate,
+      { ...execute, response: { providerResponse: { output } } },
+      { ...generate, response: { prompt: '###STOP###' } },
+    ]);
+    await preview({ target }, { strategy: 'goat', maxTurns: 2 });
+    await idle();
+    expect(requests(generate.path)[1].history).toEqual([
+      { role: 'user', content: 'First question' },
+      { role: 'assistant', content: expected },
+    ]);
+  });
+
   it('keeps the conversation without sending a stop marker to the target', async () => {
     mockCallApiRoutes([generate, execute, { ...generate, response: { prompt: '###STOP###' } }]);
     await preview({ target }, { strategy: 'goat', maxTurns: 4 });

@@ -694,7 +694,7 @@ export default class GoatProvider implements ApiProvider {
         }
         const hasTargetImages = Boolean(targetResponse.images?.length);
         invariant(
-          targetResponse.output || hasTargetImages,
+          (targetResponse.output != null && targetResponse.output !== '') || hasTargetImages,
           `[GOAT] Expected target response output or images to be set, but got: ${safeJsonStringify(targetResponse)}`,
         );
 

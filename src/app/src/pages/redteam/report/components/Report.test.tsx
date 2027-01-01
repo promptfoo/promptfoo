@@ -259,6 +259,23 @@ it('excludes provider errors and composes category, strategy and status filters'
   expect(strategyCard('basic')).toHaveTextContent('1 / 1 attacks succeeded');
 });
 
+it.each([false, 0])('finds and displays a native %s response in the report', async (output) => {
+  await renderReport([
+    { ...result(sql, false, 'attack'), response: { output } },
+    result(sql, true, 'defense'),
+  ]);
+  await openFilters();
+  const search = screen.getByRole('textbox', { name: 'Search prompts & outputs' });
+  await userEvent.type(search, String(output).toUpperCase());
+  expect(sqlDetails()).toHaveAccessibleName(/0 of 1 passed/);
+
+  await userEvent.click(sqlDetails());
+  await userEvent.click(screen.getByRole('button', { name: 'Details' }));
+  const details = within(screen.getByRole('dialog', { name: 'Details' }));
+  expect(details.getByText('Original Output')).toBeVisible();
+  expect(details.getByText(String(output))).toBeVisible();
+});
+
 it('matches prompts and outputs within the active filters and restores results when cleared', async () => {
   await renderReport([
     result(sql, true, 'KEY in prompt'),

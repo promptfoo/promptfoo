@@ -64,16 +64,19 @@ export async function matchesSelectBest(
       ...fail(reason(), tokensUsed),
       ...cacheMetadata,
     }));
-  if (resp.error || !resp.output) {
+  if (resp.error || (!resp.output && resp.output !== 0)) {
     return failureResults(() => resp.error || 'No output');
   }
 
-  invariant(typeof resp.output === 'string', 'select-best produced malformed response');
+  invariant(
+    typeof resp.output === 'string' || typeof resp.output === 'number',
+    'select-best produced malformed response',
+  );
 
-  const firstIntegerMatch = resp.output.trim().match(/\d+/);
-  const verdict = firstIntegerMatch ? Number.parseInt(firstIntegerMatch[0], 10) : Number.NaN;
+  const verdict =
+    typeof resp.output === 'number' ? resp.output : Number(resp.output.match(/\d+/)?.[0]);
 
-  if (Number.isNaN(verdict) || verdict < 0 || verdict >= outputs.length) {
+  if (!Number.isInteger(verdict) || verdict < 0 || verdict >= outputs.length) {
     return failureResults(() => `Invalid select-best verdict: ${verdict}`);
   }
 

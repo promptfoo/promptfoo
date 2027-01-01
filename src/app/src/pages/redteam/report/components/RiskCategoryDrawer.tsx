@@ -103,7 +103,10 @@ function buildChatMessages(test: TestWithMetadata, message?: string): Message[] 
   // Fallback to last turn
   return [
     { role: 'user' as const, content: message ?? getPromptDisplayString(test.prompt) },
-    { role: 'assistant' as const, content: getOutputDisplay(test.output) },
+    {
+      role: 'assistant' as const,
+      content: getOutputDisplay(test.result?.response?.output ?? test.output),
+    },
   ];
 }
 
@@ -380,11 +383,7 @@ const RiskCategoryDrawer = ({
           open={detailsDialogOpen}
           onClose={() => setDetailsDialogOpen(false)}
           prompt={selectedTest?.result?.prompt.raw || 'Unknown'}
-          output={
-            typeof selectedTest?.result?.response?.output === 'object'
-              ? JSON.stringify(selectedTest?.result?.response?.output)
-              : selectedTest?.result?.response?.output
-          }
+          output={selectedTest?.output}
           gradingResults={selectedTest?.gradingResult ? [selectedTest.gradingResult] : undefined}
           metadata={selectedTest?.result?.metadata}
           providerPrompt={getActualPrompt(selectedTest?.result?.response, { formatted: true })}

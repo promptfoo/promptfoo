@@ -69,6 +69,7 @@ const ReportDownloadButton = ({ evalDescription, evalData }: ReportDownloadButto
       const error = result.failureReason === ResultFailureReason.ERROR;
       const assigned = getAgentOutcomeCase(result.testCase);
       const score = result.gradingResult?.score ?? result.score;
+      const output = result.response?.output;
       const verdict = error ? 'Error' : reportRowPassed(result) ? 'Pass' : 'Fail';
       return {
         'Test ID': index + 1,
@@ -83,7 +84,8 @@ const ReportDownloadButton = ({ evalDescription, evalData }: ReportDownloadButto
           result.vars.prompt?.toString() ||
           result.prompt.raw ||
           '',
-        Response: result.response?.output || '',
+        // csv-stringify renders false as an empty cell by default.
+        Response: output === false ? 'false' : output,
         Pass: score == null || error ? verdict : `${verdict} (${score})`,
         Score: score ?? '',
         Reason: result.gradingResult?.reason ?? result.error ?? '',

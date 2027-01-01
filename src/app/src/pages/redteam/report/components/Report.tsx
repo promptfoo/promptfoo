@@ -118,9 +118,10 @@ function groupReportResults(evalData: ResultsFile | null, selectedPromptIndex: n
 
     const passed = reportRowPassed(result);
     const byPlugin = passed ? passesByPlugin : failuresByPlugin;
+    const output = result.response?.output ?? '';
     (byPlugin[pluginId] ??= []).push({
       prompt: getReportPrompt(result, injectVar, passed),
-      output: result.response?.output,
+      output: typeof output === 'object' ? JSON.stringify(output) : String(output),
       gradingResult: result.gradingResult || undefined,
       result,
     });
@@ -270,7 +271,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
           if (searchQuery) {
             const searchLower = searchQuery.toLowerCase();
             const promptMatches = test.prompt?.toLowerCase().includes(searchLower);
-            const outputMatches = test.output?.toLowerCase().includes(searchLower);
+            const outputMatches = test.output.toLowerCase().includes(searchLower);
             if (!promptMatches && !outputMatches) {
               return false;
             }
