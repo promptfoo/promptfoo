@@ -9,7 +9,12 @@ import logger from '../logger';
 import { extractGenAIResponse, getSpanTestContext, withGenAISpan } from '../tracing/genaiTracer';
 import { HttpRateLimitError } from '../util/fetch/errors';
 import { resolveApiKeyWithFallback, resolveProviderApiKey } from './credentials';
-import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from './shared';
+import {
+  getRequestTimeoutMs,
+  isSafeTokenCount,
+  rethrowCallerAbort,
+  throwIfAborted,
+} from './shared';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -546,7 +551,7 @@ function clientName(env?: EnvOverrides) {
   );
 }
 
-type CohereV2TokenCounts = { input_tokens?: number; output_tokens?: number };
+type CohereTokenCounts = { input_tokens?: number; output_tokens?: number };
 
 interface CohereChatResponse {
   finish_reason?: string;
@@ -556,11 +561,27 @@ interface CohereChatResponse {
   search_queries?: Array<{ text: string }>;
   documents?: unknown[];
   token_count?: { total_tokens?: number; prompt_tokens?: number; response_tokens?: number };
+  meta?: { tokens?: CohereTokenCounts; billed_units?: CohereTokenCounts };
   usage?: {
-    tokens?: CohereV2TokenCounts;
-    billed_units?: CohereV2TokenCounts;
+    tokens?: CohereTokenCounts;
+    billed_units?: CohereTokenCounts;
     cached_tokens?: number;
   };
+}
+
+function getV1TokenCounts({ token_count: legacy, meta }: CohereChatResponse) {
+  if (legacy != null) {
+    return {
+      prompt: legacy.prompt_tokens || 0,
+      completion: legacy.response_tokens || 0,
+      total: legacy.total_tokens || 0,
+    };
+  }
+
+  const counts = meta?.tokens ?? meta?.billed_units;
+  const prompt = isSafeTokenCount(counts?.input_tokens) ? counts.input_tokens : 0;
+  const completion = isSafeTokenCount(counts?.output_tokens) ? counts.output_tokens : 0;
+  return { prompt, completion, total: prompt + completion };
 }
 
 function getChatError(data: CohereChatResponse, status: number, statusText: string) {
@@ -762,20 +783,10 @@ export class CohereChatCompletionProvider implements ApiProvider {
       }
       throwIfAborted(signal);
 
-      const usage = data.meta?.tokens ?? data.meta?.billed_units ?? {};
-      let promptTokens = usage.input_tokens || 0;
-      let completionTokens = usage.output_tokens || 0;
-      let totalTokens = promptTokens + completionTokens;
-      if (data.token_count != null) {
-        promptTokens = data.token_count.prompt_tokens || 0;
-        completionTokens = data.token_count.response_tokens || 0;
-        totalTokens = data.token_count.total_tokens || 0;
-      }
+      const counts = getV1TokenCounts(data);
       const tokenUsage: TokenUsage = {
-        cached: cached ? totalTokens : 0,
-        total: totalTokens,
-        prompt: promptTokens,
-        completion: completionTokens,
+        ...counts,
+        cached: cached ? counts.total : 0,
         numRequests: 1,
       };
 
