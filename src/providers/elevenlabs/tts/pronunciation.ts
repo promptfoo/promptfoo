@@ -9,15 +9,9 @@ import { XMLBuilder } from 'fast-xml-parser';
 import logger from '../../../logger';
 import { ElevenLabsClient } from '../client';
 
-/**
- * Pronunciation rule definition
- */
-export interface PronunciationRule {
-  word: string; // The word to apply custom pronunciation to
-  phoneme?: string; // IPA or CMU phoneme representation
-  alphabet?: 'ipa' | 'cmu'; // Phonetic alphabet to use
-  pronunciation?: string; // Alternative spelling-based pronunciation
-}
+import type { PronunciationRule } from './types';
+
+export type { PronunciationRule };
 
 /**
  * Pronunciation dictionary metadata

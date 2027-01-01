@@ -28,7 +28,7 @@ assert:
 
 ## Multiline functions
 
-Ruby assertions support multiline strings:
+Ruby returns the value of the final expression in an inline assertion. This also works when a YAML block scalar contains several statements on one line. You can use an explicit `return` to exit early.
 
 ```yaml
 assert:
