@@ -2,11 +2,12 @@
 
 description: 'Errors vs Failures'
 
+sharing: false
 prompts:
   - 'Tell me about {{topic}}'
 
 providers:
-  - id: file://customProvider.js
+  - id: file://customProvider.cjs
     label: 'My custom provider'
 
 tests:
@@ -14,8 +15,8 @@ tests:
       topic: 'black holes'
     assert:
       # This should succeed
-      - type: not-equals
-        value: this should always pass
+      - type: equals
+        value: Scripted local response
   - vars:
       # Force an error
       topic: '!ERROR! banana slugs'

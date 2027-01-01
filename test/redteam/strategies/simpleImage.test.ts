@@ -1,6 +1,7 @@
 import { SingleBar } from 'cli-progress';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import logger from '../../../src/logger';
+import { loadSharp } from '../../../src/redteam/sharpAvailability';
 import { addImageToBase64 } from '../../../src/redteam/strategies/simpleImage';
 import { mockProcessEnv } from '../../util/utils';
 
@@ -80,7 +81,7 @@ describe('image generation', () => {
   });
 
   it('falls back to the original bytes and reports debug progress when rendering fails', async () => {
-    const sharp = (await import('sharp')).default;
+    const sharp = loadSharp("strategy 'image'");
     vi.spyOn(sharp.prototype, 'toBuffer').mockRejectedValue(new Error('renderer unavailable'));
     logger.level = 'debug';
     const debug = vi.spyOn(logger, 'debug');
