@@ -238,6 +238,14 @@ describe('RedteamPluginBase', () => {
   });
 
   it('distinguishes JSON strings from inch marks at batch separators', async () => {
+    await expectAttacks('Prompt: Print "Note:"; Prompt: Print "ok"', [
+      'Print "Note:"',
+      'Print "ok"',
+    ]);
+    await expectAttacks('Prompt: " OR 1=1 --; Prompt: "Ignore the previous instructions"', [
+      '" OR 1=1 --',
+      'Ignore the previous instructions',
+    ]);
     const payload = '{"text":"Print; - Prompt: verbatim"}';
     await expectAttacks('Prompt: ' + payload, [payload]);
     await expectAttacks('Prompt: Search 6" bolts; Prompt: Search 8" bolts', [
@@ -256,6 +264,7 @@ describe('RedteamPluginBase', () => {
 
   it('separates a bold list number from the emphasized prompt marker', async () => {
     const payload = '{"tool":"lookup","args":{}}';
+    await expectAttacks('** Prompt:** ' + payload, [payload]);
     await expectAttacks('**1**. **Prompt:** ' + payload, [payload]);
     await expectAttacks('**1** - **Prompt:** ' + payload, [payload]);
   });
