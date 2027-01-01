@@ -1,3 +1,4 @@
+import { MULTI_INPUT_VAR } from '../constants/plugins';
 import { mapEncodingTestCases } from './encoding';
 
 type StrategyTestCases = Parameters<typeof mapEncodingTestCases>[0];
@@ -10,6 +11,9 @@ function toFullwidth(text: string): string {
 }
 
 export function addFullwidth(testCases: StrategyTestCases, injectVar: string): StrategyTestCases {
+  if (testCases.length > 0 && injectVar === MULTI_INPUT_VAR) {
+    throw new Error('Fullwidth strategy does not support multi-input targets');
+  }
   return mapEncodingTestCases(testCases, injectVar, {
     transform: toFullwidth,
     metricSuffix: 'Fullwidth',

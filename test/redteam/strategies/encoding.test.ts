@@ -66,6 +66,12 @@ describe('registered encodings', () => {
     },
   );
 
+  it('rejects fullwidth on a multi-input payload before changing the field names', async () => {
+    const strategy = await loadStrategy('fullwidth');
+    const row = { vars: { __prompt: '{"query":"hello"}' }, metadata: { pluginId: 'pii' } };
+    await expect(strategy.action([row], '__prompt', {})).rejects.toThrow('multi-input');
+  });
+
   it('substitutes a non-ASCII homoglyph for every ASCII letter and digit', async () => {
     const alphanumeric = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.repeat(
       20,
