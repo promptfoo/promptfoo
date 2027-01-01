@@ -7,11 +7,11 @@ prompts:
 
 providers:
   # Update with your Azure OpenAI deployment details
-  - id: azure:responses:gpt-5
+  - id: azure:responses:gpt-6-luna
     config:
-      apiHost: 'your-org.openai.azure.com'
       apiVersion: v1
-      modelName: gpt-5
+      modelName: gpt-6-luna
+      reasoning_effort: none
       max_output_tokens: 500
       store: false
 
@@ -23,7 +23,3 @@ tests:
     assert:
       - type: contains-any
         value: [blue, green]
-# Note: If you see 401 errors, ensure:
-# 1. Your AZURE_API_KEY environment variable is set correctly
-# 2. The apiHost matches your Azure OpenAI resource name
-# 3. Your deployment supports vision (GPT-5.1, GPT-4o, GPT-4.1)

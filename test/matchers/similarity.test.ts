@@ -120,6 +120,34 @@ it('reports the closest of several misses, including negative scores (#9721)', a
   });
   expect(await grade('similar:dot', ['opposite'])).toMatchObject({ pass: false, score: -25 });
 });
+it('looks for a match past a value that cannot be compared', async () => {
+  const refs = ['east', 'broken', 'zero'];
+  vectors.broken = [];
+  try {
+    const undecided = {
+      pass: false,
+      reason: expect.stringContaining('Invalid embedding'),
+      metadata: { graderError: true },
+    };
+    const tokensUsed = { total: 30 };
+    expect(await grade('similar', refs)).toMatchObject({ ...undecided, score: 0.6, tokensUsed });
+    expect(await grade('not-similar', refs)).toMatchObject({ ...undecided, score: 0, tokensUsed });
+    // The dissimilar value scores -2 here.
+    const dot = await grade('not-similar:dot', ['east', 'broken'], 'small', 50);
+    expect(dot).toMatchObject({ ...undecided, score: 0 });
+    // A match decides, wherever it is in the list.
+    for (const type of ['similar', 'not-similar'] as const) {
+      expect(await grade(type, ['broken'])).toMatchObject({ ...undecided, score: 0 });
+      const matched = await grade(type, [...refs, 'large']);
+      const pass = type === 'similar';
+      expect(matched).toMatchObject({ pass, score: Number(pass), tokensUsed: { total: 40 } });
+      expect(matched.reason).toContain('Similarity 1.00');
+      expect(matched.metadata?.graderError).toBeUndefined();
+    }
+  } finally {
+    delete vectors.broken;
+  }
+});
 it('rejects missing, empty or invalid references', async () => {
   await expect(grade('similar', {})).rejects.toThrow(/string or array/);
   await expect(grade('similar', [])).rejects.toThrow(/at least one value/);
@@ -146,6 +174,7 @@ it.each([
         pass: false,
         score: 0,
         reason: 'Invalid similarity score: ' + invalid,
+        metadata: { graderError: true },
         tokensUsed: { total: 10, prompt: 4, completion: 6 },
       });
     }
@@ -163,6 +192,7 @@ it.each([NaN, Infinity, '0.9', { pass: true, score: 50 }])(
       pass: false,
       score: 0,
       reason: expect.stringContaining('Invalid similarity score'),
+      metadata: { graderError: true },
     });
   },
 );
@@ -185,7 +215,11 @@ it('selects native cosine and embedding dot products on a hybrid grader', async 
   const native = { ...createMockProvider(), callSimilarityApi };
   expect(
     await matchesSimilarity('small', 'large', 0.1, false, { provider: native }, 'dot_product'),
-  ).toMatchObject({ pass: false, reason: expect.stringContaining('only supports cosine') });
+  ).toMatchObject({
+    pass: false,
+    reason: expect.stringContaining('only supports cosine'),
+    metadata: { graderError: true },
+  });
   expect(callSimilarityApi).toHaveBeenCalledOnce();
 });
 
@@ -222,15 +256,31 @@ it('keeps returned embedding errors distinct from thrown transport errors', asyn
     .mockResolvedValueOnce({ error: 'missing vector', tokenUsage });
   const grader = { ...createMockProvider(), callEmbeddingApi };
   const check = () => matchesSimilarity('ref', 'out', 0.5, true, { provider: grader });
+  // A grader that could not answer is no verdict on the output.
   expect(await check()).toMatchObject({
     pass: false,
     score: 0,
     reason: 'missing vector',
     tokensUsed: { total: 10 },
+    metadata: { graderError: true },
   });
   const error = new Error('provider failed');
   callEmbeddingApi.mockRejectedValue(error);
   await expect(check()).rejects.toBe(error);
+});
+
+it.each([
+  [{ callSimilarityApi: async () => ({ error: 'rate limited' }) }, 'rate limited'],
+  [{ callSimilarityApi: async () => ({}) }, 'Unknown error fetching similarity'],
+  [{ callEmbeddingApi: async () => ({}) }, 'Embedding not found'],
+])('marks a grader without an answer as no verdict: %#', async (api, reason) => {
+  const grader = { ...createMockProvider(), ...api };
+  expect(await matchesSimilarity('ref', 'out', 0.5, false, { provider: grader })).toMatchObject({
+    pass: false,
+    score: 0,
+    reason,
+    metadata: { graderError: true },
+  });
 });
 
 it('includes the active target in remote cosine requests and grades other metrics locally', async () => {
@@ -261,6 +311,12 @@ it('includes the active target in remote cosine requests and grades other metric
     { ...body, targetId: 'original' },
     { ...body, targetId: 'chosen' },
   ]);
+  fetch.mockResolvedValueOnce(Response.json({ message: 'Not authorized' }, { status: 401 }));
+  expect(await grade('cosine')).toMatchObject({
+    pass: false,
+    reason: expect.stringContaining('Could not perform remote grading'),
+    metadata: { graderError: true },
+  });
 });
 
 it('forwards the original prompt, variables, provider and abort signal to both embedding calls', async () => {
@@ -320,6 +376,7 @@ it('rejects empty embeddings instead of passing a zero Euclidean distance', asyn
     score: 0,
     reason: 'Invalid embedding: expected a non-empty vector of finite numbers',
     tokensUsed: { total: 4, prompt: 4 },
+    metadata: { graderError: true },
   });
 });
 

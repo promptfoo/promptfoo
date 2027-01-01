@@ -42,6 +42,7 @@ const shared = {
   cost: 1,
   inputCost: 2,
   outputCost: 3,
+  maxRetries: 0,
   streamIdleTimeout: 60_000,
   openTelemetry: {
     propagation: false,
@@ -56,6 +57,7 @@ const invalidShared: unknown[] = [
   { apiKeyRequired: 'false' },
   { headers: { Authorization: 1 } },
   { inputCost: '1' },
+  ...[-1, 1.5, 'two', null].map((maxRetries) => ({ maxRetries })),
   ...[0, -1, 1.5, 2_147_483_648, '1000'].map((streamIdleTimeout) => ({ streamIdleTimeout })),
   { openTelemetry: { traces: { contentMode: 'all' } } },
   { openTelemetry: { tracerProvider: {} } },
@@ -251,6 +253,7 @@ describe('Anthropic portable configuration contracts', () => {
           apiKeyEnvar: 'CUSTOM_KEY',
           apiBaseUrl: shared.apiBaseUrl,
           headers: shared.headers,
+          maxRetries: 1,
         },
         { max_tokens_to_sample: 10, temperature: 0 },
       ],
@@ -342,6 +345,7 @@ describe('parsed Anthropic requests', () => {
       tools: nativeTools,
       temperature: 0,
       max_tokens: 16,
+      maxRetries: 1,
     } satisfies AnthropicMessageOptions;
     const config = AnthropicMessagesConfigInputSchema.parse(input);
     expect(config).toEqual(input);
@@ -352,6 +356,7 @@ describe('parsed Anthropic requests', () => {
     expect(send).toHaveBeenCalledOnce();
     const body = await send.mock.calls[0][0].json();
     expect(body.tools).toEqual(nativeTools);
+    expect(body).not.toHaveProperty('maxRetries');
     expect(body).toMatchObject({
       model,
       temperature: 0,
