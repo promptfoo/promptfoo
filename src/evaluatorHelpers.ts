@@ -224,38 +224,39 @@ export function setLoadedKeys(row: Row, names: string[]) {
 export function mergeVariableSources(row: Row, ...layers: (Row | undefined)[]) {
   const remote = layers.some((layer) => layer?.metadata?.__promptfoo?.remote);
   const imported = layers.some((layer) => layer && loadedKeys(layer).length);
-  if (!remote && !imported) {
+  const literal = layers.some((layer) => layer && getLiteralVarNames(layer)?.length);
+  if (!remote && !imported && !literal) {
     return;
   }
-  const loaded = new Set<string>();
-  const local = new Set<string>();
+
+  // Mirror the vars spread. A hook may have removed a value but left its
+  // marker behind, so only the layer supplying the final value can mark it.
+  const owners = new Map<string, Row>();
   for (const layer of layers) {
-    if (!layer) {
-      continue;
-    }
-    const literal = remote ? new Set(literalKeys(layer)) : undefined;
-    for (const name of Object.keys(layer.vars ?? {})) {
-      loaded.delete(name);
-      if (literal?.has(name)) {
-        local.delete(name);
-      } else {
-        local.add(name);
+    if (layer) {
+      for (const name of Object.keys(layer.vars ?? {})) {
+        owners.set(name, layer);
       }
     }
-    for (const name of loadedKeys(layer)) {
-      loaded.add(name);
-    }
   }
-  if (imported) {
-    setLoadedKeys(row, [...loaded]);
-  }
+  const winningKeys = (getKeys: (layer: Row) => string[] | undefined) =>
+    layers.flatMap((layer) =>
+      layer ? (getKeys(layer) ?? []).filter((name) => owners.get(name) === layer) : [],
+    );
   if (remote) {
-    row[localKeys] = local;
-    row.metadata = {
-      ...row.metadata,
-      __promptfoo: { ...row.metadata?.__promptfoo, remote: true },
-    };
+    const protectedKeys = new Set(winningKeys(literalKeys));
+    row[localKeys] = new Set([...owners.keys()].filter((name) => !protectedKeys.has(name)));
   }
+  // Empty lists clear inherited markers when a later layer overrides a value.
+  row.metadata = {
+    ...row.metadata,
+    __promptfoo: {
+      ...row.metadata?.__promptfoo,
+      ...(imported && { varsFileKeys: winningKeys(loadedKeys) }),
+      ...(literal && { literalVars: winningKeys(getLiteralVarNames) }),
+      ...(remote && { remote: true }),
+    },
+  };
 }
 
 export function snapshotHookInputs(input: Row) {
