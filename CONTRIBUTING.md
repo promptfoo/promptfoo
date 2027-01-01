@@ -4,6 +4,7 @@ Please refer to the guidelines on our website at [promptfoo.dev/docs/contributin
 
 ## Dependency updates
 
-- Renovate manages dependency bumps for this repo.
-- Renovate waits at least 10 days before proposing npm package releases, as configured in `renovate.json`.
-- Please avoid manual bumps unless urgent (e.g., critical security fixes).
+Dependabot waits ten days before proposing routine npm, Go and Python updates.
+Security updates bypass this cooldown. See [the configuration](.github/dependabot.yml)
+for schedules and [the dependency guide](docs/agents/dependency-management.md)
+for pins that need manual updates. Please leave other routine bumps to Dependabot.
