@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { clearCache, disableCache, enableCache, getCache, isCacheEnabled } from '../../src/cache';
 import { loadApiProvider, loadApiProviders } from '../../src/providers';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
+import { checkProviderApiKeys } from '../../src/util/provider';
 import { createTempDir, mockProcessEnv, PROXY_ENV_KEYS, removeTempDir } from '../util/utils';
 
 const model = 'tenant/custom-model:stable';
@@ -443,4 +444,41 @@ describe('Snowflake Cortex responses', () => {
     await vi.runAllTimersAsync();
     expect((await pending).error).toContain('connection lost');
   });
+});
+
+it.each([undefined, '', ' '])(
+  'rejects missing Snowflake credentials (%s) without dispatch',
+  async (key) => {
+    vi.stubEnv('SNOWFLAKE_API_KEY', key);
+    const provider = await loadCortex();
+    await expect(provider.callApi('test')).rejects.toThrow('SNOWFLAKE_API_KEY');
+    expect(fetchMock).not.toHaveBeenCalled();
+  },
+);
+
+it('refuses a blank explicit header without sending the ambient token', async () => {
+  const provider = await loadApiProvider(id, {
+    options: { config: { accountIdentifier: 'tenant', headers: { authorization: '  ' } } },
+  });
+  await expect(provider.callApi('test')).rejects.toThrow('Authorization header');
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['Authorization', ''],
+  ['authorization', 'ambient'],
+  ['', ''],
+])('accepts %s or anonymous access through preflight and dispatch', async (header, key) => {
+  const config = header ? { headers: { [header]: 'Bearer supplied' } } : { apiKeyRequired: false };
+  const provider = await loadApiProvider(id, {
+    options: {
+      config: { accountIdentifier: 'tenant', ...config },
+      env: { SNOWFLAKE_API_KEY: key },
+    },
+  });
+  expect(checkProviderApiKeys([provider]).size).toBe(0);
+  expect((await provider.callApi('test')).output).toBe('Cortex reply');
+  expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('Authorization')).toBe(
+    header ? 'Bearer supplied' : null,
+  );
 });

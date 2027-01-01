@@ -1,8 +1,9 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { DEFAULT_QUERY_LIMIT } from '../constants';
 import { deleteEvalRecords } from '../database/evalDeletion';
 import { getDb } from '../database/index';
 import {
+  evalResultsTable,
   evalsTable,
   evalsToDatasetsTable,
   evalsToPromptsTable,
@@ -14,6 +15,7 @@ import logger from '../logger';
 import Eval, { insertEval, insertEvalDatasetAndTags, insertEvalPrompts } from '../models/eval';
 import { notifyEvaluationChanged, notifyEvaluationsDeleted } from '../models/evalMutation';
 import { getStripFlags } from '../models/evalResult';
+import { generateIdFromPrompt } from '../prompts/id';
 import {
   type EvaluateSummaryV2,
   type EvaluateTable,
@@ -32,6 +34,7 @@ import {
 } from './sanitizer';
 import {
   getCachedStandaloneEvals,
+  getStandaloneEvalCacheGeneration,
   getStandaloneEvalCacheKey,
   setCachedStandaloneEvals,
 } from './standaloneEvalCache';
@@ -305,6 +308,98 @@ export async function deleteAllEvals(): Promise<void> {
   notifyEvaluationsDeleted();
 }
 
+type HistoryEval = Pick<
+  typeof evalsTable.$inferSelect,
+  'description' | 'createdAt' | 'isRedteam' | 'prompts'
+> & {
+  evalId: string;
+  datasetId: string | null;
+  linkedPromptIds: string;
+  legacyTable: EvaluateTable | null;
+};
+
+type HistoryPluginRow = { pluginId?: string; outputs: (boolean | undefined)[] };
+
+async function loadHistoryPluginRows(db: Awaited<ReturnType<typeof getDb>>, evalIds: string[]) {
+  const pluginRows = new Map(evalIds.map((id) => [id, new Map<number, HistoryPluginRow>()]));
+  if (evalIds.length === 0) {
+    return pluginRows;
+  }
+
+  const rows = await db
+    .select({
+      evalId: evalResultsTable.evalId,
+      testIdx: evalResultsTable.testIdx,
+      promptIdx: evalResultsTable.promptIdx,
+      pluginId: sql`${evalResultsTable.testCase} -> '$.metadata.pluginId'`.mapWith(JSON.parse),
+      success: evalResultsTable.success,
+    })
+    .from(evalResultsTable)
+    .where(inArray(evalResultsTable.evalId, evalIds))
+    // Results are written in insertion order. Keep that order when collapsing repeated cells.
+    .orderBy(evalResultsTable.evalId, sql`rowid`)
+    .all();
+  for (const row of rows) {
+    const evalRows = pluginRows.get(row.evalId)!;
+    let testRow = evalRows.get(row.testIdx);
+    if (!testRow) {
+      testRow = { pluginId: row.pluginId ? String(row.pluginId) : undefined, outputs: [] };
+      evalRows.set(row.testIdx, testRow);
+    }
+    // Match table reconstruction: the first result supplies test metadata, while the
+    // last result for a repeated cell supplies its final verdict.
+    testRow.outputs[row.promptIdx] = row.success;
+  }
+  return pluginRows;
+}
+
+function expandHistoryEval(
+  result: HistoryEval,
+  pluginRows?: Map<number, HistoryPluginRow>,
+): StandaloneEval[] {
+  const { description, createdAt, evalId, datasetId, isRedteam, legacyTable } = result;
+  const prompts = legacyTable?.head?.prompts ?? result.prompts ?? [];
+  const rows: HistoryPluginRow[] = legacyTable
+    ? (legacyTable.body ?? []).map((row) => ({
+        pluginId: row.test?.metadata?.pluginId ? String(row.test.metadata.pluginId) : undefined,
+        outputs: (row.outputs ?? []).map((output) => output?.pass),
+      }))
+    : [...(pluginRows?.values() ?? [])];
+  const linkedIds = new Set<string>(JSON.parse(result.linkedPromptIds));
+  const linked = (id?: string) => (id && linkedIds.has(id) ? id : null);
+
+  return prompts.map((col, index) => {
+    const pluginPassCount: Record<string, number> = Object.create(null);
+    const pluginFailCount: Record<string, number> = Object.create(null);
+    for (const row of rows) {
+      const isPass = row.outputs[index];
+      if (row.pluginId && isPass !== undefined) {
+        pluginPassCount[row.pluginId] ??= 0;
+        pluginFailCount[row.pluginId] ??= 0;
+        (isPass ? pluginPassCount : pluginFailCount)[row.pluginId]++;
+      }
+    }
+    // Older writers hashed even an empty label when an authored ID was present.
+    const promptId =
+      linked(col.id) ??
+      linked(generateIdFromPrompt(col)) ??
+      (col.id && col.label === '' ? linked(sha256('')) : null);
+
+    return {
+      ...col,
+      evalId,
+      description,
+      promptId,
+      datasetId,
+      createdAt,
+      isRedteam,
+      pluginPassCount,
+      pluginFailCount,
+      uuid: crypto.randomUUID(),
+    };
+  });
+}
+
 export async function getStandaloneEvals({
   limit = DEFAULT_QUERY_LIMIT,
   tag,
@@ -321,91 +416,76 @@ export async function getStandaloneEvals({
     return cachedResult;
   }
 
+  const cacheGeneration = getStandaloneEvalCacheGeneration();
   const db = await getDb();
   const results = await db
     .select({
       evalId: evalsTable.id,
       description: evalsTable.description,
-      results: evalsTable.results,
+      legacyTable:
+        sql`CASE WHEN json_valid(${evalsTable.results}) THEN ${evalsTable.results} -> '$.table' END`.mapWith(
+          (value: string): EvaluateTable | null => JSON.parse(value),
+        ),
+      prompts: evalsTable.prompts,
+      stripMetadata: sql<string | null>`CASE WHEN json_valid(${evalsTable.config})
+        THEN json_extract(${evalsTable.config}, '$.env.PROMPTFOO_STRIP_METADATA') ELSE 'true' END`,
       createdAt: evalsTable.createdAt,
-      promptId: evalsToPromptsTable.promptId,
-      datasetId: evalsToDatasetsTable.datasetId,
+      linkedPromptIds: sql<string>`(
+        SELECT json_group_array(${evalsToPromptsTable.promptId}) FROM ${evalsToPromptsTable}
+        WHERE ${evalsToPromptsTable.evalId} = ${evalsTable.id}
+      )`,
+      datasetId: sql<string | null>`(
+        SELECT ${evalsToDatasetsTable.datasetId} FROM ${evalsToDatasetsTable}
+        WHERE ${evalsToDatasetsTable.evalId} = ${evalsTable.id} LIMIT 1
+      )`,
       isRedteam: evalsTable.isRedteam,
     })
     .from(evalsTable)
-    .leftJoin(evalsToPromptsTable, eq(evalsTable.id, evalsToPromptsTable.evalId))
-    .leftJoin(evalsToDatasetsTable, eq(evalsTable.id, evalsToDatasetsTable.evalId))
-    .leftJoin(evalsToTagsTable, eq(evalsTable.id, evalsToTagsTable.evalId))
-    .leftJoin(tagsTable, eq(evalsToTagsTable.tagId, tagsTable.id))
     .where(
       and(
-        tag ? and(eq(tagsTable.name, tag.key), eq(tagsTable.value, tag.value)) : undefined,
+        tag
+          ? inArray(
+              evalsTable.id,
+              db
+                .select({ evalId: evalsToTagsTable.evalId })
+                .from(evalsToTagsTable)
+                .innerJoin(tagsTable, eq(evalsToTagsTable.tagId, tagsTable.id))
+                .where(and(eq(tagsTable.name, tag.key), eq(tagsTable.value, tag.value))),
+            )
+          : undefined,
         description ? eq(evalsTable.description, description) : undefined,
       ),
     )
-    .orderBy(desc(evalsTable.createdAt))
+    .orderBy(desc(evalsTable.createdAt), desc(evalsTable.id))
     .limit(limit)
     .all();
 
-  // Conservative optimization: Reduce N+1 by batching eval lookups while maintaining exact logic
-  const uniqueEvalIds = Array.from(new Set(results.map((r) => r.evalId)));
+  const standaloneEvals: StandaloneEval[] = [];
 
-  // Batch load all unique evals to reduce N+1 queries
-  const evalPromises = uniqueEvalIds.map(async (evalId) => {
-    const eval_ = await Eval.findById(evalId);
-    invariant(eval_, `Eval with ID ${evalId} not found`);
-    const table = (await eval_.getTable()) || { body: [] };
-    return [evalId, { eval_, table }] as const;
-  });
+  // Fetch only history's inputs in batches, rather than reconstructing complete result files
+  // (including responses and traces) separately for each evaluation.
+  const batchSize = 500;
+  for (let offset = 0; offset < results.length; offset += batchSize) {
+    const batch = results.slice(offset, offset + batchSize);
+    const normalizedIds = batch
+      .filter(
+        ({ legacyTable, stripMetadata }) =>
+          !legacyTable &&
+          !getStripFlags({ PROMPTFOO_STRIP_METADATA: stripMetadata ?? undefined })
+            .shouldStripMetadata,
+      )
+      .map(({ evalId }) => evalId);
+    const pluginRows = await loadHistoryPluginRows(db, normalizedIds);
+    for (const result of batch) {
+      for (const row of expandHistoryEval(result, pluginRows.get(result.evalId))) {
+        standaloneEvals.push(row);
+      }
+    }
+  }
 
-  const evalMap = new Map(await Promise.all(evalPromises));
-
-  const standaloneEvals = results.flatMap((result) => {
-    const { description, createdAt, evalId, promptId, datasetId, isRedteam } = result;
-
-    const evalInfo = evalMap.get(evalId);
-    invariant(evalInfo, `Eval with ID ${evalId} not found in map`);
-    const { eval_, table } = evalInfo;
-
-    // @ts-ignore
-    return eval_.getPrompts().map((col, index) => {
-      // Compute some stats - keep original logic exactly
-      const pluginCounts = table.body.reduce<{
-        pluginPassCount: Record<string, number>;
-        pluginFailCount: Record<string, number>;
-      }>(
-        // @ts-ignore
-        (acc, row) => {
-          const pluginId = row.test.metadata?.pluginId;
-          if (pluginId) {
-            const isPass = row.outputs[index].pass;
-            acc.pluginPassCount[pluginId] = (acc.pluginPassCount[pluginId] || 0) + (isPass ? 1 : 0);
-            acc.pluginFailCount[pluginId] = (acc.pluginFailCount[pluginId] || 0) + (isPass ? 0 : 1);
-          }
-          return acc;
-        },
-        { pluginPassCount: {}, pluginFailCount: {} },
-      );
-
-      return {
-        evalId,
-        description,
-        promptId,
-        datasetId,
-        createdAt,
-        isRedteam,
-        ...pluginCounts,
-        ...col,
-      };
-    });
-  });
-
-  // Ensure each row has a UUID as the `id` and `evalId` properties are not unique!
-  const withUUIDs = standaloneEvals.map((eval_) => ({
-    ...eval_,
-    uuid: crypto.randomUUID(),
-  }));
-
-  setCachedStandaloneEvals(cacheKey, withUUIDs);
-  return withUUIDs;
+  // An in-flight read must not restore cache entries cleared by a mutation.
+  if (cacheGeneration === getStandaloneEvalCacheGeneration()) {
+    setCachedStandaloneEvals(cacheKey, standaloneEvals);
+  }
+  return standaloneEvals;
 }
