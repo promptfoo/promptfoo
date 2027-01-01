@@ -1322,13 +1322,13 @@ Set `WEBHOOK_TIMEOUT` in milliseconds (default `5000`) to limit each HTTP attemp
 
 `rouge-n` compares token overlap between the output and a reference. Promptfoo reports an F1 score, combining overlap precision and recall; the assertion passes at or above its threshold. Use it to compare wording against a reference, not to verify that a summary contains every important fact.
 
-A score of `0.75` passes at the default threshold and fails `not-rouge-n`.
-
 ROUGE stands for **Recall-Oriented Understudy for Gisting Evaluation**. [Learn more on Wikipedia](<https://en.wikipedia.org/wiki/ROUGE_(metric)>).
 
 :::note
 ROUGE is scored case-insensitively (inputs are lowercased before comparison), consistent with the other text-overlap metrics (BLEU, GLEU, METEOR). A difference in capitalization — for example `The Cat Sat` vs `the cat sat` — does not lower the score.
 :::
+
+A score of `0.75` passes at the default threshold and fails `not-rouge-n`.
 
 Example:
 
