@@ -52,7 +52,7 @@ function getRecord(value: unknown): Record<string, unknown> | undefined {
 function getOpenAiEndpointHostname(value: string): string | undefined {
   try {
     const endpoint = /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`;
-    return new URL(endpoint).hostname;
+    return new URL(endpoint).hostname.replace(/\.$/, '');
   } catch {
     return undefined;
   }

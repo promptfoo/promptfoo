@@ -15,6 +15,7 @@ import {
   vi,
 } from 'vitest';
 import { clearCache, disableCache, enableCache, isCacheEnabled } from '../../src/cache';
+import logger from '../../src/logger';
 import { loadApiProvider, loadApiProviders } from '../../src/providers';
 import { createDeepSeekProvider } from '../../src/providers/deepseek';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
@@ -248,6 +249,8 @@ describe('DeepSeek request selection and pricing', () => {
   });
 
   it('uses a scoped key and nested endpoint while letting DeepSeek set the output budget', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    onTestFinished(() => warn.mockRestore());
     const options = ProviderOptionsSchema.parse({
       env: { DEEPSEEK_API_KEY: 'provider-key' },
       config: { reasoning_effort: 'max', apiBaseUrl: 'http://localhost:1234/v1' },
@@ -257,6 +260,10 @@ describe('DeepSeek request selection and pricing', () => {
       env: { DEEPSEEK_API_KEY: 'suite-key' },
     });
     await send(p);
+    expect(warn).not.toHaveBeenCalledWith(
+      expect.stringContaining('Ignoring reasoning_effort'),
+      expect.anything(),
+    );
     expect(request().url).toBe('http://localhost:1234/v1/chat/completions');
     expect(request().headers.get('authorization')).toBe('Bearer provider-key');
     const body = await request().json();
