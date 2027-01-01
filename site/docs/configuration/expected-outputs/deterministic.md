@@ -1408,6 +1408,8 @@ tests:
 
 BLEU (Bilingual Evaluation Understudy) measures n-gram precision against one or more references and applies a brevity penalty. It was developed for machine translation. Lexical overlap cannot establish factual correctness, translation quality, or the absence of hallucinations. [See Wikipedia](https://en.wikipedia.org/wiki/BLEU) for background.
 
+BLEU lowercases the text and splits it at whitespace. It also counts each CJK ideograph or kana code point as a separate token, including Japanese voicing and length marks. For example, `Go東京` matches `go 東 京`.
+
 `not-bleu` fails when the BLEU score equals or exceeds the threshold. Empty or whitespace-only references are ignored. If every reference is blank, the BLEU score is `0`.
 
 Example:
