@@ -17,9 +17,8 @@ export default defineConfig({
     include: ['src/**/*.test.{ts,tsx}'],
     pool: 'forks',
     isolate: true,
-    sequence: {
-      shuffle: true,
-    },
+    restoreMocks: true,
+    sequence: { shuffle: true },
     // CSS processing for MUI components
     css: true,
     // Memory and timeout settings
@@ -48,7 +47,11 @@ export default defineConfig({
       { find: '@site', replacement: path.resolve(__dirname) },
       // Docusaurus provides these modules at build time. Vitest needs local
       // stand-ins so V8 coverage can transform uncovered site files.
-      { find: /^@docusaurus\/(?:Head|Link)$/, replacement: docusaurusComponentStub },
+      { find: /^@docusaurus\/Head$/, replacement: docusaurusComponentStub },
+      {
+        find: /^@docusaurus\/Link$/,
+        replacement: path.resolve(__dirname, 'src/test/docusaurusLinkStub.tsx'),
+      },
       {
         find: /^@docusaurus\/(?:plugin-content-blog|plugin-content-docs)(?:\/client)?$/,
         replacement: docusaurusRuntimeStub,

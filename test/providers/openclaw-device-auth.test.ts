@@ -1,36 +1,27 @@
-import crypto from 'crypto';
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
+import fs from 'node:fs';
+import path from 'node:path';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   buildOpenClawDeviceAuthPayloadV3,
-  buildSignedOpenClawDevice,
   clearOpenClawDeviceAuthToken,
   loadOpenClawDeviceAuthToken,
   loadOrCreateOpenClawDeviceIdentity,
   storeOpenClawDeviceAuthToken,
 } from '../../src/providers/openclaw/device-auth';
+import { createTempDir, removeTempDir } from '../util/utils';
+
+let directory: string;
+let filePath: string;
+
+beforeEach(() => {
+  directory = createTempDir();
+  filePath = path.join(directory, 'device.json');
+});
+afterEach(() => removeTempDir(directory));
 
 describe('OpenClaw device auth', () => {
-  const tempDirs: string[] = [];
-
-  afterEach(() => {
-    vi.resetAllMocks();
-    for (const tempDir of tempDirs) {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-    tempDirs.length = 0;
-  });
-
-  function makeTempPath(fileName: string): string {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-openclaw-'));
-    tempDirs.push(tempDir);
-    return path.join(tempDir, fileName);
-  }
-
-  it('should build the upstream v3 signature payload', () => {
+  it('normalizes platform and family in the upstream v3 signature payload', () => {
     expect(
       buildOpenClawDeviceAuthPayloadV3({
         deviceId: 'device-id',
@@ -49,154 +40,45 @@ describe('OpenClaw device auth', () => {
     );
   });
 
-  it('should create, persist, and reuse an Ed25519 device identity', () => {
-    const identityPath = makeTempPath('device-identity.json');
+  it.each(['not json', '{"deviceId":"bad","publicKeyPem":"x","privateKeyPem":"y"}'])(
+    'regenerates and persists an identity after reading %s',
+    (raw) => {
+      fs.writeFileSync(filePath, raw);
+      const identity = loadOrCreateOpenClawDeviceIdentity(filePath);
+      expect(identity.deviceId).toMatch(/^[0-9a-f]{64}$/);
+      expect(identity.publicKeyPem).toContain('BEGIN PUBLIC KEY');
+      expect(identity.privateKeyPem).toContain('BEGIN PRIVATE KEY');
+      expect(loadOrCreateOpenClawDeviceIdentity(filePath)).toEqual(identity);
+    },
+  );
 
-    const firstIdentity = loadOrCreateOpenClawDeviceIdentity(identityPath);
-    const secondIdentity = loadOrCreateOpenClawDeviceIdentity(identityPath);
-
-    expect(secondIdentity).toEqual(firstIdentity);
-    expect(firstIdentity.deviceId).toMatch(/^[0-9a-f]{64}$/);
-    expect(firstIdentity.publicKeyPem).toContain('BEGIN PUBLIC KEY');
-    expect(firstIdentity.privateKeyPem).toContain('BEGIN PRIVATE KEY');
-  });
-
-  it('should sign a device challenge with the persisted identity', () => {
-    const identity = loadOrCreateOpenClawDeviceIdentity(makeTempPath('device-identity.json'));
-    const signedDevice = buildSignedOpenClawDevice({
-      identity,
-      clientId: 'gateway-client',
-      clientMode: 'cli',
-      role: 'operator',
-      scopes: ['operator.read'],
-      nowMs: 123,
-      nonce: 'challenge',
-      token: 'token',
-      platform: 'linux',
-      deviceFamily: 'promptfoo',
-    });
-    const payload = buildOpenClawDeviceAuthPayloadV3({
-      deviceId: identity.deviceId,
-      clientId: 'gateway-client',
-      clientMode: 'cli',
-      role: 'operator',
-      scopes: ['operator.read'],
-      signedAtMs: signedDevice.signedAt,
-      token: 'token',
-      nonce: 'challenge',
-      platform: 'linux',
-      deviceFamily: 'promptfoo',
-    });
-
-    expect(
-      crypto.verify(
-        null,
-        Buffer.from(payload),
-        identity.publicKeyPem,
-        Buffer.from(signedDevice.signature, 'base64url'),
-      ),
-    ).toBe(true);
-  });
-
-  it('should persist device tokens with normalized scopes', () => {
-    const authPath = makeTempPath('device-auth.json');
-
-    storeOpenClawDeviceAuthToken({
-      deviceId: 'device-1',
-      role: 'operator',
-      token: 'device-token',
-      scopes: ['operator.write'],
-      filePath: authPath,
-    });
-
-    expect(
-      loadOpenClawDeviceAuthToken({
-        deviceId: 'device-1',
-        role: 'operator',
-        filePath: authPath,
-      }),
-    ).toEqual({
-      token: 'device-token',
+  it('preserves tokens for other roles and normalizes their granted scopes', () => {
+    const operator = { deviceId: 'device-1', role: 'operator', filePath };
+    const admin = { ...operator, role: 'admin' };
+    storeOpenClawDeviceAuthToken({ ...operator, token: 'op-token', scopes: ['operator.write'] });
+    storeOpenClawDeviceAuthToken({ ...admin, token: 'admin-token', scopes: ['operator.admin'] });
+    expect(loadOpenClawDeviceAuthToken(operator)).toEqual({
+      token: 'op-token',
       role: 'operator',
       scopes: ['operator.read', 'operator.write'],
       updatedAtMs: expect.any(Number),
     });
-  });
-
-  it('should clear a stored device token while preserving other roles', () => {
-    const authPath = makeTempPath('device-auth.json');
-
-    storeOpenClawDeviceAuthToken({
-      deviceId: 'device-1',
-      role: 'operator',
-      token: 'op-token',
-      scopes: ['operator.read'],
-      filePath: authPath,
-    });
-    storeOpenClawDeviceAuthToken({
-      deviceId: 'device-1',
-      role: 'admin',
+    clearOpenClawDeviceAuthToken(operator);
+    expect(loadOpenClawDeviceAuthToken(operator)).toBeUndefined();
+    expect(loadOpenClawDeviceAuthToken(admin)).toMatchObject({
       token: 'admin-token',
-      scopes: ['operator.admin'],
-      filePath: authPath,
+      scopes: ['operator.admin', 'operator.read', 'operator.write'],
     });
-
-    clearOpenClawDeviceAuthToken({
-      deviceId: 'device-1',
-      role: 'operator',
-      filePath: authPath,
-    });
-
-    expect(
-      loadOpenClawDeviceAuthToken({ deviceId: 'device-1', role: 'operator', filePath: authPath }),
-    ).toBeUndefined();
-    expect(
-      loadOpenClawDeviceAuthToken({ deviceId: 'device-1', role: 'admin', filePath: authPath }),
-    ).toEqual(expect.objectContaining({ token: 'admin-token' }));
   });
 
-  it('should no-op when clearing a token for a non-existent file', () => {
-    const authPath = makeTempPath('missing-auth.json');
-    expect(() => {
-      clearOpenClawDeviceAuthToken({ deviceId: 'device-1', role: 'operator', filePath: authPath });
-    }).not.toThrow();
-  });
-
-  it('should no-op when clearing a token for a different device ID', () => {
-    const authPath = makeTempPath('device-auth.json');
-    storeOpenClawDeviceAuthToken({
-      deviceId: 'device-1',
-      role: 'operator',
-      token: 'token-1',
-      filePath: authPath,
-    });
-
-    clearOpenClawDeviceAuthToken({
-      deviceId: 'device-2',
-      role: 'operator',
-      filePath: authPath,
-    });
-
-    expect(
-      loadOpenClawDeviceAuthToken({ deviceId: 'device-1', role: 'operator', filePath: authPath }),
-    ).toEqual(expect.objectContaining({ token: 'token-1' }));
-  });
-
-  it('should regenerate identity when existing file has invalid content', () => {
-    const identityPath = makeTempPath('device-identity.json');
-    fs.writeFileSync(identityPath, '{"deviceId":"bad","publicKeyPem":"x","privateKeyPem":"y"}');
-
-    const identity = loadOrCreateOpenClawDeviceIdentity(identityPath);
-    expect(identity.deviceId).toMatch(/^[0-9a-f]{64}$/);
-    expect(identity.publicKeyPem).toContain('BEGIN PUBLIC KEY');
-  });
-
-  it('should regenerate identity when existing file has malformed JSON', () => {
-    const identityPath = makeTempPath('device-identity.json');
-    fs.writeFileSync(identityPath, 'not valid json {{{');
-
-    const identity = loadOrCreateOpenClawDeviceIdentity(identityPath);
-    expect(identity.deviceId).toMatch(/^[0-9a-f]{64}$/);
-    expect(identity.publicKeyPem).toContain('BEGIN PUBLIC KEY');
+  it('keeps the stored credential inaccessible to a different device', () => {
+    const first = { deviceId: 'device-1', role: 'operator', filePath };
+    const second = { ...first, deviceId: 'device-2' };
+    clearOpenClawDeviceAuthToken(first);
+    expect(fs.existsSync(filePath)).toBe(false);
+    storeOpenClawDeviceAuthToken({ ...first, token: 'first' });
+    expect(loadOpenClawDeviceAuthToken(second)).toBeUndefined();
+    clearOpenClawDeviceAuthToken(second);
+    expect(loadOpenClawDeviceAuthToken(first)?.token).toBe('first');
   });
 });

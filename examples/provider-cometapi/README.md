@@ -26,10 +26,4 @@ cd provider-cometapi
 
 ## What this example does
 
-This example demonstrates:
-
-- Basic usage of CometAPI provider with chat models
-- Geography questions evaluation
-- How to configure CometAPI in your promptfoo setup
-
-The example uses the `gpt-5-mini` model to answer geography questions about different countries' capitals.
+The example sends geography questions to `cometapi:responses:gpt-6-luna`. To use another model, check the [catalog](https://api.cometapi.com/api/models) for its ID and endpoint. Use `cometapi:chat:<model>` for Chat Completions.
