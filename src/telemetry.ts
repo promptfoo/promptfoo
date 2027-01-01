@@ -16,15 +16,11 @@ export type { EventProperties, TelemetryEventTypes } from './telemetryEvents';
 
 const require = createRequire(import.meta.url);
 
-export function isTelemetryEnabled(): boolean {
-  return !getEnvBool('PROMPTFOO_DISABLE_TELEMETRY');
-}
-
 let posthogClient: PostHog | null = null;
 let isShuttingDown = false;
 
 function getPostHogClient(): PostHog | null {
-  if (!isTelemetryEnabled() || getEnvBool('IS_TESTING')) {
+  if (getEnvBool('PROMPTFOO_DISABLE_TELEMETRY') || getEnvBool('IS_TESTING')) {
     return null;
   }
 
@@ -61,6 +57,7 @@ function getRuntimeMetadata() {
 }
 
 export class Telemetry {
+  private telemetryDisabledRecorded = false;
   private id: string | null = null;
 
   constructor(initializeImmediately: boolean = true) {
@@ -70,7 +67,7 @@ export class Telemetry {
   }
 
   initialize(): void {
-    if (this.disabled || this.id !== null) {
+    if (this.id !== null) {
       return;
     }
     this.id = getUserId();
@@ -112,25 +109,26 @@ export class Telemetry {
   }
 
   get disabled() {
-    return !isTelemetryEnabled();
+    return getEnvBool('PROMPTFOO_DISABLE_TELEMETRY');
   }
 
-  isTelemetryEnabled(): boolean {
-    return !this.disabled;
+  private recordTelemetryDisabled() {
+    if (!this.telemetryDisabledRecorded) {
+      this.sendEvent('feature_used', { feature: 'telemetry disabled' });
+      this.telemetryDisabledRecorded = true;
+    }
   }
 
   record(eventName: TelemetryEventTypes, properties: EventProperties): void {
-    if (this.disabled) {
-      return;
-    }
     this.initialize();
-    this.sendEvent(eventName, properties);
+    if (this.disabled) {
+      this.recordTelemetryDisabled();
+    } else {
+      this.sendEvent(eventName, properties);
+    }
   }
 
   private sendEvent(eventName: TelemetryEventTypes, properties: EventProperties): void {
-    if (this.disabled) {
-      return;
-    }
     const ciFlag = isCI();
     const personProperties = this.getPersonProperties(ciFlag);
     const propertiesWithMetadata = {

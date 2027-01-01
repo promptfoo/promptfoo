@@ -642,6 +642,13 @@ describe('media', () => {
     expect(imageSources()).toEqual([png, local]);
   });
 
+  it('shows a long slug in provider output as text', () => {
+    const text = 'test-case-description-with-many-words-and-hyphens-long-slug-identifier';
+    renderCell({ text });
+    expect(screen.getByText(text)).toBeVisible();
+    expect(screen.queryByRole('img')).toBeNull();
+  });
+
   it('falls back to literal text for non-image data and unusable structured images', () => {
     const text = 'data:text/html,<img src=x onerror="alert(1)">';
     renderCell({ text, images: [{}] });
