@@ -1180,14 +1180,12 @@ function hasConfigRef(value: unknown, seen = new WeakSet<object>()): boolean {
 
 // Columns on the same row must never consume each other's output, even if one fails.
 // Preserve handoffs to columns excluded by that row's provider or prompt filters.
-function assignColumnRegisters(steps: InternalRunEvalOptions[], shared: EvalRegisters) {
+function assignColumnRegisters(steps: InternalRunEvalOptions[]) {
   const columns: EvalRegisters[] = [];
   const filteredRows = new Map<number, InternalRunEvalOptions[]>();
-  const sharedOnly = [shared];
   for (const step of steps) {
-    columns[step.promptIdx] ??= { ...shared };
+    columns[step.promptIdx] ??= {};
     step.registers = columns[step.promptIdx];
-    step.registerHandoffs = sharedOnly;
     // beforeEach can add storeOutputAs after routing has already selected the columns.
     const mayStore = step.test.options?.storeOutputAs || step.testSuite?.extensions?.length;
     if (mayStore && (step.test.providers || step.test.prompts)) {
@@ -1198,7 +1196,7 @@ function assignColumnRegisters(steps: InternalRunEvalOptions[], shared: EvalRegi
   }
   for (const row of filteredRows.values()) {
     const active = new Set(row.map((step) => step.promptIdx));
-    const handoffs = [shared, ...columns.filter((_, index) => !active.has(index))];
+    const handoffs = columns.filter((_, index) => !active.has(index));
     for (const step of row) {
       step.registerHandoffs = handoffs;
     }
@@ -1229,7 +1227,7 @@ async function buildRunEvalOptions({
   testSuite: TestSuite;
   tests: AtomicTestCase[];
   isProviderAllowed: ReturnType<typeof createTestProviderFilter>;
-}): Promise<{ steps: RunEvalOptions[]; usesStoreOutputAs: boolean }> {
+}): Promise<RunEvalOptions[]> {
   const runEvalOptions: RunEvalOptions[] = [];
 
   let testIdx = 0;
@@ -1257,12 +1255,7 @@ async function buildRunEvalOptions({
     });
   }
 
-  // Use the same plan for column isolation and serial scheduling, including defaultTest.
-  const usesStoreOutputAs = tests.some((test) => test.options?.storeOutputAs);
-  if (usesStoreOutputAs) {
-    assignColumnRegisters(runEvalOptions, registers);
-  }
-  return { steps: runEvalOptions, usesStoreOutputAs };
+  return runEvalOptions;
 }
 
 async function prepareTestCaseForEval(
@@ -4149,7 +4142,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       vars.add(varName);
     }
     let concurrency = options.maxConcurrency || DEFAULT_MAX_CONCURRENCY;
-    const { steps, usesStoreOutputAs } = await buildRunEvalOptions({
+    let runEvalOptions = await buildRunEvalOptions({
       isProviderAllowed,
       concurrency,
       conversations: this.conversations,
@@ -4162,10 +4155,15 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite,
       tests,
     });
-    markComparisonRows(steps, rowsWithSelectBestAssertion, rowsWithMaxScoreAssertion);
+    // Preparation has now applied defaultTest options. Share this decision with scheduling.
+    const usesStoreOutputAs = tests.some((test) => test.options?.storeOutputAs);
+    if (usesStoreOutputAs) {
+      assignColumnRegisters(runEvalOptions);
+    }
+    markComparisonRows(runEvalOptions, rowsWithSelectBestAssertion, rowsWithMaxScoreAssertion);
     if (cliState.resume && this.store.persisted) {
       const providerMap = buildConfiguredProviderMap(testSuite.providers);
-      for (const step of steps) {
+      for (const step of runEvalOptions) {
         if (rowsWithSelectBestAssertion.has(step.testIdx)) {
           // Steps resolve graders after their beforeEach hook, which completed rows skip.
           const test = { ...step.test };
@@ -4174,9 +4172,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         }
       }
     }
-    const repeatCacheContextByTestIdx = buildRepeatCacheContextByTestIdx(steps);
-    const runEvalOptions = await filterCompletedResumeSteps(
-      steps,
+    const repeatCacheContextByTestIdx = buildRepeatCacheContextByTestIdx(runEvalOptions);
+    runEvalOptions = await filterCompletedResumeSteps(
+      runEvalOptions,
       this.store,
       this.retryErrorResultIds,
     );
