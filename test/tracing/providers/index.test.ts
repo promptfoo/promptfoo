@@ -1,6 +1,7 @@
 import { STATUS_CODES } from 'node:http';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import logger from '../../../src/logger';
 import { createTraceProvider, isExternalTraceProvider } from '../../../src/tracing/providers';
 
 import type { TraceProviderConfig } from '../../../src/tracing/providers/types';
@@ -122,6 +123,43 @@ describe.each(configs)('$id trace reader', (settings) => {
       );
       expect(cancel).toHaveBeenCalledOnce();
     }
+  });
+
+  it('stops reading oversized responses with default HTTP logging', async () => {
+    const network = vi.spyOn(globalThis, 'fetch');
+    const debug = vi.spyOn(logger, 'debug');
+    for (const declared of [true, false]) {
+      let pulls = 0;
+      const cancel = vi.fn();
+      const body = new ReadableStream({
+        pull(controller) {
+          pulls++;
+          if (pulls <= 32) {
+            controller.enqueue(new Uint8Array(1024 * 1024));
+          } else {
+            controller.close();
+          }
+        },
+        cancel,
+      });
+      network.mockResolvedValueOnce(
+        new Response(body, {
+          headers: declared ? { 'content-length': String(32 * 1024 * 1024) } : undefined,
+        }),
+      );
+      await expect(createTraceProvider(settings).fetchTrace(trace)).rejects.toThrow(
+        'maximum response size',
+      );
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(pulls).toBeLessThan(declared ? 3 : 15);
+    }
+    expect(debug).toHaveBeenCalledWith(
+      'Api Request',
+      expect.objectContaining({
+        status: 200,
+        method: settings.id === 'braintrust' ? 'POST' : 'GET',
+      }),
+    );
   });
 
   it('blocks redirects and forwards caller cancellation to the network', async () => {

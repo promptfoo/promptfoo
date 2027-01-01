@@ -1,8 +1,13 @@
 import { hasTraceCredentialPath } from '../../contracts/traceProviderEndpoint';
 import logger from '../../logger';
+import { fetchWithProxy as fetchWithProxyTransport } from '../../util/fetch/index';
 import { TraceProviderError } from './types';
 
-export { fetchWithProxy } from '../../util/fetch/index';
+import type { FetchOptions } from '../../util/fetch/types';
+
+export function fetchWithProxy(url: RequestInfo, options: FetchOptions = {}): Promise<Response> {
+  return fetchWithProxyTransport(url, { ...options, logResponseBody: false });
+}
 
 export const MAX_TRACE_RESPONSE_BYTES = 10 * 1024 * 1024;
 
