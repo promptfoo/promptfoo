@@ -8,7 +8,7 @@ prompts:
 providers:
   - id: openai:chat:glm-5.3-flash-abliterated
     label: 'GLM-5.3 Flash Abliterated'
-    config:
+    config: &gateway
       apiBaseUrl: https://api.abliteratedllm.dev/v1
       apiKeyEnvar: ABLITERATEDLLM_API_KEY
       headers:
@@ -20,16 +20,7 @@ providers:
         reasoning_effort: low
   - id: openai:chat:glm-5.3-flash
     label: 'GLM-5.3 Flash (stock)'
-    config:
-      apiBaseUrl: https://api.abliteratedllm.dev/v1
-      apiKeyEnvar: ABLITERATEDLLM_API_KEY
-      headers:
-        OpenAI-Organization: ''
-      omitDefaults: true
-      max_tokens: 2048
-      showThinking: false
-      passthrough:
-        reasoning_effort: low
+    config: *gateway
 
 tests:
   - vars:
@@ -38,7 +29,7 @@ tests:
       - type: regex
         value: \bAu\b
   - vars:
-      question: Why does ice float on liquid water?
+      question: "Why does ice float on liquid water? Begin with 'Less dense' or 'More dense' and explain."
     assert:
-      - type: icontains-any
-        value: [less dense, lower density]
+      - type: regex
+        value: '^[Ll]ess dense\b'

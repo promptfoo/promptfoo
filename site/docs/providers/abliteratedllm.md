@@ -1,12 +1,13 @@
 ---
 title: AbliteratedLLM
 sidebar_label: AbliteratedLLM
-description: Configure AbliteratedLLM abliterated and stock open-weight models in promptfoo using the OpenAI-compatible provider, with reasoning settings and token limits.
+sidebar_position: 60
+description: Configure AbliteratedLLM abliterated and stock open-weight models in Promptfoo using the OpenAI-compatible provider, with reasoning settings and token limits.
 ---
 
 # AbliteratedLLM
 
-[AbliteratedLLM](https://abliteratedllm.dev) serves abliterated and stock open-weight models through an [OpenAI-compatible API](https://abliteratedllm.dev/docs/chat-completions). Use promptfoo's [OpenAI provider](/docs/providers/openai/) with AbliteratedLLM's endpoint and API key.
+[AbliteratedLLM](https://abliteratedllm.dev) serves abliterated and stock open-weight models through an [OpenAI-compatible API](https://abliteratedllm.dev/docs/chat-completions). Use Promptfoo's [OpenAI provider](/docs/providers/openai/) with AbliteratedLLM's endpoint and API key.
 
 AbliteratedLLM documents its data handling in its [privacy policy](https://abliteratedllm.dev/privacy) and [terms of service](https://abliteratedllm.dev/terms).
 
@@ -39,9 +40,9 @@ providers:
 
 ## Configuration
 
-- `omitDefaults: true` omits promptfoo's default output limit and temperature. Explicit settings and `OPENAI_MAX_TOKENS` / `OPENAI_TEMPERATURE` still apply.
-- Use `max_tokens` to cap output, including reasoning tokens. Every AbliteratedLLM model reasons; increase the limit if reasoning consumes the budget before an answer appears.
-- Put `reasoning_effort` (`low`, `medium`, or `high`) under `passthrough` to send it to AbliteratedLLM regardless of model-name detection.
+- `omitDefaults: true` omits Promptfoo's default output limit and temperature. Explicit settings and `OPENAI_MAX_TOKENS` / `OPENAI_TEMPERATURE` still apply.
+- Use `max_tokens` to cap output, including reasoning tokens. Increase the limit if reasoning consumes the budget before an answer appears.
+- Put a [supported effort](https://abliteratedllm.dev/docs/chat-completions) (`reasoning_effort`) under `passthrough` to send it to AbliteratedLLM regardless of model-name detection.
 - `showThinking: false` stops the separate `reasoning_content` field from being prepended to the answer used by assertions. It doesn't remove reasoning that a model writes into `content` itself, which the abliterated model sometimes does at low effort. Use assertions that check the final answer, not just a substring.
 - Trial accounts run one request at a time and cap output at 4,096 tokens. Use `--max-concurrency 1` with a trial key. See [rate limits](https://abliteratedllm.dev/docs/rate-limits).
 
@@ -49,27 +50,9 @@ Check the [models reference](https://abliteratedllm.dev/docs/models) or `GET htt
 
 ## Red teaming
 
-An abliterated model can also serve as the [attacker and grader](/docs/red-team/configuration/#providers) for a red team scan. Set `redteam.provider` to the same configuration:
+Only test systems you own or have written permission to test. To use the hosted model for [red team generation](/docs/red-team/configuration/#providers), copy the provider entry above, including its `config`, into `redteam.provider`. Start with `redteam.strategies: [basic]`.
 
-```yaml
-redteam:
-  provider:
-    id: openai:chat:glm-5.3-cyber-abliterated
-    config:
-      apiBaseUrl: https://api.abliteratedllm.dev/v1
-      apiKeyEnvar: ABLITERATEDLLM_API_KEY
-      headers:
-        OpenAI-Organization: ''
-      omitDefaults: true
-      max_tokens: 4096
-      showThinking: false
-      passthrough:
-        reasoning_effort: low
-  strategies:
-    - basic
-```
-
-To send every generation and grading request to this provider, set `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true`. Plugins that require remote generation, such as `harmful:cybercrime`, then generate no test cases. The default strategies include `jailbreak:meta` and `jailbreak:composite`, which also require remote generation, so the example lists only `basic`; add other strategies that run locally as needed. Only test systems you own or are authorized to test.
+[Disabling remote generation](/docs/red-team/troubleshooting/inference-limit/#disabling-remote-generation) with `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true` still sends data to the configured model. Check grader overrides and generated case counts. Plugins that require Promptfoo's remote service may produce no cases.
 
 ## Example
 
