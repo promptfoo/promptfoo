@@ -5,7 +5,7 @@ description: Use the Echo provider to test prompt rendering or run assertions on
 
 # Echo Provider
 
-The Echo Provider returns the input prompt as its output. Use it to test configurations or validate existing outputs without an external API call.
+The Echo Provider returns the input prompt as its output. Echo itself makes no external API call. Other targets, assertions, or graders in the same evaluation can still send data to external services.
 
 ## Configuration
 
@@ -46,26 +46,19 @@ providers:
 ### Example
 
 ```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
   - echo
-  - openai:chat:gpt-5-mini
-
 prompts:
   - 'Summarize this: {{text}}'
-
 tests:
   - vars:
       text: 'The quick brown fox jumps over the lazy dog.'
     assert:
-      - type: contains
-        value: 'quick brown fox'
-      - type: similar
-        value: '{{text}}'
-        threshold: 0.75
+      - type: equals
+        value: 'Summarize this: The quick brown fox jumps over the lazy dog.'
 ```
 
-In this example, the Echo Provider returns the exact input after variable substitution, while the OpenAI provider generates a summary.
+This one-row evaluation renders the prompt and checks it locally. It does not call a model or grader.
 
 ## Use Cases and Working with Pre-generated Outputs
 
@@ -73,7 +66,7 @@ The Echo Provider is useful for:
 
 - **Debugging and Testing Prompts**: Ensure prompts and variable substitutions work correctly before using complex providers.
 
-- **Assertion and Pre-generated Output Evaluation**: Test assertion logic on known inputs and validate pre-generated outputs without new API calls.
+- **Assertion and Pre-generated Output Evaluation**: Test assertion logic on known inputs and apply local assertions to reviewed synthetic outputs without new API calls. Model-graded assertions may make separate requests.
 
 - **Testing Transformations**: Test how transformations affect the output without the variability of an LLM response.
 
@@ -81,62 +74,21 @@ The Echo Provider is useful for:
 
 ### Evaluating Logged Production Outputs
 
-Use Echo to run assertions against outputs already generated in production. Echo makes no API calls; model-graded assertions such as `llm-rubric` and `similar` can still call their grading or embedding provider.
+Use synthetic output and independently reviewed, trusted configurations. Echo returns the authored fixture; it does not validate the fixture or establish how a live model would behave.
 
-Use your logged output directly as the prompt:
-
-```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-prompts:
-  - '{{logged_output}}'
-
-providers:
-  - echo
-
-tests:
-  - vars:
-      logged_output: 'Paris is the capital of France.'
-    assert:
-      - type: contains
-        value: 'Paris'
-```
-
-The echo provider returns the prompt as-is, so the assertions receive the logged output directly.
-
-For JSON-formatted production logs, use a default transform to extract specific fields:
+The following example uses only an authored synthetic fixture:
 
 ```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-prompts:
-  - '{{logged_output}}'
-
 providers:
   - echo
-
-defaultTest:
-  options:
-    # Extract just the response field from all logged outputs
-    transform: 'JSON.parse(output).response'
-
+prompts:
+  - '{{fixture}}'
 tests:
   - vars:
-      # Production logs often contain JSON strings
-      logged_output: '{"response": "Paris is the capital of France.", "confidence": 0.95, "model": "gpt-5"}'
+      fixture: 'The synthetic library opens at 10:00.'
     assert:
       - type: contains
-        value: 'Paris'
-  - vars:
-      logged_output: '{"response": "London is in England.", "confidence": 0.98, "model": "gpt-5"}'
-    assert:
-      - type: contains
-        value: 'London'
+        value: '10:00'
 ```
 
-This pattern is useful for:
-
-- Post-deployment evaluation of production prompts
-- Regression testing against known outputs
-- A/B testing assertion strategies on historical data
-- Validating system behavior without calling the original model again
-
-For loading large volumes of logged outputs, test cases can be generated dynamically from [CSV files, Python scripts, JavaScript functions, or JSON](/docs/configuration/test-cases).
+Run with `--no-share` to prevent automatic Cloud sharing. Echo still returns the fixture in both `output` and `raw`, and ordinary evaluation results can be stored locally or exported. A hosted `llm-rubric` grader or `similar` embedding provider receives the relevant output and reference separately.

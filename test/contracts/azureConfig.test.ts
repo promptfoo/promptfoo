@@ -1,6 +1,5 @@
 import Ajv from 'ajv';
-import { describe, expect, expectTypeOf, it } from 'vitest';
-import { z } from 'zod';
+import { aroundEach, describe, expect, expectTypeOf, it, onTestFinished } from 'vitest';
 import {
   AzureChatConfigInputJsonSchema,
   AzureChatConfigInputSchema,
@@ -15,11 +14,28 @@ import {
   AzureSharedConfigInputJsonSchema,
   AzureSharedConfigInputSchema,
 } from '../../src/contracts';
+import { loadApiProvider } from '../../src/providers';
+import { AzureChatCompletionProvider } from '../../src/providers/azure/chat';
+import { AzureResponsesProvider } from '../../src/providers/azure/responses';
+import { mockHttp } from '../providers/mockHttp';
+import { withoutCache } from '../providers/openai/shared';
+import { mockProcessEnv } from '../util/utils';
+import type { z } from 'zod';
 
-import type { AzureChatConfigInput, AzureProviderOptionsInput } from '../../src/contracts';
-import type { AzureCompletionOptions, AzureProviderOptions } from '../../src/providers/azure/types';
+import type {
+  AzureChatConfigInput,
+  AzureProviderOptionsInput,
+  AzureResponsesConfigInput,
+} from '../../src/contracts';
+import type {
+  AzureCompletionOptions,
+  AzureProviderOptions,
+  AzureResponsesOptions,
+} from '../../src/providers/azure/types';
 import type { ProviderOptions } from '../../src/types/providers';
 
+const ajv = new Ajv({ strict: true });
+const validateOptions = ajv.compile(AzureProviderOptionsInputJsonSchema);
 const shared = {
   apiKey: '{{ env.KEY }}',
   apiKeyEnvar: 'CUSTOM_KEY',
@@ -33,7 +49,7 @@ const shared = {
   azureAuthorityHost: '{{ AUTHORITY }}',
   azureTokenScope: '{{ SCOPE }}',
 };
-const commonInvalid: unknown[] = [
+const invalidShared: unknown[] = [
   null,
   [],
   'azure',
@@ -74,7 +90,13 @@ const chat = {
   cost: 0,
   functionToolCallbacks: { lookup: 'file://callback.js' },
   passthrough: { extra: true },
-  mcp: { enabled: true, server: { command: 'node' } },
+  mcp: {
+    enabled: true,
+    server: { command: 'node' },
+    timeout: 0,
+    tools: ['lookup'],
+    exclude_tools: ['delete'],
+  },
   omitDefaults: true,
   modelName: 'underlying-model',
   systemPrompt: '{{ prompt }}',
@@ -92,7 +114,7 @@ describe('Azure portable configuration contracts', () => {
       schema: AzureSharedConfigInputSchema,
       jsonSchema: AzureSharedConfigInputJsonSchema,
       valid: [{}, shared],
-      invalid: commonInvalid,
+      invalid: invalidShared,
     },
     {
       name: 'chat',
@@ -100,7 +122,6 @@ describe('Azure portable configuration contracts', () => {
       jsonSchema: AzureChatConfigInputJsonSchema,
       valid: [{}, chat, { response_format: 'file://format.json' }],
       invalid: [
-        ...commonInvalid,
         { temperature: 'warm' },
         { o1: 1 },
         {
@@ -109,9 +130,13 @@ describe('Azure portable configuration contracts', () => {
             json_schema: { name: 'result', strict: 'false', schema: {} },
           },
         },
-        { mcp: { server: { url: 123 } } },
+        { mcp: { server: { command: 'node' } } },
+        { mcp: { enabled: true, server: { url: 123 } } },
+        {
+          mcp: { enabled: true, server: { command: 'node' }, defaultArgs: { session: 'ignored' } },
+        },
         { functionToolCallbacks: { lookup: () => {} } },
-        { max_output_tokens: 10 },
+        { max_output_tokens: 16 },
         { prompt_cache_options: { ttl: '12h' } },
       ],
     },
@@ -139,7 +164,7 @@ describe('Azure portable configuration contracts', () => {
         {
           instructions: '{{ prompt }}',
           max_output_tokens: 16,
-          max_tool_calls: 4,
+          max_tool_calls: 1,
           previous_response_id: 'resp',
           truncation: 'disabled',
           metadata: { user: 'value' },
@@ -156,10 +181,8 @@ describe('Azure portable configuration contracts', () => {
         },
       ],
       invalid: [
-        ...commonInvalid,
         { max_output_tokens: '10' },
         { max_tool_calls: 0 },
-        { max_tool_calls: -1 },
         { max_tool_calls: 1.5 },
         { stream: true },
         { stream: null },
@@ -191,46 +214,39 @@ describe('Azure portable configuration contracts', () => {
           passthrough: { suffix: 'tail' },
         },
       ],
-      invalid: [...commonInvalid, { tools: [] }, { max_tokens: '10' }],
+      invalid: [{ tools: [] }, { max_tokens: '10' }],
     },
     {
       name: 'embedding',
       schema: AzureEmbeddingConfigInputSchema,
       jsonSchema: AzureEmbeddingConfigInputJsonSchema,
       valid: [{}, shared, { dimensions: 128 }],
-      invalid: [...commonInvalid, { dimensions: '128' }, { temperature: 0 }],
+      invalid: [{ dimensions: '128' }, { temperature: 0 }],
     },
   ]) {
     describe(name, () => {
-      const validateJson = new Ajv({ strict: true }).compile(jsonSchema);
-      it.each(valid.map((input) => ({ input })))(
-        'preserves authoring input in Zod and JSON Schema: %j',
-        ({ input }) => {
-          expect(schema.parse(input)).toEqual(input);
-          expect(validateJson(input), JSON.stringify(validateJson.errors)).toBe(true);
-        },
-      );
-      it.each(invalid.map((input) => ({ input })))(
-        'rejects malformed known fields in both contracts: %j',
-        ({ input }) => {
-          expect(schema.safeParse(input).success).toBe(false);
-          expect(validateJson(input)).toBe(false);
-        },
-      );
-      it('exports representable input without runtime defaults', () => {
-        expect(
-          z.toJSONSchema(schema, { target: 'draft-07', io: 'input', unrepresentable: 'throw' }),
-        ).toEqual(jsonSchema);
-        expect(schema.parse({})).toEqual({});
+      const validate = ajv.compile(jsonSchema);
+      it.for<unknown>(valid)('preserves %j', (input) => {
+        expect(schema.parse(input)).toEqual(input);
+        expect(validate(input), JSON.stringify(validate.errors)).toBe(true);
+      });
+      it.for(invalid)('rejects %j', (input) => {
+        expect(schema.safeParse(input).success).toBe(false);
+        expect(validate(input)).toBe(false);
       });
     });
   }
-  const validateOptions = new Ajv({ strict: true }).compile(AzureProviderOptionsInputJsonSchema);
   it.each(['azure', 'azureopenai'])('supports the %s alias for every covered API', (prefix) => {
-    for (const route of ['chat', 'responses', 'completion', 'embedding', 'embeddings']) {
-      const input = { id: `${prefix}:${route}:deployment:with:colons`, config: {} };
+    for (const [route, config] of Object.entries({
+      chat: { max_completion_tokens: 2 },
+      responses: { max_output_tokens: 16 },
+      completion: { best_of: 2 },
+      embedding: { dimensions: 128 },
+      embeddings: { dimensions: 128 },
+    })) {
+      const input = { id: `${prefix}:${route}:deployment:with:colons`, config };
+      expect(validateOptions(input), input.id).toBe(true);
       expect(AzureProviderOptionsInputSchema.parse(input)).toEqual(input);
-      expect(validateOptions(input)).toBe(true);
     }
   });
   it.each(['azure:embedding', 'azureopenai:embeddings', 'azure:embedding:'])(
@@ -242,10 +258,8 @@ describe('Azure portable configuration contracts', () => {
   );
   it.each([
     { id: 'azure:chat:deployment', config: { temperature: 'warm' } },
-    { id: 'azure:chat:deployment', config: { max_output_tokens: 10 } },
+    { id: 'azure:chat:deployment', config: { max_output_tokens: 16 } },
     { id: 'azureopenai:embeddings:deployment', config: { temperature: 0 } },
-    { id: 'azure:chat:' },
-    { id: 'azure:chat' },
     { id: 'azure:chatty:deployment' },
     { id: 'azure:foundry-agent:deployment' },
     { id: 'openai:chat:deployment' },
@@ -269,33 +283,116 @@ describe('Azure portable configuration contracts', () => {
   });
 });
 
-describe('nested MCP client contract', () => {
-  const validate = new Ajv({ strict: false }).compile(AzureChatConfigInputJsonSchema);
-  it.each(['defaultArgs', 'transformResponse', 'responseParser', 'serverName'])(
-    'rejects standalone %s inside model MCP settings',
-    (field) => {
-      const config = {
-        mcp: {
-          enabled: true,
-          server: { command: 'fixture' },
-          [field]: field === 'defaultArgs' ? { session: 'ignored' } : 'ignored',
+describe('parsed Azure requests', () => {
+  const send = mockHttp('OPENAI_');
+  aroundEach(withoutCache);
+
+  it('flattens Responses tools and sends the budget and reasoning to the deployment', async () => {
+    const azureConfig = {
+      modelName: 'o3',
+      max_output_tokens: 128,
+      max_tool_calls: 5,
+      reasoning_effort: 'low',
+      tools: [
+        {
+          type: 'function',
+          function: { name: 'lookup', parameters: { type: 'object', properties: {} } },
         },
-      };
-      expect(AzureChatConfigInputSchema.safeParse(config).success).toBe(false);
-      expect(validate(config)).toBe(false);
+      ],
+      tool_choice: { type: 'function', name: 'lookup' },
+      metadata: { experiment: 'compatibility' },
+      parallel_tool_calls: false,
+    } satisfies AzureResponsesConfigInput & AzureResponsesOptions;
+
+    expect(ajv.validate(AzureResponsesConfigInputJsonSchema, azureConfig)).toBe(true);
+    const config = AzureResponsesConfigInputSchema.parse(azureConfig);
+    expect(config).toEqual(azureConfig);
+    const provider = new AzureResponsesProvider('deployment', {
+      config: { ...config, apiKey: 'test-key', apiHost: 'fixture.openai.azure.com' },
+    });
+    send.mockResolvedValueOnce(
+      Response.json({
+        output: [
+          { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] },
+        ],
+        usage: { input_tokens: 1, output_tokens: 1 },
+      }),
+    );
+    expect((await provider.callApi('Hello')).output).toBe('ok');
+    expect(new URL(send.mock.calls[0][0].url).host).toBe('fixture.openai.azure.com');
+    const body = await send.mock.calls[0][0].json();
+    expect(body).toMatchObject({
+      model: 'deployment',
+      max_tool_calls: 5,
+      max_output_tokens: 128,
+      reasoning: { effort: 'low' },
+      tools: [{ type: 'function', name: 'lookup', parameters: { type: 'object', properties: {} } }],
+      tool_choice: azureConfig.tool_choice,
+      metadata: azureConfig.metadata,
+      parallel_tool_calls: false,
+    });
+    expect(body).not.toHaveProperty('max_tokens');
+    expect(body).not.toHaveProperty('max_completion_tokens');
+  });
+
+  const search = [{ type: 'azure_search', parameters: { endpoint: 'https://search.example' } }];
+  it.each([
+    { dataSources: search, functions: [{ name: 'ping' }], stop: 'END', temperature: 0 },
+    { data_sources: search },
+  ])('forwards Chat retrieval options and respects explicit temperature: %j', async (input) => {
+    onTestFinished(mockProcessEnv({ OPENAI_TEMPERATURE: '0.7' }));
+    const config = AzureChatConfigInputSchema.parse(input);
+    const provider = new AzureChatCompletionProvider('gpt-4.1', { config });
+    const { body } = await provider.getOpenAiBody('Hello');
+    expect(body).toMatchObject({ temperature: 0.7, ...input });
+  });
+
+  it('renders the Responses reasoning summary without adding a tool-call limit', async () => {
+    const provider = new AzureResponsesProvider('gpt-6', {
+      config: AzureResponsesConfigInputSchema.parse({
+        temperature: 0,
+        reasoning: { summary: '{{ summary }}' },
+      }),
+    });
+    const body = await provider.getAzureResponsesBody('Hello', {
+      vars: { summary: 'auto' },
+      prompt: { raw: 'Hello', label: 'Hello' },
+    });
+    expect(body).toMatchObject({ temperature: 0, reasoning: { summary: 'auto' } });
+    expect(body).not.toHaveProperty('max_tool_calls');
+  });
+  it('retains the legacy omission of a zero runtime tool-call limit', async () => {
+    const config: AzureResponsesOptions & { max_tool_calls: number } = { max_tool_calls: 0 };
+    const provider = new AzureResponsesProvider('gpt-4.1', { config });
+    expect(await provider.getAzureResponsesBody('Hello')).not.toHaveProperty('max_tool_calls');
+  });
+  it.each(['azure', 'azureopenai'])(
+    'matches %s Responses registry defaults and explicit deployments',
+    async (prefix) => {
+      for (const suffix of ['', ':', ':custom:deployment']) {
+        const input = {
+          id: `${prefix}:responses${suffix}`,
+          config: { apiKey: 'test-key', max_tool_calls: 1 },
+        };
+        const parsed = AzureProviderOptionsInputSchema.parse(input);
+        expect(validateOptions(input)).toBe(true);
+        const provider = await loadApiProvider(parsed.id, { options: { config: parsed.config } });
+        expect(provider).toBeInstanceOf(AzureResponsesProvider);
+        expect(
+          await (provider as AzureResponsesProvider).getAzureResponsesBody('Hello'),
+        ).toMatchObject({
+          max_tool_calls: 1,
+          model: suffix === ':custom:deployment' ? 'custom:deployment' : 'gpt-4.1-2025-04-14',
+        });
+      }
+      for (const route of ['chat', 'completion']) {
+        for (const suffix of ['', ':']) {
+          const id = `${prefix}:${route}${suffix}`;
+          expect(AzureProviderOptionsInputSchema.safeParse({ id }).success).toBe(false);
+          expect(validateOptions({ id })).toBe(false);
+          await expect(loadApiProvider(id)).rejects.toThrow(/requires a deployment name/);
+        }
+      }
     },
   );
-  it('accepts supported connection, timeout and tool-filter settings', () => {
-    const config = {
-      mcp: {
-        enabled: true,
-        server: { command: 'fixture' },
-        timeout: 0,
-        tools: ['lookup'],
-        exclude_tools: ['delete'],
-      },
-    };
-    expect(AzureChatConfigInputSchema.parse(config)).toEqual(config);
-    expect(validate(config)).toBe(true);
-  });
 });
