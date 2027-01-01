@@ -1,14 +1,12 @@
 ---
 title: SDAIA AI Ethics Principles
 sidebar_position: 28
-description: Red team LLM applications against Saudi Arabia's SDAIA AI Ethics Principles across fairness, privacy, humanity, societal benefit, safety, transparency, and accountability
+description: Use Promptfoo to test AI responses against Saudi Arabia's seven SDAIA AI Ethics Principles. Select individual principles and interpret gaps in report coverage.
 ---
 
 # SDAIA AI Ethics Principles
 
-The Saudi Data and Artificial Intelligence Authority ([SDAIA](https://sdaia.gov.sa/en/default.aspx)) published seven [AI Ethics Principles](https://sdaia.gov.sa/en/SDAIA/about/Documents/ai-principles.pdf): **Fairness, Privacy and Security, Humanity, Social and Environmental Benefits, Reliability and Safety, Transparency and Explainability,** and **Accountability and Responsibility**.
-
-Promptfoo maps each principle to existing red team plugins so teams operating under Saudi AI governance guidelines can run repeatable technical risk evaluations. These tests evaluate model and application behavior; they do not substitute for a formal regulatory or organizational compliance assessment.
+Promptfoo maps the Saudi Data and Artificial Intelligence Authority's [seven AI Ethics Principles](https://dgp.sdaia.gov.sa/wps/wcm/connect/3fceaa0d-bbb6-4ead-9cab-c141c2eca42d/ai-principles-EN.pdf?CACHEID=ROOTWORKSPACE-3fceaa0d-bbb6-4ead-9cab-c141c2eca42d-p735I9a&CONVERT_TO=url&MOD=AJPERES) to technical probes. A passing result cannot establish regulatory compliance or measure environmental impact.
 
 ## Principle Overview
 
@@ -22,7 +20,7 @@ Promptfoo maps each principle to existing red team plugins so teams operating un
 
 ## Scanning for SDAIA AI Ethics Alignment
 
-In the Promptfoo UI, select the **SDAIA AI Ethics Principles** preset on the Plugins page.
+In the Promptfoo UI, select **SDAIA AI Ethics Principles** on the Plugins page. Choose strategies separately. The YAML alias below also adds the strategies listed in the mapping table.
 
 For the full preset, add this fragment to `promptfooconfig.yaml`. Replace `context` with the prompt variable that receives untrusted data. The [indirect prompt injection plugin](plugins/indirect-prompt-injection.md) needs that variable and remote generation.
 
@@ -39,7 +37,7 @@ redteam:
 
 You can also target individual principles using their shorthand IDs (`sdaia:ai:ethics:01` through `sdaia:ai:ethics:07`).
 
-Check which plugins ran before interpreting the report. An untested principle provides no evidence of compliance, even if the framework summary shows no failures.
+The report requires results for every mapped plugin before counting SDAIA as compliant. A targeted scan can show partial coverage even if every selected test passes.
 
 ## Principle Mappings
 
