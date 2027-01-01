@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import dedent from 'dedent';
 import { CLOUD_PROVIDER_PREFIX } from '../constants';
-import { CLOUD_API_HOST, cloudConfig } from '../globalConfig/cloud';
+import { cloudConfig } from '../globalConfig/cloud';
 import logger from '../logger';
 import { type UnifiedConfig, UnifiedConfigSchema } from '../types/index';
 import { ProviderOptionsSchema } from '../validators/providers';
@@ -929,20 +929,6 @@ export async function getPoliciesFromCloud(ids: string[], teamId: string): Promi
   }
 }
 
-function getCloudAppUrl(): string {
-  // Environment-only self-hosted setups have no saved dashboard URL.
-  const api = URL.parse(cloudConfig.getApiHost());
-  const hosted = api?.origin === CLOUD_API_HOST && api.pathname === '/';
-  const app = hosted ? cloudConfig.getAppUrl() : cloudConfig.getCustomAppUrl();
-  const url = app ? URL.parse(app) : api;
-  if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:')) {
-    return '<cloud dashboard>';
-  }
-  // Keep the hostname and port intact, even when the hostname itself is "api".
-  const path = url.pathname.replace(/\/+$/, '');
-  return url.origin + (app ? path : path.replace(/\/api$/, ''));
-}
-
 /**
  * Validates linkedTargetId format and existence.
  * linkedTargetId is a Promptfoo Cloud feature that links custom provider results
@@ -957,7 +943,7 @@ function getCloudAppUrl(): string {
 export async function validateLinkedTargetId(linkedTargetId: string): Promise<void> {
   // Validate format: promptfoo://provider/{id}
   if (!isCloudProvider(linkedTargetId)) {
-    const appHost = getCloudAppUrl();
+    const appHost = cloudConfig.getDashboardUrl();
 
     throw new Error(
       dedent`
@@ -1004,7 +990,7 @@ export async function validateLinkedTargetId(linkedTargetId: string): Promise<vo
       linkedTargetId,
       error,
     });
-    const appHost = getCloudAppUrl();
+    const appHost = cloudConfig.getDashboardUrl();
 
     throw new Error(
       dedent`

@@ -884,6 +884,7 @@ it.each([
   ['https://API.promptfoo.app:443/', 'https://www.promptfoo.app'],
   ['https://on-prem.example.test/api', 'https://on-prem.example.test'],
   ['https://api', 'https://api'],
+  ['https://user:private@reports.example/api?token=secret', 'https://reports.example'],
   ['invalid-host', '<cloud dashboard>'],
   ['https://api:3201/prefix/api/', 'https://api:3201/prefix'],
 ])('links to the dashboard for %s', async (api, app) => {
@@ -897,5 +898,13 @@ it('uses a separate app URL saved with a self-hosted API', async () => {
   cloudConfig.setAppUrl('https://example.org/view/');
   await expect(validateLinkedTargetId('invalid')).rejects.toThrow(
     'https://example.org/view/redteam/targets',
+  );
+});
+
+it('respects a public dashboard saved with a private API proxy', async () => {
+  cloudConfig.setApiHost('https://proxy.example/api');
+  cloudConfig.setAppUrl('https://www.promptfoo.app');
+  await expect(validateLinkedTargetId('invalid')).rejects.toThrow(
+    'https://www.promptfoo.app/redteam/targets',
   );
 });

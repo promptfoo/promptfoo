@@ -74,7 +74,7 @@ interface CloudTokenValidation {
 }
 
 interface CloudConfigState {
-  appUrl: string;
+  appUrl?: string;
   apiHost?: string;
   apiKey?: string;
   authHeaderName?: string;
@@ -115,7 +115,7 @@ export class CloudConfig {
   private readConfig(): CloudConfigState {
     const savedConfig = readGlobalConfig()?.cloud || {};
     return {
-      appUrl: savedConfig.appUrl || DEFAULT_APP_URL,
+      appUrl: savedConfig.appUrl,
       apiHost: savedConfig.apiHost,
       apiKey: savedConfig.apiKey,
       authHeaderName: savedConfig.authHeaderName,
@@ -209,12 +209,6 @@ export class CloudConfig {
     return this.resolveApiHost();
   }
 
-  // The public default can be persisted even when only a private API was set.
-  getCustomAppUrl(): string | undefined {
-    const app = this.getAppUrl();
-    return this.config.apiHost && app !== DEFAULT_APP_URL ? app : undefined;
-  }
-
   setAuthHeaderName(authHeaderName: string): void {
     this.config.authHeaderName = authHeaderName;
     this.saveConfig();
@@ -244,7 +238,22 @@ export class CloudConfig {
   }
 
   getAppUrl(): string {
-    return this.hasHostedLogin() ? HOSTED_ORIGIN : this.config.appUrl;
+    return this.hasHostedLogin() ? HOSTED_ORIGIN : this.config.appUrl || DEFAULT_APP_URL;
+  }
+
+  /** Display a dashboard link without exposing credentials or query parameters. */
+  getDashboardUrl(): string {
+    const api = URL.parse(this.getApiHost());
+    const hosted = api?.origin === CLOUD_API_HOST && api.pathname === '/';
+    // Keep the default out of saved config so an API-only setup can derive its own dashboard.
+    const app =
+      hosted || (this.config.apiHost && this.config.appUrl) ? this.getAppUrl() : undefined;
+    const url = app ? URL.parse(app) : api;
+    if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:')) {
+      return '<cloud dashboard>';
+    }
+    const path = url.pathname.replace(/\/+$/, '');
+    return url.origin + (app ? path : path.replace(/\/api$/, ''));
   }
 
   getSharing(): boolean | undefined {
