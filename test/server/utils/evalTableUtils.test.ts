@@ -1,6 +1,10 @@
 import { parse } from 'csv-parse/sync';
 import { expect, it } from 'vitest';
-import { evalTableToCsv, mergeComparisonTables } from '../../../src/server/utils/evalTableUtils';
+import {
+  evalTableToCsv,
+  mergeComparisonTables,
+  tableRowToCsvValues,
+} from '../../../src/server/utils/evalTableUtils';
 import {
   createCompletedPrompt,
   createEvaluateTableOutput,
@@ -91,4 +95,13 @@ it('exports distinct composed and decomposed metric columns in first-seen order 
   ]);
   expect(left.slice(start, start + 4)).toEqual(['0.80', '0.90', '1.00', '']);
   expect(right.slice(start, start + 4)).toEqual(['', '0.70', '', '0.50']);
+});
+
+it('preserves imported outputs beyond the declared prompts without filling undeclared gaps', () => {
+  const row = createEvaluateTableRow({ outputs: [] });
+  row.outputs[1000] = createEvaluateTableOutput({ text: 'extra' });
+
+  const cells = tableRowToCsvValues(row, { namedScoreNamesByPrompt: [[]] });
+  expect(cells).toHaveLength(12);
+  expect(cells.slice(0, 7)).toEqual(['', '', '', '', '', '', 'extra']);
 });
