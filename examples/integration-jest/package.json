@@ -19,7 +19,7 @@
   "devDependencies": {
     "@types/jest": "^30.0.0",
     "jest": "^30.5.2",
-    "ts-jest": "^29.4.6",
+    "ts-jest": "^29.4.15",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2",
     "promptfoo": "^0.128.0"
