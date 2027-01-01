@@ -959,7 +959,7 @@ tests:
             - compose_reply
 ```
 
-`mode: in_order` is the default and allows extra tool steps in between the expected ones. `mode: exact` requires the traced tool sequence to match exactly.
+`mode: in_order` is the default and allows extra tool steps in between the expected ones. `mode: exact` requires the traced tool sequence to match exactly. An invalid mode raises a configuration error, even for a negated assertion.
 
 When a tool runs twice, use `args` (or `arguments`) on each step to check which inputs it received first. Separate [argument assertions](#trajectorytool-args-match) can match the calls in either order.
 
