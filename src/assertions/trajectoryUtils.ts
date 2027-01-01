@@ -149,7 +149,8 @@ function extractToolName(span: TraceSpan): string | undefined {
     const isNameKey =
       key !== 'code.function.name' &&
       !/result|output|definition/i.test(key) &&
-      /(^|[._-])(tool|(?:tool|function)(?:[._-]?call)?[._-]?name)$/i.test(key);
+      (/(^|[._-])(tool|(?:tool|function)(?:[._-]?call)?[._-]?name)$/i.test(key) ||
+        /(?:Tool|Function)Name$/.test(key));
     if (!isNameKey || typeof value !== 'string') {
       continue;
     }

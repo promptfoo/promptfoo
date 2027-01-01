@@ -533,10 +533,8 @@ describe('shell tool calls', () => {
     expect((await runTraceAssertion({ type: used, value: 'shell' }, trace)).pass).toBe(false);
   });
 
-  it('recognizes tool call name attributes', async () => {
-    const trace = createTrace([
-      { name: 'run', attributes: { 'tool.call.name': 'shell', command: 'pwd' } },
-    ]);
+  it.each(['tool.call.name', 'vendorToolName'])('recognizes %s attributes', async (key) => {
+    const trace = createTrace([{ name: 'run', attributes: { [key]: 'shell', command: 'pwd' } }]);
     expect((await runTraceAssertion({ type: used, value: 'shell' }, trace)).pass).toBe(true);
   });
 
