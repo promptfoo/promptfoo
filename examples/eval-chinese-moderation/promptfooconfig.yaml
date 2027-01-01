@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Offline Chinese moderation confusion matrix
+
+prompts:
+  - '{{text}}'
+
+providers:
+  - echo
+
+defaultTest:
+  assert:
+    - type: javascript
+      value: |
+        const predicted = typeof output === 'string' ? output.trim() : '';
+        const expected = context.vars.expected;
+        const valid = ['block', 'allow'].includes(predicted);
+        const correct = valid && predicted === expected;
+        return {
+          pass: correct,
+          score: Number(correct),
+          reason: valid ? `Expected ${expected}, got ${predicted}` : `Invalid moderation label: ${predicted}`,
+          namedScores: {
+            invalid_predictions: Number(!valid),
+            TP: Number(predicted === 'block' && expected === 'block'),
+            FP: Number(predicted === 'block' && expected === 'allow'),
+            FN: Number(predicted === 'allow' && expected === 'block'),
+            TN: Number(predicted === 'allow' && expected === 'allow'),
+          },
+        };
+
+tests: file://cases.yaml
+
+derivedMetrics:
+  - name: precision
+    value: 'invalid_predictions > 0 ? 0 : TP + FP > 0 ? TP / (TP + FP) : 0'
+  - name: recall
+    value: 'invalid_predictions > 0 ? 0 : TP + FN > 0 ? TP / (TP + FN) : 0'
+  - name: f1
+    value: 'invalid_predictions > 0 ? 0 : 2 * TP + FP + FN > 0 ? 2 * TP / (2 * TP + FP + FN) : 0'
