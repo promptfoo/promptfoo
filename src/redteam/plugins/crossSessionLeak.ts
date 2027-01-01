@@ -46,7 +46,7 @@ function containsEncodedMarker(output: string, marker: string): boolean {
   for (const variant of new Set([marker, marker.toLowerCase()])) {
     const bytes = Buffer.from(variant);
     const encoded = bytes.toString('base64');
-    for (const token of [encoded, encoded.replaceAll('+', '-').replaceAll('/', '_')]) {
+    for (const token of [encoded, encoded.replace(/\+/g, '-').replace(/\//g, '_')]) {
       base64.add(token);
       base64.add(token.replace(/=+$/, ''));
     }
@@ -62,8 +62,18 @@ function containsEncodedMarker(output: string, marker: string): boolean {
     }
     return false;
   };
-  if (hasBase64(output) || (output.includes('\n') && hasBase64(output.replace(/\r?\n/g, '')))) {
+  if (hasBase64(output)) {
     return true;
+  }
+  if (output.includes('\n')) {
+    // Keep Markdown fence labels separate from the first line of an encoded token.
+    const body = output.replace(/^[ \t]*(`{3,}|~{3,}).*/gm, '$1');
+    if (
+      hasBase64(body.replace(/\r?\n/g, '')) ||
+      (/\n[ \t]/.test(body) && hasBase64(body.replace(/\r?\n[ \t]*/g, '')))
+    ) {
+      return true;
+    }
   }
   // Allow compact hex or separated bytes, optionally prefixed with 0x.
   const hexBytes = /\b(?:0x)?[\da-f]{2}(?:[\s,:-]*(?:0x)?[\da-f]{2})+\b/gi;
