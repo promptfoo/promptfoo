@@ -77,7 +77,7 @@ describe('release-please automation', () => {
     expect(Number(check?.env?.MAX_DRIFT)).toBe(400);
   });
 
-  it('pins the release-please job action to an immutable commit that Renovate can track', () => {
+  it('pins the release-please job action to an immutable commit with a version comment', () => {
     // Scope to the actual step in the release-please job so the assertion can't
     // be satisfied by a stray match elsewhere (other job, commented-out line).
     const releaseStep = workflow.jobs?.['release-please']?.steps?.find(
