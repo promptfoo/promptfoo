@@ -87,9 +87,11 @@ promptfoo generate dataset -w
 
 ### Loading from output files
 
-When using the `-o` flag, you will need to include the generated dataset within the [tests](/docs/configuration/test-cases) block of your configuration file.
+To load the YAML export, set `tests: file://tests.yaml` in your config. Keep the top-level `tests` key in the exported file. Promptfoo treats generated variable values as data, so a query like `file://notes.txt` stays literal.
 
-For example:
+For hand-written [tests](/docs/configuration/test-cases) that use file or template references in their variables, save the cases as a plain list.
+
+You can also combine a CSV export with inline tests.
 
 ```yaml
 prompts:

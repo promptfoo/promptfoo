@@ -147,6 +147,27 @@ describe('evaluator transforms', () => {
     });
   });
 
+  it('keeps existing dataset keys literal when a transform trims their values', async () => {
+    const { results } = await evaluateTransforms({
+      prompts: [{ raw: '{{城市}}', label: 'city' }],
+      providers: [{ ...provider, callApi: async (prompt) => ({ output: prompt }) }],
+      tests: [
+        {
+          vars: { 城市: ' file://missing.txt ', 'city.alias': ' Lyon ' },
+          metadata: { __promptfoo: { literalVars: ['城市', 'city.alias'] } },
+          options: {
+            transformVars: '({ 城市: vars.城市.trim(), "city.alias": vars["city.alias"].trim() })',
+          },
+        },
+      ],
+    });
+
+    expect(results[0]).toMatchObject({
+      vars: { 城市: 'file://missing.txt', 'city.alias': 'Lyon' },
+      response: { output: 'file://missing.txt' },
+    });
+  });
+
   it('passes a generated UUID from the default variable transform to the output transform when tests are omitted', async () => {
     const { results } = await evaluateTransforms({
       defaultTest: {

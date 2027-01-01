@@ -23,6 +23,7 @@ import { isApiProvider } from '../types/providers';
 import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } from './azureBlob';
 import { maybeLoadConfigFromExternalFile } from './file';
 import { isJavascriptFile } from './fileExtensions';
+import { isSafeLiteralVar } from './isSafeLiteralVar';
 import { renderEnvOnlyInObject } from './render';
 import { getExcelWorkbookPath, parseXlsxFile } from './xlsx';
 import { loadYaml } from './yamlLoad';
@@ -181,7 +182,7 @@ async function readAzureBlobStandaloneTestsFile(varsPath: string): Promise<TestC
   telemetry.record('feature_used', {
     feature: 'yaml tests file - azure blob',
   });
-  return parseYamlTestCases(fileContent);
+  return testCaseRows(loadYaml(fileContent)).map(withDefaultDescription);
 }
 
 function getAzureBlobTestFileExtension(varsPath: string): AzureBlobTestFileExtension | undefined {
@@ -272,6 +273,10 @@ async function readLocalStandaloneTestsFile(
       feature: 'yaml tests file',
     });
     const rawContent = loadYaml(await fsPromises.readFile(resolvedVarsPath, 'utf-8'));
+    const generated = generatedDatasetRows(rawContent);
+    if (generated) {
+      return generated.map(withDefaultDescription);
+    }
     const rows = maybeLoadConfigFromExternalFile(rawContent) as unknown as CsvRow[];
     return csvRowsToTestCases(rows);
   }
@@ -420,7 +425,7 @@ function withDefaultDescription(testCase: TestCase, index: number): TestCase {
 }
 
 function parseJsonTestCases(fileContent: string, filePath: string): TestCase[] {
-  let jsonData: any;
+  let jsonData: unknown;
   try {
     jsonData = loadYaml(fileContent);
   } catch (err) {
@@ -428,8 +433,7 @@ function parseJsonTestCases(fileContent: string, filePath: string): TestCase[] {
       `Failed to parse JSON test file ${filePath}: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  const testCases: TestCase[] = Array.isArray(jsonData) ? jsonData : [jsonData];
-  return testCases.map(withDefaultDescription);
+  return testCaseRows(jsonData).map(withDefaultDescription);
 }
 
 async function readJsonlTestCases(resolvedVarsPath: string): Promise<TestCase[]> {
@@ -473,12 +477,48 @@ function parseJsonlTestCases(fileContent: string, filePath: string): TestCase[] 
   return parseJsonlLines(fileContent, filePath).map(withDefaultDescription);
 }
 
-function parseYamlTestCases(fileContent: string): TestCase[] {
-  const rawContent = loadYaml(fileContent);
-  const testCases: TestCase[] = Array.isArray(rawContent)
-    ? (rawContent as TestCase[])
-    : [rawContent as TestCase];
-  return testCases.map(withDefaultDescription);
+// Only the standalone { tests: [...] } export wraps model output. Plain authored
+// lists and single tests still support file and template references in their vars.
+function generatedDatasetRows(value: unknown): TestCase[] | undefined {
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    !('tests' in value) ||
+    Object.keys(value).length !== 1 ||
+    !Array.isArray(value.tests)
+  ) {
+    return undefined;
+  }
+  return value.tests.map((row: TestCase) => {
+    // Validate before adding metadata or default descriptions can hide invalid rows.
+    validateTestCase(row);
+    const { vars, metadata } = row;
+    if (!vars || typeof vars !== 'object' || Array.isArray(vars)) {
+      return row;
+    }
+    for (const [name, child] of Object.entries(vars)) {
+      if (!isSafeLiteralVar(name, child)) {
+        throw new Error('Generated tests cannot use unsafe variable names or $ref values.');
+      }
+    }
+    return {
+      ...row,
+      metadata: {
+        ...metadata,
+        __promptfoo: { ...metadata?.__promptfoo, literalVars: Object.keys(vars) },
+      },
+    };
+  });
+}
+
+function testCaseRows(value: unknown): TestCase[] {
+  if (Array.isArray(value)) {
+    return value;
+  }
+  if (!value || typeof value !== 'object') {
+    throw new Error('Expected a test case or a list of test cases');
+  }
+  return generatedDatasetRows(value) ?? [value as TestCase];
 }
 
 async function loadTestWithVars(
@@ -707,7 +747,9 @@ async function loadTestsFromGlobWithEnv(
     testFiles.push(loadTestsGlob);
   }
 
-  const _deref = async (testCases: TestCase[], file: string) => {
+  const resolveTests = async (raw: unknown, file: string) => {
+    // Protect model data before either resolver can follow references.
+    const testCases = maybeLoadConfigFromExternalFile(generatedDatasetRows(raw) ?? raw);
     logger.debug(`Dereferencing test file: ${file}`);
     return (await $RefParser.dereference(testCases)) as TestCase[];
   };
@@ -733,30 +775,24 @@ async function loadTestsFromGlobWithEnv(
       testCases = await readStandaloneTestsFile(testFile, basePath);
     } else if (testFile.endsWith('.yaml') || testFile.endsWith('.yml')) {
       const rawContent = loadYaml(await fsPromises.readFile(testFile, 'utf-8'));
-      testCases = maybeLoadConfigFromExternalFile(rawContent) as TestCase[];
-      testCases = await _deref(testCases, testFile);
+      testCases = await resolveTests(rawContent, testFile);
     } else if (testFile.endsWith('.jsonl')) {
       const fileContent = await fsPromises.readFile(testFile, 'utf-8');
       const rawCases = parseJsonlLines(fileContent, testFile);
-      testCases = maybeLoadConfigFromExternalFile(rawCases) as TestCase[];
-      testCases = await _deref(testCases, testFile);
+      testCases = await resolveTests(rawCases, testFile);
     } else if (testFile.endsWith('.json')) {
       const fileContent = await fsPromises.readFile(testFile, 'utf8');
       const rawContent = parseJsonOrThrow(
         fileContent.replace(/^\uFEFF/, ''),
         `Failed to parse JSON test file ${testFile}`,
       );
-      testCases = maybeLoadConfigFromExternalFile(rawContent) as TestCase[];
-      testCases = await _deref(testCases, testFile);
+      testCases = await resolveTests(rawContent, testFile);
     } else {
       throw new Error(`Unsupported file type for test file: ${testFile}`);
     }
 
     if (testCases) {
-      if (!Array.isArray(testCases) && typeof testCases === 'object') {
-        testCases = [testCases];
-      }
-      for (const testCase of testCases) {
+      for (const testCase of testCaseRows(testCases)) {
         ret.push(
           await readTestWithEnv(
             testCase,
@@ -1006,7 +1042,7 @@ function collectNestedFileReferences(
         : ext === 'jsonl'
           ? parseJsonlLines(raw, testsFile)
           : loadYaml(raw);
-    const rows = Array.isArray(parsed) ? parsed : [parsed];
+    const rows = testCaseRows(parsed);
     const varsFiles = rows.flatMap((row) =>
       row && (typeof row.vars === 'string' || Array.isArray(row.vars))
         ? resolveTestsWatchPaths([{ vars: row.vars }], varsBasePath)
