@@ -1,6 +1,12 @@
 import { isSafeCost } from './numeric';
 
-import type { ProviderResponse } from '../contracts/providers';
+interface CostFields {
+  cached?: boolean;
+  cost?: number;
+  incurredCost?: number;
+  error?: string;
+  metadata?: Record<string, unknown>;
+}
 
 /** Track a known subtotal without presenting a partly priced sequence or retry as complete. */
 export class ProviderCosts {
@@ -9,7 +15,7 @@ export class ProviderCosts {
   private complete = true;
   private incurredComplete = true;
 
-  add({ cost, incurredCost, cached, error, metadata }: ProviderResponse) {
+  add({ cost, incurredCost, cached, error, metadata }: CostFields) {
     // An error may have no charge. A successful unpriced call is never assumed free.
     const partial = metadata?.costIncomplete === true;
     const amount = partial ? metadata?.knownCost : cost;
@@ -28,7 +34,7 @@ export class ProviderCosts {
     }
   }
 
-  apply(response: ProviderResponse): ProviderResponse {
+  apply<T extends CostFields>(response: T): T & CostFields {
     const result = { ...response };
     delete result.cost;
     delete result.incurredCost;
