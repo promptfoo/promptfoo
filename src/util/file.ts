@@ -28,37 +28,42 @@ export { localFilePath };
 
 type VariableCase = Pick<TestCase, 'vars' | 'metadata'>;
 
-// The last layer to define a variable owns both its literal and matrix flags.
+// The last layer to define a variable owns both its literal and import flags.
 // An explicit override must clear inherited flags even when no names remain.
 export function mergeVariableOrigins(target: VariableCase, ...layers: VariableCase[]): void {
-  const importedByName = new Map<string, boolean>();
+  const literal = new Set<string>();
+  const imported = new Set<string>();
   let tracked = false;
   for (const layer of layers) {
-    for (const key of importedByName.keys()) {
-      if (Object.prototype.hasOwnProperty.call(layer.vars ?? {}, key)) {
-        importedByName.delete(key);
+    if (tracked) {
+      for (const name of Object.keys(layer.vars ?? {})) {
+        literal.delete(name);
+        imported.delete(name);
       }
     }
-    const literal = getLiteralVarNames(layer);
-    if (literal) {
+    const names = getLiteralVarNames(layer);
+    const imports = layer.metadata?.__promptfoo?.importedVars;
+    if (names || Array.isArray(imports)) {
       tracked = true;
-      const imports = layer.metadata?.__promptfoo?.importedVars;
-      for (const key of literal) {
-        importedByName.set(key, Array.isArray(imports) && imports.includes(key));
+      for (const name of names ?? []) {
+        literal.add(name);
+      }
+      if (Array.isArray(imports)) {
+        for (const name of imports) {
+          imported.add(name);
+        }
       }
     }
   }
   if (tracked) {
-    const literalVars = [...importedByName.keys()];
-    const importedVars = literalVars.filter((key) => importedByName.get(key));
     target.metadata = {
       ...target.metadata,
       __promptfoo: {
         ...target.metadata?.__promptfoo,
-        literalVars,
-        ...(importedVars.length || target.metadata?.__promptfoo?.importedVars
-          ? { importedVars }
-          : {}),
+        literalVars: [...literal],
+        ...((imported.size || target.metadata?.__promptfoo?.importedVars) && {
+          importedVars: [...imported],
+        }),
       },
     };
   }

@@ -44,6 +44,31 @@ function mergeDefaultVars(test: TestCase, defaultTest: TestSuite['defaultTest'])
   };
 }
 
+// The report includes fields added by transformVars. Match every configured
+// input and the transform itself. Only the current transform may recreate
+// the extra fields, and it runs during evaluation, never during matching.
+function matchesTransformInputs(
+  result: EvaluateResult,
+  configured: TestCase,
+  defaults: TestCase | undefined,
+  saved: Vars,
+): boolean {
+  const transform = configured.options?.transformVars ?? defaults?.options?.transformVars;
+  if (
+    !transform ||
+    typeof transform !== 'string' ||
+    transform !== result.testCase.options?.transformVars
+  ) {
+    return false;
+  }
+  const inputs = Object.fromEntries(
+    Object.entries(saved).filter(([key]) =>
+      Object.prototype.hasOwnProperty.call(configured.vars, key),
+    ),
+  );
+  return resultIsForTestCase({ ...result, vars: inputs }, configured);
+}
+
 // result.vars can contain rendered templates or loaded text. Match the
 // original sources, substituting only independently validated choices.
 function matchConfiguredSource(
@@ -57,7 +82,8 @@ function matchConfiguredSource(
     return undefined;
   }
   const defaults = typeof suite.defaultTest === 'object' ? suite.defaultTest : undefined;
-  const matches: TestCase[] = [];
+  const exact: TestCase[] = [];
+  const transformed: TestCase[] = [];
   for (const test of suite.tests ?? []) {
     const strategy = test.metadata?.strategyId ?? defaults?.metadata?.strategyId ?? 'none';
     if (strategy !== (result.testCase.metadata?.strategyId ?? 'none')) {
@@ -77,24 +103,29 @@ function matchConfiguredSource(
       vars: { ...test.vars, ...Object.fromEntries(choices), ...extractRuntimeVars(result.vars) },
       options: choices.length ? { ...test.options, disableVarExpansion: true } : test.options,
     };
-    if (resultIsForTestCase({ ...result, vars: saved }, mergeDefaultVars(row, defaults))) {
-      // Selected defaults become explicit overrides in the replay row. Use the
-      // original layers to retain the literal flag on an imported choice.
-      if (defaults && choices.length) {
-        mergeVariableOrigins(row, defaults, test);
-      }
-      matches.push(row);
+    const configured = mergeDefaultVars(row, defaults);
+    const exactMatch = resultIsForTestCase({ ...result, vars: saved }, configured);
+    if (!exactMatch && !matchesTransformInputs(result, configured, defaults, saved)) {
+      continue;
     }
+    // Selected defaults become explicit overrides in the replay row. Use the
+    // original layers to retain the literal flag on an imported choice.
+    if (defaults && choices.length) {
+      mergeVariableOrigins(row, defaults, test);
+    }
+    (exactMatch ? exact : transformed).push(row);
   }
 
+  const matches = exact.length ? exact : transformed;
   if (matches.length < 2) {
     return matches[0];
   }
   // Shared inputs alone cannot identify which assertions failed.
-  return matches.find((test) => {
+  const sameAssertions = matches.filter((test) => {
     const inherited = test.options?.disableDefaultAsserts ? [] : (defaults?.assert ?? []);
     return isDeepStrictEqual([...inherited, ...(test.assert ?? [])], result.testCase.assert ?? []);
   });
+  return sameAssertions.length === 1 ? sameAssertions[0] : undefined;
 }
 
 /**
@@ -308,6 +339,11 @@ export async function filterTestsByResults(
       continue;
     }
 
+    // A saved transform is executable code. Only run one from the current configuration.
+    const options = result.testCase.options && { ...result.testCase.options };
+    if (options) {
+      delete options.transformVars;
+    }
     // Extract test case, filtering runtime vars and omitting provider (security)
     const extractedTest: TestCase = {
       description: result.testCase.description,
@@ -317,7 +353,7 @@ export async function filterTestsByResults(
         ...result.testCase.metadata,
         __promptfoo: { ...result.testCase.metadata?.__promptfoo, replayedVars: true },
       },
-      options: result.testCase.options,
+      options,
       // Intentionally omit: provider (security - may contain stale credentials)
     };
     extractedTests.push(extractedTest);

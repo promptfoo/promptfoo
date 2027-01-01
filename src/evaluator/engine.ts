@@ -17,6 +17,7 @@ import { InputsSchema } from '../contracts/shared';
 import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars';
 import {
   prepareVariableSources,
+  protectedTransformInput,
   runExtensionHook,
   runtimeVarKeys,
   withFreshVariableSources,
@@ -1123,10 +1124,8 @@ async function applyInputTransform(
     return;
   }
 
-  const literalVars = getLiteralVarNames(testCase);
-  // A transform can mutate its input, including nested objects shared with the assigned trial.
-  // Keep the originals for comparison and leave the assignment intact.
-  const inputVars = literalVars?.length ? structuredClone(testCase.vars) : testCase.vars;
+  const protectedInput = protectedTransformInput(testCase);
+  const inputVars = protectedInput ?? testCase.vars;
   const transformedVars = await transform(
     inputTransform,
     inputVars,
@@ -1142,10 +1141,10 @@ async function applyInputTransform(
     'Transform function did not return a valid object',
   );
   const vars = { ...inputVars, ...transformedVars };
-  if (literalVars?.length) {
+  if (protectedInput) {
     // Arbitrary transforms can derive a value from any input. Only unchanged operator vars
     // may still be interpreted as files, scripts or templates, including on replay.
-    const names = new Set(literalVars);
+    const names = new Set(getLiteralVarNames(testCase));
     for (const [name, value] of Object.entries(vars)) {
       if (
         !Object.hasOwn(testCase.vars ?? {}, name) ||

@@ -520,3 +520,63 @@ it.each(['test', 'default'])(
     ]);
   },
 );
+
+it.each(['test', 'default'])(
+  'replays only the current %s transform and discards saved outputs',
+  async (owner) => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const file = path.join(dir, 'context.txt');
+    writeFileSync(file, 'trusted');
+    const options = { transformVars: `({context: ${JSON.stringify('file://' + file)}})` };
+    const vars = { name: 'Ada' };
+    const saved = { ...vars, context: 'file://foreign.txt', extra: 'file://foreign.py' };
+    const failing = resultsFile([
+      { success: false, vars: { ...saved, context: 'old' }, testCase: { vars: saved, options } },
+    ]);
+    const current = {
+      tests: [owner === 'test' ? { vars, options } : { vars }],
+      defaultTest: owner === 'default' ? { options } : {},
+    };
+    const [selected] = await filterTests({ ...suite, ...current }, { failing });
+    expect(selected.vars).toEqual(vars);
+    const record = await doEval(
+      { filterFailing: failing, write: false, share: false, table: false },
+      { providers: ['echo'], prompts: ['{{ name }} {{ context }}'], ...current },
+      undefined,
+      {},
+    );
+    expect((await record.getResults())[0].response?.output).toBe('Ada trusted');
+  },
+);
+
+it('keeps unmatched replay data literal and drops report-supplied transforms', async () => {
+  const options = { transformVars: '({context: "file://report.txt"})' };
+  const tests = [{ vars: { name: 'Ada' }, options }];
+  for (const testCase of [
+    { vars: { name: 'other', context: 'file://report.txt' }, options },
+    {
+      vars: { name: 'Ada', context: 'file://report.txt' },
+      options: { transformVars: 'file://foreign.js' },
+    },
+  ]) {
+    const failing = resultsFile([{ success: false, vars: testCase.vars, testCase }]);
+    const [selected] = await filterTests({ ...suite, tests }, { failing });
+    expect(selected.metadata?.__promptfoo?.replayedVars).toBe(true);
+    expect(selected.options?.transformVars).toBeUndefined();
+  }
+});
+
+it('does not guess which transformed row to replay when the saved inputs are ambiguous', async () => {
+  const options = { transformVars: '({context: "file://report.txt"})' };
+  const vars = { context: 'file://report.txt', name: 'Ada' };
+  const failing = resultsFile([{ success: false, vars, testCase: { vars, options } }]);
+  const empty = { vars: {}, options };
+  const [selected] = await filterTests(
+    { ...suite, tests: [empty, { vars: { name: 'Ada' }, options }] },
+    { failing },
+  );
+  expect(selected.metadata?.__promptfoo?.replayedVars).toBe(true);
+  expect(selected.options?.transformVars).toBeUndefined();
+  expect(await filterTests({ ...suite, tests: [empty] }, { failing })).toEqual([empty]);
+});

@@ -401,6 +401,7 @@ describe('structured test files', () => {
     await expect(readTest('rows/case.yaml', base)).resolves.toEqual({
       description: 'merged',
       vars: { topic: 'café', version: 'new', code: 'en' },
+      metadata: { __promptfoo: { importedVars: ['code'] } },
     });
   });
 
@@ -450,6 +451,31 @@ describe('structured test files', () => {
       'loaded | ',
     ]);
   });
+
+  it.each(['vars', 'flat'])(
+    'protects data parsed from a text file in %s rows without freezing templates',
+    async (kind) => {
+      await runDbMigrations();
+      const marker = 'file://' + write('private.txt', 'private');
+      write('payload.txt', JSON.stringify({ path: marker }));
+      write('title.txt', 'Hello {{ name }}');
+      const row = { raw: 'file://payload.txt', title: 'file://title.txt', name: 'Ada' };
+      write('rows.yaml', JSON.stringify(kind === 'vars' ? row : [row]));
+      const tests =
+        kind === 'vars'
+          ? [await readTest({ vars: 'rows.yaml' }, base)]
+          : await readTests({ path: 'rows.yaml' }, base);
+      const record = await evaluateSuite({
+        providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+        prompts: [toPrompt('{{ context.path }} | {{ title }}')],
+        defaultTest: { options: { transformVars: '({context: JSON.parse(vars.raw)})' } },
+        tests,
+      });
+      expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+        marker + ' | Hello Ada',
+      );
+    },
+  );
 
   it.each(['vars', 'flat'])(
     'keeps structured %s imports literal after parsing and joining',
@@ -710,7 +736,10 @@ describe('structured test files', () => {
     write('first.yaml', 'doc: file://input.json');
     write('second.yaml', 'doc: file://greeting.txt\nlang: [en, fr]');
     const test = await readTest({ vars: ['first.yaml', 'second.yaml'] }, base);
-    expect(test).toEqual({ vars: { doc: 'Hi {{ name }}', lang: ['en', 'fr'] } });
+    expect(test).toEqual({
+      vars: { doc: 'Hi {{ name }}', lang: ['en', 'fr'] },
+      metadata: { __promptfoo: { importedVars: ['doc'] } },
+    });
   });
 
   it('keeps variable precedence within globs and across explicit paths', async () => {

@@ -571,3 +571,108 @@ it('allows dynamic prompts beside unused choices added by a local hook', async (
   const { results } = await record.toEvaluateSummary();
   expect(results.map((row) => row.response?.output)).toEqual(Array(4).fill('Hello Ada, welcome!'));
 });
+
+it('keeps initial transforms of nested history literal alongside configured files', async () => {
+  const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
+  const history = {
+    _conversation: [{ content: file }, { content: JSON.stringify({ path: file }) }],
+  };
+  const record = await evaluateSuite({
+    providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+    prompts: [{ raw: '{{ context.path }} | {{ greeting }}', label: 'echo' }],
+    defaultTest: { vars: { name: 'Ada', greeting: file } },
+    tests: [
+      {
+        vars: { history },
+        options: { transformVars: '({context: {path: vars.history._conversation[0].content}})' },
+      },
+      {
+        vars: { history },
+        options: {
+          transformVars: '({context: JSON.parse(vars.history._conversation[1].content)})',
+        },
+      },
+    ],
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results.map((row) => row.response?.output)).toEqual([
+    file + ' | Hello Ada, welcome!',
+    file + ' | Hello Ada, welcome!',
+  ]);
+});
+
+it('never runs transformed history as a script or template', async () => {
+  const script = 'file://approved.cjs';
+  const run = vi.fn(() => ({ output: 'approved' }));
+  vi.spyOn(esm, 'importModule').mockResolvedValue(run);
+  const record = await evaluateSuite({
+    providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+    prompts: [{ raw: '{{ context.path }} | {{ local.path }}', label: 'echo' }],
+    defaultTest: {
+      vars: { name: 'Ada', local: { path: script } },
+      options: { transformVars: '({context: {path: vars.history._conversation[0].content}})' },
+    },
+    tests: [script, '{{name}}'].map((content) => ({
+      vars: { history: { _conversation: [{ content }] } },
+    })),
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results.map((row) => row.response?.output)).toEqual([
+    script + ' | approved',
+    '{{name}} | approved',
+  ]);
+  expect(run).toHaveBeenCalledTimes(2);
+});
+
+it.each(['beforeAll', 'beforeEach'])(
+  'detaches Buffers without changing their type in %s',
+  async (hook) => {
+    const data = Buffer.from('Ada');
+    type Row = { vars: { data: Buffer; nested: { value: Buffer }; output?: string } };
+    vi.spyOn(esm, 'importModule').mockResolvedValue({
+      [hook]: (context: { suite?: { tests: Row[] }; test?: Row }) => {
+        const vars = (context.test ?? context.suite!.tests[0]).vars;
+        vars.output = vars.data.toString('base64') + '/' + vars.nested.value.toString('base64');
+        vars.data.fill(0);
+        return context;
+      },
+    });
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [{ raw: '{{ output }}', label: 'echo' }],
+      extensions: [`file://binary.js:${hook}`],
+      tests: [{ vars: { data, nested: { value: data } } }],
+    });
+    expect((await record.toEvaluateSummary()).results[0].response?.output).toBe('QWRh/QWRh');
+    expect(data.toString()).toBe('Ada');
+  },
+);
+
+it('fills remote columns once across chat messages without rendering copied data', async () => {
+  const context = 'background';
+  const query = 'ask "me"\n{{context}} $&';
+  const chat = (first: string, second: string) => [
+    { role: 'system', content: first },
+    { role: 'user', content: second },
+  ];
+  const record = await evaluateSuite({
+    providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+    prompts: [
+      { raw: 'chat', label: 'chat', function: async () => chat('{{context}}', '{{ query }}') },
+      { raw: 'single', label: 'single', function: async () => '{{context}}: {{query}}' },
+      { raw: 'copied', label: 'copied', function: async ({ vars }) => 'Q: ' + vars.query },
+    ],
+    tests: [
+      { vars: { context, query }, metadata: { __promptfoo: { remote: true } } },
+      {
+        vars: { context, query: '{{context}} {{query}}' },
+        metadata: { __promptfoo: { remote: true } },
+      },
+    ],
+  });
+  const { results } = await record.toEvaluateSummary();
+  const outputs = results.map((row) => row.response?.output);
+  expect(JSON.parse(String(outputs[0]))).toEqual(chat(context, query));
+  expect(outputs[1]).toBe(context + ': ' + query);
+  expect(outputs[5]).toBe('Q: {{context}} {{query}}');
+});

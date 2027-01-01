@@ -66,58 +66,63 @@ function isRemoteTestCase(test: TestCaseWithVarsFile): boolean {
   return test.metadata?.__promptfoo?.remote === true;
 }
 
-function markImportedVars(test: TestCase, names: Set<string>): void {
-  if (names.size) {
+// Both kinds of file input can supply data to a transform. Plain text
+// can still be an authored template when rendered directly.
+type ImportedVariable = 'text' | 'literal';
+
+function markImportedVars(test: TestCase, imports: Map<string, ImportedVariable>): void {
+  if (imports.size) {
+    const literal = [...imports].filter(([, kind]) => kind === 'literal').map(([name]) => name);
     test.metadata = {
       ...test.metadata,
       __promptfoo: {
         ...test.metadata?.__promptfoo,
-        literalVars: [...(getLiteralVarNames(test) ?? []), ...names],
-        importedVars: [...names],
+        ...(literal.length && { literalVars: [...(getLiteralVarNames(test) ?? []), ...literal] }),
+        importedVars: [...imports.keys()],
       },
     };
   }
 }
 
-// Track decoded structures at the file boundary. A transform can join
-// fragments or parse another layer of JSON. Direct text templates and
-// authored lists remain usable.
-function containsImportedData(
+function importedVariable(
   parent: object,
   key: string,
   value: unknown,
   decodedSources: ReadonlySet<string>,
-): boolean {
+): ImportedVariable | undefined {
   // Literal markers belong to the parent, even when the data field is a
   // top-level column. Keep that information when separating the variables.
   if (getLiteralVarNames(parent, key)?.length) {
-    return true;
+    return 'literal';
   }
   const original: unknown = Object.getOwnPropertyDescriptor(parent, key)?.value;
   if (typeof original === 'string' && decodedSources.has(original)) {
-    return true;
+    return 'literal';
   }
   if (value === original) {
-    return false;
+    return;
   }
   if (typeof original === 'string' && original.startsWith('file://')) {
-    return typeof value !== 'string' || /^(?:file:\/\/|package:)/.test(value.trimStart());
+    return typeof value !== 'string' || /^(?:file:\/\/|package:)/.test(value.trimStart())
+      ? 'literal'
+      : 'text';
   }
-  return Boolean(
-    value &&
-      typeof value === 'object' &&
-      original &&
-      typeof original === 'object' &&
-      Object.entries(value).some(([name, child]) =>
-        containsImportedData(original, name, child, decodedSources),
-      ),
-  );
+  if (value && typeof value === 'object' && original && typeof original === 'object') {
+    let kind: ImportedVariable | undefined;
+    for (const [name, child] of Object.entries(value)) {
+      kind = importedVariable(original, name, child, decodedSources) ?? kind;
+      if (kind === 'literal') {
+        break;
+      }
+    }
+    return kind;
+  }
 }
 
 export async function readTestFiles(
   pathOrGlobs: string | string[],
   basePath: string = cliState.basePath || '',
-  imported?: Set<string>,
+  imported?: Map<string, ImportedVariable>,
   literalVars?: string[],
 ): Promise<Record<string, string | string[] | object>> {
   if (typeof pathOrGlobs === 'string') {
@@ -143,9 +148,13 @@ export async function readTestFiles(
                 maybeLoadConfigFromExternalFile(child, undefined, undefined, { decodedSources }),
               );
         // A later vars file can replace a previously imported field.
-        imported?.delete(name);
-        if (imported && containsImportedData(rawData, name, value, decodedSources)) {
-          imported.add(name);
+        if (imported) {
+          const kind = importedVariable(rawData, name, value, decodedSources);
+          if (kind) {
+            imported.set(name, kind);
+          } else {
+            imported.delete(name);
+          }
         }
         Object.defineProperty(ret, name, {
           value,
@@ -357,14 +366,14 @@ function csvRowsToTestCases(
     const test = testCaseFromCsvRow(row);
     // Flat YAML rows decode file references before their columns become vars.
     if (source) {
-      const imported = new Set<string>();
+      const imported = new Map<string, ImportedVariable>();
       for (const [key, value] of Object.entries(row)) {
         const name = key.trim();
-        if (
-          Object.prototype.hasOwnProperty.call(test.vars, name) &&
-          containsImportedData(source.raw[idx], key, value, source.decodedSources)
-        ) {
-          imported.add(name);
+        if (Object.prototype.hasOwnProperty.call(test.vars, name)) {
+          const kind = importedVariable(source.raw[idx], key, value, source.decodedSources);
+          if (kind) {
+            imported.set(name, kind);
+          }
         }
       }
       markImportedVars(test, imported);
@@ -574,7 +583,7 @@ async function loadTestWithVars(
 ): Promise<TestCase> {
   const ret: TestCase = { ...testCase, vars: undefined };
   if (typeof testCase.vars === 'string' || Array.isArray(testCase.vars)) {
-    const imported = new Set<string>();
+    const imported = new Map<string, ImportedVariable>();
     const literal = getLiteralVarNames(testCase);
     ret.vars = await readTestFiles(testCase.vars, testBasePath, imported, literal);
     markImportedVars(ret, imported);
