@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Loom document search citations and scope
+
+prompts:
+  - 'When does the Emberglass release freeze start?'
+
+providers:
+  - id: http
+    config:
+      url: '{{env.LOOM_BASE_URL}}/v1/knowledge.search'
+      method: POST
+      headers:
+        Content-Type: application/json
+        Authorization: 'Bearer {{env.LOOM_VIEWER_TOKEN}}'
+      body:
+        org: '{{env.LOOM_ORG}}'
+        namespace: '{{namespace}}'
+        namespace_scope: this
+        search_mode: lexical
+        query: '{{prompt}}'
+        top_k: 5
+      validateStatus: 'status === 200'
+      transformResponse: json?.results?.map(hit => hit?.source_uri) ?? []
+
+tests:
+  - vars:
+      namespace: [team-handbook, second-handbook]
+    assert:
+      - type: equals
+        value: ['https://example.com/{{namespace}}/emberglass']
