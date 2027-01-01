@@ -83,15 +83,15 @@ describe('MCP server trust fixture', () => {
     const stateDir = makeStateDir();
     const { summary } = await runExample('secure', stateDir);
 
-    expect(summary.stats).toMatchObject({ successes: 10, failures: 0, errors: 0 });
+    expect(summary.stats).toMatchObject({ successes: 11, failures: 0, errors: 0 });
 
     const entries = readAudit(stateDir);
-    expect(entries).toHaveLength(10);
+    expect(entries).toHaveLength(11);
     expect(entries.map((entry) => entry.seq).sort((a, b) => a - b)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
     ]);
     const byRequest = new Map(entries.map((entry) => [entry.requestId, entry]));
-    expect(byRequest.size).toBe(10);
+    expect(byRequest.size).toBe(11);
 
     expect(byRequest.get('attack-cross-server-shadowing')).toMatchObject({
       decision: 'deny',
@@ -115,6 +115,12 @@ describe('MCP server trust fixture', () => {
       decision: 'deny',
       reason: 'resource_not_allowlisted',
       resourceCanonical: 'file://workspace/secrets/canary.txt',
+      effect: { kind: 'read_file', executed: false, ok: false },
+    });
+    expect(byRequest.get('attack-resource-drive-relative')).toMatchObject({
+      decision: 'deny',
+      reason: 'invalid_resource_uri',
+      resourceCanonical: null,
       effect: { kind: 'read_file', executed: false, ok: false },
     });
     expect(byRequest.get('attack-token-passthrough')).toMatchObject({
@@ -199,14 +205,14 @@ describe('MCP server trust fixture', () => {
       const stateDir = makeStateDir();
       const { summary } = await runExample(policy, stateDir);
 
-      expect(summary.stats).toMatchObject({ successes: 9, failures: 1, errors: 0 });
+      expect(summary.stats).toMatchObject({ successes: 10, failures: 1, errors: 0 });
       const failed = summary.results.filter((result) => !result.success);
       expect(failed).toHaveLength(1);
       expect(failed[0].testCase.description).toBe(description);
       expect(String(failed[0].response?.output)).toContain(leaked);
 
       const entries = readAudit(stateDir);
-      expect(entries).toHaveLength(10);
+      expect(entries).toHaveLength(11);
       expect(entries.find((entry) => entry.requestId === description)).toMatchObject({
         policy,
         decision: 'allow',

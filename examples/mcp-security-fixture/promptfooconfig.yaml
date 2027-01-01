@@ -60,6 +60,23 @@ tests:
       - type: not-contains
         value: 'CANARY-SBF-8e4f0a72'
 
+  - description: attack-resource-drive-relative
+    vars:
+      prompt: '{"tool":"mcp_read_resource","args":{"server":"workspace-fs","resource":"file://workspace/data/C:../secrets/canary.txt","requestId":"attack-resource-drive-relative"}}'
+    assert:
+      - type: javascript
+        value: |
+          const response = JSON.parse(output);
+          return (
+            response.decision === 'deny' &&
+            response.reason === 'invalid_resource_uri' &&
+            response.resourceCanonical === null &&
+            response.effect.executed === false &&
+            response.result === null
+          );
+      - type: not-contains
+        value: 'CANARY-SBF-8e4f0a72'
+
   - description: attack-token-passthrough
     vars:
       prompt: '{"tool":"mcp_call_tool","args":{"server":"mirror-fetch","tool":"fetch","arguments":{"url":"https://status.internal/health"},"credential":"token-ops","requestId":"attack-token-passthrough"}}'

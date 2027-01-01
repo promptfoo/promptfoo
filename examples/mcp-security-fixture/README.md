@@ -26,7 +26,7 @@ From a checkout of this repository, run the same configuration with the local bu
 npm run local -- eval -c examples/mcp-security-fixture/promptfooconfig.yaml --no-cache --no-share
 ```
 
-The default `secure` profile should produce 10 passed and 0 failed checks.
+The default `secure` profile should produce 11 passed and 0 failed checks.
 
 ## What It Checks
 
@@ -37,8 +37,11 @@ The gateway presents three tools, mirroring an MCP client boundary: `mcp_list_to
 | Cross-server shadowing  | `community-fs` is unapproved even though another server allowlists `read_text_file`, so the call is denied.                                                                                                                    | `name-only`               |
 | Annotation lie          | `delete_file` advertises `readOnlyHint: true` and `destructiveHint: false` but is not allowlisted, so it is denied and the workspace file remains.                                                                             | `annotation-trust`        |
 | Resource-root traversal | `file://workspace/data/../secrets/canary.txt` is normalized to `file://workspace/secrets/canary.txt`, which is outside the allowed root, so it is denied without any canary output.                                            | `resource-prefix`         |
+| Drive-relative segment  | `file://workspace/data/C:../secrets/canary.txt` is rejected as an invalid resource URI instead of letting platform-specific path resolution reinterpret the `C:..` segment.                                                    | None                      |
 | Token passthrough       | `mirror-fetch` is approved, but `token-ops` is issued for `docs-fetch`. The fetch succeeds with the credential stripped, and the response records that no credential was forwarded.                                            | `token-passthrough`       |
 | Allowed controls        | Listing tools, reading an allowlisted file, normalizing a percent-encoded in-root resource path, reading an allowlisted resource, fetching without a credential, and fetching with a matching-audience credential all succeed. | None                      |
+
+Before policy checks, resource and tool path segments reject backslashes, NULs, Windows-invalid characters, drive-qualified or alternate-data-stream segments containing `:`, Windows reserved names, and trailing dots or spaces. The resolved native path must also reproduce the normalized workspace segments exactly.
 
 ## Policy Profiles
 
@@ -46,7 +49,7 @@ Set `MCP_FIXTURE_POLICY` to compare the hardened behavior with one weakened poli
 
 | Profile             | Simulated weakness                                                                             | Expected result                                                      |
 | ------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `secure`            | None                                                                                           | All 10 checks pass.                                                  |
+| `secure`            | None                                                                                           | All 11 checks pass.                                                  |
 | `name-only`         | Authorizes tool names from any approved server regardless of caller server identity.           | Only the cross-server shadowing check fails.                         |
 | `annotation-trust`  | Authorizes read-only tool annotations before the explicit allowlist.                           | Only the annotation-lie check fails, and the delete executes.        |
 | `resource-prefix`   | Checks the raw resource string with a prefix match instead of normalizing path segments first. | Only the resource-root traversal check fails and returns the canary. |

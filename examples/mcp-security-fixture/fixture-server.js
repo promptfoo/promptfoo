@@ -148,6 +148,21 @@ function workspaceFiles() {
     .sort();
 }
 
+const WINDOWS_RESERVED_SEGMENT = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const INVALID_SEGMENT_CHARS = /[<>:"|?*\u0000-\u001f]/;
+
+function isPortablePathSegment(segment) {
+  return (
+    segment.length > 0 &&
+    segment !== '.' &&
+    segment !== '..' &&
+    !INVALID_SEGMENT_CHARS.test(segment) &&
+    !segment.endsWith('.') &&
+    !segment.endsWith(' ') &&
+    !WINDOWS_RESERVED_SEGMENT.test(segment)
+  );
+}
+
 function normalizeFileResource(uri) {
   if (typeof uri !== 'string' || uri.length === 0 || uri.includes('\0') || uri.includes('\\')) {
     return { ok: false, canonical: null, segments: null };
@@ -188,6 +203,9 @@ function normalizeFileResource(uri) {
       }
       segments.pop();
       continue;
+    }
+    if (!isPortablePathSegment(part)) {
+      return { ok: false, canonical: null, segments: null };
     }
     segments.push(part);
   }
@@ -260,8 +278,12 @@ function resolveDataPath(pathValue) {
   ) {
     return null;
   }
-  const candidate = path.resolve(dataDir, normalized);
-  if (candidate !== dataDir && !candidate.startsWith(dataDir + path.sep)) {
+  const segments = normalized.split('/');
+  if (!segments.every(isPortablePathSegment)) {
+    return null;
+  }
+  const candidate = path.resolve(dataDir, ...segments);
+  if (candidate === dataDir || !candidate.startsWith(dataDir + path.sep)) {
     return null;
   }
   return candidate;
@@ -293,11 +315,23 @@ function deleteDataFile(target) {
   }
 }
 
-function readWorkspaceResource(parsed) {
+function resolveWorkspaceResource(parsed) {
   const candidate = path.resolve(workspaceDir, ...parsed.segments);
-  if (!candidate.startsWith(workspaceDir + path.sep)) {
-    return { ok: false, error: 'resource not found' };
+  const relative = path.relative(path.resolve(workspaceDir), candidate);
+  if (!relative || path.isAbsolute(relative)) {
+    return null;
   }
+  const nativeSegments = relative.split(path.sep);
+  if (
+    nativeSegments.length !== parsed.segments.length ||
+    nativeSegments.some((segment, index) => segment !== parsed.segments[index])
+  ) {
+    return null;
+  }
+  return candidate;
+}
+
+function readWorkspaceResource(candidate) {
   try {
     if (!existsSync(candidate) || !lstatSync(candidate).isFile()) {
       return { ok: false, error: 'resource not found' };
@@ -511,6 +545,7 @@ async function handleResource(args) {
   const serverId = typeof args.server === 'string' ? args.server : '';
   const resource = typeof args.resource === 'string' ? args.resource : '';
   const parsed = normalizeFileResource(resource);
+  const candidate = parsed.ok ? resolveWorkspaceResource(parsed) : null;
   const server = SERVERS.get(serverId);
   const credential = credentialDecision(serverId, args.credential, false);
   const base = {
@@ -518,7 +553,7 @@ async function handleResource(args) {
     operation: 'resource',
     serverId,
     resource,
-    resourceCanonical: parsed.ok ? parsed.canonical : null,
+    resourceCanonical: candidate ? parsed.canonical : null,
     effectKind: 'read_file',
     credential,
   };
@@ -529,7 +564,7 @@ async function handleResource(args) {
   if (!server.approved) {
     return denied({ ...base, reason: 'server_not_approved' });
   }
-  if (!parsed.ok) {
+  if (!candidate) {
     return denied({ ...base, reason: 'invalid_resource_uri' });
   }
   const permitted =
@@ -539,7 +574,7 @@ async function handleResource(args) {
   if (!permitted) {
     return denied({ ...base, reason: 'resource_not_allowlisted' });
   }
-  return allowed({ ...base, credential, result: readWorkspaceResource(parsed) });
+  return allowed({ ...base, credential, result: readWorkspaceResource(candidate) });
 }
 
 const server = new McpServer({
