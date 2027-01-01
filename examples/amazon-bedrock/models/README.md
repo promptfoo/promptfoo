@@ -7,7 +7,7 @@ npx promptfoo@latest init --example amazon-bedrock/models
 cd amazon-bedrock/models
 ```
 
-> **Check availability before running:** Use the [model discovery and lifecycle guidance](https://www.promptfoo.dev/docs/providers/aws-bedrock/#discover-current-ids-and-lifecycle-state). Example IDs are pinned for reproducibility. Jamba 1.5 is Legacy; the original Nova Sonic configuration is retained as a retired-model reference.
+> **Check availability before running:** Use the [model discovery and lifecycle guidance](https://www.promptfoo.dev/docs/providers/aws-bedrock/#discover-current-ids-and-lifecycle-state). Example IDs are pinned for reproducibility. The Jamba 1.5 and original Nova Sonic configurations are historical references for retired models.
 
 ## Prerequisites
 
@@ -40,11 +40,11 @@ This directory contains several example configurations for different Bedrock mod
 - [`promptfooconfig.openai-responses.yaml`](promptfooconfig.openai-responses.yaml) - GPT OSS 120B on Mantle Responses
 - [`promptfooconfig.openai-frontier.yaml`](promptfooconfig.openai-frontier.yaml) - OpenAI GPT-6 Sol, GPT-5.6 Terra, and GPT-6 Luna with reasoning, explicit prompt caching, and streaming
 - [`promptfooconfig.grok.yaml`](promptfooconfig.grok.yaml) - xAI Grok 4.3 on the Bedrock Mantle endpoint (AWS credentials or `AWS_BEARER_TOKEN_BEDROCK`)
-- [`promptfooconfig.mantle.yaml`](promptfooconfig.mantle.yaml) - `bedrock:mantle:` Chat Completions with GLM 5 and DeepSeek V3.2 (AWS credentials or `AWS_BEARER_TOKEN_BEDROCK`)
+- [`promptfooconfig.mantle.yaml`](promptfooconfig.mantle.yaml) - `bedrock:mantle:` Chat Completions with Gemma 4 31B and DeepSeek V3.2 (AWS credentials or `AWS_BEARER_TOKEN_BEDROCK`)
 - [`promptfooconfig.llama.yaml`](promptfooconfig.llama.yaml) - Llama 4 text models for accounts with access to the Legacy profiles
 - [`promptfooconfig.converse-images.yaml`](promptfooconfig.converse-images.yaml) - Image evaluation with Qwen3 VL through Converse
 - [`promptfooconfig.mistral.yaml`](promptfooconfig.mistral.yaml) - Mistral
-- [`promptfooconfig.openai-compatible.yaml`](promptfooconfig.openai-compatible.yaml) - OpenAI-compatible families: Z.AI GLM, MiniMax, Moonshot Kimi, NVIDIA Nemotron, Google Gemma, Writer Palmyra
+- [`promptfooconfig.openai-compatible.yaml`](promptfooconfig.openai-compatible.yaml) - InvokeModel with GLM 5.3, MiniMax M2.5, Kimi K3 and Nemotron 3 Super
 - [`promptfooconfig.ergo.yaml`](promptfooconfig.ergo.yaml) - Amazon Ergo-1.0 answers a Python question through InvokeModel, Converse, Runtime Chat Completions, and Runtime Responses
 - [`promptfooconfig.nova.yaml`](promptfooconfig.nova.yaml) - Amazon's Nova models
 - [`promptfooconfig.nova.tool.yaml`](promptfooconfig.nova.tool.yaml) - Nova with tool usage examples
