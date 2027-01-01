@@ -255,7 +255,7 @@ it('exports human eval cases with the expected verdict, output text and optional
       assert: [{ type: 'javascript', value: 'JSON.parse(output).pass' }],
     },
     {
-      vars: { query: 'two', output: 'bad', redteamFinalPrompt: 'attack', comment: 'unsafe' },
+      vars: { query: 'two', output: failed.text, redteamFinalPrompt: 'attack', comment: 'unsafe' },
       metadata: { index: 2 },
       assert: [{ type: 'javascript', value: '!JSON.parse(output).pass' }],
     },
@@ -278,4 +278,15 @@ it('escapes the configured variable for Burp and saves distinct nonempty payload
   renderDialog();
   await userEvent.click(button('Burp Payloads'));
   expect(await readDownload('eval-17-burp-payloads.burp')).toBe('A%20%2F%5C%22%5Cn%26\nB');
+});
+
+it('preserves inline dashes, Markdown separators and empty answers in Human Eval YAML', async () => {
+  const answers = ['before---after', '# First\n---\nSecond\n---\nThird', ''];
+  useTableStore.setState({
+    table: table(...answers.map((text, i) => row(i, 'query', { ...passed, text }))),
+  });
+  renderDialog();
+  await userEvent.click(button('Human Eval YAML'));
+  const cases = yaml.load(await readDownload('eval-17-human-eval-cases.yaml'));
+  expect(cases).toMatchObject(answers.map((output) => ({ vars: { output } })));
 });
