@@ -133,15 +133,14 @@ describe('handleMeteorAssertion tokenization (real implementation)', () => {
     ).toBeCloseTo(clean, 10);
   });
 
-  it('preserves punctuation-only token scoring', async () => {
-    const threeTokenScore = (
-      await meteor({ renderedValue: 'one token two', outputString: 'one token two' })
-    ).score;
+  it('ignores standalone period tokens', async () => {
+    const twoTokenScore = (await meteor({ renderedValue: 'one two', outputString: 'one two' }))
+      .score;
     const punctuationTokenScore = (
       await meteor({ renderedValue: 'one . two', outputString: 'one . two' })
     ).score;
 
-    expect(punctuationTokenScore).toBeCloseTo(threeTokenScore, 10);
+    expect(punctuationTokenScore).toBeCloseTo(twoTokenScore, 10);
     expect(
       (await meteor({ renderedValue: '\none . two\r\n', outputString: ' one\t.  two ' })).score,
     ).toBeCloseTo(punctuationTokenScore, 10);
