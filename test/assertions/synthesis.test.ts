@@ -110,6 +110,10 @@ describe('synthesize', () => {
     expect(convert).toContain('None');
     expect(convert).toContain("'pass'");
     expect(convert).toContain("'score'");
+    // A Python assertion that returns an object without a reason is rejected at run time.
+    for (const result of convert.match(/\{'pass'.*?\}/g) ?? []) {
+      expect(result).toContain("'reason'");
+    }
   });
 
   it('finds questions after unrelated JSON and emits a model assertion when conversion returns None', async () => {
@@ -125,6 +129,32 @@ describe('synthesize', () => {
       { metric: 'Tone', value: 'Is it polite?', type: 'llm-rubric' },
     ]);
   });
+
+  // Backticks inside the code must survive.
+  const fencedCheck = "found = '```' in output\nreturn {'pass': found, 'score': 1.0}";
+  it.each([
+    {
+      reply: '```python\n' + fencedCheck + '\n```',
+      assertion: { type: 'python', value: fencedCheck },
+    },
+    {
+      reply: '\n```\r\n' + fencedCheck + '\r\n```\n',
+      assertion: { type: 'python', value: fencedCheck },
+    },
+    { reply: '```python\nNone\n```', assertion: { type: 'pi', value: 'Has a code block?' } },
+  ])(
+    'removes the Markdown fence from the converted assertion $reply',
+    async ({ reply, assertion }) => {
+      const provider = createMockProvider();
+      provider.callApi
+        .mockResolvedValueOnce({
+          output: { questions: [{ label: 'Code', question: 'Has a code block?' }] },
+        })
+        .mockResolvedValueOnce({ output: reply });
+      vi.mocked(loadApiProvider).mockResolvedValue(provider);
+      await expect(synthesize(options)).resolves.toEqual([{ metric: 'Code', ...assertion }]);
+    },
+  );
 
   it.each([
     '[{"label": "metric1"}, {"label": "metric2"}]',
