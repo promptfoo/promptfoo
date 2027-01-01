@@ -1,4 +1,4 @@
-import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
+import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../src/providers/index';
 import { OpenRouterProvider } from '../../src/providers/openrouter';
 import { scheduledCalls } from '../scheduler/scheduledCalls';
@@ -181,6 +181,47 @@ describe('OpenRouter requests', () => {
 });
 
 describe('OpenRouter completions', () => {
+  it('preserves the original response latency on cache hits', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance'] });
+    try {
+      fetch.mockImplementationOnce(async () => {
+        vi.advanceTimersByTime(43);
+        const response = Response.json({
+          ...completion,
+          usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 },
+        });
+        const read = response.text.bind(response);
+        response.text = () => {
+          vi.setSystemTime(Date.now() - 10_000);
+          vi.advanceTimersByTime(5000);
+          return read();
+        };
+        return response;
+      });
+
+      const instance = provider();
+      const first = await instance.callApi('Repeatable prompt');
+      expect(first).toMatchObject({
+        cached: false,
+        output: 'Complete',
+        latencyMs: 5043,
+        finishReason: 'stop',
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(Date.now() + 1000);
+      const second = await instance.callApi('Repeatable prompt');
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(second).toEqual({
+        ...first,
+        cached: true,
+        tokenUsage: { total: 10, cached: 10, numRequests: 0 },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   const text = [{ type: 'text', text: 'Hello' }];
   const content = [
     ...text,
@@ -265,6 +306,7 @@ describe('OpenRouter completions', () => {
       reply({ choices: [{ message, finish_reason: finishReason }], usage: { cost: 0.03 } });
       expect(await provider().callApi('Hello')).toMatchObject({
         output,
+        latencyMs: expect.any(Number),
         finishReason,
         isRefusal: true,
         guardrails: { flagged: true },
@@ -298,6 +340,7 @@ describe('OpenRouter completions', () => {
         cost: 0.03,
         metadata: { openrouter: { accountCharge: 0.03 } },
       });
+      expect(response.latencyMs).toEqual(expect.any(Number));
       expect(response.audio).toEqual({ ...audio, expiresAt, format });
     },
   );

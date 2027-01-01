@@ -654,6 +654,7 @@ function serializeFetchResponse(
   statusText: string,
   headers: Record<string, string> | undefined,
   latencyMs: number | undefined,
+  bodyLatencyMs: number | undefined,
   sanitizeResponse?: CacheOptions['sanitizeResponse'],
   validatedJson?: string,
 ): SerializedFetchResponse {
@@ -663,6 +664,7 @@ function serializeFetchResponse(
     statusText: sanitized.statusText,
     headers: sanitized.headers,
     latencyMs,
+    bodyLatencyMs,
   };
   if (validatedJson !== undefined && !sanitizeResponse) {
     // The body already passed JSON.parse. Embed it in the same cache envelope:
@@ -677,7 +679,7 @@ function deserializeFetchResponse<T>(
   cached: boolean,
   cache: Cache,
   cacheKey: string,
-  sanitizeResponse?: CacheOptions['sanitizeResponse'],
+  { sanitizeResponse, includeBodyInLatency }: CacheOptions,
 ) {
   const parsedResponse = JSON.parse(response);
   const sanitized = getSanitizedResponse(
@@ -692,7 +694,10 @@ function deserializeFetchResponse<T>(
     status: parsedResponse.status,
     statusText: sanitized.statusText,
     headers: sanitized.headers,
-    latencyMs: parsedResponse.latencyMs,
+    // A transport can be shared by providers with different timing conventions.
+    latencyMs: includeBodyInLatency
+      ? (parsedResponse.bodyLatencyMs ?? parsedResponse.latencyMs)
+      : parsedResponse.latencyMs,
     deleteFromCache: async () => {
       await cache.del(cacheKey);
       logger.debug(`Evicted from cache: ${cacheKey}`);
@@ -711,6 +716,7 @@ function deserializeFetchResponse<T>(
           statusText,
           headers ?? {},
           parsedResponse.latencyMs,
+          parsedResponse.bodyLatencyMs,
           sanitizeResponse,
         ),
       );
@@ -741,12 +747,13 @@ async function fetchAndReadBody(
   isIdempotent: boolean,
   logEnabled: boolean,
   onRateLimitBackoff?: (observation: FetchRateLimitObservation) => void,
-): Promise<{ respText: string; resp: Response; receivedAt: number; fetchLatencyMs: number }> {
+) {
   const retryBudget = Math.max(0, getFetchRetryContextMaxRetries(maxRetries) ?? 2);
   const body = options.body ?? (url instanceof Request ? url.body : null);
   const singleUseBody = body !== null && typeof body === 'object' && Symbol.asyncIterator in body;
   const maxBodyRetries = isIdempotent && !singleUseBody ? Math.min(2, retryBudget) : 0;
   for (let bodyAttempt = 0; bodyAttempt <= maxBodyRetries; bodyAttempt++) {
+    const started = performance.now();
     const fetchStart = Date.now();
     // fetchWithRetries errors propagate directly — not caught by body retry
     const resp = await fetchWithRetries(url, options, timeout, maxRetries, onRateLimitBackoff);
@@ -754,7 +761,13 @@ async function fetchAndReadBody(
 
     try {
       const respText = await readWithResponseDeadline(resp, () => resp.text());
-      return { respText, resp, receivedAt, fetchLatencyMs: receivedAt - fetchStart };
+      return {
+        respText,
+        resp,
+        receivedAt,
+        fetchLatencyMs: receivedAt - fetchStart,
+        bodyLatencyMs: Math.round(performance.now() - started),
+      };
     } catch (err) {
       if (
         !options.signal?.aborted &&
@@ -861,6 +874,7 @@ async function prepareFetchResponse(
     response.statusText,
     Object.fromEntries(response.headers.entries()),
     fetchLatencyMs,
+    result.bodyLatencyMs,
     sanitizeResponse,
     format === 'json' ? responseText : undefined,
   );
@@ -1023,7 +1037,7 @@ async function fetchWithCacheInternal<T>(
       logEnabled,
       notifyRateLimitBackoff,
     );
-    const { respText, resp, fetchLatencyMs, receivedAt } = await (observerFailure
+    const { respText, resp, fetchLatencyMs, bodyLatencyMs, receivedAt } = await (observerFailure
       ? Promise.race([response, observerFailure])
       : response);
     const parsedData = parseFetchResponse(url, resp, respText, format, sanitizeResponse);
@@ -1039,7 +1053,7 @@ async function fetchWithCacheInternal<T>(
       status: resp.status,
       statusText: sanitized.statusText,
       headers: sanitized.headers,
-      latencyMs: fetchLatencyMs,
+      latencyMs: cacheOptions.includeBodyInLatency ? bodyLatencyMs : fetchLatencyMs,
       deleteFromCache: async () => {},
     };
     recordHeaderReceipt(result.headers, receivedAt);
@@ -1055,13 +1069,7 @@ async function fetchWithCacheInternal<T>(
   );
   throwIfAborted(signal);
   if (cachedResponse != null) {
-    const result = deserializeFetchResponse<T>(
-      cachedResponse,
-      true,
-      cache,
-      cacheKey,
-      sanitizeResponse,
-    );
+    const result = deserializeFetchResponse<T>(cachedResponse, true, cache, cacheKey, cacheOptions);
     if (logEnabled) {
       const loggedResponse = sanitizeResponse
         ? serializeFetchResponse(
@@ -1070,6 +1078,7 @@ async function fetchWithCacheInternal<T>(
             result.statusText,
             result.headers,
             result.latencyMs,
+            undefined,
           )
         : cachedResponse;
       logger.debug(`Returning cached response for ${getRequestUrlForLog(url)}: ${loggedResponse}`);
@@ -1135,7 +1144,7 @@ async function fetchWithCacheInternal<T>(
       false,
       cache,
       cacheKey,
-      sanitizeResponse,
+      cacheOptions,
     );
     if (coalesced) {
       result.coalesced = true;
