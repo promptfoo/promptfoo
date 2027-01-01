@@ -10,7 +10,7 @@ keywords: [fal.ai, image generation, AI images, flux, imagen, ideogram, promptfo
 The `fal` provider calls the [fal.ai](https://fal.ai) inference API through the
 [fal-js](https://github.com/fal-ai/fal-js) client.
 
-For direct provider calls, `context.bustCache: true` skips cache reads and writes. An explicit `bustCache: false` takes precedence over the legacy `context.debug` flag; globally disabled caching remains disabled.
+In direct provider calls, set `context.bustCache` to `true` to skip cache reads and writes. Setting it to `false` overrides the legacy `context.debug` flag but leaves globally disabled caching off.
 
 ## Setup
 
