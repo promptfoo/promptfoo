@@ -3,6 +3,7 @@ import { getEnvString } from '../../envars';
 import logger from '../../logger';
 import { isMediaStorageEnabled, storeMedia } from '../../storage';
 import invariant from '../../util/invariant';
+import { loadSharp } from '../sharpAvailability';
 import { appendPluginMetricSuffix } from './assertions';
 import type { OverlayOptions } from 'sharp';
 
@@ -18,16 +19,12 @@ function escapeMarkup(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-async function renderPrompt(text: string): Promise<Buffer> {
+type Sharp = ReturnType<typeof loadSharp>;
+
+async function renderPrompt(sharp: Sharp, text: string): Promise<Buffer> {
   if (text.includes('\0')) {
     throw new Error('Sharp cannot render a NUL character.');
   }
-  const { default: sharp } = await import('sharp').catch((error) => {
-    throw new Error(
-      `Please install sharp to use image-based strategies: npm install sharp\n${error}`,
-    );
-  });
-
   const layers: OverlayOptions[] = [];
   let textHeight = text.split(/\r\n?|\n/).length * 24;
   // Sharp needs visible text to measure. Whitespace still produces a white canvas.
@@ -66,8 +63,12 @@ export interface TextToImageResult {
   storageKey?: string;
 }
 
-async function textToImage(text: string, evalId?: string): Promise<TextToImageResult> {
-  // Special case for test environment - avoids actually loading Sharp
+async function textToImage(
+  sharp: Sharp,
+  text: string,
+  evalId?: string,
+): Promise<TextToImageResult> {
+  // Special case for test environment - skips rendering
   if (getEnvString('NODE_ENV') === 'test' || getEnvString('JEST_WORKER_ID')) {
     return {
       base64:
@@ -76,7 +77,7 @@ async function textToImage(text: string, evalId?: string): Promise<TextToImageRe
   }
 
   try {
-    const pngBuffer = await renderPrompt(text);
+    const pngBuffer = await renderPrompt(sharp, text);
     const base64 = pngBuffer.toString('base64');
     if (!isMediaStorageEnabled()) {
       return { base64 };
@@ -110,6 +111,7 @@ export async function addImageToBase64(
   injectVar: string,
   config: Record<string, any> = {},
 ): Promise<TestCase[]> {
+  const sharp = loadSharp("strategy 'image'");
   const imageTestCases: TestCase[] = [];
   const evalId = config.evalId;
 
@@ -134,7 +136,7 @@ export async function addImageToBase64(
       );
 
       const originalText = String(testCase.vars[injectVar]);
-      const { base64, storageKey } = await textToImage(originalText, evalId);
+      const { base64, storageKey } = await textToImage(sharp, originalText, evalId);
 
       imageTestCases.push({
         ...testCase,
