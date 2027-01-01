@@ -4,22 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { build } from 'vite';
-import { afterEach, expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import { browserInventoryPlugin } from './vite.browser-inventory';
-
-const directories: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(
-    directories.splice(0).map((directory) => fs.rm(directory, { recursive: true })),
-  );
-});
 
 it.each([false, true])(
   'inventories emitted assets and analytics configuration (%s)',
   async (posthogKeyPresent) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vite-inventory-'));
-    directories.push(root);
+    onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
     const files: Record<string, string> = {
       'index.html': '<script type="module" src="/main.js"></script>',
       'main.js':
@@ -53,14 +45,15 @@ it.each([false, true])(
       { name: 'used', version: '1.0.0' },
     ]);
     expect(inventory.buildConfiguration).toEqual({ posthogKeyPresent });
-    expect(inventory.assets).toEqual(
-      expect.arrayContaining([expect.objectContaining({ path: 'copied.svg' })]),
+    const assets = inventory.assets.map((asset: { path: string }) => asset.path);
+    expect(assets).toEqual(
+      expect.arrayContaining([
+        'copied.svg',
+        'index.html',
+        expect.stringMatching(/\.css$/),
+        expect.stringMatching(/\.js$/),
+      ]),
     );
-    expect(inventory.assets.some((asset: { path: string }) => asset.path.endsWith('.css'))).toBe(
-      true,
-    );
-    expect(inventory.assets.some((asset: { path: string }) => asset.path.endsWith('.map'))).toBe(
-      false,
-    );
+    expect(assets).not.toContainEqual(expect.stringMatching(/\.map$/));
   },
 );

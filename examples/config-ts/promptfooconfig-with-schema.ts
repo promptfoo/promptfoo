@@ -44,15 +44,15 @@ Return a JSON response with your translation, confidence level, and any fun cult
 
   providers: [
     {
-      id: 'openai:chat:gpt-5.5',
+      id: 'openai:gpt-5.5',
       label: 'GPT-5.5 (structured)',
       config: {
         response_format: responseFormat,
       },
     },
     {
-      id: 'google:gemini-2.5-flash',
-      label: 'Gemini 2.5 Flash (structured)',
+      id: 'google:gemini-3.5-flash-lite',
+      label: 'Gemini (structured)',
       config: {
         generationConfig: {
           response_mime_type: 'application/json',

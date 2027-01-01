@@ -1,58 +1,81 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cloudConfig } from '../../src/globalConfig/cloud';
 import { loadApiProviders } from '../../src/providers/index';
 import { getProviderFromCloud, withCloudProviderResolver } from '../../src/util/cloud';
 import { renderConfigEnvTemplates } from '../../src/util/config/load';
-import { fetchWithProxy } from '../../src/util/fetch/index';
-import { mockProcessEnv } from '../util/utils';
+import { mockHttp } from './mockHttp';
+import { withoutCache } from './openai/shared';
 
 import type { ProviderOptions } from '../../src/types/providers';
 
-vi.mock('../../src/util/fetch/index');
-
 const cloudId = '00000000-0000-4000-8000-000000000001';
 const cloudPath = `promptfoo://provider/${cloudId}`;
+const send = mockHttp('OPENAI_');
+aroundEach(withoutCache);
 
 beforeEach(() => {
   vi.spyOn(cloudConfig, 'isEnabled').mockReturnValue(false);
 });
-
 afterEach(() => {
   vi.restoreAllMocks();
-  vi.resetAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe('prepared cloud provider loading', () => {
+  function settings(scope: string) {
+    return {
+      OPENAI_API_BASE_URL: `https://${scope}.example/v1`,
+      CUSTOM_TARGET_URL: `https://custom.${scope}.example`,
+      Project_Key: scope + '-key',
+      PROJECT_KEY: 'other-key',
+    };
+  }
+
+  const native = '{{ env.OPENAI_API_BASE_URL }}';
+  const config = Object.freeze({
+    apiBaseUrl: native,
+    apiKeyEnvar: 'Project_Key',
+    headers: Object.freeze({ 'x-target': '{{ env.CUSTOM_TARGET_URL }}' }),
+    organization: 'saved default',
+  });
+
+  async function target(saved?: ProviderOptions['env'], local?: ProviderOptions['env']) {
+    const suite = renderConfigEnvTemplates({
+      env: settings('suite'),
+      providers: [{ [cloudPath]: { env: local, config: { organization: native } } }],
+    });
+    const [provider] = await withCloudProviderResolver(
+      () => ({ id: 'openai:gpt-4.1-mini', env: saved, config }),
+      () => loadApiProviders(suite.providers, { env: suite.env }),
+    );
+    return provider;
+  }
+
   it.each([
-    { key: 'OPENAI_API_BASE_URL', saved: undefined, local: undefined, expected: 'suite' },
-    { key: 'OPENAI_API_BASE_URL', saved: 'saved', local: undefined, expected: 'saved' },
-    { key: 'OPENAI_API_BASE_URL', saved: 'saved', local: 'local', expected: 'local' },
-    { key: 'CUSTOM_TARGET_URL', saved: undefined, local: undefined, expected: 'suite' },
-    { key: 'CUSTOM_TARGET_URL', saved: 'saved', local: undefined, expected: 'saved' },
-    { key: 'CUSTOM_TARGET_URL', saved: 'saved', local: 'local', expected: 'local' },
-  ])(
-    'keeps suite < saved < local env precedence for $key: $expected',
-    async ({ key, saved, local, expected }) => {
-      const savedProvider = {
-        id: 'echo',
-        config: { endpoint: `{{ env.${key} }}` },
-        env: saved ? { [key]: saved } : undefined,
-      };
-      const suite = renderConfigEnvTemplates({
-        env: { [key]: 'suite' },
-        providers: [{ [cloudPath]: { env: local ? { [key]: local } : undefined } }],
-      });
-
-      const [provider] = await withCloudProviderResolver(
-        () => savedProvider,
-        () => loadApiProviders(suite.providers, { env: suite.env }),
-      );
-
-      expect(provider.config?.endpoint).toBe(expected);
-      expect(savedProvider.config.endpoint).toBe(`{{ env.${key} }}`);
-      expect(fetchWithProxy).not.toHaveBeenCalled();
+    ['suite', undefined, undefined],
+    ['saved', settings('saved'), { Project_Key: undefined, PROJECT_KEY: 'other-local' }],
+    ['local', settings('saved'), settings('local')],
+  ] as const)(
+    'sends native and custom %s settings alongside the suite-rendered override',
+    async (scope, saved, local) => {
+      const provider = await target(saved, local);
+      send.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'reply' } }] }));
+      expect((await provider.callApi('Hi')).output).toBe('reply');
+      expect(send).toHaveBeenCalledOnce();
+      const [req] = send.mock.calls[0];
+      expect(req.url).toBe(`https://${scope}.example/v1/chat/completions`);
+      expect(req.headers.get('x-target')).toBe(`https://custom.${scope}.example`);
+      expect(req.headers.get('authorization')).toBe(`Bearer ${scope}-key`);
+      expect(req.headers.get('openai-organization')).toBe('https://suite.example/v1');
     },
   );
+
+  it('blocks a local mask on the selected saved credential before sending', async () => {
+    vi.stubEnv('OPENAI_API_KEY', 'host-key');
+    const provider = await target(settings('saved'), { Project_Key: '' });
+    await expect(provider.callApi('Hi')).rejects.toThrow('Project_Key');
+    expect(send).not.toHaveBeenCalled();
+  });
 
   it('does not add a suite rendering pass or dereference file-valued saved settings', async () => {
     const savedProvider = {
@@ -80,68 +103,39 @@ describe('prepared cloud provider loading', () => {
     expect(provider.config?.endpoint).toBe('{{ env.OPENAI_ORGANIZATION }}');
     expect(provider.label).toBe('{{ env.OPENAI_ORGANIZATION }}');
     expect(provider.config?.document).toBe('file://keep-as-provider-data.txt');
-    expect(fetchWithProxy).not.toHaveBeenCalled();
-  });
-
-  it('keeps the normal suite-rendered local override separate from saved settings', async () => {
-    const suite = renderConfigEnvTemplates({
-      env: { OPENAI_API_BASE_URL: 'suite' },
-      providers: [{ [cloudPath]: { config: { endpoint: '{{ env.OPENAI_API_BASE_URL }}' } } }],
-    });
-    const [provider] = await withCloudProviderResolver(
-      () => ({
-        id: 'echo',
-        env: { OPENAI_API_BASE_URL: 'saved' },
-        config: { endpoint: 'saved default', other: '{{ env.OPENAI_API_BASE_URL }}' },
-      }),
-      () => loadApiProviders(suite.providers, { env: suite.env }),
-    );
-
-    expect(provider.config).toMatchObject({ endpoint: 'suite', other: 'saved' });
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('leaves reusable saved settings untouched when templating is disabled', async () => {
-    const restoreEnv = mockProcessEnv({ PROMPTFOO_DISABLE_TEMPLATING: 'true' });
-    const savedProvider = { id: 'echo', config: Object.freeze({ prefix: 'saved' }) };
-    try {
-      const [provider] = await withCloudProviderResolver(
-        () => savedProvider,
-        () => loadApiProviders([cloudPath]),
-      );
-      expect(provider.config?.linkedTargetId).toBe(cloudPath);
-      expect(savedProvider.config).toEqual({ prefix: 'saved' });
-    } finally {
-      restoreEnv();
-    }
+    vi.stubEnv('PROMPTFOO_DISABLE_TEMPLATING', 'true');
+    const saved = { id: 'echo', config: Object.freeze({ prefix: 'saved' }) };
+    const [provider] = await withCloudProviderResolver(
+      () => saved,
+      () => loadApiProviders([cloudPath]),
+    );
+    expect(provider.config?.linkedTargetId).toBe(cloudPath);
+    expect(saved.config).toEqual({ prefix: 'saved' });
   });
 
   it('supplies each occurrence options while leaving lookup-only calls separate', async () => {
-    const resolver = vi.fn((_id: string, localOptions?: ProviderOptions) => ({
-      id: 'echo',
-      config: { prepared: localOptions?.config?.useUploaded ? 'uploaded' : 'saved' },
-    }));
-    const suite = renderConfigEnvTemplates({
-      env: { OPENAI_API_BASE_URL: 'suite' },
-      providers: [
-        { [cloudPath]: { config: { useUploaded: false, note: 'first' } } },
-        { [cloudPath]: { config: { useUploaded: true, note: 'second' } } },
-      ],
-    });
-
+    const resolver = (id: string, options?: ProviderOptions) => {
+      expect(id).toBe(cloudId);
+      const source = options?.config?.useUploaded ? 'uploaded' : 'saved';
+      const prepared = options ? options.config?.note + ' ' + source : 'lookup';
+      return { id: 'echo', config: { prepared } };
+    };
+    const entries = [
+      { [cloudPath]: { config: { useUploaded: false, note: 'first' } } },
+      { [cloudPath]: { config: { useUploaded: true, note: 'second' } } },
+    ];
     await withCloudProviderResolver(resolver, async () => {
-      expect((await getProviderFromCloud(cloudId)).config?.prepared).toBe('saved');
-      const providers = await loadApiProviders(suite.providers, { env: suite.env });
+      expect((await getProviderFromCloud(cloudId)).config?.prepared).toBe('lookup');
+      const providers = await loadApiProviders(entries);
       expect(providers.map((provider) => provider.config)).toMatchObject([
-        { prepared: 'saved', useUploaded: false, note: 'first' },
-        { prepared: 'uploaded', useUploaded: true, note: 'second' },
+        { prepared: 'first saved', useUploaded: false, note: 'first' },
+        { prepared: 'second uploaded', useUploaded: true, note: 'second' },
       ]);
     });
-
-    expect(resolver).toHaveBeenCalledWith(cloudId, undefined);
-    expect(resolver).toHaveBeenCalledWith(
-      cloudId,
-      expect.objectContaining({ config: { useUploaded: true, note: 'second' } }),
-    );
-    expect(fetchWithProxy).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 });

@@ -1,7 +1,9 @@
 import { stringify as csvStringify } from 'csv-stringify/sync';
 import { ResultFailureReason } from '../../types/index';
+import { convertEvalResultToCsvCell } from '../exportToFile';
 
 import type Eval from '../../models/eval';
+import type EvalResult from '../../models/evalResult';
 import type {
   CompletedPrompt,
   EnvOverrides,
@@ -120,19 +122,8 @@ function formatNamedScoreValue(value: number | undefined): string {
   return typeof value === 'number' && !Number.isNaN(value) ? value.toFixed(2) : '';
 }
 
-/**
- * Build a per-prompt list of `Metric: <name>` column names, deduplicated and
- * sorted with `localeCompare`. Shared shell for both the row-scanning helper
- * (WebUI path) and the aggregate-reading helper (streaming CLI path); see the
- * two call sites below.
- */
-function collectMetricNamesByPrompt<T>(
-  items: T[],
-  namesFor: (item: T, index: number) => Iterable<string>,
-): string[][] {
-  return items.map((item, index) =>
-    [...new Set(namesFor(item, index))].sort((a, b) => a.localeCompare(b)),
-  );
+function compareMetricNames(a: string, b: string): number {
+  return a.localeCompare(b);
 }
 
 /**
@@ -147,8 +138,8 @@ function collectNamedScoreNamesByPrompt(table: {
   head: { prompts: Prompt[]; vars: string[] };
   body: EvaluateTableRow[];
 }): string[][] {
-  return collectMetricNamesByPrompt(table.head.prompts, (_, promptIndex) => {
-    const names: string[] = [];
+  return table.head.prompts.map((_, promptIndex) => {
+    const names = new Set<string>();
     for (const row of table.body) {
       const namedScores = row.outputs[promptIndex]?.namedScores;
       if (!namedScores) {
@@ -156,11 +147,11 @@ function collectNamedScoreNamesByPrompt(table: {
       }
       for (const [name, value] of Object.entries(namedScores)) {
         if (typeof value === 'number' && !Number.isNaN(value)) {
-          names.push(name);
+          names.add(name);
         }
       }
     }
-    return names;
+    return [...names].sort(compareMetricNames);
   });
 }
 
@@ -181,12 +172,14 @@ function collectNamedScoreNamesByPrompt(table: {
  * the latter requires a row-scan pre-pass.
  */
 function collectNamedScoreNamesByPromptFromAggregate(prompts: Prompt[]): string[][] {
-  return collectMetricNamesByPrompt(prompts, (prompt) => {
+  return prompts.map((prompt) => {
     const counts = (prompt as CompletedPrompt).metrics?.namedScoresCount;
     if (!counts) {
       return [];
     }
-    return Object.keys(counts).filter((name) => (counts[name] ?? 0) > 0);
+    return Object.keys(counts)
+      .filter((name) => (counts[name] ?? 0) > 0)
+      .sort(compareMetricNames);
   });
 }
 
@@ -261,15 +254,7 @@ function scanBatchForDiscovery(
 
 type StreamRow = {
   vars: string[];
-  outputs: Array<{
-    text: string;
-    pass: boolean;
-    score?: number;
-    namedScores?: Record<string, number>;
-    failureReason?: ResultFailureReason;
-    gradingResult?: { reason?: string; comment?: string } | null;
-    metadata?: Record<string, unknown>;
-  } | null>;
+  outputs: Array<ReturnType<typeof convertEvalResultToCsvCell> | null>;
   test: { description?: string };
 };
 
@@ -280,18 +265,7 @@ type StreamRow = {
  * with prompts even when results arrive out of promptIdx order.
  */
 function batchToStreamRows(
-  batchResults: Iterable<{
-    testIdx: number;
-    promptIdx: number;
-    testCase?: { vars?: Record<string, unknown>; description?: string };
-    response?: { output?: string };
-    success: boolean;
-    score?: number;
-    namedScores?: Record<string, number>;
-    failureReason?: ResultFailureReason;
-    gradingResult?: { reason?: string; comment?: string } | null;
-    metadata?: Record<string, unknown>;
-  }>,
+  batchResults: Iterable<EvalResult>,
   varNames: string[],
   numPrompts: number,
 ): StreamRow[] {
@@ -309,15 +283,7 @@ function batchToStreamRows(
       };
       rowsByTestIdx.set(result.testIdx, row);
     }
-    row.outputs[result.promptIdx] = {
-      text: result.response?.output ?? '',
-      pass: result.success,
-      score: result.score,
-      namedScores: result.namedScores,
-      failureReason: result.failureReason,
-      gradingResult: result.gradingResult,
-      metadata: result.metadata,
-    };
+    row.outputs[result.promptIdx] = convertEvalResultToCsvCell(result);
   }
   return Array.from(rowsByTestIdx.values());
 }
@@ -508,7 +474,7 @@ export function escapeCsvFormula(value: string): string {
  * Generates CSV data from evaluation table data.
  *
  * Column structure per prompt:
- * - Output: Pure LLM output text (no pass/fail prefix)
+ * - Output: LLM output text or error, chosen by `getTableCellText` (no pass/fail prefix)
  * - Status: PASS | FAIL | ERROR
  * - Score: Numeric score (e.g., "1.00")
  * - Named Scores: JSON object with per-assertion scores (e.g., {"clarity": 0.90, "accuracy": 0.85})
@@ -534,18 +500,9 @@ export function evalTableToCsv(
   const hasDescriptions = table.body.some((row) => row.test.description);
 
   const namedScoreNamesByPrompt = collectNamedScoreNamesByPrompt(table);
-  const headers = buildCsvHeaders(table.head.vars, table.head.prompts, {
-    hasDescriptions,
-    isRedteam,
-    namedScoreNamesByPrompt,
-  });
-
-  const csvRows = [
-    headers,
-    ...table.body.map((row) =>
-      tableRowToCsvValues(row, { hasDescriptions, isRedteam, namedScoreNamesByPrompt }),
-    ),
-  ];
+  const columnOptions = { hasDescriptions, isRedteam, namedScoreNamesByPrompt };
+  const headers = buildCsvHeaders(table.head.vars, table.head.prompts, columnOptions);
+  const csvRows = [headers, ...table.body.map((row) => tableRowToCsvValues(row, columnOptions))];
 
   return csvStringify(escapeCsvRowsForFormulaInjection(csvRows, env));
 }
@@ -741,6 +698,8 @@ export async function generateEvalCsv(
  * Options for streaming CSV export.
  */
 export interface StreamCsvOptions {
+  /** Omit variable columns from the header and each row. */
+  stripTestVars?: boolean;
   /** Whether this is a redteam eval */
   isRedteam?: boolean;
   /** Callback to write a chunk of CSV data */
@@ -762,7 +721,7 @@ export interface StreamCsvOptions {
 export async function streamEvalCsv(eval_: Eval, options: StreamCsvOptions): Promise<void> {
   const { isRedteam = false, write } = options;
   const env = eval_.config?.env;
-  const varNames = eval_.vars;
+  const varNames = options.stripTestVars ? [] : eval_.vars;
   const prompts = eval_.prompts;
   const numPrompts = prompts.length;
   // Derive metric column names from `namedScoresCount` so derived/aggregate-only
@@ -796,9 +755,7 @@ export async function streamEvalCsv(eval_: Eval, options: StreamCsvOptions): Pro
   const hasDescriptions = accumulator.hasDescriptions;
   for (const promptIndex of fallbackPromptIndices) {
     const names = accumulator.metricNamesByPrompt.get(promptIndex);
-    namedScoreNamesByPrompt[promptIndex] = names
-      ? [...names].sort((a, b) => a.localeCompare(b))
-      : [];
+    namedScoreNamesByPrompt[promptIndex] = names ? [...names].sort(compareMetricNames) : [];
   }
 
   const headers = buildCsvHeaders(varNames, prompts, {
@@ -808,7 +765,7 @@ export async function streamEvalCsv(eval_: Eval, options: StreamCsvOptions): Pro
   });
   await write(csvStringify(escapeCsvRowsForFormulaInjection([headers], env)));
 
-  for await (const batchResults of eval_.fetchResultsBatched()) {
+  for await (const batchResults of eval_.fetchResultsBatched(100, { groupByTest: true })) {
     const rows = batchToStreamRows(batchResults, varNames, numPrompts);
     const csvRows = rows.map((row) =>
       tableRowToCsvValues(row as unknown as EvaluateTableRow, {
