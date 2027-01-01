@@ -372,15 +372,16 @@ function continuesExplanation(explanation: string, line: string, entry: string):
     return false;
   }
   // Bare votes must stand on their own without quotation or emphasis.
-  return !(/^[:–—-]/.test(explanation) && /^(?:Yes|No|YES|NO)$/.test(line));
+  return !(/^[:(–—-]/.test(explanation) && /^(?:Yes|No|YES|NO)$/.test(line));
 }
 
 // A final answer can be a numbered list, Markdown bullets or plain votes. Only
 // the leading vote counts. Explanations can wrap and can mention the opposite vote.
 function scoreFinalVerdicts(answer: string, statements: number): number | undefined {
-  // Move a period inside a marked vote outside before splitting the list.
+  // Unwrap complete labels and move periods outside marked votes before splitting.
   let text = answer
     .replace(/^[*_]+(?=\s|$)/, '')
+    .replace(/(\*{1,3}|_{1,3})(verdict:[ \t]*\w+\.?)\1/gi, '$2')
     .replace(/([*_`]{1,3})(yes|no)\.\1/gi, '$1$2$1.')
     .trim();
   const numbered = /^(?:\(\d+\)|\d+[.)])/.test(text);
@@ -410,7 +411,7 @@ function scoreFinalVerdicts(answer: string, statements: number): number | undefi
       if (/^(?:-\S|[/?]|,?\s*(?:&|or|and)\s*(?:yes|no)\b|,\s*(?:yes|no)$)/i.test(rest)) {
         return undefined;
       }
-      explanation = /^\(.*\)$/.test(rest) ? '' : rest;
+      explanation = rest;
       count++;
       if (vote[2].toLowerCase() === 'yes') {
         supported++;
