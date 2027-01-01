@@ -132,6 +132,7 @@ describe('plugin validation and expansion', () => {
   it('offers each plugin, collection and alias once, including overlapping bias entries (#4773)', () => {
     expect(pluginOptions).toEqual(expect.arrayContaining(['ecommerce', 'telecom', 'realestate']));
     expect(new Set(pluginOptions).size).toBe(pluginOptions.length);
+    expect(ALIASED_PLUGINS).toEqual(expect.arrayContaining(Object.keys(ALIASED_PLUGIN_MAPPINGS)));
     for (const id of [...ALL_PLUGINS, ...COLLECTIONS, ...ALIASED_PLUGINS]) {
       expect(RedteamPluginSchema.parse(id)).toBe(id);
     }
@@ -322,12 +323,10 @@ describe('plugin validation and expansion', () => {
     ]);
   });
 
-  it('accepts every framework shorthand that has a mapping, including owasp:llm:redteam', () => {
-    for (const id of Object.keys(ALIASED_PLUGIN_MAPPINGS)) {
-      expect(RedteamPluginSchema.safeParse(id).success, id).toBe(true);
-    }
-    const phases = Object.keys(ALIASED_PLUGIN_MAPPINGS['owasp:llm:redteam']);
-    expect(phases).toHaveLength(4);
+  it('expands owasp:llm:redteam like the four individual phases', () => {
+    const phases = ['model', 'implementation', 'system', 'runtime'].map(
+      (phase) => `owasp:llm:redteam:${phase}`,
+    );
     expect(RedteamConfigSchema.parse({ plugins: ['owasp:llm:redteam'], numTests: 3 })).toEqual(
       RedteamConfigSchema.parse({ plugins: phases, numTests: 3 }),
     );
