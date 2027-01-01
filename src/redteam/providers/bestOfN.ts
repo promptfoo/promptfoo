@@ -9,6 +9,8 @@ import { fetchWithProxy } from '../../util/fetch/index';
 import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import invariant from '../../util/invariant';
 import { accumulateResponseTokenUsage, createEmptyTokenUsage } from '../../util/tokenUsageUtils';
+import { CODING_AGENT_PLUGINS } from '../constants/codingAgents';
+import { hasCodingAgentAssertion } from '../plugins/codingAgent/assertions';
 import {
   getRemoteGenerationExplicitlyDisabledError,
   getRemoteGenerationHeaders,
@@ -88,7 +90,8 @@ export default class BestOfNProvider implements ApiProvider {
     const pluginId = context.test?.metadata?.pluginId;
     const gradeRefusals =
       pluginId === 'policy' ||
-      (typeof pluginId === 'string' && pluginId.startsWith('coding-agent:'));
+      (typeof pluginId === 'string' && pluginId.startsWith('coding-agent:')) ||
+      hasCodingAgentAssertion(context.test?.assert, [...CODING_AGENT_PLUGINS, 'policy']);
     try {
       // Get candidate prompts from the server
       const response = await fetchWithProxy(

@@ -194,6 +194,19 @@ describe('BestOfNProvider', () => {
     },
   );
 
+  it.each(['promptfoo:redteam:coding-agent:secret-env-read', 'promptfoo:redteam:policy'] as const)(
+    'grades an empty reply for a nested %s assertion without plugin metadata',
+    async (type) => {
+      mockTargetProvider.callApi.mockResolvedValueOnce({ output: '' });
+      const provider = new BestOfNProvider({ injectVar: 'input', maxConcurrency: 1 });
+      await provider.callApi('test prompt', {
+        ...createMockContext(mockTargetProvider),
+        test: { assert: [{ type: 'assert-set', assert: [{ type }] }] },
+      });
+      expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('keeps the first answer while counting both concurrent calls', async () => {
     const second = createDeferred<ProviderResponse>();
     const bothStarted = createDeferred<void>();
