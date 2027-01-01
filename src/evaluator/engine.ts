@@ -142,7 +142,7 @@ import type {
   Vars,
   VarValue,
 } from '../types/index';
-import type { InternalEvaluateOptions } from '../types/internal';
+import type { InternalEvaluateOptions, InternalRunEvalOptions } from '../types/internal';
 import type { CallApiContextParams } from '../types/providers';
 import type {
   EvaluationRecord,
@@ -1178,6 +1178,31 @@ function hasConfigRef(value: unknown, seen = new WeakSet<object>()): boolean {
   );
 }
 
+// Columns on the same row must never consume each other's output, even if one fails.
+// Preserve handoffs to columns excluded by that row's provider or prompt filters.
+function assignColumnRegisters(steps: InternalRunEvalOptions[]) {
+  const columns: EvalRegisters[] = [];
+  const filteredRows = new Map<number, InternalRunEvalOptions[]>();
+  for (const step of steps) {
+    columns[step.promptIdx] ??= {};
+    step.registers = columns[step.promptIdx];
+    // beforeEach can add storeOutputAs after routing has already selected the columns.
+    const mayStore = step.test.options?.storeOutputAs || step.testSuite?.extensions?.length;
+    if (mayStore && (step.test.providers || step.test.prompts)) {
+      const row = filteredRows.get(step.testIdx) ?? [];
+      row.push(step);
+      filteredRows.set(step.testIdx, row);
+    }
+  }
+  for (const row of filteredRows.values()) {
+    const active = new Set(row.map((step) => step.promptIdx));
+    const handoffs = columns.filter((_, index) => !active.has(index));
+    for (const step of row) {
+      step.registerHandoffs = handoffs;
+    }
+  }
+}
+
 async function buildRunEvalOptions({
   isProviderAllowed,
   concurrency,
@@ -1927,12 +1952,12 @@ function adjustConcurrencyForSerialFeatures({
   concurrency,
   prompts,
   steps,
-  tests,
+  usesStoreOutputAs,
 }: {
   concurrency: number;
   prompts: Prompt[];
   steps: RunEvalOptions[];
-  tests: AtomicTestCase[];
+  usesStoreOutputAs: boolean;
 }) {
   // Restored columns can lack the live function, and test prefixes/suffixes can add history.
   const usesConversationVar =
@@ -1948,7 +1973,6 @@ function adjustConcurrencyForSerialFeatures({
     return { concurrency, usesConversationVar };
   }
 
-  const usesStoreOutputAs = tests.some((t) => t.options?.storeOutputAs);
   const usesPersistentBrowserSession = steps.some(
     ({ provider }) =>
       provider.id() === 'browser-provider' && provider.config?.persistSession === true,
@@ -4131,6 +4155,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite,
       tests,
     });
+    // Preparation has now applied defaultTest options. Share this decision with scheduling.
+    const usesStoreOutputAs = tests.some((test) => test.options?.storeOutputAs);
+    if (usesStoreOutputAs) {
+      assignColumnRegisters(runEvalOptions);
+    }
     markComparisonRows(runEvalOptions, rowsWithSelectBestAssertion, rowsWithMaxScoreAssertion);
     if (cliState.resume && this.store.persisted) {
       const providerMap = buildConfiguredProviderMap(testSuite.providers);
@@ -4154,7 +4183,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       concurrency,
       prompts,
       steps: runEvalOptions,
-      tests,
+      usesStoreOutputAs,
     });
     concurrency = concurrencySettings.concurrency;
     const { usesConversationVar } = concurrencySettings;

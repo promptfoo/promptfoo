@@ -1,14 +1,15 @@
 import { randomUUID } from 'crypto';
 
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import cliState from '../../src/cliState';
+import * as esm from '../../src/esm';
 import { evaluate } from '../../src/evaluator';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { generateIdFromPrompt } from '../../src/models/prompt';
 import { loadApiProvider, loadApiProviders } from '../../src/providers';
 import { WebSocketProvider } from '../../src/providers/websocket';
-import { type TestSuite } from '../../src/types/index';
+import { type TestCase, type TestSuite } from '../../src/types/index';
 import { validateTestProviderReferences } from '../../src/util/validateTestProviderReferences';
 import { createPromptMetrics } from '../factories/eval';
 import {
@@ -311,6 +312,145 @@ describe('evaluator prompt and provider routing', () => {
       ]);
     },
   );
+
+  it('reads storeOutputAs values from the same column', async () => {
+    const a = target('one', 'A');
+    const b = target('two', 'B');
+    await evaluateSuite({
+      providers: [a, b],
+      prompts: [toPrompt('X {{input}}'), toPrompt('Y {{input}}')],
+      tests: [
+        { vars: { input: 'first' }, options: { storeOutputAs: 'answer' } },
+        { vars: { input: 'after {{answer}}' } },
+      ],
+    });
+    expect(a.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      'X first',
+      'Y first',
+      'X after A X first',
+      'Y after A Y first',
+    ]);
+    expect(b.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      'X first',
+      'Y first',
+      'X after B X first',
+      'Y after B Y first',
+    ]);
+  });
+
+  it('preserves the first seed and prior output in each column when a later turn fails', async () => {
+    const a = target('one', 'A');
+    const b = target('two', 'B');
+    b.callApi
+      .mockResolvedValueOnce({ output: 'B seed' })
+      .mockResolvedValueOnce({ error: 'offline' });
+    await evaluateSuite({
+      providers: [a, b],
+      prompts: [toPrompt('{{answer}}')],
+      defaultTest: { options: { storeOutputAs: 'answer' } },
+      tests: [{ vars: { answer: 'seed' } }, {}, {}],
+    });
+    expect(a.callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['seed', 'A seed', 'A A seed']);
+    expect(b.callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['seed', 'B seed', 'B seed']);
+  });
+
+  it('reads the prior turn from the same column when every turn stores its output', async () => {
+    const a = target('one', 'A');
+    const b = target('two', 'B');
+    await evaluateSuite({
+      providers: [a, b],
+      prompts: [toPrompt('{{input}}')],
+      defaultTest: { options: { storeOutputAs: 'answer' } },
+      tests: [
+        { vars: { input: 'first' } },
+        { vars: { input: 'second {{answer}}' } },
+        { vars: { input: 'third {{answer}}' } },
+      ],
+    });
+    expect(a.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      'first',
+      'second A first',
+      'third A second A first',
+    ]);
+    expect(b.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      'first',
+      'second B first',
+      'third B second B first',
+    ]);
+  });
+
+  it('hands storeOutputAs values between columns that run different tests', async () => {
+    const a = target('one', 'A');
+    const b = target('two', 'B');
+    await evaluateSuite({
+      providers: [a, b],
+      prompts: [toPrompt('{{input}}')],
+      tests: [
+        { providers: ['one'], vars: { input: 'draft' }, options: { storeOutputAs: 'text' } },
+        {
+          providers: ['two'],
+          vars: { input: 'edit {{text}}' },
+          options: { storeOutputAs: 'text' },
+        },
+        { providers: ['one'], vars: { input: 'finish {{text}}' } },
+      ],
+    });
+    expect(a.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      'draft',
+      'finish B edit A draft',
+    ]);
+    expect(b.callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['edit A draft']);
+  });
+
+  it('keeps active prompt columns separate while handing the last answer to excluded prompts', async () => {
+    const a = target('same', 'A');
+    const b = target('same', 'B');
+    await evaluateSuite({
+      providers: [a, b],
+      prompts: [
+        { raw: 'X {{input}}', label: 'X' },
+        { raw: 'Y {{input}}', label: 'Y' },
+      ],
+      tests: [
+        { prompts: ['X'], vars: { input: 'draft' }, options: { storeOutputAs: 'text' } },
+        { vars: { input: 'read {{text}}' } },
+      ],
+    });
+    expect(a.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      'X draft',
+      'X read A X draft',
+      'Y read B X draft',
+    ]);
+    expect(b.callApi.mock.calls.map(([prompt]) => prompt)).toEqual([
+      'X draft',
+      'X read B X draft',
+      'Y read B X draft',
+    ]);
+  });
+
+  it('hands off a filtered output when beforeEach enables storage after routing', async () => {
+    const hook = vi.spyOn(esm, 'importModule').mockResolvedValue({
+      beforeEach: ({ test }: { test: TestCase }) => ({
+        test: { ...test, options: { storeOutputAs: 'text', ...test.options } },
+      }),
+    });
+    onTestFinished(() => hook.mockRestore());
+    const b = target('two', 'B');
+    await evaluateSuite({
+      extensions: ['file://custom.js:beforeEach'],
+      providers: [target('one', 'A'), b],
+      prompts: [toPrompt('{{input}}')],
+      tests: [
+        { providers: ['one'], vars: { input: 'draft' } },
+        {
+          providers: ['two'],
+          vars: { input: 'edit {{text}}' },
+          options: { storeOutputAs: 'edited' },
+        },
+      ],
+    });
+    expect(b.callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['edit A draft']);
+  });
 
   it('retains the skipped column when a test selects a provider ID behind a shared label', async () => {
     const a = target('one', 'A', 'shared');
