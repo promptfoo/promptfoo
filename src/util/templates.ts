@@ -524,7 +524,10 @@ export function extractVariablesFromTemplate(template: string): string[] {
         // The AST represents both data.rows and data["rows"] as a lookup.
         // Keep the source spelling of static paths for dataset column names.
         const tail = lines[node.lineno ?? 0]?.slice((node.colno ?? 0) + name.length);
-        const path = tail?.match(/^(?:\.[\p{ID_Continue}$]+|\[(?:\d+|"[^"]*"|'[^']*')\])+/u);
+        // Dotted names may contain any non-delimiter, including emoji.
+        const path = tail?.match(
+          /^(?:\.[^\s()[\]{}%*+~/#,:|.<>=!-]+|\[\s*(?:\d+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*\])+/u,
+        );
         variableSet.add(name + (path?.[0] ?? ''));
         return false;
       });

@@ -195,6 +195,10 @@ it.each([
 });
 
 it.each([
+  [
+    String.raw`{% for row in rows %}{{ data["a\"b"] }} {{ data.🚀 }} {{ row[key] }}{% endfor %}`,
+    ['rows', String.raw`data["a\"b"]`, 'data.🚀', 'key'],
+  ],
   ['{% for item in data.rows %}{{ item.name }} {{ loop.index }}{% endfor %}', ['data.rows']],
   ['{% for item in data.rows %}{{ item }}{% endfor %}{{ item }}', ['data.rows', 'item']],
   ['{% for item in rows %}{{ item }}{% else %}{{ item }}{% endfor %}', ['rows', 'item']],
