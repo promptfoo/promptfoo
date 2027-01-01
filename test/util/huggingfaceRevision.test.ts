@@ -7,6 +7,7 @@ afterEach(() => vi.resetAllMocks());
 
 it.each([
   ['hf://owner/repo?revision=v1', '/revision/v1'],
+  ['hf://owner/repo?other=%ZZ&rev%69sion=a=b', '/revision/a%3Db'],
   ['https://huggingface.co/owner/repo?revision=release%2Fv1', '/revision/release%2Fv1'],
   ['https://hf.co/owner/repo/resolve/v2/model.bin?download=true', '/revision/v2'],
   ['https://huggingface.co/owner/repo/resolve/refs%2Fpr%2F3/model.bin', '/revision/refs%2Fpr%2F3'],
@@ -36,6 +37,7 @@ it.each([
 );
 
 it.each([
+  'hf://',
   'hf://owner/repo?revision=',
   'hf://owner/repo?revision=%ZZ',
   'hf://owner/repo?revision=.',

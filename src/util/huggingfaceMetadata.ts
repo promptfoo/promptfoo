@@ -61,14 +61,18 @@ export function parseHuggingFaceModel(
       }
       revision = decodeURIComponent(parts[1]);
     } else {
-      const search = new URL(path).search;
-      // URLSearchParams tolerates malformed escapes and treats literal plus signs as spaces.
-      decodeURIComponent(search);
-      const revisions = new URLSearchParams(search.replaceAll('+', '%2B')).getAll('revision');
-      if (new Set(revisions).size > 1) {
-        return null;
+      // ModelAudit decodes only revision values and treats a literal plus as a plus.
+      for (const pair of new URL(path).search.slice(1).split('&')) {
+        const [key, ...value] = pair.split('=');
+        if (decodeURIComponent(key) !== 'revision') {
+          continue;
+        }
+        const next = decodeURIComponent(value.join('='));
+        if (revision !== undefined && revision !== next) {
+          return null;
+        }
+        revision = next;
       }
-      revision = revisions[0];
     }
     if (
       revision !== undefined &&
