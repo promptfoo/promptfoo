@@ -169,11 +169,14 @@ describe('trajectory:tool-sequence', () => {
         },
       },
       { name: 'send', attributes: { 'vendor.function-name': 'notify' } },
+      { name: 'invoke', attributes: { vendorToolName: 'deliver' } },
     ]);
     const value = {
       mode: 'exact',
-      steps: ['search_inventory', 'lookup_order', 'compose_reply', 'notify'],
+      steps: ['search_inventory', 'lookup_order', 'compose_reply', 'notify', 'deliver'],
     };
+    const count = { type: 'trajectory:step-count' as const, value: { type: 'tool', min: 5, max: 5 } };
+    expect(await runTraceAssertion(count, calls)).toMatchObject({ pass: true, score: 1 });
     expect(await runTraceAssertion({ type, value }, calls)).toMatchObject({ pass: true, score: 1 });
   });
 
