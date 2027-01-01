@@ -1147,8 +1147,10 @@ async function applyInputTransform(
         !Object.hasOwn(testCase.vars ?? {}, name) ||
         !isDeepStrictEqual(testCase.vars?.[name], value)
       ) {
+        // A dataset can already contain Unicode or dotted keys. Restrict new names to identifiers.
         invariant(
-          InputsSchema.keyType.safeParse(name).success && isSafeLiteralVar(name, value),
+          (names.has(name) || InputsSchema.keyType.safeParse(name).success) &&
+            isSafeLiteralVar(name, value),
           'Cannot replay transformVars output with an unsafe variable name or a $ref. Keep the generated content as a literal string under a short, fixed variable name.',
         );
         names.add(name);
