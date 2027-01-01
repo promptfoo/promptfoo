@@ -20,11 +20,7 @@ beforeEach(() => {
     vi.stubEnv(key, undefined);
   }
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-});
+afterEach(() => vi.restoreAllMocks().unstubAllGlobals().unstubAllEnvs());
 
 const numbers = (n: number) => Array.from({ length: n }, (_, i) => i);
 function page(total: number, offset: number, length: number, text?: string) {
@@ -50,29 +46,20 @@ it('loads literal rows and their options with the dataset server defaults', asyn
   expect(result).toMatchObject([{ vars: row, options: { disableVarExpansion: true } }]);
   const url = new URL(String(fetch.mock.calls[0][0]));
   expect(url.origin + url.pathname).toBe('https://datasets-server.huggingface.co/rows');
-  expect(Object.fromEntries(url.searchParams)).toEqual({
-    dataset: 'team/corpus',
-    split: 'test',
-    config: 'default',
-    offset: '0',
-    length: '100',
-  });
+  const actual = Object.fromEntries(url.searchParams);
+  const dataset = 'team/corpus';
+  expect(actual).toEqual({ dataset, split: 'test', config: 'default', offset: '0', length: '100' });
   expect(new Headers(fetch.mock.calls[0][1]?.headers).has('authorization')).toBe(false);
 });
 
 it('sends user selection with a single bounded request', async () => {
   fetch.mockResolvedValueOnce(page(500, 0, 1));
-  expect(await run('?config=my+set&split=dev&limit=1')).toEqual([
-    { vars: { n: 0 }, options: { disableVarExpansion: true } },
-  ]);
+  const options = { disableVarExpansion: true };
+  expect(await run('?config=my+set&split=dev&limit=1')).toEqual([{ vars: { n: 0 }, options }]);
   expect(fetch).toHaveBeenCalledOnce();
   const params = new URL(String(fetch.mock.calls[0][0])).searchParams;
-  expect(Object.fromEntries(params)).toMatchObject({
-    config: 'my set',
-    split: 'dev',
-    length: '1',
-    offset: '0',
-  });
+  const expected = { config: 'my set', split: 'dev', length: '1', offset: '0' };
+  expect(Object.fromEntries(params)).toMatchObject(expected);
 });
 
 it.each(keys)(
@@ -210,11 +197,8 @@ it('preserves extra parameters while replacing every prefetch offset', async () 
     const { offset, length } = query(url);
     return page(400, offset, length);
   });
-  const tests = await run(
-    '?length=7&dataset=legacy&offset=50&tag=full+set',
-    undefined,
-    'huggingface://datasets/test owner/data+set',
-  );
+  const dataset = 'huggingface://datasets/test owner/data+set';
+  const tests = await run('?length=7&dataset=legacy&offset=50&tag=full+set', undefined, dataset);
   expect(tests.map((row) => row.vars?.n)).toEqual(numbers(400));
   expect(fetch.mock.calls.map(([url]) => String(url))).toEqual(
     [0, 100, 200, 300].map(

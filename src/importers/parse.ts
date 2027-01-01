@@ -8,13 +8,9 @@ import {
 
 function tryConvertOpenAIEvals(parsedJson: unknown): ParsedImportFile | undefined {
   const rows = Array.isArray(parsedJson) ? parsedJson : [parsedJson];
-  if (rows.length > 0 && rows.every(isOpenAIEvalsJsonlRow)) {
-    return {
-      source: IMPORT_SOURCE_OPENAI_EVALS,
-      evalData: convertOpenAIEvalsJsonl(rows),
-    };
-  }
-  return undefined;
+  return rows.length > 0 && rows.every(isOpenAIEvalsJsonlRow)
+    ? { source: IMPORT_SOURCE_OPENAI_EVALS, evalData: convertOpenAIEvalsJsonl(rows) }
+    : undefined;
 }
 
 function parseJsonlLines(fileContent: string): unknown[] | undefined {
@@ -61,11 +57,7 @@ export function parseImportFile(fileContent: string): ParsedImportFile {
   }
 
   const openaiResult = tryConvertOpenAIEvals(parsedJson);
-  if (openaiResult !== undefined) {
-    return openaiResult;
-  }
-  return {
-    source: IMPORT_SOURCE_PROMPTFOO,
-    evalData: parsedJson,
-  };
+  return openaiResult === undefined
+    ? { source: IMPORT_SOURCE_PROMPTFOO, evalData: parsedJson }
+    : openaiResult;
 }

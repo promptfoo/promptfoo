@@ -3,12 +3,9 @@ import { readFile } from 'node:fs/promises';
 import { createClient } from '@libsql/client/node';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { getDb } from '../../src/database/index';
-import { spansTable, tracesTable } from '../../src/database/tables';
-import { runDbMigrations } from '../../src/migrate';
-import Eval from '../../src/models/eval';
-import { TraceStore } from '../../src/tracing/store';
-
-import type { SpanData, TraceSpanQueryOptions } from '../../src/tracing/store';
+import { spansTable } from '../../src/database/tables';
+import { type SpanData, type TraceSpanQueryOptions, TraceStore } from '../../src/tracing/store';
+import { clearTraces, createTraceEvaluation } from './traceDatabase';
 
 describe('TraceStore span persistence', () => {
   const store = new TraceStore();
@@ -37,11 +34,8 @@ describe('TraceStore span persistence', () => {
       { spanId: 'descendant', parentSpanId: 'a', name: 'cycle', startTime: 5 },
       { spanId: 'orphan', parentSpanId: 'missing', name: 'orphan', startTime: 6 },
     ]);
-    expect((await store.getSpans('cycles', { maxDepth: 2 })).map((span) => span.spanId)).toEqual([
-      'root',
-      'child',
-      'orphan',
-    ]);
+    const actual = (await store.getSpans('cycles', { maxDepth: 2 })).map((span) => span.spanId);
+    expect(actual).toEqual(['root', 'child', 'orphan']);
     expect(await store.getSpans('cycles')).toHaveLength(7);
   });
 
@@ -56,30 +50,21 @@ describe('TraceStore span persistence', () => {
     for (let start = 0; start < spans.length; start += 500) {
       await store.addSpans('deep-chain', spans.slice(start, start + 500));
     }
-    expect(
-      (await store.getSpans('deep-chain', { maxDepth: 2 })).map((span) => span.spanId),
-    ).toEqual(['11998', '11999']);
+    const actual = (await store.getSpans('deep-chain', { maxDepth: 2 })).map((span) => span.spanId);
+    expect(actual).toEqual(['11998', '11999']);
   });
 
   beforeAll(async () => {
-    await runDbMigrations();
-    evaluationId = (await Eval.create({}, [])).id;
+    evaluationId = await createTraceEvaluation();
   });
 
   beforeEach(async () => {
-    const db = await getDb();
-    await db.delete(spansTable).run();
-    await db.delete(tracesTable).run();
+    await clearTraces();
     await create(traceId);
   });
 
-  function makeSpans(length: number) {
-    return Array.from({ length }, (_, i) => ({
-      spanId: String(i),
-      name: 'operation',
-      startTime: i,
-    }));
-  }
+  const makeSpans = (length: number) =>
+    Array.from({ length }, (_, i) => ({ spanId: String(i), name: 'operation', startTime: i }));
 
   it('persists large span exports without exceeding SQLite parameter limits', async () => {
     await create('large-export');
@@ -116,37 +101,25 @@ describe('TraceStore span persistence', () => {
     const rows = await db.select().from(spansTable);
     expect(rows).toHaveLength(2);
     expect(rows.find((s) => s.traceId === traceId)).toMatchObject(repeated);
-    expect(rows.find((s) => s.traceId === 'other')).toMatchObject({
-      ...repeated,
-      name: 'other target',
-    });
+    const actual = rows.find((s) => s.traceId === 'other');
+    expect(actual).toMatchObject({ ...repeated, name: 'other target' });
   });
 
   it('selects semantic activity and errors before applying the red-team span limit', async () => {
     const model = 'chat gpt-4.1-mini';
     const tool = 'execute_tool search';
+    const attributes = { 'otel.span.kind': 'internal', 'gen_ai.operation.name': 'chat' };
     const evidence = [
-      {
-        name: model,
-        attributes: { 'otel.span.kind': 'internal', 'gen_ai.operation.name': 'chat' },
-      },
+      { name: model, attributes },
       { name: tool, attributes: { 'otel.span.kind': 'internal', 'gen_ai.tool.name': 'search' } },
       { name: 'HTTP error', statusCode: 2, attributes: { 'otel.span.kind': 'client' } },
     ];
     const semantic = [
-      'ai.toolCall.name',
-      'ai.model.id',
-      'llm.model',
-      'guardrail.decision',
-      'guardrails.decision',
-      'codex.command',
-      'command',
-      'command.name',
-      'command_name',
-      'codex.search.query',
-      'search.query',
-      'search_query',
-    ];
+      ['ai.toolCall.name', 'ai.model.id', 'llm.model'],
+      ['guardrail.decision', 'guardrails.decision'],
+      ['codex.command', 'command', 'command.name', 'command_name'],
+      ['codex.search.query', 'search.query', 'search_query'],
+    ].flat();
     const noise = [
       {
         name: 'POST /chat',
@@ -180,18 +153,15 @@ describe('TraceStore span persistence', () => {
   });
 
   it('excludes grader errors and descendants even when external SDKs omit role attributes', async () => {
-    const target = {
-      name: 'chat target',
-      attributes: { 'gen_ai.operation.name': 'chat', 'promptfoo.span.role': 'target' },
-    };
+    const attributes = { 'gen_ai.operation.name': 'chat', 'promptfoo.span.role': 'target' };
+    const target = { name: 'chat target', attributes };
     // Store leaves before their ancestors so relying on a previously visited parent cannot pass.
+    const spanInfo = { name: 'chat grading', spanId: 'model', parentSpanId: 'agent' };
     await insert([
       target,
       { name: 'execute_tool', parentSpanId: 'model', attributes: { 'gen_ai.tool.name': 'search' } },
       {
-        name: 'chat grading',
-        spanId: 'model',
-        parentSpanId: 'agent',
+        ...spanInfo,
         attributes: { 'gen_ai.operation.name': 'chat' },
       },
       { name: 'grading agent', spanId: 'agent', parentSpanId: 'grader' },
@@ -203,9 +173,8 @@ describe('TraceStore span persistence', () => {
       },
     ]);
     expect(await select(targetOnly)).toEqual(['chat target']);
-    expect(await select({ ...targetOnly, spanFilter: ['chat*', '*tool*'] })).toEqual([
-      'chat target',
-    ]);
+    const actual = await select({ ...targetOnly, spanFilter: ['chat*', '*tool*'] });
+    expect(actual).toEqual(['chat target']);
     expect(await select({ includeInternalSpans: true })).toHaveLength(5);
   });
 
@@ -222,10 +191,8 @@ describe('TraceStore span persistence', () => {
     ];
     await insert(names.map((name) => ({ name })));
     const filter = (...spanFilter: string[]) => select({ ...targetOnly, spanFilter });
-    expect(await filter('chat*', '*tool*')).toEqual([
-      'CHAT gpt-4.1-mini',
-      'execute_tool search_knowledge_base',
-    ]);
+    const expected = ['CHAT gpt-4.1-mini', 'execute_tool search_knowledge_base'];
+    expect(await filter('chat*', '*tool*')).toEqual(expected);
     expect(await filter('POST*')).toEqual(['POST /chat']);
     expect(await filter('KNOWLEDGE')).toEqual(['execute_tool search_knowledge_base']);
     expect(await filter('guardrail.?heck')).toEqual(['guardrail.check']);
@@ -245,10 +212,8 @@ describe('TraceStore span persistence', () => {
 });
 
 it('migration 0025 preserves the first legacy row per (trace, span) before enforcing uniqueness', async () => {
-  const migration = await readFile(
-    new URL('../../drizzle/0025_broken_emma_frost.sql', import.meta.url),
-    'utf8',
-  );
+  const url = '../../drizzle/0025_broken_emma_frost.sql';
+  const migration = await readFile(new URL(url, import.meta.url), 'utf8');
   const client = createClient({ url: ':memory:' });
   try {
     await client.execute(
@@ -264,9 +229,8 @@ it('migration 0025 preserves the first legacy row per (trace, span) before enfor
     }
     const { rows } = await client.execute('SELECT id FROM spans ORDER BY rowid');
     expect(rows.map((r) => r.id)).toEqual(['first', 'other-trace']);
-    await expect(
-      client.execute("INSERT INTO spans VALUES ('again','trace-1','span-1')"),
-    ).rejects.toThrow(/unique/i);
+    const pending = client.execute("INSERT INTO spans VALUES ('again','trace-1','span-1')");
+    await expect(pending).rejects.toThrow(/unique/i);
   } finally {
     client.close();
   }

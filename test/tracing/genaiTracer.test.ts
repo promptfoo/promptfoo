@@ -4,9 +4,9 @@ import { withCacheEnabled } from '../../src/cache';
 import { loadApiProvider } from '../../src/providers';
 import { getTraceparent, withGenAISpan, withGenAIToolSpan } from '../../src/tracing/genaiTracer';
 import { withTracedProviderCall } from '../../src/tracing/targetTracer';
-import { mockHttp } from '../providers/mockHttp';
+import { mockHttp, queueJson } from '../providers/mockHttp';
 import { installTracerSpy } from '../providers/openai/tracing';
-import { createDeferred } from '../util/utils';
+import { expectContent, expectMissingKeys } from '../util/matchers';
 import type { ReadableSpan } from '@opentelemetry/sdk-trace';
 
 import type {
@@ -46,9 +46,8 @@ function expectParent(child: ReadableSpan, parent: ReadableSpan) {
   expect(child.spanContext().traceId).toBe(traceId);
 }
 
-function exception(span: ReadableSpan) {
-  return span.events.find((event) => event.name === 'exception')?.attributes;
-}
+const exception = (span: ReadableSpan) =>
+  span.events.find((event) => event.name === 'exception')?.attributes;
 
 describe('inference spans', () => {
   async function emit(options: Partial<GenAISpanContext>, response: GenAISpanResult = {}) {
@@ -62,6 +61,8 @@ describe('inference spans', () => {
   }
 
   it('distinguishes the requested model and parameters from the returned model, ID and finish reasons', async () => {
+    const tokenUsage = { completionDetails: { reasoning: 25 } };
+    const finishReasons = ['stop', 'length'];
     const span = await emit(
       {
         openaiApiType: 'responses',
@@ -70,12 +71,7 @@ describe('inference spans', () => {
         testIndex: 0,
         promptLabel: 'summarize',
       },
-      {
-        responseModel: 'gpt-4-0613',
-        responseId: 'chatcmpl-123',
-        tokenUsage: { completionDetails: { reasoning: 25 } },
-        finishReasons: ['stop', 'length'],
-      },
+      { responseModel: 'gpt-4-0613', responseId: 'chatcmpl-123', tokenUsage, finishReasons },
     );
     expect(span).toMatchObject({
       name: 'chat gpt-4',
@@ -130,10 +126,8 @@ describe('inference spans', () => {
     [undefined, 150],
     [false, 20],
   ] as const)('resolves a provider hit with extractor cacheHit=%s', async (cacheHit, cached) => {
-    const response = {
-      cached: true,
-      tokenUsage: { cached, completionDetails: { acceptedPrediction: 10, rejectedPrediction: 5 } },
-    };
+    const completionDetails = { acceptedPrediction: 10, rejectedPrediction: 5 };
+    const response = { cached: true, tokenUsage: { cached, completionDetails } };
     await withGenAISpan(
       request,
       async () => response,
@@ -154,19 +148,11 @@ describe('inference spans', () => {
   it.each([true, false])(
     'distinguishes provider cache details from the legacy count on cacheHit=%s',
     async (cacheHit) => {
-      const { attributes } = await emit(
-        {},
-        {
-          cacheHit,
-          tokenUsage: {
-            cached: 3000,
-            completionDetails: { cacheReadInputTokens: 500, cacheCreationInputTokens: 40 },
-          },
-        },
-      );
-      expect(attributes['promptfoo.usage.cached_response_tokens']).toBe(
-        cacheHit ? 3000 : undefined,
-      );
+      const completionDetails = { cacheReadInputTokens: 500, cacheCreationInputTokens: 40 };
+      const tokenUsage = { cached: 3000, completionDetails };
+      const { attributes } = await emit({}, { cacheHit, tokenUsage });
+      const actual = attributes['promptfoo.usage.cached_response_tokens'];
+      expect(actual).toBe(cacheHit ? 3000 : undefined);
       expect(attributes['gen_ai.usage.cache_read.input_tokens']).toBe(500);
       expect(attributes['gen_ai.usage.cache_creation.input_tokens']).toBe(40);
     },
@@ -182,10 +168,8 @@ describe('inference spans', () => {
     const child = finished('embeddings gpt-4');
     expect(spans).toHaveLength(2);
     expect(parent.attributes['gen_ai.provider.name']).toBe('azure.ai.openai');
-    expect(child.attributes).toMatchObject({
-      'gen_ai.provider.name': 'openai',
-      'gen_ai.operation.name': 'embeddings',
-    });
+    const expected = { 'gen_ai.provider.name': 'openai', 'gen_ai.operation.name': 'embeddings' };
+    expect(child.attributes).toMatchObject(expected);
     expect(parent.status.code).toBe(OK);
     expect(child.status.code).toBe(OK);
     expectParent(child, parent);
@@ -194,29 +178,25 @@ describe('inference spans', () => {
   it('exports a failed span for a returned provider error', async () => {
     const response = { error: 'provider unavailable' };
     expect(await withGenAISpan(request, async () => response)).toBe(response);
-    expect(finished()).toMatchObject({
-      status: { code: ERROR, message: 'provider unavailable' },
-      attributes: { 'error.type': 'provider_error' },
-    });
+    const message = 'provider unavailable';
+    const attributes = { 'error.type': 'provider_error' };
+    expect(finished()).toMatchObject({ status: { code: ERROR, message }, attributes });
   });
 
   it.each([
     [new TypeError('invalid request'), 'TypeError', 'invalid request'],
     ['failed', '_OTHER', 'failed'],
   ] as const)('exports and rethrows a rejection of type %s', async (error, type, message) => {
-    await expect(
-      withGenAISpan(request, async () => {
-        throw error;
-      }),
-    ).rejects.toBe(error);
+    const pending = withGenAISpan(request, async () => {
+      throw error;
+    });
+    await expect(pending).rejects.toBe(error);
     const span = finished();
     expect(span.status).toEqual({ code: ERROR, message });
     expect(span.attributes['error.type']).toBe(type);
     if (error instanceof Error) {
-      expect(exception(span)).toMatchObject({
-        'exception.type': type,
-        'exception.message': message,
-      });
+      const actual = exception(span);
+      expect(actual).toMatchObject({ 'exception.type': type, 'exception.message': message });
     }
   });
 
@@ -226,12 +206,9 @@ describe('inference spans', () => {
     password: 'hunter2',
     Authorization: 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',
   };
-  const safe = {
-    api_key: '<REDACTED_API_KEY>',
-    credentials: '<REDACTED_AWS_KEY>',
-    password: '<REDACTED>',
-    Authorization: 'Bearer <REDACTED>',
-  };
+  const api_key = '<REDACTED_API_KEY>';
+  const credentials = '<REDACTED_AWS_KEY>';
+  const safe = { api_key, credentials, password: '<REDACTED>', Authorization: 'Bearer <REDACTED>' };
   it.each([undefined, false])(
     'exports formatted bodies and extra attributes with sanitizeBodies=%s',
     async (sanitizeBodies) => {
@@ -239,17 +216,14 @@ describe('inference spans', () => {
       const encoded = `${'a'.repeat(20)}/${'b'.repeat(19)}`;
       const ordinary = 'c'.repeat(40);
       const detail = `password=hunter2 ${encoded} ${ordinary}`;
+      const additionalAttributes = { detail, count: 0, complete: false };
       const { attributes } = await emit(
         { requestBody: JSON.stringify(body, null, 2), sanitizeBodies },
-        {
-          responseBody: JSON.stringify({ token }, null, 2),
-          additionalAttributes: { detail, count: 0, complete: false },
-        },
+        { responseBody: JSON.stringify({ token }, null, 2), additionalAttributes },
       );
       expect(JSON.parse(String(attributes['promptfoo.request.body']))).toEqual(raw ? body : safe);
-      expect(JSON.parse(String(attributes['promptfoo.response.body']))).toEqual({
-        token: raw ? token : '<REDACTED>',
-      });
+      const actual = JSON.parse(String(attributes['promptfoo.response.body']));
+      expect(actual).toEqual({ token: raw ? token : '<REDACTED>' });
       expect(attributes).toMatchObject({
         detail: raw ? detail : `password=<REDACTED> <REDACTED_SECRET> ${ordinary}`,
         count: 0,
@@ -261,9 +235,8 @@ describe('inference spans', () => {
 
 describe('tool execution spans', () => {
   const tool = { name: 'search' };
-  function execute<T>(options: Partial<GenAIToolSpanContext>, fn: () => T) {
-    return withGenAISpan(request, () => withGenAIToolSpan({ ...tool, ...options }, fn));
-  }
+  const execute = <T>(options: Partial<GenAIToolSpanContext>, fn: () => T) =>
+    withGenAISpan(request, () => withGenAIToolSpan({ ...tool, ...options }, fn));
   function toolSpan() {
     expect(spans).toHaveLength(2);
     return finished('execute_tool search');
@@ -284,11 +257,10 @@ describe('tool execution spans', () => {
   it('redacts an exported exception message and stack while rethrowing the original error', async () => {
     const error = new Error(`Authentication failed for ${key}`);
     error.stack = `Error: Authentication failed for ${key}\n    at executeTool (${key})`;
-    await expect(
-      execute({}, () => {
-        throw error;
-      }),
-    ).rejects.toBe(error);
+    const pending = execute({}, () => {
+      throw error;
+    });
+    await expect(pending).rejects.toBe(error);
     expect(error.message).toContain(key);
     const message = 'Authentication failed for <REDACTED_API_KEY>';
     const span = toolSpan();
@@ -304,8 +276,7 @@ describe('tool execution spans', () => {
     value.self = value;
     expect(await execute({ arguments: value }, () => value)).toBe(value);
     const { attributes } = toolSpan();
-    expect(attributes).not.toHaveProperty('tool.arguments');
-    expect(attributes).not.toHaveProperty('tool.output');
+    expectMissingKeys(attributes, 'tool.arguments', 'tool.output');
   });
 
   it('redacts before truncating large tool inputs and outputs', async () => {
@@ -315,8 +286,7 @@ describe('tool execution spans', () => {
     for (const field of ['tool.arguments', 'tool.output']) {
       const value = attributes[field];
       expect(value).toHaveLength(4096);
-      expect(value).toContain('[truncated]');
-      expect(value).not.toContain('sk-');
+      expectContent(value, { includes: ['[truncated]'], excludes: ['sk-'] });
     }
   });
 });
@@ -330,11 +300,8 @@ describe('provider instrumentation', () => {
   it('exports the target, xAI inference and real callback with distinct IDs, usage and redaction', async () => {
     const traceId = '0123456789abcdef0123456789abcdef';
     const parent = '0123456789abcdef';
-    const callContext = {
-      vars: {},
-      prompt: { raw: 'test prompt', label: 'fixture' },
-      traceparent: `00-${traceId}-${parent}-01`,
-    };
+    const prompt = { raw: 'test prompt', label: 'fixture' };
+    const callContext = { vars: {}, prompt, traceparent: `00-${traceId}-${parent}-01` };
     const args = JSON.stringify({ apiKey: key });
     const returned = { content: 'account found', error: 'business detail', token };
     const calls: Array<[string, string | undefined]> = [];
@@ -345,21 +312,16 @@ describe('provider instrumentation', () => {
     const provider = await load('xai:grok-fixture', { functionToolCallbacks: { search } });
     const call = { id: 'call_42', type: 'function', function: { name: 'search', arguments: args } };
     const message = { role: 'assistant', content: null, tool_calls: [call] };
-    http.mockResolvedValueOnce(
-      Response.json({
-        choices: [{ message, finish_reason: 'tool_calls' }],
-        usage: {
-          prompt_tokens: 100,
-          completion_tokens: 50,
-          total_tokens: 150,
-          completion_tokens_details: {
-            reasoning_tokens: 25,
-            accepted_prediction_tokens: 10,
-            rejected_prediction_tokens: 5,
-          },
-        },
-      }),
-    );
+    const tokenCounts = { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 };
+    const usage = {
+      ...tokenCounts,
+      completion_tokens_details: {
+        reasoning_tokens: 25,
+        accepted_prediction_tokens: 10,
+        rejected_prediction_tokens: 5,
+      },
+    };
+    queueJson(http, { choices: [{ message, finish_reason: 'tool_calls' }], usage });
     const result = await withTracedProviderCall({ provider, callContext }, (context) =>
       provider.callApi('test prompt', context),
     );
@@ -376,23 +338,19 @@ describe('provider instrumentation', () => {
     expectParent(tool, model);
     expect(calls).toEqual([[args, traceparent(tool)]]);
     const safe = { ...returned, token: '<REDACTED>' };
-    expect(JSON.parse(String(tool.attributes['tool.arguments']))).toEqual({
-      apiKey: '<REDACTED_API_KEY>',
-    });
+    const actual = JSON.parse(String(tool.attributes['tool.arguments']));
+    expect(actual).toEqual({ apiKey: '<REDACTED_API_KEY>' });
     expect(JSON.parse(String(tool.attributes['tool.output']))).toEqual(safe);
     expect(JSON.parse(String(model.attributes['promptfoo.response.body']))).toEqual(safe);
-    expect(tool).toMatchObject({
-      kind: SpanKind.INTERNAL,
-      status: { code: OK },
-      attributes: {
-        'gen_ai.tool.call.id': 'call_42',
-        'gen_ai.tool.name': 'search',
-        'gen_ai.operation.name': 'execute_tool',
-        'tool.name': 'search',
-        'tool.is_error': false,
-        'promptfoo.span.role': 'target',
-      },
-    });
+    const attributes = {
+      'gen_ai.tool.call.id': 'call_42',
+      'gen_ai.tool.name': 'search',
+      'gen_ai.operation.name': 'execute_tool',
+      'tool.name': 'search',
+      'tool.is_error': false,
+      'promptfoo.span.role': 'target',
+    };
+    expect(tool).toMatchObject({ kind: SpanKind.INTERNAL, status: { code: OK }, attributes });
     expect(model.status.code).toBe(OK);
     expect(model.attributes).toMatchObject({
       'gen_ai.provider.name': 'x_ai',
@@ -410,7 +368,7 @@ describe('provider instrumentation', () => {
 
   it('keeps separate active parents and usage across overlapping provider requests', async () => {
     const models = ['gpt-4.1', 'gpt-4o'];
-    const bothStarted = createDeferred<void>();
+    const bothStarted = Promise.withResolvers<void>();
     http.mockImplementation(async (req) => {
       if (http.mock.calls.length === 2) {
         bothStarted.resolve();
@@ -418,15 +376,10 @@ describe('provider instrumentation', () => {
       await bothStarted.promise;
       const { model } = await req.json();
       const prompt = model === 'gpt-4.1' ? 100 : 200;
+      const role = 'assistant';
       return Response.json({
-        choices: [
-          { message: { role: 'assistant', content: getTraceparent() }, finish_reason: 'stop' },
-        ],
-        usage: {
-          prompt_tokens: prompt,
-          completion_tokens: 30,
-          total_tokens: prompt + 30,
-        },
+        choices: [{ message: { role, content: getTraceparent() }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: prompt, completion_tokens: 30, total_tokens: prompt + 30 },
       });
     });
     const providers = await Promise.all(models.map((model) => load('openai:chat:' + model)));

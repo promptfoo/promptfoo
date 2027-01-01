@@ -8,11 +8,8 @@ const braintrust = {
   projectId: '12345678-1234-4123-8123-123456789abc',
   auth: { token: 'sample' },
 };
-const langfuse = {
-  id: 'langfuse',
-  endpoint: 'https://cloud.langfuse.com',
-  auth: { username: 'public-key', password: 'secret-key' },
-};
+const auth = { username: 'public-key', password: 'secret-key' };
+const langfuse = { id: 'langfuse', endpoint: 'https://cloud.langfuse.com', auth };
 const suite = (provider: object, queryDelay?: number) => ({
   providers: [],
   prompts: [],
@@ -34,11 +31,8 @@ it.each([
 );
 
 it('validates provider credentials and query delay on resolved suites', () => {
-  expect(
-    TestSuiteSchema.safeParse(
-      suite({ ...tempo, endpoint: 'https://user:sample@tempo.example.com' }),
-    ).success,
-  ).toBe(false);
+  const endpoint = 'https://user:sample@tempo.example.com';
+  expect(TestSuiteSchema.safeParse(suite({ ...tempo, endpoint })).success).toBe(false);
   expect(TestSuiteSchema.safeParse(suite(tempo, -1)).success).toBe(false);
 });
 

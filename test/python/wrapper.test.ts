@@ -9,10 +9,7 @@ import { setupTempFiles, usePermissiveUmask } from '../util/tempFiles';
 
 const temp = setupTempFiles();
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(() => vi.unstubAllEnvs().restoreAllMocks());
 
 it.each(['success', 'failure'])(
   'runs the supplied function once and removes its private files after %s',
@@ -68,9 +65,8 @@ def report():
     print("WARNING: slow", file=sys.stderr, end="")
     return os.environ["PROMPTFOO_REVIEW_ENV_PROBE"]
 `;
-  const result = await cliState.withEnvFileOverrides({ PROMPTFOO_REVIEW_ENV_PROBE: 'file' }, () =>
-    runPythonCode(code, 'report', []),
-  );
+  const env = { PROMPTFOO_REVIEW_ENV_PROBE: 'file' };
+  const result = await cliState.withEnvFileOverrides(env, () => runPythonCode(code, 'report', []));
   expect(result).toBe('file');
   expect(process.env.PROMPTFOO_REVIEW_ENV_PROBE).toBe('host');
   expect(info).toHaveBeenCalledWith('INFO: loaded');

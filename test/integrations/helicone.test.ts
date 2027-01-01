@@ -10,13 +10,9 @@ const render = (suffix: string) =>
   renderPrompt({ label: 'prompt', raw: 'helicone://summary' + suffix }, { name: 'Ada' });
 
 beforeEach(() => {
-  vi.stubEnv('HELICONE_API_KEY', 'shell');
-  vi.stubGlobal('fetch', fetch.mockReset());
+  vi.stubEnv('HELICONE_API_KEY', 'shell').stubGlobal('fetch', fetch.mockReset());
 });
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.unstubAllGlobals();
-});
+afterEach(() => vi.unstubAllEnvs().unstubAllGlobals());
 
 const file = { HELICONE_API_KEY: 'file' };
 const suite = { HELICONE_API_KEY: 'suite' };
@@ -24,23 +20,21 @@ it.each([
   ['', {}, undefined, undefined, 'Bearer shell'],
   [':5', { left: major, operator: 'and', right: 'all' }, file, undefined, 'Bearer file'],
   [':5.0', { left: major, operator: 'and', right: minor(0) }, file, suite, 'Bearer suite'],
-] as const)(
-  'compiles helicone://summary%s with the selected version and key',
-  async (suffix, filter, envFile, env, authorization) => {
-    fetch.mockResolvedValueOnce(Response.json({ data: { prompt_compiled: 'compiled' } }));
-    const result = await cliState.withEnvFileOverrides(envFile, () =>
-      cliState.withEnv(env, () => render(suffix)),
-    );
-    expect(result).toBe('compiled');
-    const [url, opts] = fetch.mock.calls[0];
-    expect(String(url)).toBe('https://api.helicone.ai/v1/prompt/summary/compile');
-    expect(opts?.method).toBe('POST');
-    const headers = new Headers(opts?.headers);
-    expect(headers.get('authorization')).toBe(authorization);
-    expect(headers.get('content-type')).toBe('application/json');
-    expect(JSON.parse(String(opts?.body))).toEqual({ filter, inputs: { name: 'Ada' } });
-  },
-);
+] as const)('compiles helicone://summary%s with the selected version and key', async (...row) => {
+  const [suffix, filter, envFile, env, authorization] = row;
+  fetch.mockResolvedValueOnce(Response.json({ data: { prompt_compiled: 'compiled' } }));
+  const result = await cliState.withEnvFileOverrides(envFile, () =>
+    cliState.withEnv(env, () => render(suffix)),
+  );
+  expect(result).toBe('compiled');
+  const [url, opts] = fetch.mock.calls[0];
+  expect(String(url)).toBe('https://api.helicone.ai/v1/prompt/summary/compile');
+  expect(opts?.method).toBe('POST');
+  const headers = new Headers(opts?.headers);
+  expect(headers.get('authorization')).toBe(authorization);
+  expect(headers.get('content-type')).toBe('application/json');
+  expect(JSON.parse(String(opts?.body))).toEqual({ filter, inputs: { name: 'Ada' } });
+});
 
 it('filters by minor version when the caller omits the major version', async () => {
   fetch.mockResolvedValueOnce(Response.json({ data: { prompt_compiled: 'compiled' } }));

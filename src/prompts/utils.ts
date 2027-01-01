@@ -1,4 +1,4 @@
-import invariant from '../util/invariant';
+import invariant, { ensure } from '../util/invariant';
 import { VALID_FILE_EXTENSIONS } from './constants';
 import { generateIdFromPrompt } from './id';
 
@@ -10,9 +10,7 @@ import type { ApiProvider, Prompt, PromptFunctionContext, VarValue } from '../ty
  * @returns True if the string is a valid file path, false otherwise.
  */
 export function maybeFilePath(str: string): boolean {
-  if (typeof str !== 'string') {
-    throw new Error(`Invalid input: ${JSON.stringify(str)}`);
-  }
+  ensure(typeof str === 'string', () => `Invalid input: ${JSON.stringify(str)}`);
 
   const forbiddenSubstrings = ['\n', 'portkey://', 'langfuse://', 'helicone://'];
   if (forbiddenSubstrings.some((substring) => str.includes(substring))) {
@@ -49,23 +47,13 @@ export function normalizeInput(
     throw new Error(`Invalid input prompt: ${JSON.stringify(promptPathOrGlobs)}`);
   }
   if (typeof promptPathOrGlobs === 'string') {
-    return [
-      {
-        raw: promptPathOrGlobs,
-      },
-    ];
+    return [{ raw: promptPathOrGlobs }];
   }
   if (Array.isArray(promptPathOrGlobs)) {
     return promptPathOrGlobs.map((promptPathOrGlob, _index) => {
-      if (typeof promptPathOrGlob === 'string') {
-        return {
-          raw: promptPathOrGlob,
-        };
-      }
-      return {
-        raw: promptPathOrGlob.raw || promptPathOrGlob.id,
-        ...promptPathOrGlob,
-      };
+      return typeof promptPathOrGlob === 'string'
+        ? { raw: promptPathOrGlob }
+        : { raw: promptPathOrGlob.raw || promptPathOrGlob.id, ...promptPathOrGlob };
     });
   }
 
@@ -76,10 +64,7 @@ export function normalizeInput(
         'prompts.py': 'foo2',
       }
       */
-    return Object.entries(promptPathOrGlobs).map(([raw, key]) => ({
-      label: key,
-      raw,
-    }));
+    return Object.entries(promptPathOrGlobs).map(([raw, key]) => ({ label: key, raw }));
   }
   // numbers, booleans, etc
   throw new Error(`Invalid input prompt: ${JSON.stringify(promptPathOrGlobs)}`);

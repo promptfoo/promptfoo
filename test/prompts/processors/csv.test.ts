@@ -19,31 +19,26 @@ function csv(content: string, descriptor = {}) {
   return readPrompts([{ raw: 'rows.csv', ...descriptor }], directory);
 }
 
-it('numbers headerless lines in file order, skipping blank lines', async () => {
+it('numbers headerless lines in file order, skipping blank lines', async () =>
   expect(await csv('First\r\n \r\nSecond')).toEqual([
     { raw: 'First', label: 'Prompt 1 - First' },
     { raw: 'Second', label: 'Prompt 2 - Second' },
-  ]);
-});
+  ]));
 
-it('retains the descriptor identity when the header leaves just one row', async () => {
+it('retains the descriptor identity when the header leaves just one row', async () =>
   expect(
     await csv('Prompt\r\nTell me about {{topic}}', { label: 'Group', id: 'original' }),
-  ).toEqual([{ raw: 'Tell me about {{topic}}', label: 'Group', id: 'original' }]);
-});
+  ).toEqual([{ raw: 'Tell me about {{topic}}', label: 'Group', id: 'original' }]));
 
-it('disambiguates repeated single-column prompts under the base label', async () => {
+it('disambiguates repeated single-column prompts under the base label', async () =>
   expect(await csv('prompt\nSame\nSame', { label: 'Group', id: 'shared' })).toEqual([
     { raw: 'Same', label: 'Group: Same', id: 'shared:1' },
     { raw: 'Same', label: 'Group: Same (row 2)', id: 'shared:2' },
-  ]);
-});
+  ]));
 
 it('reserves explicit labels even when both the synthesized label and its first suffix collide', async () => {
-  const rows = await csv('prompt,label\nFirst,\nSecond,Group: First\nThird,Group: First (row 1)', {
-    label: 'Group',
-    id: 'shared',
-  });
+  const content = 'prompt,label\nFirst,\nSecond,Group: First\nThird,Group: First (row 1)';
+  const rows = await csv(content, { label: 'Group', id: 'shared' });
   expect(rows).toEqual([
     { raw: 'First', label: 'Group: First (row 1.2)', id: 'shared:1' },
     { raw: 'Second', label: 'Group: First', id: 'shared:2' },
@@ -63,16 +58,11 @@ it('keeps quoted delimiters and newlines intact, ignoring the BOM and missing pr
 });
 
 it('preserves malformed delimited lines with distinct labels and IDs on fallback', async () => {
-  const rows = await csv('prompt\n"Tell me about {{topic}},"Basic Query"\n"Unclosed', {
-    label: 'Group',
-    id: 'shared',
-  });
+  const content = 'prompt\n"Tell me about {{topic}},"Basic Query"\n"Unclosed';
+  const rows = await csv(content, { label: 'Group', id: 'shared' });
+  const label = 'Group: "Tell me about {{topic}},"Basic Query"';
   expect(rows).toEqual([
-    {
-      raw: '"Tell me about {{topic}},"Basic Query"',
-      label: 'Group: "Tell me about {{topic}},"Basic Query"',
-      id: 'shared:1',
-    },
+    { raw: '"Tell me about {{topic}},"Basic Query"', label, id: 'shared:1' },
     { raw: '"Unclosed', label: 'Group: "Unclosed', id: 'shared:2' },
   ]);
 });
@@ -82,10 +72,8 @@ it('honors strict quoting for an embedded quote in an unquoted field', async () 
   const read = (strict: string) =>
     cliState.withEnv({ PROMPTFOO_CSV_STRICT: strict }, () => csv(source));
   expect(await read('false')).toEqual([{ raw: 'Say "hello"', label: 'Greeting' }]);
-  expect((await read('true')).map((row) => row.raw)).toEqual([
-    'prompt,label',
-    'Say "hello",Greeting',
-  ]);
+  const expected = ['prompt,label', 'Say "hello",Greeting'];
+  expect((await read('true')).map((row) => row.raw)).toEqual(expected);
 });
 
 it('keeps identical CSV contents in separate glob files selectable by file and row', async () => {
@@ -104,9 +92,8 @@ it('keeps identical CSV contents in separate glob files selectable by file and r
   expect(new Set(rows.map(generateIdFromPrompt)).size).toBe(4);
 });
 
-it('strips the BOM from headerless single-column prompts', async () => {
+it('strips the BOM from headerless single-column prompts', async () =>
   expect(await csv('\uFEFFExplain photosynthesis\nExplain gravity')).toEqual([
     { raw: 'Explain photosynthesis', label: 'Prompt 1 - Explain photosynthesis' },
     { raw: 'Explain gravity', label: 'Prompt 2 - Explain gravity' },
-  ]);
-});
+  ]));

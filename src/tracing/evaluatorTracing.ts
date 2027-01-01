@@ -51,11 +51,7 @@ export function generateSpanId(): string {
  * Generate W3C Trace Context format traceparent header
  * Format: version-trace-id-parent-id-trace-flags
  */
-export function generateTraceparent(
-  traceId: string,
-  spanId: string,
-  sampled: boolean = true,
-): string {
+export function generateTraceparent(traceId: string, spanId: string, sampled = true): string {
   return `00-${traceId}-${spanId}-${sampled ? '01' : '00'}`;
 }
 
@@ -201,9 +197,7 @@ export async function startOtlpReceiverIfNeeded(
       return true;
     }
 
-    telemetry.record('feature_used', {
-      feature: 'tracing',
-    });
+    telemetry.record('feature_used', { feature: 'tracing' });
     const startPromise = (async () => {
       logger.debug('[EvaluatorTracing] Tracing configuration detected, starting OTLP receiver');
       const { startOTLPReceiver } = await import('./otlpReceiver');
@@ -345,11 +339,7 @@ export interface EvaluationTraceContext {
   rootSpan?: Span;
 }
 
-interface TraceExecutionMetadata {
-  providerId?: string;
-  promptLabel?: string;
-  repeatIndex?: number;
-}
+type TraceExecutionMetadata = { providerId?: string; promptLabel?: string; repeatIndex?: number };
 
 export async function generateTraceContextIfNeeded(
   test: TestCase,
@@ -410,11 +400,8 @@ export async function generateTraceContextIfNeeded(
   const rootSpan = trace.isSpanContextValid(rootSpanContext) ? candidateRootSpan : undefined;
   const traceId = rootSpan ? rootSpanContext.traceId : generateTraceId();
   const spanId = rootSpan ? rootSpanContext.spanId : generateSpanId();
-  const traceparent = generateTraceparent(
-    traceId,
-    spanId,
-    rootSpan ? (rootSpanContext.traceFlags & TraceFlags.SAMPLED) !== 0 : true,
-  );
+  const sampled = rootSpan ? (rootSpanContext.traceFlags & TraceFlags.SAMPLED) !== 0 : true;
+  const traceparent = generateTraceparent(traceId, spanId, sampled);
   logger.debug(`[EvaluatorTracing] Generated trace context: traceId=${traceId}, spanId=${spanId}`);
 
   // Store trace association in trace store
@@ -445,10 +432,5 @@ export async function generateTraceContextIfNeeded(
     `[EvaluatorTracing] Trace context ready: ${traceparent} for test case ${testCaseId}`,
   );
 
-  return {
-    traceparent,
-    evaluationId,
-    testCaseId,
-    ...(rootSpan && { rootSpan }),
-  };
+  return { traceparent, evaluationId, testCaseId, ...(rootSpan && { rootSpan }) };
 }

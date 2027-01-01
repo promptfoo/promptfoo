@@ -25,9 +25,8 @@ it('routes local and endpoint-less configurations to the store and rejects unsup
   }
   expect(() => createTraceProvider({ id: 'local' })).toThrow('TraceStore');
   expect(isExternalTraceProvider({ id: 'jaeger', endpoint })).toBe(true);
-  expect(() => createTraceProvider({ id: 'jaeger', endpoint })).toThrow(
-    'Unknown trace provider id: jaeger',
-  );
+  const expectedError = 'Unknown trace provider id: jaeger';
+  expect(() => createTraceProvider({ id: 'jaeger', endpoint })).toThrow(expectedError);
 });
 
 describe.each(configs)('$id trace reader', (settings) => {
@@ -75,10 +74,8 @@ describe.each(configs)('$id trace reader', (settings) => {
           headers: { 'content-length': '10485761' },
         }),
       );
-      await expect(reader.fetchTrace(trace)).rejects.toMatchObject({
-        statusCode: status,
-        retryable,
-      });
+      const pending = reader.fetchTrace(trace);
+      await expect(pending).rejects.toMatchObject({ statusCode: status, retryable });
       expect(cancel).toHaveBeenCalledOnce();
     }
     expect(network).toHaveBeenCalledTimes(5);
@@ -86,9 +83,8 @@ describe.each(configs)('$id trace reader', (settings) => {
 
   it('releases a missing endpoint and distinguishes a BTQL configuration error from an unindexed trace', async () => {
     const cancel = vi.fn();
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(new ReadableStream({ cancel }), { status: 404 }),
-    );
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    fetchSpy.mockResolvedValue(new Response(new ReadableStream({ cancel }), { status: 404 }));
     const result = createTraceProvider(config).fetchTrace(trace);
     if (config.id === 'braintrust') {
       await expect(result).rejects.toMatchObject({
@@ -117,9 +113,8 @@ describe.each(configs)('$id trace reader', (settings) => {
       });
       const headers = declared ? { 'content-length': declared } : undefined;
       network.mockResolvedValueOnce(new Response(body, { headers }));
-      await expect(createTraceProvider(config).fetchTrace(trace)).rejects.toThrow(
-        'maximum response size',
-      );
+      const pending = createTraceProvider(config).fetchTrace(trace);
+      await expect(pending).rejects.toThrow('maximum response size');
       expect(cancel).toHaveBeenCalledOnce();
     }
   });
@@ -135,9 +130,8 @@ describe.each(configs)('$id trace reader', (settings) => {
       caller.abort(reason);
       throw reason;
     });
-    await expect(
-      createTraceProvider(config).fetchTrace(trace, { abortSignal: caller.signal }),
-    ).rejects.toThrow();
+    const pending = createTraceProvider(config).fetchTrace(trace, { abortSignal: caller.signal });
+    await expect(pending).rejects.toThrow();
     expect(redirect).toBe('error');
     expect(signal?.reason).toBe(reason);
   });

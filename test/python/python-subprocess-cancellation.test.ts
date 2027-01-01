@@ -24,11 +24,8 @@ def fail():
 // Record the actual subprocess events for Windows startup diagnostics (#11784).
 function observe(child: childProcess.ChildProcess, start: number) {
   const elapsed = () => Date.now() - start;
-  const lifecycle: Record<string, number> = {
-    constructedAtMs: elapsed(),
-    stdoutBytes: 0,
-    stderrBytes: 0,
-  };
+  const constructedAtMs = elapsed();
+  const lifecycle: Record<string, number> = { constructedAtMs, stdoutBytes: 0, stderrBytes: 0 };
   child.once('spawn', () => {
     lifecycle.spawnedAtMs = elapsed();
   });
@@ -67,9 +64,8 @@ it('closes only the canceled loader child and its streams before removing its fi
 
   async function hold(name: string, abortSignal: AbortSignal) {
     const marker = path.join(directory, name);
-    const pending = runPython(file, 'hold', [marker, release, name], { abortSignal }).catch(
-      (e: unknown) => e,
-    );
+    const python = runPython(file, 'hold', [marker, release, name], { abortSignal });
+    const pending = python.catch((e: unknown) => e);
     calls.push(pending);
     let earlyExit: Error | undefined;
     void pending.then((cause) => {
@@ -110,18 +106,16 @@ it('closes only the canceled loader child and its streams before removing its fi
     await expect(runPython(file, 'fail', [])).rejects.toThrow('independent loader failure');
     expect(fs.existsSync(owned.files)).toBe(true);
     caller.abort(reason);
-    const timeout = sleep(1500, 'Python invocation still pending after abort', {
-      signal: deadline.signal,
-    });
+    const value = 'Python invocation still pending after abort';
+    const timeout = sleep(1500, value, { signal: deadline.signal });
     expect(await Promise.race([owned.pending, timeout])).toBe(reason);
     expect(owned.lifecycle.closedAtMs).toBeDefined();
     expect(owned.child.stdout?.destroyed).toBe(true);
     expect(owned.child.stderr?.destroyed).toBe(true);
     expect(fs.existsSync(owned.files)).toBe(false);
 
-    expect(fs.existsSync(peer.files), 'Independent request files must survive cancellation').toBe(
-      true,
-    );
+    const message = 'Independent request files must survive cancellation';
+    expect(fs.existsSync(peer.files), message).toBe(true);
     fs.writeFileSync(release, '');
     expect(await peer.pending).toEqual({ output: 'independent' });
     expect(fs.existsSync(peer.files)).toBe(false);

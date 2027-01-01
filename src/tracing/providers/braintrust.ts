@@ -1,20 +1,10 @@
 import logger from '../../logger';
 import { getNormalizedToolAttributes } from '../toolAttributes';
-import {
-  fetchWithProxy,
-  readLimitedResponse,
-  releaseResponse,
-  validateTraceProviderEndpoint,
-} from './fetch';
+import * as traces from './fetch';
 import { TraceProviderError } from './types';
 
 import type { SpanData } from '../store';
-import type {
-  FetchTraceOptions,
-  FetchTraceResult,
-  TraceProvider,
-  TraceProviderConfig,
-} from './types';
+import type * as Tracing from './types';
 
 interface BraintrustSpan {
   id?: string;
@@ -30,10 +20,7 @@ interface BraintrustSpan {
   span_attributes?: Record<string, unknown>;
 }
 
-interface BraintrustQueryResponse {
-  rows?: BraintrustSpan[];
-  data?: BraintrustSpan[];
-}
+type BraintrustQueryResponse = { rows?: BraintrustSpan[]; data?: BraintrustSpan[] };
 
 const MAX_SPANS = 10_000;
 const TRACE_ID_PATTERN = /^[0-9a-f]{32}$/i;
@@ -50,7 +37,7 @@ function timestampMs(value: unknown): number | undefined {
   return undefined;
 }
 
-function transformSpan(row: BraintrustSpan, options?: FetchTraceOptions): SpanData | null {
+function transformSpan(row: BraintrustSpan, options?: Tracing.FetchTraceOptions): SpanData | null {
   const spanId = row.span_id || row.id;
   const startTime = timestampMs(row.metrics?.start) ?? timestampMs(row.created);
   if (!spanId || startTime === undefined) {
@@ -84,9 +71,7 @@ function transformSpan(row: BraintrustSpan, options?: FetchTraceOptions): SpanDa
     ...(parentSpanId && { parentSpanId }),
     name,
     startTime,
-    ...(timestampMs(row.metrics?.end) !== undefined && {
-      endTime: timestampMs(row.metrics?.end),
-    }),
+    ...(timestampMs(row.metrics?.end) !== undefined && { endTime: timestampMs(row.metrics?.end) }),
     attributes,
     statusCode: row.error ? 2 : 1,
     ...(row.error ? { statusMessage: String(row.error) } : {}),
@@ -94,13 +79,13 @@ function transformSpan(row: BraintrustSpan, options?: FetchTraceOptions): SpanDa
 }
 
 /** Retrieve Braintrust project traces correlated with an OpenTelemetry trace ID. */
-export class BraintrustProvider implements TraceProvider {
+export class BraintrustProvider implements Tracing.TraceProvider {
   readonly id = 'braintrust';
   private readonly baseUrl: string;
   private readonly projectId: string;
   private readonly token: string;
 
-  constructor(private readonly config: TraceProviderConfig) {
+  constructor(private readonly config: Tracing.TraceProviderConfig) {
     if (!config.endpoint) {
       throw new Error('Braintrust provider requires endpoint configuration');
     }
@@ -111,7 +96,7 @@ export class BraintrustProvider implements TraceProvider {
       throw new Error('Braintrust provider requires an auth token');
     }
 
-    validateTraceProviderEndpoint(config.endpoint, 'Braintrust');
+    traces.validateTraceProviderEndpoint(config.endpoint, 'Braintrust');
     if (
       config.timeout !== undefined &&
       (!Number.isSafeInteger(config.timeout) || config.timeout <= 0)
@@ -140,7 +125,10 @@ export class BraintrustProvider implements TraceProvider {
     };
   }
 
-  async fetchTrace(traceId: string, options?: FetchTraceOptions): Promise<FetchTraceResult | null> {
+  async fetchTrace(
+    traceId: string,
+    options?: Tracing.FetchTraceOptions,
+  ): Promise<Tracing.FetchTraceResult | null> {
     if (!TRACE_ID_PATTERN.test(traceId) || /^0+$/.test(traceId)) {
       throw new TraceProviderError('Trace ID must contain 32 hexadecimal characters');
     }
@@ -167,7 +155,7 @@ export class BraintrustProvider implements TraceProvider {
     const signal = options?.abortSignal
       ? AbortSignal.any([timeoutSignal, options.abortSignal])
       : timeoutSignal;
-    const response = await fetchWithProxy(`${this.baseUrl}/btql`, {
+    const response = await traces.fetchWithProxy(`${this.baseUrl}/btql`, {
       disableTransientRetries: true,
       method: 'POST',
       headers: this.buildHeaders(),
@@ -177,13 +165,12 @@ export class BraintrustProvider implements TraceProvider {
     });
 
     if (response.status === 404) {
-      await releaseResponse(response, 'Braintrust');
-      throw new TraceProviderError(
-        'Braintrust BTQL endpoint returned HTTP 404; check the endpoint and project configuration',
-        { statusCode: response.status },
-      );
+      await traces.releaseResponse(response, 'Braintrust');
+      const message =
+        'Braintrust BTQL endpoint returned HTTP 404; check the endpoint and project configuration';
+      throw new TraceProviderError(message, { statusCode: response.status });
     }
-    const body = await readLimitedResponse(response, 'Braintrust');
+    const body = await traces.readLimitedResponse(response, 'Braintrust');
 
     const result = JSON.parse(body) as BraintrustQueryResponse;
     const rows = result.rows ?? result.data;

@@ -5,9 +5,8 @@ import request from 'supertest';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { getDb } from '../../src/database';
-import { spansTable, tracesTable } from '../../src/database/tables';
+import { tracesTable } from '../../src/database/tables';
 import { winstonLogger } from '../../src/logger';
-import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import {
   generateTraceContextIfNeeded,
@@ -18,8 +17,8 @@ import {
 import * as genaiTracer from '../../src/tracing/genaiTracer';
 import { OTLPReceiver, stopOTLPReceiver } from '../../src/tracing/otlpReceiver';
 import { getTraceStore } from '../../src/tracing/store';
-import { createDeferred } from '../util/utils';
 import { holdPort, reservePort } from './receiverPort';
+import { clearTraces, createTraceEvaluation } from './traceDatabase';
 
 import type { TestSuite } from '../../src/types';
 
@@ -52,19 +51,15 @@ const second = suite({
 let id: string;
 let other: string;
 beforeAll(async () => {
-  await runDbMigrations();
-  id = (await Eval.create({}, [])).id;
+  id = await createTraceEvaluation();
   other = (await Eval.create({}, [])).id;
 });
 beforeEach(async () => {
   vi.stubEnv('PROMPTFOO_TRACING_ENABLED', undefined);
-  const db = await getDb();
-  await db.delete(spansTable).run();
-  await db.delete(tracesTable).run();
+  await clearTraces();
 });
 afterEach(async () => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
+  vi.restoreAllMocks().unstubAllEnvs();
   await stopOTLPReceiver();
   resetTracingState();
 });
@@ -78,13 +73,8 @@ it('creates fresh trace associations from metadata, environment and suite settin
     2,
     suite({ enabled: false }),
   );
-  const fromSuite = await generateTraceContextIfNeeded(
-    { metadata: { evaluationId: id } },
-    undefined,
-    2,
-    3,
-    first,
-  );
+  const context = { metadata: { evaluationId: id } };
+  const fromSuite = await generateTraceContextIfNeeded(context, undefined, 2, 3, first);
   vi.stubEnv('PROMPTFOO_TRACING_ENABLED', 'true');
   const env = await generateTraceContextIfNeeded(
     { metadata: { evaluationId: id } },
@@ -99,15 +89,10 @@ it('creates fresh trace associations from metadata, environment and suite settin
   expect(new Set(ids.map((parts) => parts[1])).size).toBe(3);
   expect(new Set(ids.map((parts) => parts[2])).size).toBe(3);
   expect(await store.getTrace(ids[0][1])).toMatchObject({ evaluationId: id, testCaseId: 'named' });
-  expect(await store.getTrace(ids[1][1])).toMatchObject({
-    testCaseId: '2-3',
-    metadata: {
-      commandToolNames: ['shell'],
-      otlpHttpRedactAttributes: ['customer'],
-      testIdx: 2,
-      promptIdx: 3,
-    },
-  });
+  const otlpHttpRedactAttributes = ['customer'];
+  const commandToolNames = ['shell'];
+  const metadata = { commandToolNames, otlpHttpRedactAttributes, testIdx: 2, promptIdx: 3 };
+  expect(await store.getTrace(ids[1][1])).toMatchObject({ testCaseId: '2-3', metadata });
   expect(await store.getTrace(ids[2][1])).toMatchObject({ evaluationId: id, testCaseId: '3-4' });
 });
 
@@ -115,13 +100,8 @@ it('preserves the root ID and sampling decision for a valid unsampled root span'
   const sdk = new TracerProvider({ sampler: new AlwaysOffSampler() });
   vi.spyOn(genaiTracer, 'getGenAITracer').mockReturnValue(sdk.getTracer('unsampled'));
   try {
-    const ctx = await generateTraceContextIfNeeded(
-      { metadata: { evaluationId: id } },
-      undefined,
-      0,
-      0,
-      first,
-    );
+    const context = { metadata: { evaluationId: id } };
+    const ctx = await generateTraceContextIfNeeded(context, undefined, 0, 0, first);
     const root = ctx!.rootSpan!.spanContext();
     expect(ctx!.traceparent).toBe('00-' + root.traceId + '-' + root.spanId + '-00');
   } finally {
@@ -131,17 +111,11 @@ it('preserves the root ID and sampling decision for a valid unsampled root span'
 
 it('keeps credentials, provider endpoint and opaque headers out of the emitted startup log', async () => {
   const debug = vi.spyOn(winstonLogger, 'debug');
-  const provider = {
-    id: 'tempo' as const,
-    endpoint: 'https://trace.test/opaque-path',
-    auth: { token: 'reader-secret' },
-    headers: { 'X-Custom': 'tiny' },
-  };
-  const forwarding = {
-    enabled: true,
-    endpoint: 'https://collector.example',
-    headers: { authorization: 'Bearer full-forwarding-secret-123456789' },
-  };
+  const endpoint = 'https://trace.test/opaque-path';
+  const auth = { token: 'reader-secret' };
+  const provider = { id: 'tempo' as const, endpoint, auth, headers: { 'X-Custom': 'tiny' } };
+  const headers = { authorization: 'Bearer full-forwarding-secret-123456789' };
+  const forwarding = { enabled: true, endpoint: 'https://collector.example', headers };
   await start(suite({ enabled: true, provider, forwarding }));
   const output = JSON.stringify(debug.mock.calls);
   expect(output).toContain('tempo');
@@ -209,11 +183,8 @@ it.each([
 ])('records the port bound for http.port=$configured', async ({ configured, requested, bound }) => {
   const listen = vi.spyOn(OTLPReceiver.prototype, 'listen').mockResolvedValueOnce(bound);
   // Exercise a programmatic configuration before schema defaults have been applied.
-  const config = {
-    providers: [],
-    prompts: [],
-    tracing: { enabled: true, otlp: { http: { enabled: true, port: configured } } },
-  } as TestSuite;
+  const otlp = { http: { enabled: true, port: configured } };
+  const config = { providers: [], prompts: [], tracing: { enabled: true, otlp } } as TestSuite;
   expect(await start(config)).toBe(true);
   expect(listen).toHaveBeenCalledWith(requested, '127.0.0.1');
   expect(cliState.activeOtlpReceiver?.port).toBe(bound);
@@ -233,9 +204,8 @@ it('isolates startup failure policies and lets a waiting caller retry', async ()
       expect(start(atPort(second, port))).resolves.toBe(true),
     ]);
     expect(cliState.activeOtlpReceiver?.port).toBe(port);
-    const info = await request('http://127.0.0.1:' + port)
-      .get('/v1/traces')
-      .expect(200);
+    const client = request('http://127.0.0.1:' + port);
+    const info = await client.get('/v1/traces').expect(200);
     expect(info.body.supported_formats).toEqual(['protobuf']);
     await stop(true);
     expect(cliState.activeOtlpReceiver).toBeUndefined();
@@ -251,11 +221,8 @@ it('shares one endpoint during startup, keeping each evaluation policy until it 
   const results = await Promise.all([start(atPort(first, port), id), start(second, other)]);
   expect(results).toEqual([true, true]);
   expect(cliState.activeOtlpReceiver).toEqual(endpoint);
-  await app
-    .post('/v1/traces')
-    .set('Content-Type', 'application/x-protobuf')
-    .send(Buffer.alloc(1))
-    .expect(415);
+  const mime = 'application/x-protobuf';
+  await app.post('/v1/traces').set('Content-Type', mime).send(Buffer.alloc(1)).expect(415);
 
   async function ingest(trace: string, evaluation: string, tool: string, redact: string) {
     const traceId = trace.repeat(32);
@@ -269,29 +236,15 @@ it('shares one endpoint during startup, keeping each evaluation policy until it 
       key,
       value: { stringValue },
     }));
-    const span = {
-      traceId,
-      spanId: '0123456789abcdef',
-      name: 'request',
-      startTimeUnixNano: '1700000000000000000',
-      attributes,
-    };
-    await app
-      .post('/v1/traces')
-      .send({ resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] })
-      .expect(200);
-    expect(await store.getTrace(traceId)).toMatchObject({
-      evaluationId: evaluation,
-      metadata: { commandToolNames: [tool], otlpHttpRedactAttributes: [redact] },
-    });
+    const spanId = '0123456789abcdef';
+    const startTimeUnixNano = '1700000000000000000';
+    const span = { traceId, spanId, name: 'request', startTimeUnixNano, attributes };
+    const resourceSpans = [{ scopeSpans: [{ spans: [span] }] }];
+    await app.post('/v1/traces').send({ resourceSpans }).expect(200);
+    const metadata = { commandToolNames: [tool], otlpHttpRedactAttributes: [redact] };
+    expect(await store.getTrace(traceId)).toMatchObject({ evaluationId: evaluation, metadata });
     expect(await store.getSpans(traceId, { sanitizeAttributes: false })).toMatchObject([
-      {
-        attributes: {
-          customer: 'alice',
-          location: 'here',
-          [redact]: '[REDACTED]',
-        },
-      },
+      { attributes: { customer: 'alice', location: 'here', [redact]: '[REDACTED]' } },
     ]);
   }
   await ingest('a', id, 'shell', 'customer');
@@ -308,10 +261,9 @@ it('shares one endpoint during startup, keeping each evaluation policy until it 
 it.each(['succeeds', 'fails'])(
   'waits for in-flight shutdown and resumes with the correct endpoint if shutdown %s',
   async (outcome) => {
-    const listen = vi
-      .spyOn(OTLPReceiver.prototype, 'listen')
-      .mockImplementation(async (port = 4318) => port);
-    const gate = createDeferred<void>();
+    const listen = vi.spyOn(OTLPReceiver.prototype, 'listen');
+    listen.mockImplementation(async (port = 4318) => port);
+    const gate = Promise.withResolvers<void>();
     const close = vi.spyOn(OTLPReceiver.prototype, 'stop').mockReturnValueOnce(gate.promise);
     await start(first);
     const stopping = stop(true);
@@ -331,11 +283,8 @@ it.each(['succeeds', 'fails'])(
     await stopping;
     expect(await restarting).toBe(true);
     if (outcome === 'succeeds') {
-      expect(cliState.activeOtlpReceiver).toEqual({
-        host: '127.0.0.2',
-        port: 4322,
-        acceptFormats: ['protobuf'],
-      });
+      const expected = { host: '127.0.0.2', port: 4322, acceptFormats: ['protobuf'] };
+      expect(cliState.activeOtlpReceiver).toEqual(expected);
       expect(listen).toHaveBeenCalledTimes(2);
     } else {
       expect(cliState.activeOtlpReceiver?.port).toBe(4321);

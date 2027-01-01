@@ -1,15 +1,7 @@
 import { SPAN_ROLE_ATTRIBUTE } from './spanRoles';
-import {
-  COMMAND_ATTRIBUTE_KEYS,
-  getFirstStringAttribute,
-  getToolNameFromAttributes,
-  SEARCH_ATTRIBUTE_KEYS,
-} from './toolAttributes';
+import * as tracing from './toolAttributes';
 
-interface SpanRelevanceInput {
-  attributes?: Record<string, unknown>;
-  statusCode?: number;
-}
+type SpanRelevanceInput = { attributes?: Record<string, unknown>; statusCode?: number };
 
 /** Identifies spans that describe model, tool, command, search, guardrail, or error activity. */
 export function isRelevantSpan(span: SpanRelevanceInput): boolean {
@@ -19,9 +11,9 @@ export function isRelevantSpan(span: SpanRelevanceInput): boolean {
 
   if (
     span.statusCode === 2 ||
-    getToolNameFromAttributes(span.attributes) ||
-    getFirstStringAttribute(span.attributes, COMMAND_ATTRIBUTE_KEYS) ||
-    getFirstStringAttribute(span.attributes, SEARCH_ATTRIBUTE_KEYS)
+    tracing.getToolNameFromAttributes(span.attributes) ||
+    tracing.getFirstStringAttribute(span.attributes, tracing.COMMAND_ATTRIBUTE_KEYS) ||
+    tracing.getFirstStringAttribute(span.attributes, tracing.SEARCH_ATTRIBUTE_KEYS)
   ) {
     return true;
   }

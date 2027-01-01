@@ -6,9 +6,7 @@ import { PythonWorkerPool } from '../../src/python/workerPool';
 vi.mock('../../src/python/pythonUtils', () => ({ validatePythonPath: vi.fn() }));
 vi.mock('../../src/python/worker', () => ({ PythonWorker: vi.fn() }));
 
-afterEach(() => {
-  vi.resetAllMocks();
-});
+afterEach(() => vi.resetAllMocks());
 
 describe('Python worker pool count validation', () => {
   it.each([Number.NaN, Number.POSITIVE_INFINITY, 1.5, 2 ** 53, 'two', '2'])(
@@ -18,9 +16,8 @@ describe('Python worker pool count validation', () => {
       vi.mocked(validatePythonPath).mockRejectedValue(new Error('unexpected interpreter lookup'));
       const pool = new PythonWorkerPool('provider.py', 'call_api', count as number);
 
-      await expect(pool.initialize()).rejects.toThrow(
-        'Worker count must be a positive safe integer',
-      );
+      const pending = pool.initialize();
+      await expect(pending).rejects.toThrow('Worker count must be a positive safe integer');
       expect(validatePythonPath).not.toHaveBeenCalled();
       expect(PythonWorker).not.toHaveBeenCalled();
       expect(pool.getWorkerCount()).toBe(0);

@@ -29,9 +29,8 @@ it.each([
   // 2^32 must not wrap to a zero-byte field or message.
   const malformed = Uint8Array.from([...prefix, 0x80, 0x80, 0x80, 0x80, 0x10]);
   await expect(decodeExportTraceServiceRequest(malformed)).rejects.toThrow(/invalid protobuf/i);
-  await expect(decodeExportTraceServiceRequest(Buffer.from(malformed))).rejects.toThrow(
-    /invalid protobuf/i,
-  );
+  const pending = decodeExportTraceServiceRequest(Buffer.from(malformed));
+  await expect(pending).rejects.toThrow(/invalid protobuf/i);
 });
 
 it('shares first schema loads and retries after a missing type is repaired', async () => {
@@ -46,14 +45,11 @@ it('shares first schema loads and retries after a missing type is repaired', asy
   const load = vi.spyOn(protobuf.Root.prototype, 'load');
   try {
     await mkdir(serviceDir, { recursive: true });
-    await writeFile(
-      path.join(serviceDir, 'trace_service.proto'),
-      'syntax="proto3"; message Other {}',
-    );
+    const contents = 'syntax="proto3"; message Other {}';
+    await writeFile(path.join(serviceDir, 'trace_service.proto'), contents);
+    const expected = 'no such type';
     await Promise.all([
-      expect(codec.decodeExportTraceServiceRequest(Buffer.alloc(0))).rejects.toThrow(
-        'no such type',
-      ),
+      expect(codec.decodeExportTraceServiceRequest(Buffer.alloc(0))).rejects.toThrow(expected),
       expect(codec.encodeExportTraceServiceRequest({})).rejects.toThrow('no such type'),
     ]);
     expect(load).toHaveBeenCalledTimes(1);
@@ -68,8 +64,7 @@ it('shares first schema loads and retries after a missing type is repaired', asy
     await codec.decodeExportTraceServiceRequest(encoded);
     expect(load).toHaveBeenCalledTimes(2);
   } finally {
-    vi.restoreAllMocks();
-    vi.resetModules();
+    vi.restoreAllMocks().resetModules();
     await rm(dir, { recursive: true, force: true });
   }
 });

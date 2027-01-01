@@ -4,11 +4,7 @@ import type { ChatPromptClient, LangfuseClient, TextPromptClient } from '@langfu
 
 import type { VarValue } from '../types';
 
-type LangfuseParams = {
-  publicKey?: string;
-  secretKey?: string;
-  baseUrl?: string;
-};
+type LangfuseParams = { publicKey?: string; secretKey?: string; baseUrl?: string };
 
 type LangfuseClientState = {
   params: LangfuseParams;
@@ -32,12 +28,11 @@ function getLangfuseParams(): LangfuseParams {
   };
 }
 
-async function createLangfuseClient(params: LangfuseParams): Promise<LangfuseClient> {
-  return loadLangfuseClient(async () => {
+const createLangfuseClient = async (params: LangfuseParams): Promise<LangfuseClient> =>
+  loadLangfuseClient(async () => {
     const { LangfuseClient } = await import('@langfuse/client');
     return new LangfuseClient(params);
   });
-}
 
 function getLangfuseState(): LangfuseClientState {
   const params = getLangfuseParams();
@@ -50,11 +45,8 @@ function getLangfuseState(): LangfuseClientState {
     return langfuseState;
   }
 
-  const state: LangfuseClientState = {
-    params,
-    client: createLangfuseClient(params),
-    inFlightPrompts: new Map(),
-  };
+  const client = createLangfuseClient(params);
+  const state: LangfuseClientState = { params, client, inFlightPrompts: new Map() };
   // Don't keep a client that failed to load; the next fetch should try again.
   state.client.catch(() => {
     if (langfuseState === state) {
@@ -114,8 +106,5 @@ export async function getPrompt(
     stringVars[key] = typeof value === 'string' ? value : JSON.stringify(value);
   }
   const compiledPrompt = prompt.compile(stringVars);
-  if (typeof compiledPrompt !== 'string') {
-    return JSON.stringify(compiledPrompt);
-  }
-  return compiledPrompt;
+  return typeof compiledPrompt === 'string' ? compiledPrompt : JSON.stringify(compiledPrompt);
 }

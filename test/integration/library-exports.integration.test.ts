@@ -61,9 +61,8 @@ describeIfBuildExists('Library exports', () => {
 
   it('ships Node CLI entrypoints in an ES module package', () => {
     for (const entry of ['entrypoint.js', 'main.js']) {
-      expect(fs.readFileSync(path.join(distDir, entry), 'utf8')).toMatch(
-        /^#!\/usr\/bin\/env node\r?\n/,
-      );
+      const expected = /^#!\/usr\/bin\/env node\r?\n/;
+      expect(fs.readFileSync(path.join(distDir, entry), 'utf8')).toMatch(expected);
     }
     const pkg = JSON.parse(fs.readFileSync(path.join(distDir, 'package.json'), 'utf8'));
     expect(pkg.type).toBe('module');
@@ -103,14 +102,11 @@ describeIfBuildExists('Library exports', () => {
     expect(contracts.McpConfigInputSchema.safeParse({ server: {} }).success).toBe(false);
     expect(contracts.McpConfigSchema.parse({}).enabled).toBe(true);
     expect(contracts.HttpProviderConfigInputSchema.safeParse({ method: 'GET' }).success).toBe(true);
-    expect(contracts.HttpProviderConfigInputSchema.safeParse({ method: 'POST' }).success).toBe(
-      true,
-    );
-    expect(contracts.HttpAuthInputSchema.safeParse({ type: 'api_key', value: 'key' }).success).toBe(
-      false,
-    );
-    expect(contracts.McpAuthInputJsonSchema.$schema).toBe(
-      'http://json-schema.org/draft-07/schema#',
-    );
+    const method = 'POST';
+    expect(contracts.HttpProviderConfigInputSchema.safeParse({ method }).success).toBe(true);
+    const input = { type: 'api_key', value: 'key' };
+    expect(contracts.HttpAuthInputSchema.safeParse(input).success).toBe(false);
+    const expectedValue = 'http://json-schema.org/draft-07/schema#';
+    expect(contracts.McpAuthInputJsonSchema.$schema).toBe(expectedValue);
   });
 });

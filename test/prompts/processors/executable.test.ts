@@ -85,9 +85,8 @@ describe('Python prompts', () => {
     const python = await validatePythonPath(configured ?? 'python', Boolean(configured));
     const [prompt] = await load([{ id: 'legacy.py', label: 'Legacy', config }]);
     expect(prompt).toMatchObject({ label: 'Legacy', config });
-    const output = await cliState.withEnv({ PROMPTFOO_PYTHON: python }, () =>
-      prompt.function!(context),
-    );
+    const env = { PROMPTFOO_PYTHON: python };
+    const output = await cliState.withEnv(env, () => prompt.function!(context));
     const [header, body] = output.split('\n');
     expect(header).toBe('context');
     expect(JSON.parse(body)).toEqual(expectedContext);
@@ -97,12 +96,8 @@ describe('Python prompts', () => {
 describe('executable prompts', () => {
   async function runNode(source: string) {
     write('prompt file.cjs', source);
-    const [prompt] = await readPrompts([
-      {
-        id: 'exec:node "prompt file.cjs" "user argument"',
-        config: { ...config, basePath: directory },
-      },
-    ]);
+    const id = 'exec:node "prompt file.cjs" "user argument"';
+    const [prompt] = await readPrompts([{ id, config: { ...config, basePath: directory } }]);
     return prompt.function!(context);
   }
 
@@ -119,17 +114,14 @@ describe('executable prompts', () => {
   it.each([
     ['stderr alone', 'console.error("no prompt")', /no prompt/],
     ['nonzero exit with stdout', 'console.log("partial"); process.exitCode=2', /command failed/i],
-  ])('rejects %s', async (_case, source, message) => {
-    await expect(runNode(source)).rejects.toThrow(message);
-  });
+  ])('rejects %s', (_case, source, message) => expect(runNode(source)).rejects.toThrow(message));
 
   it('passes scoped env-file values to overlapping executable prompts', async () => {
     const key = 'PROMPTFOO_EXEC_TEST';
     vi.stubEnv(key, 'host');
     write('env.cjs', 'console.log(process.env.PROMPTFOO_EXEC_TEST)');
-    const [prompt] = await readPrompts([
-      { id: 'exec:node env.cjs', config: { basePath: directory } },
-    ]);
+    const id = 'exec:node env.cjs';
+    const [prompt] = await readPrompts([{ id, config: { basePath: directory } }]);
     const values = await Promise.all(
       ['first', 'second'].map((value) =>
         cliState.withEnvFileOverrides({ [key]: value }, () => prompt.function!(context)),

@@ -29,10 +29,8 @@ describe('Python stderr stream', () => {
     expect(logger.info).toHaveBeenCalledExactlyOnceWith('INFO:root:error in café');
     expect(logger.debug).toHaveBeenCalledExactlyOnceWith('DEBUG:error budget');
     expect(logger.error).toHaveBeenCalledExactlyOnceWith('ERROR:one-line error');
-    expect(vi.mocked(logger.warn).mock.calls).toEqual([
-      ['WARNING:urllib3:pool full'],
-      ['  progress'],
-    ]);
+    const actual = vi.mocked(logger.warn).mock.calls;
+    expect(actual).toEqual([['WARNING:urllib3:pool full'], ['  progress']]);
   });
 
   it('preserves traceback severity across split CRLF, chained errors and an indented log-like source line', () => {
@@ -131,10 +129,8 @@ def call_api():
     const outputs = await Promise.all(
       ['one', 'two'].map((value) =>
         cliState.withEnvFileOverrides({ [key]: value }, async () => {
-          const worker = await start(
-            'import os\ndef call_api():\n    return os.environ["PROMPTFOO_TEST_SOURCE"]',
-          );
-          return worker.call('call_api', []);
+          const body = 'import os\ndef call_api():\n    return os.environ["PROMPTFOO_TEST_SOURCE"]';
+          return (await start(body)).call('call_api', []);
         }),
       ),
     );
@@ -142,11 +138,10 @@ def call_api():
     expect(process.env[key]).toBe('host');
   });
 
-  it('fails startup promptly for an unimportable script', async () => {
-    await expect(start('raise RuntimeError("invalid module")')).rejects.toThrow(
+  it('fails startup promptly for an unimportable script', () =>
+    expect(start('raise RuntimeError("invalid module")')).rejects.toThrow(
       /before becoming ready.*exit code 1/,
-    );
-  });
+    ));
 
   it('settles an interrupted dispatch and rejects later calls after shutdown', async () => {
     const worker = await start('def call_api():\n    return 1');

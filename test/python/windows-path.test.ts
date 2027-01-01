@@ -12,9 +12,8 @@ it(
     // Windows supplies the drive colon. Exercise the same delimiter conflict on POSIX (#6262).
     const prefix = process.platform === 'win32' ? 'provider files-' : 'provider: files-';
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
-    const provider = new PythonProvider('provider.py', {
-      config: { basePath: directory, workers: 1 },
-    });
+    const config = { basePath: directory, workers: 1 };
+    const provider = new PythonProvider('provider.py', { config });
     const tempRoot = vi.spyOn(os, 'tmpdir').mockReturnValue(directory);
     try {
       await fs.writeFile(

@@ -5,16 +5,14 @@ import { describe, expect, it } from 'vitest';
 import { parseImportFile } from '../../src/importers/parse';
 import { ResultFailureReason } from '../../src/types/index';
 
-function row(error: unknown, pass = true) {
-  return {
-    run_id: 'evalrun_null_error',
-    data_source_idx: 0,
-    item: { input: 'Answer the question' },
-    sample: { outputs: [{ role: 'assistant', content: 'answer' }], error },
-    grades: { quality: pass ? 1 : 0 },
-    passes: { quality: pass },
-  };
-}
+const row = (error: unknown, pass = true) => ({
+  run_id: 'evalrun_null_error',
+  data_source_idx: 0,
+  item: { input: 'Answer the question' },
+  sample: { outputs: [{ role: 'assistant', content: 'answer' }], error },
+  grades: { quality: pass ? 1 : 0 },
+  passes: { quality: pass },
+});
 
 function importExport(content: string) {
   const imported = parseImportFile(content);
@@ -29,16 +27,13 @@ describe('OpenAI Evals nullable sample errors', () => {
     ['openai-evals-items.jsonl', 1, 1, 0],
     ['openai-evals-multi-run-items.jsonl', 1, 0, 1],
   ] as const)('preserves existing fixture outcomes: %s', (file, passed, failed, errors) => {
-    const evaluation = importExport(
-      fs.readFileSync(path.join(__dirname, '../__fixtures__', file), 'utf8'),
-    );
-    const metrics = evaluation.results.prompts.map((prompt) => prompt.metrics);
+    const contents = fs.readFileSync(path.join(__dirname, '../__fixtures__', file), 'utf8');
+    const metrics = importExport(contents).results.prompts.map((prompt) => prompt.metrics);
 
     expect(metrics.reduce((total, metric) => total + (metric?.testPassCount ?? 0), 0)).toBe(passed);
     expect(metrics.reduce((total, metric) => total + (metric?.testFailCount ?? 0), 0)).toBe(failed);
-    expect(metrics.reduce((total, metric) => total + (metric?.testErrorCount ?? 0), 0)).toBe(
-      errors,
-    );
+    const actual = metrics.reduce((total, metric) => total + (metric?.testErrorCount ?? 0), 0);
+    expect(actual).toBe(errors);
   });
 
   it.each([true, false])('retains grader verdicts when sample.error is null (pass=%s)', (pass) => {
@@ -76,8 +71,7 @@ describe('OpenAI Evals nullable sample errors', () => {
     [{ message: 'upstream failed', code: 'failed' }, 'upstream failed'],
     [{ code: 'unknown_error' }, '{"code":"unknown_error"}'],
   ])('preserves real sample errors: %j', (error, expected) => {
-    const evaluation = importExport(JSON.stringify(row(error)));
-    const result = evaluation.results.results[0];
+    const result = importExport(JSON.stringify(row(error))).results.results[0];
 
     expect(result.success).toBe(false);
     expect(result.failureReason).toBe(ResultFailureReason.ERROR);

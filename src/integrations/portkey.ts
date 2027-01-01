@@ -1,6 +1,6 @@
 import { getEnvString } from '../envars';
 import { fetchWithProxy } from '../util/fetch/index';
-import invariant from '../util/invariant';
+import invariant, { ensure } from '../util/invariant';
 
 interface PortkeyResponse {
   success: boolean;
@@ -12,10 +12,7 @@ interface PortkeyResponse {
     temperature: number;
     presence_penalty: number;
     frequency_penalty: number;
-    messages: Array<{
-      role: string;
-      content: string;
-    }>;
+    messages: Array<{ role: string; content: string }>;
   };
 }
 
@@ -29,21 +26,14 @@ export async function getPrompt(
   const url = `https://api.portkey.ai/v1/prompts/${id}/render`;
   const response = await fetchWithProxy(url, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-portkey-api-key': apiKey,
-    },
+    headers: { 'Content-Type': 'application/json', 'x-portkey-api-key': apiKey },
     body: JSON.stringify({ variables }),
   });
 
-  if (!response.ok) {
-    throw new Error(`HTTP error! status: ${response.status}`);
-  }
+  ensure(response.ok, () => `HTTP error! status: ${response.status}`);
 
   const result = (await response.json()) as PortkeyResponse;
-  if (!result.success) {
-    throw new Error(`Portkey error! ${JSON.stringify(result)}`);
-  }
+  ensure(result.success, () => `Portkey error! ${JSON.stringify(result)}`);
 
   return result.data;
 }

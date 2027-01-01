@@ -107,9 +107,8 @@ function parsePersonaItem(item: unknown): string | null {
   return null;
 }
 
-function extractFromList(items: unknown[]): string[] {
-  return items.map(parsePersonaItem).filter((p): p is string => p !== null);
-}
+const extractFromList = (items: unknown[]): string[] =>
+  items.map(parsePersonaItem).filter((p): p is string => p !== null);
 
 function extractFromRecord(obj: Record<string, unknown>): string[] {
   const candidates = [
@@ -198,12 +197,10 @@ async function generateTestCases(
     `Generating user personas from ${prompts.length} prompt${prompts.length > 1 ? 's' : ''}...`,
   );
 
-  let providerModel: ApiProvider;
-  if (typeof provider === 'undefined') {
-    providerModel = (await getDefaultProviders()).synthesizeProvider;
-  } else {
-    providerModel = await loadApiProvider(provider, { basePath: cliState.basePath });
-  }
+  const providerModel: ApiProvider =
+    typeof provider === 'undefined'
+      ? (await getDefaultProviders()).synthesizeProvider
+      : await loadApiProvider(provider, { basePath: cliState.basePath });
 
   const personasPrompt = generatePersonasPrompt(prompts, numPersonas);
   logger.debug(`Generated personas prompt:\n${personasPrompt}`);
@@ -220,9 +217,7 @@ async function generateTestCases(
     `Generated ${personas.length} persona${personas.length === 1 ? '' : 's'}:\n${personas.map((p) => `  - ${p}`).join('\n')}`,
   );
 
-  if (progressBar) {
-    progressBar.increment();
-  }
+  progressBar?.increment();
 
   // Extract variable names from the nunjucks template in the prompts
   const variables = extractVariablesFromTemplates(prompts);
@@ -262,10 +257,8 @@ async function generateTestCases(
     const personaResponse = await providerModel.callApi(personaPrompt);
     logger.debug(`Received persona response:\n${personaResponse.output}`);
 
-    invariant(
-      personaResponse.output !== undefined && personaResponse.output !== null,
-      'Expected the test case response to contain a "vars" array of objects.',
-    );
+    const message = 'Expected the test case response to contain a "vars" array of objects.';
+    invariant(personaResponse.output !== undefined && personaResponse.output !== null, message);
     const personaOutput =
       typeof personaResponse.output === 'string'
         ? personaResponse.output
@@ -282,9 +275,7 @@ async function generateTestCases(
     invariant(wrapper, 'Expected the test case response to contain a "vars" array of objects.');
     const vars = wrapper.vars;
     logger.debug(`Received ${vars.length} test cases`);
-    if (progressBar) {
-      progressBar.increment(vars.length);
-    }
+    progressBar?.increment(vars.length);
     return vars;
   };
 
@@ -303,11 +294,8 @@ async function generateTestCases(
 }
 
 export function prepareTestCaseGeneration(prompt: string) {
-  const testSuite: TestSuite = {
-    prompts: [{ label: 'test-case-generation', raw: prompt }],
-    providers: [],
-    tests: [],
-  };
+  const label = 'test-case-generation';
+  const testSuite: TestSuite = { prompts: [{ label, raw: prompt }], providers: [], tests: [] };
   return { testSuite, variables: extractVariablesFromTemplates([prompt]) };
 }
 

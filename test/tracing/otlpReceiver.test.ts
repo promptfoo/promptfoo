@@ -1,15 +1,13 @@
 import request from 'supertest';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getDb } from '../../src/database';
-import { spansTable, tracesTable } from '../../src/database/tables';
 import logger from '../../src/logger';
-import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { OTLPReceiver, startOTLPReceiver, stopOTLPReceiver } from '../../src/tracing/otlpReceiver';
 import { getTraceStore } from '../../src/tracing/store';
-import { createDeferred } from '../util/utils';
+import { expectNoCalls } from '../util/matchers';
 import { encodeOTLPRequest } from './otlpRequestFixture';
 import { holdPort, reservePort } from './receiverPort';
+import { clearTraces, createTraceEvaluation } from './traceDatabase';
 
 const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
 const parent = '00f067aa0ba902b7';
@@ -21,16 +19,14 @@ const base64 = (hex: string) => Buffer.from(hex, 'hex').toString('base64');
 const attr = (key: string, stringValue: string) => ({ key, value: { stringValue } });
 const span = { traceId, spanId: parent, name: 'request', startTimeUnixNano: nanos };
 
-function traces(spans: object[]) {
-  return {
-    resourceSpans: [
-      {
-        resource: { attributes: [attr('service.name', 'cart'), attr('service.version', '2')] },
-        scopeSpans: [{ scope: { name: 'tracer', version: '1' }, spans }],
-      },
-    ],
-  };
-}
+const traces = (spans: object[]) => ({
+  resourceSpans: [
+    {
+      resource: { attributes: [attr('service.name', 'cart'), attr('service.version', '2')] },
+      scopeSpans: [{ scope: { name: 'tracer', version: '1' }, spans }],
+    },
+  ],
+});
 
 let receiver: OTLPReceiver;
 let evaluationId: string;
@@ -44,13 +40,10 @@ const postTraces = (data: string | object, type = json) =>
   request(receiver.getApp()).post('/v1/traces').set('Content-Type', type).send(data);
 
 beforeAll(async () => {
-  await runDbMigrations();
-  evaluationId = (await Eval.create({}, [])).id;
+  evaluationId = await createTraceEvaluation();
 });
 beforeEach(async () => {
-  const db = await getDb();
-  await db.delete(spansTable).run();
-  await db.delete(tracesTable).run();
+  await clearTraces();
   receiver = new OTLPReceiver();
 });
 afterEach(() => vi.restoreAllMocks());
@@ -58,11 +51,9 @@ afterEach(() => vi.restoreAllMocks());
 it('reports health and available ingestion formats', async () => {
   const app = request(receiver.getApp());
   await app.get('/health').expect(200, { status: 'ok' });
-  await app.get('/v1/traces').expect(200, {
-    service: 'promptfoo-otlp-receiver',
-    version: '1.0.0',
-    supported_formats: ['json', 'protobuf'],
-  });
+  const service = 'promptfoo-otlp-receiver';
+  const supported_formats = ['json', 'protobuf'];
+  await app.get('/v1/traces').expect(200, { service, version: '1.0.0', supported_formats });
 });
 
 // Captured from @opentelemetry/otlp-transformer 0.300.0 ProtobufTraceSerializer
@@ -81,18 +72,12 @@ it('persists the linked spans in an independent SDK protobuf export', async () =
   const trace = '00112233445566778899aabbccddeeff';
   await createTrace(trace);
   await postTraces(wire, protobuf).expect(200);
+  const spanId = '1122334455667788';
+  const spanInfo = { spanId: '8877665544332211', parentSpanId: '1122334455667788', name: 'lookup' };
   expect(await stored(trace)).toMatchObject([
+    { spanId, parentSpanId: undefined, name: 'order', startTime: 1000.0001, endTime: 4000.0004 },
     {
-      spanId: '1122334455667788',
-      parentSpanId: undefined,
-      name: 'order',
-      startTime: 1000.0001,
-      endTime: 4000.0004,
-    },
-    {
-      spanId: '8877665544332211',
-      parentSpanId: '1122334455667788',
-      name: 'lookup',
+      ...spanInfo,
       startTime: 2000.0002,
       endTime: 3000.0003,
       statusCode: 2,
@@ -114,80 +99,75 @@ it('persists the linked spans in an independent SDK protobuf export', async () =
 });
 
 describe('trace ingestion', () => {
-  it.each(['application/json; charset=utf-8', protobuf])(
-    'links and stores a batch sent as %s',
-    async (type) => {
-      const other = 'abcdef0123456789abcdef0123456789';
-      await createTrace(other);
-      const batch = traces([
-        {
-          ...span,
-          traceId: base64(traceId),
-          spanId: base64(parent),
-          attributes: link(),
-          status: { code: 0, message: 'pending' },
+  const types = ['application/json; charset=utf-8', protobuf];
+  it.each(types)('links and stores a batch sent as %s', async (type) => {
+    const other = 'abcdef0123456789abcdef0123456789';
+    await createTrace(other);
+    const arrayValue = { values: [{ stringValue: 'a' }, { bytesValue: 'AP8=' }, {}] };
+    const batch = traces([
+      {
+        ...span,
+        traceId: base64(traceId),
+        spanId: base64(parent),
+        attributes: link(),
+        status: { code: 0, message: 'pending' },
+      },
+      { ...span, traceId: base64(other), spanId: base64(parent), name: 'unrelated' },
+      {
+        traceId: base64(traceId),
+        spanId: base64(child),
+        parentSpanId: base64(parent),
+        name: 'lookup',
+        kind: 3,
+        startTimeUnixNano: '1700000001000000000',
+        endTimeUnixNano: '1700000002000000000',
+        attributes: [
+          attr('method', 'POST'),
+          { key: 'count', value: { intValue: '42' } },
+          { key: 'price', value: { doubleValue: 3.25 } },
+          { key: 'valid', value: { boolValue: false } },
+          { key: 'payload', value: { arrayValue } },
+          { key: 'map', value: { kvlistValue: { values: [attr('ref', 'sale')] } } },
+        ],
+        status: { code: 1, message: 'ok' },
+      },
+    ]);
+    const data = type === protobuf ? encodeOTLPRequest(batch) : batch;
+    await postTraces(data, type).expect(200, { partialSuccess: {} });
+    expect(await store.getTrace(traceId)).toMatchObject({ evaluationId, testCaseId: 'case' });
+    const spanInfo = { name: 'lookup', startTime: 1700000001000, endTime: 1700000002000 };
+    expect(await stored()).toMatchObject([
+      {
+        spanId: parent,
+        name: 'request',
+        parentSpanId: undefined,
+        statusCode: 0,
+        statusMessage: 'pending',
+      },
+      {
+        spanId: child,
+        parentSpanId: parent,
+        ...spanInfo,
+        statusCode: 1,
+        statusMessage: 'ok',
+        attributes: {
+          'service.name': 'cart',
+          'service.version': '2',
+          'otel.scope.name': 'tracer',
+          'otel.scope.version': '1',
+          'otel.span.kind': 'client',
+          'otel.span.kind_code': 3,
+          method: 'POST',
+          count: 42,
+          price: 3.25,
+          valid: false,
+          payload: ['a', 'AP8=', null],
+          map: { ref: 'sale' },
         },
-        { ...span, traceId: base64(other), spanId: base64(parent), name: 'unrelated' },
-        {
-          traceId: base64(traceId),
-          spanId: base64(child),
-          parentSpanId: base64(parent),
-          name: 'lookup',
-          kind: 3,
-          startTimeUnixNano: '1700000001000000000',
-          endTimeUnixNano: '1700000002000000000',
-          attributes: [
-            attr('method', 'POST'),
-            { key: 'count', value: { intValue: '42' } },
-            { key: 'price', value: { doubleValue: 3.25 } },
-            { key: 'valid', value: { boolValue: false } },
-            {
-              key: 'payload',
-              value: { arrayValue: { values: [{ stringValue: 'a' }, { bytesValue: 'AP8=' }, {}] } },
-            },
-            { key: 'map', value: { kvlistValue: { values: [attr('ref', 'sale')] } } },
-          ],
-          status: { code: 1, message: 'ok' },
-        },
-      ]);
-      const data = type === protobuf ? encodeOTLPRequest(batch) : batch;
-      await postTraces(data, type).expect(200, { partialSuccess: {} });
-      expect(await store.getTrace(traceId)).toMatchObject({ evaluationId, testCaseId: 'case' });
-      expect(await stored()).toMatchObject([
-        {
-          spanId: parent,
-          name: 'request',
-          parentSpanId: undefined,
-          statusCode: 0,
-          statusMessage: 'pending',
-        },
-        {
-          spanId: child,
-          parentSpanId: parent,
-          name: 'lookup',
-          startTime: 1700000001000,
-          endTime: 1700000002000,
-          statusCode: 1,
-          statusMessage: 'ok',
-          attributes: {
-            'service.name': 'cart',
-            'service.version': '2',
-            'otel.scope.name': 'tracer',
-            'otel.scope.version': '1',
-            'otel.span.kind': 'client',
-            'otel.span.kind_code': 3,
-            method: 'POST',
-            count: 42,
-            price: 3.25,
-            valid: false,
-            payload: ['a', 'AP8=', null],
-            map: { ref: 'sale' },
-          },
-        },
-      ]);
-      expect(await stored(other)).toMatchObject([{ spanId: parent, name: 'unrelated' }]);
-    },
-  );
+      },
+    ]);
+    expect(await stored(other)).toMatchObject([{ spanId: parent, name: 'unrelated' }]);
+  });
 
   it('drops unlinked spans and stores the same request after trace creation (#9132)', async () => {
     const create = vi.spyOn(store, 'createTrace');
@@ -215,8 +195,7 @@ describe('trace ingestion', () => {
     await postTraces('{ invalid json').expect(415, error);
     receiver = new OTLPReceiver({ acceptFormats: ['json'] });
     await postTraces(encodeOTLPRequest(batch), protobuf).expect(415, error);
-    expect(create).not.toHaveBeenCalled();
-    expect(write).not.toHaveBeenCalled();
+    expectNoCalls(create, write);
   });
 
   it('rejects malformed JSON and overflowing protobuf lengths without writing', async () => {
@@ -227,8 +206,7 @@ describe('trace ingestion', () => {
     const overflow = Buffer.from([0x0a, 0x80, 0x80, 0x80, 0x80, 0x10]);
     const response = await postTraces(overflow, protobuf).expect(400);
     expect(response.body.error).toMatch(/invalid protobuf/i);
-    expect(create).not.toHaveBeenCalled();
-    expect(write).not.toHaveBeenCalled();
+    expectNoCalls(create, write);
   });
 
   it('returns a generic error when storing spans fails', async () => {
@@ -244,21 +222,18 @@ describe('redaction before storage', () => {
     const debug = vi.spyOn(logger, 'debug');
     const name = 'fixture-echo';
     const attributes = [attr('private.body', 'fixture-body'), attr('private.name', name)];
-    const batch = traces([
-      { ...span, traceId: base64(traceId), spanId: base64(parent), name, attributes },
-    ]);
+    const spans = [{ ...span, traceId: base64(traceId), spanId: base64(parent), name, attributes }];
+    const batch = traces(spans);
     await postTraces(type === protobuf ? encodeOTLPRequest(batch) : batch, type).expect(200);
     expect(await stored()).toMatchObject([{ name: '[REDACTED]' }]);
     expect(JSON.stringify(debug.mock.calls)).not.toMatch(/fixture-(body|echo)/);
   });
 
   it('applies case-insensitive patterns recursively and scrubs echoed values', async () => {
-    receiver = new OTLPReceiver({
-      redactAttributes: ['password', 'authorization', 'tool.arguments', 'secret'],
-    });
-    const nested = {
-      kvlistValue: { values: [attr('user.password', 'nested-pw'), attr('safe', 'visible')] },
-    };
+    const redactAttributes = ['password', 'authorization', 'tool.arguments', 'secret'];
+    receiver = new OTLPReceiver({ redactAttributes });
+    const values = [attr('user.password', 'nested-pw'), attr('safe', 'visible')];
+    const nested = { kvlistValue: { values } };
     const attributes = [
       ...link(),
       attr('AUTHORIZATION', 'bearer value'),
@@ -270,9 +245,8 @@ describe('redaction before storage', () => {
       { key: 'secret.config', value: nested },
       { key: 'secret.list', value: { arrayValue: { values: [{ stringValue: 'visible' }] } } },
     ];
-    await postTraces(
-      traces([{ ...span, attributes, name: 'bearer value', status: { code: 2, message: 'pw' } }]),
-    ).expect(200);
+    const status = { code: 2, message: 'pw' };
+    await postTraces(traces([{ ...span, attributes, name: 'bearer value', status }])).expect(200);
     const redacted = '[REDACTED]';
     const safe = { 'user.password': redacted, safe: 'visible' };
     expect(await stored()).toMatchObject([
@@ -300,25 +274,20 @@ describe('redaction before storage', () => {
     await createTrace(traceId, { otlpHttpRedactAttributes: ['password'] });
     await createTrace(other);
     const attributes = [...link(), attr('AUTHORIZATION', 'visible'), attr('http.password', 'pw')];
-    await postTraces(
-      traces([
-        { ...span, attributes },
-        { ...span, traceId: other, attributes },
-      ]),
-    ).expect(200);
-    expect(await stored()).toMatchObject([
-      { attributes: { AUTHORIZATION: 'visible', 'http.password': '[REDACTED]' } },
+    const data = traces([
+      { ...span, attributes },
+      { ...span, traceId: other, attributes },
     ]);
-    expect(await stored(other)).toMatchObject([
-      { attributes: { AUTHORIZATION: 'visible', 'http.password': 'pw' } },
-    ]);
+    await postTraces(data).expect(200);
+    const expectedAttributes = { AUTHORIZATION: 'visible', 'http.password': '[REDACTED]' };
+    expect(await stored()).toMatchObject([{ attributes: expectedAttributes }]);
+    const expected = [{ attributes: { AUTHORIZATION: 'visible', 'http.password': 'pw' } }];
+    expect(await stored(other)).toMatchObject(expected);
   });
 
   it('restores startup defaults for new traces after deregistering an empty policy', async () => {
-    receiver = new OTLPReceiver({
-      redactAttributes: ['authorization'],
-      commandToolNames: ['bash', 'shell'],
-    });
+    const redactAttributes = ['authorization'];
+    receiver = new OTLPReceiver({ redactAttributes, commandToolNames: ['bash', 'shell'] });
     receiver.registerTracePolicy({ evaluationId });
     const attributes = [...link(), attr('AUTHORIZATION', 'value')];
     await postTraces(traces([{ ...span, attributes }])).expect(200);
@@ -328,10 +297,9 @@ describe('redaction before storage', () => {
     receiver.deregisterTracePolicy(evaluationId);
     const other = 'b'.repeat(32);
     await postTraces(traces([{ ...span, traceId: other, attributes }])).expect(200);
-    expect(await store.getTraceMetadata(other)).toEqual({
-      commandToolNames: ['bash', 'shell'],
-      otlpHttpRedactAttributes: ['authorization'],
-    });
+    const actual = await store.getTraceMetadata(other);
+    const commandToolNames = ['bash', 'shell'];
+    expect(actual).toEqual({ commandToolNames, otlpHttpRedactAttributes: ['authorization'] });
     expect(await stored(other)).toMatchObject([{ attributes: { AUTHORIZATION: '[REDACTED]' } }]);
   });
 
@@ -351,9 +319,8 @@ describe('redaction before storage', () => {
       attr('default', 'visible'),
     ];
     await postTraces(traces([{ ...span, attributes }])).expect(200);
-    expect(await stored()).toMatchObject([
-      { attributes: { private: '[REDACTED]', default: 'visible' } },
-    ]);
+    const actual = await stored();
+    expect(actual).toMatchObject([{ attributes: { private: '[REDACTED]', default: 'visible' } }]);
   });
 });
 
@@ -376,8 +343,7 @@ describe('singleton startup recovery', () => {
       expect(port).not.toBe(otherPort);
       expect(sharedPort).toBe(port);
       expect(await startOTLPReceiver(4320, host, ['protobuf'])).toBe(port);
-      const status = await endpoint(port).get('/debug/status').expect(200);
-      expect(status.body.port).toBe(port);
+      expect((await endpoint(port).get('/debug/status').expect(200)).body.port).toBe(port);
     } finally {
       await other.stop();
     }
@@ -399,8 +365,7 @@ describe('singleton startup recovery', () => {
     } finally {
       await blocked.release();
     }
-    const info = await app.get('/v1/traces').expect(200);
-    expect(info.body.supported_formats).toEqual(['json']);
+    expect((await app.get('/v1/traces').expect(200)).body.supported_formats).toEqual(['json']);
     await app.post('/v1/traces').send({ resourceSpans: [] }).expect(200);
     await app.post('/v1/traces').set('Content-Type', protobuf).send(Buffer.alloc(0)).expect(415);
   });
@@ -414,7 +379,7 @@ describe('singleton startup recovery', () => {
     const port = await reservePort();
     await startOTLPReceiver(port, host, ['json']);
     const next = await reservePort();
-    const gate = createDeferred<void>();
+    const gate = Promise.withResolvers<void>();
     const stop = OTLPReceiver.prototype.stop;
     vi.spyOn(OTLPReceiver.prototype, 'stop').mockImplementationOnce(async function (
       this: OTLPReceiver,
@@ -481,14 +446,9 @@ describe('singleton startup recovery', () => {
     const fallback = { commandToolNames: ['bash'], redactAttributes: ['authorization'] };
     const later = { commandToolNames: ['shell'], redactAttributes: ['cookie'] };
     const port = await reservePort();
-    await startOTLPReceiver(port, host, ['json'], {
-      ...fallback,
-      tracePolicy: {
-        evaluationId: first,
-        commandToolNames: ['terminal'],
-        redactAttributes: ['password'],
-      },
-    });
+    const commandToolNames = ['terminal'];
+    const tracePolicy = { evaluationId: first, commandToolNames, redactAttributes: ['password'] };
+    await startOTLPReceiver(port, host, ['json'], { ...fallback, tracePolicy });
     await startOTLPReceiver(port, host, ['json'], {
       ...later,
       tracePolicy: { evaluationId: second, ...later },
@@ -498,11 +458,8 @@ describe('singleton startup recovery', () => {
       { id: second, trace: '2'.repeat(32), tool: 'shell', key: 'cookie' },
       { id: unregistered, trace: '3'.repeat(32), tool: 'bash', key: 'authorization' },
     ];
-    const values = {
-      authorization: 'auth value',
-      cookie: 'cookie value',
-      password: 'password value',
-    };
+    const password = 'password value';
+    const values = { authorization: 'auth value', cookie: 'cookie value', password };
     const common = Object.entries(values).map(([key, value]) => attr(key, value));
     await endpoint(port)
       .post('/v1/traces')
@@ -517,14 +474,11 @@ describe('singleton startup recovery', () => {
       )
       .expect(200);
     for (const { id, trace, tool, key } of cases) {
-      expect(await store.getTrace(trace)).toMatchObject({
-        evaluationId: id,
-        testCaseId: 'case',
-        metadata: { commandToolNames: [tool], otlpHttpRedactAttributes: [key] },
-      });
-      expect(await stored(trace)).toMatchObject([
-        { attributes: { ...values, [key]: '[REDACTED]' } },
-      ]);
+      const result = await store.getTrace(trace);
+      const metadata = { commandToolNames: [tool], otlpHttpRedactAttributes: [key] };
+      expect(result).toMatchObject({ evaluationId: id, testCaseId: 'case', metadata });
+      const actual = await stored(trace);
+      expect(actual).toMatchObject([{ attributes: { ...values, [key]: '[REDACTED]' } }]);
     }
   });
 });
@@ -549,36 +503,34 @@ describe('log ingestion', () => {
     await createTrace();
     const other = 'b'.repeat(32);
     await createTrace(other);
-    await postLogs(
-      [
-        {
-          ...log,
-          severityNumber: 16,
-          severityText: 'WARN',
-          body: { stringValue: 'Tool execution complete' },
-          attributes: [
-            attr('event.name', 'claude_code.tool.execution'),
-            attr('claude_code.event.name', 'ignored'),
-            attr('tool_name', 'Bash'),
-            { key: 'duration_ms', value: { intValue: '342' } },
-          ],
-        },
-        {
-          traceId,
-          spanId: parent,
-          observedTimeUnixNano: '1700000000100000000',
-          severityNumber: 17,
-          severityText: 'ERROR',
-          body: { stringValue: 'request failed' },
-          attributes: [attr('claude_code.event.name', 'claude_code.llm_request')],
-        },
-      ],
-      [
-        attr('service.name', 'claude-agent-sdk'),
-        attr('promptfoo.trace_id', other),
-        attr('promptfoo.parent_span_id', child),
-      ],
-    ).expect(200);
+    const input = [
+      {
+        ...log,
+        severityNumber: 16,
+        severityText: 'WARN',
+        body: { stringValue: 'Tool execution complete' },
+        attributes: [
+          attr('event.name', 'claude_code.tool.execution'),
+          attr('claude_code.event.name', 'ignored'),
+          attr('tool_name', 'Bash'),
+          { key: 'duration_ms', value: { intValue: '342' } },
+        ],
+      },
+      {
+        traceId,
+        spanId: parent,
+        observedTimeUnixNano: '1700000000100000000',
+        severityNumber: 17,
+        severityText: 'ERROR',
+        body: { stringValue: 'request failed' },
+        attributes: [attr('claude_code.event.name', 'claude_code.llm_request')],
+      },
+    ];
+    await postLogs(input, [
+      attr('service.name', 'claude-agent-sdk'),
+      attr('promptfoo.trace_id', other),
+      attr('promptfoo.parent_span_id', child),
+    ]).expect(200);
     const spans = await stored();
     expect(spans).toMatchObject([
       {
@@ -640,10 +592,8 @@ describe('log ingestion', () => {
     expect(await stored()).toMatchObject([{ name: 'tool_result', parentSpanId: parent }]);
     const target = { name: 'tool_result', parentSpanId: child };
     expect(await stored(other)).toMatchObject([target, target, target]);
-    expect(await stored(roots)).toMatchObject([
-      { parentSpanId: undefined },
-      { parentSpanId: undefined },
-    ]);
+    const actual = await stored(roots);
+    expect(actual).toMatchObject([{ parentSpanId: undefined }, { parentSpanId: undefined }]);
   });
 
   it('accepts empty batches and writes only the valid event after malformed and internal logs', async () => {
@@ -682,9 +632,8 @@ describe('log ingestion', () => {
       { name: 'otel.log', attributes: { 'otel.log.body': limit } },
       { name: 'otel.log', attributes: { 'otel.log.body': 'z'.repeat(8177) + '... [truncated]' } },
     ]);
-    expect(await stored(hidden)).toMatchObject([
-      { name: '[REDACTED]', attributes: { 'otel.log.body': '[REDACTED]' } },
-    ]);
+    const attributes = { 'otel.log.body': '[REDACTED]' };
+    expect(await stored(hidden)).toMatchObject([{ name: '[REDACTED]', attributes }]);
   });
 
   it('rejects protobuf logs', async () => {

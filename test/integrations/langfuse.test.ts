@@ -2,14 +2,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { renderPrompt } from '../../src/evaluatorHelpers';
 import { getPrompt } from '../../src/integrations/langfuse';
-import { createDeferred } from '../util/utils';
 
 const fetch = vi.fn<typeof globalThis.fetch>();
 const host = 'https://configured.test';
 const render = (path: string) =>
   renderPrompt({ label: 'prompt', raw: 'langfuse://' + path }, { name: 'Ada' });
-function prompt(text: string, type: 'text' | 'chat' = 'text') {
-  return Response.json({
+const prompt = (text: string, type: 'text' | 'chat' = 'text') =>
+  Response.json({
     name: 'prompt',
     version: 7,
     type,
@@ -18,18 +17,12 @@ function prompt(text: string, type: 'text' | 'chat' = 'text') {
     config: {},
     prompt: type === 'text' ? text : [{ role: 'user', content: text }],
   });
-}
 beforeEach(() => {
-  vi.stubGlobal('fetch', fetch.mockReset());
-  vi.stubEnv('LANGFUSE_PUBLIC_KEY', 'pk');
-  vi.stubEnv('LANGFUSE_SECRET_KEY', 'sk');
-  vi.stubEnv('LANGFUSE_HOST', host);
+  vi.stubGlobal('fetch', fetch.mockReset()).stubEnv('LANGFUSE_PUBLIC_KEY', 'pk');
+  vi.stubEnv('LANGFUSE_SECRET_KEY', 'sk').stubEnv('LANGFUSE_HOST', host);
   vi.stubEnv('LANGFUSE_BASE_URL', undefined);
 });
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-});
+afterEach(() => vi.unstubAllGlobals().unstubAllEnvs());
 
 it('resolves concurrent names, versions and labels to separate templates', async () => {
   fetch.mockImplementation(async (url) => {
@@ -63,11 +56,10 @@ it('isolates a concurrent chat render from a failed text lookup of the same vers
   fetch
     .mockResolvedValueOnce(Response.json({ message: 'not found' }, { status: 404 }))
     .mockResolvedValueOnce(prompt('Hi {{name}}', 'chat'));
+  const payload = [{ role: 'user', content: 'Hi Ada' }];
   await Promise.all([
     expect(render('typed:7:text')).rejects.toThrow('not found'),
-    expect(render('typed:7:chat')).resolves.toBe(
-      JSON.stringify([{ role: 'user', content: 'Hi Ada' }]),
-    ),
+    expect(render('typed:7:chat')).resolves.toBe(JSON.stringify(payload)),
   ]);
 });
 
@@ -78,10 +70,8 @@ it('rejects an unrecognized prompt type before making a request', async () => {
 
 it('serializes compiled chat messages with the JSON values supplied by the caller', async () => {
   fetch.mockResolvedValueOnce(prompt('{{item}} {{count}} {{names}}', 'chat'));
-  const result = await renderPrompt(
-    { raw: 'langfuse://product:3:chat', label: 'product' },
-    { item: { ok: true }, count: 0, names: ['A', 'B'] },
-  );
+  const options = { raw: 'langfuse://product:3:chat', label: 'product' };
+  const result = await renderPrompt(options, { item: { ok: true }, count: 0, names: ['A', 'B'] });
   expect(JSON.parse(result)).toEqual([{ role: 'user', content: '{"ok":true} 0 ["A","B"]' }]);
   const url = new URL(String(fetch.mock.calls[0][0]));
   expect(url.pathname).toBe('/api/public/v2/prompts/product');
@@ -109,48 +99,36 @@ it('re-fetches an expired prompt using the same credentials', async () => {
     vi.useRealTimers();
   }
 });
+const bothHosts = {
+  LANGFUSE_HOST: 'https://suite.test',
+  LANGFUSE_BASE_URL: 'https://ignored.test',
+};
+const baseOnly = { LANGFUSE_HOST: '', LANGFUSE_BASE_URL: 'https://base.test' };
+const emptyHosts = { LANGFUSE_HOST: '', LANGFUSE_BASE_URL: '' };
 it.each([
-  [
-    'default host',
-    { LANGFUSE_HOST: '', LANGFUSE_BASE_URL: '' },
-    'https://cloud.langfuse.com',
-    'pk:sk',
-  ],
+  ['default host', emptyHosts, 'https://cloud.langfuse.com', 'pk:sk'],
   ['public key', { LANGFUSE_PUBLIC_KEY: 'other' }, host, 'other:sk'],
   ['secret key', { LANGFUSE_SECRET_KEY: 'new' }, host, 'pk:new'],
-  [
-    'host',
-    { LANGFUSE_HOST: 'https://suite.test', LANGFUSE_BASE_URL: 'https://ignored.test' },
-    'https://suite.test',
-    'pk:sk',
-  ],
-  [
-    'base URL',
-    { LANGFUSE_HOST: '', LANGFUSE_BASE_URL: 'https://base.test' },
-    'https://base.test',
-    'pk:sk',
-  ],
-] as const)(
-  'isolates overlapping suites that override the %s',
-  async (name, env, destination, basic) => {
-    const gate = createDeferred<void>();
-    fetch.mockImplementation(async (url, opts) => {
-      await gate.promise;
-      const authorization = new Headers(opts?.headers).get('Authorization');
-      return prompt(new URL(String(url)).origin + ' ' + authorization);
-    });
-    const load = () => render('rotate-' + name.replaceAll(' ', '-'));
-    vi.stubEnv('LANGFUSE_HOST', 'https://shell.test');
-    const results = cliState.withEnvFileOverrides({ LANGFUSE_HOST: host }, () =>
-      Promise.all([load(), cliState.withEnv(env, load)]),
-    );
-    // Keep the first response pending while the other suite initializes its SDK.
-    await vi.dynamicImportSettled();
-    gate.resolve();
-    const auth = (key: string) => ' Basic ' + Buffer.from(key).toString('base64');
-    expect(await results).toEqual([host + auth('pk:sk'), destination + auth(basic)]);
-  },
-);
+  ['host', bothHosts, 'https://suite.test', 'pk:sk'],
+  ['base URL', baseOnly, 'https://base.test', 'pk:sk'],
+])('isolates overlapping suites that override the %s', async (name, env, destination, basic) => {
+  const gate = Promise.withResolvers<void>();
+  fetch.mockImplementation(async (url, opts) => {
+    await gate.promise;
+    const authorization = new Headers(opts?.headers).get('Authorization');
+    return prompt(new URL(String(url)).origin + ' ' + authorization);
+  });
+  const load = () => render('rotate-' + name.replaceAll(' ', '-'));
+  vi.stubEnv('LANGFUSE_HOST', 'https://shell.test');
+  const results = cliState.withEnvFileOverrides({ LANGFUSE_HOST: host }, () =>
+    Promise.all([load(), cliState.withEnv(env, load)]),
+  );
+  // Keep the first response pending while the other suite initializes its SDK.
+  await vi.dynamicImportSettled();
+  gate.resolve();
+  const auth = (key: string) => ' Basic ' + Buffer.from(key).toString('base64');
+  expect(await results).toEqual([host + auth('pk:sk'), destination + auth(basic)]);
+});
 it.each([
   ['missing', '"missing":'],
   ['missing:7', '"missing" version 7:'],

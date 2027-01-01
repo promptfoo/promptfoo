@@ -4,16 +4,12 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isNumberRecord(value: unknown): value is Record<string, number> {
-  return (
-    isRecord(value) &&
-    Object.values(value).every((entry) => typeof entry === 'number' && Number.isFinite(entry))
-  );
-}
+const isNumberRecord = (value: unknown): value is Record<string, number> =>
+  isRecord(value) &&
+  Object.values(value).every((entry) => typeof entry === 'number' && Number.isFinite(entry));
 
-function isBooleanRecord(value: unknown): value is Record<string, boolean> {
-  return isRecord(value) && Object.values(value).every((entry) => typeof entry === 'boolean');
-}
+const isBooleanRecord = (value: unknown): value is Record<string, boolean> =>
+  isRecord(value) && Object.values(value).every((entry) => typeof entry === 'boolean');
 
 export function isOpenAIEvalsJsonlRow(value: unknown): value is OpenAIEvalsJsonlRow {
   return (

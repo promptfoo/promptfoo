@@ -24,21 +24,14 @@ function createOpenAIEvalsPrompt(runId: string, hasStringInput: boolean): Comple
     ? `OpenAI eval item input (${runId})`
     : `Imported OpenAI eval item (${runId})`;
 
-  return {
-    raw,
-    label,
-    provider: `${OPENAI_EVALS_PROVIDER_PREFIX}:${runId}`,
-  };
+  return { raw, label, provider: `${OPENAI_EVALS_PROVIDER_PREFIX}:${runId}` };
 }
 
 function createOpenAITestCase(row: OpenAIEvalsJsonlRow): AtomicTestCase {
   return {
     description: `Imported OpenAI eval item ${row.data_source_idx}`,
     vars: { item: row.item },
-    metadata: {
-      openaiRunId: row.run_id,
-      openaiDataSourceIdx: row.data_source_idx,
-    },
+    metadata: { openaiRunId: row.run_id, openaiDataSourceIdx: row.data_source_idx },
   };
 }
 
@@ -100,13 +93,7 @@ function getOpenAITokenUsage(sample: OpenAISample): TokenUsage | undefined {
     return undefined;
   }
 
-  return {
-    total,
-    prompt,
-    completion,
-    cached: cached ?? 0,
-    numRequests: 1,
-  };
+  return { total, prompt, completion, cached: cached ?? 0, numRequests: 1 };
 }
 
 function getOpenAIOutput(sample: OpenAISample): unknown {
@@ -118,11 +105,9 @@ function getOpenAIOutput(sample: OpenAISample): unknown {
     return undefined;
   }
 
-  if (sample.outputs.length === 1 && isRecord(sample.outputs[0])) {
-    return sample.outputs[0].content ?? sample.outputs[0];
-  }
-
-  return sample.outputs;
+  return sample.outputs.length === 1 && isRecord(sample.outputs[0])
+    ? (sample.outputs[0].content ?? sample.outputs[0])
+    : sample.outputs;
 }
 
 function createOpenAIResponse(sample: OpenAISample | undefined): ProviderResponse | undefined {
@@ -168,8 +153,7 @@ function createOpenAIComponentResult(
 
 function createOpenAIGradingResult(row: OpenAIEvalsJsonlRow): GradingResult {
   const passes = row.passes ?? {};
-  const graderNames = Object.keys(passes);
-  const componentResults = graderNames.map((graderName) =>
+  const componentResults = Object.keys(passes).map((graderName) =>
     createOpenAIComponentResult(
       graderName,
       row.grades[graderName],
@@ -196,10 +180,7 @@ function createOpenAIGradingResult(row: OpenAIEvalsJsonlRow): GradingResult {
           : `Imported OpenAI eval graders failed: ${failedNames.join(', ')}.`,
     namedScores: row.grades,
     componentResults,
-    metadata: {
-      openaiRunId: row.run_id,
-      openaiDataSourceIdx: row.data_source_idx,
-    },
+    metadata: { openaiRunId: row.run_id, openaiDataSourceIdx: row.data_source_idx },
   };
 }
 
@@ -216,20 +197,14 @@ function createOpenAIResult(
   const success = error === undefined && gradingResult.pass;
   const promptRaw =
     typeof row.item['input'] === 'string' ? row.item['input'] : JSON.stringify(row.item, null, 2)!;
-  const prompt = {
-    raw: promptRaw,
-    label: importedPrompt.label,
-  };
+  const prompt = { raw: promptRaw, label: importedPrompt.label };
 
   return {
     promptIdx,
     testIdx,
     testCase: createOpenAITestCase(row),
     promptId: hashPrompt(importedPrompt),
-    provider: {
-      id: importedPrompt.provider,
-      label: `OpenAI Evals run ${row.run_id}`,
-    },
+    provider: { id: importedPrompt.provider, label: `OpenAI Evals run ${row.run_id}` },
     prompt,
     vars,
     ...(error === undefined ? {} : { error }),
@@ -277,9 +252,7 @@ function getOpenAIItemAlignmentKey(row: OpenAIEvalsJsonlRow): string {
   return `${row.data_source_idx}:${itemHash}`;
 }
 
-function sanitizeOpenAIEvalsIdPart(value: string): string {
-  return value.replace(/[^A-Za-z0-9_-]/g, '_');
-}
+const sanitizeOpenAIEvalsIdPart = (value: string): string => value.replace(/[^A-Za-z0-9_-]/g, '_');
 
 function createOpenAIPromptMetrics(results: EvaluateResult[]): CompletedPrompt['metrics'] {
   const metrics: NonNullable<CompletedPrompt['metrics']> = {
@@ -372,28 +345,12 @@ export function convertOpenAIEvalsJsonl(rows: OpenAIEvalsJsonlRow[]): OpenAIEval
       : `${OPENAI_EVALS_PROVIDER_PREFIX}-runs-${sha256([...runIds].sort().join('\n')).slice(0, 24)}`;
   const runDescription = runIds.length === 1 ? `run ${runIds[0]}` : `runs ${runIds.join(', ')}`;
 
+  const description = `Imported from OpenAI Evals ${runDescription}`;
+  const openaiEvalsImport = { format: OPENAI_EVALS_IMPORT_FORMAT, rowCount: rows.length, runIds };
   return {
     evalId,
-    results: {
-      version: 3,
-      timestamp,
-      prompts: completedPrompts,
-      results,
-    },
-    config: {
-      description: `Imported from OpenAI Evals ${runDescription}`,
-      tests,
-      metadata: {
-        openaiEvalsImport: {
-          format: OPENAI_EVALS_IMPORT_FORMAT,
-          rowCount: rows.length,
-          runIds,
-        },
-      },
-    },
-    metadata: {
-      evaluationCreatedAt: timestamp,
-      openaiRunIds: runIds,
-    },
+    results: { version: 3, timestamp, prompts: completedPrompts, results },
+    config: { description, tests, metadata: { openaiEvalsImport } },
+    metadata: { evaluationCreatedAt: timestamp, openaiRunIds: runIds },
   };
 }

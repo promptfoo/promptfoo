@@ -15,7 +15,6 @@ it('grades with a function supplied in defaultTest.options.provider (#3784)', as
     { cache: false },
   );
 
-  expect(result.results[0].gradingResult?.componentResults).toMatchObject([
-    { pass: true, reason: 'custom grader' },
-  ]);
+  const expected = [{ pass: true, reason: 'custom grader' }];
+  expect(result.results[0].gradingResult?.componentResults).toMatchObject(expected);
 });

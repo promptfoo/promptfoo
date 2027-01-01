@@ -59,12 +59,9 @@ const cases = [
   },
 ];
 
-const callContext: CallApiContextParams = {
-  prompt: { raw: 'private request canary', label: 'fixture' },
-  vars: {},
-  testIdx: 7,
-  traceparent: '00-1234567890abcdef1234567890abcdef-1234567890abcdef-01',
-};
+const prompt = { raw: 'private request canary', label: 'fixture' };
+const traceparent = '00-1234567890abcdef1234567890abcdef-1234567890abcdef-01';
+const callContext: CallApiContextParams = { prompt, vars: {}, testIdx: 7, traceparent };
 afterEach(() => vi.restoreAllMocks());
 
 describe.each(cases)('$name', ({ create, model, system, completion, finishReason }) => {
@@ -98,11 +95,9 @@ describe.each(cases)('$name', ({ create, model, system, completion, finishReason
 
   const success = { output: 'private response canary', finishReason: 'stop' };
   it.each([false, true])('exports token counts for cached=%s', async (cached) => {
+    const tokenCounts = { prompt: 11, completion: 7, total: 18, cached: 4 };
     const tokenUsage = Object.freeze({
-      prompt: 11,
-      completion: 7,
-      total: 18,
-      cached: 4,
+      ...tokenCounts,
       completionDetails: Object.freeze({
         reasoning: 3,
         acceptedPrediction: 2,
@@ -131,9 +126,8 @@ describe.each(cases)('$name', ({ create, model, system, completion, finishReason
 
   it.each([{ cached: true }, { cached: true, tokenUsage: {} }, { cached: false, tokenUsage: {} }])(
     'omits unreported token counts for %j',
-    async (response) => {
-      expect((await checkSpan({ ...success, ...response })).code).toBe(SpanStatusCode.OK);
-    },
+    async (response) =>
+      expect((await checkSpan({ ...success, ...response })).code).toBe(SpanStatusCode.OK),
   );
 
   it('exports the provider error without inventing a cache hit or token counts', async () => {
