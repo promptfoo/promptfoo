@@ -5,7 +5,7 @@ prompts:
   - 'What is the capital of France? Answer in one short sentence.'
 
 providers:
-  - id: openai:live:gpt-live-1
+  - id: openai:live
     config:
       instructions: Keep answers short. Delegate questions needing research to the backend.
       audio:

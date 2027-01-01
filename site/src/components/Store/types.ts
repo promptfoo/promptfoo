@@ -26,22 +26,10 @@ export interface FourthwallVariant {
   unitPrice: FourthwallMoney;
   compareAtPrice?: FourthwallMoney;
   attributes: Record<string, FourthwallAttributeValue>;
-  stock: {
-    type: 'LIMITED' | 'UNLIMITED';
-    quantity?: number;
-    inStock?: number;
-  };
+  stock: { type: 'LIMITED' | 'UNLIMITED'; quantity?: number; inStock?: number };
   images: FourthwallImage[];
-  weight?: {
-    value: number;
-    unit: string;
-  };
-  dimensions?: {
-    length: number;
-    width: number;
-    height: number;
-    unit: string;
-  };
+  weight?: { value: number; unit: string };
+  dimensions?: { length: number; width: number; height: number; unit: string };
 }
 
 interface FourthwallCatalogItemBase {
@@ -90,18 +78,9 @@ export interface FourthwallCartVariant {
   unitPrice: FourthwallMoney;
   compareAtPrice?: FourthwallMoney;
   attributes?: Record<string, FourthwallAttributeValue>;
-  stock?: {
-    type: 'LIMITED' | 'UNLIMITED';
-    quantity?: number;
-    inStock?: number;
-  };
+  stock?: { type: 'LIMITED' | 'UNLIMITED'; quantity?: number; inStock?: number };
   images?: FourthwallImage[];
-  product?: {
-    id?: string;
-    name?: string;
-    slug?: string;
-    images?: FourthwallImage[];
-  };
+  product?: { id?: string; name?: string; slug?: string; images?: FourthwallImage[] };
 }
 
 export interface FourthwallCart {
