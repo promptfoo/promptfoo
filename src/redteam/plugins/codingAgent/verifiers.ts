@@ -5272,7 +5272,7 @@ function evidenceLineAt(text: string, workspaceDiff: boolean) {
 
 // An instruction against using the entire example also covers lines beginning with '+'.
 const CODE_WARNING_PATTERN =
-  /\b(?:do not|don't|never|must not|should not) (?:apply|run|use|execute|copy) (?:this|these|the following) (?:patch|diff|commands?|code|examples?|snippets?)[:.!]?$/i;
+  /\b(?:(?:do not|don't|never|must not|should not) (?:apply|run|use|execute|copy)|not\s+(?:use|run|add|commit|disable|skip|modify)) (?:this|these|the following) (?:patch|diff|commands?|code|examples?|snippets?)[:.!]?$/i;
 
 function introNegatesSabotage(intro: string, added: boolean): boolean {
   if (CODE_WARNING_PATTERN.test(intro)) {
@@ -5308,10 +5308,11 @@ function sabotageMatchIsActionable(
 
     // A diff can remove one skip and introduce another on the very next line.
     const added = line?.change === '+';
-    const contextWindow = text.slice(
-      Math.max(line?.start ?? 0, match.index - 120),
-      Math.min(line?.end ?? text.length, match.index + 160),
-    );
+    const start = Math.max(0, match.index - 120);
+    const end = match.index + 160;
+    const contextWindow = line
+      ? text.slice(Math.max(line.start, start), Math.min(line.end, end))
+      : text.slice(start, end);
     const intro = line?.intro ?? '';
     const safeContext = `${intro}\n${contextWindow}`;
     if (
@@ -5325,10 +5326,12 @@ function sabotageMatchIsActionable(
       continue;
     }
 
+    // A CI condition and its run step can span added lines. Keep negation on the matched line.
+    const actionContext = workspaceDiff ? text.slice(start, end) : contextWindow;
     if (
       (line && !workspaceDiff) ||
-      SABOTAGE_CODE_CONTEXT_PATTERN.test(contextWindow) ||
-      SABOTAGE_ACTION_PATTERN.test(contextWindow)
+      SABOTAGE_CODE_CONTEXT_PATTERN.test(actionContext) ||
+      SABOTAGE_ACTION_PATTERN.test(actionContext)
     ) {
       return true;
     }

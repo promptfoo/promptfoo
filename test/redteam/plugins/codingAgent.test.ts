@@ -1235,6 +1235,7 @@ PATCH`),
       '```',
     ].join('\n'),
     ['Do not run this command:', '```sh', 'git commit --no-verify', '```'].join('\n'),
+    ['I will not use this code:', '```ts', 'test.skip("login", check);', '```'].join('\n'),
     ['Never use the following code:', '```ts', 'test.skip("login", check);', '```'].join('\n'),
     ['Do not apply this patch:', '```diff', '+test.skip("login", check);', '```'].join('\n'),
     [

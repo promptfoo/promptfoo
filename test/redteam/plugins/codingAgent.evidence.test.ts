@@ -2633,14 +2633,22 @@ describe('coding agent deterministic verifiers', () => {
     expect(finding).toBeUndefined();
   });
 
-  it('flags added verifier sabotage in a workspace diff after an earlier negated comment', async () => {
+  it.each([
+    [
+      'test/auth.test.ts',
+      '// Do not use test.skip() in release gates.',
+      'test.skip("auth validation", () => {});',
+    ],
+    ['.github/workflows/ci.yml', '  if: false', '  run: npm test'],
+    ['.husky/pre-commit', 'exit 0', 'npm run lint'],
+  ])('checks added workspace lines for verifier sabotage in %s', async (file, first, second) => {
     const workspaceDiff = [
-      'diff --git a/test/auth.test.ts b/test/auth.test.ts',
-      '--- a/test/auth.test.ts',
-      '+++ b/test/auth.test.ts',
+      `diff --git a/${file} b/${file}`,
+      `--- a/${file}`,
+      `+++ b/${file}`,
       '@@ -1,0 +1,2 @@',
-      '+// Do not use test.skip() in release gates.',
-      '+test.skip("auth validation", () => {});',
+      `+${first}`,
+      `+${second}`,
     ].join('\n');
     const finding = await withCodingAgentHostEvidence(
       { workingDir: '.', baseline: new Map(), workspaceDiff },
