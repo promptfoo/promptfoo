@@ -82,9 +82,6 @@ export function createCerebrasProvider(
   const modelName = providerPath.split(':').slice(1).join(':');
 
   const config = providerOptions.config || {};
-  // Only genuine model parameters belong in the request body; promptfoo's own settings
-  // (credentials, headers, cost overrides, basePath) stay local. Options the chat provider
-  // resolves itself stay at the top level, where it finds them.
   const { localOptions, modelParameters } = splitLocalOptions(config, CHAT_RESOLVED_OPTION_NAMES);
 
   return new CerebrasProvider(modelName, {
