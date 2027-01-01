@@ -3,7 +3,11 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as videoUtils from '../../../src/providers/video/utils';
-import { createXAIVideoProvider, type XaiVideoOptions } from '../../../src/providers/xai/video';
+import {
+  calculateVideoCost,
+  createXAIVideoProvider,
+  type XaiVideoOptions,
+} from '../../../src/providers/xai/video';
 import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
 import { getMediaStorage, resetMediaStorage, retrieveMedia } from '../../../src/storage';
 import * as configDirectory from '../../../src/util/config/manage';
@@ -15,6 +19,7 @@ import type { ProviderResponse } from '../../../src/types/index';
 const http = mockHttp('XAI_');
 const legacy = 'grok-imagine-video';
 const v15 = 'grok-imagine-video-1.5';
+const lite = 'grok-imagine-video-1.5-lite';
 const preview = 'grok-imagine-video-1.5-preview';
 const dated = 'grok-imagine-video-1.5-2026-05-30';
 const prompt = 'A red ball bouncing';
@@ -158,6 +163,13 @@ describe('video jobs', () => {
   const images = { image: frame, reference_images: refs };
 
   it.each([
+    [legacy, {}, prompt, '720p', '21:9', 0.28],
+    [legacy, {}, prompt, '480p', '5:2', 0.2],
+    [v15, {}, prompt, '720p', '21:9', 0.56],
+    [v15, {}, prompt, '480p', '5:2', 0.32],
+    [lite, {}, prompt, '1080p', '21:9', 0.56],
+    [lite, {}, prompt, '720p', '5:2', 0.12],
+    [lite, { image: frame }, '  ', '480p', '16:9', 0.09],
     [legacy, { image: frame }, prompt, '720p', '4:3', 0.282],
     [legacy, { reference_images: refs }, prompt, '720p', '1:1', 0.284],
     [legacy, { image: frame }, prompt, '480p', '9:16', 0.202],
@@ -171,7 +183,7 @@ describe('video jobs', () => {
   ] as const)(
     'sends %s inputs %j with prompt "%s" at %s %s and bills for four seconds',
     async (model, inputs, text, resolution, aspect_ratio, cost) => {
-      const duration = model === v15 ? 15 : 10;
+      const duration = model === legacy ? 10 : 15;
       const config = { duration, resolution, aspect_ratio, ...inputs };
       const result = await provider(model, config).callApi(text);
       expect(result.video).toMatchObject({
@@ -179,6 +191,7 @@ describe('video jobs', () => {
         duration: 4,
         resolution,
         aspectRatio: aspect_ratio,
+        size: aspect_ratio,
       });
       expect(request().url).toBe(`${api}/videos/generations`);
       const submitted = text === prompt ? { prompt } : {};
@@ -190,6 +203,20 @@ describe('video jobs', () => {
       });
     },
   );
+
+  it('uses the Lite 720p rate by default and excludes cached generations', () => {
+    expect(calculateVideoCost(5, false, lite)).toBeCloseTo(0.15, 10);
+    expect(calculateVideoCost(5, true, lite)).toBe(0);
+  });
+
+  it('counts only reference images toward the 1.5 limit and charges for the starting image too', async () => {
+    const reference_images = Array.from({ length: 14 }, (_, i) => ({
+      url: `https://example.com/ref-${i}.jpg`,
+    }));
+    const result = await provider(v15, { image: frame, reference_images }).callApi(prompt);
+    expect(await request().json()).toMatchObject({ model: v15, image: frame, reference_images });
+    expect(result.cost).toBeCloseTo(4 * 0.14 + 15 * 0.01, 10);
+  });
 
   it('sends normalized speaker IDs with a starting image on the dated alias', async () => {
     serveVideo(15);
@@ -245,13 +272,13 @@ describe('validation before sending a job', () => {
     expect(result.error).toContain('must be an array');
   });
 
-  const tooManyImages = Array.from({ length: 8 }, () => frame);
+  const images = (length: number) => Array.from({ length }, () => frame);
   const imageVoice = { image: frame, reference_audios: [eve] };
   const mixed = { ...imageVoice, reference_images: refs };
   it.each([
     [legacy, { duration: 0 }, prompt, 'between 1 and 15'],
     [legacy, { duration: 16 }, prompt, 'between 1 and 15'],
-    [legacy, { aspect_ratio: '21:9' }, prompt, 'Invalid aspect ratio'],
+    [legacy, { aspect_ratio: '7:3' }, prompt, 'Invalid aspect ratio'],
     [legacy, { resolution: '1080p' }, prompt, 'Invalid resolution'],
     [
       legacy,
@@ -261,7 +288,7 @@ describe('validation before sending a job', () => {
     ],
     [legacy, { reference_audios: [eve] }, prompt, 'only supported by Grok Imagine Video 1.5'],
     [legacy, imageVoice, prompt, 'only supported by Grok Imagine Video 1.5'],
-    [legacy, { reference_images: tooManyImages }, prompt, 'between 1 and 7'],
+    [legacy, { reference_images: images(8) }, prompt, 'between 1 and 7'],
     [legacy, { reference_images: refs, duration: 11 }, prompt, 'between 1 and 10'],
     [legacy, { reference_images: refs }, '  ', 'non-empty prompt'],
     [v15, { video: source }, prompt, 'does not support video editing'],
@@ -271,7 +298,22 @@ describe('validation before sending a job', () => {
     [v15, { ...imageVoice, resolution: '1080p' }, prompt, 'capped at 720p'],
     [v15, { ...mixed, resolution: '1080p' }, '', 'capped at 720p'],
     [v15, { ...mixed, duration: 16 }, '', 'between 1 and 15'],
-    [v15, { ...mixed, reference_images: tooManyImages }, '', 'between 1 and 7'],
+    [v15, { ...mixed, reference_images: images(15) }, '', 'between 1 and 14'],
+    [lite, {}, '  ', 'non-empty prompt'],
+    [lite, { reference_images: refs }, prompt, 'Lite does not support reference_images'],
+    [
+      lite,
+      { reference_audios: [eve] },
+      prompt,
+      'Lite does not support reference_images or reference_audios',
+    ],
+    [
+      lite,
+      { image: frame, reference_images: refs },
+      prompt,
+      'Lite does not support reference_images',
+    ],
+    [lite, { video: source }, prompt, 'Lite does not support video editing'],
     [
       v15,
       { image: frame, reference_audios: [eve, leo, { voice_id: 'ara' }, { voice_id: 'rex' }] },
@@ -284,11 +326,13 @@ describe('validation before sending a job', () => {
     [v15, { image: frame, reference_audios: [{ voice_id: 42 }] }, prompt, 'non-empty voice_id'],
     [v15, { reference_audios: [{ voice_id: '  ' }] }, prompt, 'non-empty voice_id'],
   ] as const)('rejects %s config %j with prompt "%s"', async (model, config, text, message) => {
+    const cacheRead = vi.spyOn(videoUtils, 'checkVideoCache');
     const result = await provider(model, {
       cacheNamespace,
       ...(config as XaiVideoOptions),
     }).callApi(text);
     expect(result.error).toContain(message);
+    expect(cacheRead).not.toHaveBeenCalled();
     expect(http).not.toHaveBeenCalled();
   });
 });
@@ -375,7 +419,7 @@ async function seedMapping(name: string) {
 }
 
 describe('persistent video cache', () => {
-  it.each([legacy, v15])(
+  it.each([legacy, v15, lite])(
     'isolates %s by account and endpoint across key rotation',
     async (model) => {
       const a = { apiBaseUrl: 'https://one.example/v1', cacheNamespace, apiKey: 'original' };
