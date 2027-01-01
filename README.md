@@ -96,7 +96,7 @@ tests:
 
 ### Tool calling
 
-Validate one proposed call against the configured schema, even if the model includes an explanation. This example never schedules a meeting.
+Check for one proposed meeting call with a string time, even when the model includes an explanation. This example never schedules a meeting.
 
 ```yaml
 prompts:
@@ -117,10 +117,17 @@ providers:
 tests:
   - vars: { request: 'tomorrow at 3pm' }
     assert:
-      - type: is-valid-openai-tools-call
-        transform: |
+      - type: javascript
+        value: |
           const calls = output?.tool_calls ?? output;
-          return Array.isArray(calls) && calls.length === 1 ? calls : [];
+          if (!Array.isArray(calls) || calls.length !== 1) return false;
+          const fn = calls[0]?.function;
+          if (fn?.name !== 'schedule_meeting' || typeof fn.arguments !== 'string') return false;
+          try {
+            return typeof JSON.parse(fn.arguments)?.when === 'string';
+          } catch {
+            return false;
+          }
 ```
 
 ### RAG pipelines
