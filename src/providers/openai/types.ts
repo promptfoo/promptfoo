@@ -237,22 +237,13 @@ export type OpenAiCompletionOptions = OpenAiSharedOptions & {
  * Supported Sora video models
  */
 export type OpenAiVideoModel =
-  | 'sora-2'
-  | 'sora-2-2025-10-06'
-  | 'sora-2-2025-12-08'
-  | 'sora-2-pro'
-  | 'sora-2-pro-2025-10-06';
+  'sora-2' | 'sora-2-2025-10-06' | 'sora-2-2025-12-08' | 'sora-2-pro' | 'sora-2-pro-2025-10-06';
 
 /**
  * Supported video sizes (aspect ratios)
  */
 export type OpenAiVideoSize =
-  | '1280x720'
-  | '720x1280'
-  | '1792x1024'
-  | '1024x1792'
-  | '1920x1080'
-  | '1080x1920';
+  '1280x720' | '720x1280' | '1792x1024' | '1024x1792' | '1920x1080' | '1080x1920';
 
 /**
  * Sizes accepted when creating a new Sora video.
