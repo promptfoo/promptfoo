@@ -318,6 +318,8 @@ When available, outputs include:
 
 ### JSON Processing Example
 
+This example groups results by provider label, falling back to the provider ID. Give each configuration a distinct label to keep its results separate. The failure count includes errors.
+
 ```javascript
 const fs = require('fs');
 
