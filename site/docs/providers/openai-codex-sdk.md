@@ -20,7 +20,7 @@ For direct model API calls, use the [OpenAI provider](/docs/providers/openai).
 
 ### Install
 
-Use a [supported Node.js version](/docs/installation#nodejs-runtime-support). Promptfoo supports Codex SDK versions `>=0.156.1 <0.179.0`. For Promptfoo 0.127.0, use `>=0.156.1 <0.170.0`.
+Use a [supported Node.js version](/docs/installation#nodejs-runtime-support). Promptfoo supports Codex SDK versions `>=0.156.1 <0.180.0`. For Promptfoo 0.127.0, use `>=0.156.1 <0.170.0`.
 
 The GPT-6.2 examples need SDK 0.169.1 or later within the supported range. Its [bundled CLI catalog](https://github.com/openai/codex/blob/rust-v0.169.1/codex-rs/models-manager/models.json) includes Astra and Sol. Model access depends on your account.
 
@@ -97,6 +97,8 @@ These IDs select the same provider:
 A model in the ID takes precedence over the provider's `config.model`. To compare models, add one provider entry per model.
 
 Check [Codex model availability](https://learn.chatgpt.com/docs/models) for your account. For repeatable comparisons, specify a model and reasoning effort. If you omit the model, Codex's configured default can change between runs.
+
+Codex [removed GPT-5.6 Sol and Terra from the model picker](https://developers.openai.com/codex/models#gpt-56-sol-and-terra-retirement) for most users. Starting December 23, 2026, affected threads switch to GPT-6.2 Sol or GPT-6.1 Terra on the next message. Check the model before comparing a resumed thread with earlier results.
 
 Try `gpt-6.2-sol` for everyday coding, `gpt-6.2-astra` for demanding tasks, or `gpt-6-luna` for lower cost. If your Codex model picker lists `gpt-6.3-astra`, try it for complex coding and research.
 

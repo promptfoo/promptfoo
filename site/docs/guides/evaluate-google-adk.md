@@ -42,7 +42,7 @@ npx promptfoo@latest eval -c promptfooconfig.workflow.yaml --no-cache
 npx promptfoo@latest view
 ```
 
-The example defaults to `gemini-2.5-flash`. If you want to use another ADK-supported model, set `ADK_MODEL`. Provider-style model strings such as `openai/gpt-5.4-mini` require the optional LiteLLM adapter with its MCP dependencies:
+The example defaults to `gemini-3.5-flash-lite`. If you want to use another ADK-supported model, set `ADK_MODEL`. Provider-style model strings such as `openai/gpt-5.4-mini` require the optional LiteLLM adapter with its MCP dependencies:
 
 ```bash
 python -m pip install 'litellm[mcp]>=1.101,<2'

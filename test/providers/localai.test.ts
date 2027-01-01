@@ -33,13 +33,14 @@ describe.each([
     async (baseUrl) => {
       http.mockResolvedValueOnce(Response.json({ choices: [choice] }));
       const provider = await load(prefix, 0, '0.9', baseUrl);
-      expect((await provider.callApi('hi')).output).toBe('answer');
+      expect(await provider.callApi('hi')).toMatchObject({ output: 'answer', cached: false });
+      expect(await provider.callApi('hi')).toMatchObject({ output: 'answer', cached: true });
       expect(request().url).toBe(host + '/' + endpoint);
       expect(await request().json()).toEqual({ model, ...prompt, temperature: 0 });
     },
   );
 
-  it.each([{ choices: [] }, null])(
+  it.each([{ choices: [] }, { choices: [{ message: {} }] }, null])(
     'returns a malformed-response diagnostic for %j',
     async (data) => {
       http.mockResolvedValueOnce(Response.json(data));
