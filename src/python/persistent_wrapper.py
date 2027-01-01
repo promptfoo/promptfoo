@@ -272,12 +272,11 @@ def _traced_call(method_callable, args, function_name):
                 # Execute the user's function
                 try:
                     result = call_method(method_callable, args)
-                except BaseException as error:
-                    # Keep the original failure even if recording it or closing
-                    # the span also fails. Tracing must not retry provider work.
-                    provider_error = error
-                    raise
-                call_completed = True
+                    call_completed = True
+                finally:
+                    if not call_completed:
+                        # Save the provider failure before span cleanup can mask it.
+                        provider_error = sys.exc_info()[1]
 
                 # Set response attributes
                 if isinstance(result, dict):
