@@ -59,6 +59,16 @@ interface ProviderConfig {
 const getProviderConfig = (providerType?: string): ProviderConfig => {
   const initialConfig = providerType ? createDefaultProvider(providerType) : undefined;
   const initialGuidance: Record<string, { title: string; helpText: string }> = {
+    litellm: {
+      title: 'LiteLLM',
+      helpText:
+        'Enter a model name served by your proxy. Set LITELLM_API_BASE and, if required, LITELLM_API_KEY on the Promptfoo server.',
+    },
+    vercel: {
+      title: 'Vercel AI Gateway',
+      helpText:
+        'Use a gateway model ID such as vercel:openai/gpt-6.2-astra. Set AI_GATEWAY_API_KEY on the Promptfoo server.',
+    },
     together: {
       title: 'Together AI',
       helpText: 'Use a Together-hosted model ID. Configure TOGETHER_API_KEY.',
@@ -305,7 +315,7 @@ const getProviderConfig = (providerType?: string): ProviderConfig => {
               description: 'Claude Sonnet 5',
             },
             { code: 'bedrock:amazon.nova-lite-v1:0', description: 'Amazon Nova Lite' },
-            { code: 'bedrock:meta.llama3-70b-instruct-v1:0', description: 'Llama 3' },
+            { code: 'bedrock:openai.gpt-oss-120b-1:0', description: 'GPT OSS 120B' },
           ],
         },
         configExample: {
@@ -321,23 +331,25 @@ const getProviderConfig = (providerType?: string): ProviderConfig => {
         title: 'AWS SageMaker',
         icon: <Cloud className="size-5 text-primary" />,
         targetIdLabel: 'Endpoint Name',
-        targetIdPlaceholder: 'sagemaker:my-endpoint-name',
-        helpText: <>SageMaker endpoint name. Requires AWS credentials configured.</>,
-        docUrl: 'https://www.promptfoo.dev/docs/providers/aws-bedrock/#sagemaker',
+        targetIdPlaceholder: 'sagemaker:custom:my-endpoint-name',
+        helpText: (
+          <>
+            Choose the model type that matches your endpoint and enter its name. Configure AWS
+            credentials on the Promptfoo server.
+          </>
+        ),
+        docUrl: 'https://www.promptfoo.dev/docs/providers/sagemaker/',
         examples: {
           title: 'SageMaker Examples',
           items: [
-            { code: 'sagemaker:my-llm-endpoint', description: 'Custom endpoint' },
-            { code: 'sagemaker:huggingface-llm', description: 'HuggingFace endpoint' },
+            { code: 'sagemaker:custom:my-llm-endpoint', description: 'Custom endpoint' },
+            { code: 'sagemaker:huggingface:my-llm-endpoint', description: 'HuggingFace endpoint' },
           ],
         },
         configExample: {
           region: 'us-west-2',
-          modelKwargs: {
-            temperature: 0.7,
-          },
         },
-        configDescription: 'AWS region and model parameters',
+        configDescription: 'AWS region of your SageMaker endpoint',
       };
 
     // Local model providers
@@ -392,7 +404,7 @@ const getProviderConfig = (providerType?: string): ProviderConfig => {
         title: 'Custom Target Configuration',
         icon: <FileCode2 className="size-5 text-primary" />,
         targetIdLabel: 'Target ID',
-        targetIdPlaceholder: 'e.g., openai:chat:gpt-4o or ./my-provider.py',
+        targetIdPlaceholder: 'e.g., openai:gpt-6-luna or ./my-provider.py',
         helpText: (
           <>
             The configuration string for your custom target. See{' '}
@@ -411,7 +423,7 @@ const getProviderConfig = (providerType?: string): ProviderConfig => {
         examples: {
           title: 'Provider String Examples',
           items: [
-            { code: 'openai:chat:gpt-4o', description: 'OpenAI model' },
+            { code: 'openai:gpt-6-luna', description: 'OpenAI model' },
             { code: './provider.py', description: 'Local Python script' },
             { code: './provider.js:myFunction', description: 'JavaScript with custom function' },
           ],
