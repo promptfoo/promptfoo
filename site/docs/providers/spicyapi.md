@@ -7,7 +7,7 @@ description: Configure SpicyAPI chat and embedding models in promptfoo using the
 
 # SpicyAPI
 
-[SpicyAPI](https://spicyapi.ai/) serves chat and embedding models from Anthropic, OpenAI, Google, DeepSeek, xAI, Alibaba, Z.ai, and MiniMax through an [OpenAI-compatible API](https://docs.spicyapi.ai/docs/migrate-from-openai). Use promptfoo's [OpenAI provider](/docs/providers/openai/) with SpicyAPI's endpoint and API key.
+Use the [OpenAI provider](/docs/providers/openai/) with [SpicyAPI](https://docs.spicyapi.ai/docs/migrate-from-openai) to run chat models and grade their answers with embeddings.
 
 SpicyAPI documents its data handling in its [privacy policy](https://spicyapi.ai/legal/privacy) and [terms of service](https://spicyapi.ai/legal/terms).
 
@@ -25,17 +25,18 @@ providers:
         OpenAI-Organization: ''
       temperature: 0
       max_tokens: 1024
+      showThinking: false
+      passthrough:
+        reasoning_effort: none
 ```
 
 `apiBaseUrl` overrides OpenAI endpoint environment variables. `apiKeyEnvar` selects only `SPICY_API_KEY`; a missing key does not fall back to `OPENAI_API_KEY`. The empty `OpenAI-Organization` header overrides any inherited `OPENAI_ORGANIZATION` value.
 
 ## Configuration
 
-- SpicyAPI chat model IDs follow `<provider>/<model>/chat` (for example `deepseek/v4.1-flash/chat`, `anthropic/claude-sonnet-5.5/chat`, `openai/gpt-6.2-sol/chat`, or `alibaba/qwen-4-35b-a3b/chat`).
-- Use `max_tokens` to cap output tokens. Increase it when evaluating reasoning-capable models so reasoning tokens do not exhaust the budget before an answer is returned.
-- Standard OpenAI Chat Completions options (`temperature`, `top_p`, `stop`, `response_format`, `tools`, `tool_choice`) are forwarded as supported by the selected model.
+Choose a model ID ending in `/chat` from the [catalog](https://spicyapi.ai/models). Check each model's supported parameters. SpicyAPI may ignore unsupported sampling settings or adjust values to the nearest supported level.
 
-Check the [model catalog](https://spicyapi.ai/models) or `GET https://api.spicyapi.ai/v1/models` for current model IDs. See the [OpenAI migration guide](https://docs.spicyapi.ai/docs/migrate-from-openai) for endpoint details and [pricing](https://spicyapi.ai/pricing) for current rates.
+For short answers, the example sets `reasoning_effort` to `none` through `passthrough` and uses `showThinking: false` to keep reasoning out of the graded answer. If you enable reasoning, allow enough `max_tokens` for both reasoning and the answer.
 
 ## Embeddings
 
