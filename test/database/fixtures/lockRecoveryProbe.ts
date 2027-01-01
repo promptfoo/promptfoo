@@ -3,12 +3,14 @@ import { pathToFileURL } from 'node:url';
 
 import { createClient } from '@libsql/client/node';
 import { Sqlite3Client } from '@libsql/client/sqlite3';
-import { closeDb, getDb, getDbPath } from '../../../src/database';
+import { closeDb, getDb, getDbPath, isDbOpen } from '../../../src/database';
 
 assert(process.env.PROMPTFOO_CONFIG_DIR);
 const mode = process.argv[2];
 const noWal = mode === 'wal-failure' || mode === 'wal-refused';
-const failedRecovery = mode === 'reconnect-failure' || mode === 'configuration-failure';
+const failedRecovery = ['reconnect-failure', 'configuration-failure', 'close-failure'].includes(
+  mode,
+);
 const attached = mode === 'script' || mode === 'callback';
 
 // Simulate a filesystem that refuses WAL, or an error reading the journal
@@ -34,6 +36,7 @@ const db = await getDb().finally(() => {
   Sqlite3Client.prototype.execute = execute;
 });
 const client = db.$client;
+const closeClient = client.close.bind(client);
 const file = getDbPath();
 const url = pathToFileURL(file).href;
 const contender = createClient({ url: attached ? pathToFileURL(file + '.attached').href : url });
@@ -83,7 +86,12 @@ try {
     await contender.execute(schema);
   }
 
-  if (mode === 'reconnect-failure') {
+  if (mode === 'close-failure') {
+    client.close = () => {
+      throw new Error('Cannot close');
+    };
+  }
+  if (mode === 'reconnect-failure' || mode === 'close-failure') {
     client.reconnect = async () => {
       throw new Error('Cannot reconnect');
     };
@@ -113,7 +121,16 @@ try {
       /closed/i,
     );
     assert.equal(callbackCalls, 0);
-    assert(client.closed);
+    assert.equal(client.closed, mode !== 'close-failure');
+    assert.equal(isDbOpen(), false);
+
+    const replacement = await getDb();
+    assert.notEqual(replacement.$client, client);
+    assert.equal((await replacement.run('INSERT INTO writes VALUES (5)')).rowsAffected, 1);
+    await assert.rejects(db.all('SELECT id FROM writes'), (err: Error) =>
+      /closed/i.test(`${err} ${err.cause}`),
+    );
+    assert.equal(await getDb(), replacement);
   } else {
     assert.deepEqual(await db.get('PRAGMA busy_timeout'), { timeout: 0 });
     assert.deepEqual(await db.get('PRAGMA foreign_keys'), { foreign_keys: 1 });
@@ -121,12 +138,15 @@ try {
     assert.deepEqual(await db.get('PRAGMA wal_autocheckpoint'), { wal_autocheckpoint: 1000 });
     assert.equal((await db.run(next)).rowsAffected, 1);
   }
-  const ids = failedRecovery ? [1] : mode === 'script' ? [1, 2, 100] : [1, 100];
+  const ids = failedRecovery ? [1, 5] : mode === 'script' ? [1, 2, 100] : [1, 100];
   assert.deepEqual(await persistedIds(), ids);
   await closeDb();
   assert.deepEqual(await persistedIds(), ids);
 } finally {
   contender.close();
+  if (mode === 'close-failure') {
+    closeClient();
+  }
   await closeDb();
 }
 console.log('database probe passed');
