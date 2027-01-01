@@ -156,6 +156,9 @@ it('opens listed prompts and datasets outside the latest 100 evals', async () =>
     expect((await ok('show', kind, hash)).stdout).toContain('eval-a');
     expect((await ok('show', short(hash))).stdout).toContain('eval-a');
   }
+
+  await db.run("UPDATE evals SET prompts = 'malformed' WHERE id = 'eval-a'");
+  expect((await ok('show', oslo)).stdout).toContain('Dataset ' + oslo);
 });
 
 it('shows no more prompts than the limit when one eval has several', async () => {

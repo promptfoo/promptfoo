@@ -237,21 +237,12 @@ export function getPrompts(limit: number = DEFAULT_QUERY_LIMIT) {
   return getPromptsWithPredicate(() => true, limit);
 }
 
-async function findByHash<T extends { id: string }>(
-  load: (limit?: number) => Promise<T[]>,
-  hash: string,
-) {
-  // A limited listing can include older records when many recent evals reuse the same IDs.
-  const matches = (record: T) => record.id.startsWith(hash);
-  return (await load()).find(matches) ?? (await load(Number.MAX_SAFE_INTEGER)).find(matches);
+export async function getPromptFromHash(hash: string, limit?: number) {
+  return (await getPrompts(limit)).find((prompt) => prompt.id.startsWith(hash));
 }
 
-export function getPromptFromHash(hash: string) {
-  return findByHash(getPrompts, hash);
-}
-
-export function getDatasetFromHash(hash: string) {
-  return findByHash(getTestCases, hash);
+export async function getDatasetFromHash(hash: string, limit?: number) {
+  return (await getTestCases(limit)).find((dataset) => dataset.id.startsWith(hash));
 }
 
 export async function hasRecentEvalWithIdPrefix(prefix: string): Promise<boolean> {
