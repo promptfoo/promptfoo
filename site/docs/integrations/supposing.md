@@ -7,27 +7,19 @@ description: Use Supposing as the grading provider for the select-best assertion
 
 # Supposing integration
 
-[Supposing](https://github.com/simulplatform-ai/supposing) is an open source (Apache-2.0) Python library for ranking documents with LLM judges. A model compares them two at a time against a criterion written in plain words, and the comparisons become a ranking with a range of likely places for each document.
-
-Its Promptfoo grader is a Python grading provider for the [`select-best`](/docs/configuration/expected-outputs/model-graded/select-best) assertion. It compares the outputs of one test case in pairs and answers with the index of the top-ranked one. The full ranking, with each output's range of places, goes to Promptfoo's log.
+[Supposing](https://github.com/simulplatform-ai/supposing) provides a Python grader for [`select-best`](/docs/configuration/expected-outputs/model-graded/select-best). It ranks outputs in pairs and returns the winning index. The grader also logs the ranking.
 
 ## Run the example
 
-The example in the Supposing repository uses the `echo` provider and Supposing's `mock` judge, so it runs offline with no API key:
+Review the [example configuration and Python grader](https://github.com/simulplatform-ai/supposing/tree/0ef01915d29d7d1424780f8b8da8d87d5ab5cb77/examples/promptfoo) and copy both files into a new directory. With `uv` and Node.js installed, run these commands there in Bash:
 
-1. Copy `promptfooconfig.yaml` and `supposing_grader.py` from [`examples/promptfoo`](https://github.com/simulplatform-ai/supposing/tree/main/examples/promptfoo) into a folder.
+```bash
+uv init --bare
+uv add supposing==0.9.0
+PROMPTFOO_PYTHON=.venv/bin/python npx promptfoo@latest eval --no-cache --no-share
+```
 
-   If the grader appends the ranking to its answer, use `"output": str(best)` in the return value so `select-best` receives only the winning index. Keep the `print` call to log the full ranking.
-
-2. Install Supposing in a virtual environment there, point [`PROMPTFOO_PYTHON`](/docs/providers/python) at it, and run the eval:
-
-   ```sh
-   uv init --bare
-   uv add supposing
-   PROMPTFOO_PYTHON=.venv/bin/python npx promptfoo@latest eval --no-cache
-   ```
-
-The mock judge picks the second reply (`[[q=0.9]]`). Expect one pass and two failures. With the default 100% pass threshold, the CLI exits with code 100 because only the winner passes `select-best`.
+The example uses `echo` and a mock judge, so it needs no model API key. Only the selected output passes. With three outputs and the default 100% pass threshold, one pass and two failures give exit code 100.
 
 The assertion looks like this:
 
@@ -44,6 +36,4 @@ tests:
             judge: mock
 ```
 
-## Use a real judge
-
-Replace `judge: mock` with a real judge and replace `echo` with the providers you are comparing. The judges and their settings are in the [Promptfoo guide](https://rank.supposing.app/docs/guides/promptfoo/) in Supposing's docs.
+A real judge receives the criterion and candidate outputs. Pairwise comparisons can incur multiple billable requests per test.
