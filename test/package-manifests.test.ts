@@ -337,6 +337,7 @@ describe('package manifests', () => {
   it.each([
     ['examples/redteam-mcp-agent/package.json', '@modelcontextprotocol/sdk'],
     ['examples/simple-mcp/package.json', '@modelcontextprotocol/sdk'],
+    ['examples/mcp-security-fixture/package.json', '@modelcontextprotocol/sdk'],
     ['examples/config-websockets/basic/test-server/package.json', 'ws'],
     ['examples/config-websockets/streaming/server/package.json', 'ws'],
   ])('declares the standalone runtime dependency for %s', (manifest, dependency) => {

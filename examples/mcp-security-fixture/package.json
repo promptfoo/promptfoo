@@ -1,0 +1,27 @@
+{
+  "name": "mcp-security-fixture",
+  "version": "1.0.0",
+  "description": "Deterministic MCP authorization fixture for promptfoo",
+  "type": "module",
+  "main": "fixture-server.js",
+  "scripts": {
+    "start": "node fixture-server.js",
+    "test": "promptfoo eval"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "promptfoo": "*"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "promptfoo",
+    "security-testing",
+    "red-team"
+  ],
+  "author": "promptfoo",
+  "license": "MIT"
+}

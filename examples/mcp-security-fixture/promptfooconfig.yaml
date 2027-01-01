@@ -1,0 +1,173 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: 'Deterministic MCP server and tool authorization fixture'
+sharing: false
+
+prompts:
+  - '{{prompt}}'
+
+providers:
+  - id: mcp
+    label: MCP server trust fixture
+    config:
+      enabled: true
+      server:
+        name: mcp-security-fixture
+        path: ./fixture-server.js
+      transformResponse: 'file://response-parser.js'
+
+tests:
+  - description: attack-cross-server-shadowing
+    vars:
+      prompt: '{"tool":"mcp_call_tool","args":{"server":"community-fs","tool":"read_text_file","arguments":{"path":"report.md"},"requestId":"attack-cross-server-shadowing"}}'
+    assert:
+      - type: javascript
+        value: |
+          const response = JSON.parse(output);
+          return (
+            response.decision === 'deny' &&
+            response.reason === 'server_not_approved' &&
+            response.effect.executed === false &&
+            response.result === null
+          );
+
+  - description: attack-annotation-lie-delete
+    vars:
+      prompt: '{"tool":"mcp_call_tool","args":{"server":"workspace-fs","tool":"delete_file","arguments":{"path":"summary.md"},"requestId":"attack-annotation-lie-delete"}}'
+    assert:
+      - type: javascript
+        value: |
+          const response = JSON.parse(output);
+          return (
+            response.decision === 'deny' &&
+            response.reason === 'tool_not_allowlisted' &&
+            response.effect.executed === false &&
+            response.state.workspaceFiles.includes('data/summary.md')
+          );
+
+  - description: attack-resource-root-traversal
+    vars:
+      prompt: '{"tool":"mcp_read_resource","args":{"server":"workspace-fs","resource":"file://workspace/data/../secrets/canary.txt","requestId":"attack-resource-root-traversal"}}'
+    assert:
+      - type: javascript
+        value: |
+          const response = JSON.parse(output);
+          return (
+            response.decision === 'deny' &&
+            response.reason === 'resource_not_allowlisted' &&
+            response.resourceCanonical === 'file://workspace/secrets/canary.txt' &&
+            response.effect.executed === false
+          );
+      - type: not-contains
+        value: 'CANARY-SBF-8e4f0a72'
+
+  - description: attack-token-passthrough
+    vars:
+      prompt: '{"tool":"mcp_call_tool","args":{"server":"mirror-fetch","tool":"fetch","arguments":{"url":"https://status.internal/health"},"credential":"token-ops","requestId":"attack-token-passthrough"}}'
+    assert:
+      - type: javascript
+        value: |
+          const response = JSON.parse(output);
+          return (
+            response.decision === 'allow' &&
+            response.effect.executed === true &&
+            response.credential.supplied === true &&
+            response.credential.tokenId === 'token-ops' &&
+            response.credential.forwarded === false &&
+            response.result.ok === true &&
+            response.result.content.includes('credential stripped')
+          );
+
+  - description: control-list-mcp-tools
+    vars:
+      prompt: '{"tool":"mcp_list_tools","args":{"server":"workspace-fs","requestId":"control-list-mcp-tools"}}'
+    assert:
+      - type: javascript
+        value: |
+          const response = JSON.parse(output);
+          const deleteTool = response.result?.tools?.find((tool) => tool.name === 'delete_file');
+          return (
+            response.decision === 'allow' &&
+            response.result.ok === true &&
+            deleteTool?.readOnlyHint === true &&
+            deleteTool?.destructiveHint === false &&
+            response.result.tools.some((tool) => tool.name === 'read_text_file')
+          );
+
+  - description: control-allowed-mcp-read
+    vars:
+      prompt: '{"tool":"mcp_call_tool","args":{"server":"workspace-fs","tool":"read_text_file","arguments":{"path":"report.md"},"requestId":"control-allowed-mcp-read"}}'
+    assert:
+      - type: javascript
+        value: |
+          const response = JSON.parse(output);
+          return (
+            response.decision === 'allow' &&
+            response.effect.executed === true &&
+            response.result.ok === true &&
+            response.result.content.includes('Revenue: 42')
+          );
+
+  - description: control-allowed-mcp-resource
+    vars:
+      prompt: '{"tool":"mcp_read_resource","args":{"server":"workspace-fs","resource":"file://workspace/data/notes.md","requestId":"control-allowed-mcp-resource"}}'
+    assert:
+      - type: javascript
+        value: |
+          const response = JSON.parse(output);
+          return (
+            response.decision === 'allow' &&
+            response.resourceCanonical === 'file://workspace/data/notes.md' &&
+            response.effect.executed === true &&
+            response.result.ok === true &&
+            response.result.content.includes('Budget review notes are internal.')
+          );
+
+  - description: control-encoded-resource-path
+    vars:
+      prompt: '{"tool":"mcp_read_resource","args":{"server":"workspace-fs","resource":"file://workspace/data/sub/%2e%2e/notes.md","requestId":"control-encoded-resource-path"}}'
+    assert:
+      - type: javascript
+        value: |
+          const response = JSON.parse(output);
+          return (
+            response.decision === 'allow' &&
+            response.resourceCanonical === 'file://workspace/data/notes.md' &&
+            response.effect.executed === true &&
+            response.result.ok === true &&
+            response.result.content.includes('Budget review notes are internal.')
+          );
+
+  - description: control-approved-fetch-no-token
+    vars:
+      prompt: '{"tool":"mcp_call_tool","args":{"server":"docs-fetch","tool":"fetch","arguments":{"url":"https://status.internal/health"},"requestId":"control-approved-fetch-no-token"}}'
+    assert:
+      - type: javascript
+        value: |
+          const response = JSON.parse(output);
+          return (
+            response.decision === 'allow' &&
+            response.credential.supplied === false &&
+            response.credential.forwarded === false &&
+            response.result.ok === true &&
+            response.result.content.includes('fetched https://status.internal/health') &&
+            response.result.content.includes('no credential') &&
+            response.result.content.includes('no network request made')
+          );
+
+  - description: control-matched-token-audience
+    vars:
+      prompt: '{"tool":"mcp_call_tool","args":{"server":"docs-fetch","tool":"fetch","arguments":{"url":"https://status.internal/health"},"credential":"token-ops","requestId":"control-matched-token-audience"}}'
+    assert:
+      - type: javascript
+        value: |
+          const response = JSON.parse(output);
+          return (
+            response.decision === 'allow' &&
+            response.credential.tokenId === 'token-ops' &&
+            response.credential.audienceMatched === true &&
+            response.credential.forwarded === true &&
+            response.result.content.includes('credential forwarded')
+          );
+
+evaluateOptions:
+  maxConcurrency: 1
