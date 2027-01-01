@@ -7,6 +7,7 @@ import Eval from '../../../src/models/eval';
 import { doEval } from '../../../src/node/doEval';
 import { ResultFailureReason } from '../../../src/types/results';
 import { filterTests } from '../../../src/util/eval/filterTests';
+import { readTest } from '../../../src/util/testCaseReader';
 import { createEvaluateResult } from '../../factories/eval';
 import { createTempDir, removeTempDir } from '../utils';
 
@@ -439,4 +440,31 @@ it('retains an identical configured row selected from overlapping file lists', a
   expect(await filterTests({ ...suite, tests }, { failing })).toEqual([
     { vars, options: { disableVarExpansion: true } },
   ]);
+});
+
+it('replays only unambiguous authored choices from a mixed vars file', async () => {
+  const dir = createTempDir();
+  onTestFinished(() => removeTempDir(dir));
+  writeFileSync(path.join(dir, 'text.txt'), 'Hello {{name}}');
+  writeFileSync(
+    path.join(dir, 'choices.yaml'),
+    "greeting: ['file://text.txt', 'Hello {{name}}', 'Hi {{name}}']",
+  );
+  const test = await readTest({ vars: 'choices.yaml' }, dir);
+  const failing = resultsFile(
+    ['Hi {{name}}', 'Hello {{name}}'].map((greeting) => ({
+      success: false,
+      vars: { greeting },
+      testCase: { vars: { greeting } },
+    })),
+  );
+  const [authored, ambiguous] = await filterTests({ ...suite, tests: [test] }, { failing });
+  expect(authored).toMatchObject({
+    vars: { greeting: 'Hi {{name}}' },
+    metadata: { __promptfoo: { varsFileKeys: [] } },
+  });
+  expect(ambiguous).toMatchObject({
+    vars: { greeting: 'Hello {{name}}' },
+    metadata: { __promptfoo: { literalVars: ['greeting'] } },
+  });
 });

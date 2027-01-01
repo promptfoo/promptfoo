@@ -79,6 +79,12 @@ describe('resolveTestsWatchPaths', () => {
     ]);
   });
 
+  it('watches a shared object even if the first occurrence was protected', () => {
+    const shared = { doc: 'file://vars.csv' };
+    const exported = { inputVars: shared, __promptfoo: { literalVars: ['doc'] } };
+    expect(resolve([{ vars: { exported, shared } }])).toEqual([path.join(base, 'vars.csv')]);
+  });
+
   it('watches imported inputs without following references in their contents', () => {
     fs.mkdirSync(path.join(base, 'inputs'));
     fs.writeFileSync(path.join(base, 'rows.yaml'), 'vars: inputs/vars.yaml');

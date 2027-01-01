@@ -5,7 +5,12 @@ import { getDbIfExists } from '../../database';
 import logger from '../../logger';
 import Eval from '../../models/eval';
 import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
-import { configuredVariableChoices, containsFileReference, pathExists } from '../../util/file';
+import {
+  configuredVariableChoices,
+  containsFileReference,
+  markExpandedChoices,
+  pathExists,
+} from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
@@ -79,6 +84,7 @@ function matchConfiguredSource(
       // This is already an atomic choice. A filename can itself contain glob syntax.
       if (expanded) {
         row.options = { ...test.options, disableVarExpansion: true };
+        markExpandedChoices(row, choices);
       }
       matches.push(row);
     }

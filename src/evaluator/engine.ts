@@ -18,6 +18,7 @@ import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars'
 import {
   literalKeys,
   loadedKeys,
+  loadedKeysForChoice,
   mergeVariableSources,
   runExtensionHook,
   setLoadedKeys,
@@ -332,8 +333,16 @@ export function generateVarCombinations(
   literalVars?: string[],
   preloaded: string[] = [],
 ): Record<string, VarValue>[] {
+  return expandVariables(vars, literalVars, preloaded).map((row) => row.vars);
+}
+
+function expandVariables(
+  vars: Record<string, unknown>,
+  literalVars: string[] | undefined,
+  preloaded: string[],
+) {
   const keys = Object.keys(vars);
-  const combinations: Record<string, VarValue>[] = [{}];
+  const combinations: { vars: Vars; preloaded: string[] }[] = [{ vars: {}, preloaded }];
 
   for (const key of keys) {
     let values: Array<string | object> = [];
@@ -370,11 +379,13 @@ export function generateVarCombinations(
       values = [vars[key]];
     }
 
-    const newCombinations: Record<string, VarValue>[] = [];
-
+    const newCombinations: typeof combinations = [];
     for (const combination of combinations) {
-      for (const value of values) {
-        newCombinations.push({ ...combination, [key]: value });
+      for (const [index, value] of values.entries()) {
+        newCombinations.push({
+          vars: { ...combination.vars, [key]: value },
+          preloaded: loadedKeysForChoice(combination.preloaded, key, values, index),
+        });
       }
     }
 
@@ -1190,10 +1201,8 @@ async function applyInputTransform(
     // may still be interpreted as files, scripts or templates, including on replay.
     const names = new Set(literalVars.length ? literalVars : imported);
     for (const [name, value] of Object.entries(vars)) {
-      if (
-        !Object.hasOwn(testCase.vars ?? {}, name) ||
-        !isDeepStrictEqual(testCase.vars?.[name], value)
-      ) {
+      const original = testCase.vars?.[name];
+      if (!Object.hasOwn(testCase.vars ?? {}, name) || !isDeepStrictEqual(original, value)) {
         // On replay the schema resolver follows $ref before variable loading, and
         // names from literalVars occur as strings in config metadata. Secret-looking
         // names are redacted there, leaving the corresponding vars key unprotected.
@@ -1205,6 +1214,9 @@ async function applyInputTransform(
           'Cannot replay transformVars output with an unsafe variable name or a $ref. Keep the generated content as a literal string under a short, fixed variable name.',
         );
         names.add(name);
+      } else if (Array.isArray(original) && imported.includes(name)) {
+        // Keep the reader's choice positions when a transform leaves the list intact.
+        vars[name] = original;
       }
     }
     if (literalVars.length) {
@@ -1383,10 +1395,11 @@ function appendRunEvalOptionsForTestCase({
 }) {
   const promptPrefix = testCase.options?.prefix ?? getDefaultTest(testSuite)?.options?.prefix ?? '';
   const promptSuffix = testCase.options?.suffix ?? getDefaultTest(testSuite)?.options?.suffix ?? '';
+  const imported = loadedKeys(testCase);
   const varCombinations =
     getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
-      ? [testCase.vars]
-      : generateVarCombinations(testCase.vars || {}, literalKeys(testCase), loadedKeys(testCase));
+      ? [{ vars: testCase.vars, preloaded: imported }]
+      : expandVariables(testCase.vars || {}, literalKeys(testCase), imported);
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
   const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);
@@ -1395,7 +1408,11 @@ function appendRunEvalOptionsForTestCase({
     repeat: testRepeat,
   };
   for (let repeatIndex = 0; repeatIndex < testRepeat; repeatIndex++) {
-    for (const [varCombinationIndex, vars] of varCombinations.entries()) {
+    for (const [varCombinationIndex, { vars, preloaded }] of varCombinations.entries()) {
+      const row = preloaded === imported ? testCase : { ...testCase };
+      if (row !== testCase) {
+        setLoadedKeys(row, preloaded);
+      }
       appendRunEvalOptionsForVars({
         concurrency,
         conversations,
@@ -1411,7 +1428,7 @@ function appendRunEvalOptionsForTestCase({
           testRepeat > 1 ? `test-${testCaseIndex}-vars-${varCombinationIndex}` : undefined,
         repeatIndex,
         runEvalOptions,
-        testCase,
+        testCase: row,
         testIdx: nextTestIdx,
         testSuite,
         vars,
