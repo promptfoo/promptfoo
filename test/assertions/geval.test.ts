@@ -128,6 +128,8 @@ it.each([
   '{',
   '{"x":, "sample":',
   '{"x":"' + 'x'.repeat(200_000) + '","sample":',
+  '[not JSON, ',
+  '[0, )',
   '[',
 ])('does not invert a nested example into a pass (case %#)', async (prefix) => {
   const output = prefix + '{"score":0,"reason":"sample"}';
@@ -278,6 +280,7 @@ it.each([{ value: criteria }, { value: [criteria] }])(
 
 it.each([
   ['', 'G-Eval step-generation call to litellm:gemini-pro returned no output'],
+  ['{steps: ["Check clarity"]}', 'steps are not in JSON format'],
   ['{"steps":"Check clarity"}', 'invalid or missing steps: "Check clarity"'],
   ['{"steps":["ok",42]}', 'invalid steps: ["ok",42]'],
   ['{"steps":["ok","   "]}', 'invalid steps: ["ok","   "]'],
@@ -298,6 +301,7 @@ it.each([
   [undefined, 'G-Eval evaluation call to litellm:gemini-pro returned no output'],
   [{ score: 8, reason: 'object' }, 'result response is not a string'],
   ['{"score":10,"reason":"Great"', 'result is not in JSON format'],
+  ['{score: 8, reason: &loop [*loop]}', 'result is not in JSON format'],
   ['{"score":null,"reason":"null"}', 'invalid or missing score: null'],
   ['{"score":"","reason":"blank"}', 'invalid or missing score: ""'],
   ['{"score":11,"reason":"high"}', 'score 11 is outside the expected 0-10 range'],
