@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
+import { deserialize, serialize } from 'node:v8';
 import fs from 'fs/promises';
 import * as path from 'path';
 
@@ -123,6 +124,7 @@ type SourceScope = {
   registers: ReadonlySet<string>;
   unusedInputs: boolean;
   hasNestedInput: boolean;
+  remoteColumns?: Map<string, string>;
 };
 
 const variableSources = new AsyncLocalStorage<SourceScope>();
@@ -211,9 +213,9 @@ export function preserveLiteralVars(
     for (const [key, value] of Object.entries(vars)) {
       if (previous.registers.has(key)) {
         keys.add(key);
-        if (previous.imports.has(key) && isDeepStrictEqual(previous.vars[key], value)) {
-          imports.add(key);
-        }
+      }
+      if (previous.imports.has(key) && isDeepStrictEqual(previous.vars[key], value)) {
+        imports.add(key);
       } else if (!keys.has(key) && !isDeepStrictEqual(previous.vars[key], value)) {
         keys.add(key);
         // Data added by a local hook follows the same rules as a vars
@@ -224,7 +226,7 @@ export function preserveLiteralVars(
       }
     }
   }
-  if (keys.size || (external && origin?.importedVars)) {
+  if (keys.size || imports.size || (external && origin?.importedVars)) {
     test.metadata = {
       ...test.metadata,
       __promptfoo: {
@@ -300,7 +302,23 @@ function sourceScope(test: VariableCase, registerNames: string[] = []): SourceSc
       const scan = scanVariable(value);
       return !scan || (isRuntimeVar(key) && scan.references.size === 0);
     });
-  return { references, registers, unusedInputs, hasNestedInput };
+  // Only the remote row's own string columns can be projected into a
+  // function's prompt. Local defaults and model registers stay out of it.
+  let remoteColumns: Map<string, string> | undefined;
+  if (origin?.remote === true && !origin.replayedVars && !registerNames.length && !hasNestedInput) {
+    remoteColumns = new Map();
+    for (const key of registers) {
+      const value = test.vars?.[key];
+      if (
+        typeof value === 'string' &&
+        !isRuntimeVar(key) &&
+        !(Array.isArray(imports) && imports.includes(key))
+      ) {
+        remoteColumns.set(key, value);
+      }
+    }
+  }
+  return { references, registers, unusedInputs, hasNestedInput, remoteColumns };
 }
 
 // A script or prompt function may use a configured template or dynamic config
@@ -308,7 +326,7 @@ function sourceScope(test: VariableCase, registerNames: string[] = []): SourceSc
 // final. Use ordinary properties so structuredClone and JSON copies still work.
 function watchInputVars(
   vars: Record<string, VarValue>,
-  scope: SourceScope,
+  scope: Pick<SourceScope, 'unusedInputs'>,
   keys: ReadonlySet<string>,
 ) {
   const restore: Array<() => void> = [];
@@ -364,6 +382,27 @@ function hookCases(context: BeforeHookContext): VariableCase[] {
   return context.suite ? suiteCases(context.suite) : context.test ? [context.test] : [];
 }
 
+// Keep a detached graph with shared references and Buffer values intact.
+// structuredClone converts a Node Buffer to a plain Uint8Array.
+function cloneVars<T extends object>(vars: T): T {
+  return deserialize(serialize(vars));
+}
+
+// A transform can extract data from a nested conversation even when no
+// top-level variable is literal. Retain tags on unchanged descendants too.
+export function protectedTransformInput(test: VariableCase) {
+  const { vars } = test;
+  if (!vars) {
+    return;
+  }
+  const { registers, hasNestedInput } = sourceScope(test);
+  if (registers.size || hasNestedInput || test.metadata?.__promptfoo?.importedVars?.length) {
+    const copy = cloneVars(vars);
+    snapshotDescendants(vars)(copy);
+    return copy;
+  }
+}
+
 // Each extension sees the preceding extension's result. A JS spread or a
 // Python round trip may replace or reorder the rows, so never match by position.
 function captureHookSources(input: BeforeHookContext) {
@@ -380,7 +419,7 @@ function captureHookSources(input: BeforeHookContext) {
       registers: sourceScope(row).registers,
       imports: new Set<string>(Array.isArray(imports) ? imports : []),
       // The scan can tag earlier aliases of a later conversation. Save
-      // those tags before structuredClone drops object identity.
+      // those tags before cloning drops object identity.
       restore: snapshotDescendants(vars),
     };
   });
@@ -390,7 +429,7 @@ function captureHookSources(input: BeforeHookContext) {
       Reflect.set(row, marker, index);
     }
     if (row.vars) {
-      row.vars = structuredClone(row.vars);
+      row.vars = cloneVars(row.vars);
     }
   }
   return (result: BeforeHookContext) => {
@@ -1048,6 +1087,29 @@ async function loadVariableSources(
   }
 }
 
+// Fill a complete set of remote columns once across the entire prompt.
+// Never run a template engine on the inserted data or splice it into JSON.
+function fillRemoteColumns(prompt: string, columns: ReadonlyMap<string, string>): string {
+  if (!prompt.includes('{{') || getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')) {
+    return prompt;
+  }
+  const remaining = new Set(columns.keys());
+  const fill = (text: string) =>
+    text.replace(/\{\{\s*(\w+)\s*\}\}/g, (token, key) =>
+      remaining.delete(key) ? columns.get(key)! : token,
+    );
+  let rendered: string;
+  try {
+    const parsed = JSON.parse(prompt, (_key, value) =>
+      typeof value === 'string' ? fill(value) : value,
+    );
+    rendered = JSON.stringify(parsed);
+  } catch {
+    rendered = fill(prompt);
+  }
+  return remaining.size ? prompt : rendered;
+}
+
 /**
  * Renders a prompt template with variable substitution using Nunjucks.
  *
@@ -1130,6 +1192,13 @@ export async function renderPrompt(
   // Apply prompt functions
   if (prompt.function) {
     const finish = receivesConversation ? undefined : trackTemplateWrites(vars, hasOpaqueInputs);
+    // A function that reads protected data can return the data itself,
+    // including text that happens to look like a complete set of slots.
+    const projection = { unusedInputs: true };
+    const restore =
+      scope?.remoteColumns?.size && !receivesConversation && !options?.literalFunctionResult
+        ? watchInputVars(vars, projection, scope.registers)
+        : undefined;
     try {
       const result = await prompt.function({ vars, provider });
       if (typeof result !== 'string' && (!result || typeof result !== 'object')) {
@@ -1151,12 +1220,15 @@ export async function renderPrompt(
             'Move dynamic prompt config to static config when using generated literal variables.',
           );
         }
-        return basePrompt;
+        return restore && projection.unusedInputs && scope?.remoteColumns
+          ? fillRemoteColumns(basePrompt, scope.remoteColumns)
+          : basePrompt;
       }
       if (config) {
         prompt.config = { ...prompt.config, ...config };
       }
     } finally {
+      restore?.();
       finish?.();
     }
   }
