@@ -394,7 +394,9 @@ async function createApiProvider(
       registerProviderDeclaration(ret, ids, renderedConfig ?? {}, mergedEnv);
       ret.transform = options.transform;
       ret.delay = options.delay;
-      ret.inputs = options.inputs;
+      if (options.inputs !== undefined) {
+        ret.inputs = options.inputs;
+      }
       ret.label ||= renderTemplate(options.label || '');
       ret.prompts = options.prompts;
       return ret;

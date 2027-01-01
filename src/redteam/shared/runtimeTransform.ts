@@ -157,6 +157,12 @@ export async function applyRuntimeTransforms(
       });
       const transformed = result[0];
 
+      if (
+        layerId === 'indirect-web-pwn' &&
+        (!transformed?.metadata?.webPageUuid || transformed === testCase)
+      ) {
+        throw new Error('No attack page was created');
+      }
       if (transformed) {
         const { runtimeTokenUsage, ...metadata } = transformed.metadata ?? {};
         if (runtimeTokenUsage && typeof runtimeTokenUsage === 'object') {

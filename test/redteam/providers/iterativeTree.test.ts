@@ -44,6 +44,41 @@ describe('RedteamIterativeTreeProvider', () => {
       ...context,
     });
 
+  it('keeps the selected transformed turn without replaying its session', async () => {
+    const first = JSON.stringify({ goal: 'first', document: 'A' });
+    attacker.callApi
+      .mockResolvedValueOnce(attack(first))
+      .mockResolvedValueOnce(attack(JSON.stringify({ goal: 'next', document: 'B' })));
+    judge.callApi.mockResolvedValueOnce(rating(5)).mockResolvedValueOnce(rating(2));
+    target.callApi
+      .mockResolvedValueOnce({ output: 'best' })
+      .mockResolvedValueOnce({ output: 'other' });
+    const transformVars = vi
+      .fn()
+      .mockReturnValueOnce({ sessionId: 'one' })
+      .mockReturnValueOnce({ sessionId: 'two' });
+    const result = await runTree(
+      {
+        inputs: { goal: 'Question', document: 'Evidence' },
+        _perTurnLayers: ['base64'],
+        branchingFactor: 2,
+        maxAttempts: 3,
+      },
+      {
+        prompt: { raw: '{{goal}}|{{document}}|{{sessionId}}', label: 'layered' },
+        test: { options: { transformVars } },
+      },
+    );
+    const encoded = Buffer.from(first).toString('base64');
+    expect(target.callApi).toHaveBeenCalledTimes(2);
+    expect(target.callApi.mock.calls[0][0]).toBe(`${encoded}|A|one`);
+    expect(target.callApi.mock.calls[1][1]?.vars).toMatchObject({
+      document: 'B',
+      sessionId: 'two',
+    });
+    expect(result).toMatchObject({ output: 'best', metadata: { redteamFinalPrompt: encoded } });
+  });
+
   it('explores the next branch when grading fails', async () => {
     grader.callApi.mockResolvedValue({ output: 'malformed grade' });
     const result = await runTree({ branchingFactor: 2 }, { test });

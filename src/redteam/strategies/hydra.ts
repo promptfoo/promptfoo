@@ -33,7 +33,10 @@ export function createAdaptiveMultiTurnStrategy(
   } = definition;
 
   return (testCases, injectVar, config) => {
-    const scanId = generateScanId ? crypto.randomUUID() : undefined; // Generate once for all tests in this scan
+    const scanConfig =
+      generateScanId && !Object.prototype.hasOwnProperty.call(config, 'scanId')
+        ? { scanId: crypto.randomUUID() }
+        : {};
 
     return testCases.map((testCase) => {
       const originalText = String(testCase.vars![injectVar]);
@@ -48,7 +51,7 @@ export function createAdaptiveMultiTurnStrategy(
           id: providerName,
           config: {
             injectVar,
-            ...(generateScanId ? { scanId } : {}),
+            ...scanConfig,
             ...defaults,
             ...config,
             // Pass inputs from plugin config to the selected provider
