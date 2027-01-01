@@ -3,9 +3,14 @@ import {
   calculateObservableOpenAIToolCost,
   calculateOpenAIUsageCost,
   extractOpenAIBillingUsage,
+  getBedrockGptInferenceProfile,
   type OpenAIProcessingTier,
 } from '../../../src/providers/openai/billing';
-import { getOpenAICompletionTokenDetails, getTokenUsage } from '../../../src/providers/openai/util';
+import {
+  getOpenAICompletionTokenDetails,
+  getTokenUsage,
+  HEALTHCARE_BASE_MODELS,
+} from '../../../src/providers/openai/util';
 
 function catalogCost(
   model: string,
@@ -51,12 +56,17 @@ describe('native trusted-access models', () => {
     [blue, 0.02645],
     [red, 0.09515625],
     ['gpt-5.6-cyber', 0.09515625],
+    ['gpt-6-cyber', 0.13225],
+    ['gpt-6.2-cyber', 0.2635],
   ] as const)(
     'requires native standard processing and a complete token breakdown for %s',
     (model, cost) => {
       for (const serviceTier of [undefined, null, 'default', 'standard']) {
         expect(catalogCost(model, mixedCache, { ...options, serviceTier })).toBeCloseTo(cost, 10);
       }
+      expect(
+        catalogCost(model, mixedCache, { apiUrl: 'https://mtls.api.openai.com./v1' }),
+      ).toBeCloseTo(cost, 10);
       for (const serviceTier of ['auto', 'batch', 'flex', 'priority', 'fast', 'future-tier']) {
         expect(catalogCost(model, short, { ...options, serviceTier }), serviceTier).toBeUndefined();
       }
@@ -84,6 +94,27 @@ describe('native trusted-access models', () => {
       }
       expect(catalogCost(model, short, { ...options, regionalProcessing: true })).toBeUndefined();
       expect(catalogCost(model, short, { ...options, cachedResponse: true })).toBe(0);
+    },
+  );
+
+  it.each([
+    ['gpt-6-cyber', 4.52, 9.59004],
+    ['gpt-6.2-cyber', 8.92, 18.94008],
+  ] as const)(
+    'prices %s cache writes and reads across the context threshold',
+    (model, at, above) => {
+      const longWith12hWrites = {
+        ...long,
+        input_tokens_details: {
+          ...long.input_tokens_details,
+          cache_write_tokens_details: { ttl_12h_tokens: 12_000 },
+        },
+      };
+      expect(catalogCost(model, short, options)).toBeCloseTo(at, 10);
+      expect(catalogCost(model, longWith12hWrites, options)).toBeCloseTo(above, 10);
+      expect(
+        catalogCost(model, longWith12hWrites, { provider: 'bedrock', region: 'us-east-1' }),
+      ).toBeUndefined();
     },
   );
 
@@ -209,13 +240,17 @@ describe('Ultrafast', () => {
 });
 
 describe('regional pricing', () => {
-  it('bills GPT-5.6 on the FedRAMP endpoint at its regional rate', () => {
-    expect(
-      catalogCost('gpt-5.6', mixedCache, {
-        apiUrl: 'https://gov.api.openai.com/v1',
-      }),
-    ).toBeCloseTo(0.029095, 10);
-  });
+  it.each(['gov', 'mtls-us', 'mtls-eu', 'eu'])(
+    'bills GPT-5.6 on %s at its regional rate, including absolute DNS names',
+    (region) => {
+      const host = `${region}.api.openai.com`;
+      for (const suffix of ['', '.']) {
+        expect(
+          catalogCost('gpt-5.6', mixedCache, { apiUrl: `https://${host}${suffix}/v1` }),
+        ).toBeCloseTo(0.029095, 10);
+      }
+    },
+  );
   it.each([
     ['gpt-5.2', 0.0167125],
     ['gpt-5.4', 0.0207625],
@@ -275,6 +310,13 @@ describe('regional pricing', () => {
   const region = 'us-gov-east-1';
   const gov = { apiUrl: 'https://bedrock-mantle.us-gov-west-1.api.aws/v1' };
   const terra = 'gpt-5.6-terra';
+  it.each([terra, 'gpt-5.6-luna'])('declines unsupported Mantle prices for %s', (model) => {
+    expect(catalogCost(model, mixedCache, { ...bedrock, region: 'eu-central-1' })).toBeUndefined();
+    expect(
+      catalogCost(model, mixedCache, { ...bedrock, region: 'us-east-1', serviceTier: 'flex' }),
+    ).toBeUndefined();
+  });
+
   it('prices the full ledger at GovCloud Mantle rates on either side of the threshold', () => {
     expect(catalogCost('bedrock:gpt-5.6-terra', short, gov)).toBeCloseTo(0.6129, 10);
     expect(
@@ -664,12 +706,19 @@ describe('multimodal catalogs', () => {
 
 describe('Bedrock OpenAI model card rates', () => {
   it.each([
-    ['bedrock:gpt-daybreak-blue-5.6-sol', 'us-east-2', 'default', 1.217095, 2.4231988],
+    ['bedrock:gpt-daybreak-blue-5.6-sol', 'us-east-2', 'default', 1.52686875, 3.0372485],
+    ['openai.gpt-6-sol', 'us-east-1', 'default', 0.6085475, 1.2115994],
+    ['openai.gpt-daybreak-blue-6-sol', 'us-east-1', 'default', 0.6085475, 1.2115994],
+    ['openai.gpt-6-luna', 'us-east-1', 'default', 0.030427375, 0.06057997],
+    ['openai.gpt-daybreak-blue-6-luna', 'us-east-1', 'default', 0.030427375, 0.06057997],
     ['gpt-6.2-astra', 'us-east-1', 'default', 2.43397, 4.8459576],
+    ['gpt-6.3-astra', 'us-east-1', 'default', 2.43397, 4.8459576],
     ['gpt-6.2-sol', 'us-east-1', 'default', 0.6084925, 1.2114894],
     ['gpt-6.1-sol', 'us-east-1', 'default', 0.6084925, 1.2114894],
     ['gpt-6.1-sol', 'us-east-1', 'ultrafast', 3.650955, 7.2689364],
     ['gpt-6-astra', 'us-west-2', 'default', 3.0427375, 6.057997],
+    ['gpt-6-cyber', 'us-east-1', 'default', 6.085475, 12.115994],
+    ['gpt-6.2-cyber', 'us-east-1', 'default', 12.16985, 24.229788],
     ['gpt-6-astra', 'us-east-1', 'ultrafast', 18.256425, 36.347982],
   ] as const)(
     'prices %s on Mantle in %s (%s)',
@@ -692,13 +741,28 @@ describe('Bedrock OpenAI model card rates', () => {
     },
   );
   it.each([
+    ['gpt-6-sol', 'us-west-1', 'default'],
+    ['gpt-daybreak-blue-6-sol', 'us-west-1', 'default'],
     ['gpt-6.2-sol', 'us-east-1', 'ultrafast'],
+    ['gpt-6.2-astra', 'us-west-2', 'ultrafast'],
+    ['gpt-6.2-sol', 'us-east-2', 'default'],
+    ['gpt-6.3-astra', 'us-west-2', 'default'],
+    ['gpt-6.1-terra', 'us-east-2', 'default'],
+    ['gpt-6-sol', 'us-east-1', 'priority'],
+    ['gpt-6-luna', 'us-west-2', 'default'],
+    ['gpt-6.3-astra', 'us-east-1', 'ultrafast'],
+    ['gpt-6.3-astra-healthcare', 'us-east-1', 'default'],
     ['gpt-6.2-astra', 'us-gov-west-1', 'default'],
     ['gpt-6.2-astra', 'cn-north-1', 'default'],
     ['bedrock:gpt-daybreak-blue-5.6-sol', 'us-east-1', 'default'],
     ['gpt-6.1-sol', 'us-east-2', 'default'],
     ['gpt-6-astra', 'us-west-2', 'ultrafast'],
-  ])('leaves unsupported %s %s %s rates unknown', (model, region, serviceTier) => {
+    ['gpt-6-cyber', undefined, 'default'],
+    ['gpt-6.2-cyber', undefined, 'default'],
+    ['gpt-6-cyber', 'us-west-2', 'default'],
+    ['gpt-6.2-cyber', 'us-west-2', 'default'],
+    ['gpt-6.2-cyber', 'us-east-1', 'priority'],
+  ] as const)('leaves unsupported %s %s %s rates unknown', (model, region, serviceTier) => {
     const options = { provider: 'bedrock', region, serviceTier };
     expect(catalogCost(model, mixedCache, options)).toBeUndefined();
     expect(calculateOpenAIUsageCost(model, { cost: 0 }, mixedCache, options)).toBe(0);
@@ -755,6 +819,8 @@ describe('Bedrock OpenAI model card rates', () => {
     ['gpt-6.2-astra', 'us', 'default', 0.05797],
     ['gpt-6.2-sol', 'global', 'default', 0.013175],
     ['gpt-6.2-sol', 'us', 'default', 0.0144925],
+    ['gpt-6-cyber', 'us', 'default', 0.145475],
+    ['gpt-6-cyber', 'global', 'default', 0.13225],
     ['gpt-6.1-sol', 'us', 'default', 0.0144925],
     ['gpt-6.1-sol', 'global', 'default', 0.013175],
     ['gpt-6-astra', 'us', 'ultrafast', 0.436425],
@@ -804,12 +870,15 @@ describe('Bedrock GPT-5.6 Cyber', () => {
           10,
         );
       }
-      expect(
-        catalogCost(model, { prompt_tokens: 2000, completion_tokens: 1000 }, { apiUrl }),
-      ).toBeCloseTo(chatCost, 10);
-      expect(
-        catalogCost(model, { input_tokens: 2000, output_tokens: 1000 }, { apiUrl }),
-      ).toBeUndefined();
+      // The generic OpenAI client sends the wire name to the same Mantle endpoint.
+      for (const id of [model, 'openai.gpt-5.6-cyber']) {
+        expect(
+          catalogCost(id, { prompt_tokens: 2000, completion_tokens: 1000 }, { apiUrl }),
+        ).toBeCloseTo(chatCost, 10);
+        expect(
+          catalogCost(id, { input_tokens: 2000, output_tokens: 1000 }, { apiUrl }),
+        ).toBeUndefined();
+      }
       expect(calculateOpenAIUsageCost(model, { inputCost: 0 }, usage, { apiUrl })).toBeCloseTo(
         outputCost,
         10,
@@ -947,27 +1016,64 @@ describe('mixed cache lifetimes', () => {
     );
   });
 
-  it('prices Healthcare Standard and Fast requests only when all rates are published', () => {
-    const model = 'gpt-6.3-astra-healthcare';
-    expect(catalogCost(model, short)).toBeCloseTo(1.784, 10);
-    expect(catalogCost(model, long)).toBeCloseTo(3.548016, 10);
-    const fast = { serviceTier: 'fast' };
-    const reads = {
-      ...mixedCache,
-      input_tokens_details: { cached_tokens: 500, cache_write_tokens: 0 },
-    };
-    expect(catalogCost(model, reads, fast)).toBeCloseTo(0.1044, 10);
-    expect(calculateOpenAIUsageCost(model, inputRate, mixedCache, fast)).toBeCloseTo(0.084, 10);
-    for (const serviceTier of ['batch', 'ultrafast', 'fast']) {
-      expect(catalogCost(model, mixedCache, { serviceTier })).toBeUndefined();
-      expect(calculateOpenAIUsageCost(model, flatRate, mixedCache, { serviceTier })).toBeCloseTo(
-        0.006,
+  it.each([
+    ['gpt-6.3-astra-healthcare', 1.784, 3.548016, 0.1044, 0.084],
+    ['gpt-6.2-astra-healthcare', 1.784, 3.548016, 0.1044, 0.084],
+    ['gpt-6.2-sol-healthcare', 0.446, 0.887004, 0.0261, 0.024],
+    ['gpt-6.1-terra-healthcare', 0.223, 0.443502, 0.01305, 0.014],
+    ['gpt-6-luna-healthcare', 0.0226, 0.0449502, 0.00131, 0.005],
+  ] as const)(
+    'prices %s only when all rates are published',
+    (model, standard, longCost, fastCost, override) => {
+      expect(catalogCost(model, short)).toBeCloseTo(standard, 10);
+      expect(catalogCost(model, long)).toBeCloseTo(longCost, 10);
+      const fast = { serviceTier: 'fast' };
+      const reads = {
+        ...mixedCache,
+        input_tokens_details: { cached_tokens: 500, cache_write_tokens: 0 },
+      };
+      expect(catalogCost(model, reads, fast)).toBeCloseTo(fastCost, 10);
+      expect(calculateOpenAIUsageCost(model, inputRate, mixedCache, fast)).toBeCloseTo(
+        override,
         10,
       );
-    }
-  });
+      for (const serviceTier of ['batch', 'ultrafast', 'fast']) {
+        expect(catalogCost(model, mixedCache, { serviceTier })).toBeUndefined();
+        expect(calculateOpenAIUsageCost(model, flatRate, mixedCache, { serviceTier })).toBeCloseTo(
+          0.006,
+          10,
+        );
+      }
+    },
+  );
 
-  it.each(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.3-astra-healthcare'])(
+  it.each([
+    ['gpt-6-astra-healthcare', 0.0655, 5.50602, 0.054],
+    ['gpt-6.1-sol-healthcare', 0.01305, 1.101104, 0.014],
+  ] as const)(
+    'prices %s reads without inferring a cache-write rate',
+    (model, standard, longCost, override) => {
+      const reads = { ...mixedCache, input_tokens_details: { cached_tokens: 500 } };
+      const longReads = {
+        ...reads,
+        input_tokens: 272_001,
+        input_tokens_details: { cached_tokens: 500, cache_write_tokens: 0 },
+      };
+      expect(catalogCost(model, reads)).toBeCloseTo(standard, 10);
+      expect(catalogCost(model, longReads)).toBeCloseTo(longCost, 10);
+      expect(catalogCost(model, reads, { serviceTier: 'priority' })).toBeCloseTo(standard * 2, 10);
+      expect(catalogCost(model, longReads, { serviceTier: 'fast' })).toBeCloseTo(longCost * 2, 10);
+      expect(catalogCost(model, mixedCache)).toBeUndefined();
+      expect(calculateOpenAIUsageCost(model, inputRate, mixedCache)).toBeCloseTo(override, 10);
+      for (const serviceTier of ['batch', 'ultrafast', 'unknown']) {
+        expect(catalogCost(model, reads, { serviceTier })).toBeUndefined();
+      }
+      expect(catalogCost(model, reads, { provider: 'azure' })).toBeUndefined();
+      expect(catalogCost(model, reads, { provider: 'bedrock' })).toBeUndefined();
+    },
+  );
+
+  it.each(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra', ...HEALTHCARE_BASE_MODELS.keys()])(
     'requires explicit prices for unpublished %s rates',
     (model) => {
       for (const options of [
@@ -1150,4 +1256,33 @@ it.each([
   expect(extractOpenAIBillingUsage(usage).cachedInputTokens).toBe(expected);
   expect(getTokenUsage({ usage }, false).completionDetails?.cacheReadInputTokens).toBe(expected);
   expect(getOpenAICompletionTokenDetails(usage)?.cacheReadInputTokens ?? 0).toBe(expected);
+});
+
+it.each([
+  ['us-gov', 'us-west-2'],
+  ['global', 'us-gov-east-1'],
+])('rejects profile %s in a different partition (%s)', (scope, region) => {
+  expect(getBedrockGptInferenceProfile(scope + '.openai.gpt-5.6-luna', region)).toBeNull();
+});
+
+it.each([
+  ['aws', 'us-gov-west-1', 'global'],
+  ['aws-us-gov', 'us-east-1', 'us-gov'],
+])(
+  'keeps inference profiles with inconsistent AWS geography opaque',
+  (partition, region, profile) => {
+    const arn = `arn:${partition}:bedrock:${region}:123456789012:inference-profile/${profile}.openai.gpt-6-cyber`;
+    expect(getBedrockGptInferenceProfile(arn)).toBeNull();
+  },
+);
+
+it.each([
+  [
+    'arn:aws-us-gov:bedrock:us-east-2:123456789012:inference-profile/us-gov.openai.gpt-5.6-cyber',
+    undefined,
+  ],
+  ['us-gov.openai.gpt-5.6-cyber', 'us-east-1'],
+  ['global.openai.gpt-daybreak-blue-5.6-sol', 'us-gov-east-1'],
+] as const)('does not bill cross-partition profiles %s', (profile, region) => {
+  expect(getBedrockGptInferenceProfile(profile, region)).toBeNull();
 });

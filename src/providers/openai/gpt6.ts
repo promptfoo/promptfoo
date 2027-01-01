@@ -6,9 +6,11 @@ const MODEL_LABELS = {
   astra: 'GPT-6 Astra',
   sol: 'GPT-6 Sol',
   luna: 'GPT-6 Luna',
+  '6-cyber': 'GPT-6 Cyber',
   '6.1-sol': 'GPT-6.1 Sol',
   '6.1-terra': 'GPT-6.1 Terra',
   '6.2-astra': 'GPT-6.2 Astra',
+  '6.2-cyber': 'GPT-6.2 Cyber',
   '6.2-sol': 'GPT-6.2 Sol',
   '6.3-astra': 'GPT-6.3 Astra',
   '6.3-astra-healthcare': 'GPT-6.3 Astra Healthcare',
@@ -26,13 +28,20 @@ function getGpt6BaseModelName(modelName: string): string {
   return name === 'ft' ? (fineTuneBase ?? '') : (name ?? '');
 }
 
+// Only these Daybreak variants share the base model's profiles, capabilities and prices.
+// https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.csv
+// Normalize for lookups, never for requests.
+export function normalizeGpt6DaybreakAlias(id: string): string {
+  return id.replace(/(^|\.)gpt-daybreak-blue-6-(sol|luna)$/, '$1gpt-6-$2');
+}
+
 export function getGpt6Variant(modelName: unknown): Gpt6Variant | undefined {
   if (typeof modelName !== 'string') {
     return undefined;
   }
-  const baseModel = getGpt6BaseModelName(modelName);
+  const baseModel = normalizeGpt6DaybreakAlias(getGpt6BaseModelName(modelName));
   const versioned =
-    /(?:^|[.-])gpt-(6\.1-(?:sol|terra)|6\.2-(?:astra|sol)|6\.3-astra(?:-healthcare)?)(?:[-:]|$)/.exec(
+    /(?:^|[.-])gpt-(6-cyber|6\.1-(?:sol|terra)|6\.2-(?:astra|cyber|sol)|6\.3-astra(?:-healthcare)?)(?:[-:]|$)/.exec(
       baseModel,
     );
   const variant =
@@ -261,7 +270,9 @@ function getOpenRouterChatEffortUpdates(messages: unknown): unknown[] {
 }
 
 function supportsReasoningNone(variant: Gpt6Variant): boolean {
-  return variant === 'sol' || variant === 'luna' || variant === '6.1-terra';
+  return (
+    variant === 'sol' || variant === 'luna' || variant === '6.1-terra' || variant === '6-cyber'
+  );
 }
 
 function validateReasoningEffort(effort: unknown, variant: Gpt6Variant, modelLabel: string): void {
