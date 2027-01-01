@@ -173,7 +173,37 @@ it('requires login before sharing publicly without a cloud account', async () =>
   expect(await screen.findByText(/logged in to your Promptfoo cloud account/)).toBeVisible();
   await userEvent.click(screen.getByRole('button', { name: 'Take me there' }));
   expect(shareRequests()).toEqual([check('current')]);
-  expect(open).toHaveBeenCalledWith('https://www.promptfoo.app', '_blank');
+  expect(open).toHaveBeenCalledWith('https://www.promptfoo.app', '_blank', 'noopener,noreferrer');
+});
+
+it('can reopen Share after closing it before sharing', async () => {
+  const domain = () => Response.json({ domain: 'https://promptfoo.app', isCloudEnabled: false });
+  renderForSharing(domain(), domain());
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await action('Share');
+    await screen.findByText(/logged in to your Promptfoo cloud account/);
+    await userEvent.keyboard('{Escape}');
+  }
+  expect(shareRequests()).toEqual([check('current'), check('current')]);
+});
+
+it('reuses an upload when Share is reopened before it finishes', async () => {
+  const upload = deferred<Response>();
+  const domain = () => Response.json({ domain: 'team.example', isCloudEnabled: false });
+  const url = 'https://team.example/current';
+  renderForSharing(domain(), upload.promise, domain());
+  await action('Share');
+  await waitFor(() => expect(shareRequests()).toHaveLength(2));
+  await userEvent.keyboard('{Escape}');
+  await action('Share');
+  await waitFor(() => expect(shareRequests()).toHaveLength(3));
+  upload.resolve(Response.json({ url }));
+  expect(await screen.findByDisplayValue(url)).toBeVisible();
+  expect(shareRequests()).toEqual([
+    check('current'),
+    [sharePath, { id: 'current' }],
+    check('current'),
+  ]);
 });
 
 it('shares the active eval even when saved with sharing disabled', async () => {

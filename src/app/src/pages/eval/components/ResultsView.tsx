@@ -19,7 +19,7 @@ import { IS_RUNNING_LOCALLY } from '@app/constants';
 import { EVAL_ROUTES, ROUTES } from '@app/constants/routes';
 import { useToast } from '@app/hooks/useToast';
 import { useStore as useMainStore } from '@app/stores/evalConfig';
-import { callApi } from '@app/utils/api';
+import { callApi, getApiBaseUrl } from '@app/utils/api';
 import { displayNameOverrides } from '@promptfoo/redteam/constants/metadata';
 import { formatPolicyIdentifierAsMetric } from '@promptfoo/redteam/plugins/policy/utils';
 import invariant from '@promptfoo/util/invariant';
@@ -374,8 +374,8 @@ export default function ResultsView({
     setFailureFilter(newFailureFilter);
   };
 
+  const pendingShares = React.useRef(new Map<string, Promise<string>>());
   const [shareModalOpen, setShareModalOpen] = React.useState(false);
-  const [shareLoading, setShareLoading] = React.useState(false);
 
   // State for compare eval dialog
   const [compareDialogOpen, setCompareDialogOpen] = React.useState(false);
@@ -389,41 +389,38 @@ export default function ResultsView({
     (recentEval) => recentEval.evalId === currentEvalId,
   )?.datasetId;
 
-  const handleShareButtonClick = async () => {
-    if (IS_RUNNING_LOCALLY) {
-      setShareLoading(true);
-      setShareModalOpen(true);
-    } else {
-      // For non-local instances, just show the modal
-      setShareModalOpen(true);
-    }
-  };
-
   const handleShare = async (id: string): Promise<string> => {
-    try {
-      if (!IS_RUNNING_LOCALLY) {
-        // For non-local instances, include base path in the URL
-        const basePath = import.meta.env.VITE_PUBLIC_BASENAME || '';
-        return `${window.location.host}${basePath}${EVAL_ROUTES.DETAIL(id)}`;
-      }
+    if (!IS_RUNNING_LOCALLY) {
+      // For non-local instances, include base path in the URL
+      const basePath = import.meta.env.VITE_PUBLIC_BASENAME || '';
+      return `${window.location.host}${basePath}${EVAL_ROUTES.DETAIL(id)}`;
+    }
 
-      const response = await callApi('/results/share', {
-        method: 'POST',
-        body: JSON.stringify({ id }),
-        headers: {
-          'Content-Type': 'application/json',
-        },
-      });
+    // Closing the dialog does not stop an upload that the server already accepted.
+    const key = JSON.stringify([getApiBaseUrl(), id]);
+    const pending = pendingShares.current.get(key);
+    if (pending) {
+      return pending;
+    }
+
+    const upload = callApi('/results/share', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+      headers: {
+        'Content-Type': 'application/json',
+      },
+    }).then(async (response) => {
       if (!response.ok) {
         throw new Error('Failed to generate share URL');
       }
       const { url } = await response.json();
       return url;
-    } catch (error) {
-      console.error('Failed to generate share URL:', error);
-      throw error;
+    });
+    pendingShares.current.set(key, upload);
+    try {
+      return await upload;
     } finally {
-      setShareLoading(false);
+      pendingShares.current.delete(key);
     }
   };
 
@@ -805,8 +802,8 @@ export default function ResultsView({
         <Copy className="size-4 mr-2" />
         Copy
       </DropdownMenuItem>
-      <DropdownMenuItem onClick={handleShareButtonClick} disabled={shareLoading}>
-        {shareLoading ? <Spinner className="size-4 mr-2" /> : <Share className="size-4 mr-2" />}
+      <DropdownMenuItem onClick={() => setShareModalOpen(true)} disabled={shareModalOpen}>
+        <Share className="size-4 mr-2" />
         Share
       </DropdownMenuItem>
       <DropdownMenuItem onClick={handleDeleteEvalClick} className="text-destructive">
