@@ -63,7 +63,7 @@ export const handleSimilar = async ({
   const withUsage = (result: Omit<GradingResult, 'assertion'>): GradingResult => {
     // A cached deciding match must not mark earlier live comparisons as cached.
     const grade = { assertion, ...result, tokensUsed };
-    if (!allCached && result.metadata?.cachedResponse) {
+    if (!allCached && result.metadata?.cachedResponse === true) {
       const { cachedResponse: _cachedResponse, ...metadata } = result.metadata;
       grade.metadata = metadata;
     }
