@@ -94,7 +94,7 @@ jobs:
           persist-credentials: false
 
       - name: Use Node ${{ matrix.node }}
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # Exclude older cached versions while testing the latest Node 24 and 26.
           node-version: &test-node-version ${{ matrix.node == '22.22' && fromJSON(env.NODE_FLOORS)[matrix.node] || format('^{0}', fromJSON(env.NODE_FLOORS)[matrix.node]) }}
@@ -208,7 +208,7 @@ jobs:
 
       - &use-build-node
         name: Use Node ${{ matrix.node }}
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ fromJSON(env.NODE_FLOORS)[matrix.node] || matrix.node }}
           cache: 'npm'
@@ -294,7 +294,7 @@ jobs:
           persist-credentials: false
 
       - name: Use Node ${{ matrix.node }}
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: *test-node-version
 
@@ -421,7 +421,7 @@ jobs:
       - &checkout-source-read-only
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with: *no-persisted-credentials
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: &min-node-version ${{ fromJSON(env.NODE_FLOORS)['22.22'] }}
       - *use-npm-11
@@ -451,7 +451,7 @@ jobs:
 
       - &use-node
         name: Use Node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
@@ -678,7 +678,7 @@ jobs:
       actions: read
     steps:
       - *checkout-source-read-only
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           package-manager-cache: false
@@ -922,7 +922,7 @@ jobs:
       # Keep real unsupported and minimum-supported runtimes available while
       # installing dependencies, building, and running Vitest on the repo Node.
       - name: Set up unsupported Node 20
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '20.20.0'
 
@@ -930,7 +930,7 @@ jobs:
         run: echo "PROMPTFOO_NODE20_BIN=$(node -p process.execPath)" >> "$GITHUB_ENV"
 
       - name: Set up minimum supported Node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: *min-node-version
 
