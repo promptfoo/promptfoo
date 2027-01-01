@@ -15,6 +15,7 @@ import type { FetchOptions } from '../../util/fetch/types';
 import type { ResponseProcessingOptions } from '../responses/types';
 import type { OpenAiSharedOptions } from './types';
 
+const DEFAULT_OPENAI_URL = 'https://api.openai.com/v1';
 export const OPENAI_ORIGINATOR_HEADER = 'X-OpenAI-Originator';
 export const OPENAI_ORGANIZATION_HEADER = 'OpenAI-Organization';
 export const DEFAULT_OPENAI_ORIGINATOR = 'promptfoo';
@@ -38,7 +39,7 @@ export function hasHeaderOverride(
 export function resolveOpenAiApiUrl(
   config: OpenAiSharedOptions = {},
   env?: EnvOverrides,
-  defaultUrl = 'https://api.openai.com/v1',
+  defaultUrl = DEFAULT_OPENAI_URL,
 ): string {
   if (config.apiHost) {
     return `https://${config.apiHost}/v1`;
@@ -154,14 +155,15 @@ export class OpenAiGenericProvider implements ApiProvider {
       ([name]) => name.toLowerCase() === OPENAI_ORGANIZATION_HEADER.toLowerCase(),
     )?.[1];
     return hashRateLimitPool({
-      baseUrl: url?.href ?? apiUrl,
+      // A delegate carrying the same id and config must reuse the default model's slot.
+      apiBaseUrl: url?.href === DEFAULT_OPENAI_URL ? undefined : (url?.href ?? apiUrl),
       organization,
       apiKey: this.getApiKey(),
     });
   }
 
   getApiUrlDefault(): string {
-    return 'https://api.openai.com/v1';
+    return DEFAULT_OPENAI_URL;
   }
 
   getApiUrl(config: OpenAiSharedOptions = this.config): string {

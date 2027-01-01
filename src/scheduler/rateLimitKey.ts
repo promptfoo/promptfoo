@@ -11,7 +11,10 @@ export function hashRateLimitPool(fields: Record<string, string | undefined>): s
     .filter(([, value]) => typeof value === 'string' && value)
     .sort(([a], [b]) => a.localeCompare(b));
   if (values.length > 0) {
-    return createHmac('sha256', poolSecret).update(JSON.stringify(values)).digest('hex').slice(0, 12);
+    return createHmac('sha256', poolSecret)
+      .update(JSON.stringify(values))
+      .digest('hex')
+      .slice(0, 12);
   }
   return undefined;
 }

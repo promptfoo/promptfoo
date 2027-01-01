@@ -5,6 +5,7 @@ import { CloudflareAiChatCompletionProvider } from '../../src/providers/cloudfla
 import { VertexChatProvider, VertexEmbeddingProvider } from '../../src/providers/google/vertex';
 import { OllamaChatProvider } from '../../src/providers/ollama';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
+import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
 import { getRateLimitKey } from '../../src/scheduler/rateLimitKey';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import { createMockProvider } from '../factories/provider';
@@ -185,6 +186,8 @@ describe('getRateLimitKey', () => {
       try {
         for (const url of ['http://foo.test/', 'http://foo.test', 'http://bar.test']) {
           const provider = new OllamaChatProvider('model', { env: { OLLAMA_BASE_URL: url } });
+          const wrapped = wrapProviderWithRateLimiting(provider, registry);
+          expect(getRateLimitKey(wrapped)).toBe(getRateLimitKey(provider));
           await registry.execute(provider, async () => ({ output: 'ok' }));
         }
         expect(Object.keys(registry.getMetrics())).toHaveLength(2);
