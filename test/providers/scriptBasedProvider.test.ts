@@ -1,98 +1,24 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import path from 'node:path';
+
+import { expect, it } from 'vitest';
 import { createScriptBasedProviderFactory } from '../../src/providers/scriptBasedProvider';
-import { getResolvedRelativePath } from '../../src/util/file';
+import { ScriptCompletionProvider } from '../../src/providers/scriptCompletion';
 
-import type { LoadApiProviderContext } from '../../src/types/index';
-import type { ProviderOptions } from '../../src/types/providers';
+const factory = createScriptBasedProviderFactory('runner', 'py', ScriptCompletionProvider);
 
-// Mock the getResolvedRelativePath function
-vi.mock('../../src/util/file', async (importOriginal) => {
-  return {
-    ...(await importOriginal()),
-
-    getResolvedRelativePath: vi.fn((scriptPath, _basePath, _isCloudConfig) => {
-      // For testing, just append '/resolved' to the path
-      return `${scriptPath}/resolved`;
-    }),
-  };
+it('accepts prefixed scripts or matching file URLs with an optional function suffix', () => {
+  expect(factory.test('runner:script')).toBe(true);
+  expect(factory.test('file://script.py')).toBe(true);
+  expect(factory.test('file://script.py:handler')).toBe(true);
+  expect(factory.test('file://script.js')).toBe(false);
+  expect(factory.test('unrelated:script.py')).toBe(false);
 });
 
-// Create a mock provider constructor
-class MockProvider {
-  scriptPath: string;
-  options: ProviderOptions;
-
-  constructor(scriptPath: string, options: ProviderOptions) {
-    this.scriptPath = scriptPath;
-    this.options = options;
-  }
-
-  id() {
-    return 'mock-provider';
-  }
-}
-
-describe('scriptBasedProvider', () => {
-  describe('createScriptBasedProviderFactory', () => {
-    const mockProviderOptions: ProviderOptions = {
-      id: 'mock',
-      config: {},
-    };
-
-    const mockContext: LoadApiProviderContext = {
-      basePath: '/base/path',
-    };
-
-    beforeEach(() => {
-      vi.clearAllMocks();
-    });
-
-    it('should create a factory that tests for prefix pattern', () => {
-      const factory = createScriptBasedProviderFactory('test', null, MockProvider as any);
-
-      expect(factory.test('test:script.js')).toBe(true);
-      expect(factory.test('other:script.js')).toBe(false);
-    });
-
-    it('should create a factory that tests for file extension pattern', () => {
-      const factory = createScriptBasedProviderFactory('test', 'js', MockProvider as any);
-
-      expect(factory.test('test:script.js')).toBe(true);
-      expect(factory.test('file://path/script.js')).toBe(true);
-      expect(factory.test('file://path/script.js:function')).toBe(true);
-      expect(factory.test('file://path/script.py')).toBe(false);
-    });
-
-    it('should extract script path correctly when using prefix pattern', async () => {
-      const factory = createScriptBasedProviderFactory('test', null, MockProvider as any);
-      const provider = await factory.create('test:script.js', mockProviderOptions, mockContext);
-
-      expect(getResolvedRelativePath).toHaveBeenCalledWith('script.js', false);
-      expect((provider as any).scriptPath).toBe('script.js/resolved');
-    });
-
-    it('should extract script path correctly when using file:// pattern', async () => {
-      const factory = createScriptBasedProviderFactory('test', 'js', MockProvider as any);
-      const provider = await factory.create(
-        'file://path/script.js',
-        mockProviderOptions,
-        mockContext,
-      );
-
-      expect(getResolvedRelativePath).toHaveBeenCalledWith('path/script.js', false);
-      expect((provider as any).scriptPath).toBe('path/script.js/resolved');
-    });
-
-    it('should handle cloud config correctly', async () => {
-      const cloudOptions: ProviderOptions = {
-        id: 'mock',
-        config: { isCloudConfig: true },
-      };
-
-      const factory = createScriptBasedProviderFactory('test', null, MockProvider as any);
-      await factory.create('test:script.js', cloudOptions, mockContext);
-
-      expect(getResolvedRelativePath).toHaveBeenCalledWith('script.js', true);
-    });
-  });
+it('keeps relative paths local and resolves cloud paths from the working directory', async () => {
+  const file = 'runner.py:handler';
+  const ctx = { basePath: path.resolve('configs') };
+  const local = await factory.create('runner:' + file, {}, ctx);
+  const cloud = await factory.create('file://' + file, { config: { isCloudConfig: true } }, ctx);
+  expect(local.id()).toBe('exec:' + file);
+  expect(cloud.id()).toBe('exec:' + path.resolve(file));
 });

@@ -49,7 +49,7 @@ See the [model gallery](https://fal.ai/models) for available models and their in
 - **For professional work**: `fal:image:fal-ai/flux-pro/v1.1-ultra` - Up to 2K resolution
 - **For vector art**: `fal:image:fal-ai/recraft/v3/text-to-image` - Vector art and typography
 - **For 4K images**: `fal:image:fal-ai/sana` - 4K generation
-- **For multimodal**: `fal:image:fal-ai/bagel` - 7B parameter text and image model
+- [Nano Banana 3](https://fal.ai/models/google/nano-banana-3/api) uses `fal:image:google/nano-banana-3`. Promptfoo returns the first image URL.
 
 Browse all models at [fal.ai/models](https://fal.ai/models?categories=text-to-image).
 
@@ -74,6 +74,8 @@ providers:
           url: http://localhost:8787/api/fal/proxy
           when: always
 ```
+
+With `@fal-ai/client` 1.11.0 and later, the SDK uses exponential backoff between queue status checks, capped at 10 seconds. The delay resets when the status changes. For direct connections, the SDK retries against `queue.falrun.com` if it cannot connect to `queue.fal.run`.
 
 ## Configuration
 

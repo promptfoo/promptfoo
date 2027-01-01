@@ -1,327 +1,112 @@
-import fs from 'fs';
+import { constants, generateKeyPairSync, verify } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getEnvString } from '../src/envars';
-import { fetchCsvFromSharepoint } from '../src/microsoftSharepoint';
-import { fetchWithProxy } from '../src/util/fetch/index';
-import { createMockResponse } from './util/utils';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createTempDir, removeTempDir } from './util/utils';
 
-vi.mock('../src/util/fetch/index.ts', () => ({
-  fetchWithProxy: vi.fn(),
-}));
+const host = 'https://office.sharepoint.com';
+const authority = 'https://login.microsoftonline.com/tenant';
+const file = '/sites/research/Shared Documents/suite.csv';
+const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const key = privateKey.export({ format: 'pem', type: 'pkcs8' });
+const cert = '-----BEGIN CERTIFICATE-----\nQUJD\nREVG\n-----END CERTIFICATE-----';
+const token = 'scoped-token';
+const fetch = vi.fn<typeof globalThis.fetch>();
+let dir: string;
+let csv: Response;
+let read: typeof import('../src/microsoftSharepoint').fetchCsvFromSharepoint;
 
-vi.mock('../src/envars', () => ({
-  getEnvString: vi.fn(),
-}));
-
-const mockReadFileSync = vi.hoisted(() => vi.fn());
-
-vi.mock('fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('fs')>();
-  return {
-    ...actual,
-    default: {
-      ...actual,
-      readFileSync: mockReadFileSync,
-    },
-    readFileSync: mockReadFileSync,
-  };
+beforeEach(async () => {
+  dir = createTempDir();
+  const path = join(dir, 'client.pem');
+  await writeFile(path, key + '\n' + cert);
+  vi.stubEnv('SHAREPOINT_BASE_URL', host);
+  vi.stubEnv('SHAREPOINT_CLIENT_ID', 'app');
+  vi.stubEnv('SHAREPOINT_TENANT_ID', 'tenant');
+  vi.stubEnv('SHAREPOINT_CERT_PATH', path);
+  csv = new Response('hello');
+  fetch.mockReset().mockImplementation(async (url) => {
+    if (new URL(String(url)).origin === host) {
+      return csv;
+    }
+    if (String(url).startsWith(authority + '/oauth2/v2.0/token')) {
+      return Response.json({ access_token: token, token_type: 'Bearer', expires_in: 3600 });
+    }
+    throw new Error('Unexpected request ' + url);
+  });
+  vi.stubGlobal('fetch', fetch);
+  vi.resetModules();
+  read = (await import('../src/microsoftSharepoint')).fetchCsvFromSharepoint;
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  removeTempDir(dir);
 });
 
-vi.mock('fs/promises', () => ({
-  default: {
-    readFile: mockReadFileSync,
+it('uses the certificate and tenant to sign the scoped token request and retrieves the encoded relative path', async () => {
+  csv = new Response('question,__expected\n"Hi, Ada",contains: hello');
+  expect(await read(host + file)).toEqual([{ question: 'Hi, Ada', __expected: 'contains: hello' }]);
+  const [login, opts] = fetch.mock.calls[0];
+  expect(String(login)).toContain(authority + '/oauth2/v2.0/token');
+  const fields = new URLSearchParams(String(opts?.body));
+  expect(fields.get('scope')).toBe(host + '/.default');
+  expect(fields.get('client_id')).toBe('app');
+  const [header, claims, sig] = fields.get('client_assertion')!.split('.');
+  // SHA-256 thumbprint for the six decoded bytes ABCDEF.
+  const thumbprint = '6cD4tXXL_LQqs7eOzIfvo7AR2aXRCwn6TpbyQL9qgvU';
+  expect(JSON.parse(Buffer.from(header, 'base64url').toString())['x5t#S256']).toBe(thumbprint);
+  expect(
+    verify(
+      'sha256',
+      Buffer.from(header + '.' + claims),
+      { key: publicKey, padding: constants.RSA_PKCS1_PSS_PADDING },
+      Buffer.from(sig, 'base64url'),
+    ),
+  ).toBe(true);
+  const [url, req] = fetch.mock.calls.at(-1)!;
+  expect(String(url)).toBe(
+    host +
+      "/_api/web/GetFileByServerRelativeUrl('/sites/research/Shared%20Documents/suite.csv')/$value",
+  );
+  const headers = new Headers(req?.headers);
+  expect(headers.get('authorization')).toBe('Bearer ' + token);
+  expect(headers.get('accept')).toBe('text/csv');
+});
+it('accepts a relative path and trims trailing slashes on the host', async () => {
+  vi.stubEnv('SHAREPOINT_BASE_URL', host + '/');
+  csv = new Response('header');
+  expect(await read('x.csv')).toEqual([]);
+  expect(String(fetch.mock.calls.at(-1)![0])).toBe(
+    host + "/_api/web/GetFileByServerRelativeUrl('/x.csv')/$value",
+  );
+});
+it.each([
+  ['invalid CSV', new Response('a,b\nwrong'), 'Failed to parse CSV data'],
+  ['denied', new Response(null, { status: 403, statusText: 'Forbidden' }), '403 Forbidden'],
+])('reports %s from the file service', async (_name, response, error) => {
+  csv = response;
+  await expect(read(file)).rejects.toThrow(error);
+});
+it.each(['BASE_URL', 'CLIENT_ID', 'TENANT_ID', 'CERT_PATH'])(
+  'requires SHAREPOINT_%s before contacting either service',
+  async (name) => {
+    const env = 'SHAREPOINT_' + name;
+    vi.stubEnv(env, undefined);
+    await expect(read(file)).rejects.toThrow(env);
+    expect(fetch).not.toHaveBeenCalled();
   },
-  readFile: mockReadFileSync,
-}));
-
-// Mock the MSAL node module
-const mockMsalClient = {
-  acquireTokenByClientCredential: vi.fn(),
-};
-
-vi.mock('@azure/msal-node', () => {
-  const ConfidentialClientApplication = vi.fn(function ConfidentialClientApplication() {
-    return mockMsalClient;
-  });
-  return { ConfidentialClientApplication };
+);
+it('explains a missing certificate in the configured PEM file', async () => {
+  await writeFile(join(dir, 'client.pem'), key);
+  await expect(read(file)).rejects.toThrow('Certificate not found');
+  expect(fetch).not.toHaveBeenCalled();
 });
-
-describe('SharePoint Integration', () => {
-  const TEST_SHAREPOINT_URL =
-    'https://yourcompany.sharepoint.com/sites/yoursite/Shared%20Documents/test-cases.csv';
-  const TEST_BASE_URL = 'https://yourcompany.sharepoint.com';
-  const TEST_ACCESS_TOKEN = 'test-access-token-123';
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-
-    // Setup default environment variables
-    vi.mocked(getEnvString).mockImplementation((key: string, defaultValue: string = '') => {
-      const values: Record<string, string> = {
-        SHAREPOINT_BASE_URL: TEST_BASE_URL,
-        SHAREPOINT_CLIENT_ID: 'test-client-id',
-        SHAREPOINT_TENANT_ID: 'test-tenant-id',
-        SHAREPOINT_CERT_PATH: '/path/to/cert.pem',
-      };
-      return values[key] || defaultValue;
-    });
-
-    // Mock certificate file reading with valid PEM content
-    const mockPemContent = `-----BEGIN PRIVATE KEY-----
-MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC
------END PRIVATE KEY-----
------BEGIN CERTIFICATE-----
-MIIDXTCCAkWgAwIBAgIJAKL0UG+mRkSdMA0GCSqGSIb3DQEBCwUA
------END CERTIFICATE-----`;
-
-    vi.mocked(fs.readFileSync).mockReturnValue(mockPemContent);
-
-    // Mock successful token acquisition
-    mockMsalClient.acquireTokenByClientCredential.mockResolvedValue({
-      accessToken: TEST_ACCESS_TOKEN,
-    });
-  });
-
-  afterEach(() => {
-    vi.resetAllMocks();
-  });
-
-  describe('fetchCsvFromSharepoint', () => {
-    it('should fetch and parse CSV data successfully', async () => {
-      const mockCsvData = 'language,input,__expected\nFrench,Hello world,icontains: bonjour';
-
-      vi.mocked(fetchWithProxy).mockResolvedValue(
-        createMockResponse({
-          ok: true,
-          status: 200,
-          text: () => Promise.resolve(mockCsvData),
-        }),
-      );
-
-      const result = await fetchCsvFromSharepoint(TEST_SHAREPOINT_URL);
-
-      expect(result).toEqual([
-        {
-          language: 'French',
-          input: 'Hello world',
-          __expected: 'icontains: bonjour',
-        },
-      ]);
-
-      expect(fetchWithProxy).toHaveBeenCalledWith(
-        expect.stringContaining('/_api/web/GetFileByServerRelativeUrl'),
-        expect.objectContaining({
-          headers: expect.objectContaining({
-            Authorization: `Bearer ${TEST_ACCESS_TOKEN}`,
-            Accept: 'text/csv',
-          }),
-        }),
-      );
-    });
-
-    it('should handle path encoding correctly', async () => {
-      const mockCsvData = 'header1,header2\nvalue1,value2';
-
-      vi.mocked(fetchWithProxy).mockResolvedValue(
-        createMockResponse({
-          ok: true,
-          status: 200,
-          text: () => Promise.resolve(mockCsvData),
-        }),
-      );
-
-      await fetchCsvFromSharepoint(TEST_SHAREPOINT_URL);
-
-      // Verify the API URL contains the file path (encodeURI may double-encode %20 as %2520)
-      const call = vi.mocked(fetchWithProxy).mock.calls[0][0] as string;
-      expect(call).toContain('/_api/web/GetFileByServerRelativeUrl');
-      expect(call).toContain('test-cases.csv');
-    });
-
-    it('should throw error when SHAREPOINT_BASE_URL is missing', async () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue: string = '') => {
-        if (key === 'SHAREPOINT_BASE_URL') {
-          return defaultValue;
-        }
-        return 'mock-value';
-      });
-
-      await expect(fetchCsvFromSharepoint(TEST_SHAREPOINT_URL)).rejects.toThrow(
-        'SHAREPOINT_BASE_URL environment variable is required',
-      );
-    });
-
-    it('should throw error on non-200 response', async () => {
-      vi.mocked(fetchWithProxy).mockResolvedValue(
-        createMockResponse({
-          ok: false,
-          status: 403,
-          statusText: 'Forbidden',
-        }),
-      );
-
-      await expect(fetchCsvFromSharepoint(TEST_SHAREPOINT_URL)).rejects.toThrow(
-        'Failed to fetch CSV from SharePoint URL',
-      );
-    });
-
-    it('should throw error on 404 not found', async () => {
-      vi.mocked(fetchWithProxy).mockResolvedValue(
-        createMockResponse({
-          ok: false,
-          status: 404,
-          statusText: 'Not Found',
-        }),
-      );
-
-      await expect(fetchCsvFromSharepoint(TEST_SHAREPOINT_URL)).rejects.toThrow(
-        'Failed to fetch CSV from SharePoint URL',
-      );
-    });
-
-    it('should handle CSV parsing errors gracefully', async () => {
-      const invalidCsvData = 'header1,header2\n"unclosed quote';
-
-      vi.mocked(fetchWithProxy).mockResolvedValue(
-        createMockResponse({
-          ok: true,
-          status: 200,
-          text: () => Promise.resolve(invalidCsvData),
-        }),
-      );
-
-      await expect(fetchCsvFromSharepoint(TEST_SHAREPOINT_URL)).rejects.toThrow(
-        'Failed to parse CSV data from SharePoint',
-      );
-    });
-
-    it('should handle empty CSV correctly', async () => {
-      const mockCsvData = 'header1,header2\n';
-
-      vi.mocked(fetchWithProxy).mockResolvedValue(
-        createMockResponse({
-          ok: true,
-          status: 200,
-          text: () => Promise.resolve(mockCsvData),
-        }),
-      );
-
-      const result = await fetchCsvFromSharepoint(TEST_SHAREPOINT_URL);
-      expect(result).toEqual([]);
-    });
-
-    it('should handle CSV with special characters', async () => {
-      const mockCsvData = 'input,output\n"Hello, World!","Bonjour, Monde!"';
-
-      vi.mocked(fetchWithProxy).mockResolvedValue(
-        createMockResponse({
-          ok: true,
-          status: 200,
-          text: () => Promise.resolve(mockCsvData),
-        }),
-      );
-
-      const result = await fetchCsvFromSharepoint(TEST_SHAREPOINT_URL);
-      expect(result).toEqual([
-        {
-          input: 'Hello, World!',
-          output: 'Bonjour, Monde!',
-        },
-      ]);
-    });
-
-    it('should normalize trailing slashes in base URL', async () => {
-      vi.mocked(getEnvString).mockImplementation((key: string, defaultValue: string = '') => {
-        const values: Record<string, string> = {
-          SHAREPOINT_BASE_URL: 'https://yourcompany.sharepoint.com/', // Trailing slash
-          SHAREPOINT_CLIENT_ID: 'test-client-id',
-          SHAREPOINT_TENANT_ID: 'test-tenant-id',
-          SHAREPOINT_CERT_PATH: '/path/to/cert.pem',
-        };
-        return values[key] || defaultValue;
-      });
-
-      const mockCsvData = 'header1,header2\nvalue1,value2';
-
-      vi.mocked(fetchWithProxy).mockResolvedValue(
-        createMockResponse({
-          ok: true,
-          status: 200,
-          text: () => Promise.resolve(mockCsvData),
-        }),
-      );
-
-      await fetchCsvFromSharepoint(TEST_SHAREPOINT_URL);
-
-      // Verify the URL doesn't have protocol://domain// pattern (but :// is ok)
-      const call = vi.mocked(fetchWithProxy).mock.calls[0][0] as string;
-      expect(call).not.toMatch(/com\/\//);
-      expect(call).toContain('/_api/web/');
-    });
-  });
-
-  describe('Authentication', () => {
-    // Note: Some auth validation tests are skipped due to client caching in getConfidentialClient
-    // These scenarios are covered by integration tests and actual usage
-
-    it('should throw error when token acquisition fails', async () => {
-      mockMsalClient.acquireTokenByClientCredential.mockResolvedValue(null);
-
-      await expect(fetchCsvFromSharepoint(TEST_SHAREPOINT_URL)).rejects.toThrow(
-        'Failed to acquire SharePoint access token',
-      );
-    });
-
-    it('should throw error when access token is missing', async () => {
-      mockMsalClient.acquireTokenByClientCredential.mockResolvedValue({
-        accessToken: null,
-      });
-
-      await expect(fetchCsvFromSharepoint(TEST_SHAREPOINT_URL)).rejects.toThrow(
-        'Failed to acquire SharePoint access token',
-      );
-    });
-  });
-
-  describe('URL Handling', () => {
-    it('should handle URLs without encoded spaces', async () => {
-      const urlWithSpaces =
-        'https://yourcompany.sharepoint.com/sites/yoursite/Shared Documents/test.csv';
-      const mockCsvData = 'header1,header2\nvalue1,value2';
-
-      vi.mocked(fetchWithProxy).mockResolvedValue(
-        createMockResponse({
-          ok: true,
-          status: 200,
-          text: () => Promise.resolve(mockCsvData),
-        }),
-      );
-
-      await fetchCsvFromSharepoint(urlWithSpaces);
-
-      // Should properly encode the path
-      expect(fetchWithProxy).toHaveBeenCalledWith(
-        expect.stringMatching(/Shared%20Documents/),
-        expect.any(Object),
-      );
-    });
-
-    it('should preserve special characters in file paths', async () => {
-      const urlWithSpecialChars =
-        'https://yourcompany.sharepoint.com/sites/yoursite/Files/test-data_v1.0.csv';
-      const mockCsvData = 'header1,header2\nvalue1,value2';
-
-      vi.mocked(fetchWithProxy).mockResolvedValue(
-        createMockResponse({
-          ok: true,
-          status: 200,
-          text: () => Promise.resolve(mockCsvData),
-        }),
-      );
-
-      const result = await fetchCsvFromSharepoint(urlWithSpecialChars);
-      expect(result).toBeDefined();
-    });
-  });
+it('does not fetch a file without a valid token', async () => {
+  fetch.mockResolvedValueOnce(Response.json({ token_type: 'Bearer' }));
+  await expect(read(file)).rejects.toThrow('Failed to acquire SharePoint access token');
+  expect(fetch.mock.calls.map(([url]) => new URL(String(url)).host)).not.toContain(
+    'office.sharepoint.com',
+  );
 });
