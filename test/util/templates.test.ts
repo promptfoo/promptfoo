@@ -228,6 +228,26 @@ it('collects free variables from compound loop iterable expressions', () => {
   expect(extractVariablesFromTemplate(template)).toEqual(['missing']);
 });
 
+it('collects dynamic index dependencies from nested loop iterable paths', () => {
+  const template = '{% for item in data[locale].items %}{{ item }}{% endfor %}';
+
+  expect(extractVariablesFromTemplate(template)).toEqual(['data[locale].items', 'locale']);
+});
+
+it('collects free variables from macro and caller default arguments', () => {
+  const template = '{% macro show(value=missing) %}{{ value }}{% endmacro %}{{ show() }}';
+
+  expect(extractVariablesFromTemplate(template)).toEqual(['missing']);
+});
+
+it('collects free variables from import template expressions', () => {
+  const template = '{% import missingTemplate as m %}{{ m.render() }}';
+  const fromTemplate = '{% from missingTemplate import fn as local %}{{ local() }}';
+
+  expect(extractVariablesFromTemplate(template)).toEqual(['missingTemplate']);
+  expect(extractVariablesFromTemplate(fromTemplate)).toEqual(['missingTemplate']);
+});
+
 it('does not backtrack on an unterminated for tag', () => {
   expect(extractVariablesFromTemplate(`{% for ${' '.repeat(4000)}`)).toEqual([]);
 });
