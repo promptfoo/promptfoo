@@ -402,6 +402,30 @@ it.each(['vars', 'inputVars'])(
   },
 );
 
+it.each([true, false])(
+  'keeps an alias of a nested conversation message literal (alias first: %s)',
+  async (aliasFirst) => {
+    const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
+    const selected = { file, text: '{{ name }}' };
+    const history = { _conversation: [selected] };
+    const vars = {
+      name: 'Ada',
+      greeting: file,
+      ...(aliasFirst ? { selected, history } : { history, selected }),
+    };
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [
+        { raw: '{{ selected.file }} | {{ selected.text }} | {{ greeting }}', label: 'echo' },
+      ],
+      tests: [{ vars }],
+    });
+    expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+      file + ' | {{ name }} | Hello Ada, welcome!',
+    );
+  },
+);
+
 it('excludes conversation contents from the sources authorized on later renders', async () => {
   const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
   const vars = { history: { _conversation: [{ file }], summary: 'summary' } };
