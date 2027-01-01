@@ -446,3 +446,27 @@ it('keeps prompt output literal when a function reads nested generated data', as
     expect(output).toBe('{{ name }}');
   });
 });
+
+it.each(['project', 'copy'])(
+  'protects a remote row before a transform parses it (%s)',
+  async (mode) => {
+    const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
+    const vars = { payload: JSON.stringify({ file }) };
+    vi.spyOn(esm, 'importModule').mockResolvedValue({
+      beforeAll: ({ suite }: { suite: { tests: { vars: typeof vars }[] } }) => {
+        const source = mode === 'copy' ? suite.tests[1] : {};
+        return {
+          suite: { ...suite, tests: [{ ...source, vars: { raw: suite.tests[0].vars.payload } }] },
+        };
+      },
+    });
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [{ raw: '{{ context.file }}', label: 'echo' }],
+      defaultTest: { options: { transformVars: '({context: JSON.parse(vars.raw)})' } },
+      extensions: ['file://project.js:beforeAll'],
+      tests: [{ vars, metadata: { __promptfoo: { remote: true } } }, { vars: { raw: 'before' } }],
+    });
+    expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(file);
+  },
+);

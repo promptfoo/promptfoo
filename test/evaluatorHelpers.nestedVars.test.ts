@@ -163,6 +163,32 @@ describe('evaluatorHelpers', () => {
       expect(readFile).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])(
+      'renders templates written inside arrays without authorizing files (unused session %s)',
+      async (session) => {
+        const vars = {
+          setup: 'file:///vars/write.js',
+          ...(session && { sessionId: 'id' }),
+          name: 'Ada',
+          message: '{{ values }}',
+          updated: ['plain'],
+          second: '{{ updated }}',
+        };
+        mockDynamicModule('/vars/write.js', (_key: string, _prompt: string, other: typeof vars) => {
+          other.updated[0] = '{{ name }}';
+          Object.assign(other, { values: ['{{ name }}'], paths: ['file://private.txt'] });
+          return { output: 'ok' };
+        });
+        const prompt = toPrompt('{{ message }} | {{ second }} | {{ paths[0] }}');
+        const metadata = session ? { __promptfoo: { literalVars: ['sessionId'] } } : undefined;
+        await withVariableSources({ vars, metadata }, [], async () => {
+          expect(await renderPrompt(prompt, vars)).toBe('Ada | Ada | file://private.txt');
+          expect(await renderPrompt(prompt, vars)).toBe('Ada | Ada | file://private.txt');
+        });
+        expect(readFile).not.toHaveBeenCalled();
+      },
+    );
+
     it.each(['clone', 'script'])(
       'keeps data used by a prompt function literal after a %s',
       async (kind) => {

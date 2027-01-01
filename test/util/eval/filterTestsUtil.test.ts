@@ -8,6 +8,7 @@ import Eval from '../../../src/models/eval';
 import { doEval } from '../../../src/node/doEval';
 import { ResultFailureReason } from '../../../src/types/results';
 import { filterTests } from '../../../src/util/eval/filterTests';
+import { readTest } from '../../../src/util/testCaseReader';
 import { createEvaluateResult } from '../../factories/eval';
 import { createTempDir, removeTempDir } from '../utils';
 
@@ -309,39 +310,49 @@ it.each([
   },
 );
 
-it('keeps fragments in a restored session literal after a transform joins them', async () => {
-  const dir = createTempDir();
-  onTestFinished(() => removeTempDir(dir));
-  const file = path.join(dir, 'report.txt');
-  writeFileSync(file, 'private');
-  const marker = 'file://' + file;
-  const vars = { name: 'Ada', greeting: 'Hello {{ name }}' };
-  const sessionId = { parts: ['fil', marker.slice(3)], text: ['{', '{ name }}'] };
-  const failing = resultsFile([
-    { success: false, vars: { ...vars, sessionId }, testCase: { vars } },
-  ]);
-  const record = await doEval(
-    { filterFailing: failing, write: false, share: false, table: false },
-    {
-      providers: ['echo'],
-      prompts: ['{{ context.path }} | {{ context.text }} | {{ greeting }}'],
-      tests: [
-        {
-          vars,
-          options: {
-            transformVars:
-              "({context: {path: vars.sessionId.parts.join(''), text: vars.sessionId.text.join('')}})",
+it.each(['sessionId', '_saved'])(
+  'keeps restored %s literal through an input transform',
+  async (key) => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const file = path.join(dir, 'report.txt');
+    writeFileSync(file, 'private');
+    const marker = 'file://' + file;
+    const vars = { name: 'Ada', greeting: 'Hello {{ name }}' };
+    const saved = JSON.stringify({ path: marker, text: 'data' });
+    const sessionId = { parts: ['fil', marker.slice(3)], text: ['{', '{ name }}'] };
+    const failing = resultsFile([
+      {
+        success: false,
+        vars: { ...vars, [key]: key === '_saved' ? saved : sessionId },
+        testCase: { vars },
+      },
+    ]);
+    const record = await doEval(
+      { filterFailing: failing, write: false, share: false, table: false },
+      {
+        providers: ['echo'],
+        prompts: ['{{ context.path }} | {{ context.text }} | {{ greeting }}'],
+        tests: [
+          {
+            vars,
+            options: {
+              transformVars:
+                key === '_saved'
+                  ? '({context: JSON.parse(vars._saved)})'
+                  : "({context: {path: vars.sessionId.parts.join(''), text: vars.sessionId.text.join('')}})",
+            },
           },
-        },
-      ],
-    },
-    undefined,
-    {},
-  );
-  expect((await record.getResults())[0].response?.output).toBe(
-    marker + ' | {{ name }} | Hello Ada',
-  );
-});
+        ],
+      },
+      undefined,
+      {},
+    );
+    expect((await record.getResults())[0].response?.output).toBe(
+      marker + (key === '_saved' ? ' | data | Hello Ada' : ' | {{ name }} | Hello Ada'),
+    );
+  },
+);
 
 it('keeps a restored model register opaque', async () => {
   const failing = resultsFile([
@@ -451,3 +462,41 @@ it('disambiguates shared choices by the saved assertions', async () => {
   const [picked] = await filterTests({ ...suite, tests }, { failing });
   expect(picked).toMatchObject({ ...tests[1], vars, options: { disableVarExpansion: true } });
 });
+
+it.each(['test', 'default'])(
+  'restores literal choices imported by the %s alongside a trusted file',
+  async (owner) => {
+    const dir = createTempDir();
+    onTestFinished(() => removeTempDir(dir));
+    const context = 'file://' + path.join(dir, 'context.txt');
+    writeFileSync(path.join(dir, 'context.txt'), 'trusted');
+    const list = path.join(dir, 'languages.json');
+    writeFileSync(list, JSON.stringify(['en', 'file://missing.txt']));
+    const varsFile = path.join(dir, 'vars.yaml');
+    writeFileSync(varsFile, 'language: file://' + list);
+    const imported = await readTest({ vars: varsFile }, dir);
+    const failing = resultsFile(
+      ['en', 'file://missing.txt', 'foreign'].map((language) => ({
+        success: false,
+        vars: { language, context: 'earlier' },
+        testCase: { vars: { language, context } },
+      })),
+    );
+    const record = await doEval(
+      { filterFailing: failing, write: false, share: false, table: false },
+      {
+        providers: ['echo'],
+        prompts: ['{{ language }} | {{ context }}'],
+        defaultTest: owner === 'default' ? imported : { vars: { context } },
+        tests: [owner === 'test' ? imported : { vars: { context } }],
+      },
+      undefined,
+      {},
+    );
+    expect((await record.getResults()).map((row) => row.response?.output).sort()).toEqual([
+      'en | trusted',
+      'file://missing.txt | trusted',
+      'foreign | ' + context,
+    ]);
+  },
+);

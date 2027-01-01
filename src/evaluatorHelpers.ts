@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { isDeepStrictEqual } from 'node:util';
 import fs from 'fs/promises';
 import * as path from 'path';
 
@@ -371,10 +372,22 @@ function isExternalRow(test: VariableCase): boolean {
 }
 
 // Classify external inputs before local defaults are merged into the row.
-export function preserveLiteralVars(test: VariableCase, external = isExternalRow(test)): void {
+export function preserveLiteralVars(
+  test: VariableCase,
+  external = isExternalRow(test),
+  previous?: { vars: NonNullable<TestCase['vars']>; registers: ReadonlySet<string> },
+): void {
   const origin = test.metadata?.__promptfoo;
   const vars = (test.vars ?? {}) as Record<string, VarValue>;
-  const keys = external ? Object.keys(vars) : opaqueRuntimeKeys(vars);
+  // Restored scalars can encode structured data for a later transform.
+  const keys = external ? Object.keys(vars) : runtimeVarKeys(vars);
+  if (previous && !external) {
+    for (const [key, value] of Object.entries(vars)) {
+      if (previous.registers.has(key) || !isDeepStrictEqual(previous.vars[key], value)) {
+        keys.push(key);
+      }
+    }
+  }
   if (keys.length || (external && origin?.importedVars)) {
     test.metadata = {
       ...test.metadata,
@@ -382,42 +395,6 @@ export function preserveLiteralVars(test: VariableCase, external = isExternalRow
         ...origin,
         literalVars: [...new Set([...(getLiteralVarNames(test) ?? []), ...keys])],
         ...(external && origin?.importedVars && { importedVars: [] }),
-      },
-    };
-  }
-}
-
-// The last layer to define a variable owns both its literal and matrix flags.
-// An explicit override must clear inherited flags even when no names remain.
-export function mergeVariableOrigins(target: VariableCase, ...layers: VariableCase[]): void {
-  const importedByName = new Map<string, boolean>();
-  let tracked = false;
-  for (const layer of layers) {
-    for (const key of importedByName.keys()) {
-      if (Object.prototype.hasOwnProperty.call(layer.vars ?? {}, key)) {
-        importedByName.delete(key);
-      }
-    }
-    const literal = getLiteralVarNames(layer);
-    if (literal) {
-      tracked = true;
-      const imports = layer.metadata?.__promptfoo?.importedVars;
-      for (const key of literal) {
-        importedByName.set(key, Array.isArray(imports) && imports.includes(key));
-      }
-    }
-  }
-  if (tracked) {
-    const literalVars = [...importedByName.keys()];
-    const importedVars = literalVars.filter((key) => importedByName.get(key));
-    target.metadata = {
-      ...target.metadata,
-      __promptfoo: {
-        ...target.metadata?.__promptfoo,
-        literalVars,
-        ...(importedVars.length || target.metadata?.__promptfoo?.importedVars
-          ? { importedVars }
-          : {}),
       },
     };
   }
@@ -478,6 +455,9 @@ function sourceScope(test: VariableCase, registerNames: string[] = []): SourceSc
         return true;
       }
       const value = test.vars?.[key];
+      if (typeof value !== 'object') {
+        return isRuntimeVar(key) && (typeof value !== 'string' || !isReference(value));
+      }
       if (!isPlainContainer(value) || isRuntimeVarTagged(value)) {
         return false;
       }
@@ -487,8 +467,8 @@ function sourceScope(test: VariableCase, registerNames: string[] = []): SourceSc
   return { references, registers, unusedInputs, hasNestedInput };
 }
 
-// Prompt functions may use a configured template or dynamic config alongside
-// unused inputs. Once the function reads opaque data, treat its output as
+// A script or prompt function may use a configured template or dynamic config
+// alongside unused inputs. Once the function reads opaque data, treat its output as
 // final. Use ordinary properties so structuredClone and JSON copies still work.
 function watchInputVars(vars: Record<string, VarValue>, scope: SourceScope) {
   const restore: Array<() => void> = [];
@@ -548,9 +528,19 @@ function captureHookSources(input: BeforeHookContext) {
   const scopes = rows.map((row) => sourceScope(row));
   const guarded =
     hadExternalTest || scopes.some((scope) => scope.registers.size || scope.hasNestedInput);
+  // A hook can copy JSON text or fragments that only become file or
+  // template references in a later transform. Compare before that happens.
+  const original = guarded
+    ? rows.map((row, index) => ({ vars: row.vars ?? {}, registers: scopes[index].registers }))
+    : undefined;
   const marker = guarded && input.suite ? `__promptfoo_source_${crypto.randomUUID()}` : undefined;
-  if (marker) {
-    rows.forEach((row, index) => Reflect.set(row, marker, index));
+  for (const [index, row] of rows.entries()) {
+    if (marker) {
+      Reflect.set(row, marker, index);
+    }
+    if (row.vars) {
+      row.vars = structuredClone(row.vars);
+    }
   }
   return (result: BeforeHookContext) => {
     for (const row of hookCases(result)) {
@@ -560,13 +550,9 @@ function captureHookSources(input: BeforeHookContext) {
       }
       // An existing external beforeEach row already includes trusted defaults.
       // New external rows need classification even if the input was all local.
-      const classify = () => preserveLiteralVars(row, !hadExternalTest && isExternalRow(row));
-      if (guarded) {
-        const scope = Number.isInteger(index) ? scopes[index] : undefined;
-        variableSources.run(scope ?? sourceScope({}), classify);
-      } else {
-        classify();
-      }
+      const previous = Number.isInteger(index) ? original?.[index] : undefined;
+      const external = (guarded && !previous) || (!hadExternalTest && isExternalRow(row));
+      preserveLiteralVars(row, external, previous);
     }
   };
 }
@@ -595,15 +581,28 @@ function rememberTemplate(key: string, value: VarValue): void {
 
 // Configured scripts and prompt functions can both write to the live vars
 // map. Only new templates are eligible, never new files or packages.
-function trackTemplateWrites(vars: Record<string, VarValue>) {
-  if (!variableSources.getStore()) {
+function trackTemplateWrites(vars: Record<string, VarValue>, hasOpaqueInputs: boolean) {
+  const scope = variableSources.getStore();
+  if (!scope || (hasOpaqueInputs && !scope.unusedInputs)) {
     return;
   }
-  const before = { ...vars };
+  const before = new Map(
+    Object.entries(vars).map(([key, value]) => [key, scanVariable(value)?.references]),
+  );
+  const restore = scope.unusedInputs ? watchInputVars(vars, scope) : undefined;
   return () => {
+    restore?.();
+    if (hasOpaqueInputs && !scope.unusedInputs) {
+      return;
+    }
     for (const [key, value] of Object.entries(vars)) {
-      if (value !== before[key]) {
-        rememberTemplate(key, value);
+      const scan = scanVariable(value);
+      if (scan && !scan.hasNestedInput) {
+        for (const ref of scan.references) {
+          if (!before.get(key)?.has(ref)) {
+            rememberTemplate(key, ref);
+          }
+        }
       }
     }
   };
@@ -1043,10 +1042,14 @@ async function loadVariableSources(
     }
     const load = async (path: string, ref: string) => {
       const script = ref.endsWith('.py') || isJavascriptFile(ref) || isPackagePath(ref);
-      const writes = script && !hasOpaqueInputs ? trackTemplateWrites(vars) : undefined;
-      const result = await loadVarValue(vars, path, ref, prompt, provider, mimeTypes);
-      writes?.();
-      if (script && hasOpaqueInputs) {
+      const finish = script ? trackTemplateWrites(vars, hasOpaqueInputs) : undefined;
+      let result;
+      try {
+        result = await loadVarValue(vars, path, ref, prompt, provider, mimeTypes);
+      } finally {
+        finish?.();
+      }
+      if (script && hasOpaqueInputs && !scope?.unusedInputs) {
         // A script can synthesize part of a template from opaque input
         // and copy it to any key before a prompt function runs.
         skipped.add(name);
@@ -1196,13 +1199,19 @@ export async function renderPrompt(
   // loading adds ordinary evaluation bookkeeping keys to the skip set.
   const hasOpaqueInputs =
     scope?.hasNestedInput || skipped.size > 0 || opaqueRuntimeKeys(vars).length > 0;
+  if (
+    scope?.unusedInputs &&
+    (scope.hasNestedInput ||
+      receivesConversation ||
+      [...skipped].some((key) => !scope.registers.has(key)))
+  ) {
+    scope.unusedInputs = false;
+  }
   await loadVariableSources(vars, basePrompt, provider, skipped, hasOpaqueInputs);
 
   // Apply prompt functions
   if (prompt.function) {
-    const writes =
-      !hasOpaqueInputs && !receivesConversation ? trackTemplateWrites(vars) : undefined;
-    const restore = scope?.unusedInputs ? watchInputVars(vars, scope) : undefined;
+    const finish = receivesConversation ? undefined : trackTemplateWrites(vars, hasOpaqueInputs);
     try {
       const result = await prompt.function({ vars, provider });
       if (typeof result !== 'string' && (!result || typeof result !== 'object')) {
@@ -1226,12 +1235,11 @@ export async function renderPrompt(
         }
         return basePrompt;
       }
-      writes?.();
       if (config) {
         prompt.config = { ...prompt.config, ...config };
       }
     } finally {
-      restore?.();
+      finish?.();
     }
   }
 
@@ -1733,11 +1741,6 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
     // Reusable suites and sibling dispatches can share nested variables.
     // Detach those maps while retaining live providers and prompt functions.
     updatedContext = mapHookLiveValues(hookName, context, (value) => value);
-    for (const row of hookCases(updatedContext as BeforeHookContext)) {
-      if (row.vars) {
-        row.vars = structuredClone(row.vars);
-      }
-    }
   }
 
   for (const extension of extensions) {

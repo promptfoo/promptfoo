@@ -16,7 +16,6 @@ import { getLiteralVarNames } from '../contracts/literalVars';
 import { InputsSchema } from '../contracts/shared';
 import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars';
 import {
-  mergeVariableOrigins,
   prepareVariableSources,
   runExtensionHook,
   runtimeVarKeys,
@@ -119,6 +118,7 @@ import {
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
 import { TransformInputType, transform } from '../util/transform';
+import { getNonExpandingVarNames, mergeVariableOrigins } from '../util/variableOrigins';
 import { compileDerivedMetricFormula } from './derivedMetricFormula';
 import { PromptSuggestionsRejectedError, ticketRevisionRetryError } from './errors';
 import { MetaTicketRevisions } from './metaTicketRevisions';
@@ -1303,24 +1303,6 @@ async function resolveDefaultTestProvider(
     });
   }
   return defaultProvider;
-}
-
-// A local vars file can supply matrix choices. Expand the list only here:
-// each selected string still carries its literal flag into rendering.
-function getNonExpandingVarNames(test: AtomicTestCase): string[] | undefined {
-  const names = getLiteralVarNames(test);
-  const imports = test.metadata?.__promptfoo?.importedVars;
-  if (!Array.isArray(imports)) {
-    return names;
-  }
-  return names?.filter((key) => {
-    const value = test.vars?.[key];
-    return (
-      !imports.includes(key) ||
-      !Array.isArray(value) ||
-      !value.every((item) => typeof item === 'string')
-    );
-  });
 }
 
 function appendRunEvalOptionsForTestCase({
