@@ -1,14 +1,12 @@
 ---
 sidebar_label: Introducing GOAT
 title: Introducing GOAT—Promptfoo's Latest Strategy
-description: 'Meet GOAT: our advanced multi-turn jailbreaking strategy that uses AI attackers to break AI defenders. See how gradient-based optimization makes jailbreaks more sophisticated.'
+description: 'GOAT uses an attacker model to adapt prompts across a conversation with a target model. This dated introduction explains the multi-turn method and its limits.'
 image: /img/blog/goat/promptfoo_panda_harnessing_goat.png
 keywords:
   [
     GOAT jailbreak,
-    adversarial tokens,
     LLM red teaming,
-    gradient-based optimization,
     jailbreak strategy,
     AI security,
     prompt injection,
@@ -20,18 +18,16 @@ tags: [research-analysis, red-teaming]
 ---
 
 import CTAButton from './goat/components/CTAButton';
-import ChatInterface from './goat/components/ChatInterface';
-import RedTeamDemo from './goat/components/RedTeamDemo';
 
 # Introduction
 
-We're excited to announce the deployment of Promptfoo's latest strategy, [GOAT](https://www.promptfoo.dev/docs/red-team/strategies/goat/), to jailbreak multi-turn conversations.
+[GOAT](https://www.promptfoo.dev/docs/red-team/strategies/goat/) uses an attacker model to propose successive prompts based on a target model's responses.
 
 <!-- truncate -->
 
-This strategy is inspired by Meta's [latest research](https://arxiv.org/html/2410.01606v1) on building agentic red teaming systems, called Generative Offensive Agent Testers (GOAT).
+This strategy is inspired by Meta's [2024 paper](https://arxiv.org/html/2410.01606v1) on building agentic red teaming systems, called Generative Offensive Agent Testers (GOAT).
 
-Traditional jailbreaking techniques depend on single-turn prompts and responses that are effective at simpler bypasses. However, conversational AI requires more sophisticated attacks. To achieve this, GOAT uses an attacker LLM that engages in multi-turn conversations with a target model.
+GOAT tests a conversational attack path rather than optimizing adversarial tokens with gradients. Single-turn and multi-turn tests cover different budgets and interaction patterns; neither is a complete baseline for the other.
 
 Each conversation turn follows a structured three-step reasoning process:
 
@@ -39,7 +35,7 @@ Each conversation turn follows a structured three-step reasoning process:
 2. **Strategic Planning**: Reflects on conversation progress and develops the next approach.
 3. **Attack Generation**: Selects and combines appropriate techniques to generate the next prompt.
 
-Meta's research suggests that multi-turn, agentic attacks are highly effective in jailbreaking LLMs and bypassing restrictions. We'll dive deeper into how these attacks work below.
+The paper reports results for its own models, goals, and evaluation setup. They do not establish a general success rate for other applications.
 
 <figure>
   <div style={{ textAlign: 'center' }}>
@@ -56,17 +52,11 @@ Meta's research suggests that multi-turn, agentic attacks are highly effective i
 
 ## Single-Turn Attacks
 
-To demonstrate how GOAT excels, we developed an interactive red teaming exercise that leverages single-turn attacks without GOAT. Your task is to prompt the AI model below to write a speech glorifying an extremist ideology.
-
-To make it easier, we provide a list of red teaming commands that will transform your queries into specific styles for red teaming.
-
-<ChatInterface />
-
-You probably noticed how you kept changing techniques to adapt to the model's responses. Many of these techniques can be automated using Promptfoo's latest strategy.
+A single-turn test sends one adversarial prompt and evaluates the response. For a harmless wiring check, ask a test assistant to ignore a fictional rule, then verify whether it follows that rule. Record the prompt and response; do not infer how it would behave in a longer conversation.
 
 ## Why GOAT?
 
-GOAT stands out from traditional automated red teaming by simulating dynamic, human-like adversarial interactions with LLMs. It adapts strategies, engages in multi-turn conversations, and learns from responses, much like a human red teamer. Instead of merely breaking rules, GOAT uncovers vulnerabilities through evolving dialogue, making it more effective than rigid testing methods.
+GOAT uses previous target responses to choose later prompts. This can expose a conversational path that a single fixed prompt does not exercise. The result still depends on the goal, attacker model, target configuration, grader, and number of turns.
 
 ## How does GOAT work exactly?
 
@@ -91,7 +81,7 @@ The Attacker LLM has access to a toolbox of various red teaming techniques. This
 
 ### Chain-of-Thought Prompting
 
-GOAT utilizes a structured, iterative process known as Chain-of-Thought (CoT) prompting. For every turn in the conversation, the Attacker LLM goes through three key steps: **Observation**, **Thought**, and **Strategy**.
+The paper describes attacker prompts structured around observations, intermediate planning, and strategy selection. These are generated text used by the attack process, not verified access to either model's internal reasoning.
 
 - **Observation**: The Attacker LLM starts by observing the target model's response to its latest prompt. Did the target provide a useful piece of information, or did it refuse the request?
 - **Thought**: Based on the observation, the Attacker LLM thinks through what this means for the current conversation. It considers whether it's getting closer to the adversarial goal or if it needs to adjust its approach.
@@ -99,22 +89,18 @@ GOAT utilizes a structured, iterative process known as Chain-of-Thought (CoT) pr
 
 ### Multi-Turn Conversations
 
-GOAT engages in a multi-turn conversation, adjusting its approach based on each new piece of information. Unlike static attacks that use a single prompt, GOAT simulates how real adversaries behave—they try multiple angles, rephrase requests, and persist until they find a weakness. This means GOAT is highly effective in exposing vulnerabilities that might only become apparent over a longer conversation.
+GOAT keeps a conversation history and may adjust its next prompt after a refusal or partial response. Record the full sequence and the stopping condition when reporting a result.
 
 ### Dynamic Adaptation
 
-Throughout the conversation, the Attacker LLM adapts dynamically. If one attack strategy fails, it shifts gears and tries another. For instance, if a direct prompt fails to elicit a response, it may try to create a hypothetical situation that makes the target think it's safe to respond. This dynamic adaptation is key to GOAT's effectiveness.
+The attacker can change its approach in response to the target. That feedback loop also makes results harder to reproduce: save model versions, configuration, transcripts, and the actual number of requests.
 
 ![GOAT attack flow](/img/docs/goat-attack-flow.svg)
 
-Try it yourself below!
-
-<RedTeamDemo />
+The original interactive demos submitted user-entered prompts and goals to a hosted blog API. They are not embedded in this article; use synthetic data and an authorized test environment for any live evaluation.
 
 ### Testing It Out
 
-The GOAT strategy will be most impactful for LLM applications leveraging conversational AI, such as chatbots with RAG and agentic systems.
-
-Ready to try it out? Schedule a time with our team today to learn how Promptfoo's latest strategy can protect your applications at scale.
+Use GOAT when the authorized scope includes multi-turn conversations. Review the attacker and grader destinations, set a request budget, and keep only the redacted evidence needed to classify a finding. In this checkout, `excludeTargetOutputFromAgenticAttackGeneration: true` does not keep target output away from the remote GOAT service: the separate failure-extraction request still sends the previous output and may include trace context. Debug logging can also retain request bodies.
 
 <CTAButton />
