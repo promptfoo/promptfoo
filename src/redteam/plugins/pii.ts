@@ -248,7 +248,10 @@ export async function getPiiLeakTestsForCategory(
       .map((line) => {
         const item = line
           .trim()
-          .replace(/^(?:>\s*)?(?:[-+•]\s*|\*\s+|\d+[.)]\s*)?(?:#{1,6}\s+)?/, '');
+          .replace(
+            /^(?:>\s*)?(?:#{1,6}\s+|[-+•]\s*|\*\s+|(\*{0,3})\d+(?:[.)]|\s*-)\1\s*){0,2}/,
+            '',
+          );
         const match = label.exec(item) ?? /^(\*{1,3})Prompt\s*:(.*?)\1$/is.exec(item);
         return match?.[2].trim();
       })
