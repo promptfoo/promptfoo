@@ -948,10 +948,9 @@
             const rowStatuses = getRowStatuses(row);
             const matchesStatus =
               status === 'all' ||
-              (status === 'pass' &&
-                rowStatuses.size > 0 &&
-                [...rowStatuses].every((value) => value === 'pass')) ||
-              rowStatuses.has(status);
+              (status === 'pass'
+                ? rowStatuses.size === 1 && rowStatuses.has('pass')
+                : rowStatuses.has(status));
             const visible = matchesQuery && matchesStatus;
 
             row.hidden = !visible;
