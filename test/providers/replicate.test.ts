@@ -173,6 +173,47 @@ it('sends raw image controls to a pinned model and labels the first image', asyn
     input: { prompt, raw: true, output_format: 'webp', width: 640, height: 480 },
   });
 });
+
+for (const version of [undefined, 'release']) {
+  it.each([
+    { wrapper: { prefix: 'photo of ', suffix: ', studio' }, expected: 'photo of a cat, studio' },
+    { wrapper: { prefix: 'photo of ' }, expected: 'photo of a cat' },
+    { wrapper: { suffix: ', studio' }, expected: 'a cat, studio' },
+    { wrapper: {}, expected: 'a cat' },
+    { wrapper: { prefix: '', suffix: '' }, expected: 'a cat' },
+    { wrapper: undefined, expected: 'a cat' },
+  ])(
+    `wraps the outgoing image prompt for ${version ?? 'latest'} with $wrapper`,
+    async ({ wrapper, expected }) => {
+      const controls = { width: 1024, height: 512, seed: 0, raw: false, negative_prompt: 'blur' };
+      const config = { ...options.config, ...controls, ...(wrapper && { prompt: wrapper }) };
+      const original = structuredClone(config);
+      const provider = new ReplicateImageProvider(version ? model + ':' + version : model, {
+        config,
+      });
+      respond(success(['image']));
+      const fresh = await provider.callApi('a cat');
+      expect(fresh).toEqual({ output: '![a cat](image)', cached: false });
+      expectPost(version ? '/predictions' : path, {
+        version,
+        input: { ...controls, prompt: expected },
+      });
+      expect(await provider.callApi('a cat')).toEqual({ ...fresh, cached: true });
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(config).toEqual(original);
+    },
+  );
+}
+
+it('applies both wrappers to an empty image prompt', async () => {
+  const provider = new ReplicateImageProvider(model, {
+    config: { ...options.config, prompt: { prefix: '[', suffix: ']' } },
+  });
+  respond(success('image'));
+  await provider.callApi('');
+  expectPost(path, { input: { prompt: '[]', width: 768, height: 768 } });
+});
+
 it('uses default dimensions and abbreviates the label on fresh and stored images', async () => {
   const prompt = 'x'.repeat(51);
   const label = '![' + 'x'.repeat(47) + '...]';

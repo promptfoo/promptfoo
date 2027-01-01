@@ -57,6 +57,10 @@ interface ReplicateCompletionOptions {
   [key: string]: any;
 }
 
+function wrapPrompt(prompt: string, wrapper?: ReplicateCompletionOptions['prompt']) {
+  return `${wrapper?.prefix || ''}${prompt}${wrapper?.suffix || ''}`;
+}
+
 interface ReplicatePrediction {
   id: string;
   model: string;
@@ -310,12 +314,7 @@ export class ReplicateProvider implements ApiProvider {
       );
     }
 
-    if (this.config.prompt?.prefix) {
-      prompt = this.config.prompt.prefix + prompt;
-    }
-    if (this.config.prompt?.suffix) {
-      prompt = prompt + this.config.prompt.suffix;
-    }
+    prompt = wrapPrompt(prompt, this.config.prompt);
 
     // Replicate picks the conversation turns it recognizes and skips other list items.
     const messages = parseChatPrompt(prompt, [{ role: 'user', content: prompt }], Array.isArray);
@@ -656,25 +655,16 @@ export class ReplicateImageProvider extends ReplicateProvider {
     }
 
     if (!response) {
-      const input: any = {
-        prompt: `${this.config.prompt?.prefix ?? ''}${prompt}${this.config.prompt?.suffix ?? ''}`,
-        width: this.config.width || 768,
-        height: this.config.height || 768,
+      const { apiKey: _apiKey, prompt: wrapper, width, height, ...controls } = this.config;
+      const data = {
+        version: this.modelName.includes(':') ? this.modelName.split(':')[1] : undefined,
+        input: {
+          ...controls,
+          prompt: wrapPrompt(prompt, wrapper),
+          width: width || 768,
+          height: height || 768,
+        },
       };
-
-      // Add other config options, excluding internal ones
-      Object.keys(this.config).forEach((key) => {
-        if (!['apiKey', 'width', 'height', 'prompt'].includes(key)) {
-          input[key] = this.config[key];
-        }
-      });
-
-      const data: any = { input };
-
-      // Only add version if it's provided explicitly
-      if (this.modelName.includes(':')) {
-        data.version = this.modelName.split(':')[1];
-      }
 
       // Create prediction with sync mode
       const { creation, shared, claim, release } = await createPrediction(
