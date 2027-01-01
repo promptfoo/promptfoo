@@ -17,12 +17,16 @@ import {
 import { resolveProviderEnv } from '../env';
 import { getRequestTimeoutMs, waitForPromiseWithAbort } from '../shared';
 import { GoogleAuthManager } from './auth';
-import { DECISION_MODELS, DECISIONS_ROUTE_ERROR } from './decisionModels';
 import {
   type DecisionAnswers,
   decisionsQuestionsSchema,
   parseDecisionsResponse,
 } from './decisionSchema';
+import {
+  DECISIONS_ROUTE_ERROR,
+  GEMINI_DECISION_MODELS,
+  VERTEX_DECISION_MODEL,
+} from './modelCatalog';
 import { getVertexApiHostForRegion } from './shared';
 import {
   calculateGoogleCostFromUsage,
@@ -311,7 +315,9 @@ export class GoogleDecisionsProvider implements ApiProvider {
     const signal = options?.abortSignal;
     signal?.throwIfAborted();
     if (
-      this.modelName !== (this.config.vertexai ? DECISION_MODELS.vertex : DECISION_MODELS.google)
+      this.config.vertexai
+        ? this.modelName !== VERTEX_DECISION_MODEL
+        : !GEMINI_DECISION_MODELS.has(this.modelName)
     ) {
       return { error: DECISIONS_ROUTE_ERROR };
     }

@@ -99,7 +99,7 @@ describe('Vertex Decisions', () => {
 
   it.each([
     'vertex:gemini-decision-2',
-    'google:decisions:gemini-decision-2',
+    'vertex:decisions:gemini-decision-1',
     'vertex:decisions',
     'vertex:decisions:unknown',
     'vertex:chat:gemini-decision-2',
@@ -122,8 +122,10 @@ describe('Vertex Decisions', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it('rejects the Vertex-only model on a direct Developer API provider', async () => {
-    const provider = new GoogleDecisionsProvider('gemini-decision-2', { config: { questions } });
+  it('rejects Decision 1 on a directly constructed Vertex provider', async () => {
+    const provider = new GoogleDecisionsProvider('gemini-decision-1', {
+      config: { questions, vertexai: true },
+    });
     expect((await provider.callApi('sample')).error).toContain(id);
     expect(mockFetch).not.toHaveBeenCalled();
   });

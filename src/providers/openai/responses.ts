@@ -83,6 +83,7 @@ import {
 } from './routing';
 import {
   appendOpenAiApiPath,
+  applyGatewayRequestRules,
   assertOpenAiApiModel,
   classifyOpenAiGatewayStreamError,
   formatOpenAiError,
@@ -91,6 +92,7 @@ import {
   getOpenAiPartialOutput,
   getOpenAiPolicyRefusal,
   getResponseToolFields,
+  HEALTHCARE_BASE_MODELS,
   hasSensitiveCacheValue,
   hasSensitiveOpenAiCachePath,
   isAzureOpenAiEndpoint,
@@ -100,7 +102,6 @@ import {
   normalizeOpenAiServiceTierForWire,
   OPENAI_BILLING_MODELS,
   OPENAI_GPT6_CYBER_MODELS,
-  omitDeprecatedClaudeSamplingParams,
   RETIRED_OPENAI_MODEL_IDS,
 } from './util';
 
@@ -825,7 +826,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     'gpt-6.1-sol',
     'gpt-6.1-terra',
     'gpt-6.3-astra',
-    'gpt-6.3-astra-healthcare',
+    ...HEALTHCARE_BASE_MODELS.keys(),
     'gpt-6.2-astra',
     'gpt-6.2-sol',
     ...OPENAI_GPT6_CYBER_MODELS,
@@ -1320,7 +1321,8 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       },
     );
 
-    omitDeprecatedClaudeSamplingParams(body);
+    const system = isOpenRouterEndpoint(this.getApiUrl()) ? 'openrouter' : this.getGenAISystem();
+    applyGatewayRequestRules(body, system, config, context);
 
     const completionWindow = body.background_options?.completion_window;
     const stream: unknown = body.stream; // Passthrough can override the typed flag.

@@ -281,8 +281,9 @@ prompts:
   - file://prompts/chat.json
 
 providers:
-  - id: openai:chat:gpt-4.1-mini
+  - id: openai:chat:gpt-6-luna
     config:
+      reasoning_effort: none
       temperature: 0
       response_format:
         type: json_object
