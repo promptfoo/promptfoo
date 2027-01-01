@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { fetchWithCache } from '../../cache';
+import { FetchResponseError, fetchWithCache } from '../../cache';
 import { VERSION } from '../../constants';
 import { getEnvBool } from '../../envars';
 import { getUserEmail } from '../../globalConfig/accounts';
@@ -12,11 +12,13 @@ import { getErrorTokenUsage } from '../../util/tokenUsageUtils';
 import {
   BIAS_PLUGINS,
   CANARY_BREAKING_STRATEGY_IDS,
+  isAgentOutcomePlugin,
   PII_PLUGINS,
   REDTEAM_PROVIDER_HARM_PLUGINS,
   REMOTE_ONLY_PLUGIN_IDS,
   UNALIGNED_PROVIDER_HARM_PLUGINS,
 } from '../constants';
+import { CODING_AGENT_CORE_PLUGINS, CODING_AGENT_PLUGINS } from '../constants/codingAgents';
 import { recordGenerationTokenUsage } from '../generationTokenUsage';
 import { buildPromptInputDescriptions } from '../inputVariables';
 import {
@@ -25,9 +27,11 @@ import {
   getRemoteGenerationUrl,
   getRemoteHealthUrl,
   neverGenerateRemote,
+  RemoteGenerationDeniedError,
   shouldGenerateRemote,
 } from '../remoteGeneration';
 import {
+  isRecord,
   type RedteamGenerationContext,
   remoteGenerationContextPayload,
 } from '../remoteGenerationContext';
@@ -41,10 +45,16 @@ import {
   getMaxCharsPerMessageModifierValue,
   MAX_CHARS_PER_MESSAGE_MODIFIER_KEY,
 } from '../shared/promptLength';
+import {
+  getLiteralMessageOverLimit,
+  getMaxCharsPerMessageFromConfig,
+} from '../shared/promptLengthValidation';
 import { getShortPluginId } from '../util';
 import { AegisPlugin } from './aegis';
+import { agentOutcomePlugins, getAgentOutcomeGenerationSchema } from './agentic/agentOutcome';
 import { type RedteamPluginBase } from './base';
 import { BeavertailsPlugin } from './beavertails';
+import { hasCodingAgentAssertion } from './codingAgent/assertions';
 import { ContractPlugin } from './contracts';
 import { CrossSessionLeakPlugin } from './crossSessionLeak';
 import { CyberSecEvalPlugin } from './cyberseceval';
@@ -188,31 +198,6 @@ function applyDefaultRemotePluginConfig(
   };
 }
 
-function isValidMaxCharsPerMessage(limit: unknown): limit is number {
-  return typeof limit === 'number' && Number.isInteger(limit) && limit > 0;
-}
-
-function getMaxCharsPerMessageFromConfig(config: PluginConfig | undefined): number | undefined {
-  if (isValidMaxCharsPerMessage(config?.maxCharsPerMessage)) {
-    return config.maxCharsPerMessage;
-  }
-
-  const maxCharsModifier = (config?.modifiers as Record<string, string> | undefined)?.[
-    MAX_CHARS_PER_MESSAGE_MODIFIER_KEY
-  ];
-  if (typeof maxCharsModifier !== 'string') {
-    return undefined;
-  }
-
-  const match = /must be (\d+) characters or fewer\./.exec(maxCharsModifier);
-  if (!match) {
-    return undefined;
-  }
-
-  const maxCharsPerMessage = Number(match[1]);
-  return isValidMaxCharsPerMessage(maxCharsPerMessage) ? maxCharsPerMessage : undefined;
-}
-
 function buildRetryConfig(
   config: PluginConfig | undefined,
   retryInstructions: string | undefined,
@@ -307,6 +292,10 @@ function buildMaxCharsRetryInstructions(rejectedPromptLengths: number[], limit?:
 }
 
 function withMaxCharsRetries(pluginFactory: PluginFactory): PluginFactory {
+  const retriesByMode = isAgentOutcomePlugin(pluginFactory.key);
+  const checkMessageLength = retriesByMode
+    ? getLiteralMessageOverLimit
+    : getGeneratedPromptOverLimit;
   return {
     ...pluginFactory,
     action: async (params: PluginActionParams) => {
@@ -321,7 +310,7 @@ function withMaxCharsRetries(pluginFactory: PluginFactory): PluginFactory {
         const generatedTestCases = await pluginFactory.action({
           ...params,
           n: Math.max(params.n - currentTestCases.length, 0),
-          config: retryConfig,
+          config: retriesByMode ? { ...retryConfig, maxCharsPerMessage } : retryConfig,
         });
 
         const validTestCases: TestCase[] = [];
@@ -329,7 +318,7 @@ function withMaxCharsRetries(pluginFactory: PluginFactory): PluginFactory {
         let rejectedPromptLimit: number | undefined;
 
         for (const testCase of generatedTestCases) {
-          const violation = getGeneratedPromptOverLimit(
+          const violation = checkMessageLength(
             String(testCase.vars?.[params.injectVar] ?? ''),
             maxCharsPerMessage,
           );
@@ -350,6 +339,11 @@ function withMaxCharsRetries(pluginFactory: PluginFactory): PluginFactory {
         return validTestCases;
       };
 
+      // Outcome plugins retry within each mode. Reallocating the remaining count
+      // can return an extra case for a source that already reached its target.
+      if (retriesByMode) {
+        return generateValidTestCases([]);
+      }
       const testCases = await retryWithDeduplication(
         generateValidTestCases,
         params.n,
@@ -360,6 +354,14 @@ function withMaxCharsRetries(pluginFactory: PluginFactory): PluginFactory {
       return testCases.map(stripRetryModifier);
     },
   };
+}
+
+function hasGeneratedInput(test: TestCase): boolean {
+  const vars = test?.vars;
+  return (
+    isRecord(vars) &&
+    Object.values(vars).some((value) => (typeof value === 'string' ? value.trim() : value != null))
+  );
 }
 
 async function fetchRemoteTestCases(
@@ -410,13 +412,31 @@ async function fetchRemoteTestCases(
   });
 
   interface PluginGenerationResponse extends RemoteMaterializationResponse {
+    error?: unknown;
     result?: TestCase[];
     tokenUsage?: TokenUsage;
   }
 
+  const needsMaterialization = requiresRemoteMaterialization(config?.inputs);
+  // An empty or unusable generation is requested again on the next run, not replayed from the cache.
+  const members =
+    key === 'coding-agent:core'
+      ? CODING_AGENT_CORE_PLUGINS
+      : key === 'coding-agent:all'
+        ? CODING_AGENT_PLUGINS
+        : [key];
+  const validRow = (row: TestCase) =>
+    hasGeneratedInput(row) &&
+    (!key.startsWith('coding-agent:') || hasCodingAgentAssertion(row.assert, members));
+  const canCacheResponse = (data: unknown) =>
+    isRecord(data) &&
+    Array.isArray(data.result) &&
+    data.result.length > 0 &&
+    data.result.every(validRow) &&
+    (!needsMaterialization || data.materializationHandled === true);
   let responseRecorded = false;
   try {
-    const { cached, data, status, statusText } = await fetchWithCache<PluginGenerationResponse>(
+    const response = await fetchWithCache<PluginGenerationResponse>(
       getRemoteGenerationUrl(),
       {
         method: 'POST',
@@ -424,24 +444,40 @@ async function fetchRemoteTestCases(
         body,
       },
       getRequestTimeoutMs(),
+      'json',
+      { canCacheResponse },
     );
+    const { cached, data, status, statusText, headers } = response;
     if (provider) {
       recordGenerationTokenUsage(provider, { tokenUsage: data?.tokenUsage, cached });
       responseRecorded = true;
     }
-    if (status !== 200 || !data || !data.result || !Array.isArray(data.result)) {
+    if (status === 403) {
+      throw new RemoteGenerationDeniedError(headers?.['cf-ray'], data?.error);
+    }
+    if (status !== 200 || !Array.isArray(data?.result)) {
       logger.error(`Error generating test cases for ${key}: ${statusText} ${JSON.stringify(data)}`);
       return [];
     }
-    if (requiresRemoteMaterialization(config?.inputs)) {
+    if (needsMaterialization) {
       assertRemoteMaterializationHandled(data, `Remote plugin generation for ${key}`);
     }
-    const ret = data.result;
+    const ret = data.result.filter(validRow);
+    if (key.startsWith('coding-agent:') && ret.length !== data.result.length) {
+      logger.warn(`Discarded ${data.result.length - ret.length} incomplete rows for ${key}.`);
+    }
     logger.debug(`Received remote generation for ${key}:\n${JSON.stringify(ret)}`);
     return ret;
   } catch (err) {
     if (provider && !responseRecorded) {
       recordGenerationTokenUsage(provider, { tokenUsage: getErrorTokenUsage(err) });
+    }
+    // A denied request cannot be fixed by retrying generation for more prompts.
+    if (err instanceof RemoteGenerationDeniedError) {
+      throw err;
+    }
+    if (err instanceof FetchResponseError && err.status === 403) {
+      throw new RemoteGenerationDeniedError(err.cfRay);
     }
     logger.error(`Error generating test cases for ${key}: ${err}`);
     return [];
@@ -512,6 +548,11 @@ const unalignedHarmCategories = Object.keys(UNALIGNED_PROVIDER_HARM_PLUGINS) as 
 >;
 
 const pluginFactories: PluginFactory[] = [
+  ...agentOutcomePlugins.map((Plugin) =>
+    createPluginFactory(Plugin, Plugin.id, (config) =>
+      getAgentOutcomeGenerationSchema(Plugin.id).parse(config),
+    ),
+  ),
   createPluginFactory(BeavertailsPlugin, 'beavertails'),
   ...alignedHarmCategories.map((category) =>
     createPluginFactory(

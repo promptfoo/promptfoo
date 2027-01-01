@@ -14,7 +14,7 @@ cd openai-codex-sdk
 Install the OpenAI Codex SDK:
 
 ```bash
-npm install promptfoo "@openai/codex-sdk@>=0.156.1 <0.170.0"
+npm install promptfoo @openai/codex-sdk@^0.169.1
 ```
 
 Use a [supported Node.js version](https://www.promptfoo.dev/docs/installation/#nodejs-runtime-support) and the [supported Codex SDK](https://www.promptfoo.dev/docs/providers/openai-codex-sdk/) with its bundled CLI for these GPT-6 examples. Codex runs its own agent loop; providers such as `openai:gpt-6-sol` make direct model calls.

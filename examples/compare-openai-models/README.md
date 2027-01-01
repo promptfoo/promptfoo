@@ -1,6 +1,6 @@
 # compare-openai-models (OpenAI Model Comparison)
 
-This example compares `gpt-6-luna`, `gpt-6-sol`, and `gpt-6-astra` on riddles with the same `low` reasoning effort. Astra requires model access on your OpenAI account.
+Compare how OpenAI models solve the same riddles at `low` reasoning effort. Choose models your account can access in [promptfooconfig.yaml](./promptfooconfig.yaml).
 
 ## Usage
 
