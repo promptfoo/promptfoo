@@ -51,8 +51,6 @@ function getTraceCommandToolNames(trace: TraceData): ReadonlySet<string> {
 }
 
 const SEARCH_SPAN_NAME_PATTERN = /(^|[\s._:/-])(search|find|lookup|retriev(?:e|al))($|[\s._:/-])/i;
-const TOOL_NAME_FALLBACK_KEY_PATTERN = /(?:tool|function)(?:[._]?call)?[._]?name$/i;
-const TOOL_KEY_SUFFIX_PATTERN = /(^|[._])tool$/i;
 const NON_TOOL_ARG_KEY_PATTERN =
   /result|output|error|status|(^|[._])(tokens?|usage|cost|count|mime(?:type)?|type|format|encoding|schema|length|size|bytes|messages|metadata)($|[._])/i;
 const TOOL_ARG_FALLBACK_KEY_PATTERN = /(^|[._])(arguments|args|input)($|[._])/i;
@@ -149,8 +147,9 @@ function extractToolName(span: TraceSpan): string | undefined {
 
   for (const [key, value] of Object.entries(attributes)) {
     const isNameKey =
-      TOOL_NAME_FALLBACK_KEY_PATTERN.test(key) ||
-      (TOOL_KEY_SUFFIX_PATTERN.test(key) && !/result|output|definition/i.test(key));
+      key !== 'code.function.name' &&
+      !/result|output|definition/i.test(key) &&
+      /(^|[._-])(tool|(?:tool|function)(?:[._-]?call)?[._-]?name)$/i.test(key);
     if (!isNameKey || typeof value !== 'string') {
       continue;
     }
