@@ -19,9 +19,10 @@
  *
  * @see https://learn.microsoft.com/azure/foundry/foundry-models/how-to/use-foundry-models-mai
  */
-import { fetchWithCache } from '../../cache';
+
 import logger from '../../logger';
 import invariant from '../../util/invariant';
+import { fetchProviderApi } from '../fetch';
 import { getRequestTimeoutMs } from '../shared';
 import { DEFAULT_AZURE_MAI_IMAGE_API_PATH } from './defaults';
 import { AzureGenericProvider } from './generic';
@@ -176,7 +177,7 @@ export class AzureImageProvider extends AzureGenericProvider {
         statusText,
         latencyMs: fetchLatencyMs,
         deleteFromCache,
-      } = await fetchWithCache(
+      } = await fetchProviderApi(
         url,
         {
           method: 'POST',

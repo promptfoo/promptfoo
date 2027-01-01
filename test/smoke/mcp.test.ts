@@ -6,18 +6,13 @@ import * as path from 'path';
 
 import { LATEST_PROTOCOL_VERSION } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-
-const CLI_PATH = path.resolve(__dirname, '../../dist/src/main.js');
+import { CLI_PATH, checkBuiltCli } from './runCli';
 
 describe('MCP Stdio Server', () => {
   let child: ChildProcess | undefined;
   let timeoutId: NodeJS.Timeout | undefined;
 
-  beforeAll(() => {
-    if (!fs.existsSync(CLI_PATH)) {
-      throw new Error(`Built CLI not found at ${CLI_PATH}. Run 'npm run build' first.`);
-    }
-  });
+  beforeAll(checkBuiltCli);
 
   afterEach(() => {
     if (timeoutId) {
