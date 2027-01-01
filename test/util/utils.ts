@@ -3,9 +3,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { vi } from 'vitest';
-import type { MockInstance } from 'vitest';
-
-import type { ApiProvider, ProviderResponse } from '../../src/types/index';
 
 /**
  * Creates a deferred promise that can be resolved or rejected externally.
@@ -23,19 +20,6 @@ export function createDeferred<T>(): {
     reject = promiseReject;
   });
   return { promise, resolve, reject };
-}
-
-export class TestGrader implements ApiProvider {
-  async callApi(): Promise<ProviderResponse> {
-    return {
-      output: JSON.stringify({ pass: true, reason: 'Test grading output' }),
-      tokenUsage: { total: 10, prompt: 5, completion: 5 },
-    };
-  }
-
-  id(): string {
-    return 'TestGradingProvider';
-  }
 }
 
 export function createMockResponse(
@@ -74,15 +58,6 @@ export function createMockResponse(
 
 export function stripAnsi(value: string): string {
   return value.replace(/\u001b\[[0-9;]*m/g, '');
-}
-
-export type ConsoleMethod = 'debug' | 'error' | 'info' | 'log' | 'warn';
-
-export function mockConsole(
-  method: ConsoleMethod,
-  implementation: (...args: unknown[]) => void = () => {},
-): MockInstance {
-  return vi.spyOn(console, method).mockImplementation(implementation);
 }
 
 function replaceProcessEnv(nextEnv: Record<string, string | undefined>): void {
@@ -231,19 +206,4 @@ export function spoofedNodeVersionEnv(version: string): NodeJS.ProcessEnv {
       .filter(Boolean)
       .join(' '),
   };
-}
-
-export function mockGoogleImageEnv() {
-  return mockProcessEnv({
-    GOOGLE_API_KEY: 'test-api-key',
-    GOOGLE_GENERATIVE_AI_API_KEY: undefined,
-    GEMINI_API_KEY: undefined,
-    GOOGLE_PROJECT_ID: undefined,
-    GOOGLE_CLOUD_PROJECT: undefined,
-    VERTEX_PROJECT_ID: undefined,
-    VERTEX_API_KEY: undefined,
-    VERTEX_REGION: undefined,
-    GOOGLE_CLOUD_LOCATION: undefined,
-    GOOGLE_LOCATION: undefined,
-  });
 }
