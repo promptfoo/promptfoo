@@ -334,7 +334,6 @@ export class HuggingfaceTextGenerationProvider
           error: `API call error: ${data.error}`,
         };
       }
-      throwIfAborted(signal);
       const output = data?.generated_text ?? data?.[0]?.generated_text;
       if (typeof output !== 'string') {
         return {
@@ -342,6 +341,7 @@ export class HuggingfaceTextGenerationProvider
         };
       }
 
+      throwIfAborted(signal);
       return withResponseCacheMetadata({ output }, response.cached);
     } catch (err) {
       rethrowCallerAbort(err, signal);
@@ -370,7 +370,6 @@ export class HuggingfaceTextClassificationProvider
     context?: CallApiContextParams,
   ): Promise<ProviderClassificationResponse> {
     const signal = options?.abortSignal;
-    throwIfAborted(signal);
     const params = {
       inputs: prompt,
       parameters: {},
@@ -574,7 +573,6 @@ export class HuggingfaceTokenExtractionProvider
     context?: CallApiContextParams,
   ): Promise<ProviderClassificationResponse> {
     const signal = options?.abortSignal;
-    throwIfAborted(signal);
     const params = {
       inputs: input,
       parameters: {
