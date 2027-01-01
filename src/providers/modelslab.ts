@@ -70,9 +70,7 @@ interface ModelsLabErrorResponse {
 }
 
 type ModelsLabResponse =
-  | ModelsLabSuccessResponse
-  | ModelsLabProcessingResponse
-  | ModelsLabErrorResponse;
+  ModelsLabSuccessResponse | ModelsLabProcessingResponse | ModelsLabErrorResponse;
 
 export class ModelsLabImageProvider implements ApiProvider {
   modelName: string;

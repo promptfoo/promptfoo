@@ -1,11 +1,11 @@
 ---
 sidebar_label: CircleCI
-description: Automate LLM testing in CircleCI pipelines with promptfoo. Configure caching, API keys, and evaluation workflows to validate prompts and models in CI/CD environments.
+description: Configure a CircleCI job for trusted Promptfoo tests, with provider credentials, explicit sharing controls, report artifacts, and restricted response caches.
 ---
 
 # Setting up Promptfoo with CircleCI
 
-This guide shows how to integrate promptfoo's LLM evaluation into your CircleCI pipeline. This allows you to automatically test your prompts and models whenever changes are made to your repository.
+Configure a CircleCI job to run `promptfoo eval` and store the report as an artifact. Use restricted project variables for provider keys, and allow only trusted jobs to access credentials or cached responses.
 
 ## Prerequisites
 
@@ -19,50 +19,46 @@ This guide shows how to integrate promptfoo's LLM evaluation into your CircleCI 
 
 Create a `.circleci/config.yml` file in your repository. Here's a basic configuration that installs promptfoo and runs evaluations:
 
-    ```yaml
-    version: 2.1
+```yaml
+version: 2.1
+jobs:
+  evaluate_prompts:
+    docker:
+      - image: cimg/node:lts
+    steps:
+      - checkout
+
+      - restore_cache:
+          keys:
+            - promptfoo-cache-v1-{{ .Branch }}-{{ checksum "promptfooconfig.yaml" }}
+            - promptfoo-cache-v1-{{ .Branch }}
+            - promptfoo-cache-v1-
+
+      - run:
+          name: Install promptfoo
+          command: npm install -g promptfoo
+
+      - run:
+          name: Run prompt evaluation
+          command: promptfoo eval --no-share -c promptfooconfig.yaml --prompts 'prompts/**/*.json' -o output.json
+          environment:
+            PROMPTFOO_CACHE_PATH: .promptfoo/cache
+
+      - save_cache:
+          key: promptfoo-cache-v1-{{ .Branch }}-{{ checksum "promptfooconfig.yaml" }}
+          paths:
+            - .promptfoo/cache
+
+      - store_artifacts:
+          path: output.json
+          destination: evaluation-results
+
+workflows:
+  version: 2
+  evaluate:
     jobs:
-      evaluate_prompts:
-        docker:
-          - image: cimg/node:lts
-        steps:
-          - checkout
-
-          - restore_cache:
-              keys:
-                - promptfoo-cache-v1-{{ .Branch }}-{{ checksum "prompts/**/*" }}
-                - promptfoo-cache-v1-{{ .Branch }}
-                - promptfoo-cache-v1-
-
-          - run:
-              name: Install promptfoo
-              command: npm install -g promptfoo
-
-          - run:
-              name: Run prompt evaluation
-              command: promptfoo eval -c promptfooconfig.yaml --prompts prompts/**/*.json --share -o output.json
-              environment:
-                OPENAI_API_KEY: ${OPENAI_API_KEY}
-                PROMPTFOO_CACHE_PATH: ~/.promptfoo/cache
-
-          - save_cache:
-              key: promptfoo-cache-v1-{{ .Branch }}-{{ checksum "prompts/**/*" }}
-              paths:
-                - ~/.promptfoo/cache
-
-          - store_artifacts:
-              path: output.json
-              destination: evaluation-results
-
-    workflows:
-      version: 2
-      evaluate:
-        jobs:
-          - evaluate_prompts:
-              filters:
-                paths:
-                  - prompts/**/*
-    ```
+      - evaluate_prompts
+```
 
 ### 2. Set Up Environment Variables
 
@@ -77,7 +73,9 @@ The configuration above includes caching to save time and API costs. The cache:
 
 - Stores LLM API responses
 - Is keyed by branch and content hash
-- Is saved in `~/.promptfoo/cache`
+- Is saved in `.promptfoo/cache`
+
+Cached responses can contain inputs and outputs. Restrict cache access and retention rather than treating the cache as a harmless dependency cache.
 
 ### 4. Storing Results
 
@@ -85,7 +83,7 @@ The configuration stores the evaluation results as artifacts:
 
 - Results are saved to `output.json`
 - CircleCI makes these available in the Artifacts tab
-- The `--share` flag creates a shareable web URL for results
+- Review artifact access and retention before saving sensitive test data.
 
 ## Advanced Configuration
 
@@ -93,31 +91,31 @@ The configuration stores the evaluation results as artifacts:
 
 You can add custom steps to process the evaluation results:
 
-    ```yaml
-    - run:
-        name: Check evaluation results
-        command: |
-          if jq -e '.results.stats.failures > 0' output.json; then
-            echo "Evaluation had failures"
-            exit 1
-          fi
-    ```
+```yaml
+- run:
+    name: Check evaluation results
+    command: |
+      if jq -e '.results.stats.failures > 0' output.json; then
+        echo "Evaluation had failures"
+        exit 1
+      fi
+```
 
 ### Parallel Evaluation
 
 For large test suites, you can parallelize evaluations:
 
-    ```yaml
-    jobs:
-      evaluate_prompts:
-        parallelism: 3
-        steps:
-          - run:
-              name: Split tests
-              command: |
-                prompts=$(find prompts -name "*.json" | circleci tests split)
-                promptfoo eval -c promptfooconfig.yaml --prompts $prompts
-    ```
+```yaml
+jobs:
+  evaluate_prompts:
+    parallelism: 3
+    steps:
+      - run:
+          name: Split tests
+          command: |
+            prompts=$(find prompts -name "*.json" | circleci tests split)
+            promptfoo eval --no-share -c promptfooconfig.yaml --prompts $prompts
+```
 
 ## Example Output
 
@@ -125,7 +123,6 @@ After the evaluation runs, you'll see:
 
 - Test results in the CircleCI UI
 - Artifacts containing the full evaluation data
-- A shareable link to view results in the promptfoo web viewer
 - Any test failures will cause the CircleCI job to fail
 
 ## Troubleshooting
