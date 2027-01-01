@@ -9,11 +9,9 @@ description: 'Bedrock Converse API - Comprehensive Test Suite'
 # Model families covered:
 # - Anthropic Claude (4.x, 5, 5.5)
 # - Amazon Nova (Micro, Lite, Pro, Nova 2 Lite)
-# - Meta Llama (3.x, 4.x)
 # - Mistral AI (Small, Large, Pixtral)
-# - DeepSeek R1
+# - DeepSeek V3.2
 # - Qwen3 (including Coder variants)
-# - Writer Palmyra (X4, X5)
 # - OpenAI GPT-OSS
 # ============================================================================
 
@@ -117,34 +115,6 @@ providers:
       maxTokens: 1024
 
   # ============================================================================
-  # Meta Llama Models
-  # ============================================================================
-
-  # Llama 4 Maverick (400B MoE, 17B active) - requires inference profile
-  - id: bedrock:converse:us.meta.llama4-maverick-17b-instruct-v1:0
-    label: Llama 4 Maverick
-    config:
-      region: us-east-1
-      maxTokens: 4096
-      temperature: 0.7
-
-  # Llama 4 Scout (109B MoE, 17B active) - requires inference profile
-  - id: bedrock:converse:us.meta.llama4-scout-17b-instruct-v1:0
-    label: Llama 4 Scout
-    config:
-      region: us-east-1
-      maxTokens: 4096
-      temperature: 0.7
-
-  # Llama 3.3 70B (latest Llama 3.x)
-  - id: bedrock:converse:us.meta.llama3-3-70b-instruct-v1:0
-    label: Llama 3.3 70B
-    config:
-      region: us-west-2
-      maxTokens: 4096
-      temperature: 0.7
-
-  # ============================================================================
   # Mistral Models
   # ============================================================================
 
@@ -176,9 +146,9 @@ providers:
   # DeepSeek Models
   # ============================================================================
 
-  # DeepSeek R1 (reasoning model)
-  - id: bedrock:converse:us.deepseek.r1-v1:0
-    label: DeepSeek R1
+  # DeepSeek V3.2
+  - id: bedrock:converse:deepseek.v3.2
+    label: DeepSeek V3.2
     config:
       region: us-west-2
       maxTokens: 8192
@@ -187,11 +157,11 @@ providers:
   # Qwen Models (Alibaba)
   # ============================================================================
 
-  # Qwen3 Coder 480B (MoE, 35B active - best for coding)
-  - id: bedrock:converse:qwen.qwen3-coder-480b-a35b-v1:0
-    label: Qwen3 Coder 480B
+  # Qwen3 Coder Next
+  - id: bedrock:converse:qwen.qwen3-coder-next
+    label: Qwen3 Coder Next
     config:
-      region: us-west-2
+      region: us-east-1
       maxTokens: 4096
 
   # Qwen3 235B (MoE, 22B active)
@@ -206,24 +176,6 @@ providers:
     label: Qwen3 32B
     config:
       region: us-west-2
-      maxTokens: 4096
-
-  # ============================================================================
-  # Writer Palmyra Models
-  # ============================================================================
-
-  # Palmyra X5 (1M context, enterprise-ready) - requires inference profile
-  - id: bedrock:converse:us.writer.palmyra-x5-v1:0
-    label: Writer Palmyra X5
-    config:
-      region: us-east-1
-      maxTokens: 4096
-
-  # Palmyra X4 (128K context) - requires inference profile
-  - id: bedrock:converse:us.writer.palmyra-x4-v1:0
-    label: Writer Palmyra X4
-    config:
-      region: us-east-1
       maxTokens: 4096
 
   # ============================================================================
