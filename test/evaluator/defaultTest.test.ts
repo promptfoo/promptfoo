@@ -145,3 +145,36 @@ it('leaves the caller’s suite without a defaultTest when there are no extensio
   await evaluateSuite(suite);
   expect(suite.defaultTest).toBeUndefined();
 });
+
+it.each([
+  [{}, '<input>'],
+  [{ prefix: '' }, 'input>'],
+  [{ suffix: '' }, '<input'],
+  [{ prefix: '', suffix: '' }, 'input'],
+] as const)('honors empty prompt affixes in %j', async (options, expected) => {
+  const provider = createMockProvider({ callApi: async (prompt) => ({ output: prompt }) });
+  const record = await evaluateSuite({
+    ...baseSuite(),
+    providers: [provider],
+    defaultTest: { options: { prefix: '<', suffix: '>' } },
+    tests: [{ options, assert: [{ type: 'equals', value: expected }] }],
+  });
+  expect((await record.toEvaluateSummary()).results[0]).toMatchObject({
+    success: true,
+    score: 1,
+    response: { output: expected },
+  });
+});
+
+it('keeps an empty prefix override when merging scenario options', async () => {
+  const provider = createMockProvider();
+  await evaluateSuite({
+    ...baseSuite(),
+    providers: [provider],
+    defaultTest: { options: { prefix: '<', suffix: '>' } },
+    scenarios: [
+      { config: [{ options: { prefix: '[', suffix: ']' } }], tests: [{ options: { prefix: '' } }] },
+    ],
+  });
+  expect(provider.callApi.mock.calls[0][0]).toBe('input]');
+});

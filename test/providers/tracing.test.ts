@@ -68,6 +68,18 @@ it('defaults the host to loopback and prefers JSON when both formats are availab
   expect(both).toEqual({ endpoint: 'http://127.0.0.1:14318', format: 'json' });
 });
 
+it('exposes a port 0 receiver only after it has a bound port', async () => {
+  await withReceiver({ ...http, port: 0 }, () => {
+    expect(getConfiguredTracingExport()).toBeUndefined();
+    cliState.setActiveOtlpReceiver({
+      host: '127.0.0.1',
+      port: 49321,
+      acceptFormats: ['json', 'protobuf'],
+    });
+    expect(getConfiguredTracingEndpoint()).toBe('http://127.0.0.1:49321');
+  });
+});
+
 it.each(['::1', '[::1]'])('brackets IPv6 host %s once', async (host) => {
   expect(await withReceiver({ ...http, host }, getConfiguredTracingEndpoint)).toBe(
     'http://[::1]:14318',

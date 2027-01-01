@@ -493,8 +493,11 @@ export async function translateBatch(
   const allTranslations: Record<string, string> = {};
   let currentBatchSize = Math.min(batchSize, languages.length);
 
-  for (let i = 0; i < languages.length; i += currentBatchSize) {
+  for (let i = 0; i < languages.length; ) {
     const languageBatch = languages.slice(i, i + currentBatchSize);
+    // Advance by the languages in this batch, not by currentBatchSize, which the
+    // fallback below can shrink after the batch was taken.
+    i += languageBatch.length;
     const translations = await translateBatchCore(text, languageBatch, runtimeContext);
 
     if (Object.keys(translations).length === 0 && currentBatchSize > 1) {

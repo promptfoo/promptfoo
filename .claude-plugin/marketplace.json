@@ -4,7 +4,7 @@
     "name": "promptfoo"
   },
   "metadata": {
-    "description": "Agent skills for connecting, evaluating, and red teaming LLM applications with promptfoo"
+    "description": "Connect, evaluate, and red team AI agents with Promptfoo"
   },
   "plugins": [
     {

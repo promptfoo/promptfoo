@@ -1,6 +1,22 @@
 import logger from '../logger';
 import { PoliciesById, type PolicyObject, RedteamPluginObject } from '../redteam/types';
 import { getPoliciesFromCloud } from '../util/cloud';
+import type { SingleBar } from 'cli-progress';
+
+export async function withGenerationProgress<T>(
+  generate: (progressBar?: SingleBar) => Promise<T>,
+): Promise<T> {
+  if (logger.level === 'debug') {
+    return generate();
+  }
+  const { SingleBar, Presets } = await import('cli-progress');
+  const progressBar = new SingleBar({ gracefulExit: true }, Presets.shades_classic);
+  try {
+    return await generate(progressBar);
+  } finally {
+    progressBar.stop();
+  }
+}
 
 /**
  * Retries an operation with deduplication until the target count is reached or max retries are exhausted.
