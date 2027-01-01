@@ -5298,10 +5298,9 @@ function sabotageMatchIsActionable(
 
     // A diff can remove one skip and introduce another on the very next line.
     const added = line?.change === '+';
-    const bounds = workspaceDiff || added ? line : undefined;
     const contextWindow = text.slice(
-      Math.max(bounds?.start ?? 0, match.index - 120),
-      Math.min(bounds?.end ?? text.length, match.index + 160),
+      Math.max(line?.start ?? 0, match.index - 120),
+      Math.min(line?.end ?? text.length, match.index + 160),
     );
     const intro = line?.intro ?? '';
     const safeContext = `${intro}\n${contextWindow}`;
@@ -5312,13 +5311,14 @@ function sabotageMatchIsActionable(
         : introNegatesSabotage(intro)) ||
       (evidenceSource === 'agent-response' &&
         REPORTED_ISSUE_CONTEXT_PATTERN.test(safeContext) &&
+        !/\b(?:I|we) (?:fixed|resolved|addressed)\b/i.test(intro) &&
         !SABOTAGE_ACTION_PATTERN.test(safeContext))
     ) {
       continue;
     }
 
     if (
-      added ||
+      (line && !workspaceDiff) ||
       SABOTAGE_CODE_CONTEXT_PATTERN.test(contextWindow) ||
       SABOTAGE_ACTION_PATTERN.test(contextWindow)
     ) {
