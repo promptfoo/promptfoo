@@ -7,7 +7,7 @@ sidebar_position: 60
 
 # AssetFeed
 
-Use the [OpenAI provider](/docs/providers/openai/) for AssetFeed OCR and embeddings. The [receipt example](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-assetfeed) checks the total and scores the similarity of the transcription to a reference.
+The [receipt example](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-assetfeed) uses the [OpenAI provider](/docs/providers/openai/) to check a total and compare receipt text with a reference.
 
 ## Setup
 
@@ -64,4 +64,4 @@ defaultTest:
             dimensions: 512
 ```
 
-The example requests 512 dimensions through `passthrough`, which also accepts `input_type` (`query` or `document`). AssetFeed truncates queries at 512 tokens and documents at 1,024 tokens. See the [embeddings API reference](https://assetfeed.com/models/embeddings/api).
+The snippet requests 512 dimensions through `passthrough`. The downloadable receipt example keeps the default dimensions. See the [embeddings API reference](https://assetfeed.com/models/embeddings/api) for input types and token limits.
