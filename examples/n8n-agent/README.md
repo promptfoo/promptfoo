@@ -22,7 +22,7 @@ This example demonstrates how to evaluate n8n AI agents and workflows using the 
 
 ```yaml
 providers:
-  - id: n8n:https://your-n8n-instance.com/webhook/your-agent-id
+  - id: n8n:https://n8n.example.invalid/webhook/your-agent-id
 ```
 
 ### Environment Variables

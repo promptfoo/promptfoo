@@ -34,8 +34,8 @@ prompts:
   - langfuse://email-writer:production # : syntax (auto-detected as label)
 
 providers:
-  - openai:gpt-4o
-  - openai:gpt-4.1-mini
+  - openai:gpt-6.1-terra
+  - openai:gpt-6-luna
 
 tests:
   - vars:
