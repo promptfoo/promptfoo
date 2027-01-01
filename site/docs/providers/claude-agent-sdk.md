@@ -665,7 +665,9 @@ When the SDK returns a value that conforms to `output_format`, Promptfoo exposes
 - `output` - The parsed structured output (when available)
 - `metadata.structuredOutput` - The raw structured output value
 
-With SDK 0.3.302 and later, an API refusal that discards structured output produces a provider error. The provider response includes `error` and omits both `output` and `metadata.structuredOutput`.
+Use SDK [`0.3.354`](https://github.com/anthropics/claude-agent-sdk-typescript/blob/v0.3.354/CHANGELOG.md#03354) or later with its bundled CLI for structured output. In `0.3.353`, selecting an `agent` with its own `tools` list can return JSON text instead of an object. In the example above, `output.confidence` would then be `undefined` even if the JSON includes `confidence`.
+
+Since SDK `0.3.302`, an API refusal that discards structured output returns `error` without `output` or `metadata.structuredOutput`. Version `0.3.353` had a regression: the SDK could continue after a refusal and let a later reply pass the eval.
 
 :::tip
 For evals that depend on parsing JSON from the model's reply, prefer `output_format` over asking for JSON in the prompt and then running `is-json` / `JSON.parse()`. Without it, Claude commonly wraps short JSON answers in Markdown fences or a leading sentence, which makes downstream parsers brittle. With it, the response arrives as a parsed object, so a JavaScript assertion can read fields directly.
