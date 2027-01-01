@@ -15,4 +15,20 @@ describe('outputFormats', () => {
   it('advertises junit.xml as a supported output format', () => {
     expect(SUPPORTED_OUTPUT_FILE_FORMATS).toContain('junit.xml');
   });
+
+  it('detects verdict JSON outputs by suffix or the bare verdict.json file name', () => {
+    expect(getOutputFileFormat('results.verdict.json')).toBe('verdict.json');
+    expect(getOutputFileFormat('reports/ci.RESULTS.VERDICT.JSON')).toBe('verdict.json');
+    expect(getOutputFileFormat('verdict.json')).toBe('verdict.json');
+    expect(getOutputFileFormat('reports/verdict.json')).toBe('verdict.json');
+  });
+
+  it('keeps plain JSON outputs separate from verdict JSON routing', () => {
+    expect(getOutputFileFormat('results.json')).toBe('json');
+    expect(getOutputFileFormat('my-verdict.json')).toBe('json');
+  });
+
+  it('advertises verdict.json as a supported output format', () => {
+    expect(SUPPORTED_OUTPUT_FILE_FORMATS).toContain('verdict.json');
+  });
 });
