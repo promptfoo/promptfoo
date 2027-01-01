@@ -316,7 +316,7 @@ export type FetchWithCacheResult<T> = {
   statusText: string;
   headers?: Record<string, string>;
   latencyMs?: number;
-  /** With `ifUnchanged`, keeps an entry that another call has replaced since this response. */
+  /** Best effort. `ifUnchanged` skips deletion if a replacement is visible at the eviction check. */
   deleteFromCache?: (options?: { ifUnchanged?: boolean }) => Promise<void>;
   updateCache?: (
     data: unknown,
