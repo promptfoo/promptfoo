@@ -28,16 +28,7 @@ export type STTModel = 'scribe_v1' | 'scribe_v2';
  * Supported audio formats
  */
 export type AudioFormat =
-  | 'mp3'
-  | 'mp4'
-  | 'mpeg'
-  | 'mpga'
-  | 'm4a'
-  | 'wav'
-  | 'webm'
-  | 'flac'
-  | 'ogg'
-  | 'opus';
+  'mp3' | 'mp4' | 'mpeg' | 'mpga' | 'm4a' | 'wav' | 'webm' | 'flac' | 'ogg' | 'opus';
 
 /**
  * STT API response

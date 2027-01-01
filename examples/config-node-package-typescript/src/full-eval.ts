@@ -24,7 +24,7 @@ const prompts: EvaluateTestSuite['prompts'] = [
 
   // Or functions
   (vars) => {
-    const genres = ['fantasy', 'sci-fi', 'mystery', 'horror'];
+    const genres = ['fantasy', 'sci-fi', 'mystery', 'horror'] as const;
     const characters = {
       fantasy: 'wizard',
       'sci-fi': 'alien',
@@ -48,7 +48,7 @@ const prompts: EvaluateTestSuite['prompts'] = [
 
 const providers: EvaluateTestSuite['providers'] = [
   // Call the OpenAI API
-  'openai:gpt-4.1-mini',
+  'openai:gpt-6-luna',
 
   // Or use a custom function. Call an LLM API in this function, or any other logic.
   async (prompt, context) => {
@@ -72,7 +72,7 @@ const tests = [
     assert: [
       {
         type: 'javascript' as const,
-        value: (output) => {
+        value: (output: string) => {
           // Logic for checking LLM output goes here...
           const pass = output.includes('foo bar');
           return {
