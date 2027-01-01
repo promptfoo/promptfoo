@@ -55,6 +55,7 @@ PROFILES = {
         ("rag-pdf", ("3.10",), False, ("tests/test_*.py",)),
         ("rag-pdf-cli", ("3.14",), True, ("tests/test_*.py", "tests/smoke_cli.py")),
     ],
+    "eval-rag-qdrant": [("rag-qdrant", RUNTIMES, False, ("*_test.py",))],
     "eval-image-classification": [
         ("image-classification", ("3.11", "3.14"), False, ("test_dataset_gen.py",)),
     ],
