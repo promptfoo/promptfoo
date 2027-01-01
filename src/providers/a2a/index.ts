@@ -1003,7 +1003,7 @@ export class A2AProvider implements ApiProvider {
       this.getTimeoutMs(),
     );
     if (!response.ok) {
-      const text = await response.text();
+      const text = await readWithResponseDeadline(response, () => response.text());
       throw new Error(`HTTP ${response.status} ${response.statusText}: ${text}`);
     }
     if (!response.body) {

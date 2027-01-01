@@ -66,6 +66,63 @@ afterEach(() => {
 });
 
 describe('A2A requests', () => {
+  it.each(['deadline', 'caller cancellation'])(
+    'stops an unfinished streaming error body on %s',
+    async (stop) => {
+      vi.useFakeTimers();
+      let body!: ReadableStreamDefaultController<Uint8Array>;
+      send.mockImplementationOnce(async (req) => {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              body = controller;
+              controller.enqueue(new TextEncoder().encode('partial error'));
+              req.signal.addEventListener('abort', () => controller.error(req.signal.reason), {
+                once: true,
+              });
+            },
+          }),
+          { status: 400 },
+        );
+      });
+      const caller = new AbortController();
+      let result: Awaited<ReturnType<A2AProvider['callApi']>> | undefined;
+      const pending = provider({ mode: 'stream', timeoutMs: 100 })
+        .callApi('hi', undefined, {
+          abortSignal: caller.signal,
+        })
+        .then((value) => {
+          result = value;
+        });
+      try {
+        await vi.advanceTimersByTimeAsync(99);
+        expect(result).toBeUndefined();
+        if (stop === 'caller cancellation') {
+          caller.abort(new Error('stop this evaluation'));
+          await vi.advanceTimersByTimeAsync(0);
+          expect(result?.error).toContain('stop this evaluation');
+        } else {
+          await vi.advanceTimersByTimeAsync(1);
+          expect(result?.error).toContain('Request timed out after 100 ms');
+        }
+        expect(request().signal.aborted).toBe(true);
+        expect(caller.signal.aborted).toBe(stop === 'caller cancellation');
+      } finally {
+        body.error(new Error('test cleanup'));
+        await pending;
+      }
+    },
+  );
+
+  it('reports completed streaming HTTP error diagnostics', async () => {
+    send.mockResolvedValueOnce(
+      new Response('bad request details', { status: 400, statusText: 'Bad Request' }),
+    );
+    expect((await provider({ mode: 'stream' }).callApi('hi')).error).toContain(
+      'HTTP 400 Bad Request: bad request details',
+    );
+  });
+
   it('uses the shorthand URL with a blank config.url and returns the reply session', async () => {
     json({ message: { ...message, contextId: 'reply-session' } });
     const loaded = await loadApiProvider(`a2a:${endpoint}`, {
