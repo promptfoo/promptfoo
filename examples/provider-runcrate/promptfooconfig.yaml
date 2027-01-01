@@ -4,11 +4,10 @@ description: Runcrate chat models
 prompts:
   - 'Answer in one short sentence: {{question}}'
 
-# Both models run on a single `RUNCRATE_API_KEY`.
 providers:
   - id: openai:chat:deepseek-ai/DeepSeek-V4.1-Flash
     label: 'DeepSeek V4.1 Flash'
-    config:
+    config: &runcrate
       apiBaseUrl: https://api.runcrate.ai/v1
       apiKeyEnvar: RUNCRATE_API_KEY
       headers:
@@ -18,14 +17,7 @@ providers:
       showThinking: false
   - id: openai:chat:openai/gpt-oss-120b
     label: 'gpt-oss-120b'
-    config:
-      apiBaseUrl: https://api.runcrate.ai/v1
-      apiKeyEnvar: RUNCRATE_API_KEY
-      headers:
-        OpenAI-Organization: ''
-      temperature: 0
-      max_tokens: 1024
-      showThinking: false
+    config: *runcrate
 
 tests:
   - vars:

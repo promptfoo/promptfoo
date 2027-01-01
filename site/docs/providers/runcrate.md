@@ -1,12 +1,13 @@
 ---
 title: Runcrate
 sidebar_label: Runcrate
+sidebar_position: 60
 description: Configure Runcrate's open models in promptfoo using the OpenAI-compatible provider, with a live model list and token limits that cover reasoning.
 ---
 
 # Runcrate
 
-[Runcrate](https://runcrate.ai) is an AI cloud for developers and their agents. It serves open models through an OpenAI-compatible API at `https://api.runcrate.ai/v1`. Use promptfoo's [OpenAI provider](/docs/providers/openai/) with Runcrate's endpoint and API key.
+Use the [OpenAI chat provider](/docs/providers/openai/) with Runcrate's endpoint and API key.
 
 ## Setup
 
@@ -25,7 +26,7 @@ providers:
       showThinking: false
 ```
 
-`apiBaseUrl` overrides OpenAI endpoint environment variables. `apiKeyEnvar` selects only `RUNCRATE_API_KEY`; a missing key does not fall back to `OPENAI_API_KEY`. The empty `OpenAI-Organization` header overrides any inherited `OPENAI_ORGANIZATION` value.
+`apiBaseUrl` overrides OpenAI endpoint environment variables. `apiKeyEnvar` selects only `RUNCRATE_API_KEY`. A missing key does not fall back to `OPENAI_API_KEY`. The empty `OpenAI-Organization` header overrides any inherited `OPENAI_ORGANIZATION` value.
 
 ## Configuration
 
@@ -35,11 +36,7 @@ providers:
 
 ## Finding model IDs
 
-`GET https://api.runcrate.ai/v1/models` lists the current model IDs and needs no API key. Each entry has a `supported_features` array. Models that list `tools` can be used in tests that call tools.
-
-```bash
-curl https://api.runcrate.ai/v1/models
-```
+`GET https://api.runcrate.ai/v1/models` lists the current model IDs. Check that the models you select support the features in your eval.
 
 ## Example
 
