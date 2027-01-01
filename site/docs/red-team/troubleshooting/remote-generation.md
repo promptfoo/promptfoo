@@ -54,7 +54,7 @@ Review the selected feature's own iteration limits, actual generated counts, rec
 
 For supported paths, configure a local generator, use an approved self-hosted generation service, or author synthetic cases directly. A locally running CLI can still contact hosted targets or graders, and remote-only plugins may be unavailable. See [Data Handling and Privacy](/docs/red-team/troubleshooting/data-handling/).
 
-Some pipelines set `OPENAI_API_KEY` for target providers or other non-red-team steps. If a remote-only plugin or strategy reports that remote generation is disabled, set `PROMPTFOO_ENABLE_REMOTE_GENERATION=true` or pass `--remote` for that run. This opts back into hosted remote generation where supported. If you need to keep Promptfoo-hosted endpoints disabled, use `PROMPTFOO_REMOTE_GENERATION_URL` to point at a self-hosted generation endpoint instead.
+For CI jobs that set `OPENAI_API_KEY`, opt into supported remote generation and grading with `--remote` or `PROMPTFOO_ENABLE_REMOTE_GENERATION=true` in the process environment or invocation environment file. The suite cannot opt in with this variable. Both remote-generation disable switches still take precedence. Review [what the service receives](data-handling.md) before opting in.
 
 ## Getting Help
 

@@ -50,6 +50,20 @@ describe('remote generation routing', () => {
     expect(shouldGenerateRemote()).toBe(true);
   });
 
+  it('accepts an invocation file opt-in and ignores a suite opt-in', () => {
+    const enable = { PROMPTFOO_ENABLE_REMOTE_GENERATION: '1' };
+    expect(cliState.withEnvFileOverrides(enable, () => shouldGenerateRemote())).toBe(true);
+    expect(cliState.withEnv(enable, () => shouldGenerateRemote())).toBe(false);
+  });
+
+  it.each([generalFlag, redteamFlag])('does not let a suite override %s', (flag) => {
+    mockProcessEnv({ [flag]: 'true', PROMPTFOO_ENABLE_REMOTE_GENERATION: 'true' });
+    cliState.withEnv({ [flag]: 'false' }, () => {
+      expect(shouldGenerateRemote()).toBe(false);
+      expect(getRemoteGenerationExplicitlyDisabledError('Hydra')).toContain(`unset ${flag}`);
+    });
+  });
+
   it('prefers cloud login over a local key', () => {
     vi.mocked(readGlobalConfig).mockReturnValue({ id: 'test', cloud });
     expect(shouldGenerateRemote()).toBe(true);
@@ -83,7 +97,11 @@ describe('remote generation routing', () => {
   ])(
     'honors $flag across cloud, custom endpoints, and --remote',
     ({ flag, blocksRegularEvals, inactive }) => {
-      mockProcessEnv({ [flag]: 'true', PROMPTFOO_ENABLE_REMOTE_GENERATION: '1', PROMPTFOO_REMOTE_GENERATION_URL: taskUrl });
+      mockProcessEnv({
+        [flag]: 'true',
+        PROMPTFOO_ENABLE_REMOTE_GENERATION: '1',
+        PROMPTFOO_REMOTE_GENERATION_URL: taskUrl,
+      });
       vi.mocked(readGlobalConfig).mockReturnValue({ id: 'test', cloud });
       cliState.remote = true;
 

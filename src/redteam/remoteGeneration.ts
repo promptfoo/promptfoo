@@ -60,13 +60,8 @@ function isWorkerTaskEndpoint(endpoint: string, server: URL) {
 /** A worker must keep its JWT and team bound to its own server's exact origin. */
 export function getTicketRevisionUrl(worker: boolean): string {
   const file = getEnvOverrides('file');
-  for (const key of [
-    'PROMPTFOO_DISABLE_REMOTE_GENERATION',
-    'PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION',
-  ] as const) {
-    if (parseEnvBool(process.env[key]) || parseEnvBool(file?.[key]) || getEnvBool(key)) {
-      throw new Error('Remote ticket proposals are disabled.');
-    }
+  if (neverGenerateRemote()) {
+    throw new Error('Remote ticket proposals are disabled.');
   }
   if (
     getEnvString('PROMPTFOO_CA_CERT_PATH') !==
@@ -135,18 +130,20 @@ export function getRemoteGenerationHeaders(
   };
 }
 
-/**
- * Check if remote generation should never be used.
- * Respects both the general and redteam-specific disable flags.
- * @returns true if remote generation is disabled
- */
+// A suite or provider can restrict remote inference, but cannot lift an operator's disable.
+function remoteDisabled(key: EnvVarKey): boolean {
+  return (
+    parseEnvBool(process.env[key]) ||
+    parseEnvBool(getEnvOverrides('file')?.[key]) ||
+    getEnvBool(key)
+  );
+}
+
 export function neverGenerateRemote(): boolean {
-  // Check the general disable flag first (superset)
-  if (getEnvBool('PROMPTFOO_DISABLE_REMOTE_GENERATION')) {
-    return true;
-  }
-  // Fall back to the redteam-specific flag (subset)
-  return getEnvBool('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION');
+  return (
+    remoteDisabled('PROMPTFOO_DISABLE_REMOTE_GENERATION') ||
+    remoteDisabled('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION')
+  );
 }
 
 /**
@@ -217,7 +214,7 @@ export class RemoteGenerationDeniedError extends Error {
 export function getRemoteGenerationDisabledError(strategyName: string): string {
   return (
     `${strategyName} requires remote generation, which is currently disabled for this configuration. ` +
-    'To enable it, run with --remote, set PROMPTFOO_ENABLE_REMOTE_GENERATION=1 (useful in CI/CD when OPENAI_API_KEY is set for other providers), ' +
+    'To enable it, run with --remote, set PROMPTFOO_ENABLE_REMOTE_GENERATION=1, ' +
     'set PROMPTFOO_REMOTE_GENERATION_URL to a self-hosted endpoint, ' +
     'or log into Promptfoo Cloud with `promptfoo auth login`.'
   );
@@ -227,7 +224,7 @@ export function getRemoteGenerationExplicitlyDisabledError(strategyName: string)
   const activeFlags = [
     'PROMPTFOO_DISABLE_REMOTE_GENERATION',
     'PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION',
-  ].filter((flag) => getEnvBool(flag));
+  ].filter(remoteDisabled);
   const unsetInstruction =
     activeFlags.length > 0
       ? `unset ${activeFlags.join(' and ')}`
@@ -258,9 +255,11 @@ export function shouldGenerateRemote(options?: ShouldGenerateRemoteOptions): boo
     return true;
   }
 
-  // An explicit opt-in (--remote or PROMPTFOO_ENABLE_REMOTE_GENERATION) forces remote on
-  // regardless of local credentials, so short-circuit before probing for them.
-  if (getEnvBool('PROMPTFOO_ENABLE_REMOTE_GENERATION') || cliState.remote) {
+  // Like --remote, only the operator can opt in, not a suite's env block.
+  const enable =
+    getEnvOverrides('file')?.PROMPTFOO_ENABLE_REMOTE_GENERATION ??
+    process.env.PROMPTFOO_ENABLE_REMOTE_GENERATION;
+  if (cliState.remote || parseEnvBool(enable)) {
     return true;
   }
 
