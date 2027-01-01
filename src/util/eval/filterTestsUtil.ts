@@ -10,9 +10,8 @@ import {
   filterRuntimeVars,
   getTestCaseDeduplicationKey,
 } from '../../util/comparison';
-import { configuredVariableChoices, pathExists } from '../../util/file';
+import { configuredVariableChoices, mergeVariableOrigins, pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
-import { mergeVariableOrigins } from '../variableOrigins';
 
 import type { EvaluateResult, TestCase, TestSuite, Vars } from '../../types/index';
 

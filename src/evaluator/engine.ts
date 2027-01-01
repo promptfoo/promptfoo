@@ -74,7 +74,7 @@ import {
 import { type ApiProvider, isApiProvider } from '../types/providers';
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { isNonTransientHttpStatus } from '../util/fetch/errors';
-import { fileVariableChoices } from '../util/file';
+import { fileVariableChoices, getNonExpandingVarNames, mergeVariableOrigins } from '../util/file';
 import { filterByRange, parseFilterRange } from '../util/filterRange';
 import { warnEmptyFilterRange } from '../util/filterRangeWarn';
 import { loadFunction, parseFileUrl } from '../util/functions/loadFunction';
@@ -118,7 +118,6 @@ import {
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
 import { TransformInputType, transform } from '../util/transform';
-import { getNonExpandingVarNames, mergeVariableOrigins } from '../util/variableOrigins';
 import { compileDerivedMetricFormula } from './derivedMetricFormula';
 import { PromptSuggestionsRejectedError, ticketRevisionRetryError } from './errors';
 import { MetaTicketRevisions } from './metaTicketRevisions';
