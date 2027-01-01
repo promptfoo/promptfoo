@@ -227,69 +227,11 @@ npm run test:smoke
 npx vitest run test/smoke/cli.test.ts --config vitest.smoke.config.ts
 ```
 
-**Location:** `test/smoke/` with fixtures in `test/smoke/fixtures/configs/`
+See [eval.test.ts](smoke/eval.test.ts) for the built CLI pattern and [basic.yaml](smoke/fixtures/configs/basic.yaml) for a deterministic echo provider fixture.
 
-**Reference pattern** (from `test/smoke/filters-and-flags.test.ts`):
-
-```typescript
-import * as fs from 'fs';
-import * as path from 'path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CLI_PATH, runCli } from './runCli';
-
-const FIXTURES_DIR = path.resolve(__dirname, 'fixtures/configs');
-const OUTPUT_DIR = path.resolve(__dirname, '.temp-output');
-
-describe('My Smoke Tests', () => {
-  beforeAll(() => {
-    if (!fs.existsSync(CLI_PATH)) {
-      throw new Error(`Built CLI not found. Run 'npm run build' first.`);
-    }
-    fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  });
-
-  afterAll(() => {
-    fs.rmSync(OUTPUT_DIR, { recursive: true, force: true });
-  });
-
-  it('runs eval with echo provider', () => {
-    const configPath = path.join(FIXTURES_DIR, 'basic.yaml');
-    const outputPath = path.join(OUTPUT_DIR, 'output.json');
-
-    const { exitCode } = runCli(['eval', '-c', configPath, '-o', outputPath, '--no-cache']);
-
-    expect(exitCode).toBe(0);
-    const parsed = JSON.parse(fs.readFileSync(outputPath, 'utf-8'));
-    expect(parsed.results.results[0].response.output).toContain('Hello');
-  });
-});
-```
-
-**Key patterns:**
-
-- Test the **built package** (`dist/src/main.js`), not source code
-- Use `spawnSync` with `node` to run the CLI directly
-- Fixtures go in `test/smoke/fixtures/configs/` (committed to git)
-- Temp output directories cleaned up in `afterAll`
-- Use `echo` provider for deterministic, zero-cost testing
-- Check exit codes AND output file contents
-
-**Fixture example** (`test/smoke/fixtures/configs/basic.yaml`):
-
-```yaml
-providers:
-  - echo
-
-prompts:
-  - 'Hello {{name}}'
-
-tests:
-  - vars:
-      name: World
-    assert:
-      - type: contains
-        value: World
-```
+- Import the helpers from [runCli.ts](smoke/runCli.ts). Use `const outputDir = setupOutputDir()` at file scope to check for the build and allocate a unique directory with automatic cleanup. Use `beforeAll(checkBuiltCli)` if no output directory is needed.
+- Use `runEvalFixture('basic.yaml', outputPath)` for successful JSON evals. It loads a config from `fixtures/configs`, runs the built CLI without caching, checks the exit code and parses the output. Assert the expected result in the test.
+- Use `runCli` for other commands, custom environments, alternate exit codes or output formats. Check the exit code and relevant output.
 
 See `docs/plans/smoke-tests.md` for the full test checklist.
 

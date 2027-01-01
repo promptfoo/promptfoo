@@ -5,11 +5,11 @@ prompts:
   - 'Generate one very interesting fact about {{topic}}'
 
 providers:
-  - id: azure:responses:gpt-5.1
+  - id: azure:responses:gpt-6-luna
     config:
-      apiHost: 'your-org.openai.azure.com'
       apiVersion: v1
-      modelName: gpt-5.1
+      modelName: gpt-6-luna
+      reasoning_effort: none
       store: false
 
 defaultTest:
@@ -27,5 +27,3 @@ tests:
         value: Bananas are naturally radioactive.
         provider:
           id: azure:embeddings:text-embedding-3-large
-          config:
-            apiHost: 'your-org.openai.azure.com'
