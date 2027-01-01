@@ -146,6 +146,28 @@ describe('trajectory:tool-sequence', () => {
     },
   );
 
+  it.each(['exact', 'in_order'])(
+    'keeps private step labels out of %s diagnostics',
+    async (mode) => {
+      const value = { mode, steps: [{ name: 'lookup_fixture-private', args: { id: 1 } }] };
+      const result = await runTraceAssertion({ type, value }, createTrace([toolSpan('lookup')]));
+      expect(result.pass).toBe(false);
+      expect(result.reason).toMatch(/^First mismatch at step 1\. /);
+      expect(result.reason).not.toContain('fixture-private');
+      expect(result.metadata?.trajectoryMismatchStep).toBe(1);
+    },
+  );
+
+  it.each(['excat', '', null, undefined])(
+    'rejects invalid sequence mode %j before negation',
+    async (mode) => {
+      for (const assertionType of [type, inverse]) {
+        const assertion = { type: assertionType, value: { mode, steps } } as Assertion;
+        await expect(runTraceAssertion(assertion, trace)).rejects.toThrow('assertion mode');
+      }
+    },
+  );
+
   it('skips calls with missing or different arguments when scanning in order', async () => {
     const calls = createTrace([
       toolSpan('lookup'),

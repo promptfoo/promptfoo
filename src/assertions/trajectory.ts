@@ -222,8 +222,12 @@ function resolveSequenceValue(value: unknown): TrajectorySequenceValue {
   }
 
   if (isRecord(value)) {
+    const mode = Object.hasOwn(value, 'mode') ? value.mode : 'in_order';
+    if (mode !== 'exact' && mode !== 'in_order') {
+      throw new Error('trajectory:tool-sequence assertion mode must be "exact" or "in_order"');
+    }
     return {
-      mode: value.mode === 'exact' ? 'exact' : 'in_order',
+      mode,
       steps: Array.isArray(value.steps) ? value.steps : [],
     };
   }
@@ -399,7 +403,7 @@ function resolveSequenceStep(step: unknown, index: number) {
       ? resolveArgumentChecks(step, `trajectory:tool-sequence assertion step ${index + 1}`)
       : undefined;
   return {
-    label: args ? `${name} with matching arguments` : name,
+    label: args ? 'a tool with matching arguments' : `tool "${name}"`,
     matches(actual: TrajectoryStep) {
       if (!matchesTrajectoryStep(actual, matcher)) {
         return false;
@@ -426,6 +430,7 @@ export const handleTrajectoryToolSequence = (params: AssertionParams): GradingRe
   const actualTools = toolSteps.map(formatTrajectoryStep);
   let basePass = false;
   let reason = '';
+  let mismatchStep: number | undefined;
 
   if (value.mode === 'exact') {
     const mismatch = expectedMatchers.findIndex(
@@ -440,7 +445,7 @@ export const handleTrajectoryToolSequence = (params: AssertionParams): GradingRe
         .map((matcher) => matcher.label)
         .join(', ')}, but actual tools were ${formatStepList(actualTools)}`;
       if (mismatch !== -1) {
-        reason += `. First mismatch at step ${mismatch + 1}`;
+        mismatchStep = mismatch + 1;
       }
     }
   } else {
@@ -464,7 +469,8 @@ export const handleTrajectoryToolSequence = (params: AssertionParams): GradingRe
       reason = `Observed tool sequence in order: ${matchedSteps.join(', ')}. Actual tools: ${formatStepList(actualTools)}`;
     } else {
       const nextExpected = expectedMatchers[expectedIndex].label;
-      reason = `Expected tool "${nextExpected}" was not observed in order. Actual tools: ${formatStepList(actualTools)}`;
+      mismatchStep = expectedIndex + 1;
+      reason = `Expected ${nextExpected} was not observed in order. Actual tools: ${formatStepList(actualTools)}`;
     }
   }
 
@@ -473,6 +479,8 @@ export const handleTrajectoryToolSequence = (params: AssertionParams): GradingRe
     reason = basePass
       ? `Forbidden tool sequence was observed. Actual tools: ${formatStepList(actualTools)}`
       : `Forbidden tool sequence was not observed`;
+  } else if (mismatchStep !== undefined) {
+    reason = `First mismatch at step ${mismatchStep}. ${reason}`;
   }
 
   return {
@@ -480,6 +488,10 @@ export const handleTrajectoryToolSequence = (params: AssertionParams): GradingRe
     score: pass ? 1 : 0,
     reason,
     assertion: params.assertion,
+    // Renderers can keep the step number even when they must hide the tool labels.
+    ...(!params.inverse && mismatchStep !== undefined
+      ? { metadata: { trajectoryMismatchStep: mismatchStep } }
+      : {}),
   };
 };
 
