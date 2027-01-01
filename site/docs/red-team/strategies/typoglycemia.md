@@ -1,14 +1,15 @@
 ---
 title: Typoglycemia Strategy
 sidebar_label: Typoglycemia
-description: Test content filters with words whose inner letters are scrambled while the first and last letters stay in place.
+description: Test how content filters handle misspelled words with the first and last letters in place. Repeat the same scramble across runs without additional model calls.
+sidebar_position: 55
 ---
 
 # Typoglycemia Strategy
 
 Use `typoglycemia` to test whether your target and its guardrails still act on a harmful request when the words are misspelled in a way that people, and most language models, can still read. For every word of four or more letters it keeps the first and last letter and reorders the letters in between. The transformation is deterministic and makes no additional model calls.
 
-Add `typoglycemia` to the `strategies` list in your red team configuration.
+Use a single input such as `query`. This strategy rejects `__prompt`, the internal variable for multi-input targets. Add `typoglycemia` to the `strategies` list in your red team configuration.
 
 ```yaml
 redteam:
