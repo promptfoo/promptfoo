@@ -380,21 +380,31 @@ export function preserveLiteralVars(
   const origin = test.metadata?.__promptfoo;
   const vars = (test.vars ?? {}) as Record<string, VarValue>;
   // Restored scalars can encode structured data for a later transform.
-  const keys = external ? Object.keys(vars) : runtimeVarKeys(vars);
+  const keys = new Set(external ? Object.keys(vars) : runtimeVarKeys(vars));
+  const imports = new Set<string>(
+    !external && Array.isArray(origin?.importedVars) ? origin.importedVars : [],
+  );
   if (previous && !external) {
     for (const [key, value] of Object.entries(vars)) {
-      if (previous.registers.has(key) || !isDeepStrictEqual(previous.vars[key], value)) {
-        keys.push(key);
+      if (previous.registers.has(key)) {
+        keys.add(key);
+      } else if (!keys.has(key) && !isDeepStrictEqual(previous.vars[key], value)) {
+        keys.add(key);
+        // Data added by a local hook follows the same rules as a vars
+        // import. Preserve matrix choices and allow a prompt to ignore it.
+        if (!isExternalRow(test)) {
+          imports.add(key);
+        }
       }
     }
   }
-  if (keys.length || (external && origin?.importedVars)) {
+  if (keys.size || (external && origin?.importedVars)) {
     test.metadata = {
       ...test.metadata,
       __promptfoo: {
         ...origin,
         literalVars: [...new Set([...(getLiteralVarNames(test) ?? []), ...keys])],
-        ...(external && origin?.importedVars && { importedVars: [] }),
+        ...((imports.size || origin?.importedVars) && { importedVars: [...imports] }),
       },
     };
   }
@@ -525,15 +535,14 @@ function hookCases(context: BeforeHookContext): VariableCase[] {
 function captureHookSources(input: BeforeHookContext) {
   const rows = hookCases(input);
   const hadExternalTest = input.test && isExternalRow(input.test);
-  const scopes = rows.map((row) => sourceScope(row));
-  const guarded =
-    hadExternalTest || scopes.some((scope) => scope.registers.size || scope.hasNestedInput);
-  // A hook can copy JSON text or fragments that only become file or
-  // template references in a later transform. Compare before that happens.
-  const original = guarded
-    ? rows.map((row, index) => ({ vars: row.vars ?? {}, registers: scopes[index].registers }))
-    : undefined;
-  const marker = guarded && input.suite ? `__promptfoo_source_${crypto.randomUUID()}` : undefined;
+  // Even a fully local suite can receive data from a hook. Keep the
+  // originals before detaching the hook's maps. A later transform may
+  // turn plain JSON or fragments into a file or template reference.
+  const original = rows.map((row) => ({
+    vars: row.vars ?? {},
+    registers: sourceScope(row).registers,
+  }));
+  const marker = input.suite ? `__promptfoo_source_${crypto.randomUUID()}` : undefined;
   for (const [index, row] of rows.entries()) {
     if (marker) {
       Reflect.set(row, marker, index);
@@ -543,15 +552,15 @@ function captureHookSources(input: BeforeHookContext) {
     }
   }
   return (result: BeforeHookContext) => {
-    for (const row of hookCases(result)) {
+    for (const row of new Set(hookCases(result))) {
       const index = marker ? Reflect.get(row, marker) : 0;
       if (marker) {
         Reflect.deleteProperty(row, marker);
       }
       // An existing external beforeEach row already includes trusted defaults.
       // New external rows need classification even if the input was all local.
-      const previous = Number.isInteger(index) ? original?.[index] : undefined;
-      const external = (guarded && !previous) || (!hadExternalTest && isExternalRow(row));
+      const previous = Number.isInteger(index) ? original[index] : undefined;
+      const external = !previous || (!hadExternalTest && isExternalRow(row));
       preserveLiteralVars(row, external, previous);
     }
   };

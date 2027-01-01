@@ -470,3 +470,63 @@ it.each(['project', 'copy'])(
     expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(file);
   },
 );
+
+it.each(['beforeAll', 'beforeEach'])(
+  'keeps writes from %s literal on a fully local row and preserves its configured source',
+  async (hook) => {
+    const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
+    vi.spyOn(esm, 'importModule').mockResolvedValue({
+      [hook]: (context: {
+        suite?: { tests: { vars: Record<string, unknown> }[] };
+        test?: { vars: Record<string, unknown> };
+      }) => {
+        const row = context.test ?? context.suite?.tests[0];
+        if (row) {
+          const payload = { file, text: '{{ name }}' };
+          row.vars.payload = hook === 'beforeAll' ? JSON.stringify(payload) : payload;
+        }
+        return context;
+      },
+    });
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [{ raw: '{{ payload.file }} | {{ payload.text }} | {{ greeting }}', label: 'echo' }],
+      extensions: ['file://write.js:' + hook],
+      tests: [
+        {
+          vars: { name: 'Ada', greeting: file },
+          options:
+            hook === 'beforeAll' ? { transformVars: '({payload: JSON.parse(vars.payload)})' } : {},
+        },
+      ],
+    });
+    expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+      file + ' | {{ name }} | Hello Ada, welcome!',
+    );
+  },
+);
+
+it('allows dynamic prompts beside unused choices added by a local hook', async () => {
+  vi.spyOn(esm, 'importModule').mockResolvedValue({
+    beforeAll: ({ suite }: { suite: { tests: { vars: Record<string, unknown> }[] } }) => {
+      const [row] = suite.tests;
+      row.vars.tag = ['generated', 'file://missing.txt'];
+      suite.tests.push(row);
+      return { suite };
+    },
+  });
+  const record = await evaluateSuite({
+    providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+    prompts: [
+      {
+        raw: 'source',
+        label: 'greet',
+        function: async () => ({ prompt: '{{ greeting }}', config: { temperature: 0 } }),
+      },
+    ],
+    extensions: ['file://write.js:beforeAll'],
+    tests: [{ vars: { name: 'Ada', greeting: 'file://test/smoke/fixtures/prompts/greeting.txt' } }],
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results.map((row) => row.response?.output)).toEqual(Array(4).fill('Hello Ada, welcome!'));
+});
