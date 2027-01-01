@@ -117,8 +117,18 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertCountEqual(select_examples([path]), select_examples(None))
 
+    def test_minimum_constraints_preserve_mutually_exclusive_markers(self):
+        requirements = (
+            'sdk>=1.0,<2; python_version < "3.11"\n'
+            'sdk>=1.2,<2; python_version >= "3.11"\n'
+        )
+        self.assertEqual(
+            minimum_constraints(requirements),
+            'sdk==1.0; python_version < "3.11"\nsdk==1.2; python_version >= "3.11"\n',
+        )
+
     def test_empty_or_unsupported_minimum_requirements_fail(self):
-        for requirements in ("# empty", "openai", "openai~=3.19"):
+        for requirements in ("# empty", "openai", "openai~=3.19", "openai>=3.19;"):
             with self.subTest(requirements=requirements), self.assertRaises(ValueError):
                 minimum_constraints(requirements)
 
@@ -255,6 +265,7 @@ class GitSelectionTests(unittest.TestCase):
 
 
 QUOTA = "toomanyrequests: Data limit exceeded"
+ECR_QUOTA = "Error response from daemon: error from registry: Data limit exceeded"
 TIMEOUT = "context deadline exceeded"
 PRIMARY = "public.ecr.aws/docker/library/python"
 FALLBACK = "docker.io/library/python"
@@ -383,9 +394,11 @@ class LaunchTests(unittest.TestCase):
         if name.endswith("-minimums") or name == "openai-agents-otel":
             declared = manifest.read_text().splitlines() + arguments
             bounds = [line.partition("#")[0].strip() for line in declared]
-            pins = {
-                bound.partition(",")[0].replace(">=", "==") for bound in bounds if bound
-            }
+            pins = set()
+            for bound in filter(None, bounds):
+                requirement, separator, marker = bound.partition(";")
+                pin = requirement.partition(",")[0].strip().replace(">=", "==")
+                pins.add(pin + separator + marker)
             arguments = [*arguments, "-c", sorted(pins)]
         self.assertCountEqual(command[3:], arguments)
 
@@ -445,6 +458,7 @@ class LaunchTests(unittest.TestCase):
             ([], [], PRIMARY),
             ([QUOTA, QUOTA], [10, 30], PRIMARY),
             ([QUOTA] * 4, [10, 30, 60], FALLBACK),
+            ([ECR_QUOTA] * 4, [10, 30, 60], FALLBACK),
             ([QUOTA, QUOTA, TIMEOUT], [10, 30], FALLBACK),
         ):
             with self.subTest(errors=errors):

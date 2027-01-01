@@ -18,6 +18,8 @@ Strands Agents SDK is an open-source AI agent framework by AWS:
 from strands import Agent, tool
 from strands.models.openai import OpenAIModel
 
+DEFAULT_MODEL = "gpt-6-luna"
+
 # Define tools using the @tool decorator. The docstring becomes the tool's
 # description that the LLM uses to decide when to call it.
 
@@ -61,7 +63,7 @@ def convert_temperature(value: float, from_unit: str) -> str:
     return f"Unknown unit '{from_unit}'. Use 'F' for Fahrenheit or 'C' for Celsius."
 
 
-def create_agent(model_id: str = "gpt-4o-mini") -> Agent:
+def create_agent(model_id: str = DEFAULT_MODEL) -> Agent:
     """Create a Strands agent with weather tools.
 
     Args:
@@ -70,7 +72,10 @@ def create_agent(model_id: str = "gpt-4o-mini") -> Agent:
     Returns:
         A configured Strands Agent instance
     """
-    model = OpenAIModel(model_id=model_id, params={"temperature": 0.7})
+    params: dict[str, float | str] = {"temperature": 0.7}
+    if model_id == DEFAULT_MODEL:
+        params["reasoning_effort"] = "none"
+    model = OpenAIModel(model_id=model_id, params=params)
     return Agent(
         model=model,
         tools=[get_weather, convert_temperature],
@@ -82,7 +87,7 @@ def create_agent(model_id: str = "gpt-4o-mini") -> Agent:
     )
 
 
-def run_agent(prompt: str, model_id: str = "gpt-4o-mini") -> str:
+def run_agent(prompt: str, model_id: str = DEFAULT_MODEL) -> str:
     """Run the agent with a prompt and return the response.
 
     Args:
