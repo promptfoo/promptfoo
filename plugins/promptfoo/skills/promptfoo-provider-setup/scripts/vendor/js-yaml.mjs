@@ -1,4 +1,4 @@
-/*! js-yaml 5.6.1 https://github.com/nodeca/js-yaml @license MIT */
+/*! js-yaml 5.6.2 https://github.com/nodeca/js-yaml @license MIT */
 //#region src/tag.ts
 var e = Symbol("NOT_RESOLVED");
 function t(t, n) {
@@ -917,8 +917,10 @@ function jt(e, t, n) {
 		if (t === 92) {
 			r += e.slice(a, i), i++;
 			let t = e.charCodeAt(i);
-			if (t === 10 || t === 13) i = D(e, i, n).position;
-			else if (t < 256 && Ct[t]) r += wt[t], i++;
+			if (t === 10 || t === 13) {
+				let t = D(e, i, n);
+				r += "\n".repeat(t.breaks - 1), i = t.position;
+			} else if (t < 256 && Ct[t]) r += wt[t], i++;
 			else {
 				let n = Dt(t), a = 0;
 				for (; n > 0; n--) {
@@ -1676,9 +1678,11 @@ function Wn(e) {
 	(o == null ? void 0 : o.type) === C.DOCUMENT && (o.explicitEnd = r), P(e), !r && e.position < e.length && !On(e) && R(e, "end of the stream or a document separator is expected");
 }
 function Gn(e, t) {
-	let n = e.length, r = b(b(b({}, hn), t), {}, {
-		input: `${e}\0`,
-		length: n,
+	let n = e.indexOf("\0");
+	n !== -1 && S.throwAt(e, n, "null byte is not allowed in input", t == null ? void 0 : t.filename);
+	let r = b(b(b({}, hn), t), {}, {
+		input: [e, "\0"].join(""),
+		length: e.length,
 		position: 0,
 		line: 0,
 		lineStart: 0,
@@ -1688,8 +1692,8 @@ function Gn(e, t) {
 		directives: [],
 		tagHandlers: Object.create(null),
 		events: []
-	}), i = e.indexOf("\0");
-	for (i !== -1 && S.throwAt(e, i, "null byte is not allowed in input", r.filename); r.position < r.length && (Dn(r), W(r, !0), !(r.position >= r.length));) {
+	});
+	for (; r.position < r.length && (Dn(r), W(r, !0), !(r.position >= r.length));) {
 		let e = r.position;
 		Wn(r), r.position === e && 
 		/* c8 ignore next */
