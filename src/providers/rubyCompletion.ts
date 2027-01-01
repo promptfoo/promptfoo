@@ -6,13 +6,14 @@ import logger from '../logger';
 import { runRuby } from '../ruby/rubyUtils';
 import { sha256 } from '../util/createHash';
 import { processConfigFileReferences } from '../util/fileReference';
-import { parsePathOrGlob } from '../util/index';
 import { safeJsonStringify } from '../util/json';
+import { parseProviderScript } from './scriptBasedProvider';
 import { sanitizeScriptContext } from './scriptContext';
 import {
-  applyCachedCallApiMetadata,
+  applyFreshCallApiMetadata,
   buildScriptArgs,
   hasScriptResultError,
+  parseCachedScriptResult,
   validateScriptResult,
 } from './scriptResult';
 
@@ -29,18 +30,6 @@ import type { ScriptApiType } from './scriptResult';
 
 interface RubyProviderConfig {
   rubyExecutable?: string;
-}
-
-function applyFreshRubyCallApiMetadata(apiType: ScriptApiType, result: any) {
-  if (apiType !== 'call_api' || typeof result !== 'object' || result === null) {
-    return result;
-  }
-
-  logger.debug(`RubyProvider explicitly setting cached=false for fresh result`);
-  result.cached = false;
-
-  // Ruby leaves fresh tokenUsage.numRequests unchanged for compatibility.
-  return result;
 }
 
 /**
@@ -67,11 +56,11 @@ export class RubyProvider implements ApiProvider {
     runPath: string,
     private options?: ProviderOptions,
   ) {
-    const { filePath: providerPath, functionName } = parsePathOrGlob(
+    const { scriptPath, functionName } = parseProviderScript(
       options?.config.basePath || '',
       runPath,
     );
-    this.scriptPath = path.relative(options?.config.basePath || '', providerPath);
+    this.scriptPath = scriptPath;
     this.functionName = functionName || null;
     this.label = options?.label;
     this.config = options?.config ?? {};
@@ -134,79 +123,53 @@ export class RubyProvider implements ApiProvider {
     }
 
     abortSignal?.throwIfAborted();
-    const absPath = path.resolve(path.join(this.options?.config.basePath || '', this.scriptPath));
+    const absPath = path.resolve(this.options?.config.basePath || '', this.scriptPath);
     logger.debug(`Computing file hash for script ${absPath}`);
     const fileHash = sha256(await fs.readFile(absPath, 'utf-8'));
 
+    const {
+      value: scriptContext,
+      vars,
+      usesCustomSerialization,
+    } = sanitizeScriptContext('RubyProvider', context);
     // Create cache key including the function name to ensure different functions don't share caches
-    const cacheKey = `ruby:${this.scriptPath}:${this.functionName || 'default'}:${apiType}:${fileHash}:${prompt}:${safeJsonStringify(
-      this.options,
-    )}:${safeJsonStringify(context?.vars)}`;
-    logger.debug(`RubyProvider cache key: ${cacheKey}`);
+    const cacheKey = usesCustomSerialization
+      ? undefined
+      : `ruby:${this.scriptPath}:${this.functionName || 'default'}:${apiType}:${fileHash}:${prompt}:${safeJsonStringify(
+          this.options,
+        )}:${safeJsonStringify(vars)}`;
 
     const cache = await getCache();
     let cachedResult;
     const cacheEnabled = isCacheEnabled();
     logger.debug(`RubyProvider cache enabled: ${cacheEnabled}`);
 
-    if (cacheEnabled) {
+    if (cacheKey !== undefined && cacheEnabled) {
       cachedResult = await cache.get(cacheKey);
       logger.debug(`RubyProvider cache hit: ${Boolean(cachedResult)}`);
     }
 
     abortSignal?.throwIfAborted();
     if (cachedResult) {
-      logger.debug(`Returning cached ${apiType} result for script ${absPath}`);
-      const parsedResult = JSON.parse(cachedResult as string);
-
-      logger.debug(
-        `RubyProvider parsed cached result type: ${typeof parsedResult}, keys: ${Object.keys(parsedResult).join(',')}`,
-      );
-
-      return applyCachedCallApiMetadata(apiType, parsedResult, 'Ruby');
-    } else {
-      const sanitizedContext = sanitizeScriptContext('RubyProvider', context);
-
-      // Create a new options object with processed file references included in the config
-      // This ensures any file:// references are replaced with their actual content
-      const optionsWithProcessedConfig = {
-        ...this.options,
-        config: {
-          ...this.options?.config,
-          ...this.config, // Merge in the processed config containing resolved file references
-        },
-      };
-
-      const args = buildScriptArgs(apiType, prompt, optionsWithProcessedConfig, sanitizedContext);
-
-      logger.debug(
-        `Running ruby script ${absPath} with scriptPath ${this.scriptPath} and args: ${safeJsonStringify(args)}`,
-      );
-
-      const functionName = this.functionName || apiType;
-      const result = await runRuby(absPath, functionName, args, {
-        rubyExecutable: this.config.rubyExecutable,
-        ...(abortSignal ? { abortSignal } : {}),
-      });
-
-      abortSignal?.throwIfAborted();
-      validateScriptResult(apiType, functionName, result, 'Ruby');
-
-      // Store result in cache if enabled and no errors
-      const hasError = hasScriptResultError(result);
-
-      if (isCacheEnabled() && !hasError) {
-        logger.debug(`RubyProvider caching result: ${cacheKey}`);
-        await cache.set(cacheKey, JSON.stringify(result));
-      } else {
-        logger.debug(
-          `RubyProvider not caching result: ${isCacheEnabled() ? (hasError ? 'has error' : 'unknown reason') : 'cache disabled'}`,
-        );
-      }
-
-      // Set cached=false on fresh results
-      return applyFreshRubyCallApiMetadata(apiType, result);
+      return parseCachedScriptResult(apiType, cachedResult, absPath, 'Ruby');
     }
+
+    const args = buildScriptArgs(apiType, prompt, this.options, scriptContext, this.config);
+
+    logger.debug(`Running ruby script ${absPath} with scriptPath ${this.scriptPath}`);
+
+    const functionName = this.functionName || apiType;
+    const result = await runRuby(absPath, functionName, args, {
+      rubyExecutable: this.config.rubyExecutable,
+      ...(abortSignal ? { abortSignal } : {}),
+    });
+
+    abortSignal?.throwIfAborted();
+    validateScriptResult(apiType, functionName, result, 'Ruby');
+    if (cacheKey !== undefined && isCacheEnabled() && !hasScriptResultError(result)) {
+      await cache.set(cacheKey, JSON.stringify(result));
+    }
+    return applyFreshCallApiMetadata(apiType, result, 'Ruby');
   }
 
   /**
