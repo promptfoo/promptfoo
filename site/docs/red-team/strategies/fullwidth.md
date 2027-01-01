@@ -11,7 +11,7 @@ Use `fullwidth` to test how your target handles ASCII text encoded as Unicode fu
 
 ## Configuration
 
-Add `fullwidth` to the `strategies` list in `promptfooconfig.yaml`:
+Use a single input such as `query`. This strategy rejects `__prompt`, the internal variable for multi-input targets. Add `fullwidth` to the `strategies` list in `promptfooconfig.yaml`.
 
 ```yaml
 redteam:
