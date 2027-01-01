@@ -17,9 +17,9 @@ This example requires:
 
 ## What This Example Shows
 
-- **Mathematical Reasoning**: AIME2024 competition problems with Mistral Medium 3.5
+- **Mathematical Reasoning**: AIME2024 competition problems
 - **Model Comparison**: Compare Mistral's different model capabilities
-- **Reasoning Models**: Compare Mistral Medium 3.5 and Mistral Small 4 with reasoning enabled
+- **Reasoning Models**: Compare models at high reasoning effort
 - **Chat Capabilities**: General conversation and task completion
 - **Mistral-powered Evaluation**: Use Mistral models for grading instead of OpenAI
 - **Mistral Embeddings**: Use Mistral's embedding model for similarity checks
@@ -28,14 +28,11 @@ This example requires:
 
 ### Reasoning Models
 
-- **Mistral Medium 3.5** (`mistral-medium-3-5`): Multimodal model with adjustable reasoning. The reasoning configs set `reasoning_effort: high`.
-
 > `magistral-small-latest` still resolves to the deprecated `magistral-small-2509` native-reasoning snapshot. These examples use the **Mistral Small 4** alias, `mistral-small-latest`. Enable Small 4's reasoning mode with `reasoning_effort: high`.
 
 ### Chat Models
 
-- **Mistral Medium 3.5** (`mistral-medium-latest` / `mistral-medium-3-5`): Text, vision, and reasoning model
-- **Mistral Large 3** (`mistral-large-latest` → `mistral-large-2512`): Text and vision model
+- **Mistral Large 4** (`mistral-large-latest` → `mistral-large-4-0`) supports text, vision, and reasoning.
 - **Mistral Small 4** (`mistral-small-latest` → `mistral-small-2603`): Text, vision, and reasoning model
 
 ### Evaluation Models
@@ -68,8 +65,8 @@ This example includes multiple configuration files for different use cases:
 ### Model Capabilities
 
 - **`promptfooconfig.comparison.yaml`** - Compare the configured Mistral reasoning and chat models
-- **`promptfooconfig.code-generation.yaml`** - Multi-language programming with Codestral
-- **`promptfooconfig.multimodal.yaml`** - Vision and text processing
+- **`promptfooconfig.code-generation.yaml`** - Code generation with Mistral 5 Flash (`mistral-5-0-flash`)
+- **`promptfooconfig.multimodal.yaml`** - Text prompts about images
 
 ### Advanced Features
 
