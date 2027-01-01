@@ -254,3 +254,11 @@ it('redacts credentials in failed job request logs', async () => {
   ]);
   expect(JSON.stringify(error.mock.calls)).not.toContain(secret);
 });
+
+it('preserves configured result columns when saving a web job', async () => {
+  const resultsTable = { defaultVisibleVars: [] };
+  const result = await waitForJob(await start({ resultsTable, sharing: false }));
+  expect(result.status).toBe('complete');
+  const saved = await Eval.findById(result.evalId);
+  expect(saved?.config.resultsTable).toEqual(resultsTable);
+});

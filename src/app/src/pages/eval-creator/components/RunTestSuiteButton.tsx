@@ -32,6 +32,7 @@ const RunTestSuiteButton = () => {
     evaluateOptions,
     prompts,
     providers,
+    resultsTable,
     scenarios,
     tests,
     tracing,
@@ -92,6 +93,7 @@ const RunTestSuiteButton = () => {
       evaluateOptions,
       prompts: jobPrompts,
       providers: normalizeLocalProviders(providers, { forRuntime: true }),
+      resultsTable,
       scenarios,
       tests, // Note: This is 'tests' in the API, not 'testCases'
       tracing,

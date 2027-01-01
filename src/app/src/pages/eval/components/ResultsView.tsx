@@ -43,7 +43,12 @@ import ResultsTable from './ResultsTable';
 import ShareModal from './ShareModal';
 import { useResultsViewSettingsStore, useTableStore } from './store';
 import SettingsModal from './TableSettings/TableSettingsModal';
-import { buildEvalUrlWithSearchParams, hashVarSchema, setEvalDetailsHash } from './utils';
+import {
+  buildEvalUrlWithSearchParams,
+  getDefaultHiddenVarNames,
+  hashVarSchema,
+  setEvalDetailsHash,
+} from './utils';
 import type { EvalResultsFilterMode, ResultLightweightWithLabel } from '@promptfoo/types';
 import type { CopyEvalResponse } from '@promptfoo/types/api/eval';
 import type { VisibilityState } from '@tanstack/react-table';
@@ -506,8 +511,10 @@ export default function ResultsView({
   const schemaHash = React.useMemo(() => hashVarSchema(head.vars), [head.vars]);
 
   const hiddenVarNames = React.useMemo(
-    () => hiddenVarNamesBySchema[schemaHash] ?? [],
-    [hiddenVarNamesBySchema, schemaHash],
+    () =>
+      hiddenVarNamesBySchema[schemaHash] ??
+      getDefaultHiddenVarNames(head.vars, config?.resultsTable),
+    [hiddenVarNamesBySchema, schemaHash, head.vars, config?.resultsTable],
   );
 
   const currentColumnState = React.useMemo(() => {
