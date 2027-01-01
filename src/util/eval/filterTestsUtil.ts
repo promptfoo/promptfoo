@@ -95,11 +95,10 @@ function matchConfiguredSource(
     };
     const configured = mergeDefaultVars(row, defaults);
     // The stored test case is post-transform. For an unchanged additive transform
-    // compare every configured input, discarding all report-only output fields.
+    // compare the configured inputs after validating any atomic choices above.
     // The evaluator runs only the current transform, once, on the current inputs.
     const transform = test.options?.transformVars || defaults?.options?.transformVars;
-    const matchInputs =
-      !expanded && typeof transform === 'string' && transform && transform === savedTransform;
+    const matchInputs = typeof transform === 'string' && transform && transform === savedTransform;
     const inputs = matchInputs
       ? Object.fromEntries(
           Object.entries(saved).filter(([name]) =>

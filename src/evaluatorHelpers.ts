@@ -521,9 +521,13 @@ export function promptFunctionUsesConversation(prompt: Pick<Prompt, 'raw' | 'fun
   );
 }
 
-// Fill one complete set of simple placeholders across the entire prompt.
+// Fill each simple placeholder at most once across the entire prompt.
 // Never run a template engine on output that may contain untrusted data.
-function renderProtectedPrompt(prompt: string, fields: Map<string, VarValue>): string {
+function renderProtectedPrompt(
+  prompt: string,
+  fields: Map<string, VarValue>,
+  readVars: boolean,
+): string {
   if (!prompt.includes('{{') || getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')) {
     return prompt;
   }
@@ -564,7 +568,11 @@ function renderProtectedPrompt(prompt: string, fields: Map<string, VarValue>): s
   } catch {
     rendered = fill(prompt);
   }
-  return valid && remaining.size === 0 ? rendered : prompt;
+  // A function that read vars may have projected a remote value into a
+  // placeholder for another column. Only independent prompts may omit fields.
+  return valid && remaining.size < fields.size && (!readVars || remaining.size === 0)
+    ? rendered
+    : prompt;
 }
 
 async function resolveNestedFiles(
@@ -850,9 +858,20 @@ export async function renderPrompt(
     }
   }
 
-  // Apply prompt functions
+  // Observe access without wrapping vars or calling the prompt function twice.
+  let readVars = false;
   if (prompt.function) {
-    const result = await prompt.function({ vars, provider });
+    let promptVars = vars;
+    const result = await prompt.function({
+      get vars() {
+        readVars = true;
+        return promptVars;
+      },
+      set vars(value) {
+        promptVars = value;
+      },
+      provider,
+    });
     if (typeof result === 'string') {
       basePrompt = result;
     } else if (typeof result === 'object') {
@@ -924,7 +943,7 @@ export async function renderPrompt(
     return basePrompt;
   }
   if (fields) {
-    return renderProtectedPrompt(basePrompt, fields);
+    return renderProtectedPrompt(basePrompt, fields, readVars);
   }
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {

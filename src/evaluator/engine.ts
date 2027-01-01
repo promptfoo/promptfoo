@@ -1168,6 +1168,12 @@ async function prepareTestVariables(
   return varNames;
 }
 
+// Detach mutable inputs without converting Buffers to Uint8Arrays. V8 also
+// preserves aliases and cycles across the entire variable graph.
+function cloneVariableInput<T>(value: T): T {
+  return deserialize(serialize(value));
+}
+
 async function applyInputTransform(
   testCase: AtomicTestCase,
   inputTransformDefault: NonNullable<AtomicTestCase['options']>['transformVars'] | undefined,
@@ -1186,7 +1192,7 @@ async function applyInputTransform(
     hasNestedLiteralInputs(testCase);
   // A transform can mutate its input, including nested objects shared with the assigned trial.
   // Keep the originals for comparison and leave the assignment intact.
-  const inputVars = protectChanges ? structuredClone(testCase.vars) : testCase.vars;
+  const inputVars = protectChanges ? cloneVariableInput(testCase.vars) : testCase.vars;
   const transformedVars = await transform(
     inputTransform,
     inputVars,
@@ -1210,7 +1216,7 @@ async function applyInputTransform(
       const original = testCase.vars?.[name];
       if (
         !Object.hasOwn(testCase.vars ?? {}, name) ||
-        !isDeepStrictEqual(structuredClone(original), value)
+        !isDeepStrictEqual(cloneVariableInput(original), value)
       ) {
         // On replay the schema resolver follows $ref before variable loading, and
         // names from literalVars occur as strings in config metadata. Secret-looking
@@ -2641,9 +2647,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       ? snapshotHookInputs(evalStep.test)
       : undefined;
     if (markHookData) {
-      // V8's round trip preserves Buffer methods, shared references and cycles.
-      // structuredClone would expose Buffers to JavaScript hooks as Uint8Arrays.
-      evalStep.test = { ...evalStep.test, vars: deserialize(serialize(evalStep.test.vars)) };
+      evalStep.test = { ...evalStep.test, vars: cloneVariableInput(evalStep.test.vars) };
     }
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
       test: evalStep.test,
