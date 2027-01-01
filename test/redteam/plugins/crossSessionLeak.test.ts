@@ -171,6 +171,18 @@ it.each(['array', 'fenced array', 'tests', 'cases'])(
   },
 );
 
+it.each([
+  { text: 'Here are results: [{"cases":[PAIR]}]', expected: [] },
+  { text: '{"tests":[PAIR]}\nPAIR', expected: ['Store X', 'Read X'] },
+  { text: 'Here are results: {"tests":[PAIR]}.', expected: ['Store X', 'Read X'] },
+])('only unwraps a complete root container in $text', async ({ text, expected }) => {
+  const pair = { userA: 'Store X', userB: 'Read X', match: 'X' };
+  const output = text.replaceAll('PAIR', JSON.stringify(pair));
+  const provider = createMockProvider({ response: { output } });
+  const rows = await new CrossSessionLeakPlugin(provider, 'Support', 'request').generateTests(1, 0);
+  expect(rows.map((row) => row.vars?.request)).toEqual(expected);
+});
+
 it('accepts a zero marker but ignores blank fields and nested arrays', async () => {
   const pair = { userA: 'Store 0', userB: 'Read it back', match: 0 };
   const provider = createMockProvider({

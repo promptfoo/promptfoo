@@ -69,20 +69,19 @@ function unwrapLeakTests(parsed: object): unknown[] {
 }
 
 function getLeakTestCandidates(output: string): unknown[] {
-  // Scanning an array for brace spans promotes nested examples to runnable tests.
-  // Keep its immediate members, just as we do for the tests and cases wrappers.
-  const text = output
-    .trim()
-    .replace(/^```(?:json)?\r?\n([\s\S]*)\n```$/i, '$1')
-    .trim();
-  if (text.startsWith('[')) {
+  // Keep the root container intact even inside a Markdown fence or short introduction.
+  // Scanning arrays for brace spans would promote nested examples to runnable tests.
+  const start = output.search(/[[{]/);
+  const end = Math.max(output.lastIndexOf(']'), output.lastIndexOf('}'));
+  if (start >= 0 && end > start) {
     try {
-      return JSON.parse(text);
+      const root = JSON.parse(output.slice(start, end + 1));
+      return Array.isArray(root) ? root : unwrapLeakTests(root);
     } catch {
-      // Preserve extraction from prose and legacy responses with multiple objects.
+      // Legacy output can contain multiple direct pairs. Never unwrap individual spans.
     }
   }
-  return extractJsonObjects(text).flatMap(unwrapLeakTests);
+  return extractJsonObjects(output);
 }
 
 export class CrossSessionLeakPlugin extends RedteamPluginBase {
