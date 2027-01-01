@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Compare OpenAI audio transcription models
+description: Transcribe recorded speech with GPT Transcribe
 
 prompts:
   # The prompt is the path to an audio file
@@ -11,31 +11,6 @@ providers:
       languages: [en]
       keywords: [mankind]
       prompt: A recording of the first Moon landing.
-
-  # Standard Whisper model
-  - id: openai:transcription:whisper-1
-    config:
-      language: en # Optional: specify language for better accuracy
-      temperature: 0 # Optional: 0 for more deterministic output
-
-  # GPT-4o transcription (higher quality)
-  - id: openai:transcription:gpt-4o-transcribe
-    config:
-      language: en
-      prompt: A recording of the first Moon landing.
-
-  # GPT-4o Mini (faster, cheaper)
-  - id: openai:transcription:gpt-4o-mini-transcribe
-
-  # Diarization - identifies different speakers
-  - id: openai:transcription:gpt-4o-transcribe-diarize
-    config:
-      chunking_strategy: auto # Required for inputs longer than 30 seconds
-      # Optional: identify up to four known speakers with matching 2-10 second audio data URLs.
-      # known_speaker_names: ['Alice', 'Bob']
-      # known_speaker_references:
-      #   - 'data:audio/wav;base64,<alice-reference>'
-      #   - 'data:audio/wav;base64,<bob-reference>'
 
 tests:
   # Test with Neil Armstrong's famous moon landing quote
