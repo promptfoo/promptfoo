@@ -3,6 +3,21 @@ import { resolveProviderEnv } from '../env';
 
 import type { EnvOverrides } from '../../types/env';
 
+// These settings are interpreted only by the native Runtime SDK. In particular,
+// apiBaseUrl must never silently override a requested SDK endpoint or policy.
+export function assertBedrockHttpConfig(...configs: (Record<string, any> | undefined)[]): void {
+  const unsupported = ['endpoint', 'guardrailIdentifier', 'guardrailVersion', 'trace'].filter(
+    (key) => configs.some((config) => config?.[key] != null && config[key] !== ''),
+  );
+  if (unsupported.length > 0) {
+    throw new Error(
+      `The Amazon Bedrock HTTP adapter does not support ${unsupported.join(', ')}. ` +
+        'Use a Bedrock Runtime InvokeModel or Converse model ID for native guardrails and endpoint overrides. ' +
+        'For a compatible HTTP proxy, configure apiBaseUrl instead of endpoint.',
+    );
+  }
+}
+
 // Native and Mantle clients share region precedence. Provider values precede ambient
 // aliases, and each client supplies its own default region.
 export function resolveBedrockMantleRegion(

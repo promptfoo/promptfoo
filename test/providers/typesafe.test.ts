@@ -8,7 +8,7 @@ import { HttpRateLimitError } from '../../src/util/fetch/errors';
 import { fetchWithRetries } from '../../src/util/fetch/index';
 
 import type { TypeSafeConfig } from '../../src/providers/typesafe';
-import type { CallApiContextParams } from '../../src/types/providers';
+import type { CallApiContextParams, ProviderResponse } from '../../src/types/providers';
 
 vi.mock('../../src/util/fetch/index', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/util/fetch/index')>()),
@@ -237,6 +237,223 @@ describe('llm-rubric', () => {
     await createProvider().callApi('rendered', { prompt, vars });
     expect(lastBody().state).toEqual(state);
   });
+});
+
+describe('llm-rubric media', () => {
+  const imageUrl =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jfN0AAAAASUVORK5CYII=';
+  const customTextPrompt = JSON.stringify([{ role: 'user', content: [{ text: 'Describe' }] }]);
+
+  it.each<NonNullable<ProviderResponse['audio']>>([
+    { data: 'YXVkaW8=', format: 'wav' },
+    { data: 'YXVkaW8=', format: 'wav', transcript: 'A polite greeting' },
+    {
+      blobRef: {
+        uri: `promptfoo://blob/${'a'.repeat(64)}`,
+        hash: 'a'.repeat(64),
+        mimeType: 'audio/wav',
+        sizeBytes: 5,
+        provider: 'filesystem',
+      },
+    },
+  ])('rejects audio evidence through the rubric matcher %#', async (audio) => {
+    answer(noul(0.99));
+    const output = audio.data ?? '[Audio output]';
+
+    const result = await matchesLlmRubric(
+      'The speaker sounds calm',
+      output,
+      { provider: createProvider() },
+      {},
+      undefined,
+      { providerResponse: { output, audio } },
+    );
+
+    expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+    expect(result.reason).toContain('supports text output only');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('grades transcript-only text when no audio evidence is selected', async () => {
+    answer(noul(0.9));
+
+    const result = await matchesLlmRubric(
+      'The transcript contains a greeting',
+      'Hello',
+      { provider: createProvider() },
+      {},
+      undefined,
+      { providerResponse: { audio: { transcript: 'Hello' } } },
+    );
+
+    expect(result).toMatchObject({ pass: true, score: 0.9 });
+    expect(lastBody().state).toBe('Hello');
+  });
+
+  it('does not reuse media evidence when grading selected text', async () => {
+    answer(noul(0.9));
+
+    const result = await matchesLlmRubric(
+      'Is polite',
+      'Thanks!',
+      { provider: createProvider() },
+      {},
+      undefined,
+      undefined,
+      {
+        prompt,
+        vars: { rubric: 'Previous rubric', output: 'Previous output' },
+        hasGradingMedia: true,
+      },
+    );
+
+    expect(result).toMatchObject({ pass: true, score: 0.9 });
+    expect(lastBody().state).toBe('Thanks!');
+  });
+
+  it.each([
+    { output: imageUrl },
+    { output: 'A caption accompanying the image', rubricPrompt: customTextPrompt },
+  ])(
+    'rejects attached image evidence before requesting a verdict %#',
+    async ({ output, rubricPrompt }) => {
+      answer(noul(0.99));
+
+      const result = await matchesLlmRubric(
+        'The image contains a red circle',
+        output,
+        { provider: createProvider(), rubricPrompt },
+        {},
+        undefined,
+        { providerResponse: { output, images: [{ data: imageUrl, mimeType: 'image/png' }] } },
+      );
+
+      expect(result).toMatchObject({
+        pass: false,
+        score: 0,
+        metadata: { graderError: true },
+      });
+      expect(result.reason).toContain('supports text output only');
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { type: 'image_url', image_url: { url: imageUrl } },
+    { type: 'input_image', image_url: imageUrl },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aW1hZ2U=' } },
+    { inlineData: { mimeType: 'image/png', data: 'aW1hZ2U=' } },
+    { type: 'input_audio', input_audio: { data: 'YXVkaW8=', format: 'wav' } },
+  ])('rejects nontext grading content %# before network', async (part) => {
+    answer(noul(0.99));
+    const prompt = JSON.stringify([
+      { role: 'user', content: [{ type: 'text', text: 'Inspect the attachment' }, part] },
+    ]);
+
+    const result = await createProvider().callApi(prompt, {
+      ...rubric,
+      vars: { rubric: 'Matches the rubric', output: '[Attached output]' },
+    });
+
+    expect(result.error).toContain('supports text output only');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { inlineData: { mimeType: 'image/png', data: 'aW1hZ2U=' } },
+    { fileData: { fileUri: 'gs://fixture/image.png' } },
+    { inline_data: { mime_type: 'audio/wav', data: 'YXVkaW8=' } },
+    { file_data: { mime_type: 'image/png', file_uri: 'gs://fixture/image.png' } },
+  ])(
+    'rejects Google parts in custom rubric prompts before sending a request',
+    async (attachment) => {
+      answer(noul(0.99));
+      const result = await matchesLlmRubric('Matches the attachment', 'A circle', {
+        provider: createProvider(),
+        rubricPrompt: JSON.stringify([
+          { role: 'user', content: 'Describe', parts: [{ text: 'Describe' }, attachment] },
+        ]),
+      });
+      expect(result).toMatchObject({ pass: false, metadata: { graderError: true } });
+      expect(result.reason).toContain('supports text output only');
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects YAML chat attachments before sending a request', async () => {
+    answer(noul(0.99));
+    const result = await matchesLlmRubric('Matches the attachment', 'A circle', {
+      provider: createProvider(),
+      rubricPrompt: `- role: user
+  content:
+    - type: image_url
+      image_url:
+        url: ${imageUrl}`,
+    });
+
+    expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+    expect(result.reason).toContain('supports text output only');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      prompt: [
+        { role: 'user', content: { type: 'audio', mime_type: 'audio/wav', data: 'YXVkaW8=' } },
+      ],
+    },
+    {
+      prompt: {
+        contents: [{ parts: [{ inlineData: { mimeType: 'image/png', data: 'aW1hZ2U=' } }] }],
+      },
+    },
+  ])('rejects native Google media prompt %#', async ({ prompt }) => {
+    answer(noul(0.99));
+    const result = await matchesLlmRubric('Matches the attachment', 'A circle', {
+      provider: createProvider(),
+      rubricPrompt: JSON.stringify(prompt),
+    });
+
+    expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+    expect(result.reason).toContain('supports text output only');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    JSON.stringify([{ role: 'user', content: ['Describe'] }]),
+    customTextPrompt,
+    '- role: user\n  parts:\n    - text: "Describe inline_data without an attachment"',
+    '- role: [unclosed YAML flow sequence',
+  ])('grades the output directly for text and unparseable prompts %#', async (rubricPrompt) => {
+    answer(noul(0.9));
+
+    const result = await matchesLlmRubric('Is polite', 'Thanks!', {
+      provider: createProvider(),
+      rubricPrompt,
+    });
+
+    expect(result).toMatchObject({ pass: true, score: 0.9 });
+    expect(lastBody().state).toBe('Thanks!');
+  });
+
+  it.each(['text', 'input_text', 'output_text'])(
+    'allows %s grading content that mentions media part names',
+    async (type) => {
+      answer(noul(0.9));
+      const output = { explanation: 'image_url and input_audio describe media content parts' };
+      const prompt = JSON.stringify([
+        { role: 'user', content: [{ type, text: JSON.stringify(output) }] },
+      ]);
+
+      const result = await createProvider().callApi(prompt, {
+        ...rubric,
+        vars: { rubric: 'Explains the API', output },
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(lastBody().state).toEqual(output);
+    },
+  );
 });
 
 describe('Choice classification', () => {
