@@ -1,11 +1,5 @@
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions';
-
-// Expose the package as Node's default-only CommonJS namespace.
-vi.mock('natural', async (importOriginal) => {
-  const natural = await importOriginal<typeof import('natural')>();
-  return { default: 'default' in natural ? natural.default : natural };
-});
 
 it('scores a WordNet synonym and two Porter stems as one chunk', async () => {
   const assertion = { type: 'meteor', value: 'TENDENCY toward sleep.' } as const;

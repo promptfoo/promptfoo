@@ -69,9 +69,11 @@ Build the site with `SKIP_OG_GENERATION=true npm run build --prefix site`. Copy 
 To compare two downloaded CI artifact directories:
 
 ```bash
+source_sha='replace-with-current-full-sha'
+base_sha='replace-with-base-full-sha'
 node scripts/compareSbom.ts \
   --current /tmp/current-inventory --baseline /tmp/base-inventory \
-  --baseline-status available --source-sha <current-full-sha> --base-sha <base-full-sha> \
+  --baseline-status available --source-sha "$source_sha" --base-sha "$base_sha" \
   --output /tmp/sbom-comparison
 ```
 
