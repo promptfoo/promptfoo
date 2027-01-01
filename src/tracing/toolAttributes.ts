@@ -117,6 +117,10 @@ export function getToolNameFromAttributes(
   return getFallbackToolName(attributes, spanName) ?? (spanName.trim() || undefined);
 }
 
+// Flattened tool choices and advertised definitions can end in a valid call field.
+export const TOOL_METADATA_PATH =
+  /(^|[._-])(tool[._-]?choice|definitions?|(?:request|available)[._-](?:tools|functions)|(?:tools|functions)(?:[._-]\d+|\[\d+\]))([._-]|\[|$)/i;
+
 export function getFallbackToolName(
   attributes: Record<string, unknown>,
   spanName: string,
@@ -130,7 +134,7 @@ export function getFallbackToolName(
           /(?:Tool|Function)Name$/.test(key))
       : /tool.?name|function.?name/i.test(key) ||
         (/(^|[._])tool($|[._])/i.test(key) && !/result|output|definition/i.test(key));
-    if (!isNameKey || typeof value !== 'string') {
+    if (!isNameKey || typeof value !== 'string' || TOOL_METADATA_PATH.test(key)) {
       continue;
     }
     const trimmed = value.trim();

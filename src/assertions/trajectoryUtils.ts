@@ -6,6 +6,7 @@ import {
   isLangfuseTool,
   SEARCH_ATTRIBUTE_KEYS,
   TOOL_ARGUMENT_ATTRIBUTE_KEYS,
+  TOOL_METADATA_PATH,
 } from '../tracing/toolAttributes';
 import { matchesPattern } from './traceUtils';
 
@@ -160,7 +161,11 @@ function extractToolArgs(span: TraceSpan): unknown {
     : undefined;
 
   for (const [key, rawValue] of Object.entries(attributes)) {
-    if (PROCESS_COMMAND_ATTRIBUTES.has(key) || /result|output|error|status/i.test(key)) {
+    if (
+      PROCESS_COMMAND_ATTRIBUTES.has(key) ||
+      TOOL_METADATA_PATH.test(key) ||
+      /result|output|error|status/i.test(key)
+    ) {
       continue;
     }
 
@@ -198,7 +203,7 @@ function extractCommand(span: TraceSpan, toolArgs: unknown): string | undefined 
       continue;
     }
 
-    if (PROCESS_COMMAND_ATTRIBUTES.has(key)) {
+    if (PROCESS_COMMAND_ATTRIBUTES.has(key) || TOOL_METADATA_PATH.test(key)) {
       continue;
     }
 

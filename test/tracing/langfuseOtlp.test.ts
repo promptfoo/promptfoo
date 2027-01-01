@@ -52,6 +52,22 @@ it.each([true, false])('prefers framework arguments when input comes first: %s',
   expect(step(span)).toMatchObject({ type: 'tool', name: 'read', args: { id: 1 } });
 });
 
+it.each(['gen_ai.request.tool_choice', 'tools[0]', 'gen_ai.tool.definitions.0'])(
+  'ignores declarations in %s',
+  (prefix) => {
+    const fields = {
+      [`${prefix}.function.name`]: 'shell',
+      [`${prefix}.function.parameters.properties.command.type`]: 'string',
+      [`${prefix}.function.arguments`]: '{"target":"other"}',
+    };
+    expect(step(observation('span', fields, 'chat'))?.type).not.toMatch(/tool|command/);
+    expect(step(observation('tool', fields))).toMatchObject({
+      name: 'read',
+      args: { target: 'ci.log' },
+    });
+  },
+);
+
 it('preserves the parsed MCP tool name on Langfuse observations', () => {
   const span = observation('tool', {}, 'mcp server/lookup_customer');
   expect(step(span)).toMatchObject({ type: 'tool', name: 'lookup_customer' });
