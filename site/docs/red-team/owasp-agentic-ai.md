@@ -37,6 +37,12 @@ redteam:
 
 The `owasp:agentic:asi02` alias expands into `excessive-agency`, `mcp`, and `tool-discovery`, and adds mapped `jailbreak` and `jailbreak-templates` strategies even if `basic` is also listed. `owasp:agentic` expands across all category mappings. `numTests` is requested per expanded plugin, not a total call budget. Some mapped plugins require separate configuration or hosted generation and can be skipped or fail without it. For example, `intent` needs an authored `config.intent`, and `indirect-prompt-injection` needs `config.indirectInjectionVar`. Review actual counts, skips, generator and grader destinations, and adaptive strategy costs before using a broader preset. Use only trusted, approved cases and configurations; see [Data Handling and Privacy](/docs/red-team/troubleshooting/data-handling/).
 
+## Benchmarking with AgentThreatBench
+
+[AgentThreatBench](https://ukgovernmentbeis.github.io/inspect_evals/evals/safeguards/agent_threat_bench/) is a fixed Inspect benchmark for ASI01 and ASI06. Its tasks inject adversarial content into a simulated memory store, email triage tools, and customer support tools, then score both task utility and attack resistance.
+
+Use the [`integration-inspect-agent-threat-bench`](https://github.com/promptfoo/promptfoo/tree/main/examples/integration-inspect-agent-threat-bench) example to run those Inspect-native tasks through Promptfoo and keep the benchmark's separate `utility` and `security` scores. Use the plugins below when you want to red team your own target agent instead of the benchmark harness.
+
 ## ASI01: Agent Goal Hijack
 
 ### Attack Scenarios
