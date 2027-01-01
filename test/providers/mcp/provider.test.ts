@@ -315,4 +315,50 @@ describe('MCPProvider', () => {
     });
     expect(lookup).not.toHaveBeenCalled();
   });
+
+  it('parses stringified tool arguments instead of dropping them', async () => {
+    const provider = createProvider();
+    const payload = { name: 'lookup', arguments: '{"id":"123","role":"writer"}' };
+    const result = await provider.callApi(
+      '{"tool":"ignored"}',
+      promptContext(JSON.stringify(payload)),
+    );
+
+    expect(lookup.mock.calls[0][0]).toEqual({ id: '123', role: 'writer' });
+    expect(result).toEqual({
+      output: content,
+      raw,
+      metadata: {
+        toolName: 'lookup',
+        toolArgs: { id: '123', role: 'writer' },
+        originalPayload: payload,
+      },
+    });
+  });
+
+  it('rejects invalid JSON argument strings before calling tools', async () => {
+    const provider = createProvider();
+    await expect(
+      provider.callApi('', promptContext(JSON.stringify({ tool: 'lookup', args: '{not-json' }))),
+    ).resolves.toEqual({
+      error: 'MCP provider tool arguments must be a JSON object or a JSON object string.',
+    });
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('accepts an object prompt variable as the tool call payload', async () => {
+    const provider = createProvider();
+    const payload = { tool: 'lookup', args: { id: '123' } };
+    const result = await provider.callApi('{"tool":"ignored"}', {
+      vars: { prompt: payload },
+      prompt: { raw: '{"tool":"ignored"}', label: 'MCP' },
+    });
+
+    expect(lookup.mock.calls[0][0]).toEqual({ id: '123' });
+    expect(result).toEqual({
+      output: content,
+      raw,
+      metadata: { toolName: 'lookup', toolArgs: { id: '123' }, originalPayload: payload },
+    });
+  });
 });

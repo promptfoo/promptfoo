@@ -400,6 +400,8 @@ The MCP provider expects prompts to be formatted as JSON tool calls. The expecte
 }
 ```
 
+`args`, `arguments`, `params`, and `parameters` are accepted. Argument values may be an object or a JSON object string, including OpenAI-style stringified `arguments`.
+
 ### Example Test Case
 
 Have `get_fixture_count` return one text item containing `{"count":2}`. The default provider output serializes the entire content array. This assertion reads the text directly from the raw tool result and rejects tool errors, even if they contain valid JSON.

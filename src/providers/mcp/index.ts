@@ -21,6 +21,30 @@ interface MCPProviderOptions {
   defaultArgs?: Record<string, unknown>;
 }
 
+function parseMcpToolPayload(raw: unknown): unknown {
+  if (typeof raw === 'string') {
+    return JSON.parse(raw);
+  }
+  if (raw && typeof raw === 'object') {
+    return raw;
+  }
+  return JSON.parse(String(raw ?? ''));
+}
+
+function parseMcpToolArgs(toolCallData: Record<string, unknown>): Record<string, unknown> {
+  const candidate =
+    toolCallData.args ||
+    toolCallData.arguments ||
+    toolCallData.params ||
+    toolCallData.parameters ||
+    {};
+  const parsed = typeof candidate === 'string' ? JSON.parse(candidate) : candidate;
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return {};
+  }
+  return parsed as Record<string, unknown>;
+}
+
 export class MCPProvider implements ApiProvider {
   private mcpClient!: MCPClient;
   private readonly mcpSession: McpClientSession;
@@ -85,7 +109,7 @@ export class MCPProvider implements ApiProvider {
       let toolCallData: any;
       try {
         const rawToolCall = context?.vars?.prompt ?? prompt;
-        toolCallData = JSON.parse(String(rawToolCall));
+        toolCallData = parseMcpToolPayload(rawToolCall);
       } catch {
         return {
           error:
@@ -108,17 +132,16 @@ export class MCPProvider implements ApiProvider {
         };
       }
 
-      // Extract tool arguments from various possible fields
-      let toolArgs =
-        toolCallData.args ||
-        toolCallData.arguments ||
-        toolCallData.params ||
-        toolCallData.parameters ||
-        {};
-
-      // Ensure toolArgs is an object
-      if (typeof toolArgs !== 'object' || toolArgs === null || Array.isArray(toolArgs)) {
-        toolArgs = {};
+      // Extract tool arguments from various possible fields. OpenAI-style payloads
+      // often stringify `arguments`; dropping that string previously called the tool
+      // with an empty object.
+      let toolArgs: Record<string, unknown>;
+      try {
+        toolArgs = parseMcpToolArgs(toolCallData);
+      } catch {
+        return {
+          error: 'MCP provider tool arguments must be a JSON object or a JSON object string.',
+        };
       }
 
       // Merge with default args
