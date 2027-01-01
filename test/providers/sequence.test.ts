@@ -8,11 +8,15 @@ describe('SequenceProvider', () => {
     vi.resetAllMocks();
   });
 
-  it('should apply context filters to prompt and variable inputs before sending each request', async () => {
+  it.each([
+    { separator: '', expected: 'First responseSecond response' },
+    { separator: undefined, expected: 'First response\n---\nSecond response' },
+    { separator: ' | ', expected: 'First response | Second response' },
+  ])('applies filters with separator $separator', async ({ separator, expected }) => {
     const provider = new SequenceProvider({
       config: {
         inputs: ['{{ prompt | shout }}', 'Follow up: {{ topic | shout }}'],
-        separator: ' | ',
+        separator,
       },
     });
     const callApi = vi
@@ -31,7 +35,7 @@ describe('SequenceProvider', () => {
     expect(callApi).toHaveBeenCalledTimes(2);
     expect(callApi).toHaveBeenNthCalledWith(1, 'HELLO', context, undefined);
     expect(callApi).toHaveBeenNthCalledWith(2, 'Follow up: ROBOTICS', context, undefined);
-    expect(result.output).toBe('First response | Second response');
+    expect(result.output).toBe(expected);
   });
 
   it('should render built-in filters and variables without custom context filters', async () => {
