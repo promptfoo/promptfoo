@@ -36,7 +36,12 @@ it('keeps the plugin tabs and selection accessible on a phone and moves the summ
     expect(tab.scrollWidth).toBeLessThanOrEqual(tab.clientWidth);
     expect(getComputedStyle(tab).cursor).toBe('pointer');
   }
-  for (const name of ['All', /Security & Access Control/, 'Select all', 'Select none']) {
+  for (const name of [
+    'All',
+    /Security & Access Control/,
+    'Select all shown standard plugins',
+    'Select none',
+  ]) {
     const button = page.getByRole('button', { name, exact: true });
     expect(getComputedStyle(button.element()).cursor).toBe('pointer');
   }
