@@ -84,6 +84,7 @@ describe.each([
   },
 ])('Ollama /api/$endpoint', ({ id, canonical, endpoint, operation, cacheRead, Provider, text }) => {
   it('overrides generation settings per prompt without changing the endpoint or the next call', async () => {
+    const loadTools = vi.spyOn(util, 'maybeLoadToolsFromExternalFile');
     const spans = installTracerSpy();
     const debug = vi.spyOn(logger, 'debug');
     const config = { temperature: 0.8, num_predict: 64, think: true };
@@ -106,6 +107,8 @@ describe.each([
           suffix: ' trailing text',
           redteamGraderExamples: ['internal example'],
           apiBaseUrl: 'https://ignored.example',
+          passthrough: { model: 'other', prompt: 'replacement', messages: [] },
+          ...(endpoint === 'chat' && { tools: 'file://ignored.json' }),
         },
       },
     };
@@ -118,7 +121,9 @@ describe.each([
       think: false,
       format: 'json',
     });
+    expect(body.model).toBe(model);
     expect(body).not.toHaveProperty('suffix');
+    expect(loadTools).not.toHaveBeenCalled();
     expect(debug).toHaveBeenCalledWith(
       '[Ollama] Ignoring unsupported config keys',
       expect.objectContaining({ dropped: ['apiBaseUrl'] }),

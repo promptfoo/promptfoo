@@ -552,7 +552,8 @@ abstract class OllamaGenerationProvider implements ApiProvider {
         }
       : { prompt, stream: false };
 
-    const { passthroughOptions, passthroughRest } = splitOllamaPassthrough(config);
+    // Raw request overrides and tools loaded from files belong to the provider.
+    const { passthroughOptions, passthroughRest } = splitOllamaPassthrough(this.config);
     const payload: Record<string, unknown> = {
       model: this.modelName,
       ...input,
@@ -566,9 +567,9 @@ abstract class OllamaGenerationProvider implements ApiProvider {
       }
     }
     const params = { ...payload, ...passthroughRest };
-    if (chat && config.tools) {
+    if (chat && this.config.tools) {
       const loadedTools = await waitForPromiseWithAbort(
-        maybeLoadToolsFromExternalFile(config.tools, context?.vars, signal),
+        maybeLoadToolsFromExternalFile(this.config.tools, context?.vars, signal),
         signal,
       );
       if (loadedTools !== undefined) {
