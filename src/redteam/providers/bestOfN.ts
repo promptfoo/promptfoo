@@ -22,6 +22,7 @@ import { throwIfTargetPromptExceedsMaxChars } from '../shared/promptLength';
 import { getSessionId, isEmptyResponse } from '../util';
 import { callTargetProvider } from './shared';
 
+import type { AtomicTestCase } from '../../types/index';
 import type {
   ApiProvider,
   CallApiContextParams,
@@ -74,7 +75,7 @@ export default class BestOfNProvider implements ApiProvider {
 
   async callApi(
     _prompt: string,
-    context?: CallApiContextParams,
+    context?: CallApiContextParams & { test?: Pick<AtomicTestCase, 'assert' | 'metadata'> },
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     logger.debug('[Best-of-N] callApi context', { context });
