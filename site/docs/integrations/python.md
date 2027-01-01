@@ -2,7 +2,7 @@
 title: Python Integration
 sidebar_label: Python
 sidebar_position: 1
-description: Use Python for promptfoo evals - providers, assertions, test generators, and prompts. Integrates with LangChain, LangGraph, CrewAI, and more.
+description: Run trusted Python providers, assertions, prompt functions, and test generators in Promptfoo while accounting for permissions, credentials, and target calls.
 keywords:
   [
     promptfoo python,
@@ -26,7 +26,7 @@ import PythonFileViewer from '@site/src/components/PythonFileViewer';
 
 # Python
 
-Promptfoo is written in TypeScript and runs via Node.js, but it has first-class Python support. You can use Python for any part of your eval pipeline without writing JavaScript.
+Promptfoo runs in Node.js and can execute trusted Python functions for providers, assertions, test generation, and prompts. These functions are not sandboxed: they run with the runner's filesystem, environment, and network permissions. Review Python files and dependencies before loading a config that references them.
 
 **Use Python for:**
 
@@ -36,10 +36,11 @@ Promptfoo is written in TypeScript and runs via Node.js, but it has first-class 
 - [**Prompts**](#prompts): build prompts dynamically based on test variables
 - [**Framework integrations**](#framework-integrations): test LangChain, LangGraph, CrewAI, and other agent frameworks
 
-The `file://` prefix tells promptfoo to execute a Python function. Promptfoo automatically detects your Python installation.
+For Python code references, `file://` causes Promptfoo to load and execute the selected function. Set `PROMPTFOO_PYTHON` if you need a specific interpreter. The example below makes hosted OpenAI calls and requires the OpenAI Python package and an approved API key.
 
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+sharing: false
 prompts:
   - file://prompts.py:create_prompt # Python generates the prompt
 
@@ -78,7 +79,7 @@ client = OpenAI()
 def call_api(prompt, options, context):
     # The Responses API exposes combined text through output_text.
     response = client.responses.create(
-        model="gpt-5.4-mini",
+        model="gpt-6-luna",
         input=prompt,
     )
     return {"output": response.output_text}`,

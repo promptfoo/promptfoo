@@ -42,13 +42,13 @@ jobs:
       # PR #8796 landed green, then main broke on the next release-please run).
       # If we want to narrow here, first widen the App installation permissions
       # in the GitHub App settings, then re-add the `permission-*` inputs.
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         id: app-token
         with:
           app-id: ${{ vars.PROMPTFOOBOT_APP_ID }}
           private-key: ${{ secrets.PROMPTFOOBOT_APP_PRIVATE_KEY }}
 
-      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         id: release
         with:
           token: ${{ steps.app-token.outputs.token }}
@@ -75,7 +75,7 @@ jobs:
         with: &no-persisted-credentials
           persist-credentials: false
       - &actions-setup-node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
@@ -143,7 +143,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # Includes npm 11 with trusted publishing support; no tool installation here.
           node-version: '24.24.0'
@@ -249,7 +249,7 @@ jobs:
         with:
           ref: ${{ inputs.tag_name && format('refs/tags/{0}', inputs.tag_name) || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           package-manager-cache: false
@@ -527,7 +527,7 @@ jobs:
       # Mint the foreign-repository write token only after all dependency
       # installation, build, and payload preparation steps have completed.
       - name: Create app token for code-scan-action mirror
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         id: mirror-token
         with:
           app-id: ${{ vars.PROMPTFOOBOT_APP_ID }}
@@ -562,7 +562,7 @@ jobs:
           git -c core.hooksPath=/dev/null switch -C "$branch" origin/main
 
           # Replace only the generated release-artifact paths. The mirror repo
-          # owns every other path (.github/, renovate.json, AGENTS.md, ...);
+          # owns every other path (.github/, AGENTS.md, ...);
           # syncing the whole tree with `rsync --delete` silently deleted those
           # and broke the mirror's validate-release-pr check.
           rm -rf dist

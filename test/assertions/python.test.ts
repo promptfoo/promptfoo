@@ -188,6 +188,21 @@ describe('Python assertions', { timeout: 15000 }, () => {
       reason: `Python code returned false\n${value}`,
     });
   });
+
+  it('runs the expression as written in a test with literal vars', async () => {
+    const result = await runAssertion({
+      assertion: {
+        type: 'python',
+        value: 'context["vars"]["secret"] == output and "{{secret}}" == "{" + "{secret}}"',
+      },
+      test: {
+        vars: { secret: 'private-marker' },
+        metadata: { __promptfoo: { literalVars: ['secret'] } },
+      },
+      providerResponse: { output: 'private-marker' },
+    });
+    expect(result).toMatchObject({ pass: true, score: 1 });
+  });
 });
 
 it.each([

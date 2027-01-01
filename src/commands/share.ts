@@ -62,6 +62,12 @@ async function findShareRecord(id?: string) {
   }
   const [evaluation, audit] = await Promise.all([Eval.latest(), ModelAudit.latest()]);
   if (evaluation && (!audit || evaluation.createdAt > audit.createdAt)) {
+    // `promptfoo online watch` keeps recording private agent turns as the latest eval.
+    if (evaluation.config.metadata?.online) {
+      throw new Error(
+        `The most recent eval, ${chalk.bold(evaluation.id)}, holds agent turns graded by \`promptfoo online watch\`, which are only shared on request. To share it, run \`promptfoo share ${evaluation.id}\`.`,
+      );
+    }
     return evaluation;
   }
   if (audit) {

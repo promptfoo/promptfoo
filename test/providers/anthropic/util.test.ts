@@ -233,8 +233,9 @@ describe('Anthropic utilities', () => {
       ).toBe(2800);
     });
 
-    it('leaves unknown models and missing token counts unpriced', () => {
-      expect(calculateAnthropicCost('unknown', { cost: 0.015 }, 100, 200)).toBeUndefined();
+    it('requires rates for unknown models and requires token counts', () => {
+      expect(calculateAnthropicCost('unknown', {}, 100, 200)).toBeUndefined();
+      expect(calculateAnthropicCost('unknown', { cost: 0.015 }, 100, 200)).toBe(4.5);
       expect(calculateAnthropicCost('claude-3-5-sonnet-20241022', { cost: 0.015 })).toBeUndefined();
     });
 
@@ -595,6 +596,35 @@ it.each(['data', 'DATA', 'dAtA'])('extracts image base64 from the %s URL scheme'
       ],
     },
   ]);
+});
+
+it('bills cache reads and writes for an unlisted model at the rates in its config', () => {
+  const rates = { inputCost: 1e-6, outputCost: 2e-6 };
+  // 100 reads at 0.1x, 800,000 five-minute writes at 1.25x, 200,000 one-hour writes at 2x.
+  expect(calculateAnthropicCost('future-model', rates, 0, 1, 100, 1_000_000, 200_000)).toBeCloseTo(
+    0.00001 + 1 + 0.4 + 0.000002,
+    12,
+  );
+  // A flat rate leaves cache tokens out, as it does for a listed model.
+  expect(
+    calculateAnthropicCost('future-model', { cost: 1e-6 }, 0, 1, 100, 1_000_000, 200_000),
+  ).toBeCloseTo(1e-6, 12);
+});
+
+it.each([
+  ['only an input rate', { inputCost: 1e-6 }, 10, 100],
+  ['only an output rate', { outputCost: 2e-6 }, 10, 100],
+  ['a NaN rate', { inputCost: Number.NaN, outputCost: 2e-6 }, 10, 100],
+  ['a negative rate', { inputCost: -1e-6, outputCost: 2e-6 }, 10, 100],
+  ['an infinite rate', { inputCost: 1e-6, outputCost: Number.POSITIVE_INFINITY }, 10, 100],
+  ['rates given as strings', { inputCost: '0.000001', outputCost: '0.000002' }, 10, 100],
+  ['a negative prompt count', { inputCost: 1e-6, outputCost: 2e-6 }, -10, 100],
+  ['a negative cache count', { inputCost: 1e-6, outputCost: 2e-6 }, 10, -100],
+  ['a cache count that is not a number', { inputCost: 1e-6, outputCost: 2e-6 }, 10, Number.NaN],
+  ['a flat rate and a negative cache count', { cost: 1e-6 }, 10, -100],
+  ['a rate that overflows the total', { inputCost: 1e300, outputCost: 1e-6 }, 10, 1e9],
+])('leaves an unlisted model unpriced with %s', (_case, config, prompt, reads) => {
+  expect(calculateAnthropicCost('future-model', config as never, prompt, 5, reads)).toBeUndefined();
 });
 
 it('keeps the last valid thinking directive out of Claude message text', () => {
