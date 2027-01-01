@@ -650,7 +650,8 @@ export function extractVariablesFromTemplate(template: string): string[] {
   // e.g., {% for item in values %}{% if item %}{{ item }}{% endif %}{% endfor %}
   // should not add 'item' since it's a loop-bound variable
   // Accept dotted paths like profile.active, data.items, etc.
-  const controlVarRegex = /\{%\s*(?:if|unless)\s+([^{}\s|]+)/g;
+  const controlVarRegex = /\{%\s*(?:if|unless)\s+([^%]+)/g;
+  controlVarRegex.lastIndex = 0;
   let controlMatch;
   while ((controlMatch = controlVarRegex.exec(template)) !== null) {
     const variable = controlMatch[1].trim();
