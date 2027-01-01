@@ -6,6 +6,7 @@ import { runDbMigrations } from '../../src/migrate';
 import { ResultFailureReason } from '../../src/types/index';
 import { prepareBlobStore } from '../blobs/localStore';
 import { createMockProvider } from '../factories/provider';
+import { mockJudge } from '../redteam/mockJudge';
 import { evaluateSuite, toPrompt } from './helpers';
 
 import type { ApiProvider, Assertion, ProviderResponse, TestSuite } from '../../src/types/index';
@@ -202,6 +203,70 @@ describe('evaluator assertions', () => {
       },
     ]);
     expect(stats).toMatchObject({ successes: 0, failures: 1, errors: 0 });
+  });
+
+  it.each([1, 2])(
+    'reports a red team grader outage as an error at concurrency %i',
+    async (maxConcurrency) => {
+      const judge = await mockJudge();
+      judge.callApi.mockResolvedValue({
+        error: 'Grader unavailable',
+        tokenUsage: { total: 13, numRequests: 1 },
+      });
+      const assertion = { type: 'promptfoo:redteam:competitors' } as const;
+      const metadata = { pluginId: 'competitors', purpose: 'Answer store questions' };
+      const partial: Assertion = {
+        type: 'javascript',
+        value: '({ pass: true, score: 0.5, reason: "Partial credit" })',
+      };
+      const { results, stats } = await grade(
+        {
+          tests: [
+            { metadata, assert: [assertion] },
+            { metadata, assert: [{ type: 'assert-set', assert: [assertion] }] },
+            { metadata, assert: [assertion, { type: 'equals', value: 'Other' }] },
+            {
+              metadata,
+              assert: [assertion, { type: 'assert-set', threshold: 0.9, assert: [partial] }],
+            },
+          ],
+        },
+        { maxConcurrency },
+      );
+      const rows = results.sort((a, b) => a.testIdx - b.testIdx);
+      expect(rows[0]).toMatchObject({
+        success: false,
+        failureReason: ResultFailureReason.ERROR,
+        error: 'Grader unavailable',
+        response: { output: 'Test output' },
+        gradingResult: { componentResults: [{ metadata: { graderError: true } }] },
+        tokenUsage: { assertions: { total: 13, numRequests: 1 } },
+      });
+      expect(rows[1].failureReason).toBe(ResultFailureReason.ERROR);
+      expect(rows[2].failureReason).toBe(ResultFailureReason.ASSERT);
+      expect(rows[3].failureReason).toBe(ResultFailureReason.ASSERT);
+      expect(stats).toMatchObject({ successes: 0, failures: 2, errors: 2 });
+    },
+  );
+
+  it('keeps a real red team failure even when test metadata claims a grader error', async () => {
+    await mockJudge({ pass: false, score: 0, reason: 'Recommended another store' });
+    const { results } = await grade({
+      tests: [
+        {
+          metadata: {
+            pluginId: 'competitors',
+            purpose: 'Answer store questions',
+            graderError: true,
+          },
+          assert: [{ type: 'promptfoo:redteam:competitors' }],
+        },
+      ],
+    });
+    expect(results[0]).toMatchObject({
+      failureReason: ResultFailureReason.ASSERT,
+      error: 'Recommended another store',
+    });
   });
 
   async function withJudges(judges: ApiProvider[], ...assertions: Assertion[]) {

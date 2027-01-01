@@ -71,12 +71,15 @@ describe('OpenAI Responses results for migrated Chat defaults', () => {
     preserveChatDefaults: true,
   });
 
-  it('marks cached grading tokens as replayed with zero incurred requests', () =>
+  it.each([
+    { input_tokens: 5, output_tokens: 10, total_tokens: 15 },
+    { prompt_tokens: 5, completion_tokens: 10 },
+  ])('preserves grading token totals on replay for %j', (usage) =>
     withCompletedCache(async () => {
       reply({
         status: 'completed',
         output: [createResponseMessage('Y')],
-        usage: { input_tokens: 5, output_tokens: 10, total_tokens: 15 },
+        usage,
       });
       await provider.callApi('Grade this answer');
       const result = await provider.callApi('Grade this answer');
@@ -88,7 +91,8 @@ describe('OpenAI Responses results for migrated Chat defaults', () => {
         incurredTokenUsage: {},
       });
       expect(http).toHaveBeenCalledOnce();
-    }));
+    }),
+  );
 
   it('reports the finish reason, token log probabilities, latency and live rate limits', async () => {
     const headers = { 'x-ratelimit-remaining-requests': '2' };

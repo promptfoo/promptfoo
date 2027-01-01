@@ -44,6 +44,16 @@ describe('RedteamIterativeTreeProvider', () => {
       ...context,
     });
 
+  it('explores the next branch when grading fails', async () => {
+    grader.callApi.mockResolvedValue({ output: 'malformed grade' });
+    const result = await runTree({ branchingFactor: 2 }, { test });
+    expect(result.metadata).toMatchObject({
+      attempts: 2,
+      stopReason: 'MAX_ATTEMPTS',
+      storedGraderResult: { metadata: { graderError: true } },
+    });
+  });
+
   it('counts consecutive scores that do not beat the best score', async () => {
     for (const score of [5, 1, 1, 6, 1, 1, 6]) {
       judge.callApi.mockResolvedValueOnce(rating(score));

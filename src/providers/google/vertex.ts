@@ -3,11 +3,7 @@ import { createHmac } from 'crypto';
 import { getCache, isCacheEnabled } from '../../cache';
 import cliState from '../../cliState';
 import logger from '../../logger';
-import {
-  extractGenAIResponse,
-  type GenAISpanContext,
-  withGenAISpan,
-} from '../../tracing/genaiTracer';
+import { extractGenAIResponse, getSpanTestContext, withGenAISpan } from '../../tracing/genaiTracer';
 import { fetchWithProxy } from '../../util/fetch/index';
 import {
   maybeLoadResponseFormatFromExternalFile,
@@ -19,6 +15,7 @@ import {
   applyClaudeRegionalPremium,
   calculateAnthropicCost,
   clampMaxTokensForThinkingBudget,
+  claudeSchemaError,
   claudeThinkingConsumesTokens,
   getClaudeModelWarningName,
   getOutputSettings,
@@ -47,16 +44,17 @@ import { GoogleAuthManager, usesVertexExpressMode } from './auth';
 import { GoogleGenericProvider, type GoogleProviderOptions } from './base';
 import { getEmbedding2OptionError, isEmbeddingVector, isGeminiEmbedding2 } from './embedding';
 import { getVertexApiHostForRegion, getVertexGatewayUrl } from './shared';
+import { GEMINI_FILE_TRANSCRIPTION_MODELS, getTranscriptionRegionError } from './transcription';
 import {
   calculateGoogleCost,
   calculateGoogleCostFromUsage,
   collectGroundingMetadata,
   collectThoughtSignatures,
   formatCandidateContents,
-  geminiFormatAndSystemInstructions,
   getCandidate,
   getGoogleClient,
   getGoogleResponseServiceTier,
+  getGoogleTtsGenerationConfig,
   getVertexServiceTierHeaders,
   hasGoogleSearchTool,
   isNonCandidateStreamChunk,
@@ -65,14 +63,13 @@ import {
   mergeGoogleRequestTools,
   mergeParts,
   normalizeGeminiAudio,
-  normalizeGoogleServiceTier,
   normalizeSafetySettings,
   parseConfigResponseSchema,
   parseConfigSystemInstruction,
   removeDeprecatedGeminiGenerationParams,
   removeGoogleFunctionDeclarations,
-  resolveGoogleToolConfig,
   resolveProjectId,
+  splitGenerateContentPassthrough,
 } from './util';
 import { getVertexLlamaWireId, isVertexLlama4Model } from './vertexLlama';
 import type { gaxios } from 'google-auth-library';
@@ -154,13 +151,19 @@ function getVertexLlamaRegionError(modelName: string, region: string): string | 
 
 function getVertexLlamaSafetyRequestConfig(
   modelName: string,
-  llamaConfig: GoogleProviderConfig['llamaConfig'],
+  providerConfig: GoogleProviderConfig['llamaConfig'],
+  promptConfig?: GoogleProviderConfig['llamaConfig'],
 ): VertexLlamaSafetyRequestConfig {
+  const provider = providerConfig?.safetySettings;
+  const prompt = promptConfig?.safetySettings;
+  // Only missing fields inherit. An explicit null guard must reach validation.
+  const enabled = prompt?.enabled === undefined ? provider?.enabled : prompt.enabled;
+  const llamaGuardSettings =
+    prompt?.llama_guard_settings === undefined
+      ? provider?.llama_guard_settings
+      : prompt.llama_guard_settings;
   if (isVertexLlama4Model(modelName)) {
-    if (
-      llamaConfig?.safetySettings?.enabled === true ||
-      llamaConfig?.safetySettings?.llama_guard_settings !== undefined
-    ) {
+    if (enabled === true || llamaGuardSettings !== undefined) {
       return {
         error: `Llama model ${modelName} does not support Llama Guard safety settings. Remove llamaConfig.safetySettings or set enabled: false without llama_guard_settings.`,
       };
@@ -168,19 +171,20 @@ function getVertexLlamaSafetyRequestConfig(
     return { bodyFields: {}, enabled: false, settingCount: 0 };
   }
 
-  const llamaGuardSettings = llamaConfig?.safetySettings?.llama_guard_settings;
   if (
     llamaGuardSettings !== undefined &&
-    (typeof llamaGuardSettings !== 'object' || llamaGuardSettings === null)
+    (typeof llamaGuardSettings !== 'object' ||
+      llamaGuardSettings === null ||
+      Array.isArray(llamaGuardSettings))
   ) {
     return {
-      error: `Invalid llama_guard_settings: must be an object, received ${typeof llamaGuardSettings}`,
+      error: `Invalid llama_guard_settings: must be an object, received ${Array.isArray(llamaGuardSettings) ? 'array' : typeof llamaGuardSettings}`,
     };
   }
 
   const modelSafetySettings: VertexLlamaModelSafetySettings = {
-    enabled: llamaConfig?.safetySettings?.enabled !== false,
-    llama_guard_settings: llamaGuardSettings || {},
+    enabled: enabled !== false,
+    llama_guard_settings: llamaGuardSettings ?? {},
   };
   return {
     bodyFields: {
@@ -264,6 +268,17 @@ function getClaudeScopeSampling(config?: Partial<GoogleProviderConfig>) {
     top_k: generationConfig?.topK ?? config?.top_k ?? config?.topK,
     stop_sequences:
       generationConfig?.stopSequences ?? config?.stop_sequences ?? config?.stopSequences,
+  };
+}
+
+/** Llama sampling for one config scope; nested `generationConfig` wins over top-level fields. */
+function getLlamaScopeSampling(config?: Partial<GoogleProviderConfig>) {
+  const generationConfig = config?.generationConfig;
+  return {
+    max_tokens: generationConfig?.maxOutputTokens ?? config?.maxOutputTokens,
+    temperature: generationConfig?.temperature ?? config?.temperature,
+    top_p: generationConfig?.topP ?? config?.topP,
+    top_k: generationConfig?.topK ?? config?.topK,
   };
 }
 
@@ -458,32 +473,26 @@ export class VertexChatProvider extends GoogleGenericProvider {
           ? 'vertex:llama'
           : 'vertex:palm2';
 
+    const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
     const requestedSampling =
       system === 'vertex:llama'
-        ? this.getLlamaSamplingOptions()
+        ? this.getLlamaSamplingOptions(promptConfig)
         : system === 'vertex:anthropic'
-          ? this.getClaudeSamplingOptions(
-              context?.prompt?.config as Partial<GoogleProviderConfig> | undefined,
-            )
+          ? this.getClaudeSamplingOptions(promptConfig)
           : undefined;
-    const spanContext: GenAISpanContext = {
-      system,
-      operationName: 'chat',
-      model: this.modelName,
-      providerId: this.id(),
-      temperature: requestedSampling?.temperature ?? this.config.temperature,
-      topP: requestedSampling?.top_p ?? this.config.topP,
-      topK: requestedSampling?.top_k,
-      maxTokens:
-        requestedSampling?.max_tokens ?? (this.config.maxOutputTokens || this.config.max_tokens),
-      testIndex: context?.testIdx ?? (context?.test?.vars?.__testIdx as number | undefined),
-      promptLabel: context?.prompt?.label,
-      // W3C Trace Context for linking to evaluation trace
-      traceparent: context?.traceparent,
-    };
-
     return withGenAISpan(
-      spanContext,
+      {
+        system,
+        operationName: 'chat',
+        model: this.modelName,
+        providerId: this.id(),
+        temperature: requestedSampling?.temperature ?? this.config.temperature,
+        topP: requestedSampling?.top_p ?? this.config.topP,
+        topK: requestedSampling?.top_k,
+        maxTokens:
+          requestedSampling?.max_tokens ?? (this.config.maxOutputTokens || this.config.max_tokens),
+        ...getSpanTestContext(context),
+      },
       () => this.callApiInternal(prompt, context, options),
       extractGenAIResponse,
     );
@@ -759,6 +768,10 @@ export class VertexChatProvider extends GoogleGenericProvider {
         ),
       };
 
+      const error = claudeSchemaError(data.stop_reason);
+      if (error) {
+        return { error, tokenUsage, cost: response.cost };
+      }
       if (cache && cacheKey) {
         await cache.set(cacheKey, JSON.stringify(response));
       }
@@ -835,43 +848,13 @@ export class VertexChatProvider extends GoogleGenericProvider {
     signal?.throwIfAborted();
     await this.initializeMCP(signal);
 
-    // Merge configs from the provider and the prompt
-    const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
-    const config = mergeGoogleCompletionOptions(this.config, promptConfig);
-    const promptBasePath = promptConfig?.basePath ?? this.config.basePath;
-
-    // https://cloud.google.com/vertex-ai/docs/generative-ai/model-reference/gemini#gemini-pro
-    const { contents, systemInstruction } = geminiFormatAndSystemInstructions(
-      prompt,
-      context?.vars,
-      config.systemInstruction,
-      {
-        basePath:
-          promptConfig?.systemInstruction === undefined ? this.config.basePath : promptBasePath,
-        useAssistantRole: config.useAssistantRole,
-      },
-    );
-
-    const { toolConfig, toolsDisabled } = resolveGoogleToolConfig(config);
-    // Get all tools (MCP + config tools) using base class method
+    const { config, basePathFor, contents, systemInstruction, toolConfig, toolsDisabled } =
+      this.prepareGenerateContent(prompt, context);
     const allTools = await this.getAllTools(context, {
       skipExecutableToolFiles: toolsDisabled,
     });
     const requestTools = toolsDisabled ? removeGoogleFunctionDeclarations(allTools) : allTools;
-    const {
-      service_tier: passthroughServiceTier,
-      serviceTier: camelCasePassthroughServiceTier,
-      tools: passthroughTools,
-      // resolveGoogleToolConfig already folds these in; keeping them in the raw spread would
-      // let a conflicting passthrough mode overwrite a resolved NONE, so the request would
-      // carry mode ANY with the declarations already stripped.
-      toolConfig: _passthroughToolConfig,
-      tool_config: _passthroughToolConfigSnakeCase,
-      ...passthrough
-    } = config.passthrough || {};
-    const serviceTier = normalizeGoogleServiceTier(
-      passthroughServiceTier ?? camelCasePassthroughServiceTier ?? config.service_tier,
-    );
+    const { serviceTier, passthroughTools, passthrough } = splitGenerateContentPassthrough(config);
     const tierHeaders = getVertexServiceTierHeaders(serviceTier, this.config.headers);
     const opaqueServiceTier =
       serviceTier && !['standard', 'priority', 'flex'].includes(serviceTier)
@@ -894,18 +877,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
         topP: config.topP,
         topK: config.topK,
         ...config.generationConfig,
-        ...(this.modelName.includes('-tts') && {
-          response_modalities: undefined,
-          responseModalities: config.generationConfig?.responseModalities ??
-            config.generationConfig?.response_modalities?.map((modality) =>
-              modality.toUpperCase(),
-            ) ?? ['AUDIO'],
-          speechConfig: config.generationConfig?.speechConfig ?? {
-            voiceConfig: this.modelName.startsWith('gemini-3.8-')
-              ? { voice: 'Kore' }
-              : { prebuiltVoiceConfig: { voiceName: 'Kore' } },
-          },
-        }),
+        ...getGoogleTtsGenerationConfig(this, config),
       },
       ...(config.safetySettings
         ? { safetySettings: normalizeSafetySettings(config.safetySettings) }
@@ -953,7 +925,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
       const schema = parseConfigResponseSchema(
         config.responseSchema,
         context?.vars,
-        promptConfig?.responseSchema === undefined ? this.config.basePath : promptBasePath,
+        basePathFor('responseSchema'),
       );
 
       body.generationConfig.response_schema = schema as any;
@@ -963,6 +935,10 @@ export class VertexChatProvider extends GoogleGenericProvider {
     const apiHost = this.getApiHost();
     const root = this.getApiRoot(apiHost);
     const region = this.getRegion();
+    const regionError = getTranscriptionRegionError(this.modelName, region);
+    if (regionError) {
+      return { error: regionError };
+    }
     const interaction = await this.prepareTextInteraction(
       body,
       config,
@@ -1257,10 +1233,9 @@ export class VertexChatProvider extends GoogleGenericProvider {
         }
 
         // Vertex may return the text and timing/speaker data in an audioTranscription part.
-        const transcriptionParts =
-          this.modelName === 'gemini-3.5-transcribe'
-            ? dataWithResponse.flatMap((datum) => datum.candidates?.[0]?.content?.parts ?? [])
-            : [];
+        const transcriptionParts = GEMINI_FILE_TRANSCRIPTION_MODELS.has(this.modelName)
+          ? dataWithResponse.flatMap((datum) => datum.candidates?.[0]?.content?.parts ?? [])
+          : [];
         const audioTranscriptions = transcriptionParts.flatMap(
           (part) => part.audioTranscription ?? [],
         );
@@ -1351,10 +1326,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
         response.output,
         {
           ...config,
-          basePath:
-            promptConfig?.functionToolCallbacks === undefined
-              ? this.config.basePath
-              : promptBasePath,
+          basePath: basePathFor('functionToolCallbacks'),
         },
         toolsDisabled,
       );
@@ -1365,16 +1337,12 @@ export class VertexChatProvider extends GoogleGenericProvider {
   }
 
   async callPalm2Api(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
-    const instances = parseChatPrompt(prompt, [
-      {
-        messages: [
-          {
-            author: 'user',
-            content: prompt,
-          },
-        ],
-      },
-    ]);
+    const instances = parseChatPrompt(
+      prompt,
+      [{ messages: [{ author: 'user', content: prompt }] }],
+      (value) =>
+        Array.isArray(value) && value.every((instance) => Array.isArray(instance?.messages)),
+    );
 
     const body = {
       instances,
@@ -1465,13 +1433,15 @@ export class VertexChatProvider extends GoogleGenericProvider {
     }
   }
 
-  private getLlamaSamplingOptions() {
-    const generationConfig = this.config.generationConfig;
+  /** Resolves nested and top-level options within each scope, then lets the prompt override per field. */
+  private getLlamaSamplingOptions(promptConfig?: Partial<GoogleProviderConfig>) {
+    const provider = getLlamaScopeSampling(this.config);
+    const prompt = getLlamaScopeSampling(promptConfig);
     return {
-      max_tokens: generationConfig?.maxOutputTokens ?? this.config.maxOutputTokens ?? 1024,
-      temperature: generationConfig?.temperature ?? this.config.temperature,
-      top_p: generationConfig?.topP ?? this.config.topP,
-      top_k: generationConfig?.topK ?? this.config.topK,
+      max_tokens: prompt.max_tokens ?? provider.max_tokens ?? 1024,
+      temperature: prompt.temperature ?? provider.temperature,
+      top_p: prompt.top_p ?? provider.top_p,
+      top_k: prompt.top_k ?? provider.top_k,
     };
   }
 
@@ -1490,9 +1460,11 @@ export class VertexChatProvider extends GoogleGenericProvider {
       },
     ]);
 
+    const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
     const safetyRequestConfig = getVertexLlamaSafetyRequestConfig(
       this.modelName,
       this.config.llamaConfig,
+      promptConfig?.llamaConfig,
     );
     if ('error' in safetyRequestConfig) {
       return { error: safetyRequestConfig.error };
@@ -1502,7 +1474,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
       model: getVertexLlamaWireId(this.modelName),
       messages,
       stream: false,
-      ...this.getLlamaSamplingOptions(),
+      ...this.getLlamaSamplingOptions(promptConfig),
       ...safetyRequestConfig.bodyFields,
     };
 
