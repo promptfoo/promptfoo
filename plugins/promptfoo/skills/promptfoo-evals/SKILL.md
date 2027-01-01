@@ -15,6 +15,10 @@ Decide what the target should do before you look at its answers. Include
 typical requests and cases that failed before. Supply any records or tool
 results the grader needs. Set aside cases you won’t use while tuning.
 
+When two variants share expected answers, derive a boundary case from the
+requirement before reading the labels. Compare the assigned IDs with each
+variant's results. See [the paired controls](references/check-answer-keys.md).
+
 Reuse the working provider, prompt and config. For a new suite, start with
 `evals/<suite>/promptfooconfig.yaml` and the schema comment
 `# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json`.
