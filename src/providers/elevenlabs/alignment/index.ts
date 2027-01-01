@@ -128,23 +128,13 @@ export class ElevenLabsAlignmentProvider
    * Format alignment output based on requested format
    */
   private formatAlignmentOutput(response: AlignmentResponse, format?: string | object): string {
-    const formatStr = typeof format === 'string' ? format : undefined;
-    switch (formatStr?.toLowerCase()) {
-      case 'srt':
-        return this.formatAsSRT(response);
-      case 'vtt':
-        return this.formatAsVTT(response);
-      case 'json':
-      default:
-        return JSON.stringify(response, null, 2);
+    const formatStr = typeof format === 'string' ? format.toLowerCase() : undefined;
+    if (formatStr !== 'srt' && formatStr !== 'vtt') {
+      return JSON.stringify(response, null, 2);
     }
-  }
 
-  /**
-   * Format as SRT subtitle format
-   */
-  private formatAsSRT(response: AlignmentResponse): string {
-    const lines: string[] = [];
+    const vtt = formatStr === 'vtt';
+    const lines = vtt ? ['WEBVTT', ''] : [];
     let subtitleNumber = 1;
 
     for (let i = 0; i < response.words.length; i++) {
@@ -170,48 +160,22 @@ export class ElevenLabsAlignmentProvider
         nextWord ? nextWord.start : chunkWords[chunkWords.length - 1].end,
       );
 
-      // Add subtitle entry
-      lines.push(`${subtitleNumber}`);
-      lines.push(`${start} --> ${end}`);
-      lines.push(
-        chunkWords
-          .map((w) => w.text.trim())
-          .filter((t) => t)
-          .join(' '),
-      );
-      lines.push(''); // Empty line between entries
+      const timing = `${start} --> ${end}`;
+      const text = chunkWords
+        .map((w) => w.text.trim())
+        .filter((t) => t)
+        .join(' ');
 
-      subtitleNumber++;
+      if (vtt) {
+        // WebVTT reserves the literal arrow for timing lines.
+        lines.push(timing.replaceAll(',', '.'), text.replaceAll('-->', '--&gt;'), '');
+      } else {
+        lines.push(String(subtitleNumber++), timing, text, '');
+      }
       i = j - 1;
     }
 
     return lines.join('\n');
-  }
-
-  /**
-   * Format as WebVTT subtitle format
-   */
-  private formatAsVTT(response: AlignmentResponse): string {
-    // Start with a valid VTT header and blank line
-    const vttLines: string[] = ['WEBVTT', ''];
-
-    // Reuse the SRT formatter and convert to valid VTT:
-    // - Drop numeric cue indices
-    // - Convert timestamp commas to dots
-    if (!response.words || response.words.length === 0) {
-      return vttLines.join('\n');
-    }
-
-    const srtContent = this.formatAsSRT(response);
-    const convertedLines = srtContent
-      .split('\n')
-      // Only the line above a timestamp is a cue index; other digit-only lines are spoken numbers.
-      .filter((_line, i, lines) => !lines[i + 1]?.includes('-->'))
-      .map((line) => (line.includes('-->') ? line.replace(/,/g, '.') : line));
-
-    vttLines.push(...convertedLines);
-
-    return vttLines.join('\n');
   }
 
   /**
