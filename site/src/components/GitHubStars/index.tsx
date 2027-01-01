@@ -7,10 +7,7 @@ const CACHE_KEY = 'github_stars_cache_promptfoo';
 const CACHE_DURATION = 1000 * 60 * 60 * 24; // 1 day
 const FETCH_TIMEOUT = 5000; // 5 seconds
 
-interface CachedData {
-  stars: string;
-  timestamp: number;
-}
+type CachedData = { stars: string; timestamp: number };
 
 function formatStarCount(count: number): string {
   if (count < 1000) {
@@ -62,9 +59,7 @@ export default function GitHubStars(): React.ReactElement {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
 
-    fetch('https://api.github.com/repos/promptfoo/promptfoo', {
-      signal: controller.signal,
-    })
+    fetch('https://api.github.com/repos/promptfoo/promptfoo', { signal: controller.signal })
       .then((res) => res.json())
       .then((data) => {
         if (typeof data.stargazers_count === 'number') {

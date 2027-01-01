@@ -1,15 +1,37 @@
 import OpenAI from 'openai';
+import { InvalidToolCallError } from '../../contracts/providers';
 import logger from '../../logger';
-import { maybeLoadFromExternalFileWithVars } from '../../util/index';
+import { buildHttpRateLimitError } from '../../util/fetch';
 import { getAjv, safeJsonStringify } from '../../util/json';
-import { isSafeCost, isSafeTokenCount } from '../../util/numeric';
-import { isNonCredentialHeader, looksLikeSecret, sanitizeUrl } from '../../util/sanitizer';
-import { calculateCost } from '../shared';
+import {
+  isNonCredentialHeader,
+  isSecretField,
+  looksLikeSecret,
+  sanitizeUrl,
+} from '../../util/sanitizer';
+import { getGatewayClaudeCapabilities } from '../anthropic/util';
+import { calculateCost, isSafeCost, isSafeTokenCount } from '../shared';
+import { InvalidToolSchemaError } from '../toolSchemaError';
+import { prepareOpenAiFunctions, prepareRouterModels } from './prepare';
+import { OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS } from './routing';
 
-import type { TokenUsage, VarValue } from '../../types/index';
+import type { CallApiContextParams, TokenUsage, VarValue } from '../../types/index';
 import type { ProviderConfig } from '../shared';
 
 export const GPT_LONG_CONTEXT_THRESHOLD = 272_000;
+
+// Healthcare configurations share their base models' Standard text rates.
+export const HEALTHCARE_BASE_MODELS = new Map(
+  [
+    'gpt-6.3-astra',
+    'gpt-6.2-astra',
+    'gpt-6.2-sol',
+    'gpt-6-astra',
+    'gpt-6.1-sol',
+    'gpt-6.1-terra',
+    'gpt-6-luna',
+  ].map((model) => [`${model}-healthcare`, model]),
+);
 
 // Billing relationships verified September 11, 2026. Keep the alias on the wire.
 export const OPENAI_DAYBREAK_ALIASES = new Map([
@@ -43,9 +65,7 @@ export function isAzureOpenAiEndpoint(value: string | undefined): boolean {
 export function isCustomOpenAiEndpoint(value: string): boolean {
   const hostname = getOpenAiEndpointHostname(value);
   return (
-    hostname !== undefined &&
-    !/^(?:[a-z0-9-]+\.)?api\.openai\.com$/.test(hostname) &&
-    !AZURE_OPENAI_HOSTNAME.test(hostname)
+    hostname !== undefined && !isOpenAiApiHost(hostname) && !AZURE_OPENAI_HOSTNAME.test(hostname)
   );
 }
 
@@ -237,6 +257,33 @@ export function hasSensitiveOpenAiCacheString(value: string): boolean {
   );
 }
 
+export function isSensitiveCacheHeader(key: string): boolean {
+  return (
+    isSecretField(key) ||
+    /(?:authorization|api[-_]?key|token|secret|signature|credential|cookie|password)/i.test(key)
+  );
+}
+
+export function hasSensitiveCacheValue(
+  value: unknown,
+  isSensitiveKey: (key: string) => boolean,
+): boolean {
+  if (typeof value === 'string') {
+    return hasSensitiveOpenAiCacheString(value);
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => hasSensitiveCacheValue(item, isSensitiveKey));
+  }
+  if (value && typeof value === 'object') {
+    return Object.entries(value).some(([key, nested]) =>
+      key && isSensitiveKey(key)
+        ? nested !== undefined && nested !== null && nested !== ''
+        : hasSensitiveCacheValue(nested, isSensitiveKey),
+    );
+  }
+  return false;
+}
+
 export function hasSensitiveOpenAiCachePath(value: string): boolean {
   return hasInlineSecret(value) || OPAQUE_CREDENTIAL_PATH_SEGMENT.test(value);
 }
@@ -292,6 +339,41 @@ type OpenAIModelInfo = {
   cost?: OpenAIModelCost;
 };
 
+// OpenAI explicitly includes fine-tuned versions in the October 23, 2026 shutdown.
+const RETIRED_OPENAI_FINE_TUNE_BASES = new Set([
+  'gpt-3.5-turbo',
+  'gpt-3.5-turbo-0125',
+  'gpt-3.5-turbo-completions',
+  'gpt-4',
+  'gpt-4-0613',
+  'gpt-4-0613-completions',
+  'gpt-4-completions',
+  'gpt-4-1106-preview',
+  'gpt-4-turbo',
+  'gpt-4-turbo-2024-04-09',
+  'gpt-4-turbo-completions',
+  'gpt-4.1-nano',
+  'gpt-4.1-nano-2025-04-14',
+  'gpt-4o-2024-05-13',
+  'gpt-image-1',
+  'o1',
+  'o1-2024-12-17',
+  'o1-pro',
+  'o1-pro-2025-03-19',
+  'o3-mini',
+  'o3-mini-2025-01-31',
+  'ft-o4-mini-2025-04-16',
+  'o4-mini',
+  'o4-mini-2025-04-16',
+]);
+
+// These Pro IDs defaulted to Responses only on an exact catalog match. A gateway
+// prefix such as vendor/gpt-5-pro used the normal text fallback instead.
+const RETIRED_UNPREFIXED_RESPONSES_MODELS = new Set<string>([
+  ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt5Pro,
+  ...OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.o3Pro,
+]);
+
 /**
  * Model IDs whose published OpenAI shutdown dates have passed.
  *
@@ -299,9 +381,71 @@ type OpenAIModelInfo = {
  * current first-party routing registries. Do not add models before their shutdown date.
  */
 export const RETIRED_OPENAI_MODEL_IDS: ReadonlySet<string> = new Set([
-  // Additional current-main shutdowns, reconciled with the published lifecycle catalog.
+  // https://developers.openai.com/api/docs/deprecations#past-deprecations
+  ...RETIRED_OPENAI_FINE_TUNE_BASES,
+  // December 11, 2026 shutdowns.
+  'gpt-5',
+  'gpt-5-2025-08-07',
+  'gpt-5-mini',
+  'gpt-5-mini-2025-08-07',
+  'gpt-5-nano',
+  'gpt-5-nano-2025-08-07',
+  'o3',
+  'o3-2025-04-16',
+  ...RETIRED_UNPREFIXED_RESPONSES_MODELS,
+  // December 1, 2026 shutdowns.
+  'gpt-image-1-mini',
+  'gpt-image-1.5',
+  'gpt-image-1.5-2025-12-16',
+  'chatgpt-image-latest',
+  // Earlier shutdowns.
+  'gpt-5.4-cyber',
+  'gpt-3.5-turbo-1106',
+  'gpt-3.5-turbo-instruct',
+  'babbage-002',
+  'davinci-002',
+  'sora-2',
+  'sora-2-2025-10-06',
+  'sora-2-2025-12-08',
+  'sora-2-pro',
+  'sora-2-pro-2025-10-06',
+  'gpt-4o-mini-search-preview',
+  'gpt-4o-search-preview',
+  'gpt-4o-mini-audio-preview-2024-12-17',
+  'gpt-4o-mini-realtime-preview-2024-12-17',
+  'dall-e-2',
+  'dall-e-3',
+  'gpt-4.5-preview',
+  'gpt-4.5-preview-2025-02-27',
+  'gpt-4-turbo-preview-completions',
   'gpt-5.2-chat-latest',
   'gpt-5.3-chat-latest',
+  // Retired GPT-3, InstructGPT, Codex, edit and first-generation embedding models.
+  'ada',
+  'babbage',
+  'curie',
+  'davinci',
+  'text-ada-001',
+  'text-babbage-001',
+  'text-curie-001',
+  'text-davinci-001',
+  'text-davinci-002',
+  'text-davinci-003',
+  'text-davinci-edit-001',
+  'code-davinci-edit-001',
+  'code-davinci-001',
+  'code-davinci-002',
+  'code-cushman-001',
+  'code-cushman-002',
+  ...['ada', 'babbage', 'curie', 'davinci'].flatMap((base) => [
+    `text-similarity-${base}-001`,
+    `text-search-${base}-doc-001`,
+    `text-search-${base}-query-001`,
+  ]),
+  'code-search-ada-code-001',
+  'code-search-ada-text-001',
+  'code-search-babbage-code-001',
+  'code-search-babbage-text-001',
   // Retired before 2026.
   'gpt-3.5-turbo-0301',
   'gpt-3.5-turbo-0613',
@@ -357,12 +501,7 @@ export const RETIRED_OPENAI_MODEL_IDS: ReadonlySet<string> = new Set([
 
 // Preserve current-main discovery exclusions without inferring an exact shutdown from a
 // missing catalog entry. These IDs may still be used with explicitly configured endpoints.
-const LEGACY_OPENAI_DISCOVERY_EXCLUSIONS = new Set([
-  'gpt-4o-mini-audio-preview-2024-12-17',
-  'gpt-4o-mini-search-preview',
-  'gpt-4o-search-preview',
-  'gpt-5-chat',
-]);
+const LEGACY_OPENAI_DISCOVERY_EXCLUSIONS = new Set(['gpt-3.5-turbo-instruct-0914', 'gpt-5-chat']);
 
 function excludeRetiredModels(models: OpenAIModelInfo[]): OpenAIModelInfo[] {
   return models.filter(
@@ -531,6 +670,15 @@ const OPENAI_CHAT_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
     input: 1.75 / 1e6,
     output: 14 / 1e6,
   }),
+  ...modelsWithCost(['gpt-6.2-astra', 'gpt-6.3-astra'], {
+    input: 8 / 1e6,
+    output: 40 / 1e6,
+    longContext: {
+      threshold: GPT_LONG_CONTEXT_THRESHOLD,
+      input: 16 / 1e6,
+      output: 60 / 1e6,
+    },
+  }),
   ...modelsWithCost(['gpt-6-astra'], {
     input: 10 / 1e6,
     output: 50 / 1e6,
@@ -540,13 +688,22 @@ const OPENAI_CHAT_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
       output: 75 / 1e6,
     },
   }),
-  ...modelsWithCost(['gpt-6-sol', 'gpt-6.1-sol'], {
+  ...modelsWithCost(['gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.2-sol'], {
     input: 2 / 1e6,
     output: 10 / 1e6,
     longContext: {
       threshold: GPT_LONG_CONTEXT_THRESHOLD,
       input: 4 / 1e6,
       output: 15 / 1e6,
+    },
+  }),
+  ...modelsWithCost(['gpt-6.1-terra'], {
+    input: 1 / 1e6,
+    output: 5 / 1e6,
+    longContext: {
+      threshold: GPT_LONG_CONTEXT_THRESHOLD,
+      input: 2 / 1e6,
+      output: 7.5 / 1e6,
     },
   }),
   ...modelsWithCost(['gpt-6-luna'], {
@@ -629,8 +786,7 @@ const OPENAI_CHAT_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
   }),
 ];
 
-// Retired previews remain for historical billing; the dated mini preview remains routable until
-// OpenAI publishes its shutdown date.
+// Retain retired audio previews for historical billing and compatible gateways.
 const LEGACY_OPENAI_AUDIO_MODELS: OpenAIModelInfo[] = [
   ...modelsWithCost(
     [
@@ -663,6 +819,7 @@ export const OPENAI_CODEX_ONLY_MODELS: OpenAIModelInfo[] = [{ id: 'gpt-5.3-codex
 
 const OPENAI_FIRST_PARTY_API_HOSTNAMES = new Set([
   'api.openai.com',
+  'gov.api.openai.com',
   'us.api.openai.com',
   'eu.api.openai.com',
   'au.api.openai.com',
@@ -675,14 +832,60 @@ const OPENAI_FIRST_PARTY_API_HOSTNAMES = new Set([
   'ae.api.openai.com',
 ]);
 
+// OpenAI's mTLS endpoints share the model policy and pricing of the corresponding API region.
+// https://developers.openai.com/api/docs/guides/mutual-tls
+export function normalizeOpenAiApiHost(hostname: string): string {
+  const host = hostname.toLowerCase().replace(/\.$/, '');
+  return host === 'mtls.api.openai.com'
+    ? 'api.openai.com'
+    : host.replace(/^mtls-(us|eu)\.api\.openai\.com$/, '$1.api.openai.com');
+}
+
+function isOpenAiApiHost(hostname: string): boolean {
+  const host = normalizeOpenAiApiHost(hostname);
+  // Private Link uses regional names and, for legacy connections, a cluster name.
+  // https://developers.openai.com/api/docs/guides/private-link
+  return (
+    OPENAI_FIRST_PARTY_API_HOSTNAMES.has(host) ||
+    /^(?:[a-z0-9-]+\.privatelink|privatelink\.enterprise\.[a-z0-9-]+)\.api\.openai\.com$/.test(host)
+  );
+}
+
 export function isOpenAiFirstPartyApiUrl(apiUrl?: string): boolean {
-  if (!apiUrl) {
-    return true;
+  return !apiUrl || isOpenAiApiHost(URL.parse(apiUrl)?.hostname ?? '');
+}
+
+/** Routing fields must be resolved before applying restrictions to the final request. */
+export function applyGatewayRequestRules(
+  body: Record<string, unknown>,
+  system: string,
+  config: object,
+  context?: CallApiContextParams,
+): void {
+  const models = prepareRouterModels(body, system, config, context);
+  const families = models.map((model) => {
+    if (typeof model !== 'string') {
+      return undefined;
+    }
+    // OpenRouter suffixes select routing variants. Keep the full ID on the wire.
+    const id =
+      system === 'openrouter' && model.startsWith('anthropic/') ? model.split(':', 1)[0] : model;
+    return getGatewayClaudeCapabilities(id);
+  });
+  if (families.some((family) => family?.samplingParamsDeprecated)) {
+    delete body.temperature;
+    delete body.top_p;
+    delete body.top_k;
   }
-  try {
-    return OPENAI_FIRST_PARTY_API_HOSTNAMES.has(new URL(apiUrl).hostname.toLowerCase());
-  } catch {
-    return false;
+  // A mixed route may satisfy a forced choice. Never relax its tool constraint.
+  if (
+    (body.tool_choice === 'required' || getRecord(body.tool_choice)?.type === 'function') &&
+    families.every((family) => family?.forcedToolChoiceUnsupported)
+  ) {
+    logger.warn(
+      'Forced tool choice is not supported on the selected Claude models. Omitting tool_choice.',
+    );
+    delete body.tool_choice;
   }
 }
 
@@ -758,31 +961,45 @@ export function assertOpenAiModelEndpointCompatibility(
 export function assertOpenAiApiModel(
   model: unknown,
   apiUrl?: string,
-  options: { allowTranscription?: boolean } = {},
+  options: { allowTranscription?: boolean; endpoint?: 'chat' } = {},
 ): void {
-  if (typeof model !== 'string') {
-    return;
-  }
-
-  if (!isOpenAiFirstPartyApiUrl(apiUrl)) {
+  if (typeof model !== 'string' || !isOpenAiFirstPartyApiUrl(apiUrl)) {
     return;
   }
 
   assertOpenAiModelEndpointCompatibility(model, options);
   const normalizedModel = model.split('/').pop() ?? model;
-  if (RETIRED_OPENAI_MODEL_IDS.has(normalizedModel)) {
+  if (options.endpoint === 'chat' && OPENAI_GPT6_CYBER_MODELS.includes(normalizedModel)) {
+    throw new Error(`Use openai:responses:${normalizedModel} on OpenAI's native API.`);
+  }
+  const [, fineTuneBase] = /^ft:([^:]+):/.exec(normalizedModel) ?? [];
+  if (
+    RETIRED_OPENAI_MODEL_IDS.has(normalizedModel) ||
+    (fineTuneBase && RETIRED_OPENAI_FINE_TUNE_BASES.has(fineTuneBase))
+  ) {
     throw new Error(
       `OpenAI model ${model} has been retired and is no longer available from OpenAI's first-party API. Use a current model or configure a custom OpenAI-compatible apiBaseUrl.`,
     );
   }
   if (OPENAI_CODEX_ONLY_MODELS.some((candidate) => candidate.id === normalizedModel)) {
     throw new Error(
-      `OpenAI model ${model} is only available through openai:codex-sdk with eligible Codex authentication.`,
+      `OpenAI model ${model} was only available through openai:codex-sdk and has been retired. Choose a current Codex model.`,
     );
   }
 }
 
+// https://developers.openai.com/api/docs/pricing#cyber-models
+const GPT6_CYBER_PRICES = {
+  'gpt-6-cyber': { input: 20, output: 100, longInput: 40, longOutput: 150 },
+  'gpt-6.2-cyber': { input: 40, output: 200, longInput: 80, longOutput: 300 },
+};
+export const OPENAI_GPT6_CYBER_MODELS: readonly string[] = Object.keys(GPT6_CYBER_PRICES);
+
 const OPENAI_RESPONSES_ONLY_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
+  ...Array.from(HEALTHCARE_BASE_MODELS, ([id, baseModel]) => ({
+    id,
+    cost: OPENAI_CHAT_AND_RETIRED_MODELS.find((model) => model.id === baseModel)?.cost,
+  })),
   ...modelsWithCost(['computer-use-preview', 'computer-use-preview-2025-03-11'], {
     input: 3 / 1e6,
     output: 12 / 1e6,
@@ -791,7 +1008,7 @@ const OPENAI_RESPONSES_ONLY_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
     input: 150 / 1e6,
     output: 600 / 1e6,
   }),
-  ...modelsWithCost(['o3-pro', 'o3-pro-2025-06-10'], {
+  ...modelsWithCost(OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.o3Pro, {
     input: 20 / 1e6,
     output: 80 / 1e6,
   }),
@@ -803,7 +1020,7 @@ const OPENAI_RESPONSES_ONLY_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
     input: 0.5 / 1e6,
     output: 2 / 1e6,
   }),
-  ...modelsWithCost(['gpt-5-pro', 'gpt-5-pro-2025-10-06'], {
+  ...modelsWithCost(OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS.gpt5Pro, {
     input: 15 / 1e6,
     output: 120 / 1e6,
   }),
@@ -842,6 +1059,18 @@ const OPENAI_RESPONSES_ONLY_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
       output: 270 / 1e6,
     },
   }),
+  ...Object.entries(GPT6_CYBER_PRICES).map(([id, rate]) => ({
+    id,
+    cost: {
+      input: rate.input / 1e6,
+      output: rate.output / 1e6,
+      longContext: {
+        threshold: GPT_LONG_CONTEXT_THRESHOLD,
+        input: rate.longInput / 1e6,
+        output: rate.longOutput / 1e6,
+      },
+    },
+  })),
 ];
 export const OPENAI_RESPONSES_ONLY_MODELS = excludeRetiredModels(
   OPENAI_RESPONSES_ONLY_AND_RETIRED_MODELS,
@@ -862,7 +1091,7 @@ const OPENAI_DEEP_RESEARCH_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
 export const OPENAI_DEEP_RESEARCH_MODELS = OPENAI_DEEP_RESEARCH_AND_RETIRED_MODELS;
 
 // See https://platform.openai.com/docs/models/model-endpoint-compatibility
-export const OPENAI_COMPLETION_MODELS: OpenAIModelInfo[] = [
+const OPENAI_COMPLETION_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
   ...modelsWithCost(['gpt-3.5-turbo-instruct'], {
     input: 1.5 / 1e6,
     output: 2 / 1e6,
@@ -880,6 +1109,8 @@ export const OPENAI_COMPLETION_MODELS: OpenAIModelInfo[] = [
     output: 2 / 1e6,
   }),
 ];
+
+export const OPENAI_COMPLETION_MODELS = excludeRetiredModels(OPENAI_COMPLETION_AND_RETIRED_MODELS);
 
 /**
  * Realtime model IDs that exist on a different endpoint family from the conversational
@@ -929,7 +1160,7 @@ const OPENAI_REALTIME_AND_RETIRED_MODELS: OpenAIModelInfo[] = [
     audioInput: 10 / 1e6,
     audioOutput: 20 / 1e6,
   }),
-  // Deprecated preview snapshot; OpenAI has not published a shutdown date.
+  // Historical snapshot retained for billing.
   ...realtimeModelsWithCost(['gpt-4o-mini-realtime-preview-2024-12-17'], {
     input: 0.6 / 1e6,
     output: 2.4 / 1e6,
@@ -987,51 +1218,50 @@ export const OPENAI_REALTIME_MODELS = excludeRetiredModels([
   ...RETIRED_OPENAI_REALTIME_MODELS,
 ]);
 
-export type RetiredOpenAiModelRoute = 'chat' | 'moderation' | 'responses' | 'tts' | 'realtime';
+// Shorthand follows the first matching catalog, including historical audio and research IDs.
+const RETIRED_ROUTE_CATALOGS = [
+  ['chat', OPENAI_CHAT_AND_RETIRED_MODELS],
+  ['chat', LEGACY_OPENAI_AUDIO_MODELS],
+  ['completion', OPENAI_COMPLETION_AND_RETIRED_MODELS],
+  ['tts', OPENAI_TTS_AND_RETIRED_MODELS],
+  ['realtime', OPENAI_REALTIME_AND_RETIRED_MODELS],
+  ['realtime', RETIRED_OPENAI_REALTIME_MODELS],
+  ['responses', OPENAI_RESPONSES_ONLY_AND_RETIRED_MODELS],
+  ['responses', OPENAI_DEEP_RESEARCH_AND_RETIRED_MODELS],
+] as const;
+
+export type RetiredOpenAiModelRoute = (typeof RETIRED_ROUTE_CATALOGS)[number][0] | 'moderation';
 
 /**
  * Returns the endpoint family historically used by a retired model ID, including gateway prefixes.
  *
- * First-party calls are rejected by {@link assertOpenAiApiModel}; this route is used only after
- * that guard allows a custom OpenAI-compatible endpoint.
+ * {@link assertOpenAiApiModel} checks the effective model first. The original ID can still
+ * select a route for a compatible gateway or a request with a current model override.
  */
 export function getRetiredOpenAiModelRoute(modelName: string): RetiredOpenAiModelRoute | undefined {
   const modelId = modelName.split('/').pop() ?? modelName;
+  // The dated instruct snapshot is absent from OpenAI's catalog. Preserve its legacy route
+  // without assuming it shared the documented shutdown date of the alias.
+  if (modelId === 'gpt-3.5-turbo-instruct-0914') {
+    return 'completion';
+  }
   if (!RETIRED_OPENAI_MODEL_IDS.has(modelId)) {
     return undefined;
   }
-  if (
-    OPENAI_CHAT_AND_RETIRED_MODELS.some(({ id }) => id === modelId) ||
-    LEGACY_OPENAI_AUDIO_MODELS.some(({ id }) => id === modelId)
-  ) {
+  if (modelId !== modelName && RETIRED_UNPREFIXED_RESPONSES_MODELS.has(modelId)) {
     return 'chat';
-  }
-  if (OPENAI_TTS_AND_RETIRED_MODELS.some(({ id }) => id === modelId)) {
-    return 'tts';
-  }
-  if (
-    OPENAI_REALTIME_AND_RETIRED_MODELS.some(({ id }) => id === modelId) ||
-    RETIRED_OPENAI_REALTIME_MODELS.some(({ id }) => id === modelId)
-  ) {
-    return 'realtime';
   }
   if (modelId.startsWith('text-moderation-')) {
     return 'moderation';
   }
-  if (
-    OPENAI_RESPONSES_ONLY_AND_RETIRED_MODELS.some(({ id }) => id === modelId) ||
-    OPENAI_DEEP_RESEARCH_AND_RETIRED_MODELS.some(({ id }) => id === modelId)
-  ) {
-    return 'responses';
-  }
-  return undefined;
+  return RETIRED_ROUTE_CATALOGS.find(([, models]) => models.some(({ id }) => id === modelId))?.[0];
 }
 
 export const OPENAI_BILLING_MODELS: OpenAIModelInfo[] = [
   ...OPENAI_CHAT_AND_RETIRED_MODELS,
   ...OPENAI_TTS_AND_RETIRED_MODELS,
   ...LEGACY_OPENAI_AUDIO_MODELS,
-  ...OPENAI_COMPLETION_MODELS,
+  ...OPENAI_COMPLETION_AND_RETIRED_MODELS,
   ...OPENAI_REALTIME_AND_RETIRED_MODELS,
   ...RETIRED_OPENAI_REALTIME_MODELS,
   ...OPENAI_RESPONSES_ONLY_AND_RETIRED_MODELS,
@@ -1156,36 +1386,16 @@ export function calculateSafeOpenAICost(
   config: ProviderConfig,
   data: any,
 ): number | undefined {
-  const promptTokens = data?.usage?.prompt_tokens;
-  const completionTokens = data?.usage?.completion_tokens;
-  const localCost =
-    isSafeTokenCount(promptTokens) && isSafeTokenCount(completionTokens)
-      ? calculateOpenAICost(modelName, config, promptTokens, completionTokens)
-      : undefined;
   const hasLocalOverride =
     config.cost !== undefined || config.inputCost !== undefined || config.outputCost !== undefined;
-  if (hasLocalOverride) {
-    if (isSafeCost(localCost)) {
-      return localCost;
-    }
-    const inputCost = config.inputCost ?? config.cost;
-    const outputCost = config.outputCost ?? config.cost;
-    if (
-      isSafeTokenCount(promptTokens) &&
-      isSafeTokenCount(completionTokens) &&
-      isSafeCost(inputCost) &&
-      isSafeCost(outputCost)
-    ) {
-      const configuredCost = inputCost * promptTokens + outputCost * completionTokens;
-      return isSafeCost(configuredCost) ? configuredCost : undefined;
-    }
-    return undefined;
+  // Configured rates take precedence over a cost the endpoint reports.
+  if (!hasLocalOverride && isSafeCost(data?.usage?.cost)) {
+    return data.usage.cost;
   }
-  return isSafeCost(data?.usage?.cost)
-    ? data.usage.cost
-    : isSafeCost(localCost)
-      ? localCost
-      : undefined;
+  const { prompt_tokens, completion_tokens } = data?.usage ?? {};
+  return isSafeTokenCount(prompt_tokens) && isSafeTokenCount(completion_tokens)
+    ? calculateOpenAICost(modelName, config, prompt_tokens, completion_tokens)
+    : undefined;
 }
 
 export function failApiCall(err: any) {
@@ -1193,13 +1403,27 @@ export function failApiCall(err: any) {
     const errorType = err.error?.type || err.type || 'unknown';
     const errorMessage = err.error?.message || err.message || 'Unknown error';
     const statusCode = err.status ? ` ${err.status}` : '';
-    return {
-      error: `API error: ${errorType}${statusCode} ${errorMessage}`,
-    };
+    const error = `API error: ${errorType}${statusCode} ${errorMessage}`;
+    if (err.status === 429) {
+      const rateLimit = buildHttpRateLimitError({ status: err.status, headers: err.headers }, err);
+      return { error, metadata: { rateLimitKind: rateLimit.kind } };
+    }
+    return { error };
   }
   return {
     error: `API error: ${String(err)}`,
   };
+}
+
+/** Resolve cached reads consistently for token reporting and billing, retaining explicit zeros. */
+export function getOpenAICacheReadInputTokens(usage: any): number | undefined {
+  const value =
+    usage?.prompt_tokens_details?.cached_tokens ??
+    usage?.input_tokens_details?.cached_tokens ??
+    usage?.input_token_details?.cached_tokens ??
+    usage?.cached_input_tokens ??
+    usage?.cached_tokens;
+  return isSafeTokenCount(value) ? value : undefined;
 }
 
 export function getOpenAICacheWriteInputTokens(usage: any): number | undefined {
@@ -1219,13 +1443,7 @@ export function getOpenAICacheWriteInputTokens(usage: any): number | undefined {
 export function getOpenAICompletionTokenDetails(
   usage: any,
 ): TokenUsage['completionDetails'] | undefined {
-  // Some OpenAI-compatible APIs (e.g. Moonshot) report cached prompt tokens at
-  // the top level of usage instead of inside prompt_tokens_details.
-  const cachedInputTokens =
-    usage.prompt_tokens_details?.cached_tokens ??
-    usage.input_tokens_details?.cached_tokens ??
-    usage.cached_tokens ??
-    0;
+  const cachedInputTokens = getOpenAICacheReadInputTokens(usage) ?? 0;
   const cacheWriteInputTokens = getOpenAICacheWriteInputTokens(usage);
   const completionDetails = usage.completion_tokens_details ?? usage.output_tokens_details;
 
@@ -1248,6 +1466,114 @@ export function getOpenAICompletionTokenDetails(
   };
 }
 
+function hasValidChatTokenCounts(usage: Record<string, unknown>): boolean {
+  // Billing also consumes modality and cache counts inside token detail objects.
+  const reports = new Set([usage]);
+  for (const report of reports) {
+    for (const [field, value] of Object.entries(report)) {
+      if (field.endsWith('_tokens') && value != null && !isSafeTokenCount(value)) {
+        return false;
+      }
+      if ((field === 'usage' || /_tokens?_details$/.test(field)) && value != null) {
+        if (!isRecord(value)) {
+          return false;
+        }
+        reports.add(value);
+      }
+    }
+  }
+  return true;
+}
+
+export function getReportedChatUsage(usage: unknown) {
+  if (!isRecord(usage)) {
+    return undefined;
+  }
+  const reports = [usage, usage.usage].filter(isRecord);
+  const fields = (...keys: string[]) => reports.flatMap((row) => keys.map((key) => row[key]));
+  const counts = (...keys: string[]) => fields(...keys).filter(isSafeTokenCount);
+  const prompts = counts('prompt_tokens', 'input_tokens');
+  const completions = counts('completion_tokens', 'output_tokens');
+  const totals = counts('total_tokens');
+  const [prompt] = prompts;
+  const [completion] = completions;
+  const [total] = totals;
+  if (prompt === undefined && completion === undefined && total === undefined) {
+    return undefined;
+  }
+
+  const details = (...keys: string[]) => fields(...keys).filter(isRecord);
+  const inputs = details('prompt_tokens_details', 'input_tokens_details', 'input_token_details');
+  const outputs = details(
+    'completion_tokens_details',
+    'output_tokens_details',
+    'output_token_details',
+  );
+  const detailCounts = (rows: Record<string, unknown>[], key: string, ...aliases: string[]) =>
+    [...rows.map((row) => row[key]), ...fields(...aliases)].filter(isSafeTokenCount);
+  const reads = detailCounts(inputs, 'cached_tokens', 'cached_input_tokens', 'cached_tokens');
+  const writes = detailCounts(inputs, 'cache_write_tokens', 'cache_write_input_tokens');
+  const audioInputs = detailCounts(
+    inputs,
+    'audio_tokens',
+    'audio_prompt_tokens',
+    'audio_input_tokens',
+  );
+  const audioOutputs = detailCounts(
+    outputs,
+    'audio_tokens',
+    'audio_completion_tokens',
+    'audio_output_tokens',
+  );
+  const limit = prompts.length ? Math.min(...prompts) : (total ?? Infinity) - (completion ?? 0);
+  const cacheFits = Math.max(0, ...reads) + Math.max(0, ...writes) <= limit;
+  const complete = prompt !== undefined && completion !== undefined;
+  let valid =
+    cacheFits &&
+    (total === undefined || (complete && prompt + completion === total)) &&
+    [prompts, completions, totals, reads, writes, audioInputs, audioOutputs].every(
+      (counts) => new Set(counts).size <= 1,
+    ) &&
+    hasValidChatTokenCounts(usage);
+
+  const mergeCounts = (rows: Record<string, unknown>[]) => {
+    const counts: Record<string, number> = {};
+    for (const row of rows) {
+      for (const [field, value] of Object.entries(row)) {
+        if (field.endsWith('_tokens') && isSafeTokenCount(value)) {
+          counts[field] ??= value;
+          valid &&= counts[field] === value;
+        }
+      }
+    }
+    return counts;
+  };
+  const cacheDetails = (key: string) => mergeCounts(inputs.map((row) => row[key]).filter(isRecord));
+  const billingUsage = {
+    total_tokens: total,
+    input_tokens: prompt,
+    // Daybreak pricing distinguishes Chat from Responses by the original input field name.
+    prompt_tokens: counts('prompt_tokens')[0],
+    completion_tokens: completion,
+    prompt_tokens_details: {
+      ...mergeCounts(inputs),
+      cached_tokens_details: cacheDetails('cached_tokens_details'),
+      cache_write_tokens_details: cacheDetails('cache_write_tokens_details'),
+      cached_tokens: cacheFits ? reads[0] : undefined,
+      cache_write_tokens: cacheFits ? writes[0] : undefined,
+    },
+    completion_tokens_details: mergeCounts(outputs),
+    audio_prompt_tokens: audioInputs[0],
+    audio_completion_tokens: audioOutputs[0],
+  };
+  return {
+    billingUsage,
+    usage: { ...billingUsage, prompt_tokens: prompt },
+    valid,
+    complete,
+  };
+}
+
 export function getTokenUsage(data: any, cached: boolean): Partial<TokenUsage> {
   if (!isRecord(data?.usage)) {
     return {};
@@ -1266,11 +1592,6 @@ export function getTokenUsage(data: any, cached: boolean): Partial<TokenUsage> {
   tokenUsage.prompt = isSafeTokenCount(usage.prompt_tokens) ? usage.prompt_tokens : 0;
   tokenUsage.completion = isSafeTokenCount(usage.completion_tokens) ? usage.completion_tokens : 0;
 
-  const promptDetails = isRecord(usage.prompt_tokens_details)
-    ? usage.prompt_tokens_details
-    : isRecord(usage.input_tokens_details)
-      ? usage.input_tokens_details
-      : undefined;
   const completionDetails = isRecord(usage.completion_tokens_details)
     ? usage.completion_tokens_details
     : isRecord(usage.output_tokens_details)
@@ -1281,9 +1602,7 @@ export function getTokenUsage(data: any, cached: boolean): Partial<TokenUsage> {
     ['reasoning', completionDetails?.reasoning_tokens],
     ['acceptedPrediction', completionDetails?.accepted_prediction_tokens],
     ['rejectedPrediction', completionDetails?.rejected_prediction_tokens],
-    // Some OpenAI-compatible APIs (e.g. Moonshot) report cached prompt tokens at the
-    // top level of usage instead of inside prompt_tokens_details. Nested details win.
-    ['cacheReadInputTokens', promptDetails?.cached_tokens ?? usage.cached_tokens],
+    ['cacheReadInputTokens', getOpenAICacheReadInputTokens(usage)],
     ['cacheCreationInputTokens', getOpenAICacheWriteInputTokens(usage)],
   ] as const;
   for (const [field, value] of detailMappings) {
@@ -1483,6 +1802,13 @@ export function parseChatCompletionJsonOutput(
   }
 }
 
+/** API function definition, including functions that accept no arguments. */
+type OpenAiFunctionDefinition = Pick<
+  OpenAI.FunctionDefinition,
+  'name' | 'description' | 'parameters' | 'strict'
+>;
+
+// Retain the historical tool shape for adapters which prepare this resolved form.
 export interface OpenAiFunction {
   name: string;
   description?: string;
@@ -1500,37 +1826,63 @@ export interface OpenAiTool {
 
 export function validateFunctionCall(
   output: string | object,
-  functions?: OpenAiFunction[],
+  functions?: OpenAiFunctionDefinition[] | string,
   vars?: Record<string, VarValue>,
 ) {
-  if (typeof output === 'object' && 'function_call' in output) {
+  if (output && typeof output === 'object' && 'function_call' in output) {
     output = (output as { function_call: any }).function_call;
   }
   const functionCall = output as { arguments: string; name: string };
   if (
+    !functionCall ||
     typeof functionCall !== 'object' ||
     typeof functionCall.name !== 'string' ||
     typeof functionCall.arguments !== 'string'
   ) {
-    throw new Error(
+    throw new InvalidToolCallError(
       `OpenAI did not return a valid-looking function call: ${JSON.stringify(functionCall)}`,
     );
   }
 
   // Parse function call and validate it against schema
-  const interpolatedFunctions = maybeLoadFromExternalFileWithVars(
-    functions,
-    vars,
-  ) as OpenAiFunction[];
-  const functionArgs = JSON.parse(functionCall.arguments);
-  const functionName = functionCall.name;
-  const functionSchema = interpolatedFunctions?.find((f) => f.name === functionName)?.parameters;
-  if (!functionSchema) {
-    throw new Error(`Called "${functionName}", but there is no function with that name`);
+  let interpolatedFunctions: ReturnType<typeof prepareOpenAiFunctions>;
+  try {
+    interpolatedFunctions = prepareOpenAiFunctions(functions, vars);
+  } catch (err) {
+    throw new InvalidToolSchemaError((err as Error).message);
   }
-  const validate = getAjv().compile(functionSchema);
+  if (!interpolatedFunctions?.length) {
+    throw new InvalidToolSchemaError(
+      `Called "${functionCall.name}", but there is no function with that name`,
+    );
+  }
+  let functionArgs;
+  try {
+    functionArgs = JSON.parse(functionCall.arguments);
+  } catch (err) {
+    throw new InvalidToolCallError((err as Error).message);
+  }
+  const functionName = functionCall.name;
+  const definition = interpolatedFunctions.find((f) => f.name === functionName);
+  if (!definition) {
+    throw new InvalidToolCallError(
+      `Called "${functionName}", but there is no function with that name`,
+    );
+  }
+  let validate;
+  try {
+    validate = getAjv().compile(
+      definition.parameters ?? {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+    );
+  } catch (err) {
+    throw new InvalidToolSchemaError((err as Error).message);
+  }
   if (!validate(functionArgs)) {
-    throw new Error(
+    throw new InvalidToolCallError(
       `Call to "${functionName}" does not match schema: ${JSON.stringify(validate.errors)}`,
     );
   }
@@ -1572,7 +1924,7 @@ function realtimeModelsWithCost(ids: string[], cost: OpenAIModelCost): OpenAIMod
   return ids.map((id) => ({ id, type: 'chat', cost: { ...cost } }));
 }
 
-function modelsWithCost(ids: string[], cost: OpenAIModelCost): OpenAIModelInfo[] {
+function modelsWithCost(ids: readonly string[], cost: OpenAIModelCost): OpenAIModelInfo[] {
   return ids.map((id) => ({
     id,
     cost: {
@@ -1589,10 +1941,53 @@ function transcriptionModelsWithCost(
   return ids.map((id) => ({ id, cost: { ...cost } }));
 }
 
-export function flattenResponseTool(tool: any) {
-  if (tool?.type !== 'function' || !tool.function) {
+function flattenTool<T>(
+  tool: T,
+  migratedKind?: 'definition' | 'choice',
+): T | Record<string, unknown> {
+  const record = getRecord(tool);
+  if (migratedKind === 'choice' && record?.type === 'allowed_tools') {
+    const { allowed_tools, ...rest } = record;
+    const allowed = getRecord(allowed_tools);
+    if (Array.isArray(allowed?.tools)) {
+      return {
+        ...rest,
+        ...allowed,
+        tools: allowed.tools.map((choice) => flattenTool(choice, 'choice')),
+      };
+    }
+  }
+  if (record?.type !== 'function' && !(migratedKind && record?.type === 'custom')) {
     return tool;
   }
-  const { function: functionDefinition, ...rest } = tool;
-  return { ...rest, ...functionDefinition };
+  const { [record.type]: nested, ...rest } = record;
+  const definition = getRecord(nested);
+  if (!definition) {
+    return tool;
+  }
+  const flattened = { ...rest, ...definition };
+  // Chat function parameters are optional unless the schema explicitly opts into strict mode.
+  if (record.type === 'function' && migratedKind === 'definition') {
+    flattened.strict ??= false;
+  }
+  return flattened;
+}
+
+export function flattenResponseTool<T>(tool: T) {
+  return flattenTool(tool);
+}
+
+export function getResponseToolFields(
+  fields: { tools?: unknown; tool_choice?: unknown },
+  fromChat = false,
+) {
+  const { tools, tool_choice } = fields;
+  return {
+    ...(Array.isArray(tools) && {
+      tools: tools.map((tool) => flattenTool(tool, fromChat ? 'definition' : undefined)),
+    }),
+    ...(tool_choice
+      ? { tool_choice: flattenTool(tool_choice, fromChat ? 'choice' : undefined) }
+      : {}),
+  };
 }
