@@ -4,6 +4,7 @@
  * Retrieves and manages past agent conversation data
  */
 
+import { z } from 'zod';
 import logger from '../../../logger';
 import {
   ElevenLabsProvider,
@@ -13,6 +14,16 @@ import {
 
 import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../../types';
 import type { ConversationHistoryConfig, ConversationHistoryResponse } from './types';
+
+const isoDate = z.iso.date();
+
+interface ConversationListItem extends Omit<ConversationHistoryResponse, 'status' | 'created_at'> {
+  status: string;
+  created_at?: string;
+  start_time_unix_secs?: number;
+  call_duration_secs?: number;
+  message_count?: number;
+}
 
 /**
  * Provider for retrieving ElevenLabs conversation history
@@ -130,42 +141,70 @@ export class ElevenLabsHistoryProvider
     });
 
     try {
-      // Build query parameters
-      const params: Record<string, any> = {};
-
-      if (context?.vars?.status) {
-        params.status = context.vars.status;
+      const params = new URLSearchParams({ agent_id: String(agentId) });
+      const filterValue = (value: unknown) => String(value ?? '').trim();
+      for (const [variable, parameter] of [
+        ['startDate', 'call_start_after_unix'],
+        ['endDate', 'call_start_before_unix'],
+      ]) {
+        const raw = context?.vars?.[variable];
+        const value = filterValue(raw);
+        if (!value) {
+          continue;
+        }
+        const numeric = typeof raw === 'number' || /^[+-]?\d+(?:\.\d+)?$/.test(value);
+        const seconds = numeric ? Number(value) : Date.parse(value) / 1000;
+        // Date.parse accepts valid offset forms but rolls impossible dates into the next month.
+        if (
+          !Number.isFinite(seconds) ||
+          (!numeric && !isoDate.safeParse(value.split(/[Tt]/, 1)[0]).success)
+        ) {
+          throw new Error(`Invalid ${variable}: expected an ISO date or Unix timestamp in seconds`);
+        }
+        params.set(parameter, String(Math.floor(seconds)));
+      }
+      for (const [variable, parameter] of [
+        ['limit', 'page_size'],
+        ['cursor', 'cursor'],
+      ]) {
+        const value = filterValue(context?.vars?.[variable]);
+        if (value) {
+          params.set(parameter, value);
+        }
       }
 
-      if (context?.vars?.startDate) {
-        params.start_date = context.vars.startDate;
-      }
+      const url = `/convai/conversations?${params}`;
+      const response = await this.client.get<{
+        conversations: ConversationListItem[];
+        has_more?: boolean;
+        next_cursor?: string | null;
+      }>(url);
 
-      if (context?.vars?.endDate) {
-        params.end_date = context.vars.endDate;
-      }
-
-      if (context?.vars?.limit) {
-        params.limit = context.vars.limit;
-      }
-
-      // Fetch conversations
-      const queryString = new URLSearchParams(params as Record<string, string>).toString();
-      const url = `/convai/agents/${agentId}/conversations${queryString ? `?${queryString}` : ''}`;
-      const response = await this.client.get<{ conversations: ConversationHistoryResponse[] }>(url);
+      // The list API has no positive status filter. Apply it to this page locally.
+      const status = filterValue(context?.vars?.status);
+      const nativeStatus =
+        status === 'completed' ? 'done' : status === 'in_progress' ? 'in-progress' : status;
+      const conversations = response.conversations.filter(
+        (conv) => !status || conv.status === status || conv.status === nativeStatus,
+      );
 
       const latency = Date.now() - startTime;
 
       // Format summary
       const summary = {
         agent_id: agentId,
-        total_conversations: response.conversations.length,
-        conversations: response.conversations.map((conv) => ({
+        total_conversations: conversations.length,
+        has_more: response.has_more,
+        next_cursor: response.next_cursor,
+        conversations: conversations.map((conv) => ({
           conversation_id: conv.conversation_id,
           status: conv.status,
-          duration_seconds: conv.duration_seconds,
-          turn_count: conv.history?.length || 0,
-          created_at: conv.created_at,
+          duration_seconds: conv.call_duration_secs ?? conv.duration_seconds,
+          turn_count: conv.message_count ?? conv.history?.length ?? 0,
+          created_at:
+            conv.start_time_unix_secs === undefined
+              ? conv.created_at
+              : new Date(conv.start_time_unix_secs * 1000).toISOString(),
         })),
       };
 
@@ -173,7 +212,9 @@ export class ElevenLabsHistoryProvider
         output: JSON.stringify(summary, null, 2),
         metadata: {
           agentId,
-          conversationCount: response.conversations.length,
+          conversationCount: conversations.length,
+          hasMore: response.has_more,
+          nextCursor: response.next_cursor,
           latency,
         },
       };
