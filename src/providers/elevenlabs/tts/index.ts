@@ -1,6 +1,6 @@
 import { isCacheEnabled } from '../../../cache';
 import logger from '../../../logger';
-import { shouldBustProviderCache } from '../../shared';
+import { shouldBustProviderCache, waitForPromiseWithAbort } from '../../shared';
 import { ElevenLabsCache } from '../cache';
 import {
   ElevenLabsProvider,
@@ -175,11 +175,14 @@ export class ElevenLabsTTSProvider
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
-    _options?: CallApiOptionsParams,
+    options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
+    const signal = options?.abortSignal;
+    signal?.throwIfAborted();
     // Wait for advanced features initialization (voice design, remix, pronunciation)
     if (this.initPromise != null) {
-      await this.initPromise;
+      await waitForPromiseWithAbort(this.initPromise, signal);
+      signal?.throwIfAborted();
       this.initPromise = null; // Only wait once
     }
 
@@ -194,7 +197,7 @@ export class ElevenLabsTTSProvider
 
     // Route to streaming if enabled
     if (this.config.streaming) {
-      return this.handleStreamingRequest(prompt, startTime);
+      return this.handleStreamingRequest(prompt, startTime, signal);
     }
 
     const locators = this.dictionaryLocators;
@@ -221,7 +224,10 @@ export class ElevenLabsTTSProvider
 
     // Custom gateways can include credentials in the URL and serve different audio.
     const useCache = !this.config.baseUrl && !shouldBustProviderCache(context) && isCacheEnabled();
-    const cached = useCache ? await this.cache.get<TTSResponse>(cacheKey) : null;
+    const cached = useCache
+      ? await waitForPromiseWithAbort(this.cache.get<TTSResponse>(cacheKey), signal)
+      : null;
+    signal?.throwIfAborted();
     if (cached) {
       logger.debug('[ElevenLabs TTS] Cache hit');
       return this.buildResponse(cached, true, prompt.length, Date.now() - startTime);
@@ -267,6 +273,7 @@ export class ElevenLabsTTSProvider
 
       const response = await this.client.post<ArrayBuffer>(endpoint, requestBody, {
         headers,
+        signal,
       });
 
       // Process audio
@@ -281,11 +288,13 @@ export class ElevenLabsTTSProvider
         modelId: this.config.modelId,
       };
 
+      signal?.throwIfAborted();
       // Cache response
       if (useCache && isCacheEnabled()) {
         await this.cache.set(cacheKey, ttsResponse);
       }
 
+      signal?.throwIfAborted();
       // Save to file if configured
       if (this.config.saveAudio && this.config.audioOutputPath) {
         const savedPath = await saveAudioFile(
@@ -296,8 +305,10 @@ export class ElevenLabsTTSProvider
         logger.debug('[ElevenLabs TTS] Audio saved to file', { path: savedPath });
       }
 
+      signal?.throwIfAborted();
       return this.buildResponse(ttsResponse, false, prompt.length, Date.now() - startTime);
     } catch (error) {
+      signal?.throwIfAborted();
       const errorMessage = error instanceof Error ? error.message : String(error);
       logger.error('[ElevenLabs TTS] API call failed', {
         error: errorMessage,
@@ -362,6 +373,7 @@ export class ElevenLabsTTSProvider
   private async handleStreamingRequest(
     prompt: string,
     startTime: number,
+    signal?: AbortSignal,
   ): Promise<ProviderResponse> {
     try {
       const apiKey = this.getApiKey();
@@ -382,11 +394,16 @@ export class ElevenLabsTTSProvider
       };
 
       // Create WebSocket connection
-      const wsClient = await createStreamingConnection(apiKey, this.config.voiceId, streamConfig);
+      const wsClient = await createStreamingConnection(
+        apiKey,
+        this.config.voiceId,
+        streamConfig,
+        signal,
+      );
 
       let session: Awaited<ReturnType<typeof handleStreamingTTS>>;
       try {
-        session = await handleStreamingTTS(wsClient, prompt, undefined, startTime);
+        session = await handleStreamingTTS(wsClient, prompt, undefined, startTime, signal);
       } finally {
         wsClient.close();
       }
@@ -410,6 +427,7 @@ export class ElevenLabsTTSProvider
         alignments: session.alignments,
       };
 
+      signal?.throwIfAborted();
       // Save to file if configured
       if (this.config.saveAudio && this.config.audioOutputPath) {
         const savedPath = await saveAudioFile(
@@ -420,6 +438,7 @@ export class ElevenLabsTTSProvider
         logger.debug('[ElevenLabs TTS] Streaming audio saved to file', { path: savedPath });
       }
 
+      signal?.throwIfAborted();
       // Track cost
       const cost = this.costTracker.trackTTS(prompt.length, {
         voiceId: this.config.voiceId,
@@ -454,6 +473,7 @@ export class ElevenLabsTTSProvider
         },
       };
     } catch (error) {
+      signal?.throwIfAborted();
       const errorMessage = error instanceof Error ? error.message : String(error);
       logger.error('[ElevenLabs TTS] Streaming failed', { error: errorMessage });
 
