@@ -2606,9 +2606,6 @@
         },
         {
           "type": "string"
-        },
-        {
-          "type": "string"
         }
       ]
     },
