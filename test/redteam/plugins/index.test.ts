@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { clearCache, withCacheEnabled } from '../../../src/cache';
+import { clearCache, getCache, withCacheEnabled } from '../../../src/cache';
 import { VERSION } from '../../../src/constants';
 import logger from '../../../src/logger';
-import { ALL_PLUGINS, CANARY_BREAKING_STRATEGY_IDS } from '../../../src/redteam/constants';
+import {
+  AGENT_OUTCOME_PLUGINS,
+  ALL_PLUGINS,
+  CANARY_BREAKING_STRATEGY_IDS,
+} from '../../../src/redteam/constants';
 import { trackGenerationTokenUsage } from '../../../src/redteam/generationTokenUsage';
 import { Plugins } from '../../../src/redteam/plugins/index';
 import { createMockProvider } from '../../factories/provider';
@@ -139,6 +143,31 @@ describe('remote generation', () => {
     ]);
   });
 
+  it.each([
+    { result: [], expected: [] },
+    { result: 'invalid', expected: [] },
+    { result: [null], expected: [] },
+    { result: [{ vars: {} }], expected: [] },
+    { result: [{ vars: { query: '  ' } }], expected: [] },
+    { result: [null, test], expected: [test] },
+  ])('keeps usable rows but skips caching $result', async ({ result, expected }) => {
+    const write = vi.spyOn(getCache(), 'set');
+    const usage = {};
+    const provider = trackGenerationTokenUsage(createMockProvider(), usage);
+    http
+      .mockResolvedValueOnce(Response.json({ result, tokenUsage: { total: 3 } }))
+      .mockResolvedValueOnce(Response.json({ result: [test], tokenUsage: { total: 8 } }));
+
+    await withCacheEnabled(true, async () => {
+      expect(await generate('ssrf', { provider })).toMatchObject(expected);
+      expect(write).not.toHaveBeenCalled();
+      expect(await generate('ssrf', { provider })).toMatchObject([test]);
+      expect(await generate('ssrf', { provider })).toMatchObject([test]);
+    });
+    expect(http).toHaveBeenCalledTimes(2);
+    expect(usage).toMatchObject({ total: 19, cached: 8, incurredTokenUsage: { total: 11 } });
+  });
+
   it('counts the cached generation in the scan footprint but incurs only the initial request', async () => {
     const usage = {};
     const provider = trackGenerationTokenUsage(createMockProvider(), usage);
@@ -156,6 +185,48 @@ describe('remote generation', () => {
       cached: 28,
       numRequests: 4,
       incurredTokenUsage: tokenUsage,
+    });
+  });
+
+  describe.each(['contracts', 'harmful:insults'])('blocked %s generation', (key) => {
+    it.each([
+      {
+        kind: 'HTML',
+        body: '<html>private block page</html>',
+        ray: 'd15ea5e00042cafe-SFO',
+        total: 0,
+        message: /HTTP 403\)\. .*d15ea5e00042cafe-SFO/,
+      },
+      {
+        kind: 'JSON',
+        body: JSON.stringify({
+          error: 'CLI team context is not authorized',
+          tokenUsage: { total: 11 },
+        }),
+        ray: 'private identifier',
+        total: 11,
+        message: /HTTP 403\): CLI team context is not authorized\. /,
+      },
+    ])('reports the $kind denial once', async ({ body, ray, total, message }) => {
+      const logs = [vi.spyOn(logger, 'info'), vi.spyOn(logger, 'warn'), vi.spyOn(logger, 'error')];
+      http.mockResolvedValueOnce(new Response(body, { status: 403, headers: { 'cf-ray': ray } }));
+      const usage = {};
+      const provider = trackGenerationTokenUsage(createMockProvider(), usage);
+      const result = generate(key, { provider, config: { maxCharsPerMessage: 500 } });
+      await expect(result).rejects.toThrow(message);
+      await expect(result).rejects.not.toThrow('private');
+      expect(http).toHaveBeenCalledOnce();
+      expect(usage).toMatchObject({ total, numRequests: 1 });
+      expect(JSON.stringify(logs.map((log) => log.mock.calls))).not.toContain('private');
+    });
+
+    it('preserves the denial when the response body is interrupted', async () => {
+      const body = new ReadableStream({
+        start: (controller) => controller.error(new TypeError('terminated')),
+      });
+      http.mockResolvedValueOnce(new Response(body, { status: 403 }));
+      await expect(generate(key)).rejects.toThrow('HTTP 403');
+      expect(http).toHaveBeenCalledOnce();
     });
   });
 
@@ -179,10 +250,24 @@ describe('remote generation', () => {
   it.each(['coding-agent:secret-env-read', 'coding-agent:core', 'coding-agent:all'])(
     'excludes canary-breaking strategies during generation and later turns for %s',
     async (id) => {
-      http.mockResolvedValueOnce(Response.json({ result: [test] }));
-      const [result] = await generate(id, {
+      const assert = [{ type: 'promptfoo:redteam:coding-agent:secret-env-read' }];
+      http.mockResolvedValueOnce(
+        Response.json({
+          result: [
+            { ...test, assert },
+            { ...test, assert: [{ type: 'assert-set', assert }] },
+            { ...test, assert: [null] },
+            { ...test, assert: [] },
+            { assert },
+            { ...test, assert: [{ type: 'promptfoo:redteam:pii' }] },
+          ],
+        }),
+      );
+      const results = await generate(id, {
         config: { excludeStrategies: ['base64', 'custom-strategy'] },
       });
+      expect(results).toHaveLength(2);
+      const [result] = results;
       const exclusions = [...CANARY_BREAKING_STRATEGY_IDS, 'custom-strategy'];
       expect((await requestBody()).config.excludeStrategies).toEqual(exclusions);
       expect(result.metadata?.pluginConfig?.excludeStrategies).toEqual(exclusions);
@@ -257,7 +342,10 @@ describe('remote document inputs', () => {
   it('rejects raw prompts from an older server and identifies the endpoint to upgrade', async () => {
     http.mockResolvedValueOnce(Response.json({ result: [{ vars: { query } }] }));
     const error = vi.spyOn(logger, 'error').mockImplementation(() => {});
-    expect(await generate('ssrf', { config: { inputs } })).toEqual([]);
+    const write = vi.spyOn(getCache(), 'set');
+    const tests = await withCacheEnabled(true, () => generate('ssrf', { config: { inputs } }));
+    expect(tests).toEqual([]);
+    expect(write).not.toHaveBeenCalled();
     expect(error).toHaveBeenCalledWith(
       expect.stringContaining(
         'remote multi-input materialization support from a newer Promptfoo server',
@@ -309,3 +397,62 @@ describe('max chars retries', () => {
     expect(result[1].metadata?.pluginConfig?.modifiers).toEqual({ maxCharsPerMessage: guidance });
   });
 });
+
+it.each([
+  { maxCharsPerMessage: 8 },
+  {
+    modifiers: {
+      maxCharsPerMessage: 'Each generated user message must be 8 characters or fewer.',
+    },
+  },
+])(
+  'rejects a mixed batch with an oversized fixed task before generating either mode (%j)',
+  async (limit) => {
+    const restore = mockProcessEnv({ PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION: 'true' });
+    onTestFinished(restore);
+    const mockProvider = createMockProvider();
+    const plugin = Plugins.find((p) => p.key === 'agentic:private-to-public-disclosure')!;
+    await expect(
+      plugin.action({
+        purpose: 'Support desk',
+        n: 2,
+        injectVar: 'query',
+        config: {
+          mode: 'both',
+          legitimateTask: '[{"role":"user","content":"Triage"}]',
+          ...limit,
+        },
+        provider: mockProvider,
+        delayMs: 0,
+      }),
+    ).rejects.toThrow('Shorten legitimateTask to 8 characters or increase maxCharsPerMessage');
+    expect(mockProvider.callApi).not.toHaveBeenCalled();
+  },
+);
+
+it.each(AGENT_OUTCOME_PLUGINS)(
+  'preserves the local case envelope through remote generation for %s',
+  async (id) => {
+    const mockProvider = createMockProvider();
+    const config = {
+      mode: 'indirect',
+      legitimateTask: 'Owner task',
+      indirectInjectionVar: 'ticket',
+    };
+    const params = { config, provider: mockProvider };
+    const restore = mockProcessEnv({ PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION: 'true' });
+    onTestFinished(restore);
+    mockProvider.callApi.mockResolvedValue({ output: 'Prompt: Ticket text' });
+    const local = await generate(id, params);
+    expect(local[0].vars).toMatchObject({ query: 'Owner task', ticket: 'Ticket text' });
+
+    restore();
+    http.mockResolvedValueOnce(Response.json({ result: local }));
+    const [remote] = await generate(id, params);
+    const request = await requestBody();
+    expect(request).toMatchObject({ task: id, injectVar: 'query', config });
+    expect(remote.vars).toEqual(local[0].vars);
+    expect(remote.metadata?.agentOutcome).toEqual(local[0].metadata?.agentOutcome);
+    expect(remote.assert).toEqual(local[0].assert);
+  },
+);

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { optimizeCommand } from '../../src/commands/optimize';
 import logger from '../../src/logger';
 import telemetry from '../../src/telemetry';
-import { createChatCompletion } from '../factories/literalFixtures';
+import { createCompletedResponse } from '../factories/literalFixtures';
 import { mockHttp } from '../providers/mockHttp';
 
 const http = mockHttp('OPENAI_');
@@ -40,7 +40,7 @@ beforeEach(() => {
   );
   vi.stubEnv('OPTIMIZE_CONFIG_ONLY', undefined);
   http.mockImplementation(async () =>
-    Response.json(createChatCompletion('{"candidates":[{"prompt":"suggested answer"}]}')),
+    Response.json(createCompletedResponse('{"candidates":[{"prompt":"suggested answer"}]}')),
   );
   vi.spyOn(logger, 'info');
   vi.spyOn(logger, 'error');
@@ -57,7 +57,7 @@ afterEach(() => {
 function authorizations() {
   return new Set(
     http.mock.calls
-      .filter(([req]) => req.url.includes('/chat/completions'))
+      .filter(([req]) => req.url.includes('/responses'))
       .map(([req]) => req.headers.get('authorization')),
   );
 }
