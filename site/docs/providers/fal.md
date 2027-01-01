@@ -10,6 +10,8 @@ keywords: [fal.ai, image generation, AI images, flux, imagen, ideogram, promptfo
 The `fal` provider calls the [fal.ai](https://fal.ai) inference API through the
 [fal-js](https://github.com/fal-ai/fal-js) client.
 
+In direct provider calls, set `context.bustCache` to `true` to skip cache reads and writes. Setting it to `false` overrides the legacy `context.debug` flag but leaves globally disabled caching off.
+
 ## Setup
 
 1. **Install the fal client**:

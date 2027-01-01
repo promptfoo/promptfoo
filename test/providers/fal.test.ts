@@ -161,6 +161,54 @@ it('reuses private results only for the same account, endpoint, model and effect
   expect(fetch).not.toHaveBeenCalled();
 });
 
+const context = { vars: {}, prompt: { label: 'paint', raw: 'paint' } };
+
+it.each([
+  { flags: undefined, bypass: false },
+  { flags: {}, bypass: false },
+  { flags: { bustCache: true }, bypass: true },
+  { flags: { debug: true }, bypass: true },
+  { flags: { debug: false }, bypass: false },
+  { flags: { bustCache: false, debug: true }, bypass: false },
+  { flags: { bustCache: true, debug: false }, bypass: true },
+])('honors $flags without replacing the cached image', async ({ flags, bypass }) => {
+  await withCacheEnabled(true, async () => {
+    job();
+    job({ image: { url: 'new' } });
+    const first = await provider.callApi('paint');
+    expect(await provider.callApi('paint', flags && { ...context, ...flags })).toEqual({
+      output: bypass ? '![paint](new)' : first.output,
+      cached: !bypass,
+    });
+    expect(await provider.callApi('paint')).toEqual({ ...first, cached: true });
+  });
+});
+
+it.each([{ bustCache: true }, { debug: true }])(
+  'does not seed the cache or hide an inference failure with %j',
+  async (flags) => {
+    await withCacheEnabled(true, async () => {
+      const bypass = () => provider.callApi('paint', { ...context, ...flags });
+      job();
+      job({ image: { url: 'new' } });
+      job({ images: [] });
+      expect((await bypass()).cached).toBe(false);
+      expect(await provider.callApi('paint')).toEqual({ output: '![paint](new)', cached: false });
+      await expect(bypass()).rejects.toThrow('image URL');
+      expect(await provider.callApi('paint')).toEqual({ output: '![paint](new)', cached: true });
+    });
+  },
+);
+
+it('does not enable caching for an explicit false override', async () => {
+  const call = () => provider.callApi('paint', { ...context, bustCache: false });
+  for (const enabled of [false, false, true]) {
+    job();
+    expect((await withCacheEnabled(enabled, call)).cached).toBe(false);
+  }
+  expect((await withCacheEnabled(true, call)).cached).toBe(true);
+});
+
 it('reads a previous client’s cache after reload with no SDK installed and explains how to submit a new job', async () => {
   job();
   await withCacheEnabled(true, () => provider.callApi('paint'));
