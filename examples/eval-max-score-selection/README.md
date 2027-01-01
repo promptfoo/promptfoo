@@ -39,6 +39,8 @@ The `max-score` assertion provides a deterministic way to select the best output
     threshold: 0.7 # Optional minimum score threshold
 ```
 
+To chart named metrics, set `metric` on the assertions that supply the scores. Named-metric aggregation skips `max-score`.
+
 ### Options
 
 - **method**: How to aggregate scores

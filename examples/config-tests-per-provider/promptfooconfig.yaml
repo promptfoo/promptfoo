@@ -5,9 +5,9 @@ prompts:
   - 'Answer concisely: {{question}}'
 
 providers:
-  - id: openai:gpt-4.1-mini
+  - id: openai:gpt-6-luna
     label: fast-model
-  - id: openai:gpt-4.1
+  - id: openai:gpt-6.1-terra
     label: smart-model
 
 tests:

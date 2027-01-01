@@ -10,7 +10,7 @@ import { ResultFailureReason } from '../src/types';
 import { sleepWithAbort } from '../src/util/time';
 import { createMockProvider } from './factories/provider';
 import { clearEvalTables } from './util/evalDb';
-import { createTempDir, mockProcessEnv, removeTempDir } from './util/utils';
+import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from './util/utils';
 
 import type { EvaluateResult } from '../src/types';
 
@@ -59,6 +59,40 @@ describe('programmatic JSONL output', () => {
   });
 
   afterEach(() => clearEvalTables());
+
+  it('makes completed rows readable while a later test is still running', async () => {
+    const outputPath = artifact();
+    const finishSecondTest = createDeferred<void>();
+    const provider = createMockProvider({
+      callApi: async (prompt) => {
+        if (prompt === 'second') {
+          await finishSecondTest.promise;
+        }
+        return { output: prompt };
+      },
+    });
+
+    const run = evaluate(
+      {
+        outputPath,
+        providers: [provider],
+        prompts: ['first', 'second'],
+        tests: [{ vars: {} }],
+      },
+      { maxConcurrency: 1 },
+    );
+    try {
+      await vi.waitFor(() => {
+        expect(read(outputPath)).toMatchObject([
+          { promptIdx: 0, success: true, response: { output: 'first' } },
+        ]);
+      });
+    } finally {
+      finishSecondTest.resolve();
+      await run;
+    }
+    expect(read(outputPath).map((row) => row.response?.output)).toEqual(['first', 'second']);
+  });
 
   it('includes synthetic timeout rows in the finalized artifact', async () => {
     const outputPath = artifact();

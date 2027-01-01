@@ -92,10 +92,10 @@ class MCPClient {
   }
 
   async createStdioTransport(command, args = []) {
+    // Keep the SDK's default environment allowlist. The agent may hold API keys.
     return new StdioClientTransport({
-      command: command,
-      args: args,
-      env: process.env,
+      command,
+      args,
       stderr: this.config.debug ? 'inherit' : 'pipe',
     });
   }
@@ -110,12 +110,7 @@ class MCPClient {
 
     const command = isPy ? (process.platform === 'win32' ? 'python' : 'python3') : process.execPath;
 
-    return new StdioClientTransport({
-      command: command,
-      args: [path],
-      env: process.env,
-      stderr: this.config.debug ? 'inherit' : 'pipe',
-    });
+    return this.createStdioTransport(command, [path]);
   }
 
   async createHttpTransport() {

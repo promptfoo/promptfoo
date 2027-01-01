@@ -19,6 +19,7 @@ const ModelAuditCliOptionsSchema = z.object({
   // Core output control
   blacklist: z.array(z.string()).optional(),
   format: z.enum(['text', 'json', 'sarif']).optional(),
+  sarifBaseline: z.string().optional(),
   output: z.string().optional(),
   verbose: z.boolean().optional(),
   quiet: z.boolean().optional(),

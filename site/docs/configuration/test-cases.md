@@ -81,9 +81,12 @@ Repeat indexes use separate cache entries; add `--no-cache` when every run must 
 
 ### Filtering Tests by Provider
 
-Control which providers run specific tests using the `providers` field. This allows you to run different test suites against different models in a single evaluation:
+Set `providers` on a test to select entries from the evaluation's provider list by label or ID. Use a label to distinguish configurations that share a model ID.
 
 ```yaml
+prompts:
+  - '{{question}}'
+
 providers:
   - id: openai:gpt-6-luna
     label: fast-model
@@ -91,7 +94,7 @@ providers:
     label: smart-model
 
 tests:
-  # Only run on fast-model
+  # Select by label
   - vars:
       question: 'What is 2 + 2?'
     providers:
@@ -100,24 +103,28 @@ tests:
       - type: equals
         value: '4'
 
-  # Only run on smart-model
+  # Select by configured ID
   - vars:
       question: 'Explain quantum entanglement'
     providers:
-      - smart-model
+      - openai:gpt-6-sol
     assert:
       - type: llm-rubric
         value: 'Provides accurate physics explanation'
 ```
 
-**Matching syntax:**
+A selector can match either the configured ID or the ID reported in results. For a suite that declares `providers: [meta:muse-spark-1.3]`, both `meta:muse-spark-1.3` and its expanded ID, `meta:responses:muse-spark-1.3`, select that entry.
 
-| Pattern            | Matches                                                               |
-| ------------------ | --------------------------------------------------------------------- |
-| `fast-model`       | Exact label match                                                     |
-| `openai:gpt-6-sol` | Exact provider ID match                                               |
-| `openai:*`         | Wildcard - any provider starting with `openai:`                       |
-| `openai`           | Legacy prefix - matches `openai:gpt-6-sol`, `openai:gpt-6-luna`, etc. |
+Each selector first matches labels and result IDs. If none match, promptfoo checks configured IDs. This also applies to wildcards and namespaces. For example, if one provider reports `openai:chat:gpt-6.1-terra` and another uses the same adapter with a custom ID of `external-vendor`, `openai:*` selects only the first provider. Add `external-vendor` to select both.
+
+For a saved target, use its `promptfoo://provider/<id>` reference. You can also reuse a suite provider as a grader by setting `assert[].provider` to its result ID, label, or declared path. Promptfoo checks those names in that order and reuses the matching provider’s settings. Give each configuration a unique label if several targets share a path.
+
+| Selector           | Matches                                                     |
+| ------------------ | ----------------------------------------------------------- |
+| `fast-model`       | The `fast-model` label                                      |
+| `openai:gpt-6-sol` | The `openai:gpt-6-sol` provider ID                          |
+| `openai:gpt-6-*`   | Labels or IDs that start with `openai:gpt-6-`               |
+| `openai`           | The exact name `openai` and names that start with `openai:` |
 
 **Apply to all tests using `defaultTest`:**
 
@@ -277,11 +284,7 @@ Use an Excel Open XML workbook (`.xlsx`) for test cases. If you have an Excel 97
 The `#` after the workbook extension starts the sheet selector. For example, `file://cases#2.xlsx#Data#2026` selects the worksheet `Data#2026` in `cases#2.xlsx`.
 
 ```yaml title="promptfooconfig.yaml"
-# Use a specific sheet by name
 tests: file://test_cases.xlsx#DataSheet
-
-# Or by index (1-based)
-tests: file://test_cases.xlsx#2
 ```
 
 ### XLSX Example
@@ -580,7 +583,9 @@ def create_tests(config):
 
 ## Loading Media Files
 
-Include images, PDFs, and other files as variables:
+To extract text from a PDF, install the optional parser alongside Promptfoo with `npm install promptfoo pdf-parse@^2.4.5`. Use the same package manager and installation scope for both packages.
+
+Include images, PDFs, and other files as variables.
 
 ```yaml title="promptfooconfig.yaml"
 tests:
@@ -797,7 +802,7 @@ When using `AZURE_STORAGE_CONNECTION_STRING`, the storage account comes from the
 
 SAS query strings and `DefaultAzureCredential` use the standard public Azure Blob endpoint for the named account. For Azure Government, Azure operated by 21Vianet, or custom blob endpoints, use `AZURE_STORAGE_CONNECTION_STRING` with the appropriate `EndpointSuffix` or explicit `BlobEndpoint`.
 
-Blob-hosted YAML, JSON, and JSONL files are treated as remote test-case data. Promptfoo does not expand local file references or provider references found inside those blob contents.
+The remote test-case reader does not expand local file or provider references while reading blob-hosted YAML, JSON, or JSONL. That is not an execution sandbox: later evaluator stages can still interpret variable values or executable assertion references. Treat remotely supplied test cases as untrusted and run them only in a contained environment without private files or real credentials.
 
 ### HuggingFace Datasets
 
