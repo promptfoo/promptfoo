@@ -232,8 +232,8 @@ export class NovaSonicProvider extends AwsBedrockGenericProvider implements ApiP
       const requestHandler = new NodeHttp2Handler({
         requestTimeout,
         sessionTimeout,
-        disableConcurrentStreams: false,
-        maxConcurrentStreams: 20,
+        // Each bidirectional event stream needs its own HTTP/2 session.
+        disableConcurrentStreams: true,
       });
 
       this.bedrockClient = new BedrockRuntimeClient({
