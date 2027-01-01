@@ -658,14 +658,14 @@ function resolveVarFileReferences(
   }
   const excluded = excludedVarNames(test);
   const result = { ...test.vars };
-  const seen = new WeakMap<object, unknown>([[test.vars, result]]);
+  const cache = fileReferenceCache(test.vars, result);
   for (const [key, value] of Object.entries(test.vars)) {
     const base = varBasePath(value, nestedBasePath, scalarBasePath);
     if (base !== undefined && !isRuntimeVar(key) && !excluded.has(key)) {
       result[key] = mapVarsFileReferences(
         value,
         (ref) => absoluteVarsFileReference(ref, base),
-        seen,
+        cache(undefined, base),
       ) as typeof value;
     }
   }
@@ -1213,7 +1213,7 @@ function collectConfigFileReferences(
   }
   // A YAML anchor can make a config self-referential, which would recurse forever.
   // Visiting each node once also keeps a widely shared anchor from being re-expanded.
-  const seen = cache(literalKeys);
+  const seen = cache(literalKeys, basePath);
   if (seen.has(value)) {
     return [];
   }

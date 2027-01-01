@@ -35,7 +35,12 @@ import {
   UnifiedConfigSchema,
 } from '../../types/index';
 import { isApiProvider } from '../../types/providers';
-import { localFilePath, maybeLoadFromExternalFile, pathExists } from '../../util/file';
+import {
+  localFilePath,
+  maybeLoadFromExternalFile,
+  pathExists,
+  restoreFileChoices,
+} from '../../util/file';
 import { isJavascriptFile } from '../../util/fileExtensions';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
@@ -1057,9 +1062,12 @@ async function resolveLoadedConfig(
   config.defaultTest = processedDefaultTest
     ? await readTestConfig(processedDefaultTest, basePath, true, runtimeEnv)
     : undefined;
-  const parsedDefaultTest = config.defaultTest
-    ? await readTest(clone(config.defaultTest), basePath, true, runtimeEnv)
-    : undefined;
+  let parsedDefaultTest: TestCase | undefined;
+  if (config.defaultTest) {
+    const copy = clone(config.defaultTest);
+    restoreFileChoices(copy, config.defaultTest.vars);
+    parsedDefaultTest = await readTest(copy, basePath, true, runtimeEnv);
+  }
 
   // Resolve provider configs: loads file:// references while preserving non-file providers.
   // This enables:

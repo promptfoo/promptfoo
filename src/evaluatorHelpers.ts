@@ -30,9 +30,10 @@ import {
 import {
   authoredChoices,
   fileReferenceCache,
+  isFileContainer,
   localFilePath,
   nestedFilePath,
-  recordChoices,
+  restoreFileChoices,
 } from './util/file';
 import { isAudioFile, isImageFile, isJavascriptFile, isVideoFile } from './util/fileExtensions';
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './util/gradingProvider';
@@ -171,24 +172,48 @@ function isSource(value: unknown): value is string {
   );
 }
 
-// Snapshot strings before a hook can mutate or serialize an aliased object.
-function* sources(value: unknown) {
-  const pending = [value];
-  const seen = new WeakSet<object>();
+// Yield configured source strings and a null marker for protected inputs.
+// Never enumerate a protected value, even if a hook later unwraps it.
+function* sources(value: unknown, respectMarkers = true) {
+  const pending: { item: unknown; keys?: string[] | true }[] = [{ item: value }];
+  const cache = fileReferenceCache();
   while (pending.length) {
-    const item = pending.pop();
+    const { item, keys } = pending.pop()!;
+    if (keys === true) {
+      yield null;
+      continue;
+    }
     if (isSource(item)) {
       yield item;
-    } else if (item && typeof item === 'object' && !seen.has(item)) {
-      seen.add(item);
-      const prototype = Object.getPrototypeOf(item);
-      if (Array.isArray(item) || prototype === null || prototype === Object.prototype) {
-        for (const child of Object.values(item)) {
-          pending.push(child);
+    } else if (isFileContainer(item)) {
+      const seen = cache(keys);
+      if (seen.has(item)) {
+        continue;
+      }
+      seen.set(item, item);
+      for (const [key, child] of Object.entries(item)) {
+        if (keys?.includes(key)) {
+          yield null;
+        } else {
+          pending.push({
+            item: child,
+            keys: respectMarkers ? getConfigLiteralKeys(item, key) : undefined,
+          });
         }
       }
     }
   }
+}
+
+export function hasNestedLiteralInputs(row: Row): boolean {
+  for (const value of Object.values(row.vars ?? {})) {
+    for (const source of sources(value)) {
+      if (source === null) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function setLoadedKeys(row: Row, names: string[]) {
@@ -240,7 +265,7 @@ export function mergeVariableSources(row: Row, ...layers: (Row | undefined)[]) {
 
 export function snapshotHookInputs(input: Row) {
   const data = new Set(dataKeys(input));
-  const allowed = new Map<string, Set<string>>();
+  const allowed = new Map<string, Set<string | null>>();
   for (const [name, value] of Object.entries(input.vars ?? {})) {
     if (!data.has(name)) {
       allowed.set(name, new Set(sources(value)));
@@ -252,21 +277,9 @@ export function snapshotHookInputs(input: Row) {
     if (local) {
       row[localKeys] = local;
     }
+    restoreFileChoices(row, original);
     const loaded = new Set(loadedKeys(row));
     for (const [name, value] of Object.entries(row.vars ?? {})) {
-      // A hook can serialize this row or share a different row's list.
-      // Restore only this input's authored positions on a private copy.
-      const before = original[name];
-      if (Array.isArray(value) && value !== before) {
-        const entries = Array.isArray(before) && authoredChoices(name, before);
-        if (entries || authoredChoices(name, value)) {
-          const copy = value.slice();
-          row.vars = { ...row.vars, [name]: copy };
-          if (entries) {
-            recordChoices(name, entries, copy);
-          }
-        }
-      }
       for (const ref of sources(value)) {
         if (!allowed.get(name)?.has(ref)) {
           loaded.add(name);
@@ -722,18 +735,7 @@ export async function renderPrompt(
           );
         }
       } else {
-        const text = await loadTextFile(filePath);
-        vars[varName] = text;
-        // Strategies receive the loaded template instead of its original URI.
-        // Never authorize a second file read or a package returned by that file.
-        if (
-          row?.allowed.get(varName) === value &&
-          /\{[{%#]/.test(text) &&
-          !text.startsWith('file://') &&
-          !isPackagePath(text)
-        ) {
-          row.allowed.set(varName, text);
-        }
+        vars[varName] = await loadTextFile(filePath);
       }
     } else if (isPackagePath(value)) {
       const basePath = cliState.basePath || '';
@@ -757,6 +759,20 @@ export async function renderPrompt(
         );
       }
       vars[varName] = javascriptOutput.output;
+    } else {
+      continue;
+    }
+    // All configured loaders can return a template. Preserve that exact text
+    // on strategy renders, without authorizing another file or package load.
+    const text = vars[varName];
+    if (
+      row?.allowed.get(varName) === value &&
+      typeof text === 'string' &&
+      /\{[{%#]/.test(text) &&
+      !text.startsWith('file://') &&
+      !isPackagePath(text)
+    ) {
+      row.allowed.set(varName, text);
     }
   }
 
@@ -775,7 +791,8 @@ export async function renderPrompt(
         if (result.config) {
           if (
             (options?.literalFunctionResult && Object.keys(result.config).length) ||
-            (rowSources.getStore()?.protectedKeys.size && !sources(result.config).next().done)
+            (rowSources.getStore()?.protectedKeys.size &&
+              !sources(result.config, false).next().done)
           ) {
             throw new Error(
               'Move dynamic prompt config to static config when using generated literal variables.',
