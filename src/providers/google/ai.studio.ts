@@ -516,18 +516,18 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         cached,
       );
       try {
-        response.output = await this.executeFunctionToolCallbacks(
-          output,
+        return await this.executeFunctionToolCallbacks(
+          response,
           {
             ...config,
             basePath: basePathFor('functionToolCallbacks'),
           },
           toolsDisabled,
+          context?.binaryRubric,
         );
       } catch (error) {
         return { ...response, output: undefined, error: String(error) };
       }
-      return response;
     } catch (err) {
       return {
         error: `API response error: ${String(err)}: ${JSON.stringify(data)}`,

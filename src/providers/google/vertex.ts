@@ -1344,18 +1344,18 @@ export class VertexChatProvider extends GoogleGenericProvider {
     }
     signal?.throwIfAborted();
     try {
-      response.output = await this.executeFunctionToolCallbacks(
-        response.output,
+      return await this.executeFunctionToolCallbacks(
+        response,
         {
           ...config,
           basePath: basePathFor('functionToolCallbacks'),
         },
         toolsDisabled,
+        context?.binaryRubric,
       );
     } catch (error) {
       return { ...response, output: undefined, error: String(error) };
     }
-    return response;
   }
 
   async callPalm2Api(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {

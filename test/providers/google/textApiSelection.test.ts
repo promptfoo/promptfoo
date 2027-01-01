@@ -410,6 +410,113 @@ describe('Gemini text API selection', () => {
         await check(await load(id, { streaming: true }));
       });
 
+      it.each([false, true])(
+        'grades only the answer after code execution with streaming %s',
+        async (streaming) => {
+          enableCache();
+          const trace = [
+            { text: 'Checking...' },
+            { executableCode: { language: 'PYTHON', code: 'print(1)' } },
+            { codeExecutionResult: { outcome: 'OUTCOME_OK', output: '1' } },
+          ];
+          const answer = [{ text: verdict.slice(0, 10) }, { text: verdict.slice(10) }];
+          respond(
+            streaming
+              ? [
+                  { candidates: [{ content: { parts: trace } }] },
+                  {
+                    candidates: [{ finishReason: 'STOP', content: { parts: answer } }],
+                    usageMetadata: data.usageMetadata,
+                  },
+                ]
+              : {
+                  ...data,
+                  candidates: [{ finishReason: 'STOP', content: { parts: [...trace, ...answer] } }],
+                },
+          );
+          const provider = await load(id, { streaming, tools: [{ codeExecution: {} }] });
+          expect((await provider.callApi('hello')).output).toEqual([
+            ...trace,
+            ...(streaming ? [{ text: verdict }] : answer),
+          ]);
+          const grading = { ...context({}), binaryRubric: true };
+          const result = await provider.callApi('hello', grading);
+          expect(result.output).toBe(verdict);
+          expect(result.metadata?.codeExecution).toEqual(trace);
+          const replay = await provider.callApi('hello', grading);
+          expect(replay.output).toBe(verdict);
+          if (id.startsWith('vertex:')) {
+            expect(replay.cached).toBe(true);
+          }
+          const { runAssertion } = await import('../../../src/assertions/index');
+          for (const type of ['llm-rubric', 'not-llm-rubric'] as const) {
+            const result = await runAssertion({
+              assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+              test: { options: { provider } },
+              providerResponse: { output: 'robin' },
+            });
+            expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason: 'partial' });
+          }
+        },
+      );
+
+      it('rejects a verdict before a trailing execution result', async () => {
+        respond({
+          ...data,
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  { text: verdict },
+                  { codeExecutionResult: { outcome: 'OUTCOME_OK', output: verdict } },
+                ],
+              },
+            },
+          ],
+        });
+        await check(await load(id));
+      });
+
+      it('keeps mixed media out of a post-execution verdict', async () => {
+        respond({
+          ...data,
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  { inlineData: { mimeType: 'image/png', data: 'AQ==' } },
+                  { codeExecutionResult: { outcome: 'OUTCOME_OK', output: '1' } },
+                  { text: verdict },
+                ],
+              },
+            },
+          ],
+        });
+        await check(await load(id));
+      });
+
+      it.each([false, true])(
+        'rejects JSON callback results with array envelope %s',
+        async (array) => {
+          enableCache();
+          const lookup = vi.fn().mockResolvedValue(verdict);
+          const call = { functionCall: { name: 'lookup', args: {} } };
+          const text = JSON.stringify(array ? [call] : call);
+          respond({
+            ...data,
+            candidates: [{ finishReason: 'STOP', content: { parts: [{ text }] } }],
+          });
+          const provider = await load(id, { functionToolCallbacks: { lookup } });
+          const ordinary = await provider.callApi('hello');
+          expect(ordinary.output).toBe(verdict);
+          expect(ordinary.finishReason).toBeUndefined();
+          await check(provider);
+          expect(lookup).toHaveBeenCalled();
+        },
+      );
+
       it('rejects a callback result even with STOP', async () => {
         const lookup = vi.fn().mockResolvedValue(verdict);
         respond({

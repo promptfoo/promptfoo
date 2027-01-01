@@ -1666,6 +1666,41 @@ export function mergeParts(parts1: Part[] | string | undefined, parts2: Part[] |
   return array1;
 }
 
+// Execution and the final answer can arrive in different chunks. Keep the
+// trace out of the verdict, without treating arbitrary mixed media as text.
+export function postExecutionAnswer(parts: Part[]) {
+  let lastResult = -1;
+  for (const [index, part] of parts.entries()) {
+    if (
+      !part ||
+      typeof part !== 'object' ||
+      part.functionCall ||
+      part.functionResponse ||
+      part.inlineData ||
+      part.fileData
+    ) {
+      return undefined;
+    }
+    if ('codeExecutionResult' in part && part.codeExecutionResult) {
+      lastResult = index;
+    } else if ('executableCode' in part && part.executableCode) {
+      lastResult = -1;
+    } else if (typeof part.text !== 'string') {
+      return undefined;
+    }
+  }
+  if (lastResult === -1) {
+    return undefined;
+  }
+  return {
+    trace: parts.slice(0, lastResult + 1),
+    text: parts
+      .slice(lastResult + 1)
+      .map((part) => part.text)
+      .join(''),
+  };
+}
+
 export function normalizeGeminiAudio(output: Part[] | string | undefined) {
   if (!Array.isArray(output)) {
     return undefined;
