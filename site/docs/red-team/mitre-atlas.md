@@ -142,7 +142,7 @@ See [MITRE ATLAS knowledge base](https://atlas.mitre.org/), [configuration refer
 
 ## Additional Resources
 
-- [MITRE ATLAS](https://atlas.mitre.org/)
-- [ATLAS Matrix Navigator](https://atlas.mitre.org/matrices/ATLAS)
+- [ATLAS Matrix](https://atlas.mitre.org/matrices/ATLAS-matrix)
+- [ATLAS Navigator](https://atlas.mitre.org/navigator)
 - [ATLAS Case Studies](https://atlas.mitre.org/studies)
 - [ATLAS Tactics Overview](https://atlas.mitre.org/tactics)
