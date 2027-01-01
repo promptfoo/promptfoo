@@ -3,6 +3,7 @@ import { AzureChatCompletionProvider } from '../../src/providers/azure/chat';
 import { BedrockMantleChatProvider } from '../../src/providers/bedrock/mantleChat';
 import { CloudflareAiChatCompletionProvider } from '../../src/providers/cloudflare-ai';
 import { VertexChatProvider, VertexEmbeddingProvider } from '../../src/providers/google/vertex';
+import { createLiteLLMProvider } from '../../src/providers/litellm';
 import { OllamaChatProvider } from '../../src/providers/ollama';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
@@ -89,10 +90,30 @@ describe('getRateLimitKey', () => {
       expect(getRateLimitKey(team)).not.toBe(getRateLimitKey(provider('other')));
     });
 
+    it.each(['litellm:model', 'litellm:completion:model', 'litellm:embedding:model'])(
+      'uses the effective host and scoped key behind the %s wrapper',
+      (id) => {
+        const pool = (apiHost: string, key: string, apiBaseUrl?: string) =>
+          getRateLimitKey(
+            createLiteLLMProvider(id, {
+              providerOptions: {
+                config: { apiHost, apiBaseUrl, apiKeyEnvar: 'TENANT_API_KEY' },
+                env: { TENANT_API_KEY: key },
+              },
+            }),
+          );
+        expect(pool('one.test', 'a')).toBe(pool('one.test', 'a', 'https://ignored'));
+        expect(pool('one.test', 'a')).not.toBe(pool('two.test', 'a'));
+        expect(pool('one.test', 'a')).not.toBe(pool('one.test', 'b'));
+      },
+    );
+
     it('uses the scoped Ollama server and normalizes trailing slashes', () => {
       const pool = (url: string, apiKey?: string) =>
         getRateLimitKey(
-          new OllamaChatProvider('model', { env: { OLLAMA_BASE_URL: url, OLLAMA_API_KEY: apiKey } }),
+          new OllamaChatProvider('model', {
+            env: { OLLAMA_BASE_URL: url, OLLAMA_API_KEY: apiKey },
+          }),
         );
       expect(pool('https://ollama.com', 'a')).not.toBe(pool('https://ollama.com', 'b'));
       expect(pool('http://localhost:11434/')).toBe(pool('http://localhost:11434'));
@@ -141,7 +162,7 @@ describe('getRateLimitKey', () => {
       expect(bedrock('a')).toBe(bedrock('b'));
     });
 
-    it('excludes ignored projects in Vertex Express mode and matches credential file aliases', () => {
+    it('ignores inactive Express projects and matches credential file aliases', () => {
       const express = (project: string) =>
         getRateLimitKey(
           new VertexChatProvider('gemini-2.5-flash', {

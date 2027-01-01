@@ -45,6 +45,10 @@ abstract class LiteLLMProviderWrapper implements ApiProvider {
     return this.provider.config;
   }
 
+  getRateLimitPoolId() {
+    return this.provider.getRateLimitPoolId();
+  }
+
   id(): string {
     const typePrefix = this.providerType === 'chat' ? '' : `:${this.providerType}`;
     return `litellm${typePrefix}:${this.modelName}`;
