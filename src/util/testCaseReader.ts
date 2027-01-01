@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as fs from 'fs';
 import * as fsPromises from 'fs/promises';
 import * as path from 'path';
@@ -26,6 +27,7 @@ import telemetry from '../telemetry';
 import { isApiProvider } from '../types/providers';
 import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } from './azureBlob';
 import {
+  authoredChoices,
   containsFileReference,
   fileReferenceCache,
   isFileContainer,
@@ -550,12 +552,67 @@ function isDecodedCell(source: unknown, value: unknown): boolean {
   return containsFileReference(source);
 }
 
+// Keep a template tied to its variable, position and value across JSON round
+// trips. Loading a saved config must never authorize file or package references.
+function templateChoiceId(name: string, index: number, item: unknown) {
+  if (typeof item === 'string' && /\{[{%#]/.test(item) && !/^(?:file:\/\/|package:)/.test(item)) {
+    return createHash('sha256')
+      .update(JSON.stringify([name, index, item]))
+      .digest('base64url');
+  }
+}
+
 function markLoadedVars(test: TestCase, keys: string[]) {
-  if (keys.length) {
-    test.metadata = {
-      ...test.metadata,
-      __promptfoo: { ...test.metadata?.__promptfoo, varsFileKeys: keys },
-    };
+  if (!keys.length) {
+    return;
+  }
+  const templates: string[] = [];
+  for (const key of keys) {
+    const list = test.vars?.[key];
+    if (Array.isArray(list)) {
+      authoredChoices(key, list)?.forEach((item, index) => {
+        const id = templateChoiceId(key, index, item);
+        if (id) {
+          templates.push(id);
+        }
+      });
+    }
+  }
+  test.metadata = {
+    ...test.metadata,
+    __promptfoo: {
+      ...test.metadata?.__promptfoo,
+      varsFileKeys: keys,
+      ...(templates.length && { varsFileTemplates: templates }),
+    },
+  };
+}
+
+// Consume saved markers only when reading local configuration, before hooks.
+function restoreTemplateChoices(test: TestCase) {
+  const { varsFileTemplates, ...rest } = test.metadata?.__promptfoo ?? {};
+  if (!test.vars || !Array.isArray(varsFileTemplates)) {
+    return;
+  }
+  test.metadata = { ...test.metadata, __promptfoo: rest };
+  const saved = new Set(varsFileTemplates);
+  for (const name of getLiteralVarNames(test, 'vars', 'varsFileKeys') ?? []) {
+    const list = test.vars[name];
+    if (
+      !Array.isArray(list) ||
+      authoredChoices(name, list) ||
+      isRuntimeVar(name) ||
+      getLiteralVarNames(test)?.includes(name)
+    ) {
+      continue;
+    }
+    const choices = list.map((item, index) => {
+      const id = templateChoiceId(name, index, item);
+      return id && saved.has(id) ? item : undefined;
+    });
+    const copy = list.slice();
+    test.vars[name] = copy;
+    recordChoices(name, choices, copy);
   }
 }
 
@@ -706,6 +763,10 @@ async function readTestWithEnv(
     typeof test === 'string' ? effectiveBasePath : nestedBasePath,
     loadProviders ? undefined : basePath,
   );
+
+  if (loadProviders) {
+    restoreTemplateChoices(testCase);
+  }
 
   const providerId =
     typeof testCase.provider === 'string' ? testCase.provider : testCase.provider?.id;

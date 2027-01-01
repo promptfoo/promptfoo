@@ -182,7 +182,10 @@ export function* mediaVariableStrings(vars: Record<string, unknown>): Generator<
   // A back-reference to the vars root must not expose skipped conversation history.
   const seen = new WeakSet<object>([vars]);
   const pending = Object.keys(vars)
-    .filter((key) => !isRuntimeVar(key))
+    // A scalar register may itself be the media rendered in the prompt.
+    .filter(
+      (key) => !isRuntimeVar(key) || (key !== '_conversation' && typeof vars[key] === 'string'),
+    )
     .map((key) => vars[key]);
   while (pending.length) {
     const value = pending.pop();

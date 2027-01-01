@@ -254,6 +254,32 @@ describe('Gemini media requests', () => {
 
   const row = { delay: 0, promptIdx: 0, repeatIndex: 0, isRedteam: false };
   describe.each(routes)('%s registers', (route) => {
+    it('sends an explicitly rendered underscore-prefixed image register as inline data', async () => {
+      const provider = await load(route);
+      const jpeg = '/9j/4AAQSkZJRgABAQEAYABg';
+      const registers = {};
+      reply(chunk(jpeg));
+      await runEval({
+        ...row,
+        provider,
+        registers,
+        prompt: prompt('Generate an image'),
+        test: { options: { storeOutputAs: '_image' } },
+        testIdx: 0,
+      });
+      expect(registers).toEqual({ _image: jpeg });
+      reply(chunk('ok'));
+      await runEval({
+        ...row,
+        provider,
+        registers,
+        prompt: prompt('{{_image}}'),
+        test: {},
+        testIdx: 1,
+      });
+      expect(await parts(route)).toEqual([inline('image/jpeg', jpeg)]);
+    });
+
     it.each([
       ['stored.m4a', 'mp42', 'audio/mp4'],
       ['configured.m4a', 'mp42', 'audio/mp4'],

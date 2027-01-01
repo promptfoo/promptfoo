@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { isDeepStrictEqual } from 'node:util';
 import fs from 'fs/promises';
 import * as path from 'path';
 
@@ -265,12 +266,9 @@ export function mergeVariableSources(row: Row, ...layers: (Row | undefined)[]) {
 
 export function snapshotHookInputs(input: Row) {
   const data = new Set(dataKeys(input));
-  const allowed = new Map<string, Set<string | null>>();
-  for (const [name, value] of Object.entries(input.vars ?? {})) {
-    if (!data.has(name)) {
-      allowed.set(name, new Set(sources(value)));
-    }
-  }
+  // A transform can decode arbitrary hook data (for example, a JSON string)
+  // into a file reference. Compare the full input before any such transform.
+  const snapshot = structuredClone(input.vars ?? {});
   const original = { ...input.vars };
   const local = input[localKeys];
   return (row: Row) => {
@@ -278,13 +276,16 @@ export function snapshotHookInputs(input: Row) {
       row[localKeys] = local;
     }
     restoreFileChoices(row, original);
+    const literal = new Set(literalKeys(row));
     const loaded = new Set(loadedKeys(row));
-    for (const [name, value] of Object.entries(row.vars ?? {})) {
-      for (const ref of sources(value)) {
-        if (!allowed.get(name)?.has(ref)) {
-          loaded.add(name);
-          break;
-        }
+    // Compare the same representation on both sides. Cloning normalizes null prototypes.
+    for (const [name, value] of Object.entries(structuredClone(row.vars ?? {}))) {
+      if (
+        (data.has(name) && !literal.has(name)) ||
+        !Object.prototype.hasOwnProperty.call(snapshot, name) ||
+        !isDeepStrictEqual(snapshot[name], value)
+      ) {
+        loaded.add(name);
       }
     }
     if (loaded.size) {
@@ -492,6 +493,41 @@ export function promptFunctionUsesConversation(prompt: Pick<Prompt, 'raw' | 'fun
     (CONVERSATION_IDENTIFIER.test(prompt.raw) ||
       CONVERSATION_IDENTIFIER.test(String(prompt.function)))
   );
+}
+
+// A prompt function can return a message array containing a red-team placeholder.
+// Interpolate only the expected input, once, without running templates from the payload.
+function renderProtectedPrompt(prompt: string, keys: string[], vars: Vars): string {
+  if (keys.length !== 1 || !prompt.includes('{{') || getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')) {
+    return prompt;
+  }
+  const [name] = keys;
+  const payload = vars[name];
+  if (prompt === payload) {
+    return prompt;
+  }
+  let changed = false;
+  function fill(value: string): string {
+    if (changed || value === payload) {
+      return value;
+    }
+    return value.replace(/^([^{}\\]*)\{\{\s*(\w+)\s*\}\}([^{}\\]*)$/, (token, start, key, end) => {
+      if (key !== name) {
+        return token;
+      }
+      changed = true;
+      return start + String(payload ?? '') + end;
+    });
+  }
+
+  try {
+    const parsed = JSON.parse(prompt, (_name, value) =>
+      typeof value === 'string' ? fill(value) : value,
+    );
+    return changed ? JSON.stringify(parsed, null, 2) : prompt;
+  } catch {
+    return fill(prompt);
+  }
 }
 
 async function resolveNestedFiles(
@@ -845,12 +881,7 @@ export async function renderPrompt(
     return basePrompt;
   }
   if (promptData.length) {
-    // Dynamic red-team prompts can leave one literal {{query}} for the engine.
-    // Never evaluate other expressions or values from a different input.
-    const key = /^[^{}\\]*\{\{\s*(\w+)\s*\}\}[^{}\\]*$/.exec(basePrompt)?.[1];
-    if (!key || promptData.length !== 1 || promptData[0] !== key) {
-      return basePrompt;
-    }
+    return renderProtectedPrompt(basePrompt, promptData, vars);
   }
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {

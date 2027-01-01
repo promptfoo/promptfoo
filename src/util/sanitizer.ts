@@ -940,6 +940,9 @@ export function sanitizeConfigForOutput(
     }
     if (stripVars && 'vars' in test) {
       delete test.vars;
+      if ('metadata' in test && test.metadata?.__promptfoo?.varsFileTemplates) {
+        delete test.metadata.__promptfoo.varsFileTemplates;
+      }
     }
     if (stripMetadata && 'metadata' in test) {
       const metadata = projectOperationalMetadata(test.metadata, test.vars, true);
