@@ -24,7 +24,7 @@ interface OTLPAttribute {
     stringValue?: string;
     bytesValue?: string;
     intValue?: string;
-    doubleValue?: number;
+    doubleValue?: number | 'NaN' | 'Infinity' | '-Infinity';
     boolValue?: boolean;
     arrayValue?: { values: any[] };
     kvlistValue?: { values: OTLPAttribute[] };
