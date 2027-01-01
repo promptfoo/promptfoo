@@ -41,7 +41,7 @@ providers:
     config:
       apiBaseUrl: https://api.getapi.pro
       apiKeyEnvar: GETAPI_API_KEY
-      max_tokens: 1024
+      showThinking: false
 
 tests:
   - assert:
