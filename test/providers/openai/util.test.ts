@@ -4,6 +4,7 @@ import { calculateOpenAIUsageCost } from '../../../src/providers/openai/billing'
 import {
   assertOpenAiApiModel,
   calculateOpenAICost,
+  calculateSafeOpenAICost,
   failApiCall,
   isCustomOpenAiEndpoint,
   OPENAI_CHAT_MODELS,
@@ -308,6 +309,12 @@ it.each([
     new Headers(),
   );
   expect(isProviderResponseRateLimited(failApiCall(error), undefined)).toBe(retryable);
+});
+
+it('returns no cost for a usage count that is not a number', () => {
+  // The endpoint controls this value, and comparing it with a long-context threshold throws.
+  const usage = { prompt_tokens: { valueOf: 1, toString: 1 }, completion_tokens: 5 };
+  expect(calculateSafeOpenAICost('gpt-6.2-astra', {}, { usage })).toBeUndefined();
 });
 
 it('keeps chat-latest at its catalog rates for normal and long prompts', () => {
