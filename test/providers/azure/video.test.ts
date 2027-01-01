@@ -1,3 +1,4 @@
+import { MockAgent } from 'undici';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AzureVideoProvider,
@@ -8,6 +9,7 @@ import { generateVideoCacheKey } from '../../../src/providers/video';
 import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
 import { getMediaStorage, resetMediaStorage } from '../../../src/storage';
 import * as configDirectory from '../../../src/util/config/manage';
+import * as transport from '../../../src/util/fetch/index';
 import { createDeferred, createTempDir, removeTempDir } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 
@@ -152,6 +154,174 @@ describe('Azure video generation', () => {
     for (const [req] of http.mock.calls) {
       expect(new URL(req.url).searchParams.get('api-version')).toBe('custom');
     }
+  });
+
+  it('keeps prompt-level API version and headers through polling and download', async () => {
+    const p = provider({ apiVersion: 'default', headers: { 'X-Route': 'default' } });
+    create();
+    complete();
+    download('video bytes');
+
+    const result = await p.callApi('Clouds', {
+      prompt: {
+        raw: 'Clouds',
+        label: 'Clouds',
+        config: { apiVersion: 'override', headers: { 'X-Route': 'studio', 'Api-Key': 'override' } },
+      },
+      vars: {},
+    });
+
+    expect(result.video?.id).toBe('render-42');
+    expect(http).toHaveBeenCalledTimes(3);
+    for (const [request] of http.mock.calls) {
+      expect(new URL(request.url).searchParams.get('api-version')).toBe('override');
+      expect(request.headers.get('X-Route')).toBe('studio');
+      expect(request.headers.get('api-key')).toBe('override');
+    }
+  });
+
+  it.each([
+    ['managed', {}, ['Bearer 1', 'Bearer 2', 'Bearer 3']],
+    [
+      'overridden',
+      { authorization: 'Bearer explicit' },
+      ['Bearer explicit', 'Bearer explicit', 'Bearer explicit'],
+    ],
+  ] as const)(
+    'uses current %s Entra credentials through download',
+    async (_, headers, expected) => {
+      vi.useFakeTimers();
+      const minute = 60_000;
+      let issued = 0;
+      const getToken = vi.fn(async () => ({
+        token: String(++issued),
+        expiresOnTimestamp: Date.now() + 6 * minute,
+      }));
+      vi.spyOn(AzureVideoProvider.prototype, 'getAzureTokenCredential').mockResolvedValue({
+        getToken,
+      });
+      http.mockImplementationOnce(async () => {
+        vi.setSystemTime(Date.now() + minute);
+        return Response.json({ id: 'job-123', status: 'queued' });
+      });
+      http.mockImplementationOnce(async () => {
+        vi.setSystemTime(Date.now() + 6 * minute);
+        return Response.json({ status: 'succeeded', generations: [{ id: 'render-42' }] });
+      });
+      download('clip');
+
+      const result = await provider({ apiKey: undefined, headers }).callApi('Clouds');
+      expect(result.video?.id).toBe('render-42');
+      expect(http.mock.calls.map(([req]) => req.headers.get('authorization'))).toEqual(expected);
+      expect(getToken).toHaveBeenCalledTimes('authorization' in headers ? 1 : 3);
+    },
+  );
+
+  it('keeps gateway credentials on the Azure origin when a download redirects', async () => {
+    vi.mocked(globalThis.fetch).mockRestore();
+    const agent = new MockAgent();
+    agent.disableNetConnect();
+    try {
+      const fetch = transport.fetchWithProxy;
+      vi.spyOn(transport, 'fetchWithProxy').mockImplementation((url, options) => {
+        const request = { ...options, dispatcher: agent };
+        return fetch(url, request);
+      });
+      const gateway = agent.get('https://video.example');
+      gateway.intercept({ path: /jobs\?/, method: 'POST' }).reply(200, { id: 'job' });
+      gateway.intercept({ path: /jobs\/job/ }).reply(200, {
+        status: 'succeeded',
+        generations: [{ id: 'render' }],
+      });
+      gateway.intercept({ path: /content\/video/ }).reply(307, '', {
+        headers: { location: '/next' },
+      });
+      gateway.intercept({ path: '/next', headers: { 'x-route': 'private' } }).reply(307, '', {
+        headers: { location: 'https://external.example/clip' },
+      });
+      const result = await provider({ headers: { 'x-route': 'private' } }).callApi('Clouds');
+      expect(result.error).toContain('redirect to a different origin');
+      agent.assertNoPendingInterceptors();
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it.each<[string, AzureVideoOptions, AzureVideoOptions]>([
+    ['the endpoint', { apiHost: 'other.example' }, {}],
+    ['the gateway account', { apiKey: 'other-account' }, {}],
+    ['the API version', {}, { apiVersion: '2025-04-01-preview' }],
+    ['the prompt route', {}, { headers: { 'X-Route': 'other' } }],
+    ['the prompt credentials', {}, { headers: { 'api-key': 'other-account' } }],
+    ['the variant count', {}, { n_variants: 2 }],
+  ])('isolates cached clips when changing %s', async (_, config, override) => {
+    for (const content of ['original', 'other']) {
+      create();
+      complete();
+      download(content);
+    }
+    const original = await provider().callApi('Clouds');
+    const other = await provider(config).callApi('Clouds', {
+      prompt: { raw: 'Clouds', label: 'Clouds', config: override },
+      vars: {},
+    });
+    expect(other.cached).toBe(false);
+    expect(other.output).not.toBe(original.output);
+    expect(await provider().callApi('Clouds')).toMatchObject({
+      cached: true,
+      output: original.output,
+    });
+    expect(http).toHaveBeenCalledTimes(6);
+  });
+
+  it('reuses equivalent effective headers across prompt and provider settings', async () => {
+    create();
+    complete();
+    download('clip');
+    const original = await provider({ headers: { 'X-Route': 'A', 'X-Org': 'B' } }).callApi(
+      'Clouds',
+    );
+    const replay = await provider().callApi('Clouds', {
+      prompt: {
+        raw: 'Clouds',
+        label: 'Clouds',
+        config: { headers: { 'x-org': 'B', 'x-route': 'A' }, apiVersion: 'preview' },
+      },
+      vars: {},
+    });
+    expect(replay).toMatchObject({ cached: true, output: original.output });
+    expect(http).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['studio.openai.azure.com', true],
+    ['studio.openai.azure.com.gateway.example', false],
+    ['studio.openai.azure.com/proxy', false],
+  ] as const)('scopes resource key rotation for %s', async (apiHost, reusable) => {
+    for (const content of ['original', 'other']) {
+      create();
+      complete();
+      download(content);
+    }
+    const original = await provider({ apiHost }).callApi('Clouds');
+    const rotated = await provider({ apiHost, apiKey: 'rotated' }).callApi('Clouds');
+    expect(rotated.cached).toBe(reusable);
+    expect(rotated.output === original.output).toBe(reusable);
+    expect(http).toHaveBeenCalledTimes(reusable ? 3 : 6);
+  });
+
+  it('regenerates when the contents of an inpaint filename may have changed', async () => {
+    const video = provider({ inpaint_items: inpaint });
+    for (const content of ['original', 'replacement']) {
+      create();
+      complete();
+      download(content);
+      const result = await video.callApi('Clouds');
+      expect(result.cached).toBe(false);
+      const stored = await getMediaStorage().retrieveWithMetadata!(result.video!.storageRef!.key!);
+      expect(stored.data.toString()).toBe(content);
+    }
+    expect(http).toHaveBeenCalledTimes(6);
   });
 
   it('supports the Azure sizes and durations', () => {
