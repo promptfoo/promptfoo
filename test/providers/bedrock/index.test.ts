@@ -495,6 +495,24 @@ describe('Bedrock InvokeModel', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('ignores cached Claude schema failures and reports spent tokens without caching partial output', async () => {
+    const failed = {
+      content: [{ type: 'text', text: 'partial' }],
+      stop_reason: 'schema_enforcement_failed',
+      usage: { input_tokens: 10, output_tokens: 5 },
+    };
+    vi.spyOn(useCache(), 'get').mockResolvedValueOnce(JSON.stringify(failed));
+    send.mockResolvedValueOnce(reply(failed));
+    const client = provider({}, 'global.anthropic.claude-sonnet-5-6');
+    const result = await client.callApi('Hi');
+    expect(result.error).toContain('schema_enforcement_failed');
+    expect(result.output).toBeUndefined();
+    expect(result.tokenUsage?.total).toBe(15);
+    expect(result.cost).toBeCloseTo(0.00007, 8);
+    expect((await client.callApi('Hi')).output).toBe('Hello');
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it('reports Claude classifier refusals from fresh and cached InvokeModel responses', async () => {
     useCache();
     send.mockResolvedValueOnce(
@@ -1014,6 +1032,15 @@ describe('Bedrock InvokeModel', () => {
       }
     });
 
+    it('preserves Command R chat history when a message omits its role', async () => {
+      const turns = [{ role: 'user', content: 'First' }, { content: 'Next' }];
+      await invoke('cohere.command-r-v1:0', { text: 'Hi' }, {}, JSON.stringify(turns));
+      expect(body()).toMatchObject({
+        message: 'Next',
+        chat_history: [{ role: 'USER', message: 'First' }],
+      });
+    });
+
     it('preserves structured system turns for Mistral chat models', async () => {
       const turns = [{ role: 'system', content: 'Rules' }, ...messages];
       await invoke('mistral.devstral-2-123b', {}, {}, JSON.stringify(turns));
@@ -1391,6 +1418,8 @@ describe('Bedrock InvokeModel', () => {
     ['global.anthropic.claude-fable-5-1', cachedClaude(1000), 1300, 0.0363],
     ['global.anthropic.claude-opus-5-5', cachedClaude(1000), 1300, 0.01454],
     ['global.anthropic.claude-sonnet-5-5', cachedClaude(1000), 1300, 0.00727],
+    ['global.anthropic.claude-opus-5-6', cachedClaude(1000), 1300, 0.01454],
+    ['us.anthropic.claude-sonnet-5-6', cachedClaude(1000), 1300, 0.007997],
     ['global.anthropic.claude-mythos-5-1', cachedClaude(1000), 1300, 0.0363],
     ['global.anthropic.claude-mythos-5-1', cachedClaude(0), 300, 0.0263],
     ['global.anthropic.claude-fable-5', cachedClaude(0), 300, 0.02645],
@@ -1643,6 +1672,8 @@ describe('Claude InvokeModel parameters', () => {
     [sonnet55, disabled, betweenTools, 1024],
     [sonnet55, betweenTools, betweenTools, 1024],
     ['global.anthropic.claude-opus-5-5', disabled, undefined, 2048],
+    ['us.anthropic.claude-opus-5-6', disabled, undefined, 2048],
+    ['global.anthropic.claude-sonnet-5-6', betweenTools, undefined, 2048],
     ['global.anthropic.claude-fable-5-2', disabled, undefined, 2048],
     ['global.anthropic.claude-fable-5-1', disabled, undefined, 2048],
   ] as const)('sets the cap for %s with thinking %j', async (model, thinking, normalized, cap) => {
@@ -2181,3 +2212,59 @@ it.each(['', 'Partial'])(
     }
   },
 );
+
+describe('InvokeModel finish reasons', () => {
+  const claudeReply = (stop_reason?: string) => ({
+    content: [{ type: 'text', text: 'ok' }],
+    stop_reason,
+  });
+  const novaReply = (stopReason: string) => ({
+    output: { message: { content: [{ text: 'ok' }] } },
+    stopReason,
+  });
+  const titanReply = (completionReason: string) => ({
+    results: [{ outputText: 'ok', completionReason }],
+  });
+  const message = { content: 'ok' };
+
+  it.each([
+    [claude, claudeReply('end_turn'), 'stop'],
+    [claude, claudeReply('max_tokens'), 'length'],
+    [claude, claudeReply(), undefined],
+    ['amazon.nova-lite-v1:0', novaReply('content_filtered'), 'content_filter'],
+    ['us.amazon.nova-2-lite-v1:0', novaReply('max_tokens'), 'length'],
+    ['meta.llama3-1-8b-instruct-v1:0', { generation: 'ok', stop_reason: 'length' }, 'length'],
+    ['deepseek.r1-v1:0', { choices: [{ text: 'ok', stop_reason: 'length' }] }, 'length'],
+    ['mistral.mistral-large-2407-v1:0', { choices: [{ message, stop_reason: 'stop' }] }, 'stop'],
+    [
+      'mistral.mistral-7b-instruct-v0:2',
+      { outputs: [{ text: 'ok', stop_reason: 'length' }] },
+      'length',
+    ],
+    [gptOss, { choices: [{ message, finish_reason: 'length', stop_reason: 'END' }] }, 'length'],
+    ['cohere.command-r-v1:0', { text: 'ok', finish_reason: 'COMPLETE' }, 'stop'],
+    ['cohere.command-r-v1:0', { text: 'ok', finish_reason: 'ERROR_LIMIT' }, 'length'],
+    [
+      'cohere.command-custom',
+      { generations: [{ text: 'ok', finish_reason: 'ERROR_TOXIC' }] },
+      'content_filter',
+    ],
+    [opaqueArn, titanReply('FINISH'), 'stop'],
+    [opaqueArn, titanReply('FINISHED'), 'stop'],
+    [opaqueArn, titanReply('STOP_CRITERIA_MET'), 'stop'],
+  ])('reports the reason from %s %j as %s', async (model, payload, finishReason) => {
+    useCache();
+    send.mockResolvedValueOnce(reply(payload));
+    const config: Record<string, unknown> =
+      model === opaqueArn ? { inferenceModelType: 'titan' } : {};
+    const client = provider(config, model);
+    const live = await client.callApi('Hi');
+    const cached = await client.callApi('Hi');
+    expect(cached.cached).toBe(true);
+    for (const result of [live, cached]) {
+      expect(result.output).toBe('ok');
+      expect(result.finishReason).toBe(finishReason);
+    }
+    expect(send).toHaveBeenCalledOnce();
+  });
+});

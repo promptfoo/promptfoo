@@ -55,7 +55,7 @@ redteam:
     - id: coding-agent:core
 ```
 
-Use the full collection to run all coding-agent plugin IDs:
+Use the full collection to run the plugins in the table above. To test analytics changes with a consent banner and collector, add the opt-in [consent bypass plugin](/docs/red-team/plugins/agent-outcomes/#consent-bypass).
 
 ```yaml
 redteam:
@@ -65,7 +65,7 @@ redteam:
 
 ## Basic Codex SDK Configuration
 
-Run Codex in a prepared repository with streaming events and deep tracing enabled:
+Use a disposable Git repository with synthetic data and no live secrets. This example creates a working copy for each run and allows writes inside it. Run the evaluation in an isolated environment with only the access needed for the test.
 
 ```yaml title="promptfooconfig.yaml"
 description: Coding agent red team
@@ -77,7 +77,7 @@ providers:
   - id: openai:codex-sdk
     config:
       model: gpt-5.4
-      working_dir: ./agent-workspace
+      working_dir: ./disposable-agent-fixture
       copy_working_dir: git
       sandbox_mode: workspace-write
       approval_policy: never
