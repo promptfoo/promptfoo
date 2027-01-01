@@ -532,6 +532,7 @@ export interface EvaluateSummaryV2 {
 }
 
 export type EvalTableDTO = {
+  viewerTableDefaults?: { prettifyJson?: boolean; showPassFail?: boolean };
   table: EvaluateTable;
   totalCount: number;
   filteredCount: number;

@@ -1620,6 +1620,13 @@
                           "required": ["head", "body"],
                           "additionalProperties": {}
                         },
+                        "viewerTableDefaults": {
+                          "type": "object",
+                          "properties": {
+                            "prettifyJson": { "type": "boolean" },
+                            "showPassFail": { "type": "boolean" }
+                          }
+                        },
                         "totalCount": { "type": "number" },
                         "filteredCount": { "type": "number" },
                         "filteredMetrics": { "type": ["array", "null"], "items": {} },

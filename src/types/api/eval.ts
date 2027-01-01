@@ -122,6 +122,12 @@ const ShallowEvaluateTableSchema = z
 export const EvalTableResponseSchema = z
   .object({
     table: ShallowEvaluateTableSchema,
+    viewerTableDefaults: z
+      .object({
+        prettifyJson: z.boolean().optional(),
+        showPassFail: z.boolean().optional(),
+      })
+      .optional(),
     totalCount: z.number(),
     filteredCount: z.number(),
     filteredMetrics: z.array(z.unknown()).nullable(),

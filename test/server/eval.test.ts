@@ -51,6 +51,23 @@ afterEach(async () => {
   await clearEvalTables(clearStandaloneEvalCache);
 });
 
+describe('viewer table defaults', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    [undefined, undefined, undefined],
+    ['1', '0', { prettifyJson: true, showPassFail: false }],
+    ['false', undefined, { prettifyJson: false }],
+    [undefined, 'true', { showPassFail: true }],
+  ] as const)('serves settings for %s / %s', async (json, passFail, expected) => {
+    vi.stubEnv('PROMPTFOO_WEB_VIEWER_TABLE_SETTING_PRETTIFY_JSON', json);
+    vi.stubEnv('PROMPTFOO_WEB_VIEWER_TABLE_SETTING_SHOW_PASS_FAIL', passFail);
+    const record = await EvalFactory.create();
+    const response = await api.get(endpoint(record) + '/table').expect(200);
+    expect(response.body.viewerTableDefaults).toEqual(expected);
+  });
+});
+
 it('accepts a v3 share and preserves its stored responses and table', async () => {
   const { results, config } = oldStyleEval();
   const response = await api.post('/api/eval').send({ data: { results, config } }).expect(200);

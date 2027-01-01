@@ -25,6 +25,16 @@ beforeEach(() => {
   vi.spyOn(globalThis, 'fetch').mockImplementation(send);
 });
 
+it('clears viewer table defaults when switching to an older API', async () => {
+  const viewerTableDefaults = { prettifyJson: true, showPassFail: false };
+  respondWithTable({ viewerTableDefaults });
+  await state().fetchEvalData('first');
+  expect(state().viewerTableDefaults).toEqual(viewerTableDefaults);
+  respondWithTable();
+  await state().fetchEvalData('next');
+  expect(state().viewerTableDefaults).toBeUndefined();
+});
+
 it('counts rated outputs across rows on fetch, unload and local replacement', async () => {
   const grade = { pass: true, score: 1, reason: 'manual' };
   const rated = {
@@ -294,6 +304,23 @@ describe('useResultsViewSettingsStore', () => {
     act(() => {
       useResultsViewSettingsStore.setState(useResultsViewSettingsStore.getInitialState(), true);
     });
+  });
+
+  it('persists only chosen viewer preferences and restores older settings', async () => {
+    const settings = useResultsViewSettingsStore.getState();
+    settings.setStickyHeader(false);
+    const saved = JSON.parse(localStorage.getItem('eval-settings')!).state;
+    expect(saved).not.toHaveProperty('prettifyJson');
+    expect(saved).not.toHaveProperty('showPassFail');
+
+    settings.setPrettifyJson(false);
+    expect(JSON.parse(localStorage.getItem('eval-settings')!).state).toMatchObject({
+      prettifyJson: false,
+    });
+    const state = { prettifyJson: false, showPassFail: true };
+    localStorage.setItem('eval-settings', JSON.stringify({ state, version: 1 }));
+    await useResultsViewSettingsStore.persist.rehydrate();
+    expect(useResultsViewSettingsStore.getState()).toMatchObject(state);
   });
 
   it('defaults chart visibility to auto mode until the user toggles it', () => {

@@ -2,7 +2,7 @@ import { renderWithProviders } from '@app/utils/testutils';
 import { act, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { useResultsViewSettingsStore as settings } from '../store';
+import { useResultsViewSettingsStore as settings, useTableStore } from '../store';
 import TableSettingsModal from './TableSettingsModal';
 
 const onClose = vi.fn();
@@ -10,6 +10,7 @@ const zoom = vi.fn();
 const get = settings.getState;
 
 beforeEach(() => {
+  useTableStore.setState({ viewerTableDefaults: undefined });
   onClose.mockReset();
   zoom.mockReset();
   settings.setState(settings.getInitialState(), true);
@@ -26,6 +27,21 @@ const modal = (open = true) => (
 const checkbox = (name: string) => screen.getByRole('checkbox', { name });
 const button = (name: string) => screen.getByRole('button', { name });
 const lengthSlider = () => screen.getByRole('slider', { name: 'Max text length' });
+
+it('applies viewer table defaults on first visit and reset, respecting personal choices', async () => {
+  const viewerTableDefaults = { prettifyJson: true, showPassFail: false };
+  useTableStore.setState({ viewerTableDefaults });
+  renderWithProviders(modal());
+  const json = checkbox('Prettify JSON');
+  const indicators = checkbox('Pass/fail indicators');
+  expect(json).toBeChecked();
+  expect(indicators).not.toBeChecked();
+  await userEvent.click(json);
+  await userEvent.click(indicators);
+  expect(get()).toMatchObject({ prettifyJson: false, showPassFail: true });
+  await userEvent.click(button('Reset settings to defaults'));
+  expect(get()).toMatchObject(viewerTableDefaults);
+});
 
 it('restores every display default while preserving comparison and column preferences', async () => {
   const preferences = {
