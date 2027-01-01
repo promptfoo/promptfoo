@@ -1,4 +1,7 @@
-import { normalizeRedteamConfigForPreview } from '@promptfoo/presentation/redteamConfig';
+import {
+  getEstimatedProbeCount,
+  normalizeRedteamConfigForPreview,
+} from '@promptfoo/presentation/redteamConfig';
 import { REDTEAM_DEFAULTS } from '@promptfoo/redteam/constants';
 import type { Strategy } from '@promptfoo/redteam/constants';
 import type { RedteamStrategy } from '@promptfoo/redteam/types';
@@ -12,52 +15,19 @@ export function getStrategyId(strategy: RedteamStrategy): string {
 // Strategies that require configuration before they can be used
 export const STRATEGIES_REQUIRING_CONFIG = ['layer', 'custom'];
 
-/**
- * Checks if layer strategy has valid configuration
- * @param strategy The strategy object
- * @returns true if layer strategy has steps configured
- */
-function isLayerStrategyConfigValid(strategy: RedteamStrategy): boolean {
+export function isStrategyConfigured(strategy: RedteamStrategy): boolean {
+  const id = getStrategyId(strategy);
   const config = typeof strategy === 'object' ? strategy.config : undefined;
-  const steps = config?.steps;
-  // Validate that steps array exists, has length, and contains valid non-empty values
-  return (
-    Array.isArray(steps) &&
-    steps.length > 0 &&
-    steps.every((step) => step != null && step !== '' && typeof step !== 'undefined')
-  );
-}
-
-/**
- * Checks if custom strategy has valid configuration
- * @param strategy The strategy object
- * @returns true if custom strategy has strategyText configured
- */
-function isCustomStrategyConfigValid(strategy: RedteamStrategy): boolean {
-  const config = typeof strategy === 'object' ? strategy.config : undefined;
-  const strategyText = config?.strategyText;
-  return typeof strategyText === 'string' && strategyText.trim().length > 0;
-}
-
-/**
- * Checks if a strategy is properly configured
- * @param strategyId The ID of the strategy to check
- * @param strategy The full strategy object
- * @returns true if the strategy is configured or doesn't require configuration
- */
-export function isStrategyConfigured(strategyId: string, strategy: RedteamStrategy): boolean {
-  if (!STRATEGIES_REQUIRING_CONFIG.includes(strategyId)) {
-    return true;
+  if (id === 'layer') {
+    const steps = config?.steps;
+    return (
+      Array.isArray(steps) && steps.length > 0 && steps.every((step) => step != null && step !== '')
+    );
   }
-
-  if (strategyId === 'layer') {
-    return isLayerStrategyConfigValid(strategy);
+  if (id === 'custom') {
+    const text = config?.strategyText;
+    return typeof text === 'string' && text.trim().length > 0;
   }
-
-  if (strategyId === 'custom') {
-    return isCustomStrategyConfigValid(strategy);
-  }
-
   return true;
 }
 
@@ -104,45 +74,10 @@ const STRATEGY_PROBE_MULTIPLIER: Record<Strategy, number> = {
 };
 
 export function getEstimatedProbes(config: Config) {
-  const { numTests, plugins, strategies, language } = normalizeRedteamConfigForPreview(config);
-  const pluginCounts = new Map<string, number>();
-  for (const entry of plugins) {
-    const plugin = typeof entry === 'string' ? { id: entry } : entry;
-    const severity = 'severity' in plugin ? plugin.severity : undefined;
-    // Match config deduplication: the last count wins for the same options and severity.
-    const key = `${plugin.id}:${JSON.stringify(plugin.config)}:${severity || ''}`;
-    const pluginNumTests =
-      typeof entry === 'object' && 'numTests' in entry ? entry.numTests : undefined;
-    // Imported lists are preserved during export, including blank entries. Match
-    // runtime's top-level count; the browser cannot resolve external file lists.
-    const intent = plugin.config?.intent;
-    const intentCount = Array.isArray(intent) ? intent.length : intent ? 1 : 0;
-    const count = plugin.id === 'intent' ? intentCount : pluginNumTests || numTests;
-    const pluginLanguage = plugin.config?.language ?? language;
-    const numLanguages = Array.isArray(pluginLanguage) ? pluginLanguage.length : 1;
-    pluginCounts.set(key, count * numLanguages);
-  }
-  const baseProbes = Array.from(pluginCounts.values()).reduce((total, count) => total + count, 0);
-
-  // Calculate total multiplier for all active strategies
-  const strategyMultiplier = strategies.reduce((total, strategy) => {
-    const strategyId: Strategy =
-      typeof strategy === 'string' ? (strategy as Strategy) : (strategy.id as Strategy);
-    return strategyId === 'retry' ? total : total + STRATEGY_PROBE_MULTIPLIER[strategyId];
-  }, 0);
-
-  const basicStrategy = strategies.find((strategy) => getStrategyId(strategy) === 'basic');
-  const includeBasicTests =
-    typeof basicStrategy === 'object' ? (basicStrategy.config?.enabled ?? true) : true;
-  const basicProbes = includeBasicTests ? baseProbes : 0;
-  // Runtime applies retry to the enabled base cases before adding other strategies.
-  const retryStrategy = strategies.find((strategy) => getStrategyId(strategy) === 'retry');
-  const retryProbes = retryStrategy
-    ? typeof retryStrategy === 'object' && typeof retryStrategy.config?.numTests === 'number'
-      ? retryStrategy.config.numTests
-      : basicProbes
-    : 0;
-  return basicProbes + retryProbes + baseProbes * strategyMultiplier;
+  return getEstimatedProbeCount(
+    normalizeRedteamConfigForPreview(config),
+    STRATEGY_PROBE_MULTIPLIER,
+  );
 }
 
 export function getEstimatedDuration(config: Config): string {
