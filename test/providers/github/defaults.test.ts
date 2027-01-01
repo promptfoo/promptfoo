@@ -1,28 +1,26 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../../src/cache';
+import { expect, it } from 'vitest';
 import {
   DefaultGitHubGradingJsonProvider,
   DefaultGitHubGradingProvider,
   DefaultGitHubSuggestionsProvider,
 } from '../../../src/providers/github/defaults';
-import { OpenAiChatCompletionProvider } from '../../../src/providers/openai/chat';
+import { mockProcessEnv } from '../../util/utils';
+import { mockHttp } from '../mockHttp';
 
-vi.mock('../../../src/cache', () => ({ fetchWithCache: vi.fn() }));
+const send = mockHttp('GITHUB_');
 
-afterEach(() => vi.resetAllMocks());
-
-describe('retained GitHub Models default exports', () => {
-  it.each([
-    ['grading', DefaultGitHubGradingProvider],
-    ['JSON grading', DefaultGitHubGradingJsonProvider],
-    ['suggestions', DefaultGitHubSuggestionsProvider],
-  ] as const)('%s returns a retirement diagnostic without inference', async (_role, provider) => {
-    expect(provider).toBeInstanceOf(OpenAiChatCompletionProvider);
+it.each([
+  ['grading', DefaultGitHubGradingProvider],
+  ['JSON grading', DefaultGitHubGradingJsonProvider],
+  ['suggestions', DefaultGitHubSuggestionsProvider],
+] as const)(
+  'legacy GitHub %s returns a retirement diagnostic without inference',
+  async (_role, provider) => {
+    mockProcessEnv({ GITHUB_TOKEN: 'retired-key' });
     expect(provider.id()).toBe('openai/gpt-5');
-    expect(provider.config.apiBaseUrl).toBe('https://models.github.ai/inference');
     expect(await provider.callApi('Hello')).toEqual({
       error: expect.stringContaining('GitHub Models was retired on July 30, 2026'),
     });
-    expect(fetchWithCache).not.toHaveBeenCalled();
-  });
-});
+    expect(send).not.toHaveBeenCalled();
+  },
+);

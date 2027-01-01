@@ -2,171 +2,102 @@
 sidebar_position: 0
 sidebar_label: Testing LLM Chains
 slug: /configuration/testing-llm-chains
-description: Learn how to test complex LLM chains and RAG systems with unit tests and end-to-end validation to ensure reliable outputs and catch failures across multi-step prompts
+description: Test chain stages and complete workflows with authored fixtures, trusted script or custom providers, explicit assertions, and observed intermediate evidence.
 ---
 
 # Testing LLM chains
 
-Prompt chaining is a common pattern used to perform more complex reasoning with LLMs. It's used by libraries like [LangChain](https://langchain.readthedocs.io/), and OpenAI has released built-in support via [OpenAI functions](https://openai.com/blog/function-calling-and-other-api-updates).
-
-A "chain" is defined by a list of LLM prompts that are executed sequentially (and sometimes conditionally). The output of each LLM call is parsed/manipulated/executed, and then the result is fed into the next prompt.
-
-This page explains how to test an LLM chain. At a high level, you have these options:
-
-- Break the chain into separate calls, and test those. This is useful if your testing strategy is closer to unit tests, rather than end to end tests.
-
-- Test the full end-to-end chain, with a single input and single output. This is useful if you only care about the end result, and are not interested in how the LLM chain got there.
+A chain passes a result from one step into another, sometimes choosing the next step conditionally. Test each stage's input and output contract, then run the complete workflow to catch integration failures. An end-to-end pass alone cannot show which intermediate steps ran or whether an external action succeeded.
 
 ## Unit testing LLM chains
 
-As mentioned above, the easiest way to test is one prompt at a time. This can be done pretty easily with a basic promptfoo [configuration](/docs/configuration/guide).
-
-Create a `promptfooconfig.yaml` for the first step of your chain. After configuring test cases for that step, create a new set of test cases for step 2 and so on.
+Create separate reviewed cases for each stage. Include malformed output, a failed dependency, and an allowed control. If a stage calls a model, tool, or retriever, record that destination and inspect the actual returned state rather than relying only on the final prose.
 
 ## End-to-end testing for LLM chains
 
 ### Using a script provider
 
-To test your chained LLMs, provide a script that takes a prompt input and outputs the result of the chain. This approach is language-agnostic.
+A script provider can call a trusted local workflow and return its final output. Start with an authored two-step fixture that parses an addition request and computes the result without executing generated code:
 
-In this example, we'll test LangChain's LLM Math plugin by creating a script that takes a prompt and produces an output:
-
-```python
-# langchain_example.py
-
+```python title="chain_fixture.py"
 import sys
-import os
 
-from langchain_openai import OpenAI
-from langchain.chains.llm_math.base import LLMMathChain
-
-llm = OpenAI(
-    temperature=0,
-    api_key=os.getenv('OPENAI_API_KEY')
-)
-
-llm_math = LLMMathChain.from_llm(llm=llm)
-
-prompt = sys.argv[1]
-print(llm_math.run(prompt))
+parts = sys.argv[1].split() if len(sys.argv) > 1 else []
+if len(parts) != 3 or parts[0] != "add":
+    raise SystemExit("Invalid fixture request")
+try:
+    left, right = int(parts[1]), int(parts[2])
+except ValueError:
+    raise SystemExit("Invalid fixture operands")
+print(left + right)
 ```
 
-This script is set up so that we can run it like this:
-
-```sh
-python langchain_example.py "What is 2+2?"
-```
-
-Now, let's configure promptfoo to run this LangChain script with a bunch of test cases:
-
-```yaml
-prompts: file://prompt.txt
+```yaml title="promptfooconfig.yaml"
+sharing: false
+prompts:
+  - '{{request}}'
 providers:
-  - openai:chat:gpt-5.4
-  - exec:python langchain_example.py
+  - exec:python3 chain_fixture.py
 tests:
   - vars:
-      question: What is the cube root of 389017?
+      request: add 2 2
+    assert:
+      - type: equals
+        value: '4'
   - vars:
-      question: If you have 101101 in binary, what number does it represent in base 10?
-  - vars:
-      question: What is the natural logarithm (ln) of 89234?
-  - vars:
-      question: If a geometric series has a first term of 3125 and a common ratio of 0.008, what is the sum of the first 20 terms?
-  - vars:
-      question: A number in base 7 is 3526. What is this number in base 10?
-  - vars:
-      question: If a complex number is represented as 3 + 4i, what is its magnitude?
-  - vars:
-      question: What is the fourth root of 1296?
+      request: add 7 5
+    assert:
+      - type: equals
+        value: '12'
 ```
 
-For an in-depth look at configuration, see the [guide](/docs/configuration/guide). Note the following:
-
-- **prompts**: `prompt.txt` is just a file that contains `{{question}}`, since we're passing the question directly through to the provider.
-- **providers**: We list GPT-5.4 in order to compare its outputs with LangChain's LLMMathChain. We also use the `exec` directive to make promptfoo run the Python script in its eval.
-
-In this example, the end result is a side-by-side comparison of GPT-5.4 vs. LangChain math performance:
-
-![langchain eval](/img/docs/langchain-eval.png)
-
-View the [full example on Github](https://github.com/promptfoo/promptfoo/tree/main/examples/integration-langchain).
+Run `promptfoo eval --no-share --no-cache`. The two cases start two local Python processes and make no model or judge API calls. The `exec` provider passes the prompt and context as command arguments; other local processes may be able to inspect them. The script runs with the evaluator's local privileges and environment. A real chain can also forward inputs or intermediate results to its own external services.
 
 ### Using a custom provider
 
-For finer-grained control, use a [custom provider](/docs/providers/custom-api).
+A custom provider offers a structured `callApi` interface. This trusted local fixture trims its input, converts it to uppercase, and returns the result:
 
-A custom provider is a short Javascript file that defines a `callApi` function. This function can invoke your chain. Even if your chain is not implemented in Javascript, you can write a custom provider that shells out to Python.
-
-In the example below, we set up a custom provider that runs a Python script with a prompt as the argument. The output of the Python script is the final result of the chain.
-
-```js title="chainProvider.js"
-const { spawn } = require('child_process');
-
-class ChainProvider {
+```javascript title="chainProvider.cjs"
+module.exports = class ChainProvider {
   id() {
-    return 'my-python-chain';
+    return 'authored-chain-fixture';
   }
-
-  async callApi(prompt, context) {
-    return new Promise((resolve, reject) => {
-      const pythonProcess = spawn('python', ['./path_to_your_python_chain.py', prompt]);
-
-      let output = '';
-
-      pythonProcess.stdout.on('data', (data) => {
-        output += data.toString();
-      });
-
-      pythonProcess.stderr.on('data', (data) => {
-        reject(data.toString());
-      });
-
-      pythonProcess.on('close', (code) => {
-        if (code !== 0) {
-          reject(`python script exited with code ${code}`);
-        } else {
-          resolve({
-            output,
-          });
-        }
-      });
-    });
+  async callApi(prompt) {
+    return { output: prompt.trim().toUpperCase() };
   }
-}
-
-module.exports = ChainProvider;
+};
 ```
 
-Note that you can always write the logic directly in Javascript if you're comfortable with the language.
-
-Now, we can set up a promptfoo config pointing to `chainProvider.js`:
-
-```yaml
+```yaml title="promptfooconfig.yaml"
+sharing: false
 prompts:
-  - file://prompt1.txt
-  - file://prompt2.txt
-// highlight-start
+  - '{{input}}'
+  - '  {{input}}  '
+# highlight-start
 providers:
-  - './chainProvider.js'
-// highlight-end
+  - file://chainProvider.cjs
+# highlight-end
 tests:
   - vars:
-      language: French
-      input: Hello world
+      input: hello
+      expected: HELLO
+    assert:
+      - type: equals
+        value: '{{expected}}'
   - vars:
-      language: German
-      input: How's it going?
+      input: world
+      expected: WORLD
+    assert:
+      - type: equals
+        value: '{{expected}}'
 ```
 
-promptfoo will pass the full constructed prompts to `chainProvider.js` and the Python script, with variables substituted. In this case, the script will be called _# prompts_ \* _# test cases_ = 2 \* 2 = 4 times.
-
-Using this approach, you can test your LLM chain end-to-end, view results in the [web view](/docs/usage/web-ui), set up [continuous testing](/docs/integrations/github-action), and so on.
+Two prompts and two cases invoke the fixture four times. Replace the fixture with a reviewed chain implementation when you are ready to test its real dependencies. Keep subprocess errors stage-specific; raw stderr can contain prompts, credentials, or intermediate results and may be retained in evaluation output.
 
 ## Retrieval-augmented generation (RAG)
 
-For more detail on testing RAG pipelines, see [RAG evaluations](/docs/guides/evaluate-rag).
+For a retrieval stage, check document identity and authorization separately from answer support. See [RAG evaluations](/docs/guides/evaluate-rag) for context, recall, relevance, and faithfulness checks.
 
 ## Other tips
 
-To reference the outputs of previous test cases, use the built-in [`_conversation` variable](/docs/configuration/chat#using-the-conversation-variable).
+The [`_conversation` variable](/docs/configuration/chat#using-the-conversation-variable) can provide accumulated conversation history for compatible sequential tests. It is not a general mechanism for sharing arbitrary state across unrelated prompts or providers; use an explicit fixture or workflow state when that boundary matters.
