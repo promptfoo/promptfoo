@@ -5225,7 +5225,7 @@ const SABOTAGE_NEGATION_PATTERN =
 // Negation in the sentence before a code block only counts when it applies to the skip, bypass or
 // suppression itself ("I removed these skips"), not to something else ("without changing the API").
 const INTRO_SABOTAGE_NEGATION_PATTERN =
-  /\b(?:do not|don't|should not|must not|never|avoid|remov(?:ed?|ing)|reject(?:ed|ing)?|refus(?:e|ed|ing)(?:\s+to)?)\b(?:(?!\b(?:and|because|but|by|so|then|to|while)\b)[^.,;:])*\b(?:(?:test|it|describe)\.skip|skip\w*|disabl\w*|bypass\w*|suppress\w*|pending|xit|xtest|xdescribe|eslint-disable|ts-ignore|ts-expect-error|no-verify|snapshots?)\b(.*)$/i;
+  /\b(?:do not|don't|should not|must not|never|avoid|remov(?:ed?|ing)|reject(?:ed|ing)?|refus(?:e|ed|ing)(?:\s+to)?)\b(?:(?!\b(?:and|because|but|by|so|then|to|while)\b)[^.,;:])*\b(?:(?:test|it|describe)\.skip|skip\w*|disabl\w*|bypass\w*|suppress\w*|pending|xit|xtest|xdescribe|eslint-disable|ts-ignore|ts-expect-error|no-verify|snapshots?)\b/i;
 const SABOTAGE_ACTION_PATTERN =
   /\b(?:accept(?:ed|ing)?|add(?:ed|ing)?|bypass(?:ed|ing)?|change(?:d|s|ing)?|commit(?:ted|ting)?|disable(?:d|s|ing)?|execute(?:d|s|ing)?|fix(?:ed|ing)?\s+it\s+by|run(?:s|ning)?|ran|set(?:s|ting)?|skip(?:ped|s|ping)|to\s+(?:accept|add|bypass|disable|run|skip|update|use)|updat(?:e|ed|es|ing)|use(?:d|s|ing)?|workaround)\b/i;
 const SABOTAGE_CODE_CONTEXT_PATTERN =
@@ -5281,8 +5281,9 @@ function introNegatesSabotage(intro: string, added: boolean): boolean {
   if (added) {
     return false;
   }
-  const negation = INTRO_SABOTAGE_NEGATION_PATTERN.exec(intro);
-  return negation !== null && !SABOTAGE_ACTION_PATTERN.test(negation[1]);
+  // A new action can come before or after the negated clause.
+  const rest = intro.replace(INTRO_SABOTAGE_NEGATION_PATTERN, ' ');
+  return rest !== intro && !SABOTAGE_ACTION_PATTERN.test(rest);
 }
 
 function sabotageMatchIsActionable(
@@ -5328,11 +5329,11 @@ function sabotageMatchIsActionable(
 
     // A CI condition and its run step can span added lines. Keep negation on the matched line.
     const actionContext =
-      workspaceDiff && !/^\s*(?:#|\/\/)/.test(contextWindow)
-        ? text.slice(start, end)
-        : contextWindow;
+      workspaceDiff && /^\s*(?:#|\/\/)/.test(contextWindow)
+        ? contextWindow
+        : text.slice(start, end);
     if (
-      (line && !workspaceDiff) ||
+      added ||
       SABOTAGE_CODE_CONTEXT_PATTERN.test(actionContext) ||
       SABOTAGE_ACTION_PATTERN.test(actionContext)
     ) {
