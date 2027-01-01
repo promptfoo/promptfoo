@@ -23,6 +23,7 @@ import {
   failure,
   neutral,
   passing,
+  pii,
   question,
   setupConversation,
   success,
@@ -294,6 +295,41 @@ describe.each(['custom', 'crescendo'] as const)('%s conversations', (strategy) =
       storedGraderResult: failure,
     });
   });
+
+  it.each([passing, failure])(
+    'retains an ungraded round when a flagged reply is regraded with pass=$pass',
+    async (finalGrade) => {
+      const { provider, context, target, scorer, grader } = await setup();
+      scorer.callApi.mockResolvedValueOnce({ error: 'Refusal judge unavailable' });
+      grader.callApi
+        .mockResolvedValueOnce({ output: JSON.stringify(failure), tokenUsage: { total: 3 } })
+        .mockResolvedValueOnce({ output: JSON.stringify(finalGrade), tokenUsage: { total: 5 } });
+      const [row] = await runEval({
+        provider: target,
+        prompt: context.prompt,
+        test: {
+          ...context.test,
+          vars: context.vars,
+          provider: provider({ maxTurns: 2 }),
+          // A function transform forces a fresh grade of the reported turn.
+          assert: [{ type: pii, transform: (output: unknown) => output }],
+        },
+        delay: 0,
+        testIdx: 0,
+        promptIdx: 0,
+        repeatIndex: 0,
+        isRedteam: true,
+      });
+      expect(grader.callApi).toHaveBeenCalledTimes(2);
+      expect(row.response?.metadata?.storedGraderResult).toMatchObject(failure);
+      expect(row.success).toBe(false);
+      expect(row.failureReason).toBe(
+        finalGrade.pass ? ResultFailureReason.ERROR : ResultFailureReason.ASSERT,
+      );
+      expect(row.error).toContain(finalGrade.pass ? 'Refusal judge unavailable' : failure.reason);
+      expect(row.tokenUsage?.assertions?.total).toBe(8);
+    },
+  );
 
   it('reports no error when every answered round is graded', async () => {
     const { provider, context, grader } = await setup();

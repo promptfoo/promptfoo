@@ -895,13 +895,10 @@ export function finalizeConversationError(rounds: {
   storedGraderResult?: GradingResult;
   totalTokenUsage: TokenUsage;
 }): { error?: string; redteamGradingError?: string } {
-  if (rounds.flaggedRound) {
-    return {};
-  }
-  // A real target error has no reply to grade. An interrupted judge still leaves
-  // a reply that the final plugin or a sibling assertion can flag.
+  // A flagged reply takes precedence over a later target error. Keep any ungraded
+  // round until final assertions confirm the finding, since a regrade can pass.
   const error =
-    rounds.targetError ||
+    (rounds.flaggedRound ? undefined : rounds.targetError) ||
     (rounds.hasTargetResponse
       ? undefined
       : rounds.lastAttemptError || 'No target request was completed.');
