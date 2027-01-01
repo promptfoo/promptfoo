@@ -2,12 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../../src/cliState';
 import { OpenAiChatCompletionProvider } from '../../../src/providers/openai/chat';
 import { OpenAiResponsesProvider } from '../../../src/providers/openai/responses';
+import { withResponseCacheMetadata } from '../../../src/providers/shared';
 import {
   ATTACKER_MODEL,
   ATTACKER_MODEL_SMALL,
   TEMPERATURE,
 } from '../../../src/redteam/providers/constants';
 import {
+  accumulateUnblockingTokenUsage,
   buildGraderResultAssertion,
   getGraderAssertionValue,
   getTargetResponse,
@@ -18,6 +20,7 @@ import {
   setRedteamProviderLoader,
 } from '../../../src/redteam/providers/shared';
 import { isRateLimitWrapped, RateLimitRegistry } from '../../../src/scheduler';
+import { createEmptyTokenUsage } from '../../../src/util/tokenUsageUtils';
 import { createMockProvider } from '../../factories/provider';
 
 import type { AssertionSet, ProviderResponse } from '../../../src/types/index';
@@ -537,4 +540,15 @@ describe('shared redteam provider utilities', () => {
     expect(getGraderAssertionValue(set)).toBeUndefined();
     expect(getGraderAssertionValue(undefined)).toBeUndefined();
   });
+});
+
+it('counts a replay with an empty ledger even when only usage reaches unblocking', () => {
+  const total = createEmptyTokenUsage();
+  const { tokenUsage } = withResponseCacheMetadata(
+    { output: 'answer', tokenUsage: { total: 25, prompt: 15, completion: 10, numRequests: 1 } },
+    true,
+  );
+  accumulateUnblockingTokenUsage(total, { attempted: true, tokenUsage });
+  expect(total.assertions).toMatchObject({ numRequests: 1, total: 25 });
+  expect(total.incurredTokenUsage?.assertions?.numRequests).toBe(0);
 });

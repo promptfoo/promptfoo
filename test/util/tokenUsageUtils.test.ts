@@ -4,6 +4,7 @@ import {
   accumulateAttackerTokenUsage,
   accumulateGradingRequest,
   accumulateGradingResponseTokenUsage,
+  accumulateGradingTokenUsage,
   accumulateResponseTokenUsage,
   accumulateTokenUsage,
   createEmptyAssertions,
@@ -298,6 +299,17 @@ describe('tokenUsageUtils', () => {
   });
 
   describe('accumulateGradingRequest', () => {
+    it('preserves fresh work without reported tokens when the incurred ledger records a request', () => {
+      const assertions = createEmptyAssertions();
+      accumulateGradingRequest(assertions, {
+        total: 0,
+        cached: 12,
+        numRequests: 0,
+        incurredTokenUsage: { numRequests: 1 },
+      });
+      expect(assertions.numRequests).toBe(1);
+    });
+
     it('preserves cumulative requests and token totals', () => {
       const assertions = createEmptyAssertions();
       accumulateGradingRequest(assertions, { total: 9, prompt: 5, completion: 4, numRequests: 3 });
@@ -375,4 +387,46 @@ describe('tokenUsageUtils', () => {
       assertions: { total: 0 },
     });
   });
+});
+
+it.each([
+  { response: { tokenUsage: { numRequests: 0 } }, requests: 1 },
+  { response: { error: 'disabled', tokenUsage: { numRequests: 0 } }, requests: 0 },
+  { response: { error: 'failed', tokenUsage: { numRequests: 0, total: 0 } }, requests: 1 },
+  { response: { cached: false, tokenUsage: { numRequests: 0, cached: 10 } }, requests: 1 },
+  {
+    response: { tokenUsage: { numRequests: 0, cached: 10, incurredTokenUsage: { total: 4 } } },
+    requests: 1,
+  },
+  { response: { tokenUsage: { incurredTokenUsage: { numRequests: 0 } } }, requests: 0 },
+])('adds $requests incurred requests after a cached grade: $response', ({ response, requests }) => {
+  const total = createEmptyTokenUsage();
+  accumulateGradingResponseTokenUsage(total, { cached: true });
+  accumulateGradingResponseTokenUsage(total, response);
+  expect(total.assertions?.numRequests).toBe(2);
+  expect(total.incurredTokenUsage?.assertions?.numRequests).toBe(requests);
+});
+
+it.each([{ total: 4 }, { total: 4, numRequests: 1 }])(
+  'counts fresh grading alongside avoided cached tokens',
+  (incurredTokenUsage) => {
+    const usage = createEmptyTokenUsage();
+    accumulateGradingTokenUsage(usage, {
+      total: 0,
+      cached: 10,
+      numRequests: 0,
+      incurredTokenUsage,
+    });
+    expect(usage.assertions?.numRequests).toBe(1);
+    expect(usage.incurredTokenUsage?.assertions?.numRequests).toBe(1);
+  },
+);
+
+it('recognizes replay when the incurred ledger contains normalized empty counters', () => {
+  const usage = createEmptyTokenUsage();
+  accumulateGradingResponseTokenUsage(usage, {
+    tokenUsage: { cached: 10, numRequests: 0, incurredTokenUsage: createEmptyAssertions() },
+  });
+  expect(usage.assertions?.total).toBe(10);
+  expect(usage.incurredTokenUsage?.assertions?.numRequests).toBe(0);
 });

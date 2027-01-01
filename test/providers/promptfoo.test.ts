@@ -221,3 +221,12 @@ it.each(providers)('reports a transport exception for %s', async (_name, provide
   http.mockRejectedValue(new Error('network disconnected'));
   expect((await provider.callApi('[]')).error).toContain('network disconnected');
 });
+
+it.each([true, false])(
+  'retains cached=%s for zero-token remote judge responses',
+  async (cached) => {
+    const tokenUsage = { total: 0, numRequests: 0 };
+    reply({ result: 'verdict', tokenUsage, cached });
+    expect(await chat().callApi('question')).toMatchObject({ cached, tokenUsage });
+  },
+);

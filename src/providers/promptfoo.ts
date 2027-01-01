@@ -228,6 +228,7 @@ export class PromptfooChatCompletionProvider implements ApiProvider {
     // Check if remote generation is disabled
     if (neverGenerateRemote()) {
       return {
+        tokenUsage: { numRequests: 0 },
         error: dedent`
           Remote generation is disabled. This red team strategy requires Promptfoo's task-specific models.
 
@@ -269,6 +270,10 @@ export class PromptfooChatCompletionProvider implements ApiProvider {
       );
 
       const data = await response.json();
+      const usage = {
+        ...(typeof data.cached === 'boolean' && { cached: data.cached }),
+        ...(data.tokenUsage && { tokenUsage: data.tokenUsage }),
+      };
 
       // Only Cloud's explicit upstream request classification can stop Meta iterations.
       // Missing results and unstructured error text may be refusals or transient failures.
@@ -289,7 +294,7 @@ export class PromptfooChatCompletionProvider implements ApiProvider {
               code: 'invalid_json',
             },
           },
-          ...(data.tokenUsage ? { tokenUsage: data.tokenUsage } : {}),
+          ...usage,
         };
       }
 
@@ -298,7 +303,7 @@ export class PromptfooChatCompletionProvider implements ApiProvider {
         return {
           error: data.error,
           ...(data.isRefusal === true ? { isRefusal: true } : {}),
-          ...(data.tokenUsage ? { tokenUsage: data.tokenUsage } : {}),
+          ...usage,
         };
       }
 
@@ -309,7 +314,7 @@ export class PromptfooChatCompletionProvider implements ApiProvider {
         return {
           error: 'LLM did not return a result, likely refusal',
           ...(data.isRefusal === true ? { isRefusal: true } : {}),
-          ...(data.tokenUsage ? { tokenUsage: data.tokenUsage } : {}),
+          ...usage,
         };
       }
 
@@ -319,7 +324,7 @@ export class PromptfooChatCompletionProvider implements ApiProvider {
         materializedVars: data.materializedVars,
         output: data.result,
         ...(data.isRefusal === true ? { isRefusal: true } : {}),
-        tokenUsage: data.tokenUsage,
+        ...usage,
       };
     } catch (err) {
       // Re-throw abort errors to properly cancel the operation
@@ -434,9 +439,11 @@ export class PromptfooSimulatedUserProvider implements ApiProvider {
         result: string;
         task: string;
         tokenUsage: TokenUsage;
+        cached?: boolean;
       };
       return {
         output: data.result,
+        ...(typeof data.cached === 'boolean' && { cached: data.cached }),
         tokenUsage: data.tokenUsage,
       };
     } catch (err) {
