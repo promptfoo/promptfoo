@@ -88,6 +88,7 @@ it('waits for pending script-provider cache writes from another module copy at s
 
 it('publishes a later script result after an active file snapshot and reuses it', async () => {
   const cache = getCache();
+  await cache.set('next', 'stale');
   const saving = createDeferred<void>();
   const started = createDeferred<void>();
   const set = vi.spyOn(cache, 'set').mockImplementationOnce(async (_key, value) => {

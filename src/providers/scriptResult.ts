@@ -1,4 +1,9 @@
+import {
+  flushPendingScriptProviderCacheWrites,
+  trackScriptProviderCacheWrite,
+} from '../cache/scriptWrites';
 import logger from '../logger';
+import type { Cache } from 'cache-manager';
 
 import type { ProviderOptions } from '../types/providers';
 
@@ -132,8 +137,55 @@ export function validateScriptResult(
   }
 }
 
-export {
-  flushPendingScriptProviderCacheWrites,
-  publishScriptProviderCacheWrite,
-  readScriptProviderCache,
-} from '../cache/scriptWrites';
+export { flushPendingScriptProviderCacheWrites };
+
+type ScriptCache = { set: (key: string, value: string) => unknown };
+type Batch = Map<ScriptCache, Map<string, { value: string; providerLabel: string }>>;
+
+let queued: Batch | undefined;
+let active: Batch | undefined;
+let tail = Promise.resolve();
+
+async function publish(batch: Batch) {
+  // KeyvFile shares a pending save even after serializing its snapshot. Group
+  // arrivals during a save into the next one, across namespaces on the same file.
+  queued = undefined;
+  active = batch;
+  await Promise.all(
+    [...batch].flatMap(([cache, entries]) =>
+      [...entries].map(async ([key, { value, providerLabel }]) => {
+        try {
+          await cache.set(key, value);
+        } catch {
+          logger.warn(`${providerLabel} failed to cache result`);
+        }
+      }),
+    ),
+  );
+  active = undefined;
+}
+
+export function publishScriptProviderCacheWrite(
+  cache: ScriptCache,
+  key: string,
+  value: string,
+  providerLabel: string,
+): void {
+  if (!queued) {
+    const batch: Batch = new Map();
+    queued = batch;
+    const done = tail.then(() => publish(batch));
+    tail = done;
+    trackScriptProviderCacheWrite(done);
+  }
+  const entries = queued.get(cache) ?? new Map();
+  entries.set(key, { value, providerLabel });
+  queued.set(cache, entries);
+}
+
+/** Replay the newest submitted value without waiting for disk or reading an older snapshot. */
+export async function readScriptProviderCache(cache: Cache, key: string) {
+  return (
+    queued?.get(cache)?.get(key)?.value ?? active?.get(cache)?.get(key)?.value ?? cache.get(key)
+  );
+}
