@@ -170,7 +170,7 @@ prompts:
   - file://prompts/generate_prompt.js
 
 providers:
-  - openai:gpt-5-mini
+  - openai:gpt-5.4-mini
   - anthropic:claude-haiku-4-5
 
 tests:
