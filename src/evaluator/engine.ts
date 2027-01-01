@@ -139,6 +139,7 @@ import {
   type CompletedRunWork,
   deferredGradingPromises,
   getRepeatCacheNamespace,
+  hasRedteamInputs,
   isGradingAbort,
   promptUsesConversationVariable,
   retainTimedOutWork,
@@ -1152,19 +1153,15 @@ async function prepareTestVariables(
   testSuite: TestSuite,
 ): Promise<Set<string>> {
   const varNames = new Set<string>();
-  const inputTransformDefault = getDefaultTest(testSuite)?.options?.transformVars;
+  const defaults = getDefaultTest(testSuite);
 
   for (const testCase of tests) {
-    mergeVariableSources(testCase, getDefaultTest(testSuite), testCase);
+    mergeVariableSources(testCase, defaults, testCase);
     testCase.vars = {
-      ...(getDefaultTest(testSuite)?.vars || {}),
+      ...(defaults?.vars || {}),
       ...testCase?.vars,
     };
-    if (!testCase.vars) {
-      continue;
-    }
-
-    await applyInputTransform(testCase, inputTransformDefault);
+    await applyInputTransform(testCase, testSuite);
     for (const varName of Object.keys(testCase.vars)) {
       varNames.add(varName);
     }
@@ -1173,11 +1170,9 @@ async function prepareTestVariables(
   return varNames;
 }
 
-async function applyInputTransform(
-  testCase: AtomicTestCase,
-  inputTransformDefault: NonNullable<AtomicTestCase['options']>['transformVars'] | undefined,
-) {
-  const inputTransform = testCase.options?.transformVars || inputTransformDefault;
+async function applyInputTransform(testCase: AtomicTestCase, testSuite: TestSuite) {
+  const defaults = getDefaultTest(testSuite);
+  const inputTransform = testCase.options?.transformVars || defaults?.options?.transformVars;
   if (!inputTransform) {
     return;
   }
@@ -1191,6 +1186,18 @@ async function applyInputTransform(
     literalVars.length > 0 ||
     imported.length > 0 ||
     testCase.metadata?.__promptfoo?.hasTextFileInputs ||
+    // A transform can decode an attack into a new path before render-time
+    // injection checks. Apply the same protection to generated suites and exports.
+    hasRedteamInputs(
+      {
+        metadata: { ...defaults?.metadata, ...testCase.metadata },
+        assert: [
+          ...(testCase.options?.disableDefaultAsserts ? [] : (defaults?.assert ?? [])),
+          ...(testCase.assert ?? []),
+        ],
+      },
+      testSuite,
+    ) ||
     hasNestedLiteralInputs({ vars: originalVars });
   // A transform can mutate its input, including nested objects shared with the assigned trial.
   // Keep the originals for comparison and leave the assignment intact.

@@ -148,17 +148,17 @@ export function getRepeatCacheNamespace(
   return undefined;
 }
 
-function hasGeneratedRedteamMetadata(test: AtomicTestCase): boolean {
+function hasGeneratedRedteamMetadata(test: Pick<AtomicTestCase, 'metadata'>): boolean {
   return (
     typeof test.metadata?.pluginId === 'string' &&
     (Boolean(test.metadata?.pluginConfig) || Boolean(test.metadata?.goal))
   );
 }
 
-function shouldSkipRedteamInjectVar(
-  test: AtomicTestCase,
+export function hasRedteamInputs(
+  test: Pick<AtomicTestCase, 'metadata' | 'assert'>,
   testSuite: TestSuite | undefined,
-  isRedteam: boolean,
+  isRedteam = false,
 ): boolean {
   if (isRedteam || testSuite?.redteam) {
     return true;
@@ -451,7 +451,7 @@ async function renderRunEvalPrompt({
     promptForRender.raw = outcome.raw;
   }
   const skipRenderVars = dataKeys(test);
-  if (shouldSkipRedteamInjectVar(test, testSuite, isRedteam)) {
+  if (hasRedteamInputs(test, testSuite, isRedteam)) {
     const inject = getRedteamInjectVar(test, promptForRender, testSuite);
     // A literal key such as "attack.file" takes precedence over a nested path.
     skipRenderVars.push(

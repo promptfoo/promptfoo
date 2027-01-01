@@ -312,6 +312,31 @@ it('preserves a nested red team injection path as data', async () => {
   expect(result.response?.output).toBe(input);
 });
 
+it.each(['suite', 'export', 'default', 'ordinary'])(
+  'protects paths decoded by red-team transforms while loading authored files (%s)',
+  async (source) => {
+    const metadata = { pluginId: 'hijacking', goal: 'attack' };
+    const query = JSON.stringify({ file: input });
+    const record = await evaluateSuite({
+      providers: [echo],
+      defaultTest: source === 'default' ? { metadata } : undefined,
+      prompts: [toPrompt('{{context.file}}|{{doc.file}}|{{query}}')],
+      redteam: source === 'suite' ? { injectVar: 'query' } : undefined,
+      tests: [
+        {
+          vars: { query, doc: { file: input } },
+          metadata: source === 'export' ? metadata : undefined,
+          options: { transformVars: '({context: JSON.parse(vars.query)})' },
+        },
+      ],
+    });
+    const { results } = await record.toEvaluateSummary();
+    expect(results[0].response?.output).toBe(
+      (source === 'ordinary' ? 'fixture body' : input) + '|fixture body|' + query,
+    );
+  },
+);
+
 it('preserves exact injection names on rerender while resolving other authored files', async () => {
   const prompt = toPrompt('{{query}}|{{doc.file}}');
   const [result] = await runEval({
