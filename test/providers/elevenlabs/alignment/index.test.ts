@@ -65,6 +65,34 @@ describe('forced alignment', () => {
     expect(result.metadata?.characterCount).toBe(0);
   });
 
+  it('keeps numeric WebVTT cues and escapes spoken text as plain text', async () => {
+    const labels = [
+      'Apollo',
+      '11',
+      '11',
+      'landed',
+      'a --> b, 123',
+      '<b>AT&T</b> &amp; &#62; --!>',
+      '2 < 3 > 1',
+    ];
+    const words = labels.map((text, i) => ({ text, start: i * 3, end: i * 3 + 0.5 }));
+    http.mockResolvedValueOnce(Response.json({ words }));
+    const result = await provider().callApi(
+      labels.join(' '),
+      context({ audioFile: audioFile(), format: 'vtt' }),
+    );
+    const cues = String(result.output).trim().split('\n\n').slice(1);
+    expect(cues.map((cue) => cue.split('\n').slice(1))).toEqual([
+      ['Apollo'],
+      ['11'],
+      ['11'],
+      ['landed'],
+      ['a --&gt; b, 123'],
+      ['&lt;b&gt;AT&amp;T&lt;/b&gt; &amp;amp; &amp;#62; --!&gt;'],
+      ['2 &lt; 3 &gt; 1'],
+    ]);
+  });
+
   it('emits a WebVTT header and decimal timestamps', async () => {
     http.mockResolvedValueOnce(Response.json({ words: [words[2]] }));
     const result = await provider().callApi(

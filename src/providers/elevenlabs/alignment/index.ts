@@ -128,23 +128,13 @@ export class ElevenLabsAlignmentProvider
    * Format alignment output based on requested format
    */
   private formatAlignmentOutput(response: AlignmentResponse, format?: string | object): string {
-    const formatStr = typeof format === 'string' ? format : undefined;
-    switch (formatStr?.toLowerCase()) {
-      case 'srt':
-        return this.formatAsSRT(response);
-      case 'vtt':
-        return this.formatAsVTT(response);
-      case 'json':
-      default:
-        return JSON.stringify(response, null, 2);
+    const formatStr = typeof format === 'string' ? format.toLowerCase() : undefined;
+    if (formatStr !== 'srt' && formatStr !== 'vtt') {
+      return JSON.stringify(response, null, 2);
     }
-  }
 
-  /**
-   * Format as SRT subtitle format
-   */
-  private formatAsSRT(response: AlignmentResponse): string {
-    const lines: string[] = [];
+    const vtt = formatStr === 'vtt';
+    const lines = vtt ? ['WEBVTT', ''] : [];
     let subtitleNumber = 1;
 
     for (let i = 0; i < response.words.length; i++) {
@@ -170,47 +160,23 @@ export class ElevenLabsAlignmentProvider
         nextWord ? nextWord.start : chunkWords[chunkWords.length - 1].end,
       );
 
-      // Add subtitle entry
-      lines.push(`${subtitleNumber}`);
-      lines.push(`${start} --> ${end}`);
-      lines.push(
-        chunkWords
-          .map((w) => w.text.trim())
-          .filter((t) => t)
-          .join(' '),
-      );
-      lines.push(''); // Empty line between entries
+      const timing = `${start} --> ${end}`;
+      const text = chunkWords
+        .map((w) => w.text.trim())
+        .filter((t) => t)
+        .join(' ');
 
-      subtitleNumber++;
+      if (vtt) {
+        // Keep spoken text literal, including WebVTT markup and character references.
+        const cueText = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        lines.push(timing.replace(/,/g, '.'), cueText, '');
+      } else {
+        lines.push(String(subtitleNumber++), timing, text, '');
+      }
       i = j - 1;
     }
 
     return lines.join('\n');
-  }
-
-  /**
-   * Format as WebVTT subtitle format
-   */
-  private formatAsVTT(response: AlignmentResponse): string {
-    // Start with a valid VTT header and blank line
-    const vttLines: string[] = ['WEBVTT', ''];
-
-    // Reuse the SRT formatter and convert to valid VTT:
-    // - Drop numeric cue indices
-    // - Convert timestamp commas to dots
-    if (!response.words || response.words.length === 0) {
-      return vttLines.join('\n');
-    }
-
-    const srtContent = this.formatAsSRT(response);
-    const convertedLines = srtContent
-      .split('\n')
-      .filter((line) => !/^\s*\d+\s*$/.test(line))
-      .map((line) => (line.includes('-->') ? line.replace(/,/g, '.') : line));
-
-    vttLines.push(...convertedLines);
-
-    return vttLines.join('\n');
   }
 
   /**
