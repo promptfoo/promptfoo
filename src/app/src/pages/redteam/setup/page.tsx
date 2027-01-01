@@ -57,6 +57,7 @@ import { NAVBAR_HEIGHT, SIDEBAR_WIDTH } from './constants';
 import { DEFAULT_HTTP_TARGET, useRedTeamConfig } from './hooks/useRedTeamConfig';
 import { useRedTeamTargetConfigValidation } from './hooks/useRedTeamTargetConfigValidation';
 import { markSetupAsSeen, useSetupState } from './hooks/useSetupState';
+import { importTicketRevisions } from './utils/importTicketRevisions';
 import { purposeToApplicationDefinition } from './utils/purposeParser';
 import { getDraftCredentialError } from './utils/wizardDraft';
 import { generateOrderedYaml } from './utils/yamlHelpers';
@@ -356,10 +357,13 @@ export default function RedTeamSetupPage() {
     }
   };
 
-  function finishLoad() {
+  function finishLoad(warning?: string) {
     setLoadedRevision((revision) => revision + 1);
     setLoadDialogOpen(false);
-    toast.showToast('Configuration loaded successfully', 'success');
+    toast.showToast(
+      warning ?? 'Configuration loaded successfully',
+      warning ? 'warning' : 'success',
+    );
   }
 
   const handleLoadConfig = async (id: string) => {
@@ -421,14 +425,17 @@ export default function RedTeamSetupPage() {
         : purposeToApplicationDefinition(yamlConfig.redteam?.purpose);
 
       // Map the YAML structure to our expected Config format
+      const { plugins, warning } = importTicketRevisions(yamlConfig);
       const mappedConfig: Config = {
         description: yamlConfig.description || 'My Red Team Configuration',
         prompts: yamlConfig.prompts || ['{{prompt}}'],
         target,
-        plugins: yamlConfig.redteam?.plugins || ['default'],
+        plugins,
         strategies,
         purpose: yamlConfig.redteam?.purpose || '',
         provider: yamlConfig.redteam?.provider,
+        excludeTargetOutputFromAgenticAttackGeneration:
+          yamlConfig.redteam?.excludeTargetOutputFromAgenticAttackGeneration,
         entities: yamlConfig.redteam?.entities || [],
         numTests: yamlConfig.redteam?.numTests || REDTEAM_DEFAULTS.NUM_TESTS,
         maxConcurrency: yamlConfig.redteam?.maxConcurrency || REDTEAM_DEFAULTS.MAX_CONCURRENCY,
@@ -439,7 +446,7 @@ export default function RedTeamSetupPage() {
       };
 
       setFullConfig(mappedConfig);
-      finishLoad();
+      finishLoad(warning);
     } catch (error) {
       if (signal.aborted) {
         return;

@@ -128,8 +128,9 @@ function localOption(label: string, type: string, model: string, port: number) {
 }
 
 it.each([
-  ['Together AI', 'together', 'togetherai:meta-llama/Llama-3.3-70B-Instruct-Turbo', {}],
-  ['Hugging Face', 'huggingface', 'huggingface:chat:meta-llama/Meta-Llama-3-70B-Instruct', {}],
+  ['Fireworks AI', 'fireworks', 'fireworks:accounts/fireworks/models/deepseek-v4p1-flash-1214', {}],
+  ['Together AI', 'together', 'togetherai:Qwen/Qwen3.5-9B', {}],
+  ['Hugging Face', 'huggingface', 'huggingface:chat:meta-llama/Llama-3.3-70B-Instruct', {}],
   [
     'AWS Bedrock Agents',
     'bedrock-agent',

@@ -15,6 +15,7 @@ import {
   appendOpenAiApiPath,
   assertOpenAiApiModel,
   getTokenUsage,
+  isOpenAiFirstPartyApiUrl,
   OPENAI_TRANSCRIPTION_MODELS,
 } from './util';
 
@@ -140,6 +141,20 @@ export class OpenAiTranscriptionProvider extends OpenAiGenericProvider {
     const isDiarizationModel = !isOpenRouter && this.modelName.includes('diarize');
     const isGptTranscribe = this.modelName === 'gpt-transcribe';
     if (isGptTranscribe) {
+      if (
+        isOpenAiFirstPartyApiUrl(this.getApiUrl()) &&
+        (config.known_speaker_names?.length ||
+          config.known_speaker_references?.length ||
+          config.timestamp_granularities?.length ||
+          ('response_format' in config &&
+            (config.response_format === 'diarized_json' ||
+              config.response_format === 'verbose_json')))
+      ) {
+        return {
+          error:
+            'gpt-transcribe cannot return speaker labels or timestamps. Choose an explicit model that supports the requested metadata.',
+        };
+      }
       const hasOption = (
         options: Partial<OpenAiTranscriptionOptions> | undefined,
         key: 'language' | 'languages',
