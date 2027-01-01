@@ -32,4 +32,4 @@ npx promptfoo@latest eval -j 1 --no-cache
 npx promptfoo@latest view
 ```
 
-Compare the pass rate and latency across the three settings. All four sample questions have whole-number answers. Replace them with questions from your own task before choosing a loop count.
+Compare the pass rate and latency across the three settings. Try questions from your own task before choosing a loop count. Keep answers as whole-number strings or adapt the regex to your answer format.
