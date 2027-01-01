@@ -2,6 +2,7 @@
   // This file is not used in compilation. It is here just for a nice editor experience.
   "compilerOptions": {
     "allowJs": true,
+    "allowImportingTsExtensions": true,
     "esModuleInterop": true,
     "jsx": "react",
     "lib": ["dom"],

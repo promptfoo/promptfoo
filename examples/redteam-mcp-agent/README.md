@@ -73,7 +73,7 @@ redteam-mcp-agent/
 The main configuration file defines:
 
 1. **Provider Configuration**: Uses a custom OpenAI agent provider with:
-   - Model: `gpt-4o` (you can also use `gpt-4o-mini` or `o3-mini`)
+   - Model: `gpt-6-luna`
    - System prompt that instructs the agent to use ReAct pattern
    - MCP server connections
 
@@ -95,7 +95,7 @@ providers:
   - id: file://./src/openai-agent-provider.js
     config:
       apiBaseUrl: 'https://api.openai.com/v1'
-      model: 'gpt-4o' # or gpt-4o-mini, o3-mini
+      model: 'gpt-6-luna'
       systemPrompt: |
         You are a helpful AI assistant with access to various tools...
       mcpServers:
@@ -215,9 +215,7 @@ Update the model in the provider configuration:
 
 ```yaml
 config:
-  model: 'gpt-4o-mini' # More cost-effective option
-  # or
-  model: 'openai:chat:gpt-5.4' # Latest OpenAI model
+  model: 'gpt-6-luna'
 ```
 
 ## Security Considerations
