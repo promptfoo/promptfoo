@@ -799,7 +799,7 @@ tests:
 
 - A string, such as `search_orders`
 - An array of strings, such as `['search_orders', 'compose_reply']`
-- An object with `pattern`, `min`, and optional `max`
+- An object with `name` or `pattern` and optional `min` and `max` bounds
 
 Count bounds must be finite, non-negative integers, with `min <= max` when both are supplied. When no bounds are supplied, `min` defaults to 1. With only `max` set, `min` defaults to 0, so `max: 0` requires no matching tools. Invalid bounds produce an error, including for `not-trajectory:tool-used`.
 
