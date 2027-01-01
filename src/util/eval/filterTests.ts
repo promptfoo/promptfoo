@@ -20,7 +20,6 @@ import { ResultFailureReason } from '../../types/index';
 import { deduplicateTestCases } from '../../util/comparison';
 import { filterByRange } from '../../util/filterRange';
 import { warnEmptyFilterRange } from '../../util/filterRangeWarn';
-import { REDACTED } from '../sanitizer';
 import { filterTestsByResults } from './filterTestsUtil';
 
 import type { EvalRuntimeOptions, TestCase, TestSuite } from '../../types/index';
@@ -61,6 +60,8 @@ export interface FilterOptions {
   /** Seed used to make random sampling repeatable */
   sampleSeed?: number;
 }
+
+export class InvalidTestFilterError extends Error {}
 
 type Tests = NonNullable<TestSuite['tests']>;
 type TestFilterFn = (test: TestCase) => boolean;
@@ -200,7 +201,7 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
     return tests;
   }
 
-  if (options.metadata) {
+  if (options.metadata?.length) {
     // Normalize to array for consistent handling
     const metadataFilters = Array.isArray(options.metadata) ? options.metadata : [options.metadata];
 
@@ -210,29 +211,32 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
       const [key, ...valueParts] = filter.split('=');
       const value = valueParts.join('='); // Rejoin in case value contains '='
       if (!key || value === '') {
-        throw new Error('--filter-metadata must be specified in key=value format');
+        throw new InvalidTestFilterError('--filter-metadata must be specified in key=value format');
       }
       // Values within each filter use OR; separate filters use AND below.
       const values = splitMetadataFilterValue(value);
       if (values.includes('')) {
-        throw new Error('--filter-metadata has an empty value');
+        throw new InvalidTestFilterError('--filter-metadata has an empty value');
       }
       parsedFilters.push({ key, values });
     }
 
     logger.debug(`Before metadata filter: ${tests.length} tests`);
 
+    const defaults =
+      typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest?.metadata : undefined;
     metadataFilter = (test) => {
-      if (!test.metadata) {
+      const metadata = defaults ? { ...defaults, ...test.metadata } : test.metadata;
+      if (!metadata) {
         return false;
       }
 
       // Every filter must match, including separate filters for the same key.
       for (const { key, values } of parsedFilters) {
-        if (!Object.prototype.hasOwnProperty.call(test.metadata, key)) {
+        if (!Object.prototype.hasOwnProperty.call(metadata, key)) {
           return false;
         }
-        const testValue = test.metadata[key];
+        const testValue = metadata[key];
         const metadataValues = Array.isArray(testValue) ? testValue : [testValue];
         const matches = values.some((value) =>
           metadataValues.some((entry) => entry?.toString().includes(value)),
@@ -364,27 +368,13 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
 // Restore plain test selection before the evaluator assigns indices to both groups.
 export async function restoreTestFilters(
   testSuite: TestSuite,
-  {
-    filterPattern: pattern,
-    filterMetadata: metadata,
-    unreplayableTestSelection,
-  }: EvalRuntimeOptions = {},
+  { filterPattern: pattern, filterMetadata: metadata }: EvalRuntimeOptions = {},
 ) {
-  if (unreplayableTestSelection) {
-    throw new Error(
-      'Cannot retry or resume a shared or partial metadata selection. Start a new evaluation to avoid running different tests.',
-    );
-  }
   if (pattern === undefined && metadata === undefined) {
     return;
   }
   if (pattern !== undefined && (typeof pattern !== 'string' || !pattern)) {
     throw new Error('Invalid stored --filter-pattern');
-  }
-  if (metadata === REDACTED) {
-    throw new Error(
-      'The metadata filter was redacted from this copy. Retry or resume the original evaluation instead.',
-    );
   }
   if (metadata && !testSuite.tests?.length && testSuite.scenarios === undefined) {
     const defaults = typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;

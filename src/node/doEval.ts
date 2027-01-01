@@ -46,7 +46,7 @@ import {
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
-import { filterTests, restoreTestFilters } from '../util/eval/filterTests';
+import { filterTests, InvalidTestFilterError, restoreTestFilters } from '../util/eval/filterTests';
 import { InvalidResultsFileError } from '../util/eval/filterTestsUtil';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
 import { generateEvalSummary } from '../util/eval/summary';
@@ -63,7 +63,12 @@ import { shouldShareResults } from '../util/sharing';
 import { resolveTestsWatchPaths } from '../util/testCaseReader';
 import { TokenUsageTracker } from '../util/tokenUsage';
 import { isUuid } from '../util/uuid';
-import { deleteErrorResults, getErrorResultIds, recalculatePromptMetrics } from './retry';
+import {
+  assertReplayableSelection,
+  deleteErrorResults,
+  getErrorResultIds,
+  recalculatePromptMetrics,
+} from './retry';
 import { notCloudEnabledShareInstructions } from './shareInstructions';
 import type { FSWatcher } from 'chokidar';
 import type { Command } from 'commander';
@@ -114,6 +119,7 @@ async function resolveReplayConfigs(
   evalRecord: Eval,
   action: 'resuming' | 'retrying errors for',
 ): Promise<Awaited<ReturnType<typeof resolveConfigs>>> {
+  assertReplayableSelection(evalRecord.runtimeOptions);
   const providerFilterOptions = getPersistedProviderFilterOptions(
     evalRecord.runtimeOptions?.providerFilter,
   );
@@ -557,7 +563,7 @@ async function doEvalWithEnv(
         basePath: _basePath,
         commandLineOptions,
         testSources,
-      } = await resolveConfigs(cmdObj, defaultConfig));
+      } = await resolveConfigs(cmdObj, defaultConfig, 'Evaluation'));
     }
 
     // Clean up the providers this run loaded once no evaluation is using them.
@@ -735,10 +741,10 @@ async function doEvalWithEnv(
       ? resumeFilterRange
       : (cmdObj.filterRange ?? commandLineOptions?.filterRange ?? evaluateOptions.filterRange);
     const filterFirstN = cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN;
-    const metadata = cmdObj.filterMetadata ?? commandLineOptions?.filterMetadata;
-    const filterMetadata = metadata?.length ? metadata : undefined;
     const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
     const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
+    const metadata = cmdObj.filterMetadata ?? commandLineOptions?.filterMetadata;
+    const filterMetadata = metadata?.length ? metadata : undefined;
     const hasActiveTestFilter =
       filterRange !== undefined ||
       cmdObj.filterFailing !== undefined ||
@@ -908,15 +914,15 @@ async function doEvalWithEnv(
 
     // Retry and resume cannot replay result filters or sampling, so saving metadata alone would
     // select different tests.
-    const canReplayMetadata =
-      cmdObj.filterFailing === undefined &&
-      cmdObj.filterFailingOnly === undefined &&
-      cmdObj.filterErrorsOnly === undefined &&
-      filterSample === undefined;
+    const partialSelection =
+      cmdObj.filterFailing ||
+      cmdObj.filterFailingOnly ||
+      cmdObj.filterErrorsOnly ||
+      filterSample !== undefined;
     const runtimeOptions: EvalRuntimeOptions = {
       ...options,
       filterFirstN,
-      ...(filterMetadata && !canReplayMetadata
+      ...(filterMetadata && partialSelection
         ? { unreplayableTestSelection: true }
         : { filterMetadata }),
       filterPattern: cmdObj.filterPattern || undefined,
@@ -1411,7 +1417,7 @@ async function doEvalWithEnv(
       );
     } catch (error) {
       // Scenario filters run during config resolution, before ordinary test filters.
-      if (error instanceof InvalidResultsFileError) {
+      if (error instanceof InvalidResultsFileError || error instanceof InvalidTestFilterError) {
         throw new ConfigResolutionError(error.message);
       }
       throw error;

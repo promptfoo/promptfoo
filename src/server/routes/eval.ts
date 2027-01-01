@@ -822,7 +822,12 @@ evalRouter.post('/', async (req: Request, res: Response): Promise<void> => {
       logger.debug('[POST /api/eval] Saving eval results (v3) to database');
       // Double-cast needed: Zod's .passthrough() adds index signature that doesn't overlap with ResultsFile
       const payload = body.data as unknown as ResultsFile;
-      const id = await writeResultsToDatabase(payload.results as EvaluateSummaryV2, payload.config);
+      const id = await writeResultsToDatabase(
+        payload.results as EvaluateSummaryV2,
+        payload.config,
+        undefined,
+        payload.runtimeOptions,
+      );
       res.json(EvalSchemas.Save.Response.parse({ id }));
     } else {
       // v4 format: { config, prompts, results, ... }

@@ -205,14 +205,19 @@ it.each([
   { useConfig: true, filterFirstN: 1 },
   { useConfig: false, filterPattern: '^keep$' },
   { useConfig: true, filterPattern: '^keep$' },
+  { useConfig: false, filterMetadata: 'owner=A' },
+  { useConfig: true, filterMetadata: 'owner=A' },
 ])(
   'preserves retry indices across filtered tests and scenarios (%j)',
   async ({ useConfig, ...filters }) => {
     const tests = [
-      { description: 'keep', vars: { name: 'first' } },
+      { description: 'keep', vars: { name: 'first' }, metadata: { owner: 'A' } },
       { vars: { name: 'excluded' } },
     ];
-    const last = { config: [{}], tests: [{ ...testCase, description: 'keep' }] };
+    const last = {
+      config: [{}],
+      tests: [{ ...testCase, description: 'keep', metadata: { owner: 'A' } }],
+    };
     const record = await create({ tests, scenarios: [{ config: [{}], tests: [tests[0]] }, last] });
     record.runtimeOptions = filters;
     await record.save();
@@ -247,6 +252,18 @@ it.each([
     expect(await getErrorResultIds(record.id)).toEqual([id]);
   },
 );
+
+it('reports a redacted metadata selection before opening a retry config', async () => {
+  const record = await create();
+  record.runtimeOptions = { filterMetadata: '[REDACTED]' };
+  await record.save();
+  const id = await seed(record);
+  const log = vi.spyOn(logger, 'error');
+  await cli(record.id, '-c', 'missing.json', '--no-share');
+  expect(process.exitCode).toBe(1);
+  expect(log).toHaveBeenCalledWith(expect.stringContaining('metadata filter was redacted'));
+  expect(await getErrorResultIds(record.id)).toEqual([id]);
+});
 
 it('preserves errors when a replacement config excludes a recorded pair', async () => {
   const record = await create();

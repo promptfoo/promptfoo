@@ -581,6 +581,39 @@ it('uses configured metadata filters unless the CLI supplies its own', async () 
   ]);
 });
 
+it('intersects scenario metadata with the description pattern before limiting tests', async () => {
+  const cases = tests.map((test) => ({
+    ...test,
+    description: test.vars.name === 'Carol' ? 'other' : 'selected',
+    metadata: { owner: test.vars.name },
+  }));
+  const config = {
+    scenarios: [{ config: [{}], tests: cases }],
+    commandLineOptions: { filterMetadata: 'owner=Bob,Carol' },
+  };
+  expect(await outputs(await run(config, { filterPattern: 'selected' }))).toEqual(['Hello Bob']);
+  expect(
+    await outputs(await run(config, { filterMetadata: 'owner=Alice', filterFirstN: 1 })),
+  ).toEqual(['Hello Alice']);
+  expect(
+    await outputs(await run(config, { filterMetadata: 'owner=Carol', filterPattern: 'selected' })),
+  ).toEqual([]);
+});
+
+it('filters the effective scenario metadata after defaults and test overrides', async () => {
+  const result = await run({
+    commandLineOptions: { filterMetadata: 'owner=Alice' },
+    defaultTest: { metadata: { owner: 'Alice' } },
+    scenarios: [
+      {
+        config: [{}, { metadata: { owner: 'Bob' } }],
+        tests: [tests[0], { ...tests[1], metadata: { owner: 'Bob' } }],
+      },
+    ],
+  });
+  expect(await outputs(result)).toEqual(['Hello Alice']);
+});
+
 it('keeps tests without metadata when the configured filter list is empty', async () => {
   const result = await run({ tests: [tests[0]], commandLineOptions: { filterMetadata: [] } });
   expect(await outputs(result)).toEqual(['Hello Alice']);

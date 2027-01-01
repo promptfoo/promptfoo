@@ -53,8 +53,13 @@ afterEach(async () => {
 
 it('accepts a v3 share and preserves its stored responses and table', async () => {
   const { results, config } = oldStyleEval();
-  const response = await api.post('/api/eval').send({ data: { results, config } }).expect(200);
+  const runtimeOptions = { unreplayableTestSelection: true, filterPattern: 'private' };
+  const response = await api
+    .post('/api/eval')
+    .send({ data: { results, config, runtimeOptions } })
+    .expect(200);
   const stored = await Eval.findById(response.body.id);
+  expect(stored?.runtimeOptions).toEqual({ unreplayableTestSelection: true });
   const summary = await stored!.toEvaluateSummary();
   expect(summary.results.map((row) => row.response?.output)).toEqual([
     'Bonjour le monde.',
