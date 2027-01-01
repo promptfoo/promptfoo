@@ -192,21 +192,14 @@ function canonicalizePipelineOption(value: unknown, ancestors = new WeakSet<obje
 }
 
 function getPipelineOptions(options: TransformersBaseOptions) {
-  const pipelineOptions: Record<string, unknown> = { revision: 'main', session_options: {} };
-  for (const [source, target] of [
-    ['device', 'device'],
-    ['dtype', 'dtype'],
-    ['cacheDir', 'cache_dir'],
-    ['localFilesOnly', 'local_files_only'],
-    ['revision', 'revision'],
-    ['sessionOptions', 'session_options'],
-  ] as const) {
-    if (options[source]) {
-      pipelineOptions[target] = source === 'localFilesOnly' ? true : options[source];
-    }
-  }
-
-  return pipelineOptions;
+  return {
+    ...(options.device && { device: options.device }),
+    ...(options.dtype && { dtype: options.dtype }),
+    ...(options.cacheDir && { cache_dir: options.cacheDir }),
+    ...(options.localFilesOnly && { local_files_only: true }),
+    revision: options.revision || 'main',
+    session_options: options.sessionOptions ?? {},
+  };
 }
 
 async function initializePipeline(

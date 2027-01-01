@@ -377,7 +377,7 @@ describe('pipeline cache', () => {
 
 it('keeps different model revisions separate', async () => {
   pipeline.mockImplementation(async (_task, _model, options) =>
-    Object.assign(async () => [{ generated_text: options.revision }], { dispose: dispose }),
+    Object.assign(async () => [{ generated_text: options.revision }], { dispose }),
   );
   const first = new TransformersTextGenerationProvider('model', {
     config: { revision: 'first' },
@@ -426,4 +426,19 @@ it('shares equal session options regardless of key order or generation settings'
   }).callApi('Hello');
   expect(pipeline).toHaveBeenCalledTimes(1);
   expect(generator.mock.calls.map((call) => call[1].max_new_tokens)).toEqual([10, 20]);
+});
+
+it('shares an in-flight pipeline across omitted and explicit SDK defaults', async () => {
+  const implicit = new TransformersTextGenerationProvider('model');
+  const explicit = new TransformersTextGenerationProvider('model', {
+    config: { revision: 'main', localFilesOnly: false, sessionOptions: {} },
+  });
+  const { initialized, ready } = deferInitialization();
+  const first = implicit.callApi('first');
+  await initialized;
+  const second = explicit.callApi('second');
+  ready.resolve(generator);
+  await Promise.all([first, second]);
+  expect(pipeline).toHaveBeenCalledOnce();
+  expect(generator).toHaveBeenCalledTimes(2);
 });
