@@ -1,3 +1,4 @@
+import nunjucks from 'nunjucks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { getEnvString, getProcessEnv } from '../../src/envars';
@@ -6,6 +7,7 @@ import {
   analyzeTemplateReference,
   extractVariablesFromTemplates,
   getNunjucksEngine,
+  renderMetricName,
   templateReferencesVariable,
 } from '../../src/util/templates';
 
@@ -83,6 +85,17 @@ describe('conversation-dependent templates', () => {
 
 describe('prompt rendering', () => {
   afterEach(() => vi.unstubAllEnvs());
+
+  it('renders metric names without changing global escaping', () => {
+    nunjucks.configure({ autoescape: true });
+    try {
+      const vars = { name: '<Ada>' };
+      expect(renderMetricName('{{name}}', vars)).toBe('<Ada>');
+      expect(nunjucks.renderString('{{name}}', vars)).toBe('&lt;Ada&gt;');
+    } finally {
+      nunjucks.configure({});
+    }
+  });
 
   it('applies the load and custom filters with unescaped output', () => {
     const engine = getNunjucksEngine({

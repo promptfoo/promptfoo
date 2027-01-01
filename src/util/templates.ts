@@ -481,6 +481,14 @@ export function getNunjucksEngine(
     throwOnUndefined,
   });
 
+  return configureTemplates(env, filters, isGrader);
+}
+
+function configureTemplates(
+  env: nunjucks.Environment,
+  filters?: NunjucksFilterMap,
+  isGrader = false,
+): nunjucks.Environment {
   env.addGlobal('env', templateEnv);
   const renderString = env.renderString.bind(env);
   env.renderString = ((
@@ -514,8 +522,12 @@ export function getNunjucksEngine(
   return env;
 }
 
-// Configuring Nunjucks changes its global environment. Defer it until a metric needs rendering.
-let metricNameNunjucks: nunjucks.Environment | undefined;
+// Metrics must not replace a caller's filters or autoescaping via nunjucks.configure().
+const metricEngine = configureTemplates(
+  new nunjucks.Environment(nunjucks.FileSystemLoader ? new nunjucks.FileSystemLoader() : null, {
+    autoescape: false,
+  }),
+);
 
 /**
  * Renders a metric name template with test variables.
@@ -531,8 +543,7 @@ export function renderMetricName(
     return metric;
   }
   try {
-    metricNameNunjucks ??= getNunjucksEngine();
-    const rendered = metricNameNunjucks.renderString(metric, vars);
+    const rendered = metricEngine.renderString(metric, vars);
     if (rendered === '') {
       logger.debug(`Metric template "${metric}" rendered to empty string`);
     }
