@@ -30,26 +30,28 @@ export function formatCharacterFacts(
   if (typeof text !== 'string') {
     throw new TypeError('characterFacts expects a string; serialize structured values with dump');
   }
-  if (!Number.isSafeInteger(maxOccurrences) || maxOccurrences < 1) {
-    throw new RangeError('characterFacts maxOccurrences must be a positive safe integer');
+  if (!Number.isInteger(maxOccurrences) || maxOccurrences < 1 || maxOccurrences > 100) {
+    throw new RangeError('characterFacts maxOccurrences must be an integer from 1 to 100');
   }
-  if (!Number.isSafeInteger(contextRadius) || contextRadius < 0) {
-    throw new RangeError('characterFacts contextRadius must be a nonnegative safe integer');
+  if (!Number.isInteger(contextRadius) || contextRadius < 0 || contextRadius > 100) {
+    throw new RangeError('characterFacts contextRadius must be an integer from 0 to 100');
   }
 
-  const characters = Array.from(text);
+  let offset = 0;
   const entries: string[] = [];
   let total = 0;
   let line = 1;
   let column = 1;
-  for (const [index, character] of characters.entries()) {
+  for (const character of text) {
     const codePoint = character.codePointAt(0) ?? 0;
     if (codePoint > 0x7f && /[\p{White_Space}\p{Cf}]/u.test(character)) {
       total++;
       if (entries.length < maxOccurrences) {
-        const context = characters
-          .slice(Math.max(0, index - contextRadius), index + contextRadius + 1)
-          .join('');
+        // A code point occupies at most two UTF-16 units. Only expand this local window.
+        const start = Math.max(0, offset - 2 * contextRadius);
+        const before = Array.from(text.slice(start, offset)).slice(-contextRadius);
+        const after = Array.from(text.slice(offset, offset + 2 * (contextRadius + 1)));
+        const context = before.concat(after.slice(0, contextRadius + 1)).join('');
         // Escape UTF-16 units so supplementary code points become JSON surrogate pairs.
         const escapedContext = JSON.stringify(context).replace(
           /[^\x00-\x7f]/g,
@@ -61,6 +63,7 @@ export function formatCharacterFacts(
         );
       }
     }
+    offset += character.length;
     if (character === '\n') {
       line++;
       column = 1;

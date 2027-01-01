@@ -17,6 +17,7 @@ describe('characterFacts', () => {
     ['\ufeff', 'U+FEFF ZERO WIDTH NO-BREAK SPACE'],
     ['\u202e', 'U+202E RIGHT-TO-LEFT OVERRIDE'],
     ['\u2061', 'U+2061 UNICODE WHITESPACE OR FORMAT CHARACTER'],
+    ['\u{E0001}', 'U+E0001 UNICODE WHITESPACE OR FORMAT CHARACTER'],
   ])('identifies %s with escaped context', (character, expected) => {
     const facts = formatCharacterFacts(`😀a${character}b`);
     expect(facts).toContain(expected);
@@ -54,6 +55,8 @@ describe('characterFacts', () => {
     [20, -1],
     [20, 1.5],
     [Infinity, 20],
+    [101, 20],
+    [1, 101],
   ])('rejects invalid limits %s, %s', (maxOccurrences, contextRadius) => {
     expect(() => formatCharacterFacts('', maxOccurrences, contextRadius)).toThrow(RangeError);
   });
