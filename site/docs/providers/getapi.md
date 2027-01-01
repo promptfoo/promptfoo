@@ -32,6 +32,7 @@ providers:
       headers:
         OpenAI-Organization: ''
       omitDefaults: true
+      showThinking: false
   - id: openai:responses:openai/gpt-6.3-astra
     config: *openai
   - id: anthropic:messages:anthropic/claude-sonnet-5.6
