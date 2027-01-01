@@ -141,7 +141,7 @@ Span: chat gpt-6-luna
 ├─ gen_ai.usage.input_tokens: 150
 ├─ gen_ai.usage.output_tokens: 85
 ├─ promptfoo.usage.total_tokens: 235
-├─ gen_ai.response.model: gpt-6-luna
+├─ gen_ai.response.model: gpt-4.1-mini-2025-04-14
 ├─ gen_ai.response.finish_reasons: ["stop"]
 ├─ promptfoo.provider.id: openai:gpt-6-luna
 └─ promptfoo.test.index: 0
