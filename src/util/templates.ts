@@ -538,7 +538,9 @@ export function extractVariablesFromTemplate(template: string): string[] {
   // A loop introduces local names, including "loop" itself. Let Nunjucks
   // delimit their scope, including nested loops and the optional else branch.
   if (/\{%-?\s*for\s/.test(template) && !hasUnclosedRawBlock(template)) {
-    const parsed = parseNunjucksTemplate(template);
+    // Left trim affects rendered text only. Replace the dash with a space to keep source
+    // offsets without triggering Nunjucks' quadratic whitespace scan on long text.
+    const parsed = parseNunjucksTemplate(template.replace(/(\{\{|\{%|\{#)-/g, '$1 '));
     if (parsed.ok) {
       try {
         const lines = template.split('\n');
