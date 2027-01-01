@@ -1,6 +1,6 @@
 # provider-nebius-token-factory (Nebius Token Factory)
 
-Use Nebius Token Factory through promptfoo's generic OpenAI-compatible Chat Completions provider. Token Factory needs only its canonical base URL, an API key, and a current model ID, so this example does not add a dedicated provider prefix.
+Check whether a Nebius Token Factory model returns a function named `fibonacci` in Python and TypeScript. The checks inspect function signatures without running generated code.
 
 ## Setup
 
@@ -21,8 +21,4 @@ Use Nebius Token Factory through promptfoo's generic OpenAI-compatible Chat Comp
 
 The config uses `openai:chat:openai/gpt-oss-120b` with `apiBaseUrl` set to `https://api.tokenfactory.nebius.com/v1`. The config reads the key from `NEBIUS_API_KEY` and suppresses the OpenAI organization header. Replace the model ID with another current chat model from the [Token Factory catalog](https://tokenfactory.nebius.com/api/public/models_info) if needed.
 
-## API scope
-
-This recipe uses the stateless Chat Completions endpoint. It does not configure promptfoo's OpenAI Responses provider or rely on persisted response state.
-
-See the [Nebius provider guide](https://www.promptfoo.dev/docs/providers/nebius/) for a complete configuration. These assertions are smoke checks of response shape, not a coding-correctness benchmark.
+See the [Nebius provider guide](https://www.promptfoo.dev/docs/providers/nebius/) for the Chat Completions setup.

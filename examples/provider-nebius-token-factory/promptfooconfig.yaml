@@ -2,7 +2,7 @@
 description: Evaluate coding answers with Nebius Token Factory
 
 prompts:
-  - 'Write a concise {{language}} function that returns the {{n}}th Fibonacci number.'
+  - 'Write a {{language}} function named fibonacci that returns the nth Fibonacci number.'
 
 providers:
   - id: openai:chat:openai/gpt-oss-120b
@@ -19,18 +19,12 @@ providers:
 tests:
   - vars:
       language: Python
-      n: 10
     assert:
-      - type: contains
-        value: 'def '
-      - type: contains-any
-        value: ['55', 'fibonacci', 'Fibonacci']
+      - type: regex
+        value: '\bdef\s+fibonacci\s*\('
 
   - vars:
       language: TypeScript
-      n: 12
     assert:
-      - type: contains-any
-        value: ['function', '=>']
-      - type: contains-any
-        value: ['144', 'fibonacci', 'Fibonacci']
+      - type: regex
+        value: '\b(?:function\s+fibonacci\s*\(|(?:const|let)\s+fibonacci\b[^\n]*=>)'

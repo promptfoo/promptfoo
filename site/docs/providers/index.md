@@ -85,6 +85,7 @@ providers:
 | [MLflow Gateway](./mlflow-gateway.md)                   | Unified LLM proxy with secrets management and governance         | `mlflow-gateway:my-chat-endpoint`                                                                                     |
 | [ModelsLab](./modelslab.md)                             | Text-to-image generation with Flux, SDXL, and community models   | `modelslab:image:flux`                                                                                                |
 | [Moonshot (Kimi)](./moonshot.md)                        | Kimi reasoning and vision models                                 | `moonshot:kimi-k3`                                                                                                    |
+| [Nebius Token Factory](./nebius.md)                     | OpenAI-compatible chat models                                    | `openai:chat:openai/gpt-oss-120b`                                                                                     |
 | [Nscale](./nscale.md)                                   | Serverless OpenAI-compatible inference                           | `nscale:Qwen/Qwen3.8-27B`                                                                                             |
 | [Novita](./novita.md)                                   | OpenAI-compatible chat, completion, and embedding models         | `novita:chat:deepseek/deepseek-v4.1-flash-1214`                                                                       |
 | [NVIDIA NIM](./nvidia.md)                               | NVIDIA's hosted inference API at build.nvidia.com                | `nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b`                                                                       |
@@ -123,8 +124,6 @@ providers:
 | [Simulated User](./simulated-user.md)                   | Custom - Conversation simulator                                  | `promptfoo:simulated-user`                                                                                            |
 | [WatsonX](./watsonx.md)                                 | IBM's WatsonX                                                    | `watsonx:chat:ibm/granite-4-h-small`                                                                                  |
 | [X.AI](./xai.md)                                        | X.AI's models (text, image, video, voice)                        | `xai:grok-4.7-latest`, `xai:image:grok-imagine-image-2.0`, `xai:video:grok-imagine-video`, `xai:voice:grok-voice-3.0` |
-
-For Nebius Token Factory, see the [OpenAI-compatible chat configuration](./nebius.md).
 
 ## Provider Syntax
 
