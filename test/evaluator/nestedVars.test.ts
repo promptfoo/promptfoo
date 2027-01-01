@@ -398,8 +398,12 @@ it('keeps normalized imported paths and renamed copies inert after an input tran
   expect(results[0].response?.output).toBe([input, input, input, 'fixture body'].join('|'));
 });
 
-it('renders partial aliases again with updated strategy input', async () => {
-  const prompt = toPrompt('{{greeting}} / {{suffix}} / {{query}}');
+it('renders inline and file templates again with updated strategy input', async () => {
+  const template = path.join(dir, 'template.txt');
+  const pointer = path.join(dir, 'pointer.txt');
+  writeFileSync(template, '{{name}} / {{query | upper}}');
+  writeFileSync(pointer, input);
+  const prompt = toPrompt('{{greeting}} / {{suffix}} / {{query}} / {{doc}} / {{pointer}}');
   const [result] = await runEval({
     ...options,
     prompt,
@@ -411,6 +415,8 @@ it('renders partial aliases again with updated strategy input', async () => {
         greeting: '{{name}} / {{query | upper}}\n',
         suffix: '{{name}} / {{tail | upper}}',
         tail: 'end',
+        doc: 'file://' + template,
+        pointer: 'file://' + pointer,
         query: 'one',
       },
     },
@@ -430,9 +436,9 @@ it('renders partial aliases again with updated strategy input', async () => {
     },
   });
   expect(result.response?.output).toEqual([
-    'Ada / ONE / Ada / END / one',
-    'Ada / TWO / Ada / END / two',
-    'Ada / TWO / Ada / END / two',
+    'Ada / ONE / Ada / END / one / Ada / ONE / ' + input,
+    'Ada / TWO / Ada / END / two / Ada / TWO / ' + input,
+    'Ada / TWO / Ada / END / two / Ada / TWO / ' + input,
   ]);
 });
 
@@ -600,4 +606,74 @@ it('respects nested literal markers during vars-file loading and inline renderin
   const { results } = await record.toEvaluateSummary();
   const expected = [input, input, 'fixture body', input, input, 'fixture body'].join('|');
   expect(results.map((row) => row.response?.output)).toEqual([expected, expected]);
+});
+
+it('distinguishes identical imported and authored template choices by position', async () => {
+  writeFileSync(path.join(dir, 'greeting.txt'), 'Hello {{name}}');
+  writeFileSync(
+    path.join(dir, 'mixed.yaml'),
+    `name: Ada
+greeting: ['file://greeting.txt', 'Hello {{name}}', 'Welcome {{name}}']`,
+  );
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{greeting}}')],
+    tests: [
+      await readTest({ vars: 'mixed.yaml' }, dir),
+      await readTest(
+        { vars: 'mixed.yaml', options: { transformVars: '({ ...vars, extra: 1 })' } },
+        dir,
+      ),
+    ],
+  });
+  const { results } = await record.toEvaluateSummary();
+  const expected = ['Hello {{name}}', 'Hello Ada', 'Welcome Ada'];
+  expect(results.map((row) => row.response?.output)).toEqual([...expected, ...expected]);
+});
+
+it.each([true, false])(
+  'keeps separate views of shared literal and ordinary data (protected first: %s)',
+  async (first) => {
+    const shared = { file: input, other: input };
+    const masked = { inputVars: shared, __promptfoo: { literalVars: ['file'] } };
+    const payload = first ? { masked, direct: shared } : { direct: shared, masked };
+    const [result] = await runEval({
+      ...options,
+      prompt: toPrompt(
+        '{{payload.masked.inputVars.file}}|{{payload.masked.inputVars.other}}|{{payload.direct.file}}',
+      ),
+      test: { vars: { payload } },
+    });
+    expect(result.response?.output).toBe([input, 'fixture body', 'fixture body'].join('|'));
+  },
+);
+
+it('keeps mixed choices on the original hook row even when a new row aliases the list', async () => {
+  const hook = path.join(dir, 'copy-array.cjs');
+  writeFileSync(
+    hook,
+    `exports.beforeAll = ({suite}) => {
+    const original = suite.tests[0];
+    suite.tests.push({vars: {...original.vars, name: 'other'}});
+    original.vars = JSON.parse(JSON.stringify(original.vars));
+    return {suite};
+  }`,
+  );
+  writeFileSync(
+    path.join(dir, 'hook-mixed.yaml'),
+    "name: Ada\ngreeting: ['file://report.txt', 'Hi {{name}}']",
+  );
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{greeting}}')],
+    extensions: ['file://' + hook + ':beforeAll'],
+    tests: [await readTest({ vars: 'hook-mixed.yaml' }, dir)],
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results.sort((a, b) => a.testIdx - b.testIdx).map((row) => row.response?.output)).toEqual([
+    'fixture body',
+    'Hi Ada',
+    'fixture body',
+    'Hi {{name}}',
+  ]);
 });

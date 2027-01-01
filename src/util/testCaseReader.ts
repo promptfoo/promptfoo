@@ -27,9 +27,11 @@ import { isApiProvider } from '../types/providers';
 import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } from './azureBlob';
 import {
   containsFileReference,
+  fileReferenceCache,
   isFileContainer,
   localFilePath,
   maybeLoadConfigFromExternalFile,
+  recordChoices,
 } from './file';
 import { isJavascriptFile } from './fileExtensions';
 import { renderEnvOnlyInObject } from './render';
@@ -115,6 +117,9 @@ export async function readTestFiles(
                 ),
               ),
             );
+        if (loadedKeys?.has(key) && Array.isArray(value) && Array.isArray(loaded)) {
+          recordChoices(key, value, loaded);
+        }
         Object.defineProperty(ret, key, {
           value: loaded,
           enumerable: true,
@@ -1194,7 +1199,7 @@ function collectNestedFileReferences(
 function collectConfigFileReferences(
   value: unknown,
   basePath: string,
-  seen: WeakSet<object> = new WeakSet(),
+  cache = fileReferenceCache(),
   literalKeys?: string[] | true,
 ): string[] {
   if (literalKeys === true) {
@@ -1208,14 +1213,15 @@ function collectConfigFileReferences(
   }
   // A YAML anchor can make a config self-referential, which would recurse forever.
   // Visiting each node once also keeps a widely shared anchor from being re-expanded.
+  const seen = cache(literalKeys);
   if (seen.has(value)) {
     return [];
   }
-  seen.add(value);
+  seen.set(value, value);
   return Object.entries(value).flatMap(([key, item]) =>
     literalKeys?.includes(key)
       ? []
-      : collectConfigFileReferences(item, basePath, seen, getConfigLiteralKeys(value, key)),
+      : collectConfigFileReferences(item, basePath, cache, getConfigLiteralKeys(value, key)),
   );
 }
 
@@ -1248,11 +1254,11 @@ function collectVarFiles(
     );
   }
   const excluded = excludedVarNames(test);
-  const seen = new WeakSet<object>([vars]);
+  const cache = fileReferenceCache(vars);
   return Object.entries(vars).flatMap(([key, value]) =>
     isRuntimeVar(key) || excluded.has(key)
       ? []
-      : collectConfigFileReferences(value, varBasePath(value, nestedBasePath, basePath), seen),
+      : collectConfigFileReferences(value, varBasePath(value, nestedBasePath, basePath), cache),
   );
 }
 

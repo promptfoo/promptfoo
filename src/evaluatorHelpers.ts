@@ -27,8 +27,14 @@ import {
   type Vars,
   type VarValue,
 } from './types/index';
+import {
+  authoredChoices,
+  fileReferenceCache,
+  localFilePath,
+  nestedFilePath,
+  recordChoices,
+} from './util/file';
 import { isAudioFile, isImageFile, isJavascriptFile, isVideoFile } from './util/fileExtensions';
-import { localFilePath, parseFileUrl } from './util/functions/loadFunction';
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './util/gradingProvider';
 import { isRuntimeVar, renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
@@ -130,6 +136,19 @@ export function loadedKeys(row: Row): string[] {
   return getLiteralVarNames(row, 'vars', 'varsFileKeys') ?? [];
 }
 
+export function loadedKeysForChoice(
+  preloaded: string[],
+  name: string,
+  values: unknown[],
+  index: number,
+) {
+  // File text can equal a different, authored alternative in this list.
+  const value = values[index];
+  return typeof value === 'string' && authoredChoices(name, values)?.[index] === value
+    ? preloaded.filter((key) => key !== name)
+    : preloaded;
+}
+
 export function literalKeys(row: Row): string[] {
   const names = getLiteralVarNames(row) ?? [];
   const remote = row.metadata?.__promptfoo?.remote;
@@ -227,6 +246,7 @@ export function snapshotHookInputs(input: Row) {
       allowed.set(name, new Set(sources(value)));
     }
   }
+  const original = { ...input.vars };
   const local = input[localKeys];
   return (row: Row) => {
     if (local) {
@@ -234,6 +254,19 @@ export function snapshotHookInputs(input: Row) {
     }
     const loaded = new Set(loadedKeys(row));
     for (const [name, value] of Object.entries(row.vars ?? {})) {
+      // A hook can serialize this row or share a different row's list.
+      // Restore only this input's authored positions on a private copy.
+      const before = original[name];
+      if (Array.isArray(value) && value !== before) {
+        const entries = Array.isArray(before) && authoredChoices(name, before);
+        if (entries || authoredChoices(name, value)) {
+          const copy = value.slice();
+          row.vars = { ...row.vars, [name]: copy };
+          if (entries) {
+            recordChoices(name, entries, copy);
+          }
+        }
+      }
       for (const ref of sources(value)) {
         if (!allowed.get(name)?.has(ref)) {
           loaded.add(name);
@@ -450,7 +483,7 @@ export function promptFunctionUsesConversation(prompt: Pick<Prompt, 'raw' | 'fun
 
 async function resolveNestedFiles(
   value: unknown,
-  seen: WeakMap<object, unknown>,
+  cache: ReturnType<typeof fileReferenceCache>,
   load: (filePath: string) => Promise<string>,
   literalKeys?: string[] | true,
 ): Promise<unknown> {
@@ -458,9 +491,8 @@ async function resolveNestedFiles(
     return value;
   }
   if (typeof value === 'string' && value.startsWith('file://')) {
-    const { filePath } = parseFileUrl(value);
-    const extension = path.extname(filePath).toLowerCase();
-    if (isJavascriptFile(filePath) || extension === '.py') {
+    const filePath = nestedFilePath(value);
+    if (!filePath) {
       return value;
     }
     return load(path.resolve(process.cwd(), cliState.basePath || '', filePath));
@@ -468,8 +500,9 @@ async function resolveNestedFiles(
   if (!value || typeof value !== 'object') {
     return value;
   }
+  const seen = cache(literalKeys);
   if (seen.has(value)) {
-    return literalKeys?.length ? value : seen.get(value);
+    return seen.get(value);
   }
   const proto = Object.getPrototypeOf(value);
   if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) {
@@ -482,7 +515,7 @@ async function resolveNestedFiles(
     Object.defineProperty(result, key, {
       value: literalKeys?.includes(key)
         ? child
-        : await resolveNestedFiles(child, seen, load, getConfigLiteralKeys(value, key)),
+        : await resolveNestedFiles(child, cache, load, getConfigLiteralKeys(value, key)),
       enumerable: true,
       configurable: true,
       writable: true,
@@ -629,11 +662,11 @@ export async function renderPrompt(
   // Resolve structured input before running variable scripts. Never re-enter the
   // root through a cycle: it also holds conversation history and registers.
   if (options?.nestedFileVarNames) {
-    const seen = new WeakMap<object, unknown>([[vars, vars]]);
+    const cache = fileReferenceCache(vars);
     for (const name of options.nestedFileVarNames) {
       const value = vars[name];
       if (value && typeof value === 'object' && !skipRenderVars.includes(name)) {
-        vars[name] = (await resolveNestedFiles(value, seen, loadNonScriptFile)) as VarValue;
+        vars[name] = (await resolveNestedFiles(value, cache, loadNonScriptFile)) as VarValue;
       }
     }
   }
@@ -684,7 +717,18 @@ export async function renderPrompt(
         );
         vars[varName] = pythonScriptOutput.output.trim();
       } else {
-        vars[varName] = await loadNonScriptFile(filePath);
+        const text = await loadNonScriptFile(filePath);
+        vars[varName] = text;
+        // Strategies receive the loaded template instead of its original URI.
+        // Never authorize a second file read or a package returned by that file.
+        if (
+          row?.allowed.get(varName) === value &&
+          /\{[{%#]/.test(text) &&
+          !text.startsWith('file://') &&
+          !isPackagePath(text)
+        ) {
+          row.allowed.set(varName, text);
+        }
       }
     } else if (isPackagePath(value)) {
       const basePath = cliState.basePath || '';
@@ -753,7 +797,7 @@ export async function renderPrompt(
 
   // Resolve aliases on a working copy. A strategy can change the injection
   // variable on each render, so don't publish a half-resolved template as data.
-  const allowed = rowSources.getStore()?.allowed;
+  const allowed = row?.allowed;
   const providerVars = vars;
   if (allowed?.size) {
     vars = { ...vars };

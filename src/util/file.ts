@@ -27,6 +27,64 @@ import type { NunjucksFilterMap, OutputFile, TestCase, VarValue } from '../types
 
 export { localFilePath };
 
+export function nestedFilePath(reference: string): string | undefined {
+  const { filePath } = parseFileUrl(reference);
+  const extension = path.extname(filePath).toLowerCase();
+  if (isJavascriptFile(filePath) || extension === '.py') {
+    return;
+  }
+  return filePath;
+}
+
+// Only the reader knows which alternatives it decoded. Keep the original
+// authored strings in process. A copied or changed list stays data by default.
+const authored = new WeakMap<unknown[], { name: string; entries: (string | undefined)[] }>();
+
+export function recordChoices(name: string, raw: unknown[], loaded: unknown[]) {
+  authored.set(loaded, {
+    name,
+    entries: raw.map((item) =>
+      typeof item === 'string' && !item.startsWith('file://') ? item : undefined,
+    ),
+  });
+}
+
+export function authoredChoices(name: string, values: unknown[]) {
+  const source = authored.get(values);
+  return source?.name === name ? source.entries : undefined;
+}
+
+// A shared object can occur both as a normal input and under literal keys.
+// Remember cycles and aliases separately for each set of exclusions.
+export function fileReferenceCache(root?: object) {
+  const views = new Map<string, WeakMap<object, object>>();
+  return (literalKeys?: string[]) => {
+    const policy = literalKeys?.length ? JSON.stringify(literalKeys) : '';
+    let seen = views.get(policy);
+    if (!seen) {
+      seen = new WeakMap();
+      if (root) {
+        seen.set(root, root);
+      }
+      views.set(policy, seen);
+    }
+    return seen;
+  };
+}
+
+export function markExpandedChoices(row: TestCase, choices: object) {
+  const imported = getLiteralVarNames(row, 'vars', 'varsFileKeys');
+  if (imported?.length) {
+    const remaining = imported.filter(
+      (name) => !Object.prototype.hasOwnProperty.call(choices, name),
+    );
+    row.metadata = {
+      ...row.metadata,
+      __promptfoo: { ...row.metadata?.__promptfoo, varsFileKeys: remaining },
+    };
+  }
+}
+
 export function isFileContainer(value: unknown): value is object {
   if (!value || typeof value !== 'object') {
     return false;
@@ -55,17 +113,21 @@ export function configuredVariableChoices(basePath = cliState.basePath) {
       return false;
     }
     const value = test.vars?.[name];
-    if (
-      test.metadata?.__promptfoo?.remote ||
-      getLiteralVarNames(test)?.includes(name) ||
-      getLiteralVarNames(test, 'vars', 'varsFileKeys')?.includes(name)
-    ) {
+    if (test.metadata?.__promptfoo?.remote || getLiteralVarNames(test)?.includes(name)) {
       return false;
     }
+    const imported = getLiteralVarNames(test, 'vars', 'varsFileKeys')?.includes(name);
     if (Array.isArray(value)) {
-      return typeof value[0] === 'string' && value.includes(choice);
+      const entries = authoredChoices(name, value);
+      // A report has no choice index. If the text also came from a file, keep it literal.
+      return (
+        typeof value[0] === 'string' &&
+        value.includes(choice) &&
+        (!imported || value.every((item, index) => item !== choice || entries?.[index] === choice))
+      );
     }
     if (
+      imported ||
       typeof value !== 'string' ||
       !value.startsWith('file://') ||
       !choice.startsWith('file://')
