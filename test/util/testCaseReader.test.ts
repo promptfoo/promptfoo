@@ -577,6 +577,31 @@ describe('structured test files', () => {
     ]);
   });
 
+  it('expands imported scenario choices and keeps an overriding literal list intact', async () => {
+    await runDbMigrations();
+    write('languages.json', '["en","fr"]');
+    write('topics.json', '["math","history"]');
+    write('defaults.yaml', 'language: file://languages.json');
+    write('scenario.yaml', 'topic: file://topics.json');
+    const topics = await readTest({ vars: 'scenario.yaml' }, base);
+    const override = {
+      vars: { language: ['es', 'it'] },
+      metadata: { __promptfoo: { literalVars: ['language'] } },
+    };
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ language }} {{ topic }}')],
+      defaultTest: await readTest({ vars: 'defaults.yaml' }, base),
+      scenarios: [
+        { config: [{}], tests: [topics] },
+        { config: [topics], tests: [override] },
+      ],
+    });
+    expect(
+      (await record.toEvaluateSummary()).results.map((row) => row.response?.output).sort(),
+    ).toEqual(['en history', 'en math', 'es,it history', 'es,it math', 'fr history', 'fr math']);
+  });
+
   it('keeps a normalized path in imported data literal', async () => {
     await runDbMigrations();
     const marker = 'file://' + write('marker.txt', 'private');

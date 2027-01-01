@@ -242,3 +242,118 @@ it.each<[string, string | number | object]>([
   });
   expect((await record.toEvaluateSummary()).results[0].response?.output).toBe('Hello Ada');
 });
+
+it('isolates beforeAll writes from the next evaluation of the same suite', async () => {
+  const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
+  vi.spyOn(esm, 'importModule').mockResolvedValue({
+    beforeAll: ({
+      suite,
+    }: {
+      suite: { tests: { vars: Record<string, Record<string, string>> }[] };
+    }) => {
+      const [remote, local] = suite.tests;
+      local.vars.copy = { ...remote.vars.payload };
+      local.vars.context.path = remote.vars.payload.path;
+      return { suite };
+    },
+  });
+  const local = { context: { path: 'original' } };
+  const suite = {
+    providers: [{ id: () => 'echo', callApi: async (input: string) => ({ output: input }) }],
+    prompts: [{ raw: '{{ copy.path }} | {{ context.path }}', label: 'echo' }],
+    extensions: ['file://extension.js:beforeAll'],
+    tests: [
+      { metadata: { __promptfoo: { remote: true } }, vars: { payload: { path: file } } },
+      { vars: local },
+    ],
+  };
+  for (let pass = 0; pass < 2; pass++) {
+    const record = await evaluateSuite(suite);
+    expect((await record.toEvaluateSummary()).results[1].response?.output).toBe(
+      file + ' | ' + file,
+    );
+  }
+  expect(local).toEqual({ context: { path: 'original' } });
+});
+
+it.each([{ remote: true }, { replayedVars: true }])(
+  'classifies beforeEach replacement data between hooks (%o)',
+  async (origin) => {
+    const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
+    vi.spyOn(esm, 'importModule')
+      .mockResolvedValueOnce({
+        beforeEach: () => ({
+          test: { metadata: { __promptfoo: origin }, vars: { doc: { path: file } } },
+        }),
+      })
+      .mockResolvedValueOnce({
+        beforeEach: ({ test }: { test: { vars: Record<string, object> } }) => ({
+          test: { vars: { ...test.vars, copy: { ...test.vars.doc } } },
+        }),
+      });
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [{ raw: '{{ doc.path }} | {{ copy.path }}', label: 'echo' }],
+      extensions: ['file://first.js:beforeEach', 'file://second.js:beforeEach'],
+      tests: [{ vars: { name: 'Ada' } }],
+    });
+    expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+      file + ' | ' + file,
+    );
+  },
+);
+
+it('keeps configured defaults active through beforeEach on an external row', async () => {
+  const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
+  vi.spyOn(esm, 'importModule').mockResolvedValue({ beforeEach: (context: unknown) => context });
+  const record = await evaluateSuite({
+    providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+    prompts: [{ raw: '{{ greeting }} | {{ doc.path }}', label: 'echo' }],
+    defaultTest: { vars: { name: 'Ada', greeting: file } },
+    extensions: ['file://example.js:beforeEach'],
+    tests: [{ metadata: { __promptfoo: { remote: true } }, vars: { doc: { path: file } } }],
+  });
+  expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+    'Hello Ada, welcome! | ' + file,
+  );
+});
+
+it('renders trusted prompt function writes without authorizing a new file', async () => {
+  const record = await evaluateSuite({
+    providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+    prompts: [
+      {
+        raw: 'greet',
+        label: 'echo',
+        function: async ({ vars }) => {
+          vars.note = 'Hello {{ name }}';
+          vars.path = 'file://unexpected.txt';
+          return '{{ note }} | {{ path }}';
+        },
+      },
+    ],
+    tests: [{ vars: { name: 'Ada' } }],
+  });
+  expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+    'Hello Ada | file://unexpected.txt',
+  );
+});
+
+it('keeps prompt-written paths literal on subsequent renders', async () => {
+  const vars = { name: 'greeting' };
+  const path = 'file://test/smoke/fixtures/prompts/{{name}}.txt';
+  const prompt = { raw: '{{ path }}', label: 'echo' };
+  await withVariableSources({ vars }, [], async () => {
+    await renderPrompt(
+      {
+        ...prompt,
+        function: async ({ vars }) => {
+          vars.path = path;
+          return prompt.raw;
+        },
+      },
+      vars,
+    );
+    expect(await renderPrompt(prompt, vars)).toBe(path);
+  });
+});

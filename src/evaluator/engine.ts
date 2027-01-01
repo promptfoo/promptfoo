@@ -16,12 +16,11 @@ import { getLiteralVarNames } from '../contracts/literalVars';
 import { InputsSchema } from '../contracts/shared';
 import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars';
 import {
+  mergeVariableOrigins,
   prepareVariableSources,
-  preserveLiteralVars,
   runExtensionHook,
   runtimeVarKeys,
   withFreshVariableSources,
-  withReplaySources,
 } from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
 import { selectMaxScore } from '../matchers/comparison';
@@ -529,8 +528,6 @@ async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> 
   if (!testSuite.extensions?.length) {
     return testSuite;
   }
-  // Capture the original rows before a hook can copy or change external inputs.
-  prepareVariableSources(testSuite);
   if (!testSuite.defaultTest) {
     testSuite.defaultTest = {};
   }
@@ -554,9 +551,7 @@ async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> 
     testSuite = { ...testSuite, providerPromptMap: map };
   }
 
-  const { suite } = await withReplaySources({ suite: testSuite }, (context) =>
-    runExtensionHook(testSuite.extensions, 'beforeAll', context),
-  );
+  const { suite } = await runExtensionHook(testSuite.extensions, 'beforeAll', { suite: testSuite });
   if (seededMap) {
     // Hooks may mutate legacy map arrays. Only changed entries override instance filters;
     // untouched seeds must not merge duplicate providers or exclude newly added prompts.
@@ -1071,19 +1066,9 @@ function mergeScenarioTest(
     ...data.metadata,
     ...test.metadata,
   };
-  const literalVars = [
-    ...(getLiteralVarNames(defaultTest ?? {}) ?? []).filter(
-      (key) => !Object.hasOwn(data.vars ?? {}, key) && !Object.hasOwn(test.vars ?? {}, key),
-    ),
-    ...(getLiteralVarNames(data) ?? []).filter((key) => !Object.hasOwn(test.vars ?? {}, key)),
-    ...(getLiteralVarNames(test) ?? []),
-  ];
-  if (literalVars.length || mergedMetadata.__promptfoo?.literalVars) {
-    mergedMetadata.__promptfoo = { ...mergedMetadata.__promptfoo, literalVars };
-  }
   mergedMetadata.conversationId ??= `__scenario_${scenarioIndex}__`;
 
-  return {
+  const merged = {
     ...(defaultTest || {}),
     ...data,
     ...test,
@@ -1100,6 +1085,8 @@ function mergeScenarioTest(
     assert: [...(data.assert || []), ...(test.assert || [])],
     metadata: mergedMetadata,
   } as AtomicTestCase;
+  mergeVariableOrigins(merged, defaultTest ?? {}, data, test);
+  return merged;
 }
 
 async function prepareTestVariables(
@@ -1110,7 +1097,7 @@ async function prepareTestVariables(
   const inputTransformDefault = getDefaultTest(testSuite)?.options?.transformVars;
 
   for (const testCase of tests) {
-    preserveLiteralVars(testCase, getDefaultTest(testSuite) ?? {});
+    mergeVariableOrigins(testCase, getDefaultTest(testSuite) ?? {}, testCase);
     testCase.vars = {
       ...(getDefaultTest(testSuite)?.vars || {}),
       ...testCase?.vars,
@@ -2594,12 +2581,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     },
   ) {
     if (testSuite.extensions?.length) {
-      // Columns and repeats share matrix values, including nested defaults.
-      // Hook writes and the literal names they introduce belong to this dispatch.
-      evalStep.test.vars = structuredClone(evalStep.test.vars);
-      const { test } = await withReplaySources({ test: evalStep.test }, (context) =>
-        runExtensionHook(testSuite.extensions, 'beforeEach', context),
-      );
+      const { test } = await runExtensionHook(testSuite.extensions, 'beforeEach', {
+        test: evalStep.test,
+      });
       evalStep.test = test;
     }
     // Resolve graders after the hook: Python hooks get the test as JSON, which strips
@@ -4118,9 +4102,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     if (testSuite.tests) {
       testSuite = { ...testSuite, tests: testSuite.tests.map((test) => ({ ...test })) };
     }
-    testSuite = await runBeforeAllExtensions(testSuite);
-    // A hook can also introduce new remote or replayed rows.
     prepareVariableSources(testSuite);
+    testSuite = await runBeforeAllExtensions(testSuite);
     if (cliState.retryMode) {
       const retryError = ticketRevisionRetryError(this.store.config.redteam, testSuite.redteam);
       if (retryError) {
