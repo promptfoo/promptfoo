@@ -832,6 +832,7 @@ async function doEvalWithEnv(
     const {
       providerFilter: _ignoredProviderFilter,
       restorePromptColumns: _ignoredRestorePromptColumns,
+      retryErrorRows: _ignoredRetryErrorRows,
       ...safeEvaluateOptions
     } = evaluateOptions as InternalEvaluateOptions & { providerFilter?: unknown };
     const options: InternalEvaluateOptions = {
@@ -1038,6 +1039,7 @@ async function doEvalWithEnv(
       ret = await evaluate(testSuite, evalRecord, {
         ...options,
         restorePromptColumns: Boolean(resumeEval),
+        retryErrorRows: retrySelection?.scope,
         filterRange: hasScenarios || resumeEval ? filterRange : undefined,
         abortSignal: evaluateOptions.abortSignal,
         pauseSignal: isCliInvocation && cmdObj.write !== false ? abortController.signal : undefined,

@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { Command } from 'commander';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import {
@@ -11,7 +12,9 @@ import {
   retryCommand,
   setupRetryCommand,
 } from '../../src/commands/retry';
+import { getDb } from '../../src/database/index';
 import { readSignalFile, updateEvalIds } from '../../src/database/signal';
+import { evalResultsTable } from '../../src/database/tables';
 import * as evaluator from '../../src/evaluator';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
@@ -538,4 +541,82 @@ it('keeps a new error with the same ID and position uploaded during retry', asyn
   await retryCommand(record.id, flags);
   expect(await getErrorResultIds(record.id)).toEqual([id]);
   expect(await EvalResult.findById(id, record.id)).toMatchObject({ response: { output: 'later' } });
+});
+
+const retryPrompts = ['first', 'second'].map((raw) => ({ raw, label: raw }));
+
+it('retries both saved columns when two ERROR rows reuse an ID', async () => {
+  const record = await create({}, undefined, retryPrompts);
+  await seed(record);
+  const [row] = await EvalResult.findManyByEvalId(record.id);
+  await record.setResults([
+    new EvalResult({ ...row, promptIdx: 1, prompt: record.prompts[1], response: null }),
+  ]);
+  const call = vi.spyOn(EchoProvider.prototype, 'callApi');
+  await retryCommand(record.id, flags);
+  expect(call).toHaveBeenCalledTimes(2);
+  const saved = await EvalResult.findManyByEvalId(record.id);
+  expect(saved.sort((a, b) => a.promptIdx - b.promptIdx)).toMatchObject([
+    { promptIdx: 0, success: true, response: { output: 'first' } },
+    { promptIdx: 1, success: true, response: { output: 'second' } },
+  ]);
+});
+
+it('compares a successful sibling that reuses the ID of a retried error', async () => {
+  const score = { type: 'contains' as const, value: 'first' };
+  const test = { ...testCase, assert: [score, { type: 'max-score' as const }] };
+  const record = await create({ tests: [test] }, undefined, retryPrompts);
+  const id = await seed(record);
+  const [row] = await EvalResult.findManyByEvalId(record.id);
+  const grade = { pass: true, score: 0.5, reason: 'partial credit' };
+  await record.setResults([
+    new EvalResult({
+      ...row,
+      testCase: test,
+      promptIdx: 1,
+      prompt: record.prompts[1],
+      response: { output: 'kept' },
+      success: true,
+      failureReason: NONE,
+      score: grade.score,
+      gradingResult: { ...grade, componentResults: [{ ...grade, assertion: score }] },
+    }),
+  ]);
+  const call = vi.spyOn(EchoProvider.prototype, 'callApi');
+  await retryCommand(record.id, flags);
+  expect(call).toHaveBeenCalledTimes(1);
+  const saved = await EvalResult.findManyByEvalId(record.id);
+  expect(saved.sort((a, b) => a.promptIdx - b.promptIdx)).toMatchObject([
+    { promptIdx: 0, success: true, response: { output: 'first' } },
+    { id, promptIdx: 1, success: false, failureReason: ASSERT, response: { output: 'kept' } },
+  ]);
+});
+
+it.each([{ testIdx: 1 }, { promptIdx: 1 }, { failureReason: ASSERT }])(
+  'preserves an error changed before retry starts (%j)',
+  async (change) => {
+    const record = await create({ tests: [testCase, testCase] }, undefined, retryPrompts);
+    const id = await seed(record);
+    const read = EvalResult.getErrorIndexRows;
+    vi.spyOn(EvalResult, 'getErrorIndexRows').mockImplementationOnce(async (evalId) => {
+      const db = await getDb();
+      await db.update(evalResultsTable).set(change).where(eq(evalResultsTable.evalId, evalId));
+      return read(evalId);
+    });
+    const call = vi.spyOn(EchoProvider.prototype, 'callApi');
+    await expect(retryCommand(record.id, flags)).rejects.toThrow(/recorded ERROR rows changed/);
+    expect(call).not.toHaveBeenCalled();
+    expect(await EvalResult.findManyByEvalId(record.id)).toMatchObject([{ id, ...change }]);
+  },
+);
+
+it('preserves ambiguous ERROR rows sharing an ID and position before retry starts', async () => {
+  const record = await create();
+  const id = await seed(record);
+  const [row] = await EvalResult.findManyByEvalId(record.id);
+  await record.setResults([new EvalResult({ ...row, response: { output: 'other' } })]);
+  const call = vi.spyOn(EchoProvider.prototype, 'callApi');
+  await expect(retryCommand(record.id, flags)).rejects.toThrow(/recorded ERROR rows changed/);
+  expect(call).not.toHaveBeenCalled();
+  expect(await getErrorResultIds(record.id)).toEqual([id, id]);
 });

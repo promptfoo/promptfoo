@@ -1869,10 +1869,23 @@ function buildRepeatCacheContextByTestIdx(runEvalOptions: RunEvalOptions[]) {
   return repeatCacheContextByTestIdx;
 }
 
+const RETRY_ROWS_CHANGED =
+  'Cannot retry because the recorded ERROR rows changed. Check the saved evaluation and retry again.';
+
+function getRetrySelection(rows: InternalEvaluateOptions['retryErrorRows']) {
+  // Imported IDs can repeat across columns. ID-only callers still require one row per ID.
+  const ids = new Set(rows ? rows.map((row) => row.id) : cliState._retryErrorResultIds);
+  const key = (row: Pick<EvaluateResult, 'id' | 'testIdx' | 'promptIdx'>) =>
+    rows && row.id !== undefined ? `${getResultIndexKey(row)}:${row.id}` : row.id;
+  const keys = new Set(rows ? rows.map(key) : ids);
+  invariant(!rows || keys.size === rows.length, RETRY_ROWS_CHANGED);
+  return { ids, keys, key };
+}
+
 async function filterCompletedResumeSteps(
   runEvalOptions: RunEvalOptions[],
   store: EvaluationStore,
-  retryErrorResultIds: ReadonlySet<string>,
+  selection?: ReturnType<typeof getRetrySelection>,
 ) {
   if (!cliState.resume || !store.persisted) {
     return runEvalOptions;
@@ -1888,17 +1901,17 @@ async function filterCompletedResumeSteps(
           .filter((row) => row.failureReason === ResultFailureReason.ERROR)
           .map((row) => store.toEvaluateResult(row));
     const errors = new Set<string>();
-    let selectedRows = 0;
+    const remaining = new Set(selection?.keys);
     for (const row of errorRows) {
-      if (!retryErrorResultIds.size || (row.id && retryErrorResultIds.has(row.id))) {
-        errors.add(getResultIndexKey(row));
-        selectedRows++;
+      if (selection?.ids.size) {
+        if (row.id === undefined || !selection.ids.has(row.id)) {
+          continue;
+        }
+        invariant(remaining.delete(selection.key(row)), RETRY_ROWS_CHANGED);
       }
+      errors.add(getResultIndexKey(row));
     }
-    invariant(
-      !retryErrorResultIds.size || selectedRows === retryErrorResultIds.size,
-      'Cannot retry because the recorded ERROR rows changed. Check the saved evaluation and retry again.',
-    );
+    invariant(remaining.size === 0, RETRY_ROWS_CHANGED);
     // A previous retry may have committed replacements before cleanup failed.
     const completedPairs = await store.readCompletedIndexPairs({ excludeErrors: true });
     for (const key of errors) {
@@ -2254,9 +2267,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   rateLimitRegistry: RateLimitRegistry | undefined;
   private readonly comparisonProviders = new Map<string, ComparisonProviders>();
   private readonly currentResultKeys = new Set<string>();
-  private readonly retryErrorResultIds = new Set(
-    cliState.retryMode ? cliState._retryErrorResultIds : [],
-  );
+  private readonly retrySelection?: ReturnType<typeof getRetrySelection>;
   constructor(
     testSuite: TestSuite,
     store: EvaluationStore<TEvaluation, TResult>,
@@ -2265,7 +2276,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   ) {
     this.testSuite = testSuite;
     this.store = store;
-    this.options = options;
+    if (cliState.retryMode) {
+      const { retryErrorRows, ...runOptions } = options;
+      this.retrySelection = getRetrySelection(retryErrorRows);
+      this.options = runOptions;
+    } else {
+      this.options = options;
+    }
     this.stats = {
       successes: 0,
       failures: 0,
@@ -3646,14 +3663,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       ? await this.store.readResultsByTestIdx(testIdx)
       : this.store.results.filter((r) => r.testIdx === testIdx);
     // Retry keeps old errors until new results are saved. Compare only their replacements.
-    if (this.retryErrorResultIds.size > 0) {
+    const selection = this.retrySelection;
+    if (selection?.keys.size) {
       base = base.filter(
         (result) =>
-          !(
-            'id' in result &&
-            typeof result.id === 'string' &&
-            this.retryErrorResultIds.has(result.id)
-          ),
+          result.failureReason !== ResultFailureReason.ERROR ||
+          !selection.keys.has(selection.key(result)),
       );
     }
     // Include unsaved rows so they can still win and receive final grades.
@@ -4147,7 +4162,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     runEvalOptions = await filterCompletedResumeSteps(
       runEvalOptions,
       this.store,
-      this.retryErrorResultIds,
+      this.retrySelection,
     );
 
     const concurrencySettings = adjustConcurrencyForSerialFeatures({

@@ -719,6 +719,11 @@ evalRouter.post(
       return;
     }
 
+    const queryResult = EvalSchemas.SubmitRating.Query.safeParse(req.query);
+    if (!queryResult.success) {
+      replyValidationError(res, queryResult.error);
+      return;
+    }
     const bodyResult = EvalSchemas.SubmitRating.Request.safeParse(req.body);
     if (!bodyResult.success) {
       replyValidationError(res, bodyResult.error);
@@ -730,7 +735,12 @@ evalRouter.post(
       // Double-cast needed: Zod's .passthrough() adds index signature that doesn't overlap with GradingResult
       const gradingResult = bodyResult.data as unknown as GradingResult;
       const result = await EvalResult.findById(id, evalId);
-      if (!result || result.evalId !== evalId) {
+      // A retry can leave a different column as the sole owner of a reused ID.
+      const { position } = queryResult.data;
+      if (
+        !result ||
+        (position !== undefined && position !== `${result.testIdx}:${result.promptIdx}`)
+      ) {
         res.status(404).json({ error: 'Result not found' });
         return;
       }
@@ -760,9 +770,13 @@ evalRouter.post(
       result.gradingResult = gradingResult;
       result.success = gradingResult.pass;
       result.score = gradingResult.score;
-      if (result.success && result.failureReason === ResultFailureReason.ASSERT) {
-        result.failureReason = ResultFailureReason.NONE;
-        result.error = null;
+      if (result.failureReason !== ResultFailureReason.ERROR) {
+        result.failureReason = result.success
+          ? ResultFailureReason.NONE
+          : ResultFailureReason.ASSERT;
+        if (result.success) {
+          result.error = null;
+        }
       }
 
       // Update the prompt metrics

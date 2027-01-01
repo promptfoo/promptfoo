@@ -231,6 +231,29 @@ describe('manual ratings', () => {
     expect((await Eval.findById(record.id))?.prompts).toEqual(record.prompts);
   });
 
+  it('rejects a stale rating after retry leaves only the sibling with the displayed ID', async () => {
+    const record = await EvalFactory.createEmpty();
+    const row = await EvalResult.createFromEvaluateResult(record.id, createEvaluateResult());
+    const grade = { pass: false, score: 0 };
+    const url = rating(record, row);
+    await api
+      .post(url + '?position=invalid')
+      .send(grade)
+      .expect(400);
+    for (const position of ['0:1', '1:0']) {
+      await api
+        .post(url + '?position=' + position)
+        .send(grade)
+        .expect(404);
+    }
+    expect(await EvalResult.findById(row.id, record.id)).toEqual(row);
+    expect((await Eval.findById(record.id))?.prompts).toEqual(record.prompts);
+    await api
+      .post(url + '?position=0:0')
+      .send(grade)
+      .expect(200);
+  });
+
   it.each([ResultFailureReason.ASSERT, ResultFailureReason.ERROR])(
     'clears only assertion failures on a passing rating (failure reason %i)',
     async (failureReason) => {
@@ -369,6 +392,7 @@ describe('manual ratings', () => {
       expect(await EvalResult.findById(row.id)).toMatchObject({
         gradingResult,
         score: verdict.score,
+        failureReason: pass ? ResultFailureReason.NONE : ResultFailureReason.ASSERT,
       });
       expect((await Eval.findById(record.id))?.prompts[row.promptIdx].metrics).toMatchObject(
         pass

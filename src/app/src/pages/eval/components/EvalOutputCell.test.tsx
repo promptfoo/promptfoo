@@ -48,7 +48,7 @@ function cell(output: Partial<EvaluateTableOutput>, props: Props = {}) {
     <ShiftKeyProvider>
       <EvalOutputCell
         output={{ ...baseline, ...output }}
-        onRating={() => {}}
+        onRating={() => true}
         rowIndex={7}
         promptIndex={2}
         maxTextLength={100}
@@ -334,7 +334,7 @@ describe('actions', () => {
       componentResults: [pass, { ...result, assertion: { type: 'human' } }],
     });
     const user = userEvent.setup();
-    const onRating = vi.fn();
+    const onRating = vi.fn(() => true);
     const { rerender } = renderCell({ gradingResult: grade(fail) }, { onRating });
     expect(button(failLabel)).toHaveAttribute('aria-pressed', 'true');
     await user.click(button(edit));
@@ -368,7 +368,7 @@ describe('actions', () => {
 
   it('resets an open draft when switching results that have identical persisted comments', async () => {
     const user = userEvent.setup();
-    const onRating = vi.fn();
+    const onRating = vi.fn(() => true);
     const { rerender } = renderCell({}, { onRating });
     await user.click(button(edit));
     await user.type(screen.getByRole('textbox'), 'Private draft');

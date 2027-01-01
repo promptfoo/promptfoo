@@ -40,6 +40,7 @@ import {
   type Vars,
 } from '@promptfoo/types';
 import { EVAL_TABLE_MAX_PAGE_SIZE } from '@promptfoo/types/evalConstants';
+import { ResultFailureReason } from '@promptfoo/types/results';
 import invariant from '@promptfoo/util/invariant';
 import { getActualPrompt } from '@promptfoo/util/providerResponse';
 import {
@@ -83,6 +84,7 @@ import {
   useEvalDetailsHash,
 } from './utils';
 
+const RETRY_BEFORE_PASS = 'Retry the errored result before marking it as passed';
 const PAGE_SIZE_OPTIONS = [10, 50, 100, 500, 1000].filter(
   (size) => size <= EVAL_TABLE_MAX_PAGE_SIZE,
 );
@@ -947,49 +949,30 @@ function buildManualGradingResult({
   return gradingResult;
 }
 
-function buildRatingTableUpdate({
-  head,
-  body,
-  rowIndex,
-  promptIndex,
-  ratingUpdate,
-  gradingResult,
-}: {
-  head: EvaluateTable['head'];
-  body: EvaluateTable['body'];
-  rowIndex: number;
-  promptIndex: number;
-  ratingUpdate: ManualRatingUpdate;
-  gradingResult: GradingResult;
-}): EvaluateTable {
-  const updatedData = [...body];
-  const updatedRow = { ...updatedData[rowIndex] };
-  const updatedOutputs = [...updatedRow.outputs];
-
-  updatedOutputs[promptIndex] = {
-    ...updatedOutputs[promptIndex],
-    pass: ratingUpdate.pass,
-    score: ratingUpdate.score,
-    gradingResult,
-  };
-  updatedRow.outputs = updatedOutputs;
-  updatedData[rowIndex] = updatedRow;
-
-  return {
-    head,
-    body: updatedData,
-  };
+function replaceOutput(
+  table: EvaluateTable,
+  rowIndex: number,
+  promptIndex: number,
+  output: EvaluateTableOutput,
+): EvaluateTable {
+  const body = [...table.body];
+  const outputs = [...body[rowIndex].outputs];
+  outputs[promptIndex] = output;
+  body[rowIndex] = { ...body[rowIndex], outputs };
+  return { ...table, body };
 }
 
 async function saveManualRating({
   evalId,
   resultId,
+  position,
   version,
   gradingResult,
   table,
 }: {
   evalId: string | null;
   resultId: string;
+  position: string;
   version: number | null | undefined;
   gradingResult: GradingResult;
   table: EvaluateTable;
@@ -998,7 +981,7 @@ async function saveManualRating({
 
   const response =
     version && version >= 4
-      ? await callApi(EVAL_ROUTES.RESULT_RATING(evalId, resultId), {
+      ? await callApi(EVAL_ROUTES.RESULT_RATING(evalId, resultId) + position, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1014,7 +997,8 @@ async function saveManualRating({
         });
 
   if (!response.ok) {
-    throw new Error('Network response was not ok');
+    const body = await response.json().catch(() => null);
+    throw new Error(body?.error === RETRY_BEFORE_PASS ? RETRY_BEFORE_PASS : 'Rating rejected');
   }
 }
 
@@ -1673,9 +1657,9 @@ function ResultsTable({
     setLightboxOpen(!lightboxOpen);
   };
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
+  const rejectedRatings = useRef(new WeakMap<EvaluateTableOutput, EvaluateTableOutput>());
   const handleRating = React.useCallback(
-    async (
+    (
       rowIndex: number,
       promptIndex: number,
       resultId: string,
@@ -1683,7 +1667,7 @@ function ResultsTable({
       score?: number,
       comment?: string,
     ) => {
-      const existingOutput = body[rowIndex].outputs[promptIndex];
+      const existingOutput = table.body[rowIndex].outputs[promptIndex];
       const ratingUpdate = getManualRatingUpdate({
         existingOutput,
         isPass,
@@ -1697,33 +1681,56 @@ function ResultsTable({
         score,
         comment,
       });
-      const newTable = buildRatingTableUpdate({
-        head,
-        body,
-        rowIndex,
-        promptIndex,
-        ratingUpdate,
-        gradingResult,
-      });
+      if (
+        !inComparisonMode &&
+        (version ?? 0) >= 4 &&
+        existingOutput.failureReason === ResultFailureReason.ERROR &&
+        gradingResult.pass
+      ) {
+        showToast(RETRY_BEFORE_PASS, 'error');
+        return false;
+      }
 
-      setTable(newTable);
+      const updatedOutput = {
+        ...existingOutput,
+        pass: ratingUpdate.pass,
+        score: ratingUpdate.score,
+        gradingResult,
+      };
+      const next = replaceOutput(table, rowIndex, promptIndex, updatedOutput);
+      setTable(next);
       if (inComparisonMode) {
         showToast('Ratings are not saved in comparison mode', 'warning');
       } else {
-        try {
-          await saveManualRating({
-            evalId,
-            resultId,
-            version,
-            gradingResult,
-            table: newTable,
-          });
-        } catch (error) {
-          console.error('Failed to update table:', error);
-        }
+        const testIdx = table.body[rowIndex].testIdx;
+        const position = Number.isSafeInteger(testIdx) ? `?position=${testIdx}:${promptIndex}` : '';
+        saveManualRating({ evalId, resultId, position, version, gradingResult, table: next }).catch(
+          (error: unknown) => {
+            const rejected = rejectedRatings.current;
+            rejected.set(updatedOutput, existingOutput);
+            // A refresh or a newer edit may have replaced this cell while the save was pending.
+            const current = useTableStore.getState().table;
+            if (current?.body[rowIndex]?.outputs[promptIndex] !== updatedOutput) {
+              return;
+            }
+            // Earlier optimistic edits may have failed while this one was pending.
+            let previous = existingOutput;
+            while (rejected.has(previous)) {
+              previous = rejected.get(previous)!;
+            }
+            setTable(replaceOutput(current, rowIndex, promptIndex, previous));
+            showToast(
+              error instanceof Error && error.message === RETRY_BEFORE_PASS
+                ? RETRY_BEFORE_PASS
+                : 'Could not save rating. Refresh to check the result.',
+              'error',
+            );
+          },
+        );
       }
+      return true;
     },
-    [body, head, setTable, evalId, inComparisonMode, showToast],
+    [table, setTable, evalId, version, inComparisonMode, showToast],
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: row positions should stay paired with the loaded body until the next page payload arrives.

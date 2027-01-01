@@ -1,16 +1,20 @@
 import { dereference } from '@apidevtools/json-schema-ref-parser';
 import Ajv2020 from 'ajv/dist/2020';
 import express, { type Request, type Router } from 'express';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { globalLogCallback, setLogCallback } from '../../../src/logger';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
+import EvalResult from '../../../src/models/evalResult';
 import {
   createServerOpenApiDocument,
   createServerOpenApiRegistry,
 } from '../../../src/openapi/server';
 import { createApp } from '../../../src/server/server';
 import telemetry from '../../../src/telemetry';
+import { ResultFailureReason } from '../../../src/types/results';
+import { createEvaluateResult } from '../../factories/eval';
+import EvalFactory from '../../factories/evalFactory';
 import { setupTestServer } from '../../util/testServer';
 
 vi.mock('../../../src/util/modelAuditInstall', () => ({
@@ -34,11 +38,21 @@ function countRoutes(router: Router): number {
   return count;
 }
 
+async function erroredRatingPath() {
+  const record = await EvalFactory.createEmpty();
+  onTestFinished(() => record.delete());
+  const row = await EvalResult.createFromEvaluateResult(
+    record.id,
+    createEvaluateResult({ success: false, score: 0, failureReason: ResultFailureReason.ERROR }),
+  );
+  return `/api/eval/${record.id}/results/${row.id}/rating?position=0:0`;
+}
+
 type SmokeCase = [
   method: 'get' | 'post' | 'patch' | 'delete' | 'put',
   template: string,
   status: number,
-  request?: { path?: string; body?: object },
+  request?: { path?: string | (() => Promise<string>); body?: object },
 ];
 
 const smokeCases: SmokeCase[] = [
@@ -88,7 +102,7 @@ const smokeCases: SmokeCase[] = [
     'post',
     '/api/eval/{evalId}/results/{id}/rating',
     400,
-    { path: '/api/eval/eval-1/results/result-1/rating', body: {} },
+    { path: erroredRatingPath, body: { pass: true, score: 1 } },
   ],
   ['post', '/api/eval', 400, { body: {} }],
   ['delete', '/api/eval', 400, { body: { ids: [] } }],
@@ -190,7 +204,8 @@ describe('documented server routes', { concurrent: false }, () => {
   });
 
   it.each(smokeCases)('%s %s', async (method, template, status, request) => {
-    const response = await api[method](request?.path ?? template)
+    const path = typeof request?.path === 'function' ? await request.path() : request?.path;
+    const response = await api[method](path ?? template)
       .send(request?.body)
       .expect(status)
       .expect('Content-Type', /application\/json/);

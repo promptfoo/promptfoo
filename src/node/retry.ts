@@ -121,7 +121,7 @@ export async function getErrorResultIds(evalId: string): Promise<string[]> {
   return (await selectRetryErrors(evalId)).ids;
 }
 
-/** Keep the storage keys private to cleanup. The evaluator still receives result IDs. */
+/** Snapshot IDs and positions for the evaluator, retaining physical row keys for cleanup. */
 export async function selectRetryErrors(evalId: string, ids?: string[]) {
   const db = await getDb();
   const { id, testIdx, promptIdx, failureReason } = evalResultsTable;
@@ -136,7 +136,8 @@ export async function selectRetryErrors(evalId: string, ids?: string[]) {
       ),
     )
     .all();
-  return { rows, ids: rows.map((row) => row.id) };
+  const scope = rows.map(({ id, testIdx, promptIdx }) => ({ id, testIdx, promptIdx }));
+  return { rows, scope, ids: rows.map((row) => row.id) };
 }
 
 type RetrySelection = Awaited<ReturnType<typeof selectRetryErrors>>;
@@ -373,6 +374,7 @@ async function retryWithConfig(
     delay: effectiveDelay,
     eventSource: 'cli',
     restorePromptColumns: !cmdObj.config,
+    retryErrorRows: selected.scope,
     // Test indices include repetition and the saved range selection.
     repeat: originalEval.runtimeOptions?.repeat ?? originalEval.config.evaluateOptions?.repeat,
     filterRange:

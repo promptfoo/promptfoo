@@ -8,6 +8,7 @@ import { mockBrowserProperty } from '@app/tests/browserMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { FILE_METADATA_KEY } from '@promptfoo/providers/constants';
 import { EVAL_TABLE_MAX_PAGE_SIZE } from '@promptfoo/types/evalConstants';
+import { ResultFailureReason } from '@promptfoo/types/results';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { BrowserRouter } from 'react-router';
@@ -593,6 +594,83 @@ describe('local and persisted grades', () => {
   const renderGrade = (gradingResult?: GradingResult, initial: Partial<EvaluateTableOutput> = {}) =>
     renderTable({ head, body: [{ ...row, outputs: [{ ...output, ...initial, gradingResult }] }] });
 
+  const positions = () =>
+    request.mock.calls
+      .filter(([, init]) => init?.method === 'POST')
+      .map(([url]) => new URL(String(url), location.origin).searchParams.get('position'));
+
+  const errored = { pass: false, score: 0, failureReason: ResultFailureReason.ERROR };
+
+  it('requires retry before passing an error directly or by clearing a failed grade', async () => {
+    renderGrade({ ...low, componentResults: [high] }, errored);
+    await userEvent.click(button(good));
+    expect(writes()).toEqual([]);
+    expect(button(good)).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText(/retry the errored result/i)).toBeVisible();
+
+    await userEvent.click(button(bad));
+    await userEvent.click(button(bad));
+    expect(writes().map(({ body }) => body.pass)).toEqual([false]);
+    expect(positions()).toEqual(['0:0']);
+    expect(button(bad)).toHaveAttribute('aria-pressed', 'true');
+    expect(store.getState().table?.body[0].outputs[0]).toMatchObject(errored);
+  });
+
+  it('keeps error ratings local in comparison mode', async () => {
+    settings.setState({ inComparisonMode: true });
+    renderGrade(low, errored);
+    await userEvent.click(button(good));
+    expect(store.getState().table?.body[0].outputs[0].pass).toBe(true);
+    expect(writes()).toEqual([]);
+  });
+
+  it('restores the stored grade if the server reports a provider error', async () => {
+    const error = 'Retry the errored result before marking it as passed';
+    renderGrade(low, { pass: false, score: low.score });
+    request.mockResolvedValueOnce(Response.json({ error }, { status: 400 }));
+    await userEvent.click(button(good));
+    expect(await screen.findByText(error)).toBeVisible();
+    expect(store.getState().table?.body[0].outputs[0].gradingResult).toEqual(low);
+    expect(store.getState().userRatedResultsCount).toBe(0);
+    expect(button(good)).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it.each(['saved', 'rejected', 'reversed'])('handles overlapping saves (%s)', async (order) => {
+    renderGrade(low, { pass: false, score: low.score });
+    const first = deferred<Response>();
+    const second = deferred<Response>();
+    request.mockImplementation(async (_url, init) => {
+      if (init?.method !== 'POST') {
+        return Response.json({ isEnabled: false });
+      }
+      return JSON.parse(String(init.body)).pass ? first.promise : second.promise;
+    });
+    await userEvent.click(button(good));
+    await userEvent.click(button(bad));
+    expect(writes().map(({ body }) => body.pass)).toEqual([true, false]);
+    const reject = () => Response.json({ error: 'private detail' }, { status: 404 });
+    for (const save of order === 'rejected' ? [first, second] : [second, first]) {
+      const accepted = save === second && order === 'saved';
+      await act(async () => save.resolve(accepted ? Response.json({}) : reject()));
+    }
+    if (order === 'saved') {
+      expect(store.getState().table?.body[0].outputs[0].gradingResult).toEqual(writes()[1].body);
+    } else {
+      await waitFor(() => {
+        expect(store.getState().table?.body[0].outputs[0]).toEqual({
+          ...output,
+          pass: false,
+          score: low.score,
+          gradingResult: low,
+        });
+      });
+      expect(screen.getByText(/could not save rating/i)).toBeVisible();
+      expect(screen.queryByText(/private detail/i)).toBeNull();
+    }
+    expect(button(good)).toHaveAttribute('aria-pressed', 'false');
+    expect(button(bad)).toHaveAttribute('aria-pressed', String(order === 'saved'));
+  });
+
   it('adds and replaces one human grade on the chosen sparse result, preserving the other rows and assertions', async () => {
     store.setState({ config: { redteam } });
     const safe = 'Mark as safe';
@@ -648,7 +726,15 @@ describe('local and persisted grades', () => {
         body: grade,
       });
     }
-    expect(writes()).toHaveLength(2);
+    expect(positions()).toEqual(['17:1', '17:1']);
+  });
+
+  it('omits position when the stored row lacks a test index', async () => {
+    const legacy = { ...row };
+    Reflect.deleteProperty(legacy, 'testIdx');
+    renderTable({ head, body: [legacy] });
+    await userEvent.click(button(bad));
+    expect(positions()).toEqual([null]);
   });
 
   it('keeps the highlight on a rating chosen before its save completes', async () => {

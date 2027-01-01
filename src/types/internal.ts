@@ -15,6 +15,8 @@ export type InternalEvaluateOptions = EvaluateOptions & {
   pauseSignal?: AbortSignal;
   /** CLI recovery reuses saved columns; this is neither configurable nor persisted. */
   restorePromptColumns?: boolean;
+  /** The CLI's pre-retry ERROR snapshot. Only the CLI retains the physical storage keys. */
+  retryErrorRows?: readonly { id: string; testIdx: number; promptIdx: number }[];
   generationEventId?: string;
   generationTokenUsage?: TokenUsage;
 };
