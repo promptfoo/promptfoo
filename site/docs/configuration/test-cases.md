@@ -115,7 +115,7 @@ tests:
 
 A selector can match either the configured ID or the ID reported in results. For a suite that declares `providers: [meta:muse-spark-1.3]`, both `meta:muse-spark-1.3` and its expanded ID, `meta:responses:muse-spark-1.3`, select that entry.
 
-Each selector first matches labels and result IDs. If none match, promptfoo checks configured IDs. This also applies to wildcards and namespaces. For example, if one provider reports `openai:chat:gpt-4o` and another uses the same adapter with a custom ID of `external-vendor`, `openai:*` selects only the first provider. Add `external-vendor` to select both.
+Each selector first matches labels and result IDs. If none match, promptfoo checks configured IDs. This also applies to wildcards and namespaces. For example, if one provider reports `openai:chat:gpt-6.1-terra` and another uses the same adapter with a custom ID of `external-vendor`, `openai:*` selects only the first provider. Add `external-vendor` to select both.
 
 For a saved target, use its `promptfoo://provider/<id>` reference. You can also reuse a suite provider as a grader by setting `assert[].provider` to its result ID, label, or declared path. Promptfoo checks those names in that order and reuses the matching provider’s settings. Give each configuration a unique label if several targets share a path.
 
@@ -261,15 +261,6 @@ question,expectedAnswer
 
 Variables are automatically mapped from column headers.
 
-CSV parsing can be adjusted with environment variables:
-
-| Environment Variable      | Description                                                                                                                             | Default |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `PROMPTFOO_CSV_DELIMITER` | Field delimiter used when parsing CSV test files                                                                                        | `,`     |
-| `PROMPTFOO_CSV_STRICT`    | Parse CSV test files with strict quote handling. Malformed quoting fails with an error instead of falling back to relaxed quote parsing | `false` |
-
-For example, to load semicolon-delimited files, run `PROMPTFOO_CSV_DELIMITER=';' promptfoo eval ...`.
-
 ### Excel (XLSX/XLS) Support
 
 Use an Excel Open XML workbook (`.xlsx`) for test cases. If you have an Excel 97–2003 workbook (`.xls`), open it in Excel or LibreOffice and save it as `.xlsx` before importing it.
@@ -293,11 +284,7 @@ Use an Excel Open XML workbook (`.xlsx`) for test cases. If you have an Excel 97
 The `#` after the workbook extension starts the sheet selector. For example, `file://cases#2.xlsx#Data#2026` selects the worksheet `Data#2026` in `cases#2.xlsx`.
 
 ```yaml title="promptfooconfig.yaml"
-# Use a specific sheet by name
 tests: file://test_cases.xlsx#DataSheet
-
-# Or by index (1-based)
-tests: file://test_cases.xlsx#2
 ```
 
 ### XLSX Example
@@ -608,7 +595,7 @@ tests:
       data: file://data/config.yaml
 ```
 
-PDF files are extracted to text, and image, video, and audio files are loaded as base64 by default. Set `PROMPTFOO_DISABLE_PDF_AS_TEXT=true` or `PROMPTFOO_DISABLE_MULTIMEDIA_AS_BASE64=true` to read the raw file contents as text instead.
+Promptfoo extracts text from PDFs and base64-encodes images, video, and audio by default. Setting `PROMPTFOO_DISABLE_PDF_AS_TEXT=true` for PDFs or `PROMPTFOO_DISABLE_MULTIMEDIA_AS_BASE64=true` for media reads the files as trimmed UTF-8 text, which can corrupt binary data.
 
 ### Path Resolution
 
@@ -817,7 +804,7 @@ When using `AZURE_STORAGE_CONNECTION_STRING`, the storage account comes from the
 
 SAS query strings and `DefaultAzureCredential` use the standard public Azure Blob endpoint for the named account. For Azure Government, Azure operated by 21Vianet, or custom blob endpoints, use `AZURE_STORAGE_CONNECTION_STRING` with the appropriate `EndpointSuffix` or explicit `BlobEndpoint`.
 
-Blob-hosted YAML, JSON, and JSONL files are treated as remote test-case data. Promptfoo does not expand local file references or provider references found inside those blob contents.
+The remote test-case reader does not expand local file or provider references while reading blob-hosted YAML, JSON, or JSONL. That is not an execution sandbox: later evaluator stages can still interpret variable values or executable assertion references. Treat remotely supplied test cases as untrusted and run them only in a contained environment without private files or real credentials.
 
 ### HuggingFace Datasets
 
