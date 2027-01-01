@@ -11,6 +11,7 @@ import {
   ReplicateModerationProvider,
   ReplicateProvider,
 } from '../../src/providers/replicate';
+import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
 import { createDeferred } from '../util/utils';
 
@@ -61,6 +62,64 @@ function holdFetch() {
   return resolve;
 }
 const methods = () => fetch.mock.calls.map(([, opts]) => opts?.method);
+
+it('returns a normal target delivery without also reporting a paused response', async () => {
+  const onTargetResponse = vi.fn();
+  fetch.mockResolvedValueOnce(success('answer'));
+  const result = await withProviderCallExecutionContext(
+    { targetProvider: text, onTargetResponse },
+    () => run(text, new AbortController().signal, false),
+  );
+  expect(result).toMatchObject({ output: 'answer', tokenUsage: { numRequests: 1 } });
+  expect(onTargetResponse).not.toHaveBeenCalled();
+  expect(methods()).toEqual(['POST']);
+});
+
+it.each([
+  ['delivered', 'succeeded', ['an', 'swer'], 1],
+  ['delivered', 'succeeded', 'answer', 1],
+  ['paused first', 'succeeded', 'answer', 0],
+  ['auxiliary', 'succeeded', 'answer', 0],
+  ['delivered', 'processing', 'partial', 0],
+  ['delivered', 'failed', 'partial', 0],
+  ['delivered', 'succeeded', { invalid: true }, 0],
+] as const)(
+  'retains only completed uncached target submissions on pause (%s, %s, %j)',
+  async (timing, status, output, count) => {
+    const controller = new AbortController();
+    const pause = () => controller.abort(new Error('stop'));
+    const response = Response.json({ status, output });
+    vi.spyOn(response, 'text').mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          queueMicrotask(() => {
+            if (timing === 'paused first') {
+              pause();
+            }
+            resolve(JSON.stringify({ status, output }));
+            if (timing !== 'paused first') {
+              pause();
+            }
+          });
+        }),
+    );
+    fetch.mockResolvedValueOnce(response);
+    const onTargetResponse = vi.fn();
+    const result = withProviderCallExecutionContext(
+      { targetProvider: timing === 'auxiliary' ? undefined : text, onTargetResponse },
+      () => run(text, controller.signal, false),
+    );
+    await expect(result).rejects.toMatchObject(abort);
+    expect(methods()).toEqual(['POST']);
+    expect(onTargetResponse).toHaveBeenCalledTimes(count);
+    if (count) {
+      expect(onTargetResponse).toHaveBeenCalledWith('q', {
+        output: 'answer',
+        tokenUsage: expect.objectContaining({ numRequests: 1 }),
+      });
+    }
+  },
+);
 
 it.each([
   [text, { output: 'done', tokenUsage: { numRequests: 1 } }],

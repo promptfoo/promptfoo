@@ -1,6 +1,7 @@
 import { createHmac } from 'crypto';
 
 import {
+  type FetchWithCacheResult,
   fetchWithCache,
   getCache,
   getCacheClearGeneration,
@@ -23,6 +24,7 @@ import { createEmptyTokenUsage } from '../util/tokenUsageUtils';
 import { resolveProviderApiKey } from './credentials';
 import { formatImageOutput } from './mediaOutput';
 import { parseChatPrompt } from './shared';
+import { getTargetResponseHandler } from './targetResponse';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -92,6 +94,33 @@ function throwIfAborted(signal?: AbortSignal) {
   }
 }
 
+function predictionText(output: unknown): string | undefined {
+  if (Array.isArray(output) && output.every((item) => typeof item === 'string')) {
+    return output.join('');
+  }
+  return typeof output === 'string' ? output : undefined;
+}
+
+function completedSubmission(
+  creation: FetchWithCacheResult<unknown>,
+): ProviderResponse | undefined {
+  const prediction = creation.data as ReplicatePrediction;
+  if (
+    creation.cached ||
+    creation.bodyCompletedAfterAbort ||
+    creation.status < 200 ||
+    creation.status >= 300 ||
+    prediction?.status !== 'succeeded'
+  ) {
+    return undefined;
+  }
+  const output = predictionText(prediction.output);
+  if (output !== undefined) {
+    return { output, tokenUsage: { ...createEmptyTokenUsage(), numRequests: 1 } };
+  }
+  return undefined;
+}
+
 function awaitPrediction<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) {
     return promise;
@@ -151,6 +180,7 @@ async function createPrediction(
   data: unknown,
   cacheKey: string | undefined,
   signal?: AbortSignal,
+  observeDelivery = false,
 ) {
   const url = modelName.includes(':')
     ? 'https://api.replicate.com/v1/predictions'
@@ -195,7 +225,12 @@ async function createPrediction(
   };
   try {
     return {
-      creation: await awaitPrediction(pendingRequest.promise, signal),
+      // An uncached target owns the transport signal. Racing its body reader
+      // again here would discard a delivery in the same turn as a pause.
+      // Shared requests still need independent subscriber cancellation.
+      creation: await (!key && observeDelivery
+        ? pendingRequest.promise
+        : awaitPrediction(pendingRequest.promise, signal)),
       shared,
       release,
       claim: () => {
@@ -310,6 +345,8 @@ export class ReplicateProvider implements ApiProvider {
       );
     }
 
+    const targetPrompt = prompt;
+    const publish = options?.abortSignal && getTargetResponseHandler(this);
     if (this.config.prompt?.prefix) {
       prompt = this.config.prompt.prefix + prompt;
     }
@@ -391,10 +428,18 @@ export class ReplicateProvider implements ApiProvider {
         data,
         cacheKey,
         options?.abortSignal,
+        !!publish,
       );
       retainPrediction?.(release);
       cached = creation.cached || shared;
       response = creation.data as ReplicatePrediction;
+      if (publish && options?.abortSignal?.aborted && !cacheKey) {
+        const completed = completedSubmission(creation);
+        if (completed) {
+          publish(targetPrompt, completed);
+        }
+        throwIfAborted(options.abortSignal);
+      }
 
       // If still processing, poll for completion
       const polled = response.status === 'starting' || response.status === 'processing';
@@ -407,11 +452,8 @@ export class ReplicateProvider implements ApiProvider {
         throw new Error(response.error || 'Prediction failed');
       }
 
-      response = response.output;
-      if (
-        typeof response === 'string' ||
-        (Array.isArray(response) && response.every((item) => typeof item === 'string'))
-      ) {
+      response = predictionText(response.output) ?? response.output;
+      if (typeof response === 'string') {
         cached = (!polled && creation.cached) || !claim();
       }
     } catch (err) {
@@ -434,9 +476,6 @@ export class ReplicateProvider implements ApiProvider {
       tokenUsage: { ...createEmptyTokenUsage(), numRequests: Number(!cached) },
     };
 
-    if (Array.isArray(response) && response.every((item) => typeof item === 'string')) {
-      response = response.join('');
-    }
     if (typeof response === 'string') {
       const ret = {
         output: response,
