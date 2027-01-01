@@ -7,6 +7,7 @@ import { clearCache } from '../../src/cache';
 import { AnthropicMessagesProvider } from '../../src/providers/anthropic/messages';
 import {
   CloudflareGatewayAnthropicProvider,
+  CloudflareGatewayOpenAiProvider,
   createCloudflareGatewayProvider,
 } from '../../src/providers/cloudflare-gateway';
 import { loadApiProvider, loadApiProviders } from '../../src/providers/index';
@@ -83,36 +84,35 @@ it.each([
   },
 );
 
-// These legacy selectors currently lack native protocol support. Check their
-// credential mapping independently of response compatibility (see provider docs).
 it.each([
-  ['google-ai-studio', 'GOOGLE_API_KEY'],
-  ['cohere', 'COHERE_API_KEY'],
-  ['huggingface', 'HUGGINGFACE_API_KEY'],
-  ['replicate', 'REPLICATE_API_KEY'],
-])('recognizes the legacy %s selector and selects its %s credential', async (vendor, key) => {
-  const id = `cloudflare-gateway:${vendor}:legacy-model`;
-  const provider = await loadApiProvider(id, {
-    options: { config: gateway, env: { [key]: 'legacy-key' } },
-  });
-  expect(provider.id()).toBe(id);
-  http.mockResolvedValueOnce(new Response(null, { status: 400 }));
-  await provider.callApi('Prompt');
-  expect(http.mock.calls[0][0].headers.get('authorization')).toBe('Bearer legacy-key');
+  'bedrock',
+  'workers-ai',
+  'google-ai-studio',
+  'cohere',
+  'huggingface',
+  'replicate',
+  'unknown',
+  'toString',
+  'constructor',
+  '__proto__',
+])('rejects %s before gateway configuration through both entry points', async (vendor) => {
+  const id = `cloudflare-gateway:${vendor}:${model}`;
+  const expected = new Error(
+    `Unsupported Cloudflare AI Gateway provider: "${vendor}". ` +
+      'Supported providers: openai, anthropic, groq, perplexity-ai, mistral, azure-openai, grok',
+  );
+  expect(() => createCloudflareGatewayProvider(id)).toThrow(expected);
+  expect(() => new CloudflareGatewayOpenAiProvider(vendor, model, {})).toThrow(expected);
+  await expect(loadApiProvider(id, { options: { config: gateway } })).rejects.toThrow(
+    expected.message,
+  );
+  expect(http).not.toHaveBeenCalled();
 });
 
-it('keeps the Workers AI model path in its legacy gateway URL', async () => {
-  const workerModel = '@cf/meta/llama-3.1-8b-instruct';
-  const id = `cloudflare-gateway:workers-ai:${workerModel}`;
-  const provider = await loadApiProvider(id, {
-    options: { config: gateway, env: { CLOUDFLARE_API_KEY: 'worker-key' } },
-  });
-  expect(provider.id()).toBe(id);
-  http.mockResolvedValueOnce(new Response(null, { status: 400 }));
-  await provider.callApi('Prompt');
-  const request = http.mock.calls[0][0];
-  expect(request.url).toContain(`${base}/workers-ai/${workerModel}`);
-  expect(request.headers.get('authorization')).toBe('Bearer worker-key');
+it('uses Messages rather than Chat Completions for Anthropic', () => {
+  expect(() => new CloudflareGatewayOpenAiProvider('anthropic', model, {})).toThrow(
+    'Use CloudflareGatewayAnthropicProvider for the Anthropic Messages route.',
+  );
 });
 
 it('loads distinct OpenAI and Anthropic gateways with their own settings and credentials', async () => {
