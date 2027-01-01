@@ -30,11 +30,7 @@ export type ProviderLabel = string;
 export type ProviderFunction = ApiProvider['callApi'];
 export type ProviderOptionsMap = Record<ProviderId, ProviderOptions>;
 export type ProviderConfig =
-  | ProviderId
-  | ProviderFunction
-  | ApiProvider
-  | ProviderOptions
-  | ProviderOptionsMap;
+  ProviderId | ProviderFunction | ApiProvider | ProviderOptions | ProviderOptionsMap;
 export type ProvidersConfig = ProviderId | ProviderFunction | ApiProvider | ProviderConfig[];
 
 export interface RemoteGenerationContext {
@@ -142,6 +138,10 @@ export interface ProviderCleanupContext {
 
 export interface ApiProvider extends MinimalApiProvider {
   callApi: CallApiFunction;
+  /** The provider generates or sequences messages for a separate target provider. */
+  readonly orchestratesTargetTurns?: boolean;
+  /** The provider retains session state across calls, including via private configuration. */
+  readonly retainsSession?: boolean;
   callClassificationApi?: (
     prompt: string,
     options?: CallApiOptionsParams,

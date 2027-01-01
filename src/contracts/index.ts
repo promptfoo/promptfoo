@@ -1,4 +1,5 @@
 // Keep .js specifiers so Node can resolve the emitted ESM declarations and runtime imports.
+export * from './agentOutcomes.js';
 export * from './api/common.js';
 export * from './api/user.js';
 export * from './blobs.js';
@@ -58,6 +59,7 @@ export {
   HttpAuthInputJsonSchema,
   HttpAuthInputSchema,
 } from './providerConfig/httpAuth.js';
+export { getHttpSignatureType } from './providerConfig/httpSignature.js';
 export {
   type LiteLLMChatConfigInput,
   LiteLLMChatConfigInputJsonSchema,

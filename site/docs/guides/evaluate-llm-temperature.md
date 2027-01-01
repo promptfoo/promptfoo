@@ -92,11 +92,11 @@ tests:
   - description: 'Check for hallucination on Henry VIII grandchildren question'
     vars:
       message: Did Henry VIII have any grandchildren?
-    // highlight-start
+    # highlight-start
     assert:
       - type: llm-rubric
         value: Henry VIII didn't have any grandchildren
-    // highlight-end
+    # highlight-end
 ```
 
 This assertion will use a language model to determine whether the LLM output adheres to the criteria.
@@ -107,14 +107,14 @@ There are many other [assertion types](/docs/configuration/expected-outputs). Fo
 
 ```yaml
 tests:
-  vars:
-    message: Generate a list of potential risks for a space mission.
-  assert:
-    - type: icontains-all
-      value:
-        - 'radiation'
-        - 'isolation'
-        - 'environment'
+  - vars:
+      message: Generate a list of potential risks for a space mission.
+    assert:
+      - type: icontains-all
+        value:
+          - 'radiation'
+          - 'isolation'
+          - 'environment'
 ```
 
 After the evaluation is complete, you can use the web viewer to review the outputs and compare the performance at different temperatures:
