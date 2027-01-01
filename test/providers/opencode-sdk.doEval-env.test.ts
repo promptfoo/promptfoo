@@ -11,7 +11,7 @@ const hasSdk = fs.existsSync(
   path.resolve(process.cwd(), 'node_modules/@opencode-ai/sdk/package.json'),
 );
 
-// Exercise the installed SDK, including its actual child-process environment handling.
+// Exercise the installed SDK clients and Promptfoo-owned child-process environment handling.
 // Only process creation and HTTP are intercepted; no OpenCode executable or API key is needed.
 describe.runIf(hasSdk)('OpenCode environment files through doEval', () => {
   let tempDir: string;

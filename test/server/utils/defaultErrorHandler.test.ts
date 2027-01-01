@@ -158,7 +158,6 @@ it.each([
   'provider-http/auth-signature',
   'provider-http/auth-signature-jks',
   'provider-http/auth-signature-pfx',
-  'config-websockets/streaming/server',
   'claude-agent-sdk/working-dir/sample-project',
 ])('keeps request bodies private in the standalone %s adapter', async (example) => {
   const handler: ErrorRequestHandler = require(

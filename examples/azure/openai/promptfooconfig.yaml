@@ -1,14 +1,16 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Azure OpenAI chat and embeddings with fact generation
+description: Azure OpenAI Responses and embeddings with fact generation
 
 prompts:
   - 'Generate one very interesting fact about {{topic}}'
 
 providers:
-  # GPT-5.1 - Latest flagship model
-  - id: azure:chat:gpt-5.1
+  - id: azure:responses:gpt-6-luna
     config:
-      apiHost: 'your-org.openai.azure.com'
+      apiVersion: v1
+      modelName: gpt-6-luna
+      reasoning_effort: none
+      store: false
 
 defaultTest:
   assert:
@@ -25,5 +27,3 @@ tests:
         value: Bananas are naturally radioactive.
         provider:
           id: azure:embeddings:text-embedding-3-large
-          config:
-            apiHost: 'your-org.openai.azure.com'

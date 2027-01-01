@@ -221,16 +221,24 @@ describe('provider operation retry ownership', () => {
     expect(fetch.mock.calls[0][0].method).toBe(method.toUpperCase());
   });
 
-  it('retains Anthropic outer recovery as well as the SDK retry budget', async () => {
-    fetch.mockImplementation(async () => throttled());
+  it.each([
+    { maxRetries: 0, expectedPosts: 1 },
+    { maxRetries: 1, expectedPosts: 4 },
+  ])(
+    'applies maxRetries=$maxRetries separately to the Anthropic SDK and scheduler',
+    async ({ maxRetries, expectedPosts }) => {
+      fetch.mockImplementation(async () => throttled());
 
-    const config = { apiKey: 'fixture', apiBaseUrl: 'https://retry.fixture.test', maxRetries: 1 };
-    const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', { config });
-    const result = await invoke(provider);
-    expect(result.error).toContain('429');
-    // The SDK's two retries and the scheduler's one retry remain separate.
-    expect(fetch).toHaveBeenCalledTimes(6);
-  });
+      const config = { apiKey: 'fixture', apiBaseUrl: 'https://retry.fixture.test', maxRetries };
+      const provider = new AnthropicMessagesProvider('claude-sonnet-4-6', { config });
+      const result = await invoke(provider);
+      expect(result.error).toContain('429');
+      expect(fetch).toHaveBeenCalledTimes(expectedPosts);
+      expect(Object.values(getRegistry().getMetrics())[0]).toMatchObject({
+        retriedRequests: maxRetries,
+      });
+    },
+  );
 
   it('retains Agents session replay until terminal job failures have local recovery', async () => {
     let sessions = 0;

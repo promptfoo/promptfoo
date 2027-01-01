@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { clearCache, getCache, withCacheEnabled } from '../../src/cache';
 import { FalImageGenerationProvider } from '../../src/providers/fal';
 import { loadApiProvider } from '../../src/providers/index';
+import { createDeferred } from '../util/utils';
 
 const model = 'fal-ai/fixture';
 const id = 'fal:image:' + model;
@@ -195,10 +196,7 @@ it('refreshes rotated credentials and proxy for subsequent jobs', async () => {
 });
 
 it('keeps interleaved jobs and cache hits isolated from each other and an external SDK client', async () => {
-  let release!: () => void;
-  const both = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: both, resolve: release } = createDeferred<void>();
   let submitted = 0;
   const requests: { account: string; auth: string | null; url: string }[] = [];
   fetch.mockImplementation(async (url, opts) => {
