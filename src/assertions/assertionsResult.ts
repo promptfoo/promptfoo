@@ -13633,10 +13633,14 @@ export class AssertionsResult {
           if (depth === 0 && Array.isArray(entry.componentResults)) {
             const childSet = new WeakSet<GradingResult>();
             for (const child of entry.componentResults) {
-              if (child && typeof child === 'object') childSet.add(child);
+              if (child && typeof child === 'object') {
+                childSet.add(child);
+              }
             }
             for (const child of entry.componentResults) {
-              if (!child || typeof child !== 'object') continue;
+              if (!child || typeof child !== 'object') {
+                continue;
+              }
               const original =
                 flattenedCopyOriginParents.get(child)?.slotEntry?.deref() ??
                 flattenedOriginal(child);
@@ -13678,16 +13682,22 @@ export class AssertionsResult {
               owner === undefined
                 ? flattenedComponentResults[segment]
                 : owner.componentResults?.[segment];
-            if (!owner) break;
+            if (!owner) {
+              break;
+            }
           }
           for (const index of indexes) {
             const entry = owner?.componentResults?.[index];
-            if (entry) nestedSkippedEntries.add(entry);
+            if (entry) {
+              nestedSkippedEntries.add(entry);
+            }
           }
         }
         const incomingAllowance = new Map<GradingResult, Set<GradingResult>>();
         for (const [copy, origin] of unscoredCopyOrigins) {
-          if (flattenedCopyOrigins.has(copy)) continue;
+          if (flattenedCopyOrigins.has(copy)) {
+            continue;
+          }
           const canonical = canonicalWithSaved(copy, identityResolve, savedCopyOriginals);
           let parents = incomingAllowance.get(canonical);
           if (!parents) {
@@ -13735,7 +13745,9 @@ export class AssertionsResult {
         });
         for (const indexes of incomingByCanonical.values()) {
           const skipped = indexes.filter((index) => copyEntryIndexSet.has(index));
-          if (skipped.length === 0 || skipped.length === indexes.length) continue;
+          if (skipped.length === 0 || skipped.length === indexes.length) {
+            continue;
+          }
           const genuineCount = indexes.length - skipped.length;
           for (const index of skipped) {
             copyEntryIndexSet.delete(index);
