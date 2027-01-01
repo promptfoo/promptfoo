@@ -15,15 +15,16 @@ import {
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
-import { restoreTestPattern } from '../util/eval/filterTests';
+import { restoreTestFilters } from '../util/eval/filterTests';
 import { createDefaultPromptMetrics, updatePromptResultCounts } from '../util/eval/promptMetrics';
 import { accumulateNamedMetric } from '../util/namedMetrics';
 import { writeMultipleOutputs } from '../util/output';
 import { getJsonlOutputPaths } from '../util/outputFormats';
+import { REDACTED } from '../util/sanitizer';
 import { shouldShareResults } from '../util/sharing';
 import { accumulateGradingTokenUsage, accumulateResponseTokenUsage } from '../util/tokenUsageUtils';
 
-import type { PromptMetrics } from '../types/index';
+import type { EvalRuntimeOptions, PromptMetrics } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 
 export interface RetryCommandOptions {
@@ -32,6 +33,20 @@ export interface RetryCommandOptions {
   maxConcurrency?: number;
   delay?: number;
   share?: boolean;
+}
+
+// Validate saved selection before loading providers or a replacement config.
+export function assertReplayableSelection(options?: EvalRuntimeOptions) {
+  if (options?.unreplayableTestSelection) {
+    throw new ConfigResolutionError(
+      'Cannot retry or resume a shared or partial metadata selection. Start a new evaluation to avoid running different tests.',
+    );
+  }
+  if (options?.filterMetadata === REDACTED) {
+    throw new ConfigResolutionError(
+      'The metadata filter was redacted from this copy. Retry or resume the original evaluation instead.',
+    );
+  }
 }
 
 function assertRetryProviderFilterMatched(
@@ -53,6 +68,7 @@ async function resolveRetryConfigs(
   originalEval: Eval,
   cmdObj: RetryCommandOptions,
 ): Promise<Awaited<ReturnType<typeof resolveConfigs>>> {
+  assertReplayableSelection(originalEval.runtimeOptions);
   const providerFilterOptions = getPersistedProviderFilterOptions(
     originalEval.runtimeOptions?.providerFilter,
   );
@@ -71,12 +87,12 @@ async function resolveRetryConfigs(
     );
   }
 
-  const { filterFirstN, filterPattern } = originalEval.runtimeOptions ?? {};
-  const filters = { ...providerFilterOptions, filterFirstN, filterPattern };
+  const { filterFirstN, filterMetadata, filterPattern } = originalEval.runtimeOptions ?? {};
+  const filters = { ...providerFilterOptions, filterFirstN, filterMetadata, filterPattern };
   const configs = cmdObj.config
     ? await resolveConfigs({ config: [cmdObj.config], ...filters }, {})
     : await resolveConfigs(providerFilterOptions, originalEval.config);
-  await restoreTestPattern(configs.testSuite, filterPattern);
+  await restoreTestFilters(configs.testSuite, originalEval.runtimeOptions);
 
   // The original run filtered twice: raw configs in resolveConfigs, then instantiated
   // providers by live id()/label in doEval. Replay both stages so the retried provider

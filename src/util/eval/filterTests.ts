@@ -22,7 +22,7 @@ import { filterByRange } from '../../util/filterRange';
 import { warnEmptyFilterRange } from '../../util/filterRangeWarn';
 import { filterTestsByResults } from './filterTestsUtil';
 
-import type { TestCase, TestSuite } from '../../types/index';
+import type { EvalRuntimeOptions, TestCase, TestSuite } from '../../types/index';
 
 /**
  * Logs a warning when a filter returns no tests.
@@ -60,6 +60,8 @@ export interface FilterOptions {
   /** Seed used to make random sampling repeatable */
   sampleSeed?: number;
 }
+
+export class InvalidTestFilterError extends Error {}
 
 type Tests = NonNullable<TestSuite['tests']>;
 type TestFilterFn = (test: TestCase) => boolean;
@@ -192,7 +194,6 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
   let tests = testSuite.tests || [];
   let metadataFilter: TestFilterFn | undefined;
 
-  logger.debug(`Starting filterTests with options: ${JSON.stringify(options)}`);
   logger.debug(`Initial test count: ${tests.length}`);
 
   if (Object.keys(options).length === 0) {
@@ -200,7 +201,7 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
     return tests;
   }
 
-  if (options.metadata) {
+  if (options.metadata?.length) {
     // Normalize to array for consistent handling
     const metadataFilters = Array.isArray(options.metadata) ? options.metadata : [options.metadata];
 
@@ -210,42 +211,38 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
       const [key, ...valueParts] = filter.split('=');
       const value = valueParts.join('='); // Rejoin in case value contains '='
       if (!key || value === '') {
-        throw new Error('--filter-metadata must be specified in key=value format');
+        throw new InvalidTestFilterError('--filter-metadata must be specified in key=value format');
       }
       // Values within each filter use OR; separate filters use AND below.
       const values = splitMetadataFilterValue(value);
       if (values.includes('')) {
-        throw new Error(`--filter-metadata has an empty value in "${filter}"`);
+        throw new InvalidTestFilterError('--filter-metadata has an empty value');
       }
       parsedFilters.push({ key, values });
     }
 
-    logger.debug(
-      `Filtering for metadata conditions (AND across filters, OR within each filter): ${metadataFilters.join('; ')}`,
-    );
     logger.debug(`Before metadata filter: ${tests.length} tests`);
 
+    const defaults =
+      typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest?.metadata : undefined;
     metadataFilter = (test) => {
-      if (!test.metadata) {
-        logger.debug(`Test has no metadata: ${test.description || 'unnamed test'}`);
+      const metadata = defaults ? { ...defaults, ...test.metadata } : test.metadata;
+      if (!metadata) {
         return false;
       }
 
       // Every filter must match, including separate filters for the same key.
       for (const { key, values } of parsedFilters) {
-        if (!Object.prototype.hasOwnProperty.call(test.metadata, key)) {
+        if (!Object.prototype.hasOwnProperty.call(metadata, key)) {
           return false;
         }
-        const testValue = test.metadata[key];
+        const testValue = metadata[key];
         const metadataValues = Array.isArray(testValue) ? testValue : [testValue];
         const matches = values.some((value) =>
           metadataValues.some((entry) => entry?.toString().includes(value)),
         );
 
         if (!matches) {
-          logger.debug(
-            `Test "${test.description || 'unnamed test'}" metadata doesn't match. Expected ${key} to include one of [${values.join(', ')}], got ${JSON.stringify(test.metadata)}`,
-          );
           return false;
         }
       }
@@ -369,14 +366,21 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
 
 // Scenario tests are already filtered in the saved config or when loading retry -c.
 // Restore plain test selection before the evaluator assigns indices to both groups.
-export async function restoreTestPattern(testSuite: TestSuite, pattern?: string) {
-  if (pattern === undefined) {
+export async function restoreTestFilters(
+  testSuite: TestSuite,
+  { filterPattern: pattern, filterMetadata: metadata }: EvalRuntimeOptions = {},
+) {
+  if (pattern === undefined && metadata === undefined) {
     return;
   }
-  if (typeof pattern !== 'string' || !pattern) {
+  if (pattern !== undefined && (typeof pattern !== 'string' || !pattern)) {
     throw new Error('Invalid stored --filter-pattern');
   }
-  testSuite.tests = await filterTests(testSuite, { pattern });
+  if (metadata && !testSuite.tests?.length && testSuite.scenarios === undefined) {
+    const defaults = typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;
+    testSuite.tests = [{ metadata: defaults?.metadata }];
+  }
+  testSuite.tests = await filterTests(testSuite, { pattern, metadata });
   if (!testSuite.tests.length) {
     // An implicit test could otherwise take the place of a missing error row.
     testSuite.scenarios ??= [];

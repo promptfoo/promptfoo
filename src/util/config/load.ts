@@ -844,7 +844,7 @@ async function readAssertions(filePath: string): Promise<Assertion[]> {
 export async function resolveConfigs(
   cmdObj: Partial<CommandLineOptions>,
   _defaultConfig: Partial<UnifiedConfig>,
-  type?: 'DatasetGeneration' | 'AssertionGeneration',
+  type?: 'Evaluation' | 'DatasetGeneration' | 'AssertionGeneration',
 ): Promise<{
   testSuite: TestSuite;
   config: Partial<UnifiedConfig>;
@@ -912,7 +912,7 @@ async function resolveLoadedConfig(
   fileConfig: Partial<UnifiedConfig>,
   defaultConfig: Partial<UnifiedConfig>,
   promptReferenceSources: PromptReferenceSource[],
-  type?: 'DatasetGeneration' | 'AssertionGeneration',
+  type?: 'Evaluation' | 'DatasetGeneration' | 'AssertionGeneration',
   testSources?: TestSource[],
   promptBasePaths?: string[],
 ) {
@@ -1156,9 +1156,11 @@ async function resolveLoadedConfig(
   }
   if (Array.isArray(parsedScenarios)) {
     config.scenarios = [];
-    const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
-    const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
-    for (const [scenarioIndex, scenario] of parsedScenarios.entries()) {
+    const filterMetadata =
+      cmdObj.filterMetadata ??
+      (type === 'Evaluation' ? commandLineOptions?.filterMetadata : undefined);
+    // Generated tests must be shared by all configurations of the same scenario.
+    for (const scenario of parsedScenarios) {
       if (typeof scenario === 'object' && scenario.tests && typeof scenario.tests === 'string') {
         scenario.tests = await maybeLoadFromExternalFile(scenario.tests);
       }
@@ -1169,10 +1171,31 @@ async function resolveLoadedConfig(
           false,
         );
       }
+    }
+    // Each scenario config contributes its own defaults before test overrides.
+    // Keep configs with different metadata separate during selection.
+    if (filterMetadata?.length) {
+      parsedScenarios = parsedScenarios.flatMap((scenario) =>
+        typeof scenario === 'object' && scenario.config?.some((entry) => entry.metadata)
+          ? scenario.config.map((entry) => ({ ...scenario, config: [entry] }))
+          : [scenario],
+      );
+    }
+    const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
+    const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
+    for (const [scenarioIndex, scenario] of parsedScenarios.entries()) {
       invariant(typeof scenario === 'object', 'scenario must be an object');
       const filteredTests = await filterTests(
         {
           ...(scenario ?? {}),
+          ...(filterMetadata?.length && {
+            defaultTest: {
+              metadata: {
+                ...(parsedDefaultTest?.metadata ?? config.metadata),
+                ...scenario.config?.[0]?.metadata,
+              },
+            },
+          }),
           providers: parsedProviders,
           prompts: parsedPrompts,
         },
@@ -1180,6 +1203,7 @@ async function resolveLoadedConfig(
           firstN: cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN,
           pattern: cmdObj.filterPattern,
           failing: cmdObj.filterFailing,
+          metadata: filterMetadata,
           sample: filterSample,
           sampleSeed:
             filterSampleSeed === undefined

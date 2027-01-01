@@ -608,6 +608,30 @@ it('stores the provider filter and exports replay options without live handles',
   }
 });
 
+it.each(['false', 'true'])(
+  'keeps metadata selectors local when strip metadata is %s',
+  async (strip) => {
+    const filterMetadata = ['email=private-user', 'apiKey=synthetic-credential'];
+    const runtimeOptions = { filterMetadata, filterPattern: 'greeting' };
+    const record = await Eval.create(
+      { env: { PROMPTFOO_STRIP_METADATA: strip }, commandLineOptions: { filterMetadata } },
+      [],
+      {
+        runtimeOptions,
+      },
+    );
+    for (const ext of ['json', 'yaml']) {
+      const text = await artifact(ext, record);
+      expect(text).not.toMatch(/private-user|synthetic-credential/);
+      expect((yaml.load(text) as { runtimeOptions: unknown }).runtimeOptions).toEqual({
+        filterMetadata: '[REDACTED]',
+        filterPattern: 'greeting',
+      });
+    }
+    expect((await Eval.findById(record.id))?.runtimeOptions).toEqual(runtimeOptions);
+  },
+);
+
 it.each([new RangeError('Invalid string length'), new Error('Array buffer allocation failed')])(
   'reports the saved row count and a streaming alternative after %s',
   async (error) => {

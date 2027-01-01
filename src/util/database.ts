@@ -26,6 +26,7 @@ import {
 import invariant from '../util/invariant';
 import { sha256 } from './createHash';
 import {
+  projectReplayRestriction,
   restoreAzureBlobSasTokens,
   sanitizeConfigForOutput,
   sanitizeTracingConfigForPersistence,
@@ -46,6 +47,7 @@ export async function writeResultsToDatabase(
   results: EvaluateSummaryV2,
   config: Partial<UnifiedConfig>,
   createdAt: Date = new Date(),
+  runtimeOptions?: ResultsFile['runtimeOptions'],
 ): Promise<string> {
   createdAt = createdAt || (results.timestamp ? new Date(results.timestamp) : new Date());
   const db = await getDb();
@@ -56,6 +58,7 @@ export async function writeResultsToDatabase(
       author: getAuthor(),
       description: config.description,
       config: sanitizeTracingConfigForPersistence(config),
+      ...projectReplayRestriction(runtimeOptions),
       results,
       isRedteam: config.redteam !== undefined,
     });

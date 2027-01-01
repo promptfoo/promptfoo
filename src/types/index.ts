@@ -330,6 +330,10 @@ export type EvaluateOptions = z.infer<typeof EvaluateOptionsSchema> & {
 export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
   /** @internal Limit on top-level tests after range filtering. */
   filterFirstN?: number;
+  /** @internal Metadata selection applied before assigning test indices. */
+  filterMetadata?: string | string[];
+  /** @internal A shared or combined metadata selection cannot be reconstructed safely. */
+  unreplayableTestSelection?: boolean;
   /** @internal Test description pattern applied before the range and limit. */
   filterPattern?: string;
   /** @internal Normalized value of --filter-providers or --filter-targets. */
@@ -1542,6 +1546,7 @@ export interface ResultsFile {
   config: Partial<UnifiedConfig>;
   author: string | null;
   prompts?: CompletedPrompt[];
+  runtimeOptions?: Pick<EvalRuntimeOptions, 'unreplayableTestSelection'>;
   /** Persisted display order for table variable columns. */
   vars?: string[];
   // Included by readResult() in util.

@@ -53,8 +53,13 @@ afterEach(async () => {
 
 it('accepts a v3 share and preserves its stored responses and table', async () => {
   const { results, config } = oldStyleEval();
-  const response = await api.post('/api/eval').send({ data: { results, config } }).expect(200);
+  const runtimeOptions = { unreplayableTestSelection: true, filterPattern: 'private' };
+  const response = await api
+    .post('/api/eval')
+    .send({ data: { results, config, runtimeOptions } })
+    .expect(200);
   const stored = await Eval.findById(response.body.id);
+  expect(stored?.runtimeOptions).toEqual({ unreplayableTestSelection: true });
   const summary = await stored!.toEvaluateSummary();
   expect(summary.results.map((row) => row.response?.output)).toEqual([
     'Bonjour le monde.',
@@ -128,6 +133,29 @@ it('retains cached history and the signal through failed v3 and v4 shares and re
   const { body: second } = await share('xyz').expect(200);
   expect(readSignalEvalId()).toBe(second.id);
   expect((await history()).map((row) => row.evalId).sort()).toEqual([first.id, second.id].sort());
+});
+
+it.each([{ filterMetadata: '[REDACTED]' }, { unreplayableTestSelection: true }])(
+  'keeps the replay restriction on a shared evaluation (%j)',
+  async (selection) => {
+    const runtimeOptions = { ...selection, filterPattern: 'private' };
+    const { body } = await api
+      .post('/api/eval')
+      .send({ config: {}, results: [], runtimeOptions })
+      .expect(200);
+    const restriction = { unreplayableTestSelection: true };
+    expect((await Eval.findById(body.id))?.runtimeOptions).toEqual(restriction);
+    const result = await api.get('/api/results/' + body.id).expect(200);
+    expect(result.body.data.runtimeOptions).toEqual(restriction);
+  },
+);
+
+it('exports only a retry restriction for a local metadata selection', async () => {
+  const record = await Eval.create({}, [], {
+    runtimeOptions: { filterMetadata: 'owner=private', filterPattern: 'private' },
+  });
+  const { body } = await api.get('/api/results/' + record.id).expect(200);
+  expect(body.data.runtimeOptions).toEqual({ unreplayableTestSelection: true });
 });
 
 it('keeps v4 trace links and answers across the initial save and two appended chunks', async () => {

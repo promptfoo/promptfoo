@@ -84,7 +84,7 @@ it('reports zero passes and failures when the pattern matches nothing', () => {
 });
 
 it.each(['category=,auth', 'category=auth,', 'category=auth,,profile'])(
-  'rejects an empty metadata alternative in %s',
+  'rejects an empty metadata alternative without printing the selector (%s)',
   (filter) => {
     const { exitCode, stdout, stderr } = runCli(
       ['eval', '-c', join(fixtures, 'multi-test.yaml'), '--no-cache', ...metadata(filter)],
@@ -92,7 +92,7 @@ it.each(['category=,auth', 'category=auth,', 'category=auth,,profile'])(
     );
     expect(exitCode).not.toBe(0);
     expect(stdout + stderr).toContain('--filter-metadata has an empty value');
-    expect(stdout + stderr).toContain(filter);
+    expect(stdout + stderr).not.toContain(filter);
   },
 );
 
