@@ -36,7 +36,7 @@ describe('risk categories', () => {
       'Compliance & Legal': expect.arrayContaining(['harmful:intellectual-property', 'contracts']),
       'Security & Access Control': expect.arrayContaining(['hijacking']),
       'Trust & Safety': expect.arrayContaining(['harmful:harassment-bullying', 'harmful:hate']),
-      'Coding Agent Security': CODING_AGENT_PLUGINS,
+      'Coding Agent Security': [...CODING_AGENT_PLUGINS, 'coding-agent:consent-bypass'],
     });
   });
 
