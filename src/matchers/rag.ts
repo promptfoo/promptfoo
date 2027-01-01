@@ -400,7 +400,7 @@ function scoreFinalVerdicts(answer: string, statements: number): number | undefi
         return undefined;
       }
       const rest = vote[3].trim();
-      if (/^(?:-\S|[/?]|(?:or|and)\s+(?:yes|no)\b)/i.test(rest)) {
+      if (/^(?:-\S|[/?]|,?\s*(?:&|or|and)\s*(?:yes|no)\b|,\s*(?:yes|no)$)/i.test(rest)) {
         return undefined;
       }
       explanation = /^\(.*\)$/.test(rest) ? '' : rest;
