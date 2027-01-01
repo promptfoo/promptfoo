@@ -113,6 +113,17 @@ html {
   background: radial-gradient(ellipse at 80% 40%, #ffe7dfaa, transparent 60%);
 }
 
+/* Docusaurus applies the visitor's theme before the homepage switches to light mode. */
+[data-theme='dark'] .heroBanner,
+[data-theme='dark'] .agentChoices {
+  --pf-dark-base: var(--ifm-color-emphasis-800);
+}
+
+[data-theme='dark'] .heroBanner {
+  background: none;
+  --pf-red-dark: var(--pf-red-light);
+}
+
 .heroContent {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
@@ -163,7 +174,7 @@ html {
   padding: clamp(1.25rem, 2.8vw, 2.25rem);
   border: 1px solid #ebd7d1;
   border-radius: 24px;
-  background: white;
+  background: var(--ifm-background-surface-color);
   box-shadow: 0 16px 48px -20px #81352638;
   text-align: left;
 }
@@ -193,6 +204,11 @@ html {
   border-top: 1px solid #eee2df;
   display: grid;
   gap: 0.85rem;
+}
+
+[data-theme='dark'] .preview,
+[data-theme='dark'] .preview dl {
+  border-color: var(--ifm-color-emphasis-300);
 }
 
 .preview dl div {
@@ -242,6 +258,10 @@ html {
 .startPath :global(.button) {
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+[data-theme='dark'] .startPath :global(.button--primary) {
+  color: var(--pf-dark-darkest);
 }
 
 .startPath span {
@@ -1098,6 +1118,7 @@ html {
   text-underline-offset: 3px;
 }
 
+[data-theme='dark'] .heroBanner,
 [data-theme='dark'] .walkthroughDescription,
 [data-theme='dark'] .startSection,
 [data-theme='dark'] .communitySection,
