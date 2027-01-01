@@ -138,7 +138,7 @@ function getCommandExecutable(command: string): string | undefined {
 
 // Flattened tool choices and advertised definitions can end in a valid call field.
 const TOOL_METADATA_PATH =
-  /(^|[._-])(tool[._-]?choice|definitions?|(?:request|available)[._-](?:tools|functions)|(?:tools|functions)(?:[._-]\d+|\[\d+\]))([._-]|\[|$)/i;
+  /(^|[._-])(tool[._-]?choice|request[._-]function[._-]?call|definitions?|(?:request|available)[._-](?:tools|functions)|(?:tools|functions)(?:[._-]\d+|\[\d+\]))([._-]|\[|$)/i;
 
 function extractToolName(span: TraceSpan): string | undefined {
   const attributes = span.attributes || {};

@@ -522,6 +522,7 @@ describe('shell tool calls', () => {
   it.each([
     'gen_ai.tool.type',
     'gen_ai.request.tool_choice.function.name',
+    'gen_ai.request.function_call.name',
     'tools[0].function.name',
     'gen_ai.tool.call.id',
     'tool.description',
@@ -537,6 +538,7 @@ describe('shell tool calls', () => {
 
   it.each([
     'tool.call.name',
+    'gen_ai.function_call.name',
     'vendorToolName',
     'app.tools.tool.call.name',
     'tool_calls.0.function.name',
