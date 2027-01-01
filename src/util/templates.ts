@@ -521,17 +521,25 @@ export function getNunjucksEngine(
  */
 export function extractVariablesFromTemplate(template: string): string[] {
   // Step 1: Find ALL for loops with their vars, iterables, and positions
+  // Use flexible whitespace matching: {%for %}, {% for %}, {%  for %} etc.
   const loops: { vars: Set<string>; iterable: string; start: number; end: number }[] = [];
   let searchStart = 0;
 
   while (true) {
-    const forIdx = template.indexOf("{% for ", searchStart);
-    if (forIdx === -1) break;
+    // Match {%for %}, {% for %}, {%  for %} etc. by finding {% and then "for"
+    const tagStart = template.indexOf("{%", searchStart);
+    if (tagStart === -1) break;
 
-    const inIdx = template.indexOf(" in ", forIdx + 7);
+    // Find "for" after the opening tag
+    const forIdx = template.indexOf("for", tagStart + 2);
+    if (forIdx === -1) { searchStart = tagStart + 1; continue; }
+
+    // Expect "in" after "for"
+    const inIdx = template.indexOf(" in ", forIdx + 3);
     if (inIdx === -1) { searchStart = forIdx + 1; continue; }
 
-    const varsBeforeIn = template.substring(forIdx + 7, inIdx).trim();
+    // Extract loop variable names between "for" and "in"
+    const varsBeforeIn = template.substring(forIdx + 3, inIdx).trim();
     const loopVars = new Set<string>();
     if (varsBeforeIn) {
       const parts = varsBeforeIn.split(",");
@@ -541,12 +549,14 @@ export function extractVariablesFromTemplate(template: string): string[] {
       }
     }
 
+    // Extract iterable after "in" until "%}"
     const afterIn = inIdx + 4;
     const endIdx = template.indexOf("%}", afterIn);
     if (endIdx === -1) { searchStart = forIdx + 1; continue; }
     const iterable = template.substring(afterIn, endIdx).trim();
 
-    loops.push({ vars: loopVars, iterable, start: forIdx, end: endIdx + 2 });
+    // Track the position: start is the {% position, end is after %}
+    loops.push({ vars: loopVars, iterable, start: tagStart, end: endIdx + 2 });
 
     searchStart = endIdx + 2;
   }
