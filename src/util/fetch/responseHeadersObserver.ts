@@ -3,7 +3,9 @@ import type { CallApiOptionsParams } from '../../types/providers';
 export type ResponseHeadersObserver = NonNullable<CallApiOptionsParams['onResponseHeaders']>;
 
 // Only local callbacks create this marker; serialized provider metadata cannot supply it.
-const CALLER_ERROR_RESPONSE = Symbol('responseHeadersCallerErrorResponse');
+const CALLER_ERROR_RESPONSE = Symbol.for(
+  'promptfoo.scheduler.responseHeadersCallerErrorResponse.v1',
+);
 
 function markResponseHeadersObserverErrorResponse<T extends object>(response: T): T {
   Object.defineProperty(response, CALLER_ERROR_RESPONSE, { value: true });
