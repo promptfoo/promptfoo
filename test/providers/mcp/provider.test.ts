@@ -6,6 +6,7 @@ import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
 import { MCPProvider } from '../../../src/providers/mcp';
 import { providerRegistry } from '../../../src/providers/providerRegistry';
+import * as transformUtils from '../../../src/providers/transformUtils';
 import { createDeferred } from '../../util/utils';
 import { connect, lookup, pauseConnection } from './stdio';
 
@@ -315,4 +316,44 @@ describe('MCPProvider', () => {
     });
     expect(lookup).not.toHaveBeenCalled();
   });
+});
+
+it.each(['callApi', 'callTool'])(
+  'withholds %s output during transform cancellation',
+  async (method) => {
+    const started = createDeferred<void>();
+    const release = createDeferred<string>();
+    const provider = createProvider({
+      transformResponse: async () => {
+        started.resolve();
+        return release.promise;
+      },
+    });
+    const abort = new AbortController();
+    const result =
+      method === 'callApi'
+        ? provider.callApi('{"tool":"lookup"}', undefined, { abortSignal: abort.signal })
+        : provider.callTool('lookup', {}, abort.signal);
+    await started.promise;
+    abort.abort('cancelled');
+    try {
+      await expect(result).rejects.toBe(abort.signal.reason);
+    } finally {
+      release.resolve('filtered');
+    }
+  },
+);
+
+it('retains a transform load failure across startup cancellation', async () => {
+  const loading = createDeferred<never>();
+  vi.spyOn(transformUtils, 'loadTransformModule').mockReturnValueOnce(loading.promise);
+  const provider = createProvider();
+  const abort = new AbortController();
+  const pending = provider.callTool('lookup', {}, abort.signal);
+  abort.abort();
+  await expect(pending).rejects.toBe(abort.signal.reason);
+  const error = new Error('transform load failed');
+  loading.reject(error);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await expect(provider.callTool('lookup', {})).rejects.toBe(error);
 });

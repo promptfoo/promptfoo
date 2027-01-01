@@ -635,3 +635,77 @@ describe('MCP OAuth requests', () => {
     },
   );
 });
+
+it.each([false, true])(
+  'waits for cancelled startup teardown before restart (deadline=%s)',
+  async (deadline) => {
+    const connection = pauseConnection();
+    const client = createClient();
+    const rejected = expect(client.initialize()).rejects.toThrow();
+    await connection.started;
+    const transport = connect.mock.calls[0][2];
+    const closed = createDeferred<void>();
+    const close = vi.spyOn(transport, 'close').mockReturnValueOnce(closed.promise);
+    const timeout = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(timeout.signal);
+    const cleanup = client.cleanup();
+    const restart = client.initialize();
+    try {
+      await rejected;
+      expect(close).toHaveBeenCalledOnce();
+      expect(connect).toHaveBeenCalledOnce();
+      if (deadline) {
+        timeout.abort();
+      } else {
+        closed.resolve();
+      }
+      await cleanup;
+      await restart;
+      expect(client.hasInitialized).toBe(true);
+    } finally {
+      closed.resolve();
+      connection.resolve();
+      await restart;
+    }
+  },
+);
+
+it('closes independent transports concurrently', async () => {
+  const client = createClient({ servers: [command, { command: 'other' }] });
+  await client.initialize();
+  const closed = createDeferred<void>();
+  vi.spyOn(connect.mock.calls[0][2], 'close').mockReturnValueOnce(closed.promise);
+  const other = vi.spyOn(connect.mock.calls[1][2], 'close');
+  const cleanup = client.cleanup();
+  try {
+    expect(other).toHaveBeenCalled();
+  } finally {
+    closed.resolve();
+    await cleanup;
+  }
+});
+
+it('joins failed HTTP teardown instead of resuming SSE after cancellation', async () => {
+  const { StreamableHTTPClientTransport } = await import(
+    '@modelcontextprotocol/sdk/client/streamableHttp.js'
+  );
+  const started = createDeferred<void>();
+  const closed = createDeferred<void>();
+  const handshake = vi
+    .spyOn(Client.prototype, 'connect')
+    .mockRejectedValueOnce(new Error('HTTP failed'));
+  const close = vi
+    .spyOn(StreamableHTTPClientTransport.prototype, 'close')
+    .mockImplementationOnce(() => {
+      started.resolve();
+      return closed.promise;
+    });
+  const client = createClient({ server: { url: 'https://mcp.example.test' } });
+  const rejected = expect(client.initialize()).rejects.toThrow();
+  await started.promise;
+  const cleanup = client.cleanup();
+  closed.resolve();
+  await Promise.all([cleanup, rejected]);
+  expect(close).toHaveBeenCalledOnce();
+  expect(handshake).toHaveBeenCalledOnce();
+});
