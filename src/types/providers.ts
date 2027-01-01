@@ -30,11 +30,7 @@ export type ProviderLabel = string;
 export type ProviderFunction = ApiProvider['callApi'];
 export type ProviderOptionsMap = Record<ProviderId, ProviderOptions>;
 export type ProviderConfig =
-  | ProviderId
-  | ProviderFunction
-  | ApiProvider
-  | ProviderOptions
-  | ProviderOptionsMap;
+  ProviderId | ProviderFunction | ApiProvider | ProviderOptions | ProviderOptionsMap;
 export type ProvidersConfig = ProviderId | ProviderFunction | ApiProvider | ProviderConfig[];
 
 export interface RemoteGenerationContext {
@@ -68,10 +64,11 @@ interface AtomicTestCase {
   metadata?: Record<string, any>;
   options?: Record<string, any>;
 }
-export interface ProviderOptions {
+// Keep the legacy default while allowing adapters and callers to select a checked config type.
+export interface ProviderOptions<TConfig = any> {
   id?: ProviderId;
   label?: ProviderLabel;
-  config?: any;
+  config?: TConfig;
   prompts?: string[];
   transform?: string | TransformFunction;
   delay?: number;
@@ -89,6 +86,8 @@ export interface CallApiContextParams {
   debug?: boolean;
   /** True for assertion-grader calls, independent of the prompt label. */
   isGrading?: boolean;
+  /** Whether media evidence was selected for this grading call, before provider formatting. */
+  hasGradingMedia?: boolean;
   // This was added so we have access to the grader inside the provider.
   // Vars and prompts should be access using the arguments above.
   test?: AtomicTestCase;
@@ -100,6 +99,8 @@ export interface CallApiContextParams {
 
   // Evaluation metadata (for manual correlation if needed)
   evaluationId?: string;
+  /** False for in-memory evals. Their IDs are for correlation only, not database references. */
+  evaluationPersisted?: boolean;
   testCaseId?: string;
   /**
    * Index of the test case within the current evaluation (row in results table).
@@ -137,6 +138,10 @@ export interface ProviderCleanupContext {
 
 export interface ApiProvider extends MinimalApiProvider {
   callApi: CallApiFunction;
+  /** The provider generates or sequences messages for a separate target provider. */
+  readonly orchestratesTargetTurns?: boolean;
+  /** The provider retains session state across calls, including via private configuration. */
+  readonly retainsSession?: boolean;
   callClassificationApi?: (
     prompt: string,
     options?: CallApiOptionsParams,
@@ -156,6 +161,10 @@ export interface ApiProvider extends MinimalApiProvider {
    */
   handlesOwnRetries?: boolean;
   getSessionId?: () => string;
+  /** Image content format accepted by this adapter for multimodal prompts. */
+  getImageInputFormat?: () => 'openai' | 'responses' | 'anthropic' | 'google';
+  /** Whether this adapter's current configuration enables web search for grading. */
+  hasWebSearchCapability?: () => boolean;
   /** Native audio input content format accepted by this provider and its configured model. */
   getAudioInputFormat?: () => 'openai' | 'google' | undefined;
   inputs?: Inputs;
