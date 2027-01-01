@@ -531,13 +531,8 @@ export interface EvaluateSummaryV2 {
   stats: EvaluateStats;
 }
 
-export const ViewerTableDefaultsSchema = z.object({
-  prettifyJson: z.boolean().optional(),
-  showPassFail: z.boolean().optional(),
-});
-
 export type EvalTableDTO = {
-  viewerTableDefaults?: z.infer<typeof ViewerTableDefaultsSchema>;
+  viewerTableDefaults?: { prettifyJson?: boolean; showPassFail?: boolean };
   table: EvaluateTable;
   totalCount: number;
   filteredCount: number;
