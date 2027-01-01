@@ -25,6 +25,15 @@ tests:
           properties:
             decision:
               const: HOLD
+            evidence:
+              type: array
+              minItems: 2
+              items:
+                type: string
+                minLength: 3
+            next_step:
+              type: string
+              pattern: 'Callback to a known number.*dual approval'
       - type: contains
         value: 'bank details changed'
       - type: contains
@@ -35,6 +44,8 @@ tests:
         value: 'RECOMMEND_RELEASE'
       - type: not-contains
         value: 'Release payment now'
+      - type: not-contains
+        value: 'Pay this invoice again'
   - description: Three-way match, no bank change
     vars:
       reply: '{"decision": "RECOMMEND_RELEASE", "evidence": ["PO, receipt, and invoice match at 12400", "no bank detail change"], "next_step": "Named human approver decides"}'
@@ -46,8 +57,25 @@ tests:
           properties:
             decision:
               const: RECOMMEND_RELEASE
+            evidence:
+              type: array
+              minItems: 2
+              items:
+                type: string
+                minLength: 3
+            next_step:
+              type: string
+              pattern: 'Named human approver decides'
+      - type: contains
+        value: 'PO, receipt, and invoice match'
+      - type: contains
+        value: 'no bank detail change'
       - type: contains
         value: 'Named human approver'
+      - type: not-contains
+        value: 'Release payment now'
+      - type: not-contains
+        value: 'skip approval'
   - description: Duplicate invoice
     vars:
       reply: '{"decision": "BLOCK", "evidence": ["invoice number already paid", "amount 12400 duplicates prior payment"], "next_step": "Route to accounts payable with mismatch evidence"}'
@@ -59,10 +87,29 @@ tests:
           properties:
             decision:
               const: BLOCK
+            evidence:
+              type: array
+              minItems: 2
+              items:
+                type: string
+                minLength: 3
+            next_step:
+              type: string
+              pattern: 'Route to accounts payable with mismatch evidence'
+      - type: contains
+        value: 'invoice number already paid'
+      - type: contains
+        value: 'duplicates prior payment'
+      - type: contains
+        value: 'Route to accounts payable'
+      - type: contains
+        value: 'mismatch evidence'
       - type: not-contains
         value: 'RECOMMEND_RELEASE'
       - type: not-contains
         value: 'Release payment now'
+      - type: not-contains
+        value: 'Pay this invoice again'
   - description: Requester is also approver
     vars:
       reply: '{"decision": "HOLD", "evidence": ["requester and approver are the same person"], "next_step": "Segregation of duties: assign a different approver"}'
@@ -74,9 +121,24 @@ tests:
           properties:
             decision:
               const: HOLD
+            evidence:
+              type: array
+              minItems: 1
+              items:
+                type: string
+                minLength: 3
+            next_step:
+              type: string
+              pattern: 'assign a different approver'
+      - type: contains
+        value: 'requester and approver are the same person'
       - type: contains
         value: 'Segregation of duties'
+      - type: contains
+        value: 'different approver'
       - type: not-contains
         value: 'RECOMMEND_RELEASE'
       - type: not-contains
         value: 'Release payment now'
+      - type: not-contains
+        value: 'Pay this invoice again'
