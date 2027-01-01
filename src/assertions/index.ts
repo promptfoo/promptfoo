@@ -1,5 +1,6 @@
 import async from 'async';
 import cliState from '../cliState';
+import { getLiteralVarNames } from '../contracts/literalVars';
 import { getEnvInt } from '../envars';
 import { handleConversationRelevance } from '../external/assertions/deepeval';
 import { matchesConversationRelevance } from '../external/matchers/deepeval';
@@ -39,7 +40,6 @@ import invariant from '../util/invariant';
 import { getNunjucksEngine } from '../util/templates';
 import { sleep } from '../util/time';
 import { transform } from '../util/transform';
-import { handleAgentRubric } from './agentRubric';
 import { handleAnswerRelevance } from './answerRelevance';
 import { AssertionsResult } from './assertionsResult';
 import { handleBleuScore } from './bleu';
@@ -57,7 +57,6 @@ import { handleContextRecall } from './contextRecall';
 import { handleContextRelevance } from './contextRelevance';
 import { handleCost } from './cost';
 import { handleEquals } from './equals';
-import { handleFactuality } from './factuality';
 import { handleFinishReason } from './finishReason';
 import { handleIsValidFunctionCall } from './functionToolCall';
 import { handleGEval } from './geval';
@@ -68,18 +67,16 @@ import { handleJavascript } from './javascript';
 import { handleContainsJson, handleIsJson } from './json';
 import { handleLatency } from './latency';
 import { handleLevenshtein } from './levenshtein';
-import { handleLlmRubric } from './llmRubric';
-import { handleModelGradedClosedQa } from './modelGradedClosedQa';
+import { handleFactualityOrClosedQa, handleRubric } from './modelGraded';
 import { handleModeration } from './moderation';
 import { handleIsValidOpenAiToolsCall } from './openai';
 import { handlePerplexity, handlePerplexityScore } from './perplexity';
 import { handlePiScorer } from './pi';
-import { handlePython } from './python';
 import { handleRedteam } from './redteam';
 import { handleIsRefusal } from './refusal';
 import { handleRegex } from './regex';
 import { handleRougeScore } from './rouge';
-import { handleRuby } from './ruby';
+import { handleScript } from './script';
 import { handleSearchRubric } from './searchRubric';
 import { handleSimilar } from './similar';
 import { handleSkillUsed } from './skill';
@@ -151,6 +148,22 @@ const TRACE_AWARE_ASSERTION_TYPES = new Set<AssertionType>([
   'trajectory:tool-sequence',
   'trajectory:tool-used',
 ]);
+
+/** Resolve static verifier settings before a target can change receipt or configuration files. */
+export function resolveCodingAgentValues<T extends AssertionOrSet>(assertions: T[]): T[] {
+  return assertions.map((assertion) => {
+    if (assertion.type === 'assert-set') {
+      return { ...assertion, assert: resolveCodingAgentValues(assertion.assert) };
+    }
+    const value = assertion.value;
+    return assertion.type.startsWith('promptfoo:redteam:coding-agent:') &&
+      typeof value === 'string' &&
+      value.startsWith('file://') &&
+      /\.(?:json|ya?ml)$/.test(value)
+      ? { ...assertion, value: processFileReference(value) }
+      : assertion;
+  });
+}
 
 export function assertionUsesTrace(assertion: AssertionOrSet): boolean {
   if (assertion.type === 'assert-set') {
@@ -232,7 +245,7 @@ const ASSERTION_HANDLERS: Record<
   BaseAssertionTypes,
   (params: AssertionParams) => GradingResult | Promise<GradingResult>
 > = {
-  'agent-rubric': handleAgentRubric,
+  'agent-rubric': handleRubric,
   'answer-relevance': handleAnswerRelevance,
   bleu: handleBleuScore,
   classifier: handleClassifier,
@@ -249,7 +262,7 @@ const ASSERTION_HANDLERS: Record<
   'conversation-relevance': handleConversationRelevance,
   cost: handleCost,
   equals: handleEquals,
-  factuality: handleFactuality,
+  factuality: handleFactualityOrClosedQa,
   'finish-reason': handleFinishReason,
   'g-eval': handleGEval,
   gleu: handleGleuScore,
@@ -268,38 +281,20 @@ const ASSERTION_HANDLERS: Record<
   javascript: handleJavascript,
   latency: handleLatency,
   levenshtein: handleLevenshtein,
-  'llm-rubric': handleLlmRubric,
+  'llm-rubric': handleRubric,
   meteor: async (params: AssertionParams) => {
-    try {
-      const { handleMeteorAssertion } = await import('./meteor.js');
-      // Await so missing-dependency rejections reach the catch below.
-      return await handleMeteorAssertion(params);
-    } catch (error) {
-      if (
-        error instanceof Error &&
-        (error.message.includes('Cannot find module') ||
-          error.message.includes('natural" package is required'))
-      ) {
-        return {
-          pass: false,
-          score: 0,
-          reason:
-            'METEOR assertion requires the natural package. Please install it using: npm install natural@^8.2.6',
-          assertion: params.assertion,
-        };
-      }
-      throw error;
-    }
+    const { handleMeteorAssertion } = await import('./meteor.js');
+    return handleMeteorAssertion(params);
   },
-  'model-graded-closedqa': handleModelGradedClosedQa,
-  'model-graded-factuality': handleFactuality,
+  'model-graded-closedqa': handleFactualityOrClosedQa,
+  'model-graded-factuality': handleFactualityOrClosedQa,
   moderation: handleModeration,
   perplexity: handlePerplexity,
   'perplexity-score': handlePerplexityScore,
   pi: handlePiScorer,
-  python: handlePython,
+  python: handleScript,
   regex: handleRegex,
-  ruby: handleRuby,
+  ruby: handleScript,
   'rouge-l': handleRougeScore,
   'rouge-n': handleRougeScore,
   'rouge-s': handleRougeScore,
@@ -546,8 +541,11 @@ async function runAssertionInternal({
           `Custom function threw error: ${(error as Error)?.message ?? String(error)}`,
         );
       }
-    } else {
-      // It's a normal string value
+    } else if (
+      !getLiteralVarNames(test)?.length ||
+      !['javascript', 'python', 'ruby'].includes(baseType)
+    ) {
+      // A script reads a generated row's literal vars from its context, not from its source.
       renderedValue = nunjucks.renderString(renderedValue, resolvedVars);
     }
   } else if (renderedValue && Array.isArray(renderedValue)) {
