@@ -9,9 +9,7 @@ export interface AttributeSanitizationOptions {
 // Match normalized names; the cookie pattern also covers set-cookie.
 const SENSITIVE_ATTRIBUTE_PATTERN = /authorization|cookie|token|apikey|secret|password|passphrase/;
 
-// Token usage counters that stay readable when their value is a number. Only exact names are
-// listed: a key elsewhere in a span, such as `access_tokens` or `llm.token_count.pin_token`,
-// may hold a numeric credential and stays redacted.
+// Match exact names. Even usage namespaces can contain numeric credentials.
 const SAFE_TOKEN_ATTRIBUTE_KEYS = new Set([
   'gen_ai.request.max_tokens',
   'gen_ai.usage.input_tokens',
@@ -58,13 +56,6 @@ const SAFE_TOKEN_ATTRIBUTE_KEYS = new Set([
   'llm.token_count.completion_details.reasoning',
   'llm.token_count.completion_details.audio',
 ]);
-
-// A count is a finite number. Any other value under a counter name could be a credential.
-function isTokenCountAttribute(lowerKey: string, value: unknown): boolean {
-  return (
-    SAFE_TOKEN_ATTRIBUTE_KEYS.has(lowerKey) && typeof value === 'number' && Number.isFinite(value)
-  );
-}
 
 export function sanitizeTraceAttributes(
   attributes: Record<string, any> | null | undefined,
@@ -114,7 +105,7 @@ export function sanitizeTraceAttributes(
     }
     if (
       sanitizeSensitiveAttributes &&
-      !isTokenCountAttribute(lowerKey, value) &&
+      !(SAFE_TOKEN_ATTRIBUTE_KEYS.has(lowerKey) && Number.isFinite(value)) &&
       SENSITIVE_ATTRIBUTE_PATTERN.test(lowerKey.replace(/[^a-z0-9]/g, ''))
     ) {
       sanitized[key] = '<redacted>';
