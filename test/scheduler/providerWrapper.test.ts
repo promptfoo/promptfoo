@@ -407,7 +407,14 @@ it('dispatches the next request after the retry delay on the thrown error', asyn
   await expect(pending).resolves.toMatchObject({ output: 'ready' });
 });
 
-it('uses a retry’s explicit incurred cost and excludes a cached terminal response', () => {
+it.each([
+  { total: 2 },
+  { total: 2, cached: 1 },
+  { total: 2, cached: -1 },
+  { prompt: 1, completion: 1 },
+  { cached: 2 },
+  { total: 2, cached: 2, incurredTokenUsage: { total: 0 } },
+])('retains retry charges without billing a replay (%j)', (tokenUsage) => {
   const options = createProviderRateLimitOptions();
 
   const result = options.finalizeResult?.(
@@ -415,7 +422,7 @@ it('uses a retry’s explicit incurred cost and excludes a cached terminal respo
       output: 'Recovered',
       cost: 0.02,
       cached: true,
-      tokenUsage: { total: 2, cached: 2, incurredTokenUsage: { total: 0 } },
+      tokenUsage,
     },
     [{ error: 'temporary failure', cost: 0.01, incurredCost: 0.004, tokenUsage: { total: 5 } }],
   );

@@ -53,6 +53,24 @@ function addSafeTokenMetric(current: number | undefined, value: unknown): number
   return Number.isSafeInteger(total) ? total : undefined;
 }
 
+// A replay avoids all tokens, including tokens already counted as provider cache hits.
+function normalizeCachedRetry(response: ProviderResponse): ProviderResponse {
+  const usage = response.tokenUsage;
+  if (!response.cached || !usage) {
+    return response;
+  }
+  const count = (value?: number) => (isSafeTokenCount(value) ? value : 0);
+  const total =
+    count(usage.total) || count(usage.prompt) + count(usage.completion) || count(usage.cached);
+  if (!total || !isSafeTokenCount(total)) {
+    return response;
+  }
+  return {
+    ...response,
+    tokenUsage: { ...usage, total, cached: total, incurredTokenUsage: { total: 0 } },
+  };
+}
+
 function accumulateRetryTokenUsage(target: Partial<TokenUsage>, response: ProviderResponse): void {
   const usage = response.tokenUsage;
   for (const field of TOKEN_USAGE_FIELDS) {
@@ -150,7 +168,7 @@ export function createProviderRateLimitOptions(
       }
       const tokenUsage: Partial<TokenUsage> = {};
       const costs = new ProviderCosts();
-      const attempts = [...retryResults, result];
+      const attempts = [...retryResults, result].map(normalizeCachedRetry);
       if (attempts.some((attempt) => attempt.tokenUsage?.incurredTokenUsage)) {
         tokenUsage.incurredTokenUsage = {};
       }
