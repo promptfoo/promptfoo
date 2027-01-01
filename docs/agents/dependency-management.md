@@ -2,7 +2,7 @@
 
 ## Safe Update Workflow
 
-Use the repository's Node version and npm 11. Review the upstream release, its publication date and any nested copies before updating a package. For routine upgrades, use Renovate's ten-day cooldown. A minor version can still change an API or install script.
+Use the repository's Node version and npm 11. Review the upstream release, its publication date and any nested copies before updating a package. Follow the ten-day cooldown in [dependabot.yml](../../.github/dependabot.yml) for routine npm, Go and Python upgrades. Security updates bypass the cooldown. A minor version can still change an API or install script.
 
 ```bash
 npm outdated --workspaces --include-workspace-root
@@ -53,7 +53,7 @@ For major upgrades, consult the upstream migration guide and test the changed in
 
 ## Packages and Workspaces
 
-The root `mermaid` override selects version 12. The site explicitly uses `layout: dagre` and `look: classic` to preserve its existing diagrams' layout and appearance. Mermaid's browser floor is newer than some site targets, so validate new diagram types against the site's Browserslist targets before adopting them.
+The site declares Mermaid 13 directly, with the matching root override. It uses `layout: dagre`, `flowchart.curve: basis`, and the `classic`/`classic-dark` themes to retain the existing layout and color families. Set `output.cssVariables: false` in the site options to emit static colors without adding relative-color CSS requirements; the theme rerenders diagrams when the color mode changes. Mermaid renders supported formatting such as `<strong>` and `<br>` as SVG text; avoid unsupported HTML tags in diagram labels. Validate new diagram types against the site's Browserslist targets; current Chromium coverage does not establish support for the full browser range.
 
 Keep `storybook`, the `@storybook/*` framework and addons on the same release. Storybook 10.6.2 also requires `@chromatic-com/storybook` 5.5.1 or later for the hardened highlight API. Development servers restrict remote iframe embedding and messaging by default; built Storybooks remain embeddable.
 
@@ -68,19 +68,23 @@ The code-scan GitHub Action (`/code-scan-action`) is a separate package with its
 separately, and run its install, typecheck, and build commands above when they change.
 Only include its generated `dist/` files when packaging an action release.
 
-## Working on Renovate Branches
+## Reviewing Dependabot updates
 
-Renovate force-pushes its branches whenever `main` changes or someone comments
-`@renovate rebase`. Any manual commit you add may be overwritten without warning.
+Dependabot stops automatically rebasing a PR after you push commits to its branch.
+Check both lockfiles with npm 11 when they change, since Dependabot can use a
+different npm major. Keep the Docusaurus `react-router-config` override on React
+Router 5 when updating the app's direct Router dependency.
+For a major upgrade, read the upstream changelog and check the affected integration
+and docs. Run `npm run local -- eval -c <example>.yaml --no-cache -o output.json`
+and inspect the exported results. Add `--env-file .env` if the eval needs credentials
+and the file exists.
 
-- Push fixes quickly and expect them to survive only until the next Renovate rebase.
-- For non-trivial manual work on a Renovate-managed dependency, create a sibling
-  branch off the Renovate branch and open a separate PR that Renovate will not touch.
-- On a major-version Renovate PR, read the upstream changelog, run gap analysis on
-  our matching provider/integration and its docs, then test end-to-end with real evals
-  (`npm run local -- eval -c <example>.yaml --no-cache -o output.json`, adding
-  `--env-file .env` when credentials are needed and the file exists)
-  before deciding whether the upgrade needs code changes.
+### Manual updates
+
+- Update `@openai/agents` in `examples/openai-agents-basic` and `examples/openai-agents-advanced` together. Use the range from `npm view promptfoo@latest devDependencies.@openai/agents`. Wait ten days from the first stable CLI release with that range so the examples remain compatible with the published CLI.
+- Check the MCP server pins in `examples/redteam-api-top-10/app/mcp_client.py` and `examples/claude-agent-sdk/mcp/promptfooconfig.yaml` monthly. Apply the same ten-day cooldown.
+- Review workflow tool and runtime versions separately from action SHAs, including Wrangler and the Syft image. Keep `.nvmrc` aligned with Docker, and update the schema URL in `biome.jsonc` with Biome.
+- Check the `latest@sha256` image digest in `helm/chart/promptfoo/values.yaml` weekly. Refresh the npm lockfiles on the 1st and 15th using the release-age and script restrictions above.
 
 ## Useful Commands
 
