@@ -1386,36 +1386,16 @@ export function calculateSafeOpenAICost(
   config: ProviderConfig,
   data: any,
 ): number | undefined {
-  const promptTokens = data?.usage?.prompt_tokens;
-  const completionTokens = data?.usage?.completion_tokens;
-  const localCost =
-    isSafeTokenCount(promptTokens) && isSafeTokenCount(completionTokens)
-      ? calculateOpenAICost(modelName, config, promptTokens, completionTokens)
-      : undefined;
   const hasLocalOverride =
     config.cost !== undefined || config.inputCost !== undefined || config.outputCost !== undefined;
-  if (hasLocalOverride) {
-    if (isSafeCost(localCost)) {
-      return localCost;
-    }
-    const inputCost = config.inputCost ?? config.cost;
-    const outputCost = config.outputCost ?? config.cost;
-    if (
-      isSafeTokenCount(promptTokens) &&
-      isSafeTokenCount(completionTokens) &&
-      isSafeCost(inputCost) &&
-      isSafeCost(outputCost)
-    ) {
-      const configuredCost = inputCost * promptTokens + outputCost * completionTokens;
-      return isSafeCost(configuredCost) ? configuredCost : undefined;
-    }
-    return undefined;
+  // Configured rates take precedence over a cost the endpoint reports.
+  if (!hasLocalOverride && isSafeCost(data?.usage?.cost)) {
+    return data.usage.cost;
   }
-  return isSafeCost(data?.usage?.cost)
-    ? data.usage.cost
-    : isSafeCost(localCost)
-      ? localCost
-      : undefined;
+  const { prompt_tokens, completion_tokens } = data?.usage ?? {};
+  return isSafeTokenCount(prompt_tokens) && isSafeTokenCount(completion_tokens)
+    ? calculateOpenAICost(modelName, config, prompt_tokens, completion_tokens)
+    : undefined;
 }
 
 export function failApiCall(err: any) {
