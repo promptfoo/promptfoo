@@ -58,7 +58,12 @@ function isWorkerTaskEndpoint(endpoint: string, server: URL) {
 }
 
 /** A worker must keep its JWT and team bound to its own server's exact origin. */
-export function getTicketRevisionUrl(worker: boolean): string {
+export function getTicketRevisionUrl(worker: boolean): string | undefined {
+  // A normal opt-out makes the ticket ineligible. A masked operator disable
+  // must still fail the proposal before sending anything.
+  if (REMOTE_DISABLE_FLAGS.some((key) => getEnvBool(key)) || !prefersRemote()) {
+    return;
+  }
   const file = getEnvOverrides('file');
   if (neverGenerateRemote()) {
     throw new Error('Remote ticket proposals are disabled.');
@@ -130,6 +135,11 @@ export function getRemoteGenerationHeaders(
   };
 }
 
+const REMOTE_DISABLE_FLAGS = [
+  'PROMPTFOO_DISABLE_REMOTE_GENERATION',
+  'PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION',
+] as const;
+
 // A suite or provider can restrict remote inference, but cannot lift an operator's disable.
 function remoteDisabled(key: EnvVarKey): boolean {
   return (
@@ -140,10 +150,7 @@ function remoteDisabled(key: EnvVarKey): boolean {
 }
 
 export function neverGenerateRemote(): boolean {
-  return (
-    remoteDisabled('PROMPTFOO_DISABLE_REMOTE_GENERATION') ||
-    remoteDisabled('PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION')
-  );
+  return REMOTE_DISABLE_FLAGS.some(remoteDisabled);
 }
 
 /**
@@ -221,10 +228,7 @@ export function getRemoteGenerationDisabledError(strategyName: string): string {
 }
 
 export function getRemoteGenerationExplicitlyDisabledError(strategyName: string): string {
-  const activeFlags = [
-    'PROMPTFOO_DISABLE_REMOTE_GENERATION',
-    'PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION',
-  ].filter(remoteDisabled);
+  const activeFlags = REMOTE_DISABLE_FLAGS.filter(remoteDisabled);
   const unsetInstruction =
     activeFlags.length > 0
       ? `unset ${activeFlags.join(' and ')}`
@@ -241,11 +245,10 @@ export function getRemoteGenerationExplicitlyDisabledError(strategyName: string)
  * @returns true if remote generation should be used
  */
 export function shouldGenerateRemote(options?: ShouldGenerateRemoteOptions): boolean {
-  // If remote generation is explicitly disabled, respect that even for cloud users
-  if (neverGenerateRemote()) {
-    return false;
-  }
+  return !neverGenerateRemote() && prefersRemote(options);
+}
 
+function prefersRemote(options?: ShouldGenerateRemoteOptions): boolean {
   if (getEnvString('PROMPTFOO_REMOTE_GENERATION_URL')) {
     return true;
   }
