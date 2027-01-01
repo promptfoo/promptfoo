@@ -12,6 +12,7 @@ export function ngramGrader(
     invariant(
       typeof renderedValue === 'string' ||
         (Array.isArray(renderedValue) &&
+          // Unlike every(), findIndex visits missing entries in sparse arrays.
           renderedValue.findIndex((v) => typeof v !== 'string') === -1),
       `"${kind}" assertion type must have a string or array of strings value`,
     );

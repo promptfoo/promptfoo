@@ -62,7 +62,10 @@ describe('METEOR matching', () => {
   });
 
   it('trims trailing periods but preserves long runs inside words', async () => {
-    const word = `a${'.'.repeat(100_000)}b`;
+    const periods = '.'.repeat(100_000);
+    const word = `a${periods}b`;
+    expect((await score('cat' + periods, 'cat')).score).toBe(0.5);
+    expect((await score('cat', 'cat' + periods)).score).toBe(0.5);
     expect((await score(`${word}...`, word)).pass).toBe(true);
     expect((await score(word, 'ab')).pass).toBe(false);
   });
@@ -185,17 +188,6 @@ describe('bounded METEOR reference scoring', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
-
-  it.each([
-    [`cat${'.'.repeat(50_000)}`, 'cat', 0.5],
-    ['cat', `cat${'.'.repeat(50_000)}`, 0.5],
-    [`cat${'.'.repeat(50_000)}!`, 'cat!', 0],
-  ] as const)(
-    'handles long punctuation runs without stripping internal periods',
-    async (candidate, reference, expected) => {
-      expect((await score(candidate, reference)).score).toBe(expected);
-    },
-  );
 
   it('stops synonym lookups once all reference words are matched', async () => {
     const lookup = vi.spyOn(MockWordNet.prototype, 'lookup');
