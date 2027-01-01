@@ -10,7 +10,7 @@ import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
 import { FunctionCallbackHandler } from '../functionCallbackUtils';
 import { hasResponsesSearchTool } from '../nativeSearch';
-import { getOpenAiEffectiveServiceTier } from '../openai/util';
+import { appendOpenAiApiPath, getOpenAiEffectiveServiceTier } from '../openai/util';
 import { ResponsesProcessor } from '../responses/index';
 import { parseResponsesPrompt } from '../responses/input';
 import { readResponsesStream } from '../responses/stream';
@@ -372,7 +372,8 @@ export class XAIResponsesProvider implements ApiProvider {
     }
     const { body, config } = request;
 
-    logger.debug(`[xAI Responses] Calling ${this.getApiUrl()}/responses`, {
+    const url = appendOpenAiApiPath(this.getApiUrl(), 'responses');
+    logger.debug('[xAI Responses] Creating response', {
       model: this.modelName,
       hasTools: !!body.tools?.length,
       toolTypes: body.tools?.map((t: any) => t.type),
@@ -389,7 +390,7 @@ export class XAIResponsesProvider implements ApiProvider {
         const controller = new AbortController();
         const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
         try {
-          const response = await fetchWithProxy(`${this.getApiUrl()}/responses`, {
+          const response = await fetchWithProxy(url, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -424,7 +425,7 @@ export class XAIResponsesProvider implements ApiProvider {
         }
       } else {
         const response = await fetchWithCache(
-          `${this.getApiUrl()}/responses`,
+          url,
           {
             method: 'POST',
             headers: {

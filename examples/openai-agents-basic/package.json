@@ -12,7 +12,7 @@
   "dependencies": {
     "@openai/agents": "^0.23.0",
     "promptfoo": "latest",
-    "zod": "^4.3.6"
+    "zod": "^4.6.7"
   },
   "overrides": {
     "@openai/agents-core": {
