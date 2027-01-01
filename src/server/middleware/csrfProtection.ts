@@ -1,4 +1,3 @@
-import { getEnvString } from '../../envars';
 import logger from '../../logger';
 import type { NextFunction, Request, Response } from 'express';
 
@@ -19,7 +18,8 @@ function isLocalHost(hostname: string): boolean {
 }
 
 function getAllowedOrigins(): Set<string> {
-  const envOrigins = getEnvString('PROMPTFOO_CSRF_ALLOWED_ORIGINS', '');
+  // Only the operator can configure server trust. Suite and provider env can outlive a request.
+  const envOrigins = process.env.PROMPTFOO_CSRF_ALLOWED_ORIGINS;
   if (!envOrigins) {
     return new Set();
   }
@@ -60,7 +60,7 @@ export function isAllowedRequestHost({ host = '', origin }: Request['headers']):
     return true;
   }
 
-  const hosts = getEnvString('PROMPTFOO_CSRF_ALLOWED_HOSTS', '').split(',');
+  const hosts = (process.env.PROMPTFOO_CSRF_ALLOWED_HOSTS ?? '').split(',');
   if (hosts.some((entry) => stripPort(entry.trim().toLowerCase()) === hostname)) {
     return true;
   }

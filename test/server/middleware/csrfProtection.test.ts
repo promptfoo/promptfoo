@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished } from 'vitest';
+import cliState from '../../../src/cliState';
 import { createApp } from '../../../src/server/server';
 import { setupTestServer } from '../../util/testServer';
 import { mockProcessEnv } from '../../util/utils';
@@ -151,4 +152,26 @@ it('uses the actual Host for SDK reads and honors an explicitly trusted cross-ho
     .set('Host', 'other.example')
     .set('Origin', 'https://ui.example')
     .expect(200);
+});
+
+it('does not grant server access to hosts or origins from a resolved suite', async () => {
+  onTestFinished(
+    mockProcessEnv({ PROMPTFOO_CSRF_ALLOWED_HOSTS: '', PROMPTFOO_CSRF_ALLOWED_ORIGINS: '' }),
+  );
+  const previous = cliState.config;
+  onTestFinished(() => {
+    cliState.config = previous;
+  });
+  cliState.config = {
+    env: {
+      PROMPTFOO_CSRF_ALLOWED_HOSTS: 'viewer.example',
+      PROMPTFOO_CSRF_ALLOWED_ORIGINS: 'https://other.example',
+    },
+  };
+  await api.get('/api/openapi.json').set('Host', host).expect(403, hostError);
+  await api
+    .get('/api/openapi.json')
+    .set('Host', 'api.example')
+    .set('Origin', 'https://other.example')
+    .expect(403, hostError);
 });
