@@ -17,6 +17,7 @@ import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { fetchWithProxy, sleepWithAbort } from '../util/fetch/index';
 import { ellipsize } from '../util/text';
+import { formatImageOutput } from './mediaOutput';
 import { getRequestTimeoutMs } from './shared';
 
 import type { EnvOverrides } from '../types/env';
@@ -69,9 +70,7 @@ interface ModelsLabErrorResponse {
 }
 
 type ModelsLabResponse =
-  | ModelsLabSuccessResponse
-  | ModelsLabProcessingResponse
-  | ModelsLabErrorResponse;
+  ModelsLabSuccessResponse | ModelsLabProcessingResponse | ModelsLabErrorResponse;
 
 export class ModelsLabImageProvider implements ApiProvider {
   modelName: string;
@@ -188,12 +187,8 @@ export class ModelsLabImageProvider implements ApiProvider {
           signal,
         );
         signal?.throwIfAborted();
-        const sanitizedPrompt = prompt
-          .replace(/\r?\n|\r/g, ' ')
-          .replace(/\[/g, '(')
-          .replace(/\]/g, ')');
         return {
-          output: `![${ellipsize(sanitizedPrompt, 50)}](${resolvedUrl})`,
+          output: formatImageOutput(prompt, resolvedUrl),
           cached,
           ...(blobRef && {
             metadata: { blobRef, blobHash: blobRef.hash },
