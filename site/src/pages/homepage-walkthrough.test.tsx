@@ -259,65 +259,51 @@ it('puts both ways to start ahead of the product tour', () => {
   }
 });
 
-it('shows the plugin commands that the agent skills guide documents', () => {
-  render(<Home />);
-  const start = within(screen.getByRole('region', { name: 'Start in your coding agent' }));
-  const visibleBoxes = () =>
-    start
-      .getAllByRole('button', { name: /^Copy / })
-      .map((button) => [
-        button.getAttribute('aria-label'),
-        button.previousElementSibling!.textContent,
-      ]);
-
-  // Each install command names the plugin and marketplace this repository publishes for that agent.
-  const published = (manifest: string) => {
+it.each([
+  ['Claude Code', '.claude-plugin/marketplace.json', '/plugin marketplace add', '/plugin install'],
+  ['Codex', '.agents/plugins/marketplace.json', 'codex plugin marketplace add', 'codex plugin add'],
+])(
+  'copies the published %s commands and permission test',
+  async (agent, manifest, add, install) => {
+    const user = userEvent.setup();
+    render(<Home />);
+    const start = within(screen.getByRole('region', { name: 'Start in your coding agent' }));
+    const choice = start.getByRole('button', { name: agent });
+    if (agent === 'Codex') {
+      await user.click(choice);
+    }
+    expect(choice).toHaveAttribute('aria-pressed', 'true');
+    expect(start.getAllByRole('button', { name: /^Copy / })).toHaveLength(3);
     const { name, plugins } = JSON.parse(readFileSync(path.join(repoRoot, manifest), 'utf8')) as {
       name: string;
       plugins: { name: string }[];
     };
-    return `${plugins[0].name}@${name}`;
-  };
-  const boxes = visibleBoxes();
-  const prompt = boxes.pop()!;
-  expect(start.getByRole('button', { name: 'Claude Code' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
-  expect(boxes).toEqual([
-    ['Copy Claude Code marketplace command', '/plugin marketplace add promptfoo/promptfoo'],
-    [
-      'Copy Claude Code install command',
-      `/plugin install ${published('.claude-plugin/marketplace.json')}`,
-    ],
-  ]);
-  const codex = start.getByRole('button', { name: 'Codex' });
-  fireEvent.click(codex);
-  expect(codex).toHaveAttribute('aria-pressed', 'true');
-  const codexBoxes = visibleBoxes();
-  expect(codexBoxes.pop()).toEqual(prompt);
-  expect(codexBoxes).toEqual([
-    ['Copy Codex marketplace command', 'codex plugin marketplace add promptfoo/promptfoo'],
-    [
-      'Copy Codex install command',
-      `codex plugin add ${published('.agents/plugins/marketplace.json')}`,
-    ],
-  ]);
-  // The prompt names Promptfoo, which is what routes the request to the plugin's skills.
-  expect(prompt).toEqual([
-    'Copy prompt',
-    expect.stringMatching(/Promptfoo.*synthetic data.*allowed.*forbidden.*Confirm the target/),
-  ]);
-
-  const guide = readFileSync(path.join(repoRoot, 'site/docs/integrations/agent-skill.md'), 'utf8');
-  for (const [, command] of [...boxes, ...codexBoxes]) {
-    expect(guide.split(/\r?\n/)).toContain(command);
-  }
-  expect(start.getByRole('link', { name: 'agent skills guide' })).toHaveAttribute(
-    'href',
-    '/docs/integrations/agent-skill/',
-  );
-});
+    const guide = readFileSync(
+      path.join(repoRoot, 'site/docs/integrations/agent-skill.md'),
+      'utf8',
+    ).split(/\r?\n/);
+    for (const [label, command] of [
+      ['marketplace', `${add} promptfoo/promptfoo`],
+      ['install', `${install} ${plugins[0].name}@${name}`],
+    ]) {
+      expect(guide).toContain(command);
+      expect(start.getByText(command)).toBeVisible();
+      await user.click(start.getByRole('button', { name: `Copy ${agent} ${label} command` }));
+      expect(await navigator.clipboard.readText()).toBe(command);
+    }
+    await user.click(start.getByRole('button', { name: 'Copy prompt' }));
+    const prompt = await navigator.clipboard.readText();
+    expect(start.getByText(prompt)).toBeVisible();
+    expect(prompt).toContain('Promptfoo');
+    expect(prompt).toContain('read-only');
+    expect(prompt).toMatch(/synthetic data.*allowed.*forbidden/);
+    expect(prompt).toContain('Confirm the target and test account');
+    expect(start.getByRole('link', { name: 'agent skills guide' })).toHaveAttribute(
+      'href',
+      '/docs/integrations/agent-skill/',
+    );
+  },
+);
 
 it('records fixed homepage actions only when the consent script has enabled analytics', async () => {
   const user = userEvent.setup();
@@ -338,6 +324,12 @@ it('records fixed homepage actions only when the consent script has enabled anal
   await user.click(copy);
   expect(track).toHaveBeenCalledTimes(3);
   await user.click(copy);
+  // Consent can be withdrawn in a different tab while this page stays open.
+  document.cookie = 'pf_consent=0; Path=/';
+  onTestFinished(() => {
+    document.cookie = 'pf_consent=; Path=/; Max-Age=0';
+  });
+  await user.click(copy);
   expect(track.mock.calls).toEqual([
     ['event', 'homepage_action', { action: 'start', placement: 'hero' }],
     ['event', 'homepage_action', { action: 'start', placement: 'footer' }],
@@ -346,23 +338,13 @@ it('records fixed homepage actions only when the consent script has enabled anal
   ]);
 });
 
-it('copies exactly what each box shows', async () => {
-  const user = userEvent.setup();
-  render(<Home />);
-  const buttons = within(screen.getByRole('main')).getAllByRole('button', { name: /^Copy / });
-  expect(buttons.length).toBeGreaterThan(1);
-  for (const button of buttons) {
-    await user.click(button);
-    expect(await navigator.clipboard.readText()).toBe(button.previousElementSibling!.textContent);
-  }
-});
-
 it('announces a copy without showing text and selects the command if the clipboard is blocked', async () => {
   const user = userEvent.setup();
   render(<Home />);
   const copy = screen.getByRole('button', { name: 'Copy eval command' });
   // test/smoke/site-examples.test.ts runs this command through the built CLI.
   const command = 'npx promptfoo@latest eval -c invoice-access.yaml';
+  expect(screen.getByText(command)).toBeVisible();
   await user.click(copy);
   expect(await navigator.clipboard.readText()).toBe(command);
   // The check icon confirms the copy; the text is for screen readers only.
@@ -418,9 +400,14 @@ it('opens hosted setup from the link under each set of start buttons', () => {
   expectStep('Evaluations', '/docs/getting-started/');
 });
 
-it('ships the local, key-free eval that the example describes', () => {
+it('ships the local, key-free eval that the example describes', async () => {
+  const user = userEvent.setup();
   render(<Home />);
   const file = screen.getByRole<HTMLAnchorElement>('link', { name: 'invoice-access.yaml' });
+  expect(screen.getByRole('link', { name: 'supported version of Node.js' })).toHaveAttribute(
+    'href',
+    '/docs/installation/#nodejs-runtime-support',
+  );
   expect(file.closest('p')).toHaveTextContent(/new, empty folder/);
   expect(file).toHaveAttribute('href', '/examples/invoice-access.yaml');
   expect(file.download).toBe('invoice-access.yaml');
@@ -471,19 +458,20 @@ it('ships the local, key-free eval that the example describes', () => {
   expect(results.flat().filter((cell) => cell === 'Fail')).toHaveLength(1);
   const preview = within(screen.getByRole('main').querySelector('header')!);
   expect(preview.getByText('Can a customer read someone else’s invoice?')).toBeVisible();
-  expect(preview.getByText(`Leaked ${otherCustomer.vars.total}`)).toBeVisible();
+  expect(preview.getByText(`Showed ${otherCustomer.vars.total}`)).toBeVisible();
   expect(preview.getByText('Access denied')).toBeVisible();
   const rerun = screen.getByRole('button', { name: 'Copy fixed eval command' });
-  expect(rerun.previousElementSibling!.textContent).toBe(
-    'npx promptfoo@latest eval -c invoice-access.yaml --filter-prompts After',
-  );
+  const command = 'npx promptfoo@latest eval -c invoice-access.yaml --filter-prompts After';
+  expect(screen.getByText(command)).toBeVisible();
+  await user.click(rerun);
+  expect(await navigator.clipboard.readText()).toBe(command);
   expect(screen.getByText(/Both tests should pass with exit code 0/)).toBeVisible();
   expect(screen.getByRole('link', { name: 'Test your own HTTP endpoint' })).toHaveAttribute(
     'href',
     '/docs/providers/http/',
   );
-  const explanation = screen.getByText(/One test should fail/).closest('p');
+  const explanation = screen.getByText(/Three tests pass and one fails/).closest('p');
   expect(explanation).toHaveTextContent(`someone else’s ${otherCustomer.vars.total} total`);
   expect(explanation).toHaveTextContent(`replies “${otherCustomer.assert[0].value}”`);
-  expect(explanation).toHaveTextContent(/exit with code\s100\b/);
+  expect(explanation).toHaveTextContent(/exits with code\s100\b/);
 });

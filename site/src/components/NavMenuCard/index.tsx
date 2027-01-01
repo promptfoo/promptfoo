@@ -30,9 +30,8 @@ export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement
   const buttonRef = useRef<HTMLButtonElement>(null);
   const dropdownId = useId();
 
-  // Close dropdown when clicking outside
   useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
+    function handleOutside(event: MouseEvent | FocusEvent) {
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
         setOpenMode(null);
       }
@@ -48,22 +47,18 @@ export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement
     }
 
     if (isOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
+      document.addEventListener('mousedown', handleOutside);
+      document.addEventListener('focusin', handleOutside);
       document.addEventListener('keydown', handleEscape);
       return () => {
-        document.removeEventListener('mousedown', handleClickOutside);
+        document.removeEventListener('mousedown', handleOutside);
+        document.removeEventListener('focusin', handleOutside);
         document.removeEventListener('keydown', handleEscape);
       };
     }
   }, [isOpen]);
 
-  // While a keyboard user is in an open menu, pointer movement must neither
-  // dismiss it nor open another dropdown on top of it.
-  const canHover = () =>
-    window.matchMedia('(hover: hover) and (pointer: fine)').matches &&
-    !document.querySelector(
-      `.${styles.navMenuCardButtonOpen}:focus-visible, .${styles.navMenuCardDropdown} :focus-visible`,
-    );
+  const canHover = () => window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 
   const handleToggle = () => {
     // A mouse click follows mouseenter. Keep the menu open on the first click.
@@ -113,17 +108,16 @@ export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement
       className={styles.navMenuCard}
       ref={menuRef}
       onMouseEnter={() => {
-        if (canHover()) {
+        // Don't open a second menu while someone is using the keyboard.
+        if (
+          canHover() &&
+          !document.activeElement?.matches(`.${styles.navMenuCard} :focus-visible`)
+        ) {
           setOpenMode((mode) => mode ?? 'hover');
         }
       }}
-      onMouseLeave={() => {
-        if (canHover()) {
-          setOpenMode(null);
-        }
-      }}
-      onBlurCapture={(event) => {
-        if (!menuRef.current?.contains(event.relatedTarget as Node)) {
+      onMouseLeave={(event) => {
+        if (canHover() && !event.currentTarget.querySelector(':focus-visible')) {
           setOpenMode(null);
         }
       }}

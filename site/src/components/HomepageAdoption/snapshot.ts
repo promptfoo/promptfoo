@@ -1,10 +1,6 @@
-// Monthly refresh for the public aggregates in promptfoo/promptfoo#13444 (afbe9802c).
-// 1. After UTC month-end, use verified CLI totals and cumulative Fortune 100 reach
-//    through the same cutoff. Keep the previous snapshot until both are available.
-// 2. Recompute all 12 points, oldest first, from unrounded monthly totals. For runs
-//    and tests, round 100 × total / series maximum. For CI, round 100 × CI runs / runs.
-// 3. Update the dates, list year, chart descriptions and expected figures together.
-//    From site/, run npm test -- src/components/HomepageAdoption before publishing.
+// Refresh CLI totals and cumulative Fortune 100 reach through the same UTC month-end.
+// Round runs and tests to percentages of each series’ 12-month high. CI is the share of runs.
+// See https://github.com/promptfoo/promptfoo/pull/13444/commits/afbe9802c34281326d846cdfe00df593991a80b6
 export const snapshot = {
   firstMonth: 'December 2025',
   reportingMonth: 'November 2026',

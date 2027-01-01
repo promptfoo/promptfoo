@@ -82,6 +82,33 @@ it('keeps focused account links available when the pointer leaves the menu', asy
   expect(products).toHaveFocus();
 });
 
+it.each(['hover first', 'focus first'])(
+  'opens only the keyboard-selected menu (%s)',
+  async (order) => {
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
+    const user = userEvent.setup();
+    const login = renderLogin();
+    render(<NavMenuCard label="Products" items={[{ label: 'Evals', to: '/evals/' }]} />);
+    const products = screen.getByRole('button', { name: 'Products' });
+
+    if (order === 'hover first') {
+      await user.hover(products);
+      expect(products).toHaveAttribute('aria-expanded', 'true');
+      await user.tab();
+    } else {
+      await user.tab();
+      await user.hover(products);
+    }
+    expect(login).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(login).toHaveAttribute('aria-expanded', 'true');
+    expect(products).toHaveAttribute('aria-expanded', 'false');
+    await user.unhover(products);
+    await user.tab();
+    expect(screen.getByRole('link', { name: 'OpenAI account' })).toHaveFocus();
+  },
+);
+
 it('supports keyboard toggling and returns focus on Escape even with a mouse available', async () => {
   vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
   const user = userEvent.setup();

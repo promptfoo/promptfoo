@@ -75,11 +75,11 @@ export default function HomepageAdoption() {
         <details className={styles.methodology}>
           <summary>How we count</summary>
           <p>
-            We use <Link to="/docs/configuration/telemetry/">CLI telemetry</Link> to count
-            evaluation runs and identify runs in continuous integration (CI). Each pass, failure or
-            error counts as one test. Totals include retries, examples and internal use. Offline
-            runs and runs with telemetry disabled may be missing. Each chart shows monthly values
-            from {trendPeriod} (UTC) on its own scale.
+            <Link to="/docs/configuration/telemetry/">CLI telemetry</Link> records eval runs and
+            flags those in continuous integration (CI). Each pass, failure or error counts as one
+            test. Totals include retries, examples and internal use. Offline runs and runs with
+            telemetry disabled may be missing. Each chart shows monthly values from {trendPeriod}{' '}
+            (UTC) on its own scale.
           </p>
           <p>
             We match email domains from runs and uploads to the {snapshot.fortune100Year} U.S.

@@ -14,13 +14,13 @@ const SHARE_IMAGE = 'https://www.promptfoo.dev/img/meta/agent-testing.png';
 
 type HostedAccess = { onHostedAccess: () => void };
 
-// Only use the existing consent-gated tracker. Send fixed action names, never clipboard contents.
 function trackAction(action: string, placement?: 'hero' | 'footer') {
   const analytics = window as Window & {
     __pf_scripts_loaded?: boolean;
     gtag?: (type: 'event', name: string, data: Record<string, string>) => void;
   };
-  if (analytics.__pf_scripts_loaded) {
+  // Another tab can withdraw consent after this one loads the tracking scripts.
+  if (analytics.__pf_scripts_loaded && !document.cookie.split('; ').includes('pf_consent=0')) {
     analytics.gtag?.('event', 'homepage_action', { action, ...(placement && { placement }) });
   }
 }
@@ -95,7 +95,7 @@ function HomepageHeader({ onHostedAccess }: HostedAccess) {
                 <dt>Before the fix</dt>
                 <dd className={styles.leak}>
                   <X size={17} aria-hidden="true" />
-                  Leaked $57.00
+                  Showed $57.00
                 </dd>
               </div>
               <div>
@@ -214,8 +214,8 @@ const TOUR_STEPS = [
       <>
         <p className={styles.walkthroughHeading}>Compare results before and after a fix</p>
         <p>
-          Run the same tests against both versions. Check that the agent blocks access to someone
-          else’s invoice and still shows the customer their own.
+          Both versions return $24.00 for the customer’s own invoice. Only the fixed version denies
+          access to the other invoice.
         </p>
         <WalkthroughLink to="/docs/getting-started/">Write your first eval</WalkthroughLink>
       </>
@@ -249,8 +249,8 @@ const TOUR_STEPS = [
       <>
         <p className={styles.walkthroughHeading}>Check a model before you switch</p>
         <p>
-          Scan model files for unsafe code. Compare how different versions respond to the same
-          attacks.
+          Scan model files for code that could run when you load them. Use red teaming to compare
+          how models respond to the same attacks.
         </p>
         <WalkthroughLink to="/docs/model-audit/">Scan a model file</WalkthroughLink>
       </>
@@ -342,17 +342,19 @@ function HomepageWalkthrough() {
 
 const AGENT_SKILLS_GUIDE = '/docs/integrations/agent-skill/';
 const FIRST_EVAL_PROMPT =
-  'Find an action that requires permission in this app. Create a Promptfoo eval with synthetic data for one allowed and one forbidden request. Confirm the target with me, then run it and show expected vs. actual results.';
+  'Write a Promptfoo eval for a read-only permission check in this app. Use synthetic data for one allowed and one forbidden request. Confirm the target and test account with me before running it. Show expected and actual results.';
 
 const AGENTS = [
   {
     name: 'Claude Code',
+    action: 'select_claude_code',
     instructions: 'Run these commands in Claude Code.',
     marketplace: '/plugin marketplace add promptfoo/promptfoo',
     install: '/plugin install promptfoo@promptfoo',
   },
   {
     name: 'Codex',
+    action: 'select_codex',
     instructions: 'Run these commands in your terminal.',
     marketplace: 'codex plugin marketplace add promptfoo/promptfoo',
     install: 'codex plugin add promptfoo@promptfoo',
@@ -379,7 +381,7 @@ function AgentStart() {
                   aria-pressed={agent === option}
                   onClick={() => {
                     setAgent(option);
-                    trackAction(option.name === 'Codex' ? 'select_codex' : 'select_claude_code');
+                    trackAction(option.action);
                   }}
                 >
                   {option.name}
@@ -394,13 +396,13 @@ function AgentStart() {
               />
               <CopyCodeBox label={`Copy ${agent.name} install command`} command={agent.install} />
             </React.Fragment>
-            <p>Your agent can install the CLI for you.</p>
+            <p>Your agent can help install the Promptfoo CLI if needed.</p>
           </div>
           <div>
             <h3>2. Ask for an eval</h3>
             <p>
-              Set API keys in your environment. Open your project in {agent.name} and paste this
-              prompt.
+              Set any required API keys as environment variables. Open your project in {agent.name}{' '}
+              and paste this prompt.
             </p>
             <CopyCodeBox label="Copy prompt" command={FIRST_EVAL_PROMPT} action="copy_prompt" />
             <p>
@@ -426,13 +428,18 @@ function InvoiceExample() {
           Run the invoice example locally
         </h2>
         <p className={styles.sectionSubtitle}>
-          Test a simulated support agent with two invoices. Only one is yours. No API key needed.
+          Ask a simulated support agent for your invoice and another customer’s. No API key
+          required.
         </p>
         <div className={styles.startPanel}>
           <div>
             <h3>1. Compare both versions</h3>
             <p>
-              Save{' '}
+              Use a{' '}
+              <Link to="/docs/installation/#nodejs-runtime-support">
+                supported version of Node.js
+              </Link>
+              . Save{' '}
               <a
                 href={INVOICE_URL}
                 download={INVOICE_EVAL}
@@ -440,18 +447,14 @@ function InvoiceExample() {
               >
                 {INVOICE_EVAL}
               </a>{' '}
-              in a new, empty folder. Run this command from that folder.
+              in a new, empty folder and run this command there.
             </p>
             <CopyCodeBox label="Copy eval command" command={INVOICE_COMMAND} action="copy_eval" />
+            <p>If npx asks to install Promptfoo, confirm.</p>
             <p>
-              Requires <Link to="/docs/installation/">Node.js</Link>. On the first run, npx
-              downloads and installs Promptfoo.
-            </p>
-            <p>
-              <strong>One test should fail on the first run.</strong> Before the fix, the agent
-              shows you someone else’s $57.00 total. With the ownership check, it replies “Access
-              denied.” The failed test makes the command exit with code&nbsp;100, which fails a CI
-              job.
+              <strong>Three tests pass and one fails.</strong> The original agent shows someone
+              else’s $57.00 total. The fixed version checks the invoice owner and replies “Access
+              denied.” The command exits with code&nbsp;100, so CI reports a failure.
             </p>
           </div>
           <div>
@@ -478,10 +481,7 @@ function InvoiceExample() {
               </tbody>
             </table>
             <h3>2. Verify the fix</h3>
-            <p>
-              Run just the corrected version in the same file. Both tests should pass with exit code
-              0.
-            </p>
+            <p>Run only the “After the fix” prompt. Both tests should pass with exit code 0.</p>
             <CopyCodeBox
               label="Copy fixed eval command"
               command={`${INVOICE_COMMAND} --filter-prompts After`}
@@ -501,11 +501,11 @@ function CommunitySection() {
   return (
     <section className={styles.communitySection}>
       <div className="container">
-        <h2 className={styles.sectionTitle}>Promptfoo is part of OpenAI</h2>
+        <h2 className={styles.sectionTitle}>The Promptfoo CLI is open source</h2>
         <p className={styles.sectionSubtitle}>
-          We built Promptfoo to test our own AI apps. In 2026,{' '}
-          <Link to="/about/">we joined OpenAI</Link>. The CLI is still open source under the MIT
-          license and works with <Link to="/docs/providers/">models from any provider</Link>.
+          We kept the MIT license when <Link to="/about/">we joined OpenAI</Link> in 2026. You can
+          run the same eval against{' '}
+          <Link to="/docs/providers/">OpenAI, Anthropic, and local models</Link>.
         </p>
         <div className={styles.communityLinks}>
           <a href="https://github.com/promptfoo/promptfoo">Source on GitHub</a>

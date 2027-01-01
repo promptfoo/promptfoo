@@ -239,6 +239,11 @@ html {
   width: min(calc(50% - 0.5rem), 240px);
 }
 
+.startPath :global(.button) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .startPath span {
   color: var(--ifm-color-emphasis-800);
   font-size: 0.8rem;

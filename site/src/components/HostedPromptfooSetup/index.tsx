@@ -89,7 +89,7 @@ export default function HostedPromptfooSetup({
         rows={4}
       />
       <p className={styles.hint} role="status">
-        {copyState === 'copied' && 'Request copied. Paste it into your message. '}
+        {copyState === 'copied' && 'Request copied. '}
         {copyState === 'manual' && 'Copy the selected text. '}
         Keep API keys out of your message.
       </p>
