@@ -1,5 +1,6 @@
 import { getVertexResponsesModel } from '../../contracts/providerConfig/vertexResponsesModel';
 import {
+  GEMINI_NANO_BANANA_MODELS,
   GEMINI_ROBOTICS_STANDARD_MODEL,
   getGoogleProviderRoute,
   NATIVE_GOOGLE_INTERACTIONS_MODELS,
@@ -13,6 +14,19 @@ import {
 import { GEMINI_FILE_TRANSCRIPTION_MODELS } from '../google/transcription';
 
 import type { ProviderFactory } from '../registryTypes';
+
+// Shorthand also matches custom aliases containing "-image". An explicit chat
+// route should reject only native image models, not text models behind a proxy.
+const NATIVE_GEMINI_IMAGE_MODELS = new Set([
+  ...GEMINI_NANO_BANANA_MODELS,
+  'gemini-2.5-flash-image',
+  'gemini-2.5-flash-preview-image-generation',
+  'gemini-3.1-flash-lite-image',
+  'gemini-3.1-flash-image',
+  'gemini-3.1-flash-image-preview',
+  'gemini-3-pro-image',
+  'gemini-3-pro-image-preview',
+]);
 
 function validateGoogleModelRoute(
   modelName: string,
@@ -199,18 +213,24 @@ export const googleProviderFactories: ProviderFactory[] = [
         });
       }
 
-      if (splits.length >= 3) {
+      if (splits.length >= 3 || splits[1] === 'chat') {
         const serviceType = splits[1];
         const modelName = splits.slice(2).join(':');
         validateGoogleModelRoute(modelName, serviceType, splits[0]);
 
         if (serviceType === 'chat') {
           if (!modelName) {
-            throw new Error(`Missing model name. Use ${splits[0]}:chat:<model>.`);
-          }
-          if (NATIVE_GOOGLE_INTERACTIONS_MODELS.has(modelName)) {
             throw new Error(
-              `Model "${modelName}" requires Interactions. Use ${splits[0]}:${modelName}.`,
+              `Missing model name for ${providerPath}. Use ${splits[0]}:chat:<model>.`,
+            );
+          }
+          const shorthand = `${splits[0]}:${modelName}`;
+          if (NATIVE_GOOGLE_INTERACTIONS_MODELS.has(modelName)) {
+            throw new Error(`Model "${modelName}" requires Interactions. Use ${shorthand}.`);
+          }
+          if (NATIVE_GEMINI_IMAGE_MODELS.has(modelName)) {
+            throw new Error(
+              `Model "${modelName}" does not support ${splits[0]}:chat:. Use ${shorthand}.`,
             );
           }
           const { AIStudioChatProvider } = await import('../google/ai.studio');
