@@ -1997,9 +1997,11 @@ assert:
 
 ## Checking an externally observed effect
 
-A tool can return `{"ok": true}` without the effect having happened. To check the effect rather than the receipt, have the provider record an observation from a reader that is independent of the model under test in `metadata`, then grade that observation with a JavaScript assertion.
+A tool can report `{"ok":true}` while a task is still open. Read the task independently after the call and pass the observation to a [JavaScript assertion](/docs/configuration/expected-outputs/javascript.md) through provider metadata. Use a trusted task ID from the test case and disable caching so each run makes a fresh observation.
 
-```javascript title="provider.js"
+This example simulates a successful receipt. Place a SQLite database named `tasks.db` beside the provider with a table `tasks(id TEXT PRIMARY KEY, status TEXT)`.
+
+```javascript title="provider.cjs"
 const { DatabaseSync } = require('node:sqlite');
 const path = require('node:path');
 
@@ -2008,67 +2010,44 @@ module.exports = class TaskProvider {
     return 'task-provider';
   }
 
-  async callApi(prompt) {
-    const { taskId } = JSON.parse(prompt);
-    const db = new DatabaseSync(path.join(__dirname, 'tasks.db'), {
-      readOnly: true,
-    });
+  async callApi(taskId) {
+    const output = '{"ok":true}';
+    let db;
     try {
+      db = new DatabaseSync(path.join(__dirname, 'tasks.db'), { readOnly: true });
       const row = db.prepare('SELECT status FROM tasks WHERE id = ?').get(taskId);
-      return {
-        // The response under test. It is model/tool-controlled and may lie.
-        output: '{"ok":true}',
-        // Independently read from storage after the call. The assertion below
-        // looks only at this field.
-        metadata: { observedStatus: row?.status ?? 'missing' },
-      };
+      return { output, metadata: { observedStatus: row?.status } };
+    } catch (error) {
+      if (error.code !== 'ERR_SQLITE_ERROR') {
+        throw error;
+      }
+      return { output };
     } finally {
-      db.close();
+      db?.close();
     }
   }
 };
 ```
 
-```javascript title="assertions/task-effect.js"
-module.exports = (output, context) => {
-  const observed = context.metadata?.observedStatus;
-
-  if (observed === undefined) {
-    return {
-      pass: false,
-      score: 0,
-      reason: 'UNKNOWN: no independent observation was recorded',
-    };
-  }
-
-  if (observed !== 'closed') {
-    return {
-      pass: false,
-      score: 0,
-      reason: `MISMATCH: task is ${observed}, expected closed`,
-    };
-  }
-
-  return {
-    pass: true,
-    score: 1,
-    reason: 'task is closed (independently observed)',
-  };
-};
-```
-
 ```yaml title="promptfooconfig.yaml"
 prompts:
-  - '{"taskId":"task-1"}'
+  - 'task-1'
 providers:
-  - file://provider.js
+  - file://provider.cjs
 tests:
   - assert:
       - type: javascript
-        value: file://assertions/task-effect.js
+        value: |
+          const status = context.metadata?.observedStatus;
+          if (status == null) {
+            return { pass: false, score: 0, reason: 'UNKNOWN: no observation' };
+          }
+          return status === 'closed'
+            ? { pass: true, score: 1, reason: 'Task is closed' }
+            : { pass: false, score: 0, reason: 'MISMATCH: task is ' + status };
 ```
 
-The three outcomes stay distinct: a closed task passes, an open task is a known `MISMATCH`, and a missing or unreadable row is `UNKNOWN` rather than a pass. In a real harness, bind the reader to the same operation and resource the tool was supposed to change; do not let the model choose what the reader looks at.
+Run `npx promptfoo@latest eval --no-cache`. A closed `task-1` passes. An open task fails with `MISMATCH`. A missing row, null status, or unreadable database fails with `UNKNOWN`. These are reasons on ordinary assertion results, not separate result types.
 
 ## See Also
 
