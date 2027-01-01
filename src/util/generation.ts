@@ -6,11 +6,12 @@ import { getPoliciesFromCloud } from '../util/cloud';
 import { isRateLimitOrQuotaMessage } from './fetch/errors';
 import type { SingleBar } from 'cli-progress';
 
-import type { ProviderResponse } from '../types/index';
-
 // Providers may append raw response bodies, credentials or prompts to their errors.
 // These messages also reach MCP clients, so report only the stage and a safe diagnostic.
-export function checkGenerationError({ error, metadata }: ProviderResponse, action: string): void {
+export function checkGenerationError(
+  { error, metadata }: { error?: string; metadata?: { http?: { status: number } } },
+  action: string,
+): void {
   if (!error) {
     return;
   }
