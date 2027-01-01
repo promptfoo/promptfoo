@@ -109,6 +109,31 @@
   background: var(--pf-red-dark);
 }
 
+.methodology {
+  grid-column: 1 / -1;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.methodology summary {
+  width: fit-content;
+  padding-block: 3px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.methodology p {
+  max-width: 80ch;
+  margin: 0.5rem 0 0;
+}
+
+.methodology a {
+  color: var(--pf-red-darker);
+  text-decoration: underline;
+}
+
 @media (max-width: 1130px) {
   .adoption {
     grid-template-columns: 1.13fr 1fr;

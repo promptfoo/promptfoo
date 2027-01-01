@@ -17,6 +17,7 @@ type NavMenuCardProps = {
   label: string;
   items: NavMenuCardItem[];
   position?: 'left' | 'right';
+  mobile?: boolean;
   onClick?: () => void;
 };
 
@@ -56,7 +57,13 @@ export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement
     }
   }, [isOpen]);
 
-  const canHover = () => window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+  // While a keyboard user is in an open menu, pointer movement must neither
+  // dismiss it nor open another dropdown on top of it.
+  const canHover = () =>
+    window.matchMedia('(hover: hover) and (pointer: fine)').matches &&
+    !document.querySelector(
+      `.${styles.navMenuCardButtonOpen}:focus-visible, .${styles.navMenuCardDropdown} :focus-visible`,
+    );
 
   const handleToggle = () => {
     // A mouse click follows mouseenter. Keep the menu open on the first click.
@@ -101,7 +108,7 @@ export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement
           },
         ];
 
-  return (
+  const card = (
     <div
       className={styles.navMenuCard}
       ref={menuRef}
@@ -186,4 +193,7 @@ export default function NavMenuCard(props: NavMenuCardProps): React.ReactElement
       </div>
     </div>
   );
+
+  // Docusaurus renders mobile items directly inside a <ul>.
+  return props.mobile ? <li className="menu__list-item">{card}</li> : card;
 }

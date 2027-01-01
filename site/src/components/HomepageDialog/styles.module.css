@@ -105,16 +105,21 @@
   border-top: 1px solid var(--ifm-color-emphasis-200);
 }
 
-.actions a:first-child {
+.actions a {
   color: inherit;
+  text-decoration: underline;
 }
 
-.actions a:last-child {
-  font-size: inherit;
+.dialog .actions button {
+  min-width: 9.5em;
   padding: 10px 16px;
   border-radius: 8px;
   background: var(--pf-red-dark);
   color: white;
+}
+
+.actions button:hover {
+  background: var(--pf-red-darker);
 }
 
 .content p + p {

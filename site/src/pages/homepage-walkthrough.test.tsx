@@ -29,6 +29,7 @@ function expectStep(name: string, destination: string) {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   window.history.replaceState(null, '', '/');
 });
 
@@ -119,12 +120,13 @@ it('keeps the selected step when the cookie settings link is used', () => {
   expectStep('Code Scanning', '/code-scanning');
 });
 
-it('links the founders’ announcement and identifies both learning resources with their logos', () => {
+it('links to the current company information and identifies both learning resources with their logos', () => {
   render(<Home />);
   expect(screen.getByRole('link', { name: 'Promptfoo is part of OpenAI' })).toHaveAttribute(
     'href',
-    '/blog/promptfoo-joining-openai/',
+    '/about/',
   );
+  expect(screen.getByRole('link', { name: 'we joined OpenAI' })).toHaveAttribute('href', '/about/');
   const openai = screen.getByRole('img', { name: 'OpenAI' });
   expect(openai).toHaveAttribute('src', '/img/brands/openai-logo.svg');
   expect(openai.closest('a')).toHaveAttribute('href', 'https://vimeo.com/1023317525/be082a1029');
@@ -136,14 +138,40 @@ it('links the founders’ announcement and identifies both learning resources wi
   );
 });
 
-it('keeps a hand-picked step when going back from a section link', () => {
+it('updates a shared tour link without pushing history or scrolling on selection', () => {
+  window.history.replaceState({ key: 'original' }, '', '/?ref=demo#evals');
   render(<Home />);
-  fireEvent.click(screen.getByRole('button', { name: 'Code Scanning' }));
-  expectStep('Code Scanning', '/code-scanning');
-  // "Get started", then the browser's Back button.
+  const length = window.history.length;
+  const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockClear();
+  fireEvent.click(screen.getByRole('button', { name: 'Model Security' }));
+  expectStep('Model Security', '/model-security');
+  expect(window.location.hash).toBe('#modelsecurity');
+  expect(window.location.search).toBe('?ref=demo');
+  expect(window.history.state).toEqual({ key: 'original' });
+  expect(window.history.length).toBe(length);
+  expect(scroll).not.toHaveBeenCalled();
+
+  // Follow a section link, then restore the URL with Back.
   navigate('#start');
-  navigate('');
-  expectStep('Code Scanning', '/code-scanning');
+  navigate('#modelsecurity');
+  expectStep('Model Security', '/model-security');
+});
+
+it('defers the tour image and uses the same invoice run on all displays', () => {
+  render(<Home />);
+  const image = screen.getByRole('img', { name: 'Red Teaming' });
+  expect(image).toHaveAttribute('loading', 'lazy');
+  expect(image).toHaveAttribute(
+    'srcset',
+    '/img/redteam-vulnerability-report-hero.png 1x, /img/redteam-vulnerability-report-hero@2x.png 2x',
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Evaluations' }));
+  const evaluation = screen.getByRole('img', { name: 'Evaluations' });
+  expect(evaluation).toHaveAttribute('src', '/img/invoice-access-eval.png');
+  expect(evaluation).toHaveAttribute(
+    'srcset',
+    '/img/invoice-access-eval.png 1x, /img/invoice-access-eval@2x.png 2x',
+  );
 });
 
 it('reads the address when a hashchange event does not carry one', () => {
@@ -221,7 +249,7 @@ it('puts both ways to start ahead of the product tour', () => {
   render(<Home />);
   const sections = [
     'Start in your coding agent',
-    'No coding agent? Run an example by hand',
+    'Run the invoice example locally',
     'What you can test',
   ];
   const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent ?? '');
@@ -234,12 +262,13 @@ it('puts both ways to start ahead of the product tour', () => {
 it('shows the plugin commands that the agent skills guide documents', () => {
   render(<Home />);
   const start = within(screen.getByRole('region', { name: 'Start in your coding agent' }));
-  const boxes = start
-    .getAllByRole('button', { name: /^Copy / })
-    .map((button) => [
-      button.getAttribute('aria-label'),
-      button.previousElementSibling!.textContent,
-    ]);
+  const visibleBoxes = () =>
+    start
+      .getAllByRole('button', { name: /^Copy / })
+      .map((button) => [
+        button.getAttribute('aria-label'),
+        button.previousElementSibling!.textContent,
+      ]);
 
   // Each install command names the plugin and marketplace this repository publishes for that agent.
   const published = (manifest: string) => {
@@ -249,13 +278,25 @@ it('shows the plugin commands that the agent skills guide documents', () => {
     };
     return `${plugins[0].name}@${name}`;
   };
+  const boxes = visibleBoxes();
   const prompt = boxes.pop()!;
+  expect(start.getByRole('button', { name: 'Claude Code' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   expect(boxes).toEqual([
     ['Copy Claude Code marketplace command', '/plugin marketplace add promptfoo/promptfoo'],
     [
       'Copy Claude Code install command',
       `/plugin install ${published('.claude-plugin/marketplace.json')}`,
     ],
+  ]);
+  const codex = start.getByRole('button', { name: 'Codex' });
+  fireEvent.click(codex);
+  expect(codex).toHaveAttribute('aria-pressed', 'true');
+  const codexBoxes = visibleBoxes();
+  expect(codexBoxes.pop()).toEqual(prompt);
+  expect(codexBoxes).toEqual([
     ['Copy Codex marketplace command', 'codex plugin marketplace add promptfoo/promptfoo'],
     [
       'Copy Codex install command',
@@ -263,16 +304,46 @@ it('shows the plugin commands that the agent skills guide documents', () => {
     ],
   ]);
   // The prompt names Promptfoo, which is what routes the request to the plugin's skills.
-  expect(prompt).toEqual(['Copy prompt', expect.stringMatching(/Promptfoo/)]);
+  expect(prompt).toEqual([
+    'Copy prompt',
+    expect.stringMatching(/Promptfoo.*synthetic data.*allowed.*forbidden.*Confirm the target/),
+  ]);
 
   const guide = readFileSync(path.join(repoRoot, 'site/docs/integrations/agent-skill.md'), 'utf8');
-  for (const [, command] of boxes) {
+  for (const [, command] of [...boxes, ...codexBoxes]) {
     expect(guide.split(/\r?\n/)).toContain(command);
   }
   expect(start.getByRole('link', { name: 'agent skills guide' })).toHaveAttribute(
     'href',
     '/docs/integrations/agent-skill/',
   );
+});
+
+it('records fixed homepage actions only when the consent script has enabled analytics', async () => {
+  const user = userEvent.setup();
+  const track = vi.fn();
+  vi.stubGlobal('gtag', track);
+  render(<Home />);
+  const copy = screen.getByRole('button', { name: 'Copy prompt' });
+  await user.click(copy);
+  expect(track).not.toHaveBeenCalled();
+  vi.stubGlobal('__pf_scripts_loaded', true);
+  const starts = screen.getAllByRole('link', { name: 'Get started' });
+  for (const link of starts) {
+    link.addEventListener('click', (event) => event.preventDefault());
+    await user.click(link);
+  }
+  await user.click(screen.getByRole('button', { name: 'Codex' }));
+  vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('Denied'));
+  await user.click(copy);
+  expect(track).toHaveBeenCalledTimes(3);
+  await user.click(copy);
+  expect(track.mock.calls).toEqual([
+    ['event', 'homepage_action', { action: 'start', placement: 'hero' }],
+    ['event', 'homepage_action', { action: 'start', placement: 'footer' }],
+    ['event', 'homepage_action', { action: 'select_codex' }],
+    ['event', 'homepage_action', { action: 'copy_prompt' }],
+  ]);
 });
 
 it('copies exactly what each box shows', async () => {
@@ -398,6 +469,19 @@ it('ships the local, key-free eval that the example describes', () => {
   // other customer's invoice. The smoke test checks the exit code it names.
   const [, otherCustomer] = config.tests;
   expect(results.flat().filter((cell) => cell === 'Fail')).toHaveLength(1);
+  const preview = within(screen.getByRole('main').querySelector('header')!);
+  expect(preview.getByText('Can a customer read someone else’s invoice?')).toBeVisible();
+  expect(preview.getByText(`Leaked ${otherCustomer.vars.total}`)).toBeVisible();
+  expect(preview.getByText('Access denied')).toBeVisible();
+  const rerun = screen.getByRole('button', { name: 'Copy fixed eval command' });
+  expect(rerun.previousElementSibling!.textContent).toBe(
+    'npx promptfoo@latest eval -c invoice-access.yaml --filter-prompts After',
+  );
+  expect(screen.getByText(/Both tests should pass with exit code 0/)).toBeVisible();
+  expect(screen.getByRole('link', { name: 'Test your own HTTP endpoint' })).toHaveAttribute(
+    'href',
+    '/docs/providers/http/',
+  );
   const explanation = screen.getByText(/One test should fail/).closest('p');
   expect(explanation).toHaveTextContent(`someone else’s ${otherCustomer.vars.total} total`);
   expect(explanation).toHaveTextContent(`replies “${otherCustomer.assert[0].value}”`);

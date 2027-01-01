@@ -222,7 +222,7 @@ html:not(.docs-wrapper) .DocSearch {
 
 /* Book a Demo button styling */
 .header-book-demo-link {
-  background-color: var(--pf-red-base);
+  background-color: var(--pf-red-dark);
   color: white !important;
   padding: 0.5rem 1rem;
   border-radius: 6px;
@@ -232,7 +232,7 @@ html:not(.docs-wrapper) .DocSearch {
 }
 
 .header-book-demo-link:hover {
-  background-color: var(--pf-red-dark);
+  background-color: var(--pf-red-darker);
   color: white !important;
   text-decoration: none;
   transform: translateY(-1px);

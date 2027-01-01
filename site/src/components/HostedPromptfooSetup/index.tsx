@@ -54,14 +54,9 @@ export default function HostedPromptfooSetup({
           >
             Setup guide
           </a>
-          <a
-            className="button button--primary"
-            href="https://promptfoo.openai.com/"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Sign in with OpenAI
-          </a>
+          <button type="button" onClick={copyRequest}>
+            {copyState === 'copied' ? 'Copied' : 'Copy request'}
+          </button>
         </>
       }
     >
@@ -70,19 +65,21 @@ export default function HostedPromptfooSetup({
         subscription alone doesn’t qualify.
       </p>
       <p>
-        Ask your OpenAI account team to enable Promptfoo for your project. If you don’t have an
-        account team,{' '}
+        Already enabled for your project?{' '}
+        <a href="https://promptfoo.openai.com/" target="_blank" rel="noopener noreferrer">
+          Sign in with OpenAI
+        </a>
+        .
+      </p>
+      <h3>Request access</h3>
+      <p>
+        Copy the request into a message, fill in the brackets, and send it to your OpenAI account
+        team. If you don’t have an account team,{' '}
         <a href="https://openai.com/contact-sales/" target="_blank" rel="noopener noreferrer">
           contact OpenAI Sales
         </a>
         .
       </p>
-      <div className={styles.request}>
-        <h3>Access request</h3>
-        <button type="button" onClick={copyRequest}>
-          Copy request
-        </button>
-      </div>
       <textarea
         className={styles.message}
         ref={message}
@@ -92,10 +89,8 @@ export default function HostedPromptfooSetup({
         rows={4}
       />
       <p className={styles.hint} role="status">
-        {copyState === 'copied' && 'Request copied. '}
-        {copyState === 'manual'
-          ? 'Copy the selected text and fill in the brackets.'
-          : 'Fill in the brackets before sending.'}{' '}
+        {copyState === 'copied' && 'Request copied. Paste it into your message. '}
+        {copyState === 'manual' && 'Copy the selected text. '}
         Keep API keys out of your message.
       </p>
       <p>
