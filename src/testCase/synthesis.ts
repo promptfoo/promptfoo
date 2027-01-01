@@ -6,7 +6,7 @@ import { loadApiProvider } from '../providers/index';
 import { retryWithDeduplication, sampleArray, withGenerationProgress } from '../util/generation';
 import invariant from '../util/invariant';
 import { extractJsonObjects } from '../util/json';
-import { extractVariablesFromTemplates } from '../util/templates';
+import { extractVariablesFromTemplates, isTemplateGlobalVariable } from '../util/templates';
 import type { SingleBar } from 'cli-progress';
 
 import type { ApiProvider, TestCase, TestSuite, VarMapping } from '../types/index';
@@ -225,7 +225,9 @@ async function generateTestCases(
   }
 
   // Extract variable names from the nunjucks template in the prompts
-  const variables = extractVariablesFromTemplates(prompts);
+  const variables = extractVariablesFromTemplates(prompts).filter(
+    (variable) => !isTemplateGlobalVariable(variable),
+  );
 
   logger.debug(
     `Extracted ${variables.length} variable${variables.length === 1 ? '' : 's'} from prompt${prompts.length === 1 ? '' : 's'}:\n${variables
@@ -308,7 +310,12 @@ export function prepareTestCaseGeneration(prompt: string) {
     providers: [],
     tests: [],
   };
-  return { testSuite, variables: extractVariablesFromTemplates([prompt]) };
+  return {
+    testSuite,
+    variables: extractVariablesFromTemplates([prompt]).filter(
+      (variable) => !isTemplateGlobalVariable(variable),
+    ),
+  };
 }
 
 export async function synthesizeFromTestSuite(

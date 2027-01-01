@@ -514,41 +514,20 @@ export function getNunjucksEngine(
   return env;
 }
 
-function getAstVariablePath(
-  node: unknown,
-  boundSymbols: ReadonlySet<string>,
-  dynamicDependencies: Set<string>,
-): string | undefined {
-  if (!isNunjucksAstNode(node)) {
-    return undefined;
-  }
-  if (node.typename === 'Symbol' && typeof node.value === 'string') {
-    return boundSymbols.has(node.value) ? undefined : node.value;
-  }
-  if (node.typename !== 'LookupVal') {
-    return undefined;
-  }
-
-  const targetPath = getAstVariablePath(node.target, boundSymbols, dynamicDependencies);
-  if (!targetPath || !isNunjucksAstNode(node.val)) {
-    return undefined;
-  }
-  if (node.val.typename === 'Literal') {
-    const value = node.val.value;
+function getAstLookupSegment(val: NunjucksAstNode): string | undefined {
+  if (val.typename === 'Literal') {
+    const value = val.value;
     if (typeof value === 'string') {
       return /^[\p{ID_Start}_][\p{ID_Continue}]*$/u.test(value)
-        ? `${targetPath}.${value}`
-        : `${targetPath}[${JSON.stringify(value)}]`;
+        ? `.${value}`
+        : `[${JSON.stringify(value)}]`;
     }
     if (typeof value === 'number' || typeof value === 'boolean') {
-      return `${targetPath}[${String(value)}]`;
+      return `[${String(value)}]`;
     }
   }
-  if (node.val.typename === 'Symbol' && typeof node.val.value === 'string') {
-    if (!boundSymbols.has(node.val.value)) {
-      dynamicDependencies.add(node.val.value);
-    }
-    return `${targetPath}[${node.val.value}]`;
+  if (val.typename === 'Symbol' && typeof val.value === 'string') {
+    return `[${val.value}]`;
   }
   return undefined;
 }
@@ -626,18 +605,61 @@ function collectAstLookupVariables(
   boundSymbols: ReadonlySet<string>,
   variables: Set<string>,
 ): void {
-  const dynamicDependencies = new Set<string>();
-  const path = getAstVariablePath(node, boundSymbols, dynamicDependencies);
-  if (path) {
-    variables.add(path);
-    for (const dependency of dynamicDependencies) {
-      variables.add(dependency);
+  const segments: string[] = [];
+  const dependencies = new Set<string>();
+  let current: unknown = node;
+  let pathable = true;
+
+  while (isNunjucksAstNode(current) && current.typename === 'LookupVal') {
+    const val = current.val;
+    const segment = isNunjucksAstNode(val) ? getAstLookupSegment(val) : undefined;
+    if (segment) {
+      segments.push(segment);
+      if (
+        isNunjucksAstNode(val) &&
+        val.typename === 'Symbol' &&
+        typeof val.value === 'string' &&
+        !boundSymbols.has(val.value)
+      ) {
+        dependencies.add(val.value);
+      }
+    } else {
+      pathable = false;
+      if (isNunjucksAstNode(val)) {
+        collectAstTemplateVariables(val, boundSymbols, dependencies, {
+          field: 'val',
+          node: current,
+        });
+      }
     }
-    return;
+    current = current.target;
   }
-  collectAstTemplateVariables(node.target, boundSymbols, variables, { field: 'target', node });
-  if (isNunjucksAstNode(node.val) && node.val.typename !== 'Literal') {
-    collectAstTemplateVariables(node.val, boundSymbols, variables, { field: 'val', node });
+
+  let basePath: string | undefined;
+  if (
+    isNunjucksAstNode(current) &&
+    current.typename === 'Symbol' &&
+    typeof current.value === 'string'
+  ) {
+    if (boundSymbols.has(current.value)) {
+      pathable = false;
+    } else {
+      basePath = current.value;
+    }
+  } else {
+    pathable = false;
+    if (isNunjucksAstNode(current)) {
+      collectAstTemplateVariables(current, boundSymbols, dependencies);
+    }
+  }
+
+  if (pathable && basePath) {
+    variables.add(`${basePath}${segments.reverse().join('')}`);
+  } else if (basePath) {
+    variables.add(basePath);
+  }
+  for (const dependency of dependencies) {
+    variables.add(dependency);
   }
 }
 
@@ -818,6 +840,26 @@ export function extractVariablesFromTemplates(templates: string[]): string[] {
     variables.forEach((variable) => variableSet.add(variable));
   }
   return Array.from(variableSet);
+}
+
+const TEMPLATE_GLOBAL_ROOTS = new Set([
+  'env',
+  '_conversation',
+  'range',
+  'cycler',
+  'joiner',
+  'dict',
+  'namespace',
+  'lipsum',
+]);
+
+/**
+ * Check whether a template variable name is rooted at a rendering global
+ * rather than a user-supplied prompt variable.
+ */
+export function isTemplateGlobalVariable(variableName: string): boolean {
+  const root = /^[\p{ID_Start}_][\p{ID_Continue}]*/u.exec(variableName)?.[0];
+  return root !== undefined && TEMPLATE_GLOBAL_ROOTS.has(root);
 }
 
 /**

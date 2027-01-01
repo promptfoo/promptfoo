@@ -986,6 +986,15 @@ describe('multi-input plugin selection', () => {
     expect(testCases.map((tc) => tc.metadata.pluginId)).toEqual(excluded);
     expect(logs()).not.toContain('Skipping');
   });
+
+  it('ignores template globals when inferring single-input inject variable', async () => {
+    pluginAction('contracts').mockResolvedValue([row('test')]);
+    const { injectVar } = await generate({
+      prompts: ['{{ prompt | default(env.DEFAULT_QUERY) }}'],
+      plugins: [{ id: 'contracts', numTests: 1 }],
+    });
+    expect(injectVar).toBe('prompt');
+  });
 });
 
 describe('file-based generation', () => {

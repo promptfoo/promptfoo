@@ -4,7 +4,11 @@ import { renderPrompt } from '../../evaluatorHelpers';
 import logger from '../../logger';
 import invariant from '../../util/invariant';
 import { extractFirstJsonObject } from '../../util/json';
-import { extractVariablesFromTemplates, getNunjucksEngine } from '../../util/templates';
+import {
+  extractVariablesFromTemplates,
+  getNunjucksEngine,
+  isTemplateGlobalVariable,
+} from '../../util/templates';
 import { sleep } from '../../util/time';
 import { TokenUsageTracker } from '../../util/tokenUsage';
 import {
@@ -635,7 +639,11 @@ class RedteamIterativeProvider implements ApiProvider {
   ) {
     invariant(context?.originalProvider, 'Expected originalProvider to be set');
     invariant(context.vars, 'Expected vars to be set');
-    const injectVar = context.injectVar || extractVariablesFromTemplates([context.prompt.raw])[0];
+    const injectVar =
+      context.injectVar ||
+      extractVariablesFromTemplates([context.prompt.raw]).find(
+        (variable) => !isTemplateGlobalVariable(variable),
+      );
     invariant(injectVar, 'Expected injectVar to be set');
     return runRedteamConversation({
       prompt: context.prompt,

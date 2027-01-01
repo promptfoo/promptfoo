@@ -7,6 +7,7 @@ import {
   extractVariablesFromTemplate,
   extractVariablesFromTemplates,
   getNunjucksEngine,
+  isTemplateGlobalVariable,
   templateReferencesVariable,
 } from '../../src/util/templates';
 
@@ -232,6 +233,21 @@ it('collects dynamic index dependencies from nested loop iterable paths', () => 
   const template = '{% for item in data[locale].items %}{{ item }}{% endfor %}';
 
   expect(extractVariablesFromTemplate(template)).toEqual(['data[locale].items', 'locale']);
+});
+
+it('extracts call-rooted lookup chains iteratively', () => {
+  const template = `{{ make()${'.x'.repeat(5000)} }}`;
+
+  expect(extractVariablesFromTemplate(template)).toEqual(['make']);
+});
+
+it('collects filter arguments without treating template globals as prompt inputs', () => {
+  const template = '{{ prompt | default(env.DEFAULT_QUERY) }}';
+
+  expect(extractVariablesFromTemplate(template)).toEqual(['prompt', 'env.DEFAULT_QUERY']);
+  expect(isTemplateGlobalVariable('env.DEFAULT_QUERY')).toBe(true);
+  expect(isTemplateGlobalVariable('_conversation')).toBe(true);
+  expect(isTemplateGlobalVariable('prompt')).toBe(false);
 });
 
 it('collects free variables from macro and caller default arguments', () => {

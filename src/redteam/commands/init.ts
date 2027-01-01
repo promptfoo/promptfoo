@@ -14,7 +14,11 @@ import logger from '../../logger';
 import { getGeminiTargetModels, getVertexModelDefaultRegion } from '../../providers/google/shared';
 import telemetry, { type EventProperties } from '../../telemetry';
 import { promptfooCommand } from '../../util/promptfooCommand';
-import { extractVariablesFromTemplate, getNunjucksEngine } from '../../util/templates';
+import {
+  extractVariablesFromTemplate,
+  getNunjucksEngine,
+  isTemplateGlobalVariable,
+} from '../../util/templates';
 import {
   ADDITIONAL_STRATEGIES,
   ALL_PLUGINS,
@@ -480,7 +484,9 @@ export async function redteamInit(directory: string | undefined) {
         Learn more: https://www.promptfoo.dev/docs/red-team/plugins/indirect-prompt-injection`,
       );
     } else {
-      const variables = extractVariablesFromTemplate(prompts[0]);
+      const variables = extractVariablesFromTemplate(prompts[0]).filter(
+        (variable) => !isTemplateGlobalVariable(variable),
+      );
       if (variables.length > 1) {
         const indirectInjectionVar = await select({
           message: 'Which variable would you like to test for indirect prompt injection?',
