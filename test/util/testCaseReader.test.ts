@@ -201,7 +201,7 @@ describe('local tabular test files', () => {
           compact_date: date, // yyyymmdd
           compact_time: time, // hhmm
         },
-        // #10249 left entities escaped in both the header and cell values.
+        // Decode entities (#10249) and keep the entire cell across CDATA and comments.
         { 'q&a': 'Does AT&T <b> work?', expected: `5 > 3 && "quoted" 'ok'` },
       ]),
     );
@@ -335,6 +335,17 @@ describe('structured test files', () => {
     ]);
     await expect(readTests('one.json', base)).resolves.toEqual([
       { ...unnamed, description: 'Row #1' },
+    ]);
+  });
+
+  it('resolves a reference to data with a literal $ref field in listed JSON', async () => {
+    const fields = { $ref: { type: 'string' } };
+    const rows = [{ vars: { fields } }, { vars: { copy: { $ref: '#/0/vars/fields' } } }];
+    write('cases.json', JSON.stringify(rows));
+
+    await expect(readTests(['cases.json'], base)).resolves.toEqual([
+      rows[0],
+      { vars: { copy: fields } },
     ]);
   });
 

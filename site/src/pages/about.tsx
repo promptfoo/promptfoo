@@ -34,7 +34,7 @@ const AboutPageContent = () => {
             gutterBottom
             sx={{ fontWeight: 'bold' }}
           >
-            Securing the Future of AI
+            About Promptfoo
           </Typography>
           <Typography
             variant="h5"
@@ -42,7 +42,8 @@ const AboutPageContent = () => {
             align="center"
             sx={{ color: 'text.secondary', mb: 2 }}
           >
-            Promptfoo helps developers and enterprises build secure, reliable AI applications.
+            Promptfoo provides tools for evaluating model behavior and testing AI applications for
+            security weaknesses.
           </Typography>
         </Box>
 
@@ -53,14 +54,12 @@ const AboutPageContent = () => {
                 About Us
               </Typography>
               <Typography variant="body1" component="p" sx={{ mb: 2 }}>
-                We are security and engineering practitioners who have scaled generative AI products
-                to hundreds of millions of users. We're building the tools that we wished we had
-                when we were on the front lines.
+                We are security and engineering practitioners building the tools we wished we had
+                while working on generative AI products.
               </Typography>
               <Typography variant="body1" component="p" sx={{ mb: 2 }}>
                 Based in San Francisco, California, Promptfoo is now part of OpenAI. Promptfoo
-                remains open source, and we continue to build tools for secure, reliable AI
-                applications.
+                remains open source, and we continue to build tools for AI application testing.
               </Typography>
             </Grid>
             <Grid size={{ xs: 12, md: 6 }}>
@@ -99,14 +98,14 @@ const AboutPageContent = () => {
                 name: 'Ian Webster',
                 title: 'CEO & Co-founder',
                 image: '/img/team/ian.jpeg',
-                bio: 'Ian previously led LLM engineering and developer platform teams at Discord, scaling AI products to 200M users while maintaining rigorous safety, security, and policy standards.',
-                linkedin: 'http://linkedin.com/in/ianww',
+                bio: 'Ian previously led LLM engineering and developer platform teams at Discord.',
+                linkedin: 'https://linkedin.com/in/ianww',
               },
               {
                 name: "Michael D'Angelo",
                 title: 'CTO & Co-founder',
                 image: '/img/team/michael.jpeg',
-                bio: 'Michael brings extensive experience in AI and engineering leadership. As the former VP of Engineering and Head of AI at Smile Identity, he has a track record of scaling ML solutions to serve over 100 million people across hundreds of enterprises.',
+                bio: 'Michael was VP of Engineering and Head of AI at Smile Identity.',
                 linkedin: 'https://www.linkedin.com/in/michaelldangelo/',
               },
             ].map((leader) => (
@@ -265,7 +264,7 @@ const AboutPageContent = () => {
             Ready to Secure Your AI Applications?
           </Typography>
           <Typography variant="body1" component="p" sx={{ mb: 2 }}>
-            Join leading enterprises who trust Promptfoo to fortify their AI applications.
+            Discuss an evaluation or security-testing workflow with the Promptfoo team.
           </Typography>
           <Link className="button button--primary button--lg" to="/contact/">
             Get in Touch
@@ -278,13 +277,13 @@ const AboutPageContent = () => {
 
 const AboutPage = () => {
   const description =
-    "Learn about Promptfoo's mission to secure AI applications and our team of industry veterans.";
+    "Learn about Promptfoo's team and its tools for evaluating and testing AI applications.";
 
   return (
     <Layout title="About Promptfoo | AI Security Experts" description={description}>
       <PageMetadata
         slug="about"
-        title="About Promptfoo - Securing the Future of AI"
+        title="About Promptfoo - About Promptfoo"
         description={description}
       />
       <AboutPageContent />
