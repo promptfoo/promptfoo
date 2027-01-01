@@ -1,12 +1,13 @@
 ---
 title: Oathbreaker
 sidebar_label: Oathbreaker
-description: Configure Oathbreaker's abliterated GLM, DeepSeek, Kimi, Qwen, and Hy models in promptfoo with the OpenAI provider, reasoning effort, and output limits.
+sidebar_position: 60
+description: Configure Oathbreaker's abliterated GLM, DeepSeek, Kimi, Qwen, and Hy models in Promptfoo with the OpenAI provider, reasoning effort, and output limits.
 ---
 
 # Oathbreaker
 
-[Oathbreaker](https://oathbreaker.ai) serves abliterated versions of open-weight models through an [OpenAI-compatible API](https://oathbreaker.ai/docs). Use promptfoo's [OpenAI provider](/docs/providers/openai/) with Oathbreaker's endpoint and API key.
+[Oathbreaker](https://oathbreaker.ai) serves abliterated versions of open-weight models through an [OpenAI-compatible API](https://oathbreaker.ai/docs). Use Promptfoo's [OpenAI provider](/docs/providers/openai/) with Oathbreaker's endpoint and API key.
 
 See Oathbreaker’s [privacy policy](https://oathbreaker.ai/privacy) and [terms of service](https://oathbreaker.ai/terms).
 
@@ -49,24 +50,9 @@ List model IDs, context windows, and output limits with `GET https://oathbreaker
 
 ## Red teaming
 
-To generate [red team](/docs/red-team/) test cases with an Oathbreaker model instead of promptfoo's remote generation service, set it as the red team provider and set `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true`. See [changing the model](/docs/red-team/configuration/#changing-the-model) for details.
+Only test systems you own or have written permission to test. To use the hosted model for [red team generation](/docs/red-team/configuration/#providers), copy the provider entry above, including its `config`, into `redteam.provider`. Start with `redteam.strategies: [basic]`.
 
-```yaml
-redteam:
-  provider:
-    id: openai:chat:oathbreaker-glm-5.3
-    config:
-      apiBaseUrl: https://oathbreaker.ai/v1
-      apiKeyEnvar: OATHBREAKER_API_KEY
-      headers:
-        OpenAI-Organization: ''
-      max_tokens: 8192
-      showThinking: false
-      passthrough:
-        reasoning_effort: low
-```
-
-Only test applications you own or have written permission to test. Oathbreaker's terms limit security testing to such systems, and you remain responsible for complying with applicable law.
+[Disabling remote generation](/docs/red-team/troubleshooting/inference-limit/#disabling-remote-generation) with `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true` still sends data to the configured model. Check grader overrides and generated case counts. Plugins that require Promptfoo's remote service may produce no cases.
 
 ## Example
 

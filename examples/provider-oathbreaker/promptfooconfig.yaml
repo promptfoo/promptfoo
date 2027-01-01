@@ -17,7 +17,7 @@ providers:
       showThinking: false
       passthrough:
         reasoning_effort: low
-  - id: openai:chat:oathbreaker-deepseek-v4.1-flash
+  - id: openai:chat:oathbreaker-deepseek-v4.1-flash-1214
     label: 'DeepSeek V4.1 Flash Abliterated'
     config: *oathbreaker
 
