@@ -13,17 +13,15 @@ description: "Use Promptfoo to evaluate models through Otari, Mozilla.ai's open-
 providers:
   - id: openai:chat:openai:gpt-6.1-sol
     config:
-      apiBaseUrl: '{{ env.OTARI_BASE_URL | default("https://api.otari.ai/api/v1") }}'
+      apiBaseUrl: https://api.otari.ai/api/v1
       apiKeyEnvar: OTARI_API_KEY
       headers:
         OpenAI-Organization: ''
       omitDefaults: true
 ```
 
-The default endpoint is Otari’s US gateway. For an EU account, set `OTARI_BASE_URL=https://eu.api.otari.ai/api/v1` as shown in the [Otari quickstart](https://docs.otari.ai/getting-started/quickstart). `omitDefaults: true` stops Promptfoo from adding its default `temperature` and output limit, which models such as GPT-6.1 Sol reject; Promptfoo cannot recognize the model behind an Otari ID like `openai:gpt-6.1-sol`. For a self-hosted gateway, set `OTARI_BASE_URL` to `https://<your-host>/api/v1`. The key in `OTARI_API_KEY` is sent as `Authorization: Bearer <key>`. The empty `OpenAI-Organization` header overrides any inherited `OPENAI_ORGANIZATION` value.
+Use the endpoint for your workspace. The example targets the US gateway. For an EU account, replace `apiBaseUrl` with `https://eu.api.otari.ai/api/v1`. For a self-hosted gateway, use `https://<your-host>/api/v1`. See the [Otari quickstart](https://docs.otari.ai/getting-started/quickstart).
 
-Everything after `openai:chat:` is passed to Otari unchanged as the model ID:
+Copy a model selector from your workspace after `openai:chat:`. Otari accepts a pinned `provider:model` such as `openai:gpt-6.1-sol` or a configured alias such as `support-agent`. Promptfoo preserves the inner colon.
 
-- `openai:chat:openai:gpt-6.1-sol` or `openai:chat:anthropic:claude-sonnet-5-5` pins a provider (`provider:model`)
-- `openai:chat:openai/gpt-6.1-sol` lets otari.ai choose the provider
-- `openai:chat:support-agent` uses an alias or routing policy defined on the gateway
+`omitDefaults: true` skips the default temperature and output limit when the selector hides the underlying model's capabilities. Explicit settings and environment overrides still apply. The empty organization header keeps an inherited `OPENAI_ORGANIZATION` value off the request.
