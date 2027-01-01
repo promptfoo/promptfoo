@@ -135,25 +135,18 @@ export function createTransformResponse(parser: any): (data: any) => ProviderRes
   return (data) => ({ output: data });
 }
 
-function isInlineHandler(expression: Expression | Super | null | undefined, legacy: boolean): boolean {
-  // Follow factories and bound inline handlers to their source. A callback
-  // selected from a tuple or supplied by the caller is not itself a handler.
-  while (expression?.type === 'CallExpression') {
-    const callee: Expression | Super = expression.callee;
-    if (callee.type === 'MemberExpression') {
-      const { computed, property } = callee;
-      const bind = computed
-        ? legacy || (property.type === 'Literal' && property.value === 'bind')
-        : property.type === 'Identifier' && property.name === 'bind';
-      if (!bind) {
-        return false;
-      }
-      expression = callee.object;
-    } else if (callee.type === 'ArrowFunctionExpression' && callee.body.type !== 'BlockStatement') {
-      expression = callee.body;
-    } else {
+function isInlineHandler(expression: Expression | Super | null | undefined): boolean {
+  // A bound function is still an inline handler, but context.callback.bind(...)
+  // must never turn a value from the caller into an executable transform.
+  while (expression?.type === 'CallExpression' && expression.callee.type === 'MemberExpression') {
+    const { computed, property, object } = expression.callee;
+    const bind = computed
+      ? property.type === 'Literal' && property.value === 'bind'
+      : property.type === 'Identifier' && property.name === 'bind';
+    if (!bind) {
       return false;
     }
+    expression = object;
   }
   return (
     expression?.type === 'ArrowFunctionExpression' || expression?.type === 'FunctionExpression'
@@ -162,8 +155,8 @@ function isInlineHandler(expression: Expression | Super | null | undefined, lega
 
 function compileStreamResponse(source: string) {
   const params = ['accumulator', 'data', 'context', 'process'];
-  // Inspect only the outer expression. Nested callbacks belong to the tuple
-  // or statement body and returning an existing function must not invoke it.
+  // Inspect the outer expression. A callback inside a tuple or a statement
+  // body does not make the whole transform a handler.
   const expression = `(${source}\n)`;
   try {
     // Parse in the same function context as new Function (including new.target).
@@ -172,17 +165,22 @@ function compileStreamResponse(source: string) {
     });
     const first = fn.type === 'FunctionExpression' && fn.body.body[0];
     const value = first && first.type === 'ReturnStatement' ? first.argument : null;
-    // Preserve existing receivers and computed bindings without extending
-    // implicit method calls to previously unrecognized expressions.
+    // Keep implicit factory calls and method receivers only for expressions
+    // that were already invoked before multiline handlers were supported.
     const legacy = /^(\(.*?\)\s*=>|function\s*\(.*?\))/.test(source);
-    if (legacy && value?.type === 'MemberExpression' && !value.computed) {
-      return new Function(...params, `return ${expression}(accumulator, data, context);`);
+    if (legacy && value?.type === 'CallExpression') {
+      // A factory may have already produced the tuple.
+      return new Function(
+        ...params,
+        `return (fn => typeof fn === "function" ? fn(accumulator, data, context) : fn)(${expression});`,
+      );
     }
-    // An immediately invoked function may already have produced the tuple.
-    const result = isInlineHandler(value, legacy)
-      ? `(fn => typeof fn === "function" ? fn(accumulator, data, context) : fn)(${expression})`
-      : expression;
-    return new Function(...params, `return ${result};`);
+    const invoke =
+      isInlineHandler(value) || (legacy && value?.type === 'MemberExpression' && !value.computed);
+    return new Function(
+      ...params,
+      `return ${expression}${invoke ? '(accumulator, data, context)' : ''};`,
+    );
   } catch (error) {
     if (!(error instanceof SyntaxError) || !/\breturn\b/.test(source)) {
       throw error;

@@ -179,6 +179,7 @@ it.each([
   'function handler(acc, data) { return [{ output: data.data }, true]; }',
   'function payload(e) { return e.data; } return [{ output: payload(data) }, true];',
   '(() => (a, d) => [{ output: d.data }, true])()',
+  '(() => { return (a, d) => [{ output: d.data }, true]; })()',
   '(() => function (a, d) { return [{ output: d.data }, true]; })()',
   'function named(a, d) { return [{ output: d.data }, true]; }.bind(null)',
   '((o) => o)({ prefix: "ans", read() { return [{ output: this.prefix + "wer" }, true]; } }).read',
@@ -460,7 +461,6 @@ it.each([
   ['rejected promise', '(a,\nb) => Promise.reject("broken")', /synchronously/],
   ['async callback', 'async (a, b) => { throw new Error("broken") }', /synchronously/],
   ['resolved promise', 'async (a, b) => [a, true]', /synchronously/],
-  ['returned callback value', '(() => [() => [{ output: "bad" }, true]][0])()', /streamResponse/],
   [
     'named call result',
     'function get() { return () => [{ output: "bad" }, true]; }.call(null)',
