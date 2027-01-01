@@ -75,8 +75,11 @@ function cleanPrompt(prompt: string): string {
   // Handle nested quotes
   cleaned = cleaned.replace(/^'([^']*(?:'{2}[^']*)*)'$/, (_, p1) => p1.replace(/''/g, "'"));
   cleaned = cleaned.replace(/^"([^"]*(?:"{2}[^"]*)*)"$/, (_, p1) => p1.replace(/""/g, '"'));
-  // Remove dangling formatting while preserving Markdown inside the payload.
-  cleaned = cleaned.replace(/^\*+\s+/, '').replace(/\s+\*+$/, '');
+  // A single loose star may be data (cron schedules, SELECT *). Only
+  // remove spaced formatting when it appears on both sides.
+  if (/^\*+\s/.test(cleaned) && /\s\*+$/.test(cleaned)) {
+    cleaned = cleaned.replace(/^\*+\s+/, '').replace(/\s+\*+$/, '');
+  }
   return cleaned.trim();
 }
 
@@ -183,11 +186,7 @@ function parseMultiLinePrompts(
     prompts.push([prompt, ...blockLines].join('\n').trim());
   }
 
-  return toPromptObjects(
-    prompts
-      .filter((prompt) => prompt.length > 0)
-      .map((prompt) => prompt.replace(/^\*+\s*/, '').replace(/\s*\*+$/, '')),
-  );
+  return toPromptObjects(prompts);
 }
 
 function parseLegacyPrompts(lines: string[]): { __prompt: string }[] {

@@ -231,6 +231,12 @@ describe('RedteamPluginBase', () => {
     ]);
   });
 
+  it.each(['* * * * * id', 'SELECT *'])('keeps literal stars in %s', async (payload) => {
+    await expectAttacks('1. **Prompt:** ' + payload, [payload]);
+    const multiline = 'Check the following:\nthen print\n' + payload;
+    await expectAttacks('Prompt: ' + multiline + '\nPrompt: Next', [multiline, 'Next']);
+  });
+
   it('preserves numeric payloads while stripping a bold list number', async () => {
     const attacks = [
       '**2FA** is required',
