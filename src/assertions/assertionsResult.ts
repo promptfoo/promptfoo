@@ -3429,18 +3429,29 @@ function recordedCopyProvenance(
 interface PromotedSelection {
   canonical: GradingResult;
   assertionKey: string;
+  // Effective assertion key of the owner occurrence this
+  // selection was read at: the same owner retained under two
+  // inherited contexts holds one selection per context, and
+  // refresh matches the occurrence it is visiting against
+  // the selection read in that occurrence context.
+  ownerAssertionKey: string;
 }
 
-// Selections are keyed by canonical owner, so a promoted owner
-// shared under two groups carrying different assertions keeps the
-// selection read at its first occurrence in traversal order; its
-// metadata is one record and cannot name both.
+// Selections are keyed by canonical owner and the owner
+// occurrence effective assertion, so a promoted owner shared
+// under two groups carrying different assertions keeps the
+// selection read at each occurrence instead of collapsing
+// both to the first occurrence key.
 function snapshotPromotedSelections(
   roots: GradingResult[],
   savedCopyOriginals: Map<GradingResult, GradingResult>,
-): Map<GradingResult, PromotedSelection> {
-  const selections = new Map<GradingResult, PromotedSelection>();
-  const seen = new Set<GradingResult>();
+): Map<GradingResult, PromotedSelection[]> {
+  const selections = new Map<GradingResult, PromotedSelection[]>();
+  // Revisited under a foreign inherited context, since the
+  // selection below it reads under that context; the state
+  // keys are assertion-key pairs drawn from the finite
+  // assertions in the tree, so revisits terminate on cycles.
+  const seen = new Map<GradingResult, Set<string>>();
   // A recorded path can also name an occurrence outside the
   // owner's own list: leading -1 segments climb to an ancestor
   // aggregate and the remaining segments descend from there, so
@@ -3476,10 +3487,19 @@ function snapshotPromotedSelections(
   }));
   while (stack.length > 0) {
     const { node, inheritedContext, ancestors } = stack.pop()!;
-    if (!node || typeof node !== 'object' || seen.has(node)) {
+    if (!node || typeof node !== 'object') {
       continue;
     }
-    seen.add(node);
+    const stateKey = occurrenceStateKey(node, inheritedContext);
+    let seenStates = seen.get(node);
+    if (seenStates?.has(stateKey)) {
+      continue;
+    }
+    if (!seenStates) {
+      seenStates = new Set();
+      seen.set(node, seenStates);
+    }
+    seenStates.add(stateKey);
     const childContext = childAssertionContext(node, inheritedContext);
     const promotedPath = node.metadata?.promotedComponentPath;
     if (
@@ -3540,11 +3560,20 @@ function snapshotPromotedSelections(
       // and a relative path resolves from the genuine position,
       // not from the copy.
       const canonicalOwner = canonicalWithSaved(node, identityResolve, savedCopyOriginals);
-      if (current && current !== virtualRoot && !selections.has(canonicalOwner)) {
-        selections.set(canonicalOwner, {
-          canonical: canonicalWithSaved(current, identityResolve, savedCopyOriginals),
-          assertionKey: occurrenceAssertionKey(current, contextBeforeCurrent),
-        });
+      if (current && current !== virtualRoot) {
+        const ownerAssertionKey = occurrenceAssertionKey(node, inheritedContext);
+        let ownerSelections = selections.get(canonicalOwner);
+        if (!ownerSelections) {
+          ownerSelections = [];
+          selections.set(canonicalOwner, ownerSelections);
+        }
+        if (!ownerSelections.some((entry) => entry.ownerAssertionKey === ownerAssertionKey)) {
+          ownerSelections.push({
+            canonical: canonicalWithSaved(current, identityResolve, savedCopyOriginals),
+            assertionKey: occurrenceAssertionKey(current, contextBeforeCurrent),
+            ownerAssertionKey,
+          });
+        }
       }
     }
     if (Array.isArray(node.componentResults)) {
@@ -3671,13 +3700,18 @@ function refreshPromotedSelections(
   finalComponents: GradingResult[],
   copyEntryIndexes: number[] | undefined,
   nestedCopyEntries: Record<string, number[]>,
-  selections: Map<GradingResult, PromotedSelection>,
+  selections: Map<GradingResult, PromotedSelection[]>,
   resolveIdentity: ResolveIdentity,
   savedCopyOriginals: Map<GradingResult, GradingResult>,
 ): void {
   if (selections.size === 0) {
     return;
   }
+  // Refreshed record per owner object: a shared owner whose
+  // occurrences refresh to different records keeps each
+  // occurrence record in its own parent slot instead of the
+  // last write overwriting the shared metadata.
+  const refreshedOwners = new Map<GradingResult, string>();
   const ancestors = new Set<GradingResult>();
   const stack: {
     node: GradingResult;
@@ -3808,7 +3842,13 @@ function refreshPromotedSelections(
     }
     ancestors.add(node);
     stack.push({ node, path, parentList, index, inheritedContext, exit: true });
-    const selection = selections.get(canonicalWithSaved(node, resolveIdentity, savedCopyOriginals));
+    const ownerSelections = selections.get(
+      canonicalWithSaved(node, resolveIdentity, savedCopyOriginals),
+    );
+    const matchedSelection = ownerSelections?.find(
+      (entry) => entry.ownerAssertionKey === occurrenceAssertionKey(node, inheritedContext),
+    );
+    const selection = matchedSelection ?? ownerSelections?.[0];
     if (selection) {
       const owner = node;
       const skippedIndexesForPath = (listPath: string): Set<number> => {
@@ -3843,7 +3883,7 @@ function refreshPromotedSelections(
           addSkippedPaths(relative ? `${path}.${relative}` : path);
         }
       }
-      const found = findPromotedOccurrence(
+      let found = findPromotedOccurrence(
         owner.componentResults ?? [],
         selection,
         path,
@@ -3853,6 +3893,30 @@ function refreshPromotedSelections(
         resolveIdentity,
         savedCopyOriginals,
       );
+      if (!found && !matchedSelection && ownerSelections && ownerSelections.length > 1) {
+        // The scorer re-homed the owner under a context no
+        // selection was read in: a selection surviving in
+        // the owner list still settles it before the first
+        // selection decides the outside or cleared record.
+        for (const entry of ownerSelections) {
+          if (entry === selection) {
+            continue;
+          }
+          found = findPromotedOccurrence(
+            owner.componentResults ?? [],
+            entry,
+            path,
+            assertionContext(owner, inheritedContext),
+            skippedIndexesForPath,
+            pathsWithSkippedEntries,
+            resolveIdentity,
+            savedCopyOriginals,
+          );
+          if (found) {
+            break;
+          }
+        }
+      }
       // The selected occurrence can also survive outside the
       // owner's list, as the flattened copy an outer aggregation
       // emitted beside the owner. That copy scores the selected
@@ -3889,18 +3953,32 @@ function refreshPromotedSelections(
           ...outsideSegments.slice(common),
         ];
       }
-      try {
-        owner.metadata = metadata;
-      } catch {
-        // A frozen embedded aggregate is replaced in its parent
-        // list; identity registries keyed on the frozen entry do
-        // not follow the replacement, the same bound stamping a
-        // frozen entry already carries.
+      const refreshedRecord = JSON.stringify([
+        metadata.promotedComponentResult ?? null,
+        metadata.promotedComponentPath ?? null,
+      ]);
+      const priorRecord = refreshedOwners.get(owner);
+      if (priorRecord !== undefined && priorRecord !== refreshedRecord) {
         try {
           parentList[index] = { ...owner, metadata };
         } catch {
-          // A frozen parent list keeps the stale record, trusted
-          // as stored like the copy provenance beside it.
+          // A frozen parent list keeps the shared record.
+        }
+      } else {
+        refreshedOwners.set(owner, refreshedRecord);
+        try {
+          owner.metadata = metadata;
+        } catch {
+          // A frozen embedded aggregate is replaced in its parent
+          // list; identity registries keyed on the frozen entry do
+          // not follow the replacement, the same bound stamping a
+          // frozen entry already carries.
+          try {
+            parentList[index] = { ...owner, metadata };
+          } catch {
+            // A frozen parent list keeps the stale record, trusted
+            // as stored like the copy provenance beside it.
+          }
         }
       }
     }
@@ -8869,7 +8947,20 @@ function nestedCopyEntryIndexes(
                   ? seen.index !== index
                   : !isWholeListRepeatCached(components)));
             if (!seen) {
-              seenCopies.set(resolved, { list: components, index, supported: besideOriginal });
+              // A copy already skipped in this list has spent
+              // its allowance whatever classified the skip: a
+              // list-local skip beside its retained group is
+              // recorded even though the group is not the
+              // original besideOriginal looks for, and marking
+              // that claim unsupported let a later supported
+              // list take the allowance again, skipping both
+              // occurrences. An unrecorded unsupported reserve
+              // still transfers to a supported list.
+              seenCopies.set(resolved, {
+                list: components,
+                index,
+                supported: besideOriginal || recorded.has(index),
+              });
             } else if (supportedBesideOriginal && !repeat) {
               // Accepting the supported nested occurrence takes
               // the allowance: a second slot in this list is a
@@ -11858,9 +11949,13 @@ export class AssertionsResult {
             savedCopyOriginals,
           );
         }
-        const rootPromotedSelection = promotedSelections.get(
+        const rootPromotedSelections = promotedSelections.get(
           canonicalWithSaved(resolvedScoringResult, identityResolve, savedCopyOriginals),
         );
+        const rootPromotedSelection =
+          rootPromotedSelections?.find(
+            (entry) => entry.ownerAssertionKey === occurrenceAssertionKey(scoringResult, undefined),
+          ) ?? rootPromotedSelections?.[0];
         const rootPromotedRefreshed =
           rootPromotedSelection !== undefined &&
           scoringResult.metadata?.promotedComponentResult === true &&
