@@ -198,7 +198,7 @@ Similarity assertions require a finite threshold and non-empty embedding vectors
 
 | Assertion Type                                                                                       | Method                                                                           |
 | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| [similar](/docs/configuration/expected-outputs/similar)                                              | Embeddings and cosine similarity are above a threshold                           |
+| [similar](/docs/configuration/expected-outputs/similar)                                              | Similarity or distance meets a threshold (inclusive)                             |
 | [classifier](/docs/configuration/expected-outputs/classifier)                                        | Run LLM output through a classifier                                              |
 | [moderation](/docs/configuration/expected-outputs/moderation)                                        | compare provider-reported moderation category flags with configured filters      |
 | [llm-rubric](/docs/configuration/expected-outputs/model-graded)                                      | Grade text, images, or audio against a rubric with a compatible model            |
