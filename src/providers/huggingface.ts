@@ -3,7 +3,13 @@ import logger from '../logger';
 import { type GenAISpanContext, getSpanTestContext, withGenAISpan } from '../tracing/genaiTracer';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
-import { getRequestTimeoutMs, shouldBustProviderCache, withResponseCacheMetadata } from './shared';
+import {
+  getRequestTimeoutMs,
+  rethrowCallerAbort,
+  shouldBustProviderCache,
+  throwIfAborted,
+  withResponseCacheMetadata,
+} from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -498,7 +504,12 @@ export class HuggingfaceSentenceSimilarityProvider
     throw new Error('Cannot use a sentence similarity provider for text generation');
   }
 
-  async callSimilarityApi(expected: string, input: string): Promise<ProviderSimilarityResponse> {
+  async callSimilarityApi(
+    expected: string,
+    input: string,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderSimilarityResponse> {
+    const signal = options?.abortSignal;
     // https://huggingface.co/docs/api-inference/detailed_parameters#sentence-similarity-task
     const params = {
       inputs: {
@@ -520,13 +531,14 @@ export class HuggingfaceSentenceSimilarityProvider
       | FetchWithCacheResult<HuggingfaceSentenceSimilarityResponse | number[]>
       | undefined;
     try {
-      response = await this.post(params);
+      response = await this.post(params, { signal });
 
       if (typeof response.data === 'object' && 'error' in response.data) {
         return {
           error: `API call error: ${response.data.error}`,
         };
       }
+      throwIfAborted(signal);
       if (!Array.isArray(response.data)) {
         return {
           error: `Malformed response data: ${response.data}`,
@@ -538,6 +550,7 @@ export class HuggingfaceSentenceSimilarityProvider
         cached: response.cached,
       };
     } catch (err) {
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
