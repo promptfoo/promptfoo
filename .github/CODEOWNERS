@@ -96,7 +96,6 @@
 /vitest.config.ts              @mldangelo-oai           # Test config
 /vitest.integration.config.ts  @mldangelo-oai           # Integration test config
 /knip.json                     @faizan-oai                # Dead code detection
-/renovate.json                 @mldangelo-oai           # Dependency updates
 /package.json                  @mldangelo-oai           # Dependencies & scripts
 /release-please-config.json    @mldangelo-oai           # Release automation
 
