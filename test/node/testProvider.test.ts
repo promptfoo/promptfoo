@@ -159,12 +159,16 @@ it('analyzes provider failures and keeps the original error ahead of the analyze
 });
 
 it('keeps provider failures local even when the analyzer returns success', async () => {
-  send.mockResolvedValueOnce(Response.json({}));
+  send.mockResolvedValueOnce(Response.json({ message: 'ok' }));
   const error = 'HTTP 403: invalid Bearer private-value';
   const result = await testProviderConnectivity({
     provider: createMockProvider({ response: { error, raw: error, output: error } }),
   });
-  expect(result).toMatchObject({ success: false, error });
+  expect(result).toMatchObject({
+    success: false,
+    error,
+    message: `Provider returned error: ${error}`,
+  });
   expect(await send.mock.calls[0][0].text()).not.toContain('private-value');
 });
 
@@ -339,17 +343,20 @@ it('reports a grading outage and retains empty replies for inspection', async ()
   expect(await send.mock.calls[0][0].json()).toMatchObject({ output: '' });
 });
 
-it('does not let a positive analyzer override a local target error', async () => {
-  send.mockResolvedValueOnce(Response.json({ message: 'ok' }));
-  const result = await testProviderConnectivity({
-    provider: createMockProvider({ response: { error: 'Connection timeout' } }),
-  });
-  expect(result).toMatchObject({
-    success: false,
-    error: 'Connection timeout',
-    message: 'Provider returned error: Connection timeout',
-  });
-});
+it.each([
+  [399, true, undefined],
+  [400, false, 'HTTP 400'],
+] as const)(
+  'checks accepted HTTP status %i even without remote analysis',
+  async (status, success, error) => {
+    offline();
+    const provider = createMockProvider({
+      response: { output: 'body', metadata: { http: { status, statusText: 'fixture' } } },
+    });
+    expect(await testProviderConnectivity({ provider })).toMatchObject({ success, error });
+    expect(send).not.toHaveBeenCalled();
+  },
+);
 
 it('reports requested changes without the generic success message', async () => {
   send.mockResolvedValueOnce(Response.json({ changes_needed: true }));

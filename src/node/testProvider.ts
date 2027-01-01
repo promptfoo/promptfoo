@@ -142,23 +142,25 @@ export async function testProviderConnectivity({
       providerId: provider.id,
     });
 
-    const sessionId = provider.getSessionId?.() ?? result.response?.sessionId ?? vars.sessionId;
-
-    const providerError = result.error || result.response?.error;
+    // A provider can accept an HTTP error response without setting an error.
+    const status = result.response?.metadata?.http?.status;
+    const httpError = typeof status === 'number' && status >= 400 ? `HTTP ${status}` : undefined;
+    const failure = result.error || result.response?.error || httpError;
+    const failureMessage = failure && `Provider returned error: ${failure}`;
     const details = {
       providerResponse: result.response,
       transformedRequest: result.response?.metadata?.transformedRequest,
-      sessionId,
+      sessionId: provider.getSessionId?.() ?? result.response?.sessionId ?? vars.sessionId,
     };
 
     if (neverGenerateRemote()) {
       logger.debug('[testProviderConnectivity] Remote grading disabled, returning raw result');
       return {
-        success: !providerError,
-        message: providerError
-          ? `Provider returned error: ${providerError}`
-          : 'Provider test completed. Remote grading disabled - please review the response manually.',
-        error: providerError || undefined,
+        success: !failure,
+        message:
+          failureMessage ||
+          'Provider test completed. Remote grading disabled - please review the response manually.',
+        error: failure,
         ...details,
       };
     }
@@ -173,9 +175,6 @@ export async function testProviderConnectivity({
 
       // A failed request can echo credentials in its error text or raw body.
       // Preserve the full local result and send only a failure indication.
-      const status = result.response?.metadata?.http?.status;
-      const httpError = typeof status === 'number' && status >= 400 ? `HTTP ${status}` : undefined;
-      const failure = providerError || httpError;
       const providerResponse = failure
         ? undefined
         : sanitizeObject(result.response?.raw, { sanitizeUrls: true });
@@ -217,15 +216,14 @@ export async function testProviderConnectivity({
       const analysis = await testAnalyzerResponse.json();
       const errorMsg = failure || analysis.error;
       const analysisFailed = Boolean(analysis.error || analysis.changes_needed);
-      const message =
-        failure && !analysisFailed
-          ? `Provider returned error: ${failure}`
-          : analysis.message ||
-            analysis.error ||
-            errorMsg ||
-            (analysisFailed
-              ? 'The provider configuration needs changes.'
-              : "Test successfully completed. We've verified that the provider is working correctly.");
+      const message = analysisFailed
+        ? analysis.message ||
+          analysis.error ||
+          failureMessage ||
+          'The provider configuration needs changes.'
+        : failureMessage ||
+          analysis.message ||
+          "Test successfully completed. We've verified that the provider is working correctly.";
 
       return {
         success: !failure && !analysisFailed,
