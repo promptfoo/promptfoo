@@ -3852,6 +3852,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     if (globalTimeout) {
       clearTimeout(globalTimeout);
     }
+    this.store.evaluation.evalTimedOut = evalTimedOut;
     if (evalTimedOut) {
       await this.addMaxDurationTimeoutResults({
         maxEvalTimeMs,

@@ -389,6 +389,8 @@ export default class Eval {
   runtimeOptions?: EvalRuntimeOptions;
   _shared: boolean = false;
   resultPersistenceFailed: boolean = false;
+  /** Run-wide deadline, separate from errors on individual attempts. */
+  evalTimedOut?: boolean;
   /**
    * The first non-transient HTTP status among the rows added in this run. It stands in for
    * the database when that cannot be queried afterwards.

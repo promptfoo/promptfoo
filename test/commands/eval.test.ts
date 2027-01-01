@@ -1686,13 +1686,24 @@ it.each([
   { flags: ['--pass-rate-ci'], repeats: 2, expected: false },
   { flags: ['--pass-rate-ci'], cached: true, expected: false },
   { flags: ['--pass-rate-ci'], aborted: true, expected: false },
+  { flags: ['--pass-rate-ci'], deadline: true, expected: false },
   { flags: ['--pass-rate-ci'], cachedGrade: true, expected: false },
   { flags: ['--pass-rate-ci'], cachedGrade: false, expected: true },
   { flags: ['--pass-rate-ci'], cachedGrade: true, persist: true, expected: false },
   { flags: ['--pass-rate-ci'], cachedGrade: false, persist: true, expected: true },
 ])(
   'reports an interval only for fresh single attempts with $flags',
-  async ({ flags, columns, repeats, cached, cachedGrade, persist, aborted, expected }) => {
+  async ({
+    flags,
+    columns,
+    repeats,
+    cached,
+    cachedGrade,
+    persist,
+    aborted,
+    deadline,
+    expected,
+  }) => {
     const config = file('sample.yaml', {
       ...base,
       prompts: columns === 2 ? ['hello', 'world'] : base.prompts,
@@ -1712,6 +1723,14 @@ it.each([
         },
       ],
     });
+    if (deadline) {
+      vi.stubEnv('PROMPTFOO_MAX_EVAL_TIME_MS', '1000');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(EchoProvider.prototype, 'callApi').mockImplementation(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+        return { error: 'deadline reached' };
+      });
+    }
     if (aborted) {
       vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValue({
         error: 'Forbidden',
@@ -1732,6 +1751,9 @@ it.each([
     expect(line).toBeDefined();
     if (aborted) {
       expect(info).toHaveBeenCalledWith(expect.stringContaining('HTTP 403'));
+    }
+    if (deadline) {
+      expect(info).toHaveBeenCalledWith(expect.stringContaining('1 error'));
     }
     expect(line?.includes('95% CI')).toBe(expected);
   },

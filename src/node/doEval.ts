@@ -1194,6 +1194,7 @@ async function doEvalWithEnv(
         !repeatStability &&
         targetErrorStatus == null &&
         !cacheHits &&
+        !evalRecord.evalTimedOut &&
         !evalRecord.resultPersistenceFailed &&
         !(await hasCachedResults(evalRecord)),
       tracker,
