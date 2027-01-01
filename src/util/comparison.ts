@@ -77,8 +77,8 @@ export function varsMatch(vars1: Vars | undefined, vars2: Vars | undefined) {
 
 /**
  * Generate a unique key for a test case for deduplication purposes.
- * Excludes runtime variables. Descriptions and strategy IDs distinguish
- * different tests with the same inputs.
+ * Runtime variables are ignored. Descriptions and strategy IDs distinguish
+ * different checks of the same input.
  *
  * @param testCase - The test case to generate a key for
  * @returns A JSON string that uniquely identifies the test case
@@ -129,17 +129,13 @@ export function resultIsForTestCase(result: EvaluateResult, testCase: TestCase):
   const resultVars = filterRuntimeVars(result.vars);
   const testVars = filterRuntimeVars(testCase.vars);
   const doVarsMatch = varsMatch(testVars, resultVars);
-  // Legacy exports and unnamed tests can still match by variables and provider.
-  const resultDescription = result.testCase?.description;
-  const descriptionsMatch =
-    !testCase.description || !resultDescription || testCase.description === resultDescription;
-  const isMatch = doVarsMatch && providersMatch && descriptionsMatch;
+  const isMatch = doVarsMatch && providersMatch;
 
   // Log matching details at debug level for troubleshooting filter issues
   if (!isMatch) {
     const varKeys = testVars ? Object.keys(testVars).join(', ') : 'none';
     logger.debug(
-      `[resultIsForTestCase] No match: vars=${doVarsMatch}, providers=${providersMatch}, descriptions=${descriptionsMatch}`,
+      `[resultIsForTestCase] No match: vars=${doVarsMatch}, providers=${providersMatch}`,
       {
         testProvider: testProviderId || 'none',
         resultProvider: resultProviderId || 'none',

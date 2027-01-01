@@ -24,19 +24,6 @@ export class InvalidResultsFileError extends Error {}
 type ResultFilterFn = (result: EvaluateResult) => boolean;
 type TestFilterFn = (test: TestCase) => boolean;
 
-function getResultTestKey(result: EvaluateResult): string {
-  return getTestCaseDeduplicationKey({
-    vars: result.vars,
-    description: result.testCase?.description,
-    metadata: result.testCase?.metadata,
-  });
-}
-
-function restoreRuntimeVars(test: TestCase, result: EvaluateResult): TestCase {
-  const runtimeVars = extractRuntimeVars(result.vars);
-  return runtimeVars ? { ...test, vars: { ...test.vars, ...runtimeVars } } : test;
-}
-
 /**
  * Merges defaultTest.vars into a test case's vars for comparison purposes.
  * This mirrors what prepareTests does in the evaluator, ensuring that when
@@ -54,6 +41,26 @@ function mergeDefaultVars(test: TestCase, defaultTest: TestSuite['defaultTest'])
       ...test.vars,
     },
   };
+}
+
+function selectCandidates(
+  result: EvaluateResult,
+  candidates: Iterable<{ test: TestCase; withDefaults: TestCase }>,
+) {
+  const eligible: { test: TestCase; merged: boolean }[] = [];
+  for (const { test, withDefaults } of candidates) {
+    const merged = resultIsForTestCase(result, withDefaults);
+    if (merged || (test !== withDefaults && resultIsForTestCase(result, test))) {
+      eligible.push({ test, merged });
+    }
+  }
+  // A unique input can have a new positional label after CSV rows move.
+  const name = result.testCase?.description;
+  if (!name || eligible.length < 2) {
+    return eligible;
+  }
+  const exact = eligible.filter(({ test }) => test.description === name);
+  return exact.length ? exact : eligible.filter(({ test }) => !test.description);
 }
 
 /**
@@ -119,30 +126,7 @@ export async function filterTestsByResults(
     return [];
   }
 
-  const tests = testSuite.tests;
-  // A renamed test (including a reordered CSV row) still owns its saved session
-  // when its inputs and provider match exactly one current definition.
-  const filteredResults = results.results.filter(filterFn).map((result) => {
-    if (!result.testCase?.description) {
-      return result;
-    }
-    let match: TestCase | undefined;
-    for (const test of tests) {
-      const unnamed = { ...test, description: undefined };
-      if (
-        resultIsForTestCase(result, unnamed) ||
-        resultIsForTestCase(result, mergeDefaultVars(unnamed, testSuite.defaultTest))
-      ) {
-        if (match || test.description === result.testCase.description) {
-          return result;
-        }
-        match = test;
-      }
-    }
-    return match
-      ? { ...result, testCase: { ...result.testCase, description: match.description } }
-      : result;
-  });
+  const filteredResults = results.results.filter(filterFn);
   logger.debug(
     `[filterTestsByResults] Found ${filteredResults.length} matching results out of ${results.results.length} total`,
   );
@@ -151,122 +135,31 @@ export async function filterTestsByResults(
     return [];
   }
 
-  // Log unique test cases in filtered results for debugging
-  const uniqueVarsInResults = new Set(
-    filteredResults.map((r) => JSON.stringify(filterRuntimeVars(r.vars))),
-  );
-  logger.debug(
-    `[filterTestsByResults] ${uniqueVarsInResults.size} unique test cases (by vars) in filtered results`,
-  );
-
-  // Match tests against filtered results and restore runtime vars.
-  // We try two matching strategies:
-  // 1. First, try with defaultTest.vars merged (for new results where defaults are merged)
-  // 2. Fallback: try without merging defaults (for old results that don't have defaults merged)
-  // This ensures backward compatibility with results stored before the merge was consistent.
-  //
-  // When a match is found, we restore runtime variables (like _conversation, sessionId)
-  // from the result into the test so they're available during re-evaluation.
-  const matchedTests: Tests = [];
-  const legacyMatches = new Set<string>();
-  const matchedResultKeys = new Set<string>();
-
-  for (const test of testSuite.tests) {
-    const testWithDefaults = mergeDefaultVars(test, testSuite.defaultTest);
-
-    // Try matching with merged defaults first (new results)
-    // Prefer results that have runtime vars to ensure we restore them when available.
-    // This prevents issues when a test matches multiple results and only some have runtime vars.
-    let matchedResult = filteredResults.find(
-      (result) =>
-        resultIsForTestCase(result, testWithDefaults) &&
-        extractRuntimeVars(result.vars) !== undefined,
-    );
-
-    // Fallback: any matching result (even without runtime vars)
-    if (!matchedResult) {
-      matchedResult = filteredResults.find((result) =>
-        resultIsForTestCase(result, testWithDefaults),
-      );
-    }
-
-    // Fallback: try matching without defaults (old results that don't have defaults merged)
-    if (!matchedResult) {
-      const hasDefaultVars =
-        testSuite.defaultTest &&
-        typeof testSuite.defaultTest !== 'string' &&
-        testSuite.defaultTest.vars &&
-        Object.keys(testSuite.defaultTest.vars).length > 0;
-
-      if (hasDefaultVars) {
-        // Again, prefer results with runtime vars first
-        matchedResult = filteredResults.find(
-          (result) =>
-            resultIsForTestCase(result, test) && extractRuntimeVars(result.vars) !== undefined,
-        );
-        if (!matchedResult) {
-          matchedResult = filteredResults.find((result) => resultIsForTestCase(result, test));
-        }
-      }
-    }
-
-    if (matchedResult) {
-      matchedResultKeys.add(getResultTestKey(matchedResult));
-      if (!matchedResult.testCase?.description) {
-        const key = getTestCaseDeduplicationKey({ ...test, description: undefined });
-        if (legacyMatches.has(key)) {
-          continue;
-        }
-        legacyMatches.add(key);
-      }
-      matchedTests.push(restoreRuntimeVars(test, matchedResult));
-    }
-  }
-
-  logger.debug(
-    `[filterTestsByResults] Matched ${matchedTests.length} tests out of ${testSuite.tests.length} in test suite`,
-  );
-
-  // Extract tests from results that didn't match any config test.
-  // This captures runtime-generated tests (e.g., from remote plugins like cipher-code, wordplay)
-  // that exist in results but not in the config file.
+  const candidates = testSuite.tests.map((test) => ({
+    test,
+    withDefaults: mergeDefaultVars(test, testSuite.defaultTest),
+  }));
+  const matches = new Map<TestCase, { result: EvaluateResult; priority: number }>();
   const extractedTests: TestCase[] = [];
-  const extractedTestKeys = new Set<string>();
 
-  // Track which results matched config tests
-  const matchedTestsWithDefaults = matchedTests.map((test) =>
-    mergeDefaultVars(test, testSuite.defaultTest),
-  );
   for (const result of filteredResults) {
-    for (const testWithDefaults of matchedTestsWithDefaults) {
-      if (resultIsForTestCase(result, testWithDefaults)) {
-        matchedResultKeys.add(getResultTestKey(result));
-        break;
+    const selected = selectCandidates(result, candidates);
+    const name = result.testCase?.description;
+    if (selected.length) {
+      const runtime = extractRuntimeVars(result.vars);
+      for (const { test, merged } of selected) {
+        // Prefer a named match over a legacy row, merged defaults over raw
+        // inputs, then the first row with session state.
+        const priority =
+          (name && name === test.description ? 4 : 0) + (merged ? 2 : 0) + (runtime ? 1 : 0);
+        const prior = matches.get(test);
+        if (!prior || priority > prior.priority) {
+          matches.set(test, { result, priority });
+        }
       }
-    }
-  }
-
-  // Extract tests from unmatched results
-  for (const result of filteredResults) {
-    const resultKey = getResultTestKey(result);
-
-    // Skip if this result already matched a config test
-    if (matchedResultKeys.has(resultKey)) {
       continue;
     }
-
-    // Skip if no testCase data available
-    if (!result.testCase) {
-      logger.debug('[filterTestsByResults] Skipping result without testCase data for extraction');
-      continue;
-    }
-
-    if (extractedTestFilter && !extractedTestFilter(result.testCase)) {
-      continue;
-    }
-
-    // Do not extract a second copy of the same test.
-    if (extractedTestKeys.has(resultKey)) {
+    if (!result.testCase || (extractedTestFilter && !extractedTestFilter(result.testCase))) {
       continue;
     }
 
@@ -280,26 +173,33 @@ export async function filterTestsByResults(
       // Intentionally omit: provider (security - may contain stale credentials)
     };
     extractedTests.push(extractedTest);
-    extractedTestKeys.add(resultKey);
   }
 
-  if (extractedTests.length > 0) {
+  const matchedTests: Tests = [];
+  const legacyMatches = new Set<string>();
+  for (const test of testSuite.tests) {
+    const match = matches.get(test);
+    if (!match) {
+      continue;
+    }
+    // A legacy row selects the first matching case, even when that case
+    // also has a named row in the report.
+    const key = getTestCaseDeduplicationKey({ ...test, description: undefined });
+    if (!match.result.testCase?.description && legacyMatches.has(key)) {
+      continue;
+    }
+    legacyMatches.add(key);
+    const runtime = extractRuntimeVars(match.result.vars);
+    matchedTests.push(runtime ? { ...test, vars: { ...test.vars, ...runtime } } : test);
+  }
+
+  if (extractedTests.length) {
     logger.info(
       `[filterTestsByResults] Extracted ${extractedTests.length} runtime-generated test(s) from results`,
     );
-  }
-
-  if (matchedTests.length === 0 && extractedTests.length === 0 && filteredResults.length > 0) {
+  } else if (!matchedTests.length) {
     logger.warn(
-      `[filterTestsByResults] No tests matched ${filteredResults.length} filtered results. ` +
-        'This may indicate a vars or provider mismatch between stored results and current test suite. ' +
-        'Use LOG_LEVEL=debug for detailed matching info.',
-    );
-  } else if (matchedTests.length + extractedTests.length < uniqueVarsInResults.size) {
-    logger.debug(
-      `[filterTestsByResults] Note: ${uniqueVarsInResults.size - matchedTests.length - extractedTests.length} unique test cases in results ` +
-        'did not match any test in the current test suite and could not be extracted. ' +
-        'This may indicate results without testCase data.',
+      `[filterTestsByResults] No tests matched ${filteredResults.length} filtered results. Check the variables and providers in the current test suite.`,
     );
   }
 
