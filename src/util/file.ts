@@ -121,7 +121,7 @@ function parseExternalFileContents(
   }
   if (options?.csvFirstColumn && filePath.endsWith('.csv')) {
     // Preserve column positions even for duplicate or numeric header names.
-    return csvParse<string[]>(contents, { bom: true, from: 2, skip_empty_lines: true })
+    return csvParse(contents, { bom: true, from: 2, skip_empty_lines: true })
       .map(([first]) => first)
       .filter((value) => value.trim());
   }

@@ -1123,7 +1123,7 @@ describe('file-based generation', () => {
     vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
     const text = '{{ env.CSV_CANARY }}';
     const intent = file('intents.csv', `intent\n${text}\n`);
-    const prompts = ['{{-query-}}'];
+    const prompts: SynthesizeOptions['prompts'] = ['{{-query-}}'];
     const { injectVar, testCases } = await generate({
       provider: 'echo',
       prompts,
