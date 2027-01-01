@@ -1,14 +1,12 @@
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
-import { afterAll, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
+import { runCli, setupOutputDir } from './runCli';
 
-const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-meteor-'));
-afterAll(() => fs.rmSync(directory, { recursive: true, force: true }));
+const directory = setupOutputDir();
 
-it('loads the real NLP dependency and scores whitespace and stem matches in the built CLI', () => {
+it('scores whitespace and Porter stems with Natural in the built CLI', () => {
   const configPath = path.join(directory, 'config.json');
   const outputPath = path.join(directory, 'results.json');
   fs.writeFileSync(
@@ -22,25 +20,11 @@ it('loads the real NLP dependency and scores whitespace and stem matches in the 
       ],
     }),
   );
-  const result = spawnSync(
-    process.execPath,
-    [
-      path.resolve('dist/src/entrypoint.js'),
-      'eval',
-      '-c',
-      configPath,
-      '-o',
-      outputPath,
-      '--no-cache',
-      '--no-write',
-    ],
-    {
-      encoding: 'utf8',
-      env: { ...process.env, PROMPTFOO_CONFIG_DIR: path.join(directory, 'state') },
-      timeout: 30000,
-    },
+  const { exitCode, stderr } = runCli(
+    ['eval', '-c', configPath, '-o', outputPath, '--no-cache', '--no-write'],
+    { entrypoint: true, env: { PROMPTFOO_CONFIG_DIR: path.join(directory, 'state') } },
   );
-  expect(result.status, result.error?.message || result.stderr || result.stdout).toBe(0);
+  expect(exitCode, stderr).toBe(0);
   const rows = JSON.parse(fs.readFileSync(outputPath, 'utf8')).results.results;
   expect(rows).toHaveLength(2);
   for (const row of rows) {
