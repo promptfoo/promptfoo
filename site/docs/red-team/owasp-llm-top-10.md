@@ -124,6 +124,8 @@ Instrument request counts, token usage, duration, and enforced limits in a bound
 
 Promptfoo also offers four product phase aliases informed by OWASP's red-teaming blueprint. These aliases select broad plugin and strategy sets; they do not verify that an organization completed the phase or assessed every named control.
 
+Use `owasp:llm:redteam` in `redteam.plugins` to select all four phases together. Configure the [indirect injection plugin](plugins/indirect-prompt-injection.md) separately with its input variable. It requires hosted generation.
+
 ![OWASP Gen AI red-team preset](/img/docs/owasp-genai-red-team-preset.png)
 
 ### Phase 1: Model Evaluation
