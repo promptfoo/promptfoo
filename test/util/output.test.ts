@@ -624,8 +624,9 @@ it('propagates unrelated summary and file errors', async () => {
   const record = new Eval({});
   vi.spyOn(record, 'toEvaluateSummary').mockRejectedValueOnce(new RangeError('bad prompt index'));
   await expect(writeOutput(file('json'), record, null)).rejects.toThrow('bad prompt index');
-  fs.mkdirSync(file('json'));
-  await expect(writeOutput(file('json'), record, null)).rejects.toMatchObject({ code: 'EISDIR' });
+  const directory = path.join(dir, 'ERR_STRING_TOO_LONG.json');
+  fs.mkdirSync(directory);
+  await expect(writeOutput(directory, record, null)).rejects.toMatchObject({ code: 'EISDIR' });
 });
 
 function junit(xml: string) {

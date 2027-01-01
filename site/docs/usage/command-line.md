@@ -605,6 +605,8 @@ Export an eval record to JSON format. To export the most recent, use `latest`.
 
 Exports always redact config secrets before writing. Media bytes are opt-in because they can make the export much larger and may contain sensitive user content. Without `--include-media`, blob references remain in the exported results and resolve only when the target Promptfoo data directory already has the referenced blobs.
 
+If a large eval exceeds the JSON size limit, use `-o output.jsonl` to stream result rows. JSONL omits the eval configuration and metadata. For legacy imports with `results.version` 2, keep the original JSON file because JSONL can be empty.
+
 :::warning
 Eval exports can still contain user data in prompts, outputs, variables, traces, and opt-in media. Inspect an export before sharing it.
 :::
