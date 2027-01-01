@@ -131,6 +131,11 @@ describe('rendering', () => {
     expect(await render('Result: {{ output }}', vars)).toBe('Result: ab');
   });
 
+  it('pre-renders a variable whose template only uses Nunjucks globals', async () => {
+    const vars = { output: '{{ "" | default(range(3) | join(","), true) }}' };
+    expect(await render('Result: {{ output }}', vars)).toBe('Result: 0,1,2');
+  });
+
   it('sends literal Nunjucks to the target when the suite disables templating', async () => {
     const target = createMockProvider();
     await evaluateSuite({

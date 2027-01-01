@@ -995,6 +995,24 @@ describe('multi-input plugin selection', () => {
     });
     expect(injectVar).toBe('prompt');
   });
+
+  it('keeps non-Nunjucks names as single-input inject variables', async () => {
+    pluginAction('contracts').mockResolvedValue([row('test')]);
+    const { injectVar } = await generate({
+      prompts: ['{{ namespace }}'],
+      plugins: [{ id: 'contracts', numTests: 1 }],
+    });
+    expect(injectVar).toBe('namespace');
+  });
+
+  it('infers the iterable instead of the implicit loop object', async () => {
+    pluginAction('contracts').mockResolvedValue([row('test')]);
+    const { injectVar } = await generate({
+      prompts: ['{% for c in query %}{{ c }}{{ loop.index }}{% endfor %}'],
+      plugins: [{ id: 'contracts', numTests: 1 }],
+    });
+    expect(injectVar).toBe('query');
+  });
 });
 
 describe('file-based generation', () => {

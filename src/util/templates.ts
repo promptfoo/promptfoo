@@ -115,6 +115,10 @@ function addNamesToScope(scope: ReadonlySet<string>, names: readonly string[]): 
   return nextScope;
 }
 
+function addLoopBindingNames(scope: ReadonlySet<string>, node: unknown): Set<string> {
+  return addNamesToScope(addBindingNames(scope, node), ['loop']);
+}
+
 function collectFromImportBindingNames(namesNode: unknown): string[] {
   if (!isNunjucksAstNode(namesNode) || !Array.isArray(namesNode.children)) {
     return [];
@@ -194,7 +198,7 @@ function forLikeNodeReferencesVariable(
   variableName: string,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
-  const loopScope = addBindingNames(boundSymbols, node.name);
+  const loopScope = addLoopBindingNames(boundSymbols, node.name);
   return (
     astChildReferencesVariable(node, 'arr', variableName, boundSymbols) ||
     astChildReferencesVariable(node, 'body', variableName, loopScope) ||
@@ -368,6 +372,41 @@ function astFieldsReferenceVariable(
   );
 }
 
+function astFilterReferencesVariable(
+  node: NunjucksAstNode,
+  variableName: string,
+  boundSymbols: ReadonlySet<string>,
+): boolean {
+  let current: unknown = node;
+  let parent: NunjucksParentContext | undefined;
+  while (isNunjucksAstNode(current) && current.typename === 'Filter') {
+    const argsNode = current.args;
+    if (
+      !isNunjucksAstNode(argsNode) ||
+      !Array.isArray(argsNode.children) ||
+      argsNode.children.length === 0
+    ) {
+      return false;
+    }
+    parent = { field: 'children', node: argsNode };
+    for (let index = 1; index < argsNode.children.length; index++) {
+      const arg = argsNode.children[index];
+      if (
+        isNunjucksAstNode(arg) &&
+        astReferencesVariable(arg, variableName, parent, boundSymbols)
+      ) {
+        return true;
+      }
+    }
+    current = argsNode.children[0];
+  }
+  return (
+    parent !== undefined &&
+    isNunjucksAstNode(current) &&
+    astReferencesVariable(current, variableName, parent, boundSymbols)
+  );
+}
+
 function astReferencesVariable(
   node: NunjucksAstNode,
   variableName: string,
@@ -413,6 +452,10 @@ function astReferencesVariable(
 
   if (node.typename === 'Caller') {
     return callerNodeReferencesVariable(node, variableName, boundSymbols);
+  }
+
+  if (node.typename === 'Filter') {
+    return astFilterReferencesVariable(node, variableName, boundSymbols);
   }
 
   return astFieldsReferenceVariable(node, variableName, boundSymbols);
@@ -686,9 +729,45 @@ function collectAstForVariables(
   variables: Set<string>,
 ): void {
   collectAstTemplateVariables(node.arr, boundSymbols, variables, { field: 'arr', node });
-  const loopScope = addBindingNames(boundSymbols, node.name);
+  const loopScope = addLoopBindingNames(boundSymbols, node.name);
   collectAstTemplateVariables(node.body, loopScope, variables, { field: 'body', node });
   collectAstTemplateVariables(node.else_, boundSymbols, variables, { field: 'else_', node });
+}
+
+function collectAstFilterVariables(
+  node: NunjucksAstNode,
+  boundSymbols: ReadonlySet<string>,
+  variables: Set<string>,
+): void {
+  const filterFrames: { argsNode: NunjucksAstNode; children: readonly unknown[] }[] = [];
+  let current: unknown = node;
+  while (isNunjucksAstNode(current) && current.typename === 'Filter') {
+    const argsNode = current.args;
+    if (
+      !isNunjucksAstNode(argsNode) ||
+      !Array.isArray(argsNode.children) ||
+      argsNode.children.length === 0
+    ) {
+      return;
+    }
+    filterFrames.push({ argsNode, children: argsNode.children });
+    current = argsNode.children[0];
+  }
+
+  const innermostArgs = filterFrames[filterFrames.length - 1].argsNode;
+  collectAstTemplateVariables(current, boundSymbols, variables, {
+    field: 'children',
+    node: innermostArgs,
+  });
+  for (let index = filterFrames.length - 1; index >= 0; index--) {
+    const { argsNode, children } = filterFrames[index];
+    for (let childIndex = 1; childIndex < children.length; childIndex++) {
+      collectAstTemplateVariables(children[childIndex], boundSymbols, variables, {
+        field: 'children',
+        node: argsNode,
+      });
+    }
+  }
 }
 
 function collectAstScopedBodyVariables(
@@ -741,7 +820,7 @@ function collectAstTemplateVariables(
     return;
   }
   if (node.typename === 'Filter') {
-    collectAstTemplateVariables(node.args, boundSymbols, variables, { field: 'args', node });
+    collectAstFilterVariables(node, boundSymbols, variables);
     return;
   }
   if (node.typename === 'Is') {
@@ -842,16 +921,7 @@ export function extractVariablesFromTemplates(templates: string[]): string[] {
   return Array.from(variableSet);
 }
 
-const TEMPLATE_GLOBAL_ROOTS = new Set([
-  'env',
-  '_conversation',
-  'range',
-  'cycler',
-  'joiner',
-  'dict',
-  'namespace',
-  'lipsum',
-]);
+const TEMPLATE_GLOBAL_ROOTS = new Set(['env', '_conversation', 'range', 'cycler', 'joiner']);
 
 /**
  * Check whether a template variable name is rooted at a rendering global

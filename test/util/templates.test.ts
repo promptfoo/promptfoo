@@ -223,6 +223,13 @@ it('keeps free references outside a loop binding scope', () => {
   expect(extractVariablesFromTemplate(template)).toEqual(['item.name', 'values']);
 });
 
+it('treats the implicit loop object as bound inside the loop body', () => {
+  const template = '{% for c in query %}{{ c }}{{ loop.index }}{% endfor %}';
+
+  expect(extractVariablesFromTemplate(template)).toEqual(['query']);
+  expect(extractVariablesFromTemplate('{{ loop.index }}')).toEqual(['loop.index']);
+});
+
 it('collects free variables from compound loop iterable expressions', () => {
   const template = '{% for item in [missing] %}{{ item }}{% endfor %}';
 
@@ -241,12 +248,28 @@ it('extracts call-rooted lookup chains iteratively', () => {
   expect(extractVariablesFromTemplate(template)).toEqual(['make']);
 });
 
+it('extracts from deeply nested filter chains without overflowing the stack', () => {
+  const template = `{{ missing${' | trim'.repeat(3000)} }}`;
+
+  expect(extractVariablesFromTemplate(template)).toEqual(['missing']);
+  expect(analyzeTemplateReference(template, 'missing')).toEqual({
+    referenced: true,
+    parsed: true,
+  });
+});
+
 it('collects filter arguments without treating template globals as prompt inputs', () => {
   const template = '{{ prompt | default(env.DEFAULT_QUERY) }}';
 
   expect(extractVariablesFromTemplate(template)).toEqual(['prompt', 'env.DEFAULT_QUERY']);
   expect(isTemplateGlobalVariable('env.DEFAULT_QUERY')).toBe(true);
   expect(isTemplateGlobalVariable('_conversation')).toBe(true);
+  expect(isTemplateGlobalVariable('range')).toBe(true);
+  expect(isTemplateGlobalVariable('cycler')).toBe(true);
+  expect(isTemplateGlobalVariable('joiner')).toBe(true);
+  expect(isTemplateGlobalVariable('dict')).toBe(false);
+  expect(isTemplateGlobalVariable('namespace')).toBe(false);
+  expect(isTemplateGlobalVariable('lipsum')).toBe(false);
   expect(isTemplateGlobalVariable('prompt')).toBe(false);
 });
 
