@@ -253,3 +253,19 @@ it('returns no trace when every row is malformed', async () => {
 
   await expect(createTraceProvider(config).fetchTrace(traceId)).resolves.toBeNull();
 });
+
+it('keeps the event ID fallback and a sub-millisecond mixed-unit duration', async () => {
+  network({
+    rows: [
+      {
+        id: 'event',
+        span_id: '',
+        metrics: { start: 1704067200.0006, end: '2024-01-01T00:00:00.000700Z' },
+      },
+    ],
+  });
+  const result = await createTraceProvider(config).fetchTrace(traceId);
+  expect(result?.spans).toMatchObject([
+    { spanId: 'event', startTime: 1704067200001, endTime: 1704067200001 },
+  ]);
+});

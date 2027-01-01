@@ -71,17 +71,11 @@ function timestamp(value: unknown) {
   return undefined;
 }
 
-function transformSpan(value: unknown, options?: FetchTraceOptions): SpanData | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return null;
-  }
-  const row = value as BraintrustSpan;
-  const spanId = row.span_id ?? row.id;
+function spanTiming(row: BraintrustSpan, cutoff?: number) {
   const startTime = timestamp(row.metrics?.start) ?? timestamp(row.created);
-  if (typeof spanId !== 'string' || !spanId.trim() || startTime === undefined) {
+  if (!startTime) {
     return null;
   }
-  const cutoff = options?.earliestStartTime;
   if (cutoff !== undefined) {
     const tolerance = Number.isInteger(cutoff) ? 0 : halfStep(cutoff);
     if (startTime.fraction + startTime.uncertainty + tolerance < cutoff - startTime.ms) {
@@ -100,10 +94,33 @@ function transformSpan(value: unknown, options?: FetchTraceOptions): SpanData | 
       return null;
     }
   }
+  return {
+    startTime: startTime.storedMs,
+    ...(endTime && { endTime: Math.max(startTime.storedMs, endTime.storedMs) }),
+  };
+}
+
+function isSpanId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function transformSpan(value: unknown, options?: FetchTraceOptions): SpanData | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  const row = value as BraintrustSpan;
+  // Empty span IDs historically fell back to the event ID. Reject malformed non-string IDs.
+  const spanId = row.span_id == null || row.span_id === '' ? row.id : row.span_id;
+  if (!isSpanId(spanId)) {
+    return null;
+  }
+  const timing = spanTiming(row, options?.earliestStartTime);
+  if (!timing) {
+    return null;
+  }
   if (
     row.span_parents != null &&
-    (!Array.isArray(row.span_parents) ||
-      row.span_parents.some((parent) => typeof parent !== 'string' || !parent.trim()))
+    (!Array.isArray(row.span_parents) || !row.span_parents.every(isSpanId))
   ) {
     return null;
   }
@@ -111,7 +128,7 @@ function transformSpan(value: unknown, options?: FetchTraceOptions): SpanData | 
   const parentSpanId = row.span_parents
     ?.slice()
     .reverse()
-    .find((parent) => parent && parent !== spanId);
+    .find((parent) => parent !== spanId);
   const name =
     typeof row.span_attributes?.name === 'string' ? row.span_attributes.name : 'braintrust.span';
   const isToolSpan = row.span_attributes?.type === 'tool';
@@ -131,8 +148,7 @@ function transformSpan(value: unknown, options?: FetchTraceOptions): SpanData | 
     spanId,
     ...(parentSpanId && { parentSpanId }),
     name,
-    startTime: startTime.storedMs,
-    ...(endTime && { endTime: Math.max(startTime.storedMs, endTime.storedMs) }),
+    ...timing,
     attributes,
     statusCode: row.error ? 2 : 1,
     ...(typeof row.error === 'string' && row.error && { statusMessage: row.error }),
