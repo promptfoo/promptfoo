@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import type { Server } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 import {
@@ -24,6 +24,7 @@ import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
 import { OTLPTracingExporter } from '../../../src/providers/openai/agents-tracing';
 import { OTLPReceiver } from '../../../src/tracing/otlpReceiver';
+import { decodeExportTraceServiceRequest } from '../../../src/tracing/protobuf';
 import { getTraceStore } from '../../../src/tracing/store';
 import { mockProcessEnv, PROXY_ENV_KEYS } from '../../util/utils';
 import {
@@ -110,6 +111,87 @@ function span(data: SpanData, options: Partial<ConstructorParameters<typeof Span
 }
 
 const stored = (id = traceId) => getTraceStore().getSpans(id, { sanitizeAttributes: false });
+
+it('exports matching parent and child IDs in mixed JSON and protobuf destinations', async () => {
+  const bodies = new Map<string, Buffer>();
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      bodies.set(req.headers['content-type']!, Buffer.concat(chunks));
+      res.end();
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const destination = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  const make = (format: 'json' | 'protobuf', spanId: string, parentId?: string) =>
+    new Span(
+      {
+        traceId: 'trace_0123456789abcdef0123456789abcdef',
+        spanId,
+        parentId,
+        startedAt: '2026-05-06T12:00:00.000Z',
+        endedAt: '2026-05-06T12:00:01.000Z',
+        traceMetadata: {
+          'promptfoo.otlp_endpoint': destination,
+          'promptfoo.otlp_format': format,
+          'promptfoo.service_name': 'fixture',
+        },
+        data: { type: 'custom', name: 'fixture', data: {} },
+      },
+      processor,
+    );
+  try {
+    await exporter.export(
+      (['json', 'protobuf'] as const).flatMap((format) => [
+        make(format, 'span_0123456789abcdef'),
+        make(format, 'span_fedcba9876543210', 'span_0123456789abcdef'),
+      ]),
+    );
+    const binary = bodies.get('application/x-protobuf')!;
+    // Captured from the unmodified exporter for this same input.
+    expect(binary).toEqual(
+      Buffer.from(
+        'Ct4CChsKGQoMc2VydmljZS5uYW1lEgkKB2ZpeHR1cmUSvgIKEgoQb3BlbmFpLWFnZW50cy1qcxKNAQoQASNFZ4mrze8BI0VniavN7xIIASNFZ4mrze8qB2ZpeHR1cmUwATkAgDQqJ/isGEEASs9lJ/isGEojChdvcGVuYWkuYWdlbnRzLnNwYW5fdHlwZRIICgZjdXN0b21KKwoeb3BlbmFpLmFnZW50cy5jdXN0b21fc3Bhbi5uYW1lEgkKB2ZpeHR1cmV6ABKXAQoQASNFZ4mrze8BI0VniavN7xII/ty6mHZUMhAiCAEjRWeJq83vKgdmaXh0dXJlMAE5AIA0Kif4rBhBAErPZSf4rBhKIwoXb3BlbmFpLmFnZW50cy5zcGFuX3R5cGUSCAoGY3VzdG9tSisKHm9wZW5haS5hZ2VudHMuY3VzdG9tX3NwYW4ubmFtZRIJCgdmaXh0dXJlegA=',
+        'base64',
+      ),
+    );
+    const jsonSpans = JSON.parse(bodies.get('application/json')!.toString()).resourceSpans[0]
+      .scopeSpans[0].spans;
+    const binarySpans = (await decodeExportTraceServiceRequest(binary)).resourceSpans[0]
+      .scopeSpans[0].spans;
+    const identities = [
+      {
+        traceId: '0123456789abcdef0123456789abcdef',
+        spanId: '0123456789abcdef',
+        parentSpanId: undefined,
+      },
+      {
+        traceId: '0123456789abcdef0123456789abcdef',
+        spanId: 'fedcba9876543210',
+        parentSpanId: '0123456789abcdef',
+      },
+    ];
+    expect(
+      jsonSpans.map(({ traceId, spanId, parentSpanId }: any) => ({
+        traceId,
+        spanId,
+        parentSpanId,
+      })),
+    ).toEqual(identities);
+    expect(
+      binarySpans.map(({ traceId, spanId, parentSpanId }) => ({
+        traceId: Buffer.from(traceId).toString('hex'),
+        spanId: Buffer.from(spanId).toString('hex'),
+        parentSpanId: parentSpanId?.length ? Buffer.from(parentSpanId).toString('hex') : undefined,
+      })),
+    ).toEqual(identities);
+  } finally {
+    server.close();
+    await once(server, 'close');
+  }
+});
 
 it.each(['json', 'protobuf'] as const)(
   'sends private %s spans to their own collector amid a public JSON trace',

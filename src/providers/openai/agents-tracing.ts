@@ -44,7 +44,7 @@ export class OTLPTracingExporter implements TracingExporter {
     await Promise.all(
       [...spansByEndpoint.values()].map(async ({ endpoint: otlpEndpoint, format, spans }) => {
         try {
-          const otlpPayload = this.transformToOTLP(spans);
+          const otlpPayload = this.transformToOTLP(spans, format);
           const url = `${otlpEndpoint}/v1/traces`;
           const body =
             format === 'protobuf'
@@ -88,9 +88,9 @@ export class OTLPTracingExporter implements TracingExporter {
   }
 
   /**
-   * Transform openai-agents-js spans to OTLP JSON format.
+   * Transform openai-agents-js spans to the destination OTLP format.
    */
-  private transformToOTLP(spans: Span<any>[]): any {
+  private transformToOTLP(spans: Span<any>[], format: TracingExportFormat): any {
     const spansByService = new Map<string, Span<any>[]>();
     const defaultServiceName = getTracingServiceName();
 
@@ -112,7 +112,7 @@ export class OTLPTracingExporter implements TracingExporter {
             scope: {
               name: 'openai-agents-js',
             },
-            spans: serviceSpans.map((span) => this.spanToOTLP(span)),
+            spans: serviceSpans.map((span) => this.spanToOTLP(span, format)),
           },
         ],
       })),
@@ -122,7 +122,7 @@ export class OTLPTracingExporter implements TracingExporter {
   /**
    * Convert a single span to OTLP format.
    */
-  private spanToOTLP(span: Span<any>): any {
+  private spanToOTLP(span: Span<any>, format: TracingExportFormat): any {
     const startTime = span.startedAt ? new Date(span.startedAt).getTime() : Date.now();
     const endTime = span.endedAt ? new Date(span.endedAt).getTime() : undefined;
     const traceId = span.traceId || this.generateTraceId();
@@ -131,9 +131,9 @@ export class OTLPTracingExporter implements TracingExporter {
       span.parentId || getStringTraceMetadata(span, 'promptfoo.parent_span_id') || undefined;
 
     return {
-      traceId: this.hexToBase64(traceId, 'trace'),
-      spanId: this.hexToBase64(spanId, 'span'),
-      parentSpanId: parentSpanId ? this.hexToBase64(parentSpanId, 'span') : undefined,
+      traceId: this.encodeId(traceId, 'trace', format),
+      spanId: this.encodeId(spanId, 'span', format),
+      parentSpanId: parentSpanId ? this.encodeId(parentSpanId, 'span', format) : undefined,
       name: this.getSpanName(span),
       kind:
         span.spanData.type === 'generation' || span.spanData.type === 'response'
@@ -402,9 +402,13 @@ export class OTLPTracingExporter implements TracingExporter {
   }
 
   /**
-   * Convert hex string to base64 for OTLP JSON payloads.
+   * Convert SDK IDs to OTLP JSON hex strings or protobuf bytes.
    */
-  private hexToBase64(hex: string, kind: 'trace' | 'span'): string {
+  private encodeId(
+    hex: string,
+    kind: 'trace' | 'span',
+    format: TracingExportFormat,
+  ): string | Buffer {
     if (!hex) {
       return '';
     }
@@ -418,11 +422,13 @@ export class OTLPTracingExporter implements TracingExporter {
         cleanHex = cleanHex.padEnd(targetLength, '0');
       }
 
-      return Buffer.from(cleanHex, 'hex').toString('base64');
+      const bytes = Buffer.from(cleanHex, 'hex');
+      return format === 'protobuf' ? bytes : bytes.toString('hex');
     } catch (error) {
-      logger.error(`[AgentsTracing] Failed to convert hex to base64: ${hex}`, { error });
+      logger.error(`[AgentsTracing] Failed to encode ID: ${hex}`, { error });
       const fallbackLen = kind === 'span' ? 16 : 32;
-      return Buffer.from(this.generateRandomHex(fallbackLen), 'hex').toString('base64');
+      const bytes = Buffer.from(this.generateRandomHex(fallbackLen), 'hex');
+      return format === 'protobuf' ? bytes : bytes.toString('hex');
     }
   }
 
