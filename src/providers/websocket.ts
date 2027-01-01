@@ -160,9 +160,8 @@ function compileStreamResponse(source: string) {
   const expression = `(${source}\n)`;
   try {
     // Parse in the same function context as new Function (including new.target).
-    const fn = parseExpressionAt(`function(){ return ${expression}; }`, 0, {
-      ecmaVersion: 'latest',
-    });
+    const wrapped = `function(){ return ${expression}; }`;
+    const fn = parseExpressionAt(wrapped, 0, { ecmaVersion: 'latest' });
     const first = fn.type === 'FunctionExpression' && fn.body.body[0];
     const value = first && first.type === 'ReturnStatement' ? first.argument : null;
     // Keep implicit factory calls and method receivers only for expressions
@@ -175,8 +174,22 @@ function compileStreamResponse(source: string) {
         `return (fn => typeof fn === "function" ? fn(accumulator, data, context) : fn)(${expression});`,
       );
     }
-    const invoke =
-      isInlineHandler(value) || (legacy && value?.type === 'MemberExpression' && !value.computed);
+    if (legacy && value?.type === 'MemberExpression' && value.computed) {
+      // Evaluate both operands and the lookup once. An index may select a tuple or a method.
+      const { object, property } = value;
+      const receiver = wrapped.slice(object.start, object.end);
+      const key = wrapped.slice(property.start, property.end);
+      return new Function(
+        ...params,
+        `return ((target, index) => {
+          const member = target[index];
+          return typeof member === "function"
+            ? Reflect.apply(member, target, [accumulator, data, context])
+            : member;
+        })((${receiver}), (${key}));`,
+      );
+    }
+    const invoke = isInlineHandler(value) || (legacy && value?.type === 'MemberExpression');
     return new Function(
       ...params,
       `return ${expression}${invoke ? '(accumulator, data, context)' : ''};`,
@@ -185,8 +198,15 @@ function compileStreamResponse(source: string) {
     if (!(error instanceof SyntaxError) || !/\breturn\b/.test(source)) {
       throw error;
     }
-    // Keep local declarations in a separate scope from the injected parameters.
-    return new Function(...params, `{\n${source}\n}`);
+    try {
+      return new Function(...params, source);
+    } catch (bodyError) {
+      if (!(bodyError instanceof SyntaxError)) {
+        throw bodyError;
+      }
+      // Locals can shadow the injected names. A function scope keeps directives active.
+      return new Function(...params, `return (function () {\n${source}\n})(...arguments);`);
+    }
   }
 }
 
