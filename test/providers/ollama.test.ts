@@ -252,7 +252,7 @@ describe.each([
     const remove = vi.fn(() => eviction.promise);
     vi.spyOn(cache, 'fetchWithCache').mockResolvedValueOnce({
       data: '{"error":"generation failed"}',
-      cached: false,
+      cached: true,
       status: 200,
       statusText: 'OK',
       deleteFromCache: remove,
@@ -275,11 +275,75 @@ describe.each([
     expect((await new Provider('qwen3').callApi('hi')).error).toContain('unreachable');
   });
 
-  it('rejects invalid JSON', async () => {
-    reply('invalid json');
-    expect((await new Provider('qwen3').callApi('hi')).error).toContain(
-      'Ollama API response error',
-    );
+  it.each([
+    ['empty body', '  \n', 'empty response'],
+    ['invalid JSON', '{"response":"private text', 'invalid JSON'],
+    ['non-object frame', 'null', 'expected a JSON object'],
+    ['array frame', '[]', 'expected a JSON object'],
+    ['unfinished stream', JSON.stringify({ ...text('partial'), done: false }) + '\n', 'done: true'],
+    [
+      'missing final marker',
+      [JSON.stringify({ ...text('partial'), done: false }), JSON.stringify(text('tail'))].join(
+        '\n',
+      ),
+      'done: true',
+    ],
+  ])('recovers from %s and caches only the complete generation', async (_, body, detail) => {
+    const provider = new Provider('qwen3');
+    reply(body);
+    stream({ ...text('recovered'), done: true });
+
+    const result = await provider.callApi('hi');
+    expect(result.error).toContain('Ollama API response error');
+    expect(result.error).toContain(detail);
+    expect(result.error).not.toContain('private text');
+    expect(result.output).toBeUndefined();
+    expect(await provider.callApi('hi')).toEqual({ cached: false, output: 'recovered' });
+    expect(await provider.callApi('hi')).toEqual({ cached: true, output: 'recovered' });
+    expect(http).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [200, 'OK', '{"\\u0065rror":"failed"}', 'Ollama error: failed'],
+    [400, 'Bad Request', '{"\\u0065rror":"failed"}', 'Ollama API error: 400 Bad Request: failed'],
+    [400, 'Bad Request', '\uFEFF{"error":"failed"}', 'Ollama API error: 400 Bad Request: failed'],
+  ] as const)(
+    'extracts the HTTP %i %s error in %s without leaking earlier records',
+    async (status, statusText, record, error) => {
+      reply(`private text\n${record}`, { status, statusText });
+      expect(await new Provider(model).callApi('hi')).toEqual({ error });
+    },
+  );
+
+  it('preserves the original failure if a stale partial cannot be evicted', async () => {
+    const remove = vi.fn().mockRejectedValue(new Error('cache failure'));
+    vi.spyOn(cache, 'fetchWithCache').mockResolvedValueOnce({
+      data: '{"done":false}',
+      status: 200,
+      statusText: 'OK',
+      cached: true,
+      deleteFromCache: remove,
+    });
+    expect((await new Provider(model).callApi('hi')).error).toContain('done: true');
+    expect(remove).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a completed generation when a concurrent partial response arrives later', async () => {
+    const provider = new Provider('qwen3');
+    const pending = holdRequest(http);
+    const late = provider.callApi('hi', undefined, { abortSignal: new AbortController().signal });
+    await pending.started;
+    stream({ ...text('complete'), done: true });
+    expect((await provider.callApi('hi')).output).toBe('complete');
+    pending.reply({ ...text('partial'), done: false });
+    expect((await late).error).toContain('done: true');
+    expect(await provider.callApi('hi')).toEqual({ cached: true, output: 'complete' });
+    expect(http).toHaveBeenCalledTimes(2);
+  });
+
+  it('accepts a single response that omits the done flag', async () => {
+    stream(text('answer'));
+    expect(await new Provider('qwen3').callApi('hi')).toEqual({ cached: false, output: 'answer' });
   });
 
   it('recovers on an identical request after an error interrupts an HTTP 200 stream', async () => {
