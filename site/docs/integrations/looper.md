@@ -1,16 +1,16 @@
 ---
 sidebar_label: Looper
-description: Automate LLM testing in CI/CD by integrating Promptfoo with Looper workflows. Configure quality gates, caching, and multi-environment evaluations for production AI pipelines.
+description: Run a trusted Promptfoo suite in Looper, enforce its pass-rate threshold, and manage credentials, report artifacts, response cache access, and retention.
 ---
 
 # Setting up Promptfoo with Looper
 
-This guide shows you how to integrate **Promptfoo** evaluations into a Looper CI/CD workflow so that every pull‑request (and optional nightly job) automatically runs your prompt tests.
+Run an eval from a Looper workflow on a pull request or through an explicitly configured manual trigger. The eval's exit status can gate the flow; its report stays in the job workspace unless you choose to publish it.
 
 ## Prerequisites
 
-- A working Looperinstallation with workflow execution enabled
-- A build image (or declared tools) that provides a [supported Node.js version](/docs/installation#nodejs-runtime-support) and **jq 1.6+**
+- A working Looper installation with workflow execution enabled
+- A build image (or declared tools) that provides **Node.js `^22.22.2 || ^24.15.0 || >=26`** (Node.js 24 LTS recommended) and **jq 1.6+**
 - `promptfooconfig.yaml` and your prompt fixtures (`prompts/**/*.json`) committed to the repository
 
 ## Create `.looper.yml`
@@ -39,25 +39,16 @@ flows:
   default:
     - (name Install Promptfoo) npm install -g promptfoo
 
-    - (name Evaluate Prompts) |
-      promptfoo eval \
-      -c promptfooconfig.yaml \
-      --prompts "prompts/**/*.json" \
-      --share \
-      -o output.json
+    - >-
+      (name Evaluate Prompts) promptfoo eval --no-share
+      -c promptfooconfig.yaml --prompts "prompts/**/*.json" -o output.json
 
-    - (name Quality gate) |
-      SUCC=$(jq -r '.results.stats.successes' output.json)
-      FAIL=$(jq -r '.results.stats.failures' output.json)
-      echo "✅ $SUCC  ❌ $FAIL"
-      test "$FAIL" -eq 0 # non‑zero exit fails the build
-
-  # ---------- nightly scheduled flow ----------
+  # ---------- manually triggered flow ----------
   nightly:
     - call: default # reuse the logic above
-    - (name Upload artefacts) |
-      aws s3 cp output.json s3://your-bucket/promptfoo/output.json
 ```
+
+The example does not upload `output.json`. Before adding an artifact or S3 upload, verify the destination owner, access policy, and retention settings; reports can contain prompts, variables, and outputs.
 
 ### How it works
 
@@ -70,22 +61,16 @@ flows:
 
 ## Caching Promptfoo results
 
-Looper lacks a first‑class cache API. Two common approaches:
-
-1. **Persistent volume** – mount `${HOME}/.promptfoo/cache` on a reusable volume.
-2. **Persistence tasks** – pull/push the cache at the start and end of the flow:
+If your Looper installation supports persistence, use a restricted volume or a reviewed persistence task for the response cache. Cached responses may contain the same sensitive inputs and outputs as the report.
 
 ## Setting quality thresholds
 
-By default, `promptfoo eval` requires a 100% pass rate, so Looper stops before a later step can apply a lower threshold. To allow a pass rate of 95% or higher, replace **both** the Evaluate Prompts and Quality gate steps above with this step:
+By default, `promptfoo eval` requires a 100% pass rate. A lower threshold in a later step cannot help if Looper has already stopped. To accept a pass rate of at least 95%, replace the Evaluate Prompts step above with this one:
 
 ```yaml
 - >-
-  (name Evaluate Prompts) PROMPTFOO_PASS_RATE_THRESHOLD=95 promptfoo eval
-  -c promptfooconfig.yaml
-  --prompts "prompts/**/*.json"
-  --share
-  -o output.json
+  (name Evaluate Prompts) PROMPTFOO_PASS_RATE_THRESHOLD=95 promptfoo eval --no-share
+  -c promptfooconfig.yaml --prompts "prompts/**/*.json" -o output.json
 ```
 
 ## Multi‑environment evaluations
@@ -96,13 +81,13 @@ Evaluate both staging and production configs and compare failures:
 flows:
   compare-envs:
     - (name Eval‑prod) |
-      promptfoo eval \
+      promptfoo eval --no-share \
       -c promptfooconfig.prod.yaml \
       --prompts "prompts/**/*.json" \
       -o output-prod.json
 
     - (name Eval‑staging) |
-      promptfoo eval \
+      promptfoo eval --no-share \
       -c promptfooconfig.staging.yaml \
       --prompts "prompts/**/*.json" \
       -o output-staging.json
@@ -135,7 +120,7 @@ In order to send evaluation results elsewhere, use:
 | `npm: command not found` | Add `nodejs:` under `tools` or use an image with Node pre‑installed.                    |
 | Cache not restored       | Verify the path and that the `files pull` task succeeds.                                |
 | Long‑running jobs        | Split prompt sets into separate flows or raise `timeoutMillis` in the build definition. |
-| API rate limits          | Enable Promptfoo cache and/or rotate API keys.                                          |
+| API rate limits          | Reduce concurrency or add a delay; respect the provider's quota and retry policy.       |
 
 ## Best practices
 
