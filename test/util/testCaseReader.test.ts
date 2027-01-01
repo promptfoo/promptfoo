@@ -490,6 +490,33 @@ describe('structured test files', () => {
     },
   );
 
+  it.each(['vars', 'flat'])('tracks decoded %s sources after path rendering', async (kind) => {
+    await runDbMigrations();
+    restoreEnv = mockProcessEnv({ DOC_PATH: 'input.json', TITLE_PATH: 'title.txt' });
+    const marker = 'file://' + write('marker.txt', 'private');
+    write('input.json', JSON.stringify(JSON.stringify({ file: marker })));
+    write('title.txt', 'Hello {{ name }}');
+    const row = {
+      doc: 'file://{{ env.DOC_PATH }}',
+      title: 'file://{{ env.TITLE_PATH }}',
+      name: 'Ada',
+    };
+    write('vars.yaml', JSON.stringify(kind === 'vars' ? row : [row]));
+    const tests =
+      kind === 'vars'
+        ? [await readTest({ vars: 'vars.yaml' }, base)]
+        : await readTests({ path: 'vars.yaml' }, base);
+    const record = await evaluateSuite({
+      providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+      prompts: [toPrompt('{{ context.file }} | {{ title }}')],
+      defaultTest: { options: { transformVars: '({context: JSON.parse(vars.doc)})' } },
+      tests,
+    });
+    expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+      marker + ' | Hello Ada',
+    );
+  });
+
   it('renders a configured prompt beside an unused structured import', async () => {
     await runDbMigrations();
     write('input.json', '{"body":"inert"}');
@@ -503,9 +530,14 @@ describe('structured test files', () => {
         },
       ],
       defaultTest: await readTest({ vars: 'vars.yaml' }, base),
-      tests: [{}, await readTest({ vars: 'vars.yaml' }, base)],
+      tests: [
+        {},
+        await readTest({ vars: 'vars.yaml' }, base),
+        { options: { transformVars: '(delete vars.doc, vars)' } },
+      ],
     });
     expect((await record.toEvaluateSummary()).results.map((row) => row.response?.output)).toEqual([
+      'Hello Ada',
       'Hello Ada',
       'Hello Ada',
     ]);

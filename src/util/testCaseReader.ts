@@ -82,29 +82,35 @@ function markImportedVars(test: TestCase, names: Set<string>): void {
 // Track decoded structures at the file boundary. A transform can join
 // fragments or parse another layer of JSON. Direct text templates and
 // authored lists remain usable.
-function containsImportedData(parent: object, key: string, value: unknown): boolean {
+function containsImportedData(
+  parent: object,
+  key: string,
+  value: unknown,
+  decodedSources: ReadonlySet<string>,
+): boolean {
   // Literal markers belong to the parent, even when the data field is a
   // top-level column. Keep that information when separating the variables.
   if (getLiteralVarNames(parent, key)?.length) {
     return true;
   }
   const original: unknown = Object.getOwnPropertyDescriptor(parent, key)?.value;
+  if (typeof original === 'string' && decodedSources.has(original)) {
+    return true;
+  }
   if (value === original) {
     return false;
   }
   if (typeof original === 'string' && original.startsWith('file://')) {
-    return (
-      typeof value !== 'string' ||
-      /\.(?:json|ya?ml)$/i.test(original) ||
-      /^(?:file:\/\/|package:)/.test(value.trimStart())
-    );
+    return typeof value !== 'string' || /^(?:file:\/\/|package:)/.test(value.trimStart());
   }
   return Boolean(
     value &&
       typeof value === 'object' &&
       original &&
       typeof original === 'object' &&
-      Object.entries(value).some(([name, child]) => containsImportedData(original, name, child)),
+      Object.entries(value).some(([name, child]) =>
+        containsImportedData(original, name, child, decodedSources),
+      ),
   );
 }
 
@@ -128,14 +134,17 @@ export async function readTestFiles(
 
     for (const p of paths) {
       const rawData = loadYaml(await fsPromises.readFile(p, 'utf-8')) ?? {};
+      const decodedSources = new Set<string>();
       for (const [name, input] of Object.entries(rawData)) {
         const value =
           isRuntimeVar(name) || literalVars?.includes(name)
             ? input
-            : processConfigField(rawData, name, input, maybeLoadConfigFromExternalFile);
+            : processConfigField(rawData, name, input, (child) =>
+                maybeLoadConfigFromExternalFile(child, undefined, undefined, { decodedSources }),
+              );
         // A later vars file can replace a previously imported field.
         imported?.delete(name);
-        if (imported && containsImportedData(rawData, name, value)) {
+        if (imported && containsImportedData(rawData, name, value, decodedSources)) {
           imported.add(name);
         }
         Object.defineProperty(ret, name, {
@@ -332,23 +341,28 @@ async function readLocalStandaloneTestsFile(
       feature: 'yaml tests file',
     });
     const raw = loadYaml(await fsPromises.readFile(resolvedVarsPath, 'utf-8')) as CsvRow[];
-    return csvRowsToTestCases(maybeLoadConfigFromExternalFile(raw), raw);
+    const decodedSources = new Set<string>();
+    const rows = maybeLoadConfigFromExternalFile(raw, undefined, undefined, { decodedSources });
+    return csvRowsToTestCases(rows, { raw, decodedSources });
   }
 
   return [];
 }
 
-function csvRowsToTestCases(rows: CsvRow[], originals?: CsvRow[]): TestCase[] {
+function csvRowsToTestCases(
+  rows: CsvRow[],
+  source?: { raw: CsvRow[]; decodedSources: ReadonlySet<string> },
+): TestCase[] {
   return rows.map((row, idx) => {
     const test = testCaseFromCsvRow(row);
     // Flat YAML rows decode file references before their columns become vars.
-    if (originals) {
+    if (source) {
       const imported = new Set<string>();
       for (const [key, value] of Object.entries(row)) {
         const name = key.trim();
         if (
           Object.prototype.hasOwnProperty.call(test.vars, name) &&
-          containsImportedData(originals[idx], key, value)
+          containsImportedData(source.raw[idx], key, value, source.decodedSources)
         ) {
           imported.add(name);
         }
