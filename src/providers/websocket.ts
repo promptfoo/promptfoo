@@ -164,9 +164,18 @@ function compileStreamResponse(source: string) {
       ecmaVersion: 'latest',
     });
     const first = fn.type === 'FunctionExpression' && fn.body.body[0];
-    const invoke = first && first.type === 'ReturnStatement' && isInlineHandler(first.argument);
+    const value = first && first.type === 'ReturnStatement' ? first.argument : null;
+    // Keep the receiver when selecting a method on an inline factory result.
+    if (
+      value?.type === 'MemberExpression' &&
+      !value.computed &&
+      value.object.type === 'CallExpression' &&
+      value.object.callee.type === 'ArrowFunctionExpression'
+    ) {
+      return new Function(...params, `return ${expression}(accumulator, data, context);`);
+    }
     // An immediately invoked function may already have produced the tuple.
-    const result = invoke
+    const result = isInlineHandler(value)
       ? `(fn => typeof fn === "function" ? fn(accumulator, data, context) : fn)(${expression})`
       : expression;
     return new Function(...params, `return ${result};`);

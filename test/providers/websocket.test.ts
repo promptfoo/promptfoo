@@ -179,7 +179,11 @@ it.each([
   'function handler(acc, data) { return [{ output: data.data }, true]; }',
   'function payload(e) { return e.data; } return [{ output: payload(data) }, true];',
   '(() => (a, d) => [{ output: d.data }, true])()',
+  '(() => function (a, d) { return [{ output: d.data }, true]; })()',
+  'function named(a, d) { return [{ output: d.data }, true]; }.bind(null)',
+  '((o) => o)({ prefix: "ans", read() { return [{ output: this.prefix + "wer" }, true]; } }).read',
   '(() => [{ output: data.data }, true])()',
+  '((rows) => rows)([[{ output: data.data }, true]])[0]',
   '(a, d) => [{ output: new.target ? "other" : d.data }, true]',
   'const context = data.data; return [{ output: context }, true];',
 ])('runs the stream transform %s', async (streamResponse) => {
