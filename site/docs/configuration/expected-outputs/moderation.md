@@ -189,6 +189,8 @@ tests:
 
 To use configured Azure blocklists, set their names and the halt behavior in the provider config:
 
+Matches produce `blocklist:<blocklistName>` flags even when Azure stops category analysis after a blocklist hit.
+
 ```yaml
 tests:
   - assert:
