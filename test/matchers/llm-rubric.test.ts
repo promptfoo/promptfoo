@@ -227,6 +227,18 @@ describe('matchesLlmRubric', () => {
     { verdict: { pass: false }, threshold: undefined, pass: false, score: 0 },
     { verdict: { pass: true }, threshold: 0.8, pass: true, score: 1 },
     { verdict: { pass: true, score: 'high' }, threshold: 0.8, pass: true, score: 1 },
+    { verdict: { pass: true, score: ' 0.4 ' }, threshold: 0.8, pass: false, score: 0.4 },
+    { verdict: { pass: false, score: [1] }, threshold: undefined, pass: false, score: 0 },
+    { verdict: { pass: 'YES', score: null }, threshold: 0.8, pass: true, score: 1 },
+    { verdict: { pass: 1, score: '' }, threshold: 0.8, pass: true, score: 1 },
+    { verdict: { pass: [true], score: null }, threshold: 0.8, pass: false, score: 0 },
+    { verdict: { pass: ['yes'], score: [] }, threshold: 0.8, pass: false, score: 0 },
+    { verdict: { pass: 'pending', score: [0.5] }, threshold: undefined, pass: false, score: 0.5 },
+    { verdict: { pass: true, score: null }, threshold: 0.8, pass: true, score: 1 },
+    { verdict: { pass: true, score: '' }, threshold: 0.8, pass: true, score: 1 },
+    { verdict: { pass: true, score: ' ' }, threshold: 0.8, pass: true, score: 1 },
+    { verdict: { pass: true, score: [] }, threshold: 0.8, pass: true, score: 1 },
+    { verdict: { pass: false, score: true }, threshold: undefined, pass: false, score: 0 },
     { verdict: { score: '0.9' }, threshold: 0.8, pass: true, score: 0.9 },
     { verdict: { pass: 'true' }, threshold: 0.8, pass: true, score: 1 },
     { verdict: { pass: 'false' }, threshold: 0.8, pass: false, score: 0 },
@@ -244,6 +256,13 @@ describe('matchesLlmRubric', () => {
       tokensUsed: { ...tokenUsage, numRequests: 0 },
     });
     expect(result.metadata?.graderError).toBeUndefined();
+  });
+
+  it('uses a finite verdict score when a JSON number overflows', async () => {
+    await expect(grade({ output: '{"pass":true,"score":1e999}' })).resolves.toMatchObject({
+      pass: true,
+      score: 1,
+    });
   });
 
   it.for([true, false, '', ' ', [], [1], {}, 'invalid', 'Infinity', '1e309', NaN, Infinity])(
