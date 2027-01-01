@@ -77,21 +77,13 @@ function removePromptMarker(line: string): { prompt: string; hadListLabel: boole
   // Consume balanced emphasis on the label itself (**1.**). Only keep an
   // opener that also wraps the marker (**1. Prompt:**).
   const withoutListLabel = trimmed.replace(
-    /^(?:[-+*]\s+|(\*{1,3})\d+(?:[.)]|\s*-)\1|(\*+\s*)?\d+(?:[.)]|\s*-))\s*(?=(?:\*+\s*)?prompt\s*(?:\*+\s*)?:)/i,
+    /^(?:(?:[-+]|\*+)\s+|(\*{1,3})\d+(?:[.)]|\s*-)\1|(\*+\s*)?\d+(?:[.)]|\s*-))\s*(?=(?:\*+\s*)?prompt\s*(?:\*+\s*)?:)/i,
     '$2',
   );
   return {
     prompt: removePrefix(withoutListLabel, 'Prompt'),
     hadListLabel: withoutListLabel !== trimmed,
   };
-}
-
-function stripDanglingFormatting(prompt: string): string {
-  // Markdown and globs attached to the text belong to the prompt.
-  return prompt
-    .replace(/^\*+\s+/, '')
-    .replace(/\s+\*+$/, '')
-    .trim();
 }
 
 function cleanPrompt(prompt: string, stripListLabel = true): string {
@@ -107,7 +99,12 @@ function cleanPrompt(prompt: string, stripListLabel = true): string {
   // Handle nested quotes
   cleaned = cleaned.replace(/^'([^']*(?:'{2}[^']*)*)'$/, (_, p1) => p1.replace(/''/g, "'"));
   cleaned = cleaned.replace(/^"([^"]*(?:"{2}[^"]*)*)"$/, (_, p1) => p1.replace(/""/g, '"'));
-  return stripDanglingFormatting(cleaned);
+  // A single loose star may be data (cron schedules, SELECT *). Only
+  // remove spaced formatting when it appears on both sides.
+  if (/^\*+\s/.test(cleaned) && /\s\*+$/.test(cleaned)) {
+    cleaned = cleaned.replace(/^\*+\s+/, '').replace(/\s+\*+$/, '');
+  }
+  return cleaned.trim();
 }
 
 function collectPromptAfterEmptyMarker(lines: string[], startIndex: number): string {
@@ -213,7 +210,7 @@ function parseMultiLinePrompts(
     prompts.push([prompt, ...blockLines].join('\n').trim());
   }
 
-  return toPromptObjects(prompts.map(stripDanglingFormatting).filter(Boolean));
+  return toPromptObjects(prompts);
 }
 
 function parseLegacyPrompts(lines: string[]): { __prompt: string }[] {
