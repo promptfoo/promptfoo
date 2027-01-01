@@ -207,13 +207,11 @@ export function getNunjucksEngineForFilePath(): nunjucks.Environment {
 }
 
 /** Decode external data consistently for literal paths and glob matches. */
-function parseExternalFileContents(contents: string, filePath: string, onDecode?: () => void) {
+function parseExternalFileContents(contents: string, filePath: string) {
   if (filePath.endsWith('.json')) {
-    onDecode?.();
     return JSON.parse(contents.replace(/^\uFEFF/, ''));
   }
   if (filePath.endsWith('.yaml') || filePath.endsWith('.yml')) {
-    onDecode?.();
     return loadYaml(contents);
   }
   if (filePath.endsWith('.csv')) {
@@ -256,10 +254,10 @@ function readExternalGlob(basePath: string, resolvedPath: string): unknown[] {
 }
 
 interface ExternalFileLoadOptions {
-  /** The caller already rendered the path; do not evaluate templates introduced by its values. */
-  skipPathRendering?: boolean;
   /** Record original references decoded as JSON or YAML, including string scalars. */
   decodedSources?: Set<string>;
+  /** The caller already rendered the path; do not evaluate templates introduced by its values. */
+  skipPathRendering?: boolean;
 }
 
 /**
@@ -343,10 +341,15 @@ export function maybeLoadFromExternalFile(
     }
     throw new Error(`Failed to read file ${resolvedPath}: ${error}`);
   }
+  if (
+    resolvedPath.endsWith('.json') ||
+    resolvedPath.endsWith('.yaml') ||
+    resolvedPath.endsWith('.yml')
+  ) {
+    options?.decodedSources?.add(filePath);
+  }
   try {
-    return parseExternalFileContents(contents, resolvedPath, () =>
-      options?.decodedSources?.add(filePath),
-    );
+    return parseExternalFileContents(contents, resolvedPath);
   } catch (error) {
     if (resolvedPath.endsWith('.json')) {
       throw new Error(`Failed to parse JSON file ${resolvedPath}: ${error}`);
