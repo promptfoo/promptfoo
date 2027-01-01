@@ -36,6 +36,7 @@ import {
   getTokenUsageTotal,
 } from '@app/utils/tokenUsage';
 import { convertResultsToTable } from '@promptfoo/presentation/evalResults';
+import { getTableCellText } from '@promptfoo/presentation/evalTableCells';
 import { getAgentOutcomeCase, isAgentOutcomePlugin } from '@promptfoo/redteam/constants';
 import {
   type EvaluateResult,
@@ -120,7 +121,7 @@ function groupReportResults(evalData: ResultsFile | null, selectedPromptIndex: n
     const byPlugin = passed ? passesByPlugin : failuresByPlugin;
     (byPlugin[pluginId] ??= []).push({
       prompt: getReportPrompt(result, injectVar, passed),
-      output: result.response?.output,
+      output: getTableCellText({ response: result.response, testCase: result.testCase }),
       gradingResult: result.gradingResult || undefined,
       result,
     });
@@ -270,7 +271,7 @@ const App = ({ evalId: evalIdProp, embedded, onActionsReady }: ReportProps = {})
           if (searchQuery) {
             const searchLower = searchQuery.toLowerCase();
             const promptMatches = test.prompt?.toLowerCase().includes(searchLower);
-            const outputMatches = test.output?.toLowerCase().includes(searchLower);
+            const outputMatches = test.output.toLowerCase().includes(searchLower);
             if (!promptMatches && !outputMatches) {
               return false;
             }

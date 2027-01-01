@@ -152,7 +152,7 @@ const DrawerContent = ({
             <span className="text-sm font-semibold text-muted-foreground">Response:</span>
           </div>
           <div className="rounded border border-border bg-muted/50 p-3 font-mono text-sm whitespace-pre-wrap break-words">
-            {getOutputDisplay(test.output)}
+            {getOutputDisplay(test.result?.response?.output ?? test.output)}
           </div>
         </div>
       </div>
