@@ -521,7 +521,7 @@ function hasUnclosedRawBlock(template: string) {
   for (const [, start, end] of template.matchAll(tags)) {
     if (start) {
       open.push(start);
-    } else if (open.at(-1) === end) {
+    } else if (open[open.length - 1] === end) {
       open.pop();
     }
   }
