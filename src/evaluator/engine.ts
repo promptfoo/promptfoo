@@ -1641,12 +1641,17 @@ function markComparisonRows(
   }
 }
 
+// A failed judge can retry a saved reply. A failed target has no reply to rank.
+function canCompare(result: EvaluationStoreResult): boolean {
+  return result.failureReason !== ResultFailureReason.ERROR || !!getComparisonError(result);
+}
+
 function hasCompletedComparison(
   result: EvaluationStoreResult,
   type: 'select-best' | 'max-score',
 ): boolean {
   // Target failures have no comparison component and cannot be regraded by resume.
-  if (result.failureReason === ResultFailureReason.ERROR && !getComparisonError(result)) {
+  if (!canCompare(result)) {
     return true;
   }
   return (
@@ -3425,10 +3430,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       return;
     }
 
-    // Keep answers from earlier grader errors so resume can grade them again.
-    const candidates = resultsToCompare.filter(
-      (result) => result.failureReason !== ResultFailureReason.ERROR || getComparisonError(result),
-    );
+    const candidates = resultsToCompare.filter(canCompare);
     if (candidates.length === 0) {
       return;
     }
@@ -3618,8 +3620,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       outputs,
       resultsToCompare.map((result) => ({
         gradingResult: result.gradingResult,
-        unavailable:
-          result.failureReason === ResultFailureReason.ERROR && !getComparisonError(result),
+        unavailable: !canCompare(result),
       })),
       maxScoreAssertion,
     );

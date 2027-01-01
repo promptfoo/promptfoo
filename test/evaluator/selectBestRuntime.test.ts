@@ -664,6 +664,10 @@ it('keeps ordinary and comparison-like target errors when the judge recovers', a
     .mockImplementation(voteFor('third'));
   const record = await start();
   await resume(record);
+  expect(grader.callApi.mock.calls.map(([prompt]) => JSON.parse(prompt))).toEqual([
+    ['third'],
+    ['third'],
+  ]);
   const results = (await rows(record)).sort((a, b) => a.promptIdx - b.promptIdx);
   for (const [i, error] of errors.entries()) {
     expect(results[i]).toMatchObject({
