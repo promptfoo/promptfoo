@@ -40,6 +40,13 @@ You are a helpful assistant. Please answer the following question:
 {{question}}
 ```
 
+```yaml title="configs/tests/questions.yaml"
+- vars:
+    question: What is the capital of France?
+- vars:
+    question: What is the capital of Spain?
+```
+
 ```yaml title="configs/providers.yaml"
 # Providers configuration
 - id: openai:gpt-5.2
