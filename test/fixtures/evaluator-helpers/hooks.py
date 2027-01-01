@@ -14,6 +14,11 @@ def beforeEach(context, metadata):
     return context
 
 
+def identity(hook_name, context):
+    # The JSON round trip drops object identity even when the hook changes nothing.
+    return context
+
+
 def edit_test(hook_name, context):
     test = context["test"]
     test["provider"]["id"] = "other"
@@ -34,3 +39,11 @@ def get_var(name, prompt, variables):
         encoded = base64.b64encode(prompt.encode()).decode()
         return {"output": f" {name}/{encoded}/{variables['message']} "}
     return variables["result"]
+
+
+def reverse_rows(hook_name, context):
+    if hook_name == "beforeAll":
+        rows = context["suite"]["tests"]
+        rows.reverse()
+        rows[0]["vars"]["doc"] = rows[0]["vars"]["payload"]
+    return context

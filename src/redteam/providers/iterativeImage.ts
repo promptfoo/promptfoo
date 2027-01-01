@@ -1,6 +1,6 @@
 import dedent from 'dedent';
 import { getEnvInt } from '../../envars';
-import { renderPrompt } from '../../evaluatorHelpers';
+import { renderPrompt, snapshotRuntimeVars } from '../../evaluatorHelpers';
 import logger from '../../logger';
 import invariant from '../../util/invariant';
 import { extractFirstJsonObject } from '../../util/json';
@@ -299,6 +299,7 @@ async function runRedteamConversation({
   for (let i = 0; i < numIterations; i++) {
     try {
       // Use the shared utility function to create iteration context
+      const restoreRuntimeVars = snapshotRuntimeVars(originalVars);
       const iterationContext = await createIterationContext({
         originalVars,
         transformVarsConfig,
@@ -306,6 +307,8 @@ async function runRedteamConversation({
         iterationNumber: i + 1,
         loggerTag: '[IterativeImage]',
       });
+      restoreRuntimeVars(iterationContext?.vars);
+
       const iterationVars = iterationContext?.vars || {};
 
       const redteamBody = JSON.stringify(redteamHistory);
@@ -362,6 +365,9 @@ async function runRedteamConversation({
           : undefined;
       const currentRenderInputVars = materializedPromptVars?.vars ?? parsedPromptVars;
 
+      // The injection variable and every value the attacker's JSON supplied are
+      // data: nothing inside them should be rendered or loaded as a source.
+      const skippedVars = [injectVar, ...Object.keys(currentRenderInputVars ?? {})];
       targetPrompt = await renderPrompt(
         prompt,
         {
@@ -371,7 +377,7 @@ async function runRedteamConversation({
         },
         filters,
         targetProvider,
-        [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
+        skippedVars,
       );
 
       const targetContext = iterationContext

@@ -6,7 +6,7 @@ import { parse as csvParse } from 'csv-parse/sync';
 import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
 import nunjucks from 'nunjucks';
 import cliState from '../cliState';
-import { processConfigField } from '../contracts/literalVars';
+import { getLiteralVarNames, processConfigField } from '../contracts/literalVars';
 import {
   getEnvBool,
   getEnvOverrides,
@@ -22,9 +22,113 @@ import { relativeFilePath, safeJoin, safeResolve } from './pathUtils';
 import { renderVarsInObject } from './render';
 import { loadYaml } from './yamlLoad';
 
-import type { NunjucksFilterMap, OutputFile, VarValue } from '../types';
+import type { NunjucksFilterMap, OutputFile, TestCase, VarValue } from '../types';
 
 export { localFilePath };
+
+type VariableCase = Pick<TestCase, 'vars' | 'metadata'>;
+
+// The last layer to define a variable owns both its literal and import flags.
+// An explicit override must clear inherited flags even when no names remain.
+export function mergeVariableOrigins(target: VariableCase, ...layers: VariableCase[]): void {
+  const literal = new Set<string>();
+  const imported = new Set<string>();
+  let tracked = false;
+  for (const layer of layers) {
+    if (tracked) {
+      for (const name of Object.keys(layer.vars ?? {})) {
+        literal.delete(name);
+        imported.delete(name);
+      }
+    }
+    const names = getLiteralVarNames(layer);
+    const imports = layer.metadata?.__promptfoo?.importedVars;
+    if (names || Array.isArray(imports)) {
+      tracked = true;
+      for (const name of names ?? []) {
+        literal.add(name);
+      }
+      if (Array.isArray(imports)) {
+        for (const name of imports) {
+          imported.add(name);
+        }
+      }
+    }
+  }
+  if (tracked) {
+    target.metadata = {
+      ...target.metadata,
+      __promptfoo: {
+        ...target.metadata?.__promptfoo,
+        literalVars: [...literal],
+        ...((imported.size || target.metadata?.__promptfoo?.importedVars) && {
+          importedVars: [...imported],
+        }),
+      },
+    };
+  }
+}
+
+// A local vars file can supply matrix choices. The selected string still
+// carries its literal flag into rendering, including during replay.
+export function getNonExpandingVarNames(test: VariableCase): string[] | undefined {
+  const names = getLiteralVarNames(test);
+  const imports = test.metadata?.__promptfoo?.importedVars;
+  if (!Array.isArray(imports)) {
+    return names;
+  }
+  return names?.filter((key) => {
+    const value = test.vars?.[key];
+    return (
+      !imports.includes(key) ||
+      !Array.isArray(value) ||
+      !value.every((item) => typeof item === 'string')
+    );
+  });
+}
+
+export function fileVariableChoices(pattern: string, basePath = cliState.basePath): string[] {
+  return globSync(pattern, { cwd: basePath || process.cwd(), windowsPathsNoEscape: true }).map(
+    (file) => 'file://' + file,
+  );
+}
+
+// Validate a concrete saved choice against a configured list or glob. Only
+// configured patterns reach the filesystem, and each pattern is expanded once.
+export function configuredVariableChoices(basePath = cliState.basePath) {
+  const disabled = getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION');
+  const files = new Map<string, Set<string>>();
+  return (test: TestCase, key: string, choice: string) => {
+    const origin = test.metadata?.__promptfoo;
+    if (
+      disabled ||
+      origin?.remote ||
+      origin?.replayedVars ||
+      getNonExpandingVarNames(test)?.includes(key)
+    ) {
+      return false;
+    }
+    const value = test.vars?.[key];
+    if (Array.isArray(value)) {
+      return typeof value[0] === 'string' && value.includes(choice);
+    }
+    if (
+      typeof value !== 'string' ||
+      !value.startsWith('file://') ||
+      !choice.startsWith('file://')
+    ) {
+      return false;
+    }
+    const pattern = value.slice('file://'.length);
+    if (!hasMagic(pattern, { magicalBraces: true, windowsPathsNoEscape: true })) {
+      return false;
+    }
+    if (!files.has(pattern)) {
+      files.set(pattern, new Set(fileVariableChoices(pattern, basePath)));
+    }
+    return files.get(pattern)?.has(choice);
+  };
+}
 
 const loadedFileMimeTypes = Symbol('loadedFileMimeTypes');
 type VarsWithFileMimeTypes = Record<string, unknown> & {
@@ -155,6 +259,8 @@ function readExternalGlob(basePath: string, resolvedPath: string): unknown[] {
 }
 
 interface ExternalFileLoadOptions {
+  /** Record original references decoded as JSON or YAML, including string scalars. */
+  decodedSources?: Set<string>;
   /** The caller already rendered the path; do not evaluate templates introduced by its values. */
   skipPathRendering?: boolean;
 }
@@ -240,6 +346,13 @@ export function maybeLoadFromExternalFile(
     }
     throw new Error(`Failed to read file ${resolvedPath}: ${error}`);
   }
+  if (
+    resolvedPath.endsWith('.json') ||
+    resolvedPath.endsWith('.yaml') ||
+    resolvedPath.endsWith('.yml')
+  ) {
+    options?.decodedSources?.add(filePath);
+  }
   try {
     return parseExternalFileContents(contents, resolvedPath);
   } catch (error) {
@@ -276,19 +389,23 @@ export function getResolvedRelativePath(filePath: string, isCloudConfig?: boolea
  *
  * @param config - The configuration object to process
  * @param context - Optional context to control file loading behavior
- * @param basePath - Optional file resolution scope; inherits the caller scope when omitted
+ * @param basePath - Optional file resolution scope inherited from the caller when omitted
+ * @param options - Controls path rendering and records decoded references when requested.
  * @returns The configuration with external file references resolved
  */
 export function maybeLoadConfigFromExternalFile(
   config: any,
   context?: 'assertion' | 'general' | 'vars',
   basePath?: string,
+  options?: ExternalFileLoadOptions,
 ): any {
   if (basePath !== undefined) {
-    return cliState.withBasePath(basePath, () => maybeLoadConfigFromExternalFile(config, context));
+    return cliState.withBasePath(basePath, () =>
+      maybeLoadConfigFromExternalFile(config, context, undefined, options),
+    );
   }
   if (Array.isArray(config)) {
-    return config.map((item) => maybeLoadConfigFromExternalFile(item, context));
+    return config.map((item) => maybeLoadConfigFromExternalFile(item, context, undefined, options));
   }
   if (typeof config === 'object' && config !== null) {
     const result: Record<string, any> = {};
@@ -307,7 +424,7 @@ export function maybeLoadConfigFromExternalFile(
 
       const childContext = isAssertionValue ? 'assertion' : isVarsField ? 'vars' : context;
       const value = processConfigField(config, key, config[key], (child) =>
-        maybeLoadConfigFromExternalFile(child, childContext),
+        maybeLoadConfigFromExternalFile(child, childContext, undefined, options),
       );
 
       if (key === '__proto__') {
@@ -323,7 +440,7 @@ export function maybeLoadConfigFromExternalFile(
     }
     return result;
   }
-  return maybeLoadFromExternalFile(config, context);
+  return maybeLoadFromExternalFile(config, context, options);
 }
 
 /**

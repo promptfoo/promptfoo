@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { runAssertions } from '../../../src/assertions/index';
 import { withCacheEnabled } from '../../../src/cache';
+import { markRuntimeVar } from '../../../src/evaluatorHelpers';
 import * as accounts from '../../../src/globalConfig/accounts';
 import { loadApiProvider } from '../../../src/providers';
 import RedteamIterativeProvider from '../../../src/redteam/providers/iterative';
@@ -587,6 +588,22 @@ describe('RedteamIterativeProvider', () => {
     expect(result.metadata.stopReason).toBe('Max iterations reached');
     expect(result.metadata.storedGraderResult).toMatchObject({ pass: true });
     expect(grader.callApi).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['{ ...vars }', 'structuredClone(vars)'])('keeps opaque data across %s', async (copy) => {
+    const file = 'file://missing-model-output.txt';
+    await runConversation(
+      { numIterations: 2 },
+      {
+        vars: { goal: 'goal', saved: markRuntimeVar({ result: file }) },
+        prompt: { raw: '{{ saved.result }} {{ goal }}', label: 'test' },
+        test: { options: { transformVars: `(vars.saved = { ...vars.saved }, ${copy})` } },
+      },
+    );
+    expect(target.callApi).toHaveBeenCalledTimes(2);
+    for (const [prompt] of target.callApi.mock.calls) {
+      expect(prompt).toContain(file);
+    }
   });
 
   it('renders each attack with a fresh transformed session ID', async () => {

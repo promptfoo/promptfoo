@@ -196,6 +196,32 @@ tests:
       var3: file://path/to/var3.txt
 ```
 
+The prefix works for values nested inside a variable object or array too, so a structured variable can reference a file anywhere in its tree:
+
+```yaml
+tests:
+  - vars:
+      reporting_period:
+        current:
+          period: '2023-12-31'
+        previous:
+          period: '2024-02-15'
+          report: file://data/report.html
+      # {{ reporting_period.previous.report }} renders the file content
+```
+
+You can also refer to another variable from a string inside an object or array. For example, the prompt `{{ report.title }}` renders as `Summary for Ada` with this test:
+
+```yaml
+tests:
+  - vars:
+      name: Ada
+      report:
+        title: 'Summary for {{ name }}'
+```
+
+Nested strings support simple references such as `{{ name }}`. Put filters and expressions in the prompt itself.
+
 Javascript and Python variable files are supported. For example:
 
 ```yaml

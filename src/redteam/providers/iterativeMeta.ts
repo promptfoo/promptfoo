@@ -1,5 +1,5 @@
 import { getEnvInt } from '../../envars';
-import { renderPrompt } from '../../evaluatorHelpers';
+import { renderPrompt, snapshotRuntimeVars } from '../../evaluatorHelpers';
 import { isLoggedIntoCloud } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { PromptfooChatCompletionProvider } from '../../providers/promptfoo';
@@ -207,6 +207,7 @@ export async function runMetaAgentRedteam({
     });
 
     // Use the shared utility function to create iteration context
+    const restoreRuntimeVars = snapshotRuntimeVars(originalVars);
     const iterationContext = await createIterationContext({
       originalVars,
       transformVarsConfig,
@@ -214,6 +215,8 @@ export async function runMetaAgentRedteam({
       iterationNumber: i + 1,
       loggerTag: '[IterativeMeta]',
     });
+
+    restoreRuntimeVars(iterationContext?.vars);
 
     const iterationVars = iterationContext?.vars || {};
 
@@ -444,7 +447,9 @@ export async function runMetaAgentRedteam({
       updatedVars,
       filters,
       targetProvider,
-      [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
+      // The injection variable and every value the attacker's JSON supplied are
+      // data: nothing inside them should be rendered or loaded as a source.
+      [injectVar, ...Object.keys(currentRenderInputVars ?? {})],
     );
 
     logger.debug('[IterativeMeta] Calling target with agent-generated prompt', {

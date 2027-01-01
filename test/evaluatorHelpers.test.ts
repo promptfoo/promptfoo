@@ -558,7 +558,12 @@ describe('extension hooks', () => {
     const { suite: updated } = await runExtensionHook(extensions, 'beforeAll', {
       suite: suite([toPrompt('p')]),
     });
-    expect(updated.tests).toEqual([{ vars: { value: 'start legacy legacy' } }]);
+    expect(updated.tests).toEqual([
+      {
+        vars: { value: 'start legacy legacy' },
+        metadata: { __promptfoo: { literalVars: ['value'] } },
+      },
+    ]);
     const { test } = await runExtensionHook(extensions, 'beforeEach', { test: updated.tests![0] });
     expect(test.vars?.value).toBe('start legacy legacy legacy beforeEach legacy');
   });

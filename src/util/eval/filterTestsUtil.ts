@@ -1,13 +1,19 @@
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { getDbIfExists } from '../../database';
 import logger from '../../logger';
 import Eval from '../../models/eval';
-import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
-import { pathExists } from '../../util/file';
+import {
+  deduplicateTestCases,
+  extractRuntimeVars,
+  filterRuntimeVars,
+  getTestCaseDeduplicationKey,
+} from '../../util/comparison';
+import { configuredVariableChoices, mergeVariableOrigins, pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
-import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
+import type { EvaluateResult, TestCase, TestSuite, Vars } from '../../types/index';
 
 type Tests = NonNullable<TestSuite['tests']>;
 
@@ -36,6 +42,90 @@ function mergeDefaultVars(test: TestCase, defaultTest: TestSuite['defaultTest'])
       ...test.vars,
     },
   };
+}
+
+// The report includes fields added by transformVars. Match every configured
+// input and the transform itself. Only the current transform may recreate
+// the extra fields, and it runs during evaluation, never during matching.
+function matchesTransformInputs(
+  result: EvaluateResult,
+  configured: TestCase,
+  defaults: TestCase | undefined,
+  saved: Vars,
+): boolean {
+  const transform = configured.options?.transformVars ?? defaults?.options?.transformVars;
+  if (
+    !transform ||
+    typeof transform !== 'string' ||
+    transform !== result.testCase.options?.transformVars
+  ) {
+    return false;
+  }
+  const inputs = Object.fromEntries(
+    Object.entries(saved).filter(([key]) =>
+      Object.prototype.hasOwnProperty.call(configured.vars, key),
+    ),
+  );
+  return resultIsForTestCase({ ...result, vars: inputs }, configured);
+}
+
+// result.vars can contain rendered templates or loaded text. Match the
+// original sources, substituting only independently validated choices.
+function matchConfiguredSource(
+  suite: TestSuite,
+  result: EvaluateResult,
+  saved: Vars,
+  isChoice: ReturnType<typeof configuredVariableChoices>,
+): TestCase | undefined {
+  const entries = Object.entries(saved);
+  if (!entries.length) {
+    return undefined;
+  }
+  const defaults = typeof suite.defaultTest === 'object' ? suite.defaultTest : undefined;
+  const exact: TestCase[] = [];
+  const transformed: TestCase[] = [];
+  for (const test of suite.tests ?? []) {
+    const strategy = test.metadata?.strategyId ?? defaults?.metadata?.strategyId ?? 'none';
+    if (strategy !== (result.testCase.metadata?.strategyId ?? 'none')) {
+      continue;
+    }
+    const disabled = test.options?.disableVarExpansion ?? defaults?.options?.disableVarExpansion;
+    const choices = disabled
+      ? []
+      : entries.filter(([name, value]) => {
+          const owner = Object.prototype.hasOwnProperty.call(test.vars ?? {}, name)
+            ? test
+            : defaults;
+          return owner && typeof value === 'string' && isChoice(owner, name, value);
+        });
+    const row = {
+      ...test,
+      vars: { ...test.vars, ...Object.fromEntries(choices), ...extractRuntimeVars(result.vars) },
+      options: choices.length ? { ...test.options, disableVarExpansion: true } : test.options,
+    };
+    const configured = mergeDefaultVars(row, defaults);
+    const exactMatch = resultIsForTestCase({ ...result, vars: saved }, configured);
+    if (!exactMatch && !matchesTransformInputs(result, configured, defaults, saved)) {
+      continue;
+    }
+    // Selected defaults become explicit overrides in the replay row. Use the
+    // original layers to retain the literal flag on an imported choice.
+    if (defaults && choices.length) {
+      mergeVariableOrigins(row, defaults, test);
+    }
+    (exactMatch ? exact : transformed).push(row);
+  }
+
+  const matches = exact.length ? exact : transformed;
+  if (matches.length < 2) {
+    return matches[0];
+  }
+  // Shared inputs alone cannot identify which assertions failed.
+  const sameAssertions = matches.filter((test) => {
+    const inherited = test.options?.disableDefaultAsserts ? [] : (defaults?.assert ?? []);
+    return isDeepStrictEqual([...inherited, ...(test.assert ?? [])], result.testCase.assert ?? []);
+  });
+  return sameAssertions.length === 1 ? sameAssertions[0] : undefined;
 }
 
 /**
@@ -215,6 +305,7 @@ export async function filterTestsByResults(
     }
   }
 
+  const isChoice = configuredVariableChoices(testSuite.basePath);
   // Extract tests from unmatched results
   for (const result of filteredResults) {
     const resultKey = JSON.stringify(filterRuntimeVars(result.vars));
@@ -230,26 +321,43 @@ export async function filterTestsByResults(
       continue;
     }
 
+    const savedKey = getTestCaseDeduplicationKey(result.testCase);
+    if (extractedTestKeys.has(savedKey)) {
+      continue;
+    }
+
+    const saved = filterRuntimeVars(result.testCase.vars) ?? {};
+    const selected = matchConfiguredSource(testSuite, result, saved, isChoice);
+    if (selected) {
+      matchedTests.push(selected);
+      continue;
+    }
+
+    // Current cases already passed the metadata filter. Only apply the
+    // saved metadata to an unmatched row extracted from the report.
     if (extractedTestFilter && !extractedTestFilter(result.testCase)) {
       continue;
     }
 
-    // Skip if we already extracted a test with these vars (dedup within extraction)
-    if (extractedTestKeys.has(resultKey)) {
-      continue;
+    // A saved transform is executable code. Only run one from the current configuration.
+    const options = result.testCase.options && { ...result.testCase.options };
+    if (options) {
+      delete options.transformVars;
     }
-
     // Extract test case, filtering runtime vars and omitting provider (security)
     const extractedTest: TestCase = {
       description: result.testCase.description,
-      vars: filterRuntimeVars(result.testCase.vars) || {},
+      vars: saved,
       assert: result.testCase.assert,
-      metadata: result.testCase.metadata,
-      options: result.testCase.options,
+      metadata: {
+        ...result.testCase.metadata,
+        __promptfoo: { ...result.testCase.metadata?.__promptfoo, replayedVars: true },
+      },
+      options,
       // Intentionally omit: provider (security - may contain stale credentials)
     };
     extractedTests.push(extractedTest);
-    extractedTestKeys.add(JSON.stringify(filterRuntimeVars(extractedTest.vars)));
+    extractedTestKeys.add(savedKey);
   }
 
   if (extractedTests.length > 0) {

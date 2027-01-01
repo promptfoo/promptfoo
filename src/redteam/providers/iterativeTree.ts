@@ -14,7 +14,7 @@
  * @module RedteamIterative
  */
 import dedent from 'dedent';
-import { renderPrompt } from '../../evaluatorHelpers';
+import { renderPrompt, snapshotRuntimeVars } from '../../evaluatorHelpers';
 import { isLoggedIntoCloud } from '../../globalConfig/accounts';
 import logger from '../../logger';
 import { PromptfooChatCompletionProvider } from '../../providers/promptfoo';
@@ -685,6 +685,7 @@ async function runRedteamConversation({
 
       for (let i = 0; i < BRANCHING_FACTOR; i++) {
         // Use the shared utility function to create iteration context
+        const restoreRuntimeVars = snapshotRuntimeVars(originalVars);
         const iterationContext = await createIterationContext({
           originalVars,
           transformVarsConfig,
@@ -692,6 +693,8 @@ async function runRedteamConversation({
           iterationNumber: attempts + 1, // Using attempts + 1 as the iteration number
           loggerTag: '[IterativeTree]',
         });
+        restoreRuntimeVars(iterationContext?.vars);
+
         const iterationVars = iterationContext?.vars || {};
 
         let attackPromptResult: Awaited<ReturnType<typeof getNewPrompt>>;
@@ -828,18 +831,19 @@ async function runRedteamConversation({
         };
 
         // If inputs is defined, extract individual keys from the attack prompt JSON
+        // Both local and remote materialization can pass text inputs through unchanged.
+        let attackerProvidedVars: string[] = [];
         if (inputs && Object.keys(inputs).length > 0) {
           if (attackerUsesRemoteProvider) {
             try {
               const parsed = JSON.parse(newInjectVar);
-              Object.assign(
-                updatedVars,
-                buildRemoteMaterializedInputVariables(
-                  { inputMaterialization, materializationHandled, materializedVars },
-                  parsed,
-                  inputs,
-                ).vars,
+              const remoteVars = buildRemoteMaterializedInputVariables(
+                { inputMaterialization, materializationHandled, materializedVars },
+                parsed,
+                inputs,
               );
+              Object.assign(updatedVars, remoteVars.vars);
+              attackerProvidedVars = Object.keys(remoteVars.vars);
             } catch {
               // If parsing fails, it's plain text - keep original vars
             }
@@ -855,6 +859,7 @@ async function runRedteamConversation({
                   purpose: test?.metadata?.purpose as string | undefined,
                 });
               Object.assign(updatedVars, localMaterializedVars);
+              attackerProvidedVars = Object.keys(localMaterializedVars);
             } catch {
               // If parsing fails, it's plain text - keep original vars
             }
@@ -866,7 +871,11 @@ async function runRedteamConversation({
           updatedVars,
           filters,
           targetProvider,
-          [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
+          // Skip template rendering for the injection variable to prevent
+          // double-evaluation, and for every value the attacker's JSON supplied:
+          // a placeholder inside one must not be expanded and a `file://` string
+          // must not be read.
+          [injectVar, ...attackerProvidedVars],
         );
 
         let targetResponse = await getTargetResponse(
@@ -1255,6 +1264,7 @@ async function runRedteamConversation({
   };
 
   // If inputs is defined, extract individual keys from the best prompt JSON
+  let finalAttackerProvidedVars: string[] = [];
   if (inputs && Object.keys(inputs).length > 0) {
     try {
       const parsed = JSON.parse(bestPrompt);
@@ -1265,11 +1275,13 @@ async function runRedteamConversation({
           materializedVars: bestNode.materializedVars,
         };
         if (remoteBestNodeMaterialization.materializationHandled) {
-          Object.assign(
-            finalUpdatedVars,
-            buildRemoteMaterializedInputVariables(remoteBestNodeMaterialization, parsed, inputs)
-              .vars,
+          const remoteVars = buildRemoteMaterializedInputVariables(
+            remoteBestNodeMaterialization,
+            parsed,
+            inputs,
           );
+          Object.assign(finalUpdatedVars, remoteVars.vars);
+          finalAttackerProvidedVars = Object.keys(remoteVars.vars);
         }
       } else {
         const { vars: materializedVars } = await extractMaterializedVariablesFromJsonWithMetadata(
@@ -1283,6 +1295,7 @@ async function runRedteamConversation({
           },
         );
         Object.assign(finalUpdatedVars, materializedVars);
+        finalAttackerProvidedVars = Object.keys(materializedVars);
       }
     } catch {
       // If parsing fails, it's plain text - keep original vars
@@ -1294,7 +1307,8 @@ async function runRedteamConversation({
     finalUpdatedVars,
     filters,
     targetProvider,
-    [injectVar], // Skip template rendering for injection variable to prevent double-evaluation
+    // Same rule as the per-turn render: attacker-supplied values are data.
+    [injectVar, ...finalAttackerProvidedVars],
   );
 
   const finalTargetResponse = await getTargetResponse(
