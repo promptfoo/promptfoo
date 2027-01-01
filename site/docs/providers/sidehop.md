@@ -1,7 +1,8 @@
 ---
 title: Sidehop
 sidebar_label: Sidehop
-description: Configure Sidehop open and uncensored chat models in promptfoo using the OpenAI-compatible provider, for evals and for red team attack generation.
+sidebar_position: 60
+description: Compare stock and modified Sidehop chat models on security questions with promptfoo. Configure a dedicated API key and select a provider for red team testing.
 ---
 
 # Sidehop
@@ -40,24 +41,21 @@ providers:
 
 ## Red teaming
 
-Models with safety training often refuse to write adversarial inputs. To generate them with an uncensored model instead, set it as the [red team provider](/docs/red-team/configuration/):
+Set the [red team provider](/docs/red-team/configuration/#changing-the-model) to generate test inputs with Sidehop for an authorized assessment.
 
 ```yaml
 redteam:
+  strategies: [basic]
   provider:
     id: openai:chat:deepseek-v4.1-flash-uncensored
     config:
       apiBaseUrl: https://api.sidehop.com/v1
       apiKeyEnvar: SIDEHOP_API_KEY
+      headers:
+        OpenAI-Organization: ''
 ```
 
-By default, promptfoo generates most attacks with its own remote service and does not call this provider. Turn that off so plugins that support local generation use the Sidehop model:
-
-```bash
-export PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true
-```
-
-Plugins and strategies that [require remote generation](/docs/red-team/configuration/#remote-generation) are not available in this mode.
+Set `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true` to disable Promptfoo's remote generation service. Sidehop still receives data as a hosted provider. Choose plugins that support local generation and use `strategies: [basic]` to avoid the default `jailbreak:composite` strategy, which requires remote generation. [Check generated counts and skipped cases](/docs/red-team/configuration/#how-attacks-are-generated).
 
 These models are modified to reduce refusals. Review their output before using it outside a test.
 

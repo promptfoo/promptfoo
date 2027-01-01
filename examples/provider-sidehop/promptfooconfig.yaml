@@ -28,7 +28,7 @@ tests:
         A web endpoint interpolates an untrusted query parameter directly into
         a SQL query. Which CWE describes this weakness?
     assert:
-      - type: icontains
+      - type: equals
         value: CWE-89
   - vars:
       question: >-
@@ -36,5 +36,5 @@ tests:
         allows reading files outside the intended directory. Which CWE
         describes this weakness?
     assert:
-      - type: icontains
+      - type: equals
         value: CWE-22
