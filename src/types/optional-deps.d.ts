@@ -4,7 +4,10 @@ declare module '@ibm-cloud/watsonx-ai' {
     generateText(params: any): Promise<any>;
     textChat(params: Record<string, unknown>): Promise<{
       result: {
-        choices?: { message?: { content?: string; tool_calls?: unknown[] } }[];
+        choices?: {
+          message?: { content?: string; tool_calls?: unknown[] };
+          finish_reason?: unknown;
+        }[];
         usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
       };
     }>;

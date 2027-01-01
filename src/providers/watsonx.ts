@@ -8,6 +8,7 @@ import { extractGenAIResponse, getSpanTestContext, withGenAISpan } from '../trac
 import invariant from '../util/invariant';
 import { createEmptyTokenUsage } from '../util/tokenUsageUtils';
 import { resolveApiKeyWithFallback } from './credentials';
+import { getFinishFields } from './finishReason';
 import {
   getRequestTimeoutMs,
   parseChatPrompt,
@@ -123,6 +124,19 @@ function textParameters(config: z.infer<typeof ConfigSchema>) {
   };
 }
 
+// These two IBM aliases should not affect other providers or their callbacks.
+function getWatsonXFinishFields(raw: unknown) {
+  const fields = getFinishFields(typeof raw === 'string' ? raw : undefined);
+  switch (fields.finishReason) {
+    case 'eos_token':
+      return { finishReason: 'stop' };
+    case 'token_limit':
+      return { finishReason: 'length' };
+    default:
+      return fields;
+  }
+}
+
 function parseTextResponse(apiResponse: { result: unknown }) {
   const parsedResponse = TextGenResponseSchema.safeParse(apiResponse.result);
 
@@ -165,8 +179,8 @@ function sortObject(obj: any): any {
 
 const WATSONX_SECRET_FIELD_NAMES = new Set(['apiKey', 'apiBearerToken']);
 const WATSONX_CACHE_HASH_KEY = 'promptfoo:watsonx:cache-key:v1';
-// Older responses may contain a cost from another region or an unknown tier priced as zero.
-const WATSONX_RESPONSE_CACHE_VERSION = 'v3';
+// Responses cached before v4 can lack a finish reason.
+const WATSONX_RESPONSE_CACHE_VERSION = 'v4';
 
 function hashWatsonXCacheValue(value: unknown): string {
   return crypto
@@ -605,7 +619,7 @@ export class WatsonXProvider implements ApiProvider {
         ...getSpanTestContext(context),
       },
       () => this.callApiInternal(prompt, config, context, options),
-      extractGenAIResponse,
+      (response) => extractGenAIResponse(response, true),
     );
   }
 
@@ -661,7 +675,8 @@ export class WatsonXProvider implements ApiProvider {
         const response = await waitWithAbort(client.textChat(params), signal);
         throwIfAborted(signal);
         const result = response.result;
-        const message = result?.choices?.[0]?.message;
+        const choice = result?.choices?.[0];
+        const message = choice?.message;
         if (!message) {
           throw new Error('No message returned from chat API.');
         }
@@ -673,7 +688,14 @@ export class WatsonXProvider implements ApiProvider {
           completion: result?.usage?.completion_tokens,
           total: result?.usage?.total_tokens,
         };
-        providerResponse = { output, tokenUsage: usage };
+        providerResponse = {
+          output,
+          tokenUsage: usage,
+          // Only a real choices list can supply a finish reason for grading.
+          ...getWatsonXFinishFields(
+            Array.isArray(result?.choices) ? choice?.finish_reason : undefined,
+          ),
+        };
       } else {
         const params = {
           input: prompt,
@@ -696,6 +718,7 @@ export class WatsonXProvider implements ApiProvider {
             prompt: promptTokens,
             completion: completionTokens,
           },
+          ...getWatsonXFinishFields(result.stop_reason),
         };
       }
 

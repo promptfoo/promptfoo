@@ -1775,6 +1775,7 @@ tests:
 
 - **OpenAI and OpenAI-compatible providers** (GPT-5.4 mini, GPT-5.5, Azure OpenAI, etc.)
 - **Anthropic** (Claude models)
+- [**IBM watsonx.ai**](/docs/providers/watsonx/) (chat and text generation). Text generation maps `eos_token` and `stop_sequence` to `stop`, and `token_limit` and `max_tokens` to `length`.
 - **Vercel AI Gateway** (models accessed through the `vercel:` provider)
 
 These providers normalize finish reasons before returning their responses. The assertion compares the returned value case-insensitively:
