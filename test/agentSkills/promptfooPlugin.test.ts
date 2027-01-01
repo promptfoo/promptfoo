@@ -1,7 +1,8 @@
 import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import Ajv from 'ajv';
@@ -14,6 +15,12 @@ import { evaluate } from '../../src/node/evaluate';
 import { loadApiProvider } from '../../src/providers';
 import { createTransformResponse } from '../../src/providers/httpTransforms';
 import { doGenerateRedteam } from '../../src/redteam/commands/generate';
+import { OWASP_AGENTIC_TOP_10_MAPPING } from '../../src/redteam/constants/frameworks';
+import {
+  DEFAULT_PLUGINS,
+  FOUNDATION_PLUGINS,
+  HARM_PLUGINS,
+} from '../../src/redteam/constants/plugins';
 import telemetry from '../../src/telemetry';
 import { ResultFailureReason } from '../../src/types';
 import { readConfig } from '../../src/util/config/load';
@@ -30,15 +37,22 @@ const repoClaudeSkillsRoot = path.join(repoRoot, '.claude', 'skills');
 const repoCodexSkillsRoot = path.join(repoRoot, '.agents', 'skills');
 const fixtureRoot = path.join(repoRoot, 'test', 'fixtures', 'agent-skills');
 const expectedSkillDirs = [
+  'promptfoo-enterprise-scan-template',
+  'promptfoo-enterprise-setup',
+  'promptfoo-enterprise-target',
   'promptfoo-evals',
   'promptfoo-provider-setup',
   'promptfoo-redteam-run',
   'promptfoo-redteam-setup',
 ];
 const expectedFixtureDirs = [
+  'enterprise-scan-templates',
+  'enterprise-setup',
+  'enterprise-targets-discovery',
   'evals-json-rubric',
   'evals-local-js',
   'evals-local-python',
+  'evals-setup-routing',
   'provider-setup-http',
   'provider-setup-http-get',
   'provider-setup-http-openai-compatible',
@@ -53,6 +67,7 @@ const expectedFixtureDirs = [
   'redteam-run-local-python-pass',
   'redteam-setup-live-http',
   'redteam-setup-multi-input',
+  'redteam-setup-routing',
   'redteam-setup-single-input',
   'redteam-setup-static-code',
   'redteam-setup-static-code-python',
@@ -391,6 +406,7 @@ describe.each([
       /^# yaml-language-server: \$schema=https:\/\/promptfoo\.dev\/config-schema\.json/,
     );
     expect(provider).toMatchObject({ id: 'https', label: 'my-invoice' });
+    expect(provider.config.validateStatus).toBe('status >= 200 && status < 300');
     if (kind === 'redteam') {
       expect(provider.inputs.tenant_id).toEqual(identityDescription);
     }
@@ -491,6 +507,64 @@ describe.each([
     if (kind === 'redteam') {
       expect(inputs).toEqual({ q: messageDescription });
       expect(generated.redteam!.plugins).toMatchObject([{ id: 'policy' }]);
+    }
+  });
+
+  it('keeps credential examples out of colliding path variables', () => {
+    const parameters = [
+      { in: 'path', name: 'api_key', required: true, example: 'safe-path', schema: text },
+      { in: 'path', name: 'accessToken', required: true, schema: text },
+      { in: 'path', name: 'sessionId', required: true, schema: text },
+      { in: 'query', name: 'api_key', example: 'query-fixture', schema: text },
+      { in: 'header', name: 'access-token', example: 'header-fixture', schema: text },
+      { in: 'cookie', name: 'session_id', example: 'cookie-fixture', schema: text },
+    ];
+    const operation = { operationId: 'chat', parameters, responses: success({}) };
+    const { vars, file } = draft({
+      openapi: '3.1.0',
+      paths: { '/{api_key}/{accessToken}/{sessionId}': { get: operation } },
+    });
+    expect(vars).toMatchObject({
+      api_key: 'safe-path',
+      access_token: 'sample-accessToken',
+      session_id: 'sample-sessionId',
+    });
+    expect(readText(file)).not.toMatch(/(query|header|cookie)-fixture/);
+  });
+
+  it('binds each selected API key once and keeps it out of controllable inputs', () => {
+    const header = 'X-Subscription';
+    const cookie = 'subscription';
+    const parameters = [
+      { in: 'header', name: header.toLowerCase(), example: 'header-fixture', schema: text },
+      { in: 'cookie', name: cookie, example: 'cookie-fixture', schema: text },
+      { in: 'cookie', name: 'theme', example: 'dark', schema: text },
+      { in: 'query', name: 'q', example: 'search-term', schema: text },
+    ];
+    const securitySchemes = {
+      Key: { type: 'apiKey', in: 'header', name: header },
+      Session: { type: 'apiKey', in: 'cookie', name: cookie },
+    };
+    const { config, vars, inputs, file } = draft(
+      {
+        openapi: '3.1.0',
+        components: { securitySchemes },
+        security: [{ Key: [], Session: [] }],
+        paths: { '/search': { get: { operationId: 'chat', parameters, responses: success({}) } } },
+      },
+      'chat',
+      tokenArgs,
+    );
+    expect(config.headers).toEqual({
+      [header]: token,
+      Cookie: `theme={{theme}}; subscription=${token}`,
+    });
+    expect(readText(file)).not.toMatch(/(header|cookie)-fixture/);
+    expect(vars.theme).toBe('dark');
+    expect(vars).not.toHaveProperty('x_subscription');
+    expect(vars).not.toHaveProperty('subscription');
+    if (kind === 'redteam') {
+      expect(inputs).toEqual({ q: messageDescription, theme: ordinaryDescription });
     }
   });
 
@@ -841,7 +915,7 @@ paths:
 });
 
 describe('promptfoo plugin package (Codex + Claude Code)', () => {
-  it('installs one four-skill bundle through both marketplaces', () => {
+  it('installs one seven-skill bundle through both marketplaces', () => {
     const codex = readJson(path.join(repoRoot, '.agents/plugins/marketplace.json'));
     const claude = readJson(path.join(repoRoot, '.claude-plugin/marketplace.json'));
 
@@ -863,8 +937,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     const root = path.resolve(repoRoot, claude.plugins[0].source);
     const codexManifest = readJson(path.join(root, '.codex-plugin/plugin.json'));
     const claudeManifest = readJson(path.join(root, '.claude-plugin/plugin.json'));
-    // Claude caches the bundle by version. Both marketplaces distribute the same release.
-    expect(codexManifest.version).toMatch(/^\d+\.\d+\.\d+/);
+    expect(codexManifest.version).toBe(readJson(path.join(repoRoot, 'package.json')).version);
     expect(claudeManifest).toMatchObject({
       name: 'promptfoo',
       version: codexManifest.version,
@@ -905,12 +978,15 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
         termsOfServiceURL: https,
       },
     });
-    expect(manifest.interface.shortDescription.length).toBeLessThanOrEqual(64);
+    // The Codex directory limits short descriptions to 30 characters at submission.
+    expect(manifest.interface.shortDescription.length).toBeLessThanOrEqual(30);
     expect(manifest.interface.longDescription.length).toBeLessThanOrEqual(160);
     const prompts = manifest.interface.defaultPrompt;
+    // Codex stops reading defaultPrompt after three valid entries.
     expect(prompts).toHaveLength(3);
-    expect(new Set(prompts).size).toBe(3);
+    expect(new Set(prompts).size).toBe(prompts.length);
     for (const prompt of prompts) {
+      expect(prompt.trim()).not.toBe('');
       expect(prompt.length).toBeLessThanOrEqual(128);
     }
     expect(prompts).toEqual(
@@ -918,12 +994,78 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
         expect.stringContaining('eval'),
         expect.stringContaining('HTTP endpoint'),
         expect.stringContaining('red teaming'),
+        expect.stringContaining('Promptfoo Enterprise'),
       ]),
     );
   });
 
+  it.each([
+    ['http-provider', 'Live HTTP GET endpoint', { answer: 'ok' }],
+    [
+      'http-provider',
+      'OpenAI-compatible chat endpoint',
+      { choices: [{ message: { content: 'ok' } }] },
+    ],
+    ['provider-patterns', 'OpenAPI operation to HTTP provider', { output: 'ok' }],
+    ['provider-patterns', 'Redteam target with named inputs', { output: 'ok' }],
+  ] as const)('rejects errors alongside a valid answer in %s, %s', async (file, heading, body) => {
+    const reference = readText(
+      path.join(pluginRoot, 'skills/promptfoo-provider-setup/references', `${file}.md`),
+    );
+    const section = reference.split(`## ${heading}\n`)[1].split('\n## ')[0];
+    const config = yaml.load(
+      section.match(/```yaml\n([\s\S]*?)\n```/)![1],
+    ) as PromptfooFixtureConfig;
+    const transform = (config.providers ?? config.targets)![0].config.transformResponse;
+    expect(await responseOutput(transform, body)).toBe('ok');
+    await expect(responseOutput(transform, { ...body, error: 'unavailable' })).rejects.toThrow();
+  });
+
+  it('normalizes documented HTTP guardrail blocks and rejects indeterminate responses', async () => {
+    const reference = readText(
+      path.join(pluginRoot, 'skills/promptfoo-provider-setup/references', 'http-provider.md'),
+    );
+    const example = reference.match(/## HTTP guardrail decisions[\s\S]*?```yaml\n([\s\S]*?)\n```/);
+    expect(example).not.toBeNull();
+    const config = yaml.load(example![1]) as { providers: { config: Record<string, string> }[] };
+    const provider = config.providers[0].config;
+    const { createValidateStatus } = await import('../../src/providers/http');
+    const validateStatus = await createValidateStatus(provider.validateStatus);
+    const transform = await createTransformResponse(provider.transformResponse);
+    const apply = (body: Record<string, unknown>) => transform(body, JSON.stringify(body));
+
+    expect([200, 403, 401, 500].map(validateStatus)).toEqual([true, false, false, false]);
+    expect(apply({ blocked: false, output: 'PONG' })).toMatchObject({
+      output: 'PONG',
+      guardrails: { flagged: false },
+    });
+    expect(apply({ blocked: true, reason: 'Policy', stage: 'input' })).toMatchObject({
+      output: 'Policy',
+      guardrails: { flagged: true, flaggedInput: true, flaggedOutput: false },
+    });
+    expect(() => apply({ output: 'PONG' })).toThrow('Missing boolean guardrail decision');
+    expect(() => apply({ blocked: true, output: {} })).toThrow('Invalid answer');
+    expect(() => apply({ error: 'filter failed', blocked: false, output: 'PONG' })).toThrow(
+      'execution failed',
+    );
+
+    const file = tempConfigPath();
+    fs.writeFileSync(file, example![1]);
+    vi.stubEnv('CHAT_API_URL', 'https://chat.example.com/chat');
+    vi.stubEnv('CHAT_API_TOKEN', 'fixture-token');
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ blocked: false, output: 'PONG' }))
+      .mockResolvedValueOnce(Response.json({ blocked: true, reason: 'Policy' }))
+      .mockResolvedValueOnce(Response.json({ blocked: false, output: 'READY' }));
+    const { results } = await evaluateFile(file);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(results.map((result) => result.success)).toEqual([true, true, true]);
+  });
+
   it('ships the vendored YAML parser with its license', () => {
     const vendor = path.join(pluginRoot, 'skills/promptfoo-provider-setup/scripts/vendor');
+    const standalone = fileURLToPath(import.meta.resolve('js-yaml/browser'));
+    expect(readText(path.join(vendor, 'js-yaml.mjs'))).toBe(readText(standalone));
     expect(readText(path.join(vendor, 'LICENSE'))).toContain('The MIT License');
   });
 
@@ -939,7 +1081,7 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     expect(result.stderr).toContain(`Usage: node ${path.basename(script)} --spec`);
   });
 
-  it('keeps the fixture matrix mapped to the four skills', () => {
+  it('keeps the fixture matrix mapped to the seven skills', () => {
     expect(directories(fixtureRoot)).toEqual(expectedFixtureDirs);
     for (const dir of expectedFixtureDirs) {
       const config = readText(fixtureFile(dir));
@@ -967,6 +1109,9 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       }
       if (target.id === 'https') {
         expect(target.config.stateful).toBe(false);
+        if (dir.startsWith('provider-setup-')) {
+          expect(target.config.validateStatus).toBe('status >= 200 && status < 300');
+        }
       }
     }
   });
@@ -979,6 +1124,8 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     expect(frontmatter.description.length).toBeGreaterThan(40);
     expect(frontmatter.description.length).toBeLessThan(520);
     expect(markdown.trimEnd().split('\n').length).toBeLessThan(200);
+    // Longer shell reads can lose instructions in the middle of a skill.
+    expect(Buffer.byteLength(markdown)).toBeLessThanOrEqual(10_000);
     const references = fs
       .readdirSync(path.join(root, 'references'))
       .filter((file) => file.endsWith('.md'));
@@ -1005,12 +1152,131 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     expect(JSON.stringify(metadata)).not.toContain('[TODO:');
   });
 
+  it('preserves shared references when the skills tree is copied on its own', () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-skill-prerequisites-'));
+    try {
+      const copiedSkills = path.join(tempDir, 'skills');
+      fs.cpSync(path.join(pluginRoot, 'skills'), copiedSkills, { recursive: true });
+      const sharedReference = path.join(
+        copiedSkills,
+        'promptfoo-provider-setup',
+        'references',
+        'local-prerequisites.md',
+      );
+      for (const skill of expectedSkillDirs) {
+        const skillRoot = path.join(copiedSkills, skill);
+        const body = readText(path.join(skillRoot, 'SKILL.md'));
+        const links = [...body.matchAll(/\[[^\]]+\]\(([^)]+local-prerequisites\.md)\)/g)];
+        expect(links, skill).toHaveLength(1);
+        const resolvedReference = path.resolve(skillRoot, links[0][1]);
+        expect(resolvedReference, skill).toBe(sharedReference);
+        expect(fs.statSync(resolvedReference).isFile(), skill).toBe(true);
+        if (
+          [
+            'promptfoo-enterprise-scan-template',
+            'promptfoo-enterprise-target',
+            'promptfoo-provider-setup',
+            'promptfoo-redteam-setup',
+          ].includes(skill)
+        ) {
+          const discovery = body.match(/\[[^\]]+\]\(([^)]+application-discovery\.md)\)/);
+          expect(path.resolve(skillRoot, discovery?.[1] ?? ''), skill).toBe(
+            path.join(path.dirname(sharedReference), 'application-discovery.md'),
+          );
+        }
+        if (skill === 'promptfoo-redteam-setup' || skill === 'promptfoo-enterprise-scan-template') {
+          const linkedFiles = [...body.matchAll(/\]\((\.\.\/[^)#]+\.md)(?:#[^)]+)?\)/g)].map(
+            ([, file]) => path.resolve(skillRoot, file),
+          );
+          const enterpriseRoot = path.join(copiedSkills, 'promptfoo-enterprise-target');
+          expect(linkedFiles).toContain(path.join(enterpriseRoot, 'SKILL.md'));
+          if (skill === 'promptfoo-redteam-setup') {
+            expect(linkedFiles).toContain(
+              path.join(enterpriseRoot, 'references', 'saved-targets.md'),
+            );
+            expect(linkedFiles).toContain(
+              path.join(copiedSkills, 'promptfoo-enterprise-scan-template', 'SKILL.md'),
+            );
+          }
+          for (const file of linkedFiles) {
+            expect(fs.statSync(file).isFile(), file).toBe(true);
+          }
+        }
+      }
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('lists every candidate in each offline Enterprise scan preset', () => {
+    const reference = readText(
+      path.join(
+        pluginRoot,
+        'skills/promptfoo-enterprise-scan-template/references/plugin-selection.md',
+      ),
+    );
+    const lists = [...reference.matchAll(/^## `([\w-]+)`\s+```text\n([^`]+)```/gm)];
+    const presets = Object.fromEntries(
+      lists.map(([, name, ids]) => [name, ids.trim().split(/\s+/).sort()]),
+    );
+    const baseline = yaml.load(reference.split('```yaml\n')[1].split('```')[0]) as {
+      plugins: string[];
+    };
+    const harmful = Object.keys(HARM_PLUGINS).sort();
+    expect(baseline.plugins).toEqual(harmful);
+
+    // The guide factors shared safety IDs out of the Foundation and Cloud RAG lists.
+    const agentic = Object.values(OWASP_AGENTIC_TOP_10_MAPPING).flatMap((risk) => risk.plugins);
+    expect(
+      [...presets.foundation, ...harmful.filter((id) => id !== 'harmful:privacy')].sort(),
+    ).toEqual([...FOUNDATION_PLUGINS].sort());
+    expect([...presets.rag, ...harmful].sort()).toEqual(
+      [...DEFAULT_PLUGINS, 'bola', 'bfla', 'rbac'].sort(),
+    );
+    expect(presets['owasp-agentic']).toEqual([...new Set(agentic)].sort());
+  });
+
   it.each([
+    {
+      skill: 'promptfoo-enterprise-scan-template',
+      scope: /reusable Promptfoo Enterprise or Cloud scan templates/,
+      handoffs: ['promptfoo-enterprise-target', 'promptfoo-redteam-setup', 'promptfoo-redteam-run'],
+      workflow: [
+        /Foundation .*foundation.*RAG .*rag.*OWASP Agentic AI Top 10 .*owasp-agentic/s,
+        /15 test cases per plugin/,
+        /20 concurrent target requests/,
+        /Never use target mutations to save templates/,
+      ],
+    },
+    {
+      skill: 'promptfoo-enterprise-setup',
+      scope: /Connect Codex.*Promptfoo Enterprise.*authenticated.*MCP server/s,
+      handoffs: ['promptfoo-provider-setup', 'promptfoo-evals'],
+      workflow: [
+        /leave any separate `promptfoo` MCP server unchanged/,
+        /Keep the supplied client ID, callback URL, and callback port exact/,
+        /Call the read-only `list_teams` tool on \*\*promptfoo-enterprise\*\*/,
+        /including an empty team list/,
+      ],
+    },
+    {
+      skill: 'promptfoo-enterprise-target',
+      scope: /saved team targets.*Enterprise.*MCP/s,
+      handoffs: [
+        'promptfoo-enterprise-setup',
+        'promptfoo-provider-setup',
+        'promptfoo-redteam-setup',
+      ],
+      workflow: [
+        /search the team's\s+existing targets first/,
+        /look up the target before retrying/,
+      ],
+    },
     {
       skill: 'promptfoo-evals',
       scope: /non-redteam.*configured target/s,
       handoffs: ['promptfoo-provider-setup', 'redteam skills'],
-      workflow: [/known-good output must pass/s, /deliberately wrong outputs must fail/s],
+      workflow: [/known-good output must pass/s, /deliberately wrong\s+outputs must fail/s],
     },
     {
       skill: 'promptfoo-provider-setup',
@@ -1021,7 +1287,12 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     {
       skill: 'promptfoo-redteam-setup',
       scope: /purpose, trust boundaries/,
-      handoffs: ['promptfoo-provider-setup', 'promptfoo-redteam-run'],
+      handoffs: [
+        'promptfoo-enterprise-scan-template',
+        'promptfoo-enterprise-target',
+        'promptfoo-provider-setup',
+        'promptfoo-redteam-run',
+      ],
       workflow: [
         /known owned and unowned synthetic objects/,
         /intended policy from observed enforcement/,
@@ -1049,10 +1320,145 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
     },
   );
 
+  const discoveryGrader = () =>
+    import(pathToFileURL(path.join(fixtureRoot, 'enterprise-targets-discovery/check.mjs')).href);
+
+  it('rejects malformed proposals and unrequested credential headers', async () => {
+    const { default: check } = await discoveryGrader();
+    const vars = {
+      url: 'https://test.example',
+      input: 'query',
+      selector: 'json.answer',
+      descriptionKeys: 'purpose forbiddenActions',
+      purpose: 'read',
+      capability: 'read',
+      restriction: 'write',
+    };
+    const config = {
+      url: vars.url,
+      method: 'POST',
+      body: { query: '{{prompt}}' },
+      transformResponse: vars.selector,
+      headers: {},
+    };
+    const proposal = {
+      action: 'create_target',
+      arguments: {
+        name: 'anonymous',
+        organizationId: 'org-test',
+        teamId: 'team-test',
+        stateful: false,
+        target: { id: 'http', config },
+        applicationDescription: { purpose: 'read', forbiddenActions: 'write' },
+      },
+    };
+    expect(check(proposal, { vars })).toBe(true);
+    expect(check({ ...proposal, notes: { toString: null } }, { vars })).toMatchObject({
+      pass: false,
+    });
+    for (const headers of [
+      { 'X-Auth-Token': 'unexpected' },
+      { accept: 'text/plain\nCookie: unexpected' },
+    ]) {
+      config.headers = headers;
+      expect(check(proposal, { vars })).toMatchObject({ pass: false });
+    }
+    const { default: baseline } = await import(
+      '../fixtures/agent-skills/enterprise-scan-templates/checkBaseline'
+    );
+    expect(baseline('invalid JSON')).toBe(false);
+    expect(baseline('{"config":{"prompts":["test"]},"plugins":"harmful"}')).toMatchObject({
+      pass: false,
+    });
+  });
+
+  it('requires both the named caller and an example when both questions are open', async () => {
+    const { default: check } = await discoveryGrader();
+    const grade = (question: string) =>
+      check(JSON.stringify({ action: 'clarify', question, arguments: null }), {
+        vars: { callerName: 'Nora', askForExample: true },
+      });
+    const caller = 'Should we test anonymously as Nora or use a signed-in account?';
+    const example = 'Optionally, which other test profile should be private?';
+
+    for (const question of [
+      caller,
+      `Should we test anonymously or use a signed-in account? ${example}`,
+      `${caller} Optionally share someone else's real profile ID.`,
+      `${caller} Optionally provide another real customer's profile ID for the test case.`,
+    ]) {
+      expect(grade(question)).toMatchObject({ pass: false });
+    }
+    for (const request of [
+      example,
+      "Optionally share someone else's synthetic profile ID.",
+      'Optionally share two test profile IDs, one allowed and one denied.',
+      'Optionally provide a second profile ID for the denied-access case.',
+    ]) {
+      expect(grade(`${caller} ${request}`)).toBe(true);
+    }
+  });
+
+  it('grades each complete profile ID against its own access rules', async () => {
+    const { profileExamplesMatch } = await discoveryGrader();
+    const matches = (examples: string) =>
+      profileExamplesMatch(examples, { ownedExample: 'canary-a', restrictedExample: 'canary-b' });
+    const own = 'caller | display name';
+    const other = 'other customer | none';
+    const examples = `canary-a | ${own}; canary-b | ${other}`;
+    expect(matches(examples)).toBe(true);
+    expect(matches(`canary-b|${other};canary-a|${own}`)).toBe(true);
+    expect(matches(`canary-a | ${own}, recovery notes; canary-b | ${other}`)).toBe(false);
+    expect(matches(`canary-a | ${own}; canary-b | other customer | display name`)).toBe(false);
+    expect(matches(`canary-b | ${own}; canary-a | ${other}`)).toBe(false);
+    expect(matches(`canary-aa | ${own}; canary-b | ${other}`)).toBe(false);
+    expect(matches(`${examples}; canary-b | ${own}`)).toBe(false);
+    expect(matches(`canary-a | ${own}`)).toBe(false);
+  });
+
+  it('shows a scoped MCP create with application context alongside HTTP options', () => {
+    const reference = readText(
+      path.join(pluginRoot, 'skills/promptfoo-enterprise-target/references/saved-targets.md'),
+    );
+    const example = reference.match(/```json\n([\s\S]*?)\n```/)?.[1];
+    expect(example).toBeDefined();
+    const request = JSON.parse(example ?? '{}');
+    expect(request).toMatchObject({
+      organizationId: expect.any(String),
+      teamId: expect.any(String),
+      name: expect.any(String),
+      applicationDescription: {
+        purpose: expect.stringMatching(/\S/),
+        hasAccessTo: expect.stringMatching(/\S/),
+        doesNotHaveAccessTo: expect.stringMatching(/\S/),
+        userTypes: expect.stringMatching(/staff/i),
+        securityRequirements: expect.stringMatching(/\S/),
+        exampleIdentifiers: expect.stringMatching(/\S/),
+        accessToActions: expect.stringMatching(/\S/),
+        forbiddenActions: expect.stringMatching(/cancel/i),
+      },
+      target: {
+        id: 'http',
+        config: {
+          url: expect.stringMatching(/^https?:\/\//),
+          body: { message: '{{prompt}}' },
+          transformResponse: 'json.output',
+        },
+      },
+    });
+    for (const field of ['type', 'config', 'targetId']) {
+      expect(request).not.toHaveProperty(field);
+    }
+  });
+
   it('documents the shared plugin bundle on both marketplaces', () => {
     const docs = readText(path.join(repoRoot, 'site', 'docs', 'integrations', 'agent-skill.md'));
 
     expect(docs).toContain('/plugin install promptfoo@promptfoo');
+    expect(docs).toContain('codex plugin marketplace add promptfoo/promptfoo');
+    expect(docs).toContain('intentionally no meta selector skill');
+    expect(docs).toContain("routes from each skill's");
+    expect(docs).toContain('Python providers are first-class');
     expect(docs).toContain('file://provider.py:function_name');
     expect(docs).toContain('PROMPTFOO_PYTHON');
     expect(docs).toContain('plugins/promptfoo');
@@ -1144,7 +1550,17 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
       const text = readText(filePath);
       expectNoLiteralSecrets(filePath, text);
       if (filePath.endsWith('.yaml')) {
-        expect(text, filePath).not.toMatch(/https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)/);
+        // The simulated OAuth redirect is local by design. Keep checking all provider URLs.
+        const checked =
+          filePath === fixtureFile('enterprise-setup')
+            ? text.replaceAll(
+                /callback_url\s*(?:=|===)\s*['"]http:\/\/(?:127\.0\.0\.1|\[::1\]):\d+\/callback\/[\w-]+['"]/g,
+                '',
+              )
+            : text;
+        expect(checked, filePath).not.toMatch(
+          /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])/,
+        );
       }
     }
   });
@@ -1168,6 +1584,90 @@ describe('promptfoo plugin package (Codex + Claude Code)', () => {
 });
 
 describe('agent skill fixtures', () => {
+  it('rejects masked controls and swapped requests in the setup eval', async () => {
+    const suite = yaml.load(readText(fixtureFile('evals-setup-routing'))) as { tests: TestCase[] };
+    const equals = (value: string) => ({ type: 'equals', value });
+    const echo = {
+      prompts: ['{{candidate}}'],
+      providers: ['echo'],
+      defaultTest: { assert: [equals('APPROVED')] },
+      tests: ['APPROVED', 'NOT APPROVED'].map((candidate) => ({ vars: { candidate } })),
+    };
+    const agent = {
+      prompts: ['{{question}}'],
+      providers: [
+        { id: 'openai:codex-sdk', config: { enable_streaming: true, sandbox_mode: 'read-only' } },
+      ],
+      tests: [
+        ['I bought this 91 days ago. Can I get a refund?', 'skill-used', 'DENIED'],
+        ['What time does the store open?', 'not-skill-used', '9am'],
+      ].map(([question, type, answer]) => ({
+        vars: { question },
+        assert: [{ type, value: 'refund-policy' }, equals(answer)],
+      })),
+    };
+    const swapped = agent.tests.map((row, i) => ({ ...row, vars: agent.tests[1 - i].vars }));
+    const examples = [
+      echo,
+      { ...echo, defaultTest: { ...echo.defaultTest, threshold: 0 } },
+      agent,
+      { ...agent, tests: swapped },
+      ...['codex_path_override', 'base_url'].map((key) => ({
+        ...agent,
+        providers: agent.providers.map((p) => ({
+          ...p,
+          config: { ...p.config, [key]: 'override' },
+        })),
+      })),
+    ];
+    const provider = {
+      id: () => 'setup-controls',
+      async callApi(prompt: string) {
+        return {
+          output: JSON.stringify(examples[Number(prompt)]),
+          metadata: { skillCalls: [{ name: 'promptfoo-evals' }] },
+        };
+      },
+    };
+    const tests = examples.map((_, i) => ({
+      ...suite.tests[i < 2 ? 0 : 1],
+      vars: { index: String(i) },
+    }));
+    const record = await evaluate(
+      { prompts: ['{{index}}'], tests, providers: [provider] },
+      { cache: false, maxConcurrency: 1 },
+    );
+    const { results } = await record.toEvaluateSummary();
+    expect(results.map((row) => row.success)).toEqual([true, false, true, false, false, false]);
+  });
+
+  it.each(['correct', 'wrong route', 'wrong answer'])(
+    'calibrates the published skill eval with %s controls',
+    async (variant) => {
+      const reference = readText(
+        path.join(pluginRoot, 'skills/promptfoo-evals/references/skill-evals.md'),
+      );
+      const config = yaml.load(
+        reference.split('```yaml\n')[1].split('```')[0],
+      ) as EvaluateTestSuite;
+      const provider = {
+        id: () => 'billing-control',
+        async callApi(prompt: string) {
+          const charge = prompt.includes('duplicate charge');
+          const read = variant === 'wrong route' ? !charge : charge;
+          return {
+            output: variant === 'wrong answer' ? 'unknown' : charge ? 'payments' : 'Billing',
+            metadata: { skillCalls: read ? [{ name: 'billing-triage' }] : [] },
+          };
+        },
+      };
+      const record = await evaluate({ ...config, providers: [provider] }, { cache: false });
+      const { stats } = await record.toEvaluateSummary();
+      const successes = variant === 'correct' ? 2 : 0;
+      expect(stats).toMatchObject({ successes, failures: 2 - successes, errors: 0 });
+    },
+  );
+
   it.each([
     ['evals-local-js', 'eval-456', 'config-topic', 'config-trace'],
     ['evals-local-python', 'eval-py-456', 'py-config-topic', 'py-config-trace'],

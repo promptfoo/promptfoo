@@ -14,3 +14,12 @@ it('keeps output within the limit when three dots barely fit or would overflow',
   expect(ellipsize('hello', 0)).toBe('');
   expect(ellipsize('hello', -1)).toBe('');
 });
+
+it('keeps surrogate pairs intact when adding an ellipsis', () => {
+  expect(ellipsize('abcd😀long', 8)).toBe('abcd...');
+  expect(ellipsize('abcd😀long', 9)).toBe('abcd😀...');
+});
+
+it('keeps surrogate pairs intact when there is no room for an ellipsis', () => {
+  expect(ellipsize('a😀bc', 2)).toBe('a');
+});

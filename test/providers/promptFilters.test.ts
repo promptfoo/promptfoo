@@ -12,6 +12,7 @@ import * as remoteGeneration from '../../src/redteam/remoteGeneration';
 import { withCloudProviderResolver } from '../../src/util/cloud';
 import { resolveConfigs } from '../../src/util/config/load';
 import { fetchWithProxy } from '../../src/util/fetch/index';
+import { buildConfiguredProviderMap } from '../../src/util/gradingProvider';
 import { sanitizeConfigForOutput } from '../../src/util/sanitizer';
 import { ApiProviderSchema } from '../../src/validators/providers';
 import { createTempDir, removeTempDir } from '../util/utils';
@@ -208,6 +209,78 @@ it('replays distinct, disabled and unrestricted instances after mutating live se
   expect(await columns(initial)).toEqual(expected);
   for (const entry of ['CLI', 'library'] as const) {
     expect(await columns(await run(entry, config.providers))).toEqual(expected);
+  }
+});
+
+it('resolves a saved target by its cloud path and underlying model ID', async () => {
+  const id = 'meta:muse-spark-1.3';
+  await withCloudProviderResolver(
+    () => ({ id }),
+    async () => {
+      const { testSuite } = await resolveConfigs(
+        {},
+        {
+          providers: [saved],
+          prompts: suite().prompts,
+          tests: [{ providers: [saved, id], vars: {} }],
+        },
+      );
+      const graders = buildConfiguredProviderMap(testSuite.providers);
+      expect(graders[saved]).toBe(testSuite.providers[0]);
+      expect(graders[id]).toBe(graders[saved]);
+    },
+  );
+});
+
+it('replays a loaded cloud target offline without selecting a local provider linked to it', async () => {
+  const local = { id: 'echo', label: 'linked', config: { linkedTargetId: saved } };
+  const providers = await withCloudProviderResolver(
+    () => ({ id: 'meta:muse-spark-1.3', label: 'resolved' }),
+    () => loadApiProviders([local, saved]),
+  );
+  const tests = [{ providers: [saved], providerOutput: 'ok' }];
+  const original = await evaluate({
+    providers,
+    prompts: ['first'],
+    tests,
+    writeLatestResults: false,
+  });
+  const replay = await evaluate(JSON.parse(JSON.stringify(original.config)));
+  for (const result of [original, replay]) {
+    const { results } = await result.toEvaluateSummary();
+    expect(results.map((row) => row.provider.label)).toEqual(['resolved']);
+  }
+});
+
+it('replays a loaded model selected by its source path or its result ID', async () => {
+  const id = 'portkey:gpt-4o';
+  const providers = await loadApiProviders([id], { env: { PORTKEY_API_KEY: 'first-key' } });
+  providers[0].config.temperature = 0.7;
+  const tests = [id, 'gpt-4o'].map((ref) => ({
+    providers: [ref],
+    providerOutput: 'ok',
+    options: { provider: providers[0] },
+  }));
+  const original = await evaluate({
+    providers,
+    prompts: ['first'],
+    tests,
+    writeLatestResults: false,
+  });
+  const saved = JSON.parse(JSON.stringify(original.config));
+  expect(JSON.stringify(saved)).not.toContain('first-key');
+  const [target] = await loadApiProviders(saved.providers, {
+    env: { PORTKEY_API_KEY: 'second-key' },
+  });
+  expect(target.config).toMatchObject({
+    temperature: 0.7,
+    headers: { 'x-portkey-api-key': 'second-key' },
+  });
+  await expect(evaluate(saved)).rejects.toThrow(/redacted provider credential/);
+  const replay = await evaluate({ ...saved, env: { PORTKEY_API_KEY: 'second-key' } });
+  for (const result of [original, replay]) {
+    const { results } = await result.toEvaluateSummary();
+    expect(results.map((row) => row.provider.id)).toEqual(['gpt-4o', 'gpt-4o']);
   }
 });
 

@@ -203,6 +203,7 @@ checkContract(
     { passthrough: { callback: () => {} } },
     { passthrough: [] },
     { reasoning_effort: 'unknown' },
+    { reasoning: { experimental: { persistent: { deadline: '24h' } } } },
     { reasoning: { effort: 'unknown' } },
     { audio: { voice: { name: 'voice_123' } } },
     { prompt_cache_options: { ttl: '12h' } },
@@ -223,6 +224,7 @@ checkContract(
     { tools: [lookup] },
     { tool_choice: lookup },
     { response_format: flat },
+    { background_options: { completion_window: '2h' } },
     { max_output_tokens: 20 },
   ],
 );
@@ -244,6 +246,12 @@ checkContract(
     {},
     shared,
     conversation,
+    ...['soonest', '2h', '8h', '{{ window }}'].map((completion_window) => ({
+      background: true,
+      background_options: { completion_window },
+    })),
+    { background: true, background_options: { continuation_id: '{{ workflow_id }}' } },
+    { background_options: { completion_window: '8h' } },
     { prompt_cache_options: { mode: 'explicit', ttl: '12h' } },
     {
       service_tier: 'scale',
@@ -293,11 +301,16 @@ checkContract(
       tool_choice: { type: 'mcp', server_label: 'remote', name: 'lookup' },
     },
     {
+      tools: [{ type: 'clock' }],
+      reasoning: { experimental: { persistent: { deadline: '24h' } } },
+    },
+    {
       tools: [
         { type: 'web_search_2025_08_26' },
         { type: 'web_search_preview_2025_03_11' },
         { type: 'web_search', external_web_access: false, future: { keep: true } },
         { type: 'programmatic_tool_calling' },
+        { type: 'video_read', execution: 'server' },
         { type: 'code_interpreter', container: { type: 'auto', file_ids: ['id'] } },
         { type: 'file_search', vector_store_ids: ['id'], max_num_results: 5 },
         {
@@ -356,6 +369,7 @@ checkContract(
     { tools: [{ ...hosted, tunnel_id: 123 }] },
     { include: [123] },
     { access_programs: { cyber: 'unknown' } },
+    { reasoning: { experimental: { persistent: { deadline: '1h' } } } },
     { max_tokens: 32 },
     { max_completion_tokens: 32 },
     localMcp,
@@ -365,6 +379,8 @@ checkContract(
     { response_format: { ...flat, description: 'ignored' } },
     { tools: [{ type: 'code_interpreter' }] },
     { tools: [{ type: 'code_interpreter', container: {} }] },
+    { background_options: { completion_window: '4h' } },
+    { background_options: { continuation_id: 123 } },
     { max_output_tokens: '20' },
     ...[0, 15, 16.5].map((max_output_tokens) => ({ max_output_tokens })),
     { response_format: { ...flat, schema: true } },
@@ -435,6 +451,7 @@ checkContract(
     },
     { id: 'openai:completion' },
     { id: 'openai:completion:model', config: { best_of: 2 } },
+    { id: 'openai:responses', config: { background_options: { completion_window: '8h' } } },
     { id: 'openai:responses' },
     { id: 'openai:responses:model', config: { max_output_tokens: 16 } },
     { id: 'openai:embedding' },
