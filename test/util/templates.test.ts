@@ -230,6 +230,6 @@ it('keeps best-effort extraction for deeply nested lookups', () => {
 });
 
 it.each(['raw', 'verbatim'])('uses the fallback for an unclosed %s block', (tag) => {
-  const template = `{# {% end${tag} %} #}{% for x in rows %}{{ x }}{% endfor %}{% ${tag} %}{{ value }}{%- end${tag} -%}`;
+  const template = `{# {% end${tag} %} #}{% for x in rows %}{{ x }}{% endfor %}{% ${tag} %}{{ value }}{# {%- end${tag} -%} #}`;
   expect(extractVariablesFromTemplates([template])).toEqual(['value', 'rows']);
 });
