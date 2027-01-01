@@ -1140,6 +1140,7 @@ describe('evaluator', () => {
       for (const [searchQuery, expected, filtered = expected] of [
         ['SNAKE_CASE', [0]],
         ['100%', [2, 13, 14]],
+        ['1000', [3]],
         ['100%"', [13, 14]],
         ['Line\nbreak', [15]],
         ['_', [0, 4, 12]],

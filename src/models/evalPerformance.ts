@@ -3,7 +3,6 @@ import { HUMAN_ASSERTION_TYPE } from '../constants';
 import { getDb } from '../database/index';
 import { evalResultsTable } from '../database/tables';
 import logger from '../logger';
-import { escapeLikePattern } from '../util/sqlLike';
 
 import type { EvalResultsFilterMode } from '../types/index';
 
@@ -21,7 +20,8 @@ export function matchResultSearch(
 
   // Only search the serialized field directly when JSON leaves the text unchanged.
   if (JSON.stringify(query) === `"${query}"`) {
-    const pattern = `%${escapeLikePattern(query)}%`;
+    // JSON already excluded backslashes. Escape only the two LIKE wildcards.
+    const pattern = `%${query.replace(/[%_]/g, '\\$&')}%`;
     return Buffer.byteLength(pattern) <= SQLITE_MAX_LIKE_PATTERN_BYTES
       ? sql`${field} LIKE ${pattern} ESCAPE '\\'`
       : contains(field);
