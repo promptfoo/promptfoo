@@ -1217,20 +1217,13 @@ async function applyInputTransform(testCase: AtomicTestCase, testSuite: TestSuit
     'Transform function did not return a valid object',
   );
   const vars = { ...inputVars, ...transformedVars };
-  // A transform can narrow a list. Restore only a choice authorized by
-  // the original input and still present in the current transform output.
+  // Restore unchanged choices. Validate rewritten lists and globs together
+  // with generated alternatives after protecting any derived data.
   for (const [name, source] of Object.entries(matrix?.vars ?? {})) {
-    const value = vars[name];
-    const selected = testCase.vars?.[name];
-    invariant(
-      isDeepStrictEqual(value, source) ||
-        isDeepStrictEqual(value, selected) ||
-        (Array.isArray(value) &&
-          typeof value[0] === 'string' &&
-          value.some((choice) => isDeepStrictEqual(choice, selected))),
-      'Cannot replay a transformed matrix input that changed.',
-    );
-    vars[name] = selected;
+    invariant(Object.hasOwn(vars, name), 'Cannot replay a removed matrix input.');
+    if (isDeepStrictEqual(vars[name], source)) {
+      vars[name] = testCase.vars?.[name];
+    }
   }
   if (protectChanges) {
     // Arbitrary transforms can derive a value from any input. Only unchanged operator vars
@@ -1269,14 +1262,18 @@ async function applyInputTransform(testCase: AtomicTestCase, testSuite: TestSuit
     }
   }
   if (matrix) {
-    selectGeneratedChoices(testCase, vars, matrix.generated);
+    selectTransformChoices(testCase, vars, matrix);
   }
   testCase.vars = vars;
 }
 
 // Only the current transform may supply a value. The saved row can select
 // one of its freshly expanded alternatives, but cannot introduce a new source.
-function selectGeneratedChoices(testCase: AtomicTestCase, vars: Vars, selections: Vars) {
+function selectTransformChoices(
+  testCase: AtomicTestCase,
+  vars: Vars,
+  matrix: { vars: Vars; generated: Vars },
+) {
   const literal = literalKeys(testCase);
   const loaded = loadedKeys(testCase);
   for (const [name, value] of Object.entries(vars)) {
@@ -1285,11 +1282,15 @@ function selectGeneratedChoices(testCase: AtomicTestCase, vars: Vars, selections
       continue;
     }
     const choices = expandVariables({ [name]: value }, literal, loaded);
-    if (choices.length === 1 && choices[0].vars[name] === value) {
+    if (
+      !Object.hasOwn(matrix.vars, name) &&
+      choices.length === 1 &&
+      choices[0].vars[name] === value
+    ) {
       continue;
     }
     // An overwritten field already matched the saved row during filtering.
-    const expected = configured ? testCase.vars?.[name] : selections[name];
+    const expected = configured ? testCase.vars?.[name] : matrix.generated[name];
     const selected = choices.find((row) => isDeepStrictEqual(row.vars[name], expected));
     invariant(
       selected,

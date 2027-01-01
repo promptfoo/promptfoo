@@ -1223,7 +1223,7 @@ async function resolveLoadedConfig(
             // The evaluator prepends suite assertions unless disabled. Scenario
             // assertions still run before the test's own assertions.
             assertionsFor: (test) => [
-              ...((test.options?.disableDefaultAsserts ?? data?.options?.disableDefaultAsserts)
+              ...((test.options?.disableDefaultAsserts ?? defaults.options.disableDefaultAsserts)
                 ? []
                 : (parsedDefaultTest?.assert ?? [])),
               ...(data?.assert ?? []),

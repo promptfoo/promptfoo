@@ -1189,14 +1189,14 @@ it.each([false, true])(
   },
 );
 
-it.each([false, true])(
+it.each([false, true, 'suite'] as const)(
   'matches the failed scenario assertions for scalar and list files (disable defaults: %s)',
   async (disableDefaultAsserts) => {
     const document = 'file://' + file('body.txt', 'original');
     const inherited = { type: 'contains', value: 'ori' };
     const scenario = { type: 'contains', value: 'gin' };
     const failed = { type: 'equals', value: 'wrong' };
-    const options = { disableDefaultAsserts };
+    const options = disableDefaultAsserts === 'suite' ? {} : { disableDefaultAsserts };
     const vars = { document };
     const testCase = {
       vars,
@@ -1210,7 +1210,10 @@ it.each([false, true])(
       const config = file('suite.json', {
         ...basic,
         prompts: ['{{document}}'],
-        defaultTest: { assert: [inherited] },
+        defaultTest: {
+          assert: [inherited],
+          options: { disableDefaultAsserts: disableDefaultAsserts === 'suite' },
+        },
         scenarios: [
           {
             config: [{ assert: [scenario] }],

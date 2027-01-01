@@ -257,7 +257,36 @@ it('replays only choices still present in a shortened list', async () => {
   const record = await replay('a');
   const { results } = await record.toEvaluateSummary();
   expect(results.map((row) => row.response?.output)).toEqual(['a']);
-  await expect(replay('b')).rejects.toThrow('Cannot replay a transformed matrix input');
+  await expect(replay('b')).rejects.toThrow('The saved transform choice no longer matches');
+});
+
+it('validates the selected file against both the original and narrowed glob', async () => {
+  const folder = path.join(dir, 'narrowed');
+  mkdirSync(folder);
+  writeFileSync(path.join(folder, 'a.txt'), 'selected');
+  writeFileSync(path.join(folder, 'b.txt'), 'excluded');
+  const ref = (name: string) => 'file://' + path.join(folder, name);
+  const options = { transformVars: '({input: vars.input.replace("*.txt", "a*.txt")})' };
+  const suite = {
+    providers: [echo],
+    prompts: [toPrompt('{{input}}')],
+    tests: [{ vars: { input: ref('*.txt') }, options }],
+  };
+  const failing = path.join(dir, 'narrowed.json');
+  async function replay(name: string) {
+    const vars = { input: ref(name) };
+    writeFileSync(
+      failing,
+      JSON.stringify({
+        results: { version: 2, results: [{ success: false, vars, testCase: { vars, options } }] },
+      }),
+    );
+    const tests = await filterTests(suite, { failing });
+    return evaluateSuite({ ...suite, tests });
+  }
+  const { results } = await (await replay('a.txt')).toEvaluateSummary();
+  expect(results.map((row) => row.response?.output)).toEqual(['selected']);
+  await expect(replay('b.txt')).rejects.toThrow('The saved transform choice no longer matches');
 });
 
 it('selects the matching alternative when a transform replaces a configured scalar', async () => {
