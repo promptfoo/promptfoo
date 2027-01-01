@@ -3,7 +3,7 @@ import {
   createSecureTempDirectory,
   removeSecureTempDirectory,
   writeSecureTempFile,
-} from './secureTempFiles';
+} from '../util/secureTempFiles';
 
 export async function runTemporaryScript<T>(
   language: 'Python' | 'Ruby',

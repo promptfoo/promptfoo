@@ -127,18 +127,22 @@ it.each([
       { role: 'user', content: 'hi' },
     ],
   ],
-  // A trailing empty YAML list item parses to null.
+  // Empty YAML list items parse to null.
+  [[null, { role: 'user', content: 'hi' }]],
   [[{ role: 'system', content: 'a' }, { role: 'user', content: 'hi' }, null]],
 ])('sends a lone user message as the prompt whatever surrounds it', async (messages) => {
   respond(success('ok'));
   await text.callApi(JSON.stringify(messages));
   expectPost(path, { input: expect.objectContaining({ prompt: 'hi' }) });
 });
-it('leaves a JSON prompt that is not a conversation untouched', async () => {
-  respond(success('ok'));
-  await text.callApi('[1.0, 2, 3]');
-  expectPost(path, { input: { prompt: '[1.0, 2, 3]' } });
-});
+it.each(['[1.0, 2, 3]', '{ "qty": 2 }', 'null'])(
+  'preserves the literal JSON prompt %s',
+  async (prompt) => {
+    respond(success('ok'));
+    await text.callApi(prompt);
+    expectPost(path, { input: { prompt } });
+  },
+);
 it('wraps a plain prompt and resubmits when a generation default changes', async () => {
   vi.stubEnv('REPLICATE_SYSTEM_PROMPT', 'plain');
   const provider = await loadApiProvider('replicate:owner/model', {
