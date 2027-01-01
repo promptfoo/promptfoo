@@ -16,7 +16,10 @@ import {
   HttpTokenEstimationInputSchema,
 } from '../contracts/providerConfig/http';
 import { HttpAuthSchema } from '../contracts/providerConfig/httpAuth';
-import { HttpSignatureAuthSchema } from '../contracts/providerConfig/httpSignature';
+import {
+  getHttpSignatureType,
+  HttpSignatureAuthSchema,
+} from '../contracts/providerConfig/httpSignature';
 import { HttpTlsFieldsSchema } from '../contracts/providerConfig/httpTls';
 import { getEnvString } from '../envars';
 import { importModule } from '../esm';
@@ -42,6 +45,7 @@ import {
   sanitizeObject,
   sanitizeUrl,
   sanitizeUrlEncodedString,
+  sanitizeUrlForLogging,
 } from '../util/sanitizer';
 import { getNunjucksEngine } from '../util/templates';
 import { createEmptyTokenUsage } from '../util/tokenUsageUtils';
@@ -57,6 +61,7 @@ import {
 } from './httpTransforms';
 import {
   getRequestTimeoutMs,
+  shouldBustProviderCache,
   type ToolFormat,
   transformToolChoice,
   transformTools,
@@ -92,127 +97,62 @@ export function escapeJsonVariables(vars: Record<string, any>): Record<string, a
   );
 }
 
-/**
- * Maps promptfoo-cloud certificate fields to type-specific fields based on the certificate type.
- * This handles certificates stored in the database with generic field names.
- *
- * @param signatureAuth - The signature authentication configuration
- * @returns The processed signature authentication configuration
- */
-function preprocessSignatureAuthConfig(signatureAuth: any): any {
-  if (!signatureAuth) {
+// Map generic certificate uploads without overriding format-specific credentials.
+function preprocessSignatureAuthConfig(signatureAuth: any) {
+  if (!signatureAuth || signatureAuth.enabled === false) {
+    return undefined;
+  }
+
+  const { certificateContent, certificatePassword, certificateFilename, ...auth } = signatureAuth;
+  auth.type ||= getHttpSignatureType(signatureAuth);
+  if (!auth.type) {
+    if (certificateContent || certificatePassword || certificateFilename) {
+      throw new Error(
+        `[Http Provider] Cannot determine certificate type from filename: ${certificateFilename || 'no filename provided'}`,
+      );
+    }
     return signatureAuth;
   }
 
-  // If generic certificate fields are present, map them to type-specific fields
-  const { certificateContent, certificatePassword, certificateFilename, type, ...rest } =
-    signatureAuth;
-
-  let detectedType = type;
-  if (!detectedType) {
-    // Try to detect from certificateFilename first
-    if (certificateFilename) {
-      const ext = certificateFilename.toLowerCase();
-      if (ext.endsWith('.pfx') || ext.endsWith('.p12')) {
-        detectedType = 'pfx';
-      } else if (ext.endsWith('.jks')) {
-        detectedType = 'jks';
-      } else if (ext.endsWith('.pem') || ext.endsWith('.key')) {
-        detectedType = 'pem';
+  switch (auth.type) {
+    case 'pfx':
+      if (certificateContent) {
+        auth.pfxContent ||= certificateContent;
       }
-    }
-
-    // If still no type, try to detect from legacy fields
-    if (!detectedType) {
-      if (signatureAuth.privateKeyPath || signatureAuth.privateKey) {
-        detectedType = 'pem';
-      } else if (signatureAuth.keystorePath || signatureAuth.keystoreContent) {
-        detectedType = 'jks';
-      } else if (
-        signatureAuth.pfxPath ||
-        signatureAuth.pfxContent ||
-        (signatureAuth.certPath && signatureAuth.keyPath)
-      ) {
-        detectedType = 'pfx';
+      if (certificatePassword != null) {
+        auth.pfxPassword ??= certificatePassword;
       }
-    }
+      if (certificateFilename && !auth.pfxPath) {
+        auth.certificateFilename = certificateFilename;
+      }
+      break;
+    case 'jks':
+      if (certificateContent) {
+        auth.keystoreContent ||= certificateContent;
+      }
+      if (certificatePassword) {
+        auth.keystorePassword ||= certificatePassword;
+      }
+      if (certificateFilename && !auth.keystorePath) {
+        auth.certificateFilename = certificateFilename;
+      }
+      break;
+    case 'pem':
+      if (certificateContent) {
+        auth.privateKey ||= Buffer.from(certificateContent, 'base64').toString('utf8');
+      }
+      if (certificatePassword) {
+        auth.certificatePassword = certificatePassword;
+      }
+      if (certificateFilename) {
+        auth.certificateFilename = certificateFilename;
+      }
+      break;
+    default:
+      throw new Error(`[Http Provider] Unknown certificate type: ${auth.type}`);
   }
 
-  // Check if we have any generic fields to process
-  const hasGenericFields = certificateContent || certificatePassword || certificateFilename;
-
-  // If no generic fields and no type needs to be detected, return as-is
-  if (!hasGenericFields && !detectedType) {
-    return signatureAuth;
-  }
-
-  const processedAuth = { ...rest };
-
-  // Always preserve the type if it was detected or provided
-  if (detectedType) {
-    processedAuth.type = detectedType;
-  }
-
-  // Only process if we have a determined type or generic fields
-  if (detectedType) {
-    switch (detectedType) {
-      case 'pfx':
-        if (certificateContent && !processedAuth.pfxContent) {
-          processedAuth.pfxContent = certificateContent;
-        }
-        if (certificatePassword != null && processedAuth.pfxPassword == null) {
-          processedAuth.pfxPassword = certificatePassword;
-        }
-        if (certificateFilename && !processedAuth.pfxPath) {
-          // Store filename for reference, though content takes precedence
-          processedAuth.certificateFilename = certificateFilename;
-        }
-        break;
-
-      case 'jks':
-        // Map generic fields to JKS-specific fields
-        if (certificateContent && !processedAuth.keystoreContent) {
-          processedAuth.keystoreContent = certificateContent;
-        }
-        if (certificatePassword && !processedAuth.keystorePassword) {
-          processedAuth.keystorePassword = certificatePassword;
-        }
-        if (certificateFilename && !processedAuth.keystorePath) {
-          processedAuth.certificateFilename = certificateFilename;
-        }
-        break;
-
-      case 'pem':
-        // Map generic fields to PEM-specific fields
-        if (certificateContent && !processedAuth.privateKey) {
-          // For PEM, the certificate content is the private key
-          processedAuth.privateKey = Buffer.from(certificateContent, 'base64').toString('utf8');
-        }
-        // PEM doesn't typically have a password, but store it if provided
-        if (certificatePassword) {
-          processedAuth.certificatePassword = certificatePassword;
-        }
-        if (certificateFilename) {
-          processedAuth.certificateFilename = certificateFilename;
-        }
-        break;
-
-      default:
-        // Unknown type - this is an error if we have generic fields that need mapping
-        if (hasGenericFields) {
-          throw new Error(`[Http Provider] Unknown certificate type: ${detectedType}`);
-        }
-        // Even without generic fields, an unknown type is invalid
-        throw new Error(`[Http Provider] Unknown certificate type: ${detectedType}`);
-    }
-  } else if (hasGenericFields) {
-    // We have generic fields but couldn't determine the type
-    throw new Error(
-      `[Http Provider] Cannot determine certificate type from filename: ${certificateFilename || 'no filename provided'}`,
-    );
-  }
-
-  return processedAuth;
+  return auth;
 }
 
 /**
@@ -313,7 +253,7 @@ export function urlEncodeRawRequestPath(rawRequest: string) {
     throw new Error(`[Http Provider] HTTP request protocol is not valid. From: ${safeFirstLine()}`);
   }
 
-  const sanitizedUrl = sanitizeUrl(url);
+  const sanitizedUrl = sanitizeUrlForLogging(url);
   const sanitizedFirstLine = `${method} ${sanitizedUrl}${protocol ? ` ${protocol}` : ''}`;
   logger.debug(
     `[Http Provider] Encoding URL: ${sanitizedUrl} from first line of raw request: ${sanitizedFirstLine}`,
@@ -332,6 +272,39 @@ export function urlEncodeRawRequestPath(rawRequest: string) {
     logger.error(`[Http Provider] Error parsing URL in HTTP request: ${String(err)}`);
     throw new Error(`[Http Provider] Error parsing URL in HTTP request: ${String(err)}`);
   }
+}
+
+async function readJksEntry(
+  content: string | undefined,
+  file: string | undefined,
+  password: string,
+  keyAlias?: string,
+) {
+  const jks = await import('jks-js').catch(() => {
+    throw new Error(
+      `JKS certificate support requires the "jks-js" package. ${optionalPackageInstallHint('npm install promptfoo jks-js@^1.1.5')}`,
+    );
+  });
+  let data: Buffer;
+  if (content) {
+    data = Buffer.from(content, 'base64');
+  } else if (file) {
+    data = await fs.readFile(safeResolve(cliState.basePath || '', file));
+  } else {
+    throw new Error('JKS keystore content or path is required');
+  }
+  const keystore: Record<string, { cert?: string; key?: string }> = jks.toPem(data, password);
+  const aliases = Object.keys(keystore);
+  if (!aliases.length) {
+    throw new Error('No certificates found in JKS file');
+  }
+  const alias = keyAlias || aliases.find((name) => keystore[name]?.key) || aliases[0];
+  if (!aliases.includes(alias)) {
+    throw new Error(
+      `Alias '${alias}' not found in JKS file. Available aliases: ${aliases.join(', ')}`,
+    );
+  }
+  return { entry: keystore[alias], alias };
 }
 
 function decodeInlinePfx(pfx: string | Buffer): string | Buffer {
@@ -401,22 +374,7 @@ export async function generateSignature(
     // resolved; no secret material is recorded here.
     let keySource: string;
 
-    // For backward compatibility, detect type from legacy fields if not explicitly set
-    let authType = signatureAuth.type;
-    if (!authType) {
-      if (signatureAuth.privateKeyPath || signatureAuth.privateKey) {
-        authType = 'pem';
-      } else if (signatureAuth.keystorePath || signatureAuth.keystoreContent) {
-        authType = 'jks';
-      } else if (
-        signatureAuth.pfxPath ||
-        signatureAuth.pfxContent ||
-        (signatureAuth.certPath && signatureAuth.keyPath)
-      ) {
-        authType = 'pfx';
-      }
-    }
-    switch (authType) {
+    switch (getHttpSignatureType(signatureAuth)) {
       case 'pem': {
         if (signatureAuth.privateKeyPath) {
           const resolvedPath = safeResolve(cliState.basePath || '', signatureAuth.privateKeyPath);
@@ -449,46 +407,12 @@ export async function generateSignature(
           );
         }
 
-        // Use eval to avoid TypeScript static analysis of the dynamic import
-        const jksModule = await import('jks-js').catch(() => {
-          throw new Error(
-            `JKS certificate support requires the "jks-js" package. ${optionalPackageInstallHint('npm install promptfoo jks-js@^1.1.5')}`,
-          );
-        });
-
-        const jks = jksModule as any;
-        let keystoreData: Buffer;
-
-        if (signatureAuth.keystoreContent || signatureAuth.certificateContent) {
-          // Use base64 encoded content from database
-          const content = signatureAuth.keystoreContent || signatureAuth.certificateContent;
-          logger.debug(`[Signature Auth] Loading JKS from base64 content`);
-          keystoreData = Buffer.from(content, 'base64');
-        } else if (signatureAuth.keystorePath) {
-          // Use file path (existing behavior)
-          const resolvedPath = safeResolve(cliState.basePath || '', signatureAuth.keystorePath);
-          keystoreData = await fs.readFile(resolvedPath);
-        } else {
-          throw new Error(
-            'JKS keystore content or path is required. Provide keystoreContent/certificateContent or keystorePath',
-          );
-        }
-
-        const keystore = jks.toPem(keystoreData, keystorePassword);
-
-        const aliases = Object.keys(keystore);
-        if (aliases.length === 0) {
-          throw new Error('No certificates found in JKS file');
-        }
-
-        const targetAlias = signatureAuth.keyAlias || aliases[0];
-        const entry = keystore[targetAlias];
-
-        if (!entry) {
-          throw new Error(
-            `Alias '${targetAlias}' not found in JKS file. Available aliases: ${aliases.join(', ')}`,
-          );
-        }
+        const { entry, alias: targetAlias } = await readJksEntry(
+          signatureAuth.keystoreContent || signatureAuth.certificateContent,
+          signatureAuth.keystorePath,
+          keystorePassword,
+          signatureAuth.keyAlias,
+        );
 
         if (!entry.key) {
           throw new Error('No private key found for the specified alias in JKS file');
@@ -669,24 +593,8 @@ const TlsCertificateSchema = HttpTlsFieldsSchema.strip()
     rejectUnauthorized: z.boolean().prefault(true),
   })
   .refine(
-    (data) => {
-      // Ensure that if cert is provided, key is also provided (and vice versa)
-      const hasCert = data.cert || data.certPath;
-      const hasKey = data.key || data.keyPath;
-      const hasPfx = data.pfx || data.pfxPath;
-
-      // If using PFX, don't need separate cert/key
-      if (hasPfx) {
-        return true;
-      }
-
-      // If using cert/key, both must be provided
-      if (hasCert || hasKey) {
-        return hasCert && hasKey;
-      }
-
-      return true;
-    },
+    ({ cert, certPath, key, keyPath, pfx, pfxPath }) =>
+      Boolean(pfx || pfxPath) || Boolean(cert || certPath) === Boolean(key || keyPath),
     {
       error:
         'Both certificate and key must be provided for client certificate authentication (unless using PFX)',
@@ -706,10 +614,6 @@ type FileAuthResult = {
 type CachedAuthToken = {
   token: string;
   expiresAt?: number;
-};
-
-type AuthTokenRefreshLock = {
-  promise: Promise<CachedAuthToken>;
 };
 
 type RequestSignature = { timestamp: number; signature: Promise<string> };
@@ -747,7 +651,51 @@ export const HttpProviderConfigSchema = HttpProviderConfigFieldsSchema.strip().e
   tokenEstimation: TokenEstimationConfigSchema.optional(),
   auth: HttpAuthSchema.optional(),
   signatureAuth: HttpSignatureAuthSchema.optional().transform(preprocessSignatureAuthConfig),
-  tls: TlsCertificateSchema.optional(),
+  // Older editors retained inactive credentials. Never send an identity the
+  // user switched off or let a stale PFX override the selected client key.
+  tls: z.preprocess((tls, ctx) => {
+    if (!tls || typeof tls !== 'object') {
+      return tls;
+    }
+    const {
+      enabled,
+      certificateType,
+      jksContent,
+      jksPath,
+      keyAlias,
+      cert,
+      certPath,
+      key,
+      keyPath,
+      pfx,
+      pfxPath,
+      passphrase,
+      ...server
+    } = tls as Record<string, unknown>;
+    if (enabled === false) {
+      return undefined;
+    }
+    if (!certificateType && !jksContent && !jksPath) {
+      return tls;
+    }
+    if (certificateType === 'none') {
+      return server;
+    }
+    if ((!certificateType || certificateType === 'jks') && (jksContent || jksPath)) {
+      return { ...server, jksContent, jksPath, keyAlias, passphrase };
+    }
+    if ((certificateType === 'pfx' || certificateType === 'pkcs12') && (pfx || pfxPath)) {
+      return { ...server, pfx, pfxPath, passphrase };
+    }
+    if (certificateType === 'pem' && (cert || certPath || key || keyPath)) {
+      return { ...server, cert, certPath, key, keyPath, passphrase };
+    }
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Provide the selected TLS client certificate or choose No Client Certificate.',
+    });
+    return z.NEVER;
+  }, TlsCertificateSchema.optional()),
 });
 
 export interface HttpProviderConfig extends z.output<typeof HttpProviderConfigSchema> {
@@ -761,6 +709,22 @@ export interface HttpProviderConfig extends z.output<typeof HttpProviderConfigSc
   session?: z.output<typeof HttpProviderConfigSchema>['session'];
   /** @deprecated Use transformResponse instead. */
   responseParser?: z.output<typeof HttpProviderConfigSchema>['responseParser'];
+}
+
+function structuredRequestBody(
+  { headers, body }: Partial<HttpProviderConfig>,
+  multipart?: RenderedHttpMultipartBody,
+) {
+  if (multipart) {
+    return multipart.body;
+  }
+  if (body == null) {
+    return undefined;
+  }
+  if (contentTypeIsJson(headers)) {
+    return typeof body === 'string' ? body : JSON.stringify(body);
+  }
+  return typeof body === 'string' ? body.trim() : String(body);
 }
 
 function contentTypeIsJson(headers: Record<string, string> | undefined) {
@@ -876,7 +840,7 @@ function digestAuthCacheInput(value: unknown): string {
     .digest('hex');
 }
 
-function getOAuthTokenCacheKey(oauthConfig: {
+type RenderedOAuthConfig = {
   grantType: string;
   clientId?: string;
   clientSecret?: string;
@@ -884,7 +848,9 @@ function getOAuthTokenCacheKey(oauthConfig: {
   scopes?: string[];
   username?: string;
   password?: string;
-}): string {
+};
+
+function getOAuthTokenCacheKey(oauthConfig: RenderedOAuthConfig): string {
   return `oauth:${digestAuthCacheInput(oauthConfig)}`;
 }
 
@@ -960,9 +926,11 @@ function formatFileAuthFreshness(expiration?: number | null): string {
   return `expires in ${freshForSeconds} seconds`;
 }
 
+type SessionParser = (data: SessionParserData) => string | Promise<string>;
+
 export async function createSessionParser(
   parser: string | Function | undefined,
-): Promise<(data: SessionParserData) => string> {
+): Promise<SessionParser> {
   if (!parser) {
     return () => '';
   }
@@ -1328,7 +1296,7 @@ function sanitizeTransformedRequestForMetadata(
     .map((line) => {
       const requestLine = line.match(/^([A-Z]+)\s+(\S+)\s+(HTTP\/\d(?:\.\d)?)$/i);
       if (requestLine) {
-        return `${requestLine[1]} ${sanitizeUrl(requestLine[2])} ${requestLine[3]}`;
+        return `${requestLine[1]} ${sanitizeUrlForLogging(requestLine[2])} ${requestLine[3]}`;
       }
 
       const headerLine = line.match(/^([^:\s][^:]*):\s*(.*)$/);
@@ -1367,7 +1335,7 @@ function formatRawRequestForDebugMetadata(
   bodyContent?: string,
 ): string {
   const requestLines = [
-    `${parsedRequest.method} ${sanitizeUrl(parsedRequest.url)} ${parsedRequest.httpVersion}`,
+    `${parsedRequest.method} ${sanitizeUrlForLogging(parsedRequest.url)} ${parsedRequest.httpVersion}`,
   ];
   const sanitizedHeaders = sanitizeObject(parsedRequest.headers, {
     context: 'request headers',
@@ -1495,7 +1463,7 @@ async function createHttpsAgent(
 ): Promise<Dispatcher> {
   const tlsOptions: https.AgentOptions = {};
   const basePath = cliState.basePath || '';
-  const usingJks = Boolean((tlsConfig as any).jksPath || (tlsConfig as any).jksContent);
+  const usingJks = Boolean(tlsConfig.jksPath || tlsConfig.jksContent);
 
   // Kick off all independent file reads in parallel. JKS and cert/key are
   // mutually exclusive, so at most we read CA + cert + key + PFX concurrently.
@@ -1533,70 +1501,24 @@ async function createHttpsAgent(
   // Handle JKS certificates for TLS (extract cert and key)
   if (usingJks) {
     try {
-      const jksModule = await import('jks-js').catch(() => {
-        throw new Error(
-          `JKS certificate support requires the "jks-js" package. ${optionalPackageInstallHint('npm install promptfoo jks-js@^1.1.5')}`,
-        );
-      });
-      const jks = jksModule as any;
-
-      const keystorePassword =
-        (tlsConfig as any).keystorePassword ||
-        tlsConfig.passphrase ||
-        getEnvString('PROMPTFOO_JKS_PASSWORD');
-
+      const keystorePassword = tlsConfig.passphrase || getEnvString('PROMPTFOO_JKS_PASSWORD');
       if (!keystorePassword) {
         throw new Error(
           'JKS keystore password is required for TLS. Provide it via passphrase or PROMPTFOO_JKS_PASSWORD environment variable',
         );
       }
 
-      let keystoreData: Buffer;
-      if ((tlsConfig as any).jksContent) {
-        logger.debug(`[HTTP Provider] Loading JKS from base64 content for TLS`);
-        keystoreData = Buffer.from((tlsConfig as any).jksContent, 'base64');
-      } else if ((tlsConfig as any).jksPath) {
-        const resolvedPath = safeResolve(basePath, (tlsConfig as any).jksPath);
-        logger.debug(`[HTTP Provider] Loading JKS from file for TLS: ${resolvedPath}`);
-        keystoreData = await fs.readFile(resolvedPath);
-      } else {
-        throw new Error('JKS content or path is required');
-      }
-
-      const keystore = jks.toPem(keystoreData, keystorePassword);
-      const aliases = Object.keys(keystore);
-
-      if (aliases.length === 0) {
-        throw new Error('No certificates found in JKS file');
-      }
-
-      const targetAlias = (tlsConfig as any).keyAlias || aliases[0];
-      const entry = keystore[targetAlias];
-
-      if (!entry) {
-        throw new Error(
-          `Alias '${targetAlias}' not found in JKS file. Available aliases: ${aliases.join(', ')}`,
-        );
-      }
-
-      // Extract certificate and key from JKS entry
-      if (entry.cert) {
-        tlsOptions.cert = entry.cert;
-        logger.debug(
-          `[HTTP Provider] Extracted certificate from JKS for TLS (alias: ${targetAlias})`,
-        );
-      }
-
-      if (entry.key) {
-        tlsOptions.key = entry.key;
-        logger.debug(
-          `[HTTP Provider] Extracted private key from JKS for TLS (alias: ${targetAlias})`,
-        );
-      }
-
-      if (!tlsOptions.cert || !tlsOptions.key) {
+      const { entry } = await readJksEntry(
+        tlsConfig.jksContent,
+        tlsConfig.jksPath,
+        keystorePassword,
+        tlsConfig.keyAlias,
+      );
+      if (!entry.cert || !entry.key) {
         throw new Error('Failed to extract both certificate and key from JKS file');
       }
+      tlsOptions.cert = entry.cert;
+      tlsOptions.key = entry.key;
     } catch (err) {
       logger.error(`[HTTP Provider] Failed to load JKS certificate for TLS: ${String(err)}`);
       throw new Error(`Failed to load JKS certificate: ${String(err)}`);
@@ -1667,16 +1589,15 @@ export class HttpProvider implements ApiProvider {
   private transformResponse: Promise<
     (data: any, text: string, context?: TransformResponseContext) => ProviderResponse
   >;
-  private sessionParser: Promise<(data: SessionParserData) => string>;
+  private sessionParser: Promise<SessionParser>;
   private transformRequest: Promise<
     (prompt: string, vars: Record<string, any>, context?: CallApiContextParams) => any
   >;
   private validateStatus: Promise<(status: number) => boolean>;
   private signatureCache = new LRUCache<string, RequestSignature>({ max: MAX_AUTH_CACHE_ENTRIES });
-  private authTokenCache = new Map<string, CachedAuthToken>();
-  private tokenRefreshLocks = new Map<string, AuthTokenRefreshLock>();
-  private httpsAgent?: Dispatcher;
-  private httpsAgentPromise?: Promise<Dispatcher>;
+  private authTokenCache = new LRUCache<string, CachedAuthToken>({ max: MAX_AUTH_CACHE_ENTRIES });
+  private tokenRefreshLocks = new Map<string, Promise<CachedAuthToken>>();
+  private httpsAgent?: Dispatcher | Promise<Dispatcher>;
   /**
    * Tracks session IDs that were fetched from the session endpoint.
    * Used to distinguish sessions we created from client-generated UUIDs.
@@ -1685,7 +1606,7 @@ export class HttpProvider implements ApiProvider {
   /**
    * Parser for extracting session ID from session endpoint response.
    */
-  private sessionEndpointParser?: Promise<(data: SessionParserData) => string>;
+  private sessionEndpointParser?: Promise<SessionParser>;
 
   constructor(url: string, options: ProviderOptions) {
     this.config = HttpProviderConfigSchema.parse(options.config);
@@ -1805,28 +1726,13 @@ export class HttpProvider implements ApiProvider {
           }
         : baseConfig;
     const cacheKey = getOAuthTokenCacheKey(oauthConfig);
-    const cachedToken = this.getValidCachedToken(cacheKey);
-    if (cachedToken) {
-      logger.debug('[HTTP Provider Auth]: Using cached OAuth token');
-      return cachedToken;
-    }
-
-    logger.debug('[HTTP Provider Auth]: Starting or waiting for OAuth token refresh');
     return this.refreshTokenWithLock(cacheKey, () =>
       this.performTokenRefresh(oauthConfig, cacheKey),
     );
   }
 
   private async performTokenRefresh(
-    oauthConfig: {
-      grantType: string;
-      clientId?: string;
-      clientSecret?: string;
-      tokenUrl: string;
-      scopes?: string[];
-      username?: string;
-      password?: string;
-    },
+    oauthConfig: RenderedOAuthConfig,
     cacheKey: string,
   ): Promise<CachedAuthToken> {
     try {
@@ -1903,102 +1809,42 @@ export class HttpProvider implements ApiProvider {
   }
 
   private cacheToken(cacheKey: string, token: string, expiresAt?: number): CachedAuthToken {
+    const now = Date.now();
+    for (const [key, entry] of this.authTokenCache) {
+      if (entry.expiresAt != null && now + TOKEN_REFRESH_BUFFER_MS >= entry.expiresAt) {
+        this.authTokenCache.delete(key);
+      }
+    }
     const cachedToken = { token, expiresAt };
-    this.pruneExpiredAuthTokens();
     this.authTokenCache.set(cacheKey, cachedToken);
-    this.enforceAuthTokenCacheLimit();
     return cachedToken;
-  }
-
-  private getValidCachedToken(cacheKey: string, now = Date.now()): CachedAuthToken | undefined {
-    const cachedToken = this.authTokenCache.get(cacheKey);
-    if (!cachedToken) {
-      return undefined;
-    }
-
-    if (cachedToken.expiresAt == null) {
-      this.touchCachedToken(cacheKey, cachedToken);
-      return cachedToken;
-    }
-
-    if (now + TOKEN_REFRESH_BUFFER_MS < cachedToken.expiresAt) {
-      this.touchCachedToken(cacheKey, cachedToken);
-      return cachedToken;
-    }
-
-    this.authTokenCache.delete(cacheKey);
-    return undefined;
-  }
-
-  private touchCachedToken(cacheKey: string, cachedToken: CachedAuthToken): void {
-    this.authTokenCache.delete(cacheKey);
-    this.authTokenCache.set(cacheKey, cachedToken);
-  }
-
-  private pruneExpiredAuthTokens(now = Date.now()): void {
-    for (const [cacheKey, cachedToken] of this.authTokenCache) {
-      if (cachedToken.expiresAt != null && now + TOKEN_REFRESH_BUFFER_MS >= cachedToken.expiresAt) {
-        this.authTokenCache.delete(cacheKey);
-      }
-    }
-  }
-
-  private enforceAuthTokenCacheLimit(): void {
-    while (this.authTokenCache.size > MAX_AUTH_CACHE_ENTRIES) {
-      const oldestCacheKey = this.authTokenCache.keys().next().value;
-      if (oldestCacheKey == null) {
-        return;
-      }
-      this.authTokenCache.delete(oldestCacheKey);
-    }
-  }
-
-  private async waitForInFlightTokenRefresh(
-    cacheKey: string,
-  ): Promise<CachedAuthToken | undefined> {
-    const refreshLock = this.tokenRefreshLocks.get(cacheKey);
-    if (refreshLock == null) {
-      return undefined;
-    }
-
-    logger.debug('[HTTP Provider Auth]: Token refresh already in progress, waiting...');
-
-    try {
-      return await refreshLock.promise;
-    } catch {
-      if (this.tokenRefreshLocks.get(cacheKey) === refreshLock) {
-        this.tokenRefreshLocks.delete(cacheKey);
-      }
-      logger.debug('[HTTP Provider Auth]: Previous token refresh failed, retrying...');
-    }
-
-    return undefined;
   }
 
   private async refreshTokenWithLock(
     cacheKey: string,
     refreshToken: () => Promise<CachedAuthToken>,
-    onLockAcquired?: () => void,
   ): Promise<CachedAuthToken> {
-    while (this.tokenRefreshLocks.has(cacheKey)) {
-      const refreshedToken = await this.waitForInFlightTokenRefresh(cacheKey);
-      if (refreshedToken) {
-        return refreshedToken;
-      }
+    const cached = this.authTokenCache.get(cacheKey);
+    if (
+      cached &&
+      (cached.expiresAt == null || Date.now() + TOKEN_REFRESH_BUFFER_MS < cached.expiresAt)
+    ) {
+      return cached;
     }
 
-    const refreshLock = { promise: Promise.resolve().then(refreshToken) };
-    this.tokenRefreshLocks.set(cacheKey, refreshLock);
-    onLockAcquired?.();
-
-    try {
-      return await refreshLock.promise;
-    } finally {
-      // Only clear the lock if it's still the one we created (prevents race conditions)
-      if (this.tokenRefreshLocks.get(cacheKey) === refreshLock) {
-        this.tokenRefreshLocks.delete(cacheKey);
-      }
-    }
+    const start = () => {
+      const refresh = Promise.resolve()
+        .then(refreshToken)
+        .finally(() => {
+          this.tokenRefreshLocks.delete(cacheKey);
+        });
+      this.tokenRefreshLocks.set(cacheKey, refresh);
+      return refresh;
+    };
+    // Waiters get one shared retry. A persistent failure must not cause one
+    // authentication request per waiting evaluation.
+    const pending = this.tokenRefreshLocks.get(cacheKey);
+    return pending ? pending.catch(() => this.tokenRefreshLocks.get(cacheKey) ?? start()) : start();
   }
 
   private async refreshFileTokenIfNeeded(
@@ -2013,28 +1859,16 @@ export class HttpProvider implements ApiProvider {
 
     const authContext = createFileAuthContext(prompt, vars, context);
     const cacheKey = getFileAuthTokenCacheKey(this.config.auth.path, authContext);
-    const cachedToken = this.getValidCachedToken(cacheKey);
-    if (cachedToken) {
-      logger.debug('[HTTP Provider Auth]: Using cached file auth token');
-      return cachedToken;
-    }
-
-    logger.debug('[HTTP Provider Auth]: Starting or waiting for file auth token refresh');
-    return this.refreshTokenWithLock(
-      cacheKey,
-      () => this.performFileTokenRefresh(authContext, cacheKey),
-      () => {
-        logger.debug('[HTTP Provider Auth]: Acquired file auth refresh lock');
-      },
+    return this.refreshTokenWithLock(cacheKey, () =>
+      this.performFileTokenRefresh(authContext, cacheKey),
     );
   }
 
   private async performFileTokenRefresh(
     authContext: CallApiContextParams,
-    cacheKey?: string,
+    cacheKey: string,
   ): Promise<CachedAuthToken> {
     invariant(this.config.auth?.type === 'file', 'File auth should be configured');
-    invariant(cacheKey, 'File auth cache key should be defined');
 
     const { filePath, functionName } = parseFileAuthReference(this.config.auth.path);
     const defaultFunctionName = filePath.endsWith('.py') ? 'get_auth' : 'default';
@@ -2122,9 +1956,7 @@ export class HttpProvider implements ApiProvider {
 
     // If we have a sessionId from context AND it's one we fetched, reuse it
     if (contextSessionId && this.fetchedSessions.has(contextSessionId)) {
-      logger.debug(
-        `[HTTP Provider Session]: Reusing existing session from context: ${contextSessionId}`,
-      );
+      logger.debug('[HTTP Provider Session]: Reusing existing session from context');
       return contextSessionId;
     }
 
@@ -2132,7 +1964,7 @@ export class HttpProvider implements ApiProvider {
     logger.debug('[HTTP Provider Session]: Fetching new session from endpoint');
     const newSessionId = await this.fetchSessionFromEndpoint(vars);
     this.fetchedSessions.add(newSessionId);
-    logger.debug(`[HTTP Provider Session]: Fetched new session: ${newSessionId}`);
+    logger.debug('[HTTP Provider Session]: Fetched new session');
     return newSessionId;
   }
 
@@ -2174,7 +2006,9 @@ export class HttpProvider implements ApiProvider {
 
     const method = sessionConfig.method || 'POST';
 
-    logger.debug(`[HTTP Provider Session]: Calling session endpoint ${method} ${sanitizeUrl(url)}`);
+    logger.debug(
+      `[HTTP Provider Session]: Calling session endpoint ${method} ${sanitizeUrlForLogging(url)}`,
+    );
 
     // Get HTTPS agent if configured
     const httpsAgent = await this.getHttpsAgent();
@@ -2217,7 +2051,7 @@ export class HttpProvider implements ApiProvider {
     }
 
     // Extract session ID using the parser
-    const sessionId = (await this.sessionEndpointParser)({
+    const sessionId = await (await this.sessionEndpointParser)({
       headers: response.headers,
       body: parsedData ?? rawText,
     });
@@ -2236,33 +2070,23 @@ export class HttpProvider implements ApiProvider {
       return undefined;
     }
 
-    // If agent is already created, return it
     if (this.httpsAgent) {
       return this.httpsAgent;
     }
 
-    // If agent creation is in progress, wait for it
-    if (this.httpsAgentPromise != null) {
-      return this.httpsAgentPromise;
-    }
-
-    // Create the agent
-    this.httpsAgentPromise = createHttpsAgent(this.config.tls);
+    // Concurrent OAuth, session and target calls share the same TLS setup.
+    this.httpsAgent = createHttpsAgent(this.config.tls);
     try {
-      this.httpsAgent = await this.httpsAgentPromise;
-      logger.debug('[HTTP Provider] HTTPS agent created successfully');
-      return this.httpsAgent;
+      this.httpsAgent = await this.httpsAgent;
     } catch (err) {
-      // Clear the promise so we can retry
-      this.httpsAgentPromise = undefined;
+      this.httpsAgent = undefined;
       throw err;
     }
+    logger.debug('[HTTP Provider] HTTPS agent created successfully');
+    return this.httpsAgent;
   }
 
   private getDefaultHeaders(body: any): Record<string, string> {
-    if (this.config.method === 'GET') {
-      return {};
-    }
     if (this.config.multipart) {
       return {};
     }
@@ -2294,67 +2118,52 @@ export class HttpProvider implements ApiProvider {
     }
   }
 
-  async getHeaders(
-    defaultHeaders: Record<string, string>,
-    vars: Record<string, any>,
-  ): Promise<Record<string, string>> {
-    const configHeaders = this.config.headers || {};
-    // Convert all keys in configHeaders to lowercase
-    const headers = Object.fromEntries(
-      Object.entries(configHeaders).map(([key, value]) => [key.toLowerCase(), value]),
-    );
-
-    const nunjucks = getNunjucksEngine();
-
-    const allHeaders = Object.fromEntries(
-      Object.entries({ ...defaultHeaders, ...headers }).map(([key, value]) => [
-        key,
-        nunjucks.renderString(value, vars),
+  private renderHeaders(defaults: Record<string, string>, vars: Record<string, any>) {
+    const engine = getNunjucksEngine();
+    return Object.fromEntries(
+      Object.entries({ ...defaults, ...this.config.headers }).map(([name, value]) => [
+        name.toLowerCase(),
+        engine.renderString(value, vars),
       ]),
     );
-
-    // Add OAuth Bearer token if configured
-    if (this.config.auth?.type === 'oauth' && typeof vars.token === 'string') {
-      allHeaders.authorization = `Bearer ${vars.token}`;
-    }
-
-    // Add Bearer token if configured
-    if (this.config.auth?.type === 'bearer') {
-      const renderedToken = getNunjucksEngine().renderString(this.config.auth.token, vars);
-      allHeaders.authorization = `Bearer ${renderedToken}`;
-    }
-
-    // Add Basic Auth credentials if configured
-    if (this.config.auth?.type === 'basic') {
-      const renderedUsername = getNunjucksEngine().renderString(this.config.auth.username, vars);
-      const renderedPassword = getNunjucksEngine().renderString(this.config.auth.password, vars);
-      const credentials = Buffer.from(`${renderedUsername}:${renderedPassword}`).toString('base64');
-      allHeaders.authorization = `Basic ${credentials}`;
-    }
-
-    // Add API Key to header if configured
-    if (this.config.auth?.type === 'api_key' && this.config.auth.placement === 'header') {
-      const renderedKeyName = getNunjucksEngine().renderString(this.config.auth.keyName, vars);
-      const renderedValue = getNunjucksEngine().renderString(this.config.auth.value, vars);
-      allHeaders[renderedKeyName.toLowerCase()] = renderedValue;
-    }
-
-    return allHeaders;
   }
 
-  async callApi(
-    prompt: string,
-    context?: CallApiContextParams,
-    options?: CallApiOptionsParams,
-  ): Promise<ProviderResponse> {
-    return this.callApiInternal(prompt, context, options);
+  async getHeaders(defaults: Record<string, string>, vars: Record<string, any>) {
+    return { ...this.renderHeaders(defaults, vars), ...this.authHeaders(vars) };
   }
 
-  private async callApiInternal(
-    prompt: string,
-    context?: CallApiContextParams,
-    options?: CallApiOptionsParams,
-  ): Promise<ProviderResponse> {
+  private authHeaders(vars: Record<string, any>): Record<string, string> {
+    const { auth } = this.config;
+    const render = (value: string) => getNunjucksEngine().renderString(value, vars);
+    if (auth?.type === 'oauth' && typeof vars.token === 'string') {
+      return { authorization: `Bearer ${vars.token}` };
+    }
+    if (auth?.type === 'bearer') {
+      return { authorization: `Bearer ${render(auth.token)}` };
+    }
+    if (auth?.type === 'basic') {
+      const credentials = Buffer.from(`${render(auth.username)}:${render(auth.password)}`).toString(
+        'base64',
+      );
+      return { authorization: `Basic ${credentials}` };
+    }
+    if (auth?.type === 'api_key' && auth.placement === 'header') {
+      return { [render(auth.keyName).toLowerCase()]: render(auth.value) };
+    }
+    return {};
+  }
+
+  private applyTraceHeaders(headers: Record<string, string>, context?: CallApiContextParams) {
+    if (context?.traceparent) {
+      headers.traceparent = context.traceparent;
+      logger.debug(`[HTTP Provider]: Adding traceparent header: ${context.traceparent}`);
+    }
+    if (context?.tracestate) {
+      headers.tracestate = context.tracestate;
+    }
+  }
+
+  private templateVars(prompt: string, context?: CallApiContextParams): Record<string, any> {
     // Transform tools and tool_choice if transformToolsFormat is specified
     // Merge prompt.config with this.config (prompt.config takes precedence)
     const rawTools = context?.prompt?.config?.tools ?? this.config.tools;
@@ -2383,7 +2192,7 @@ export class HttpProvider implements ApiProvider {
     const serializeForTemplate = (value: unknown): unknown =>
       typeof value === 'object' && value !== null ? JSON.stringify(value) : value;
 
-    const vars = {
+    return {
       ...(context?.vars || {}),
       prompt,
       ...(context?.evaluationId ? { evaluationId: context.evaluationId } : {}),
@@ -2392,34 +2201,56 @@ export class HttpProvider implements ApiProvider {
       ...(transformedToolChoice === undefined
         ? {}
         : { tool_choice: serializeForTemplate(transformedToolChoice) }),
-    } as Record<string, any>;
+    };
+  }
 
-    if (this.config.auth?.type === 'oauth') {
-      const authToken = await this.refreshOAuthTokenIfNeeded(vars);
+  private requestUrl(url: string, vars: Record<string, any>) {
+    const { auth, queryParams, request } = this.config;
+    const queryAuth = auth?.type === 'api_key' && auth.placement === 'query' ? auth : undefined;
+    // Raw requests carry their query in the request line.
+    const params = Object.entries(request ? {} : (queryParams ?? {}));
+    if (!params.length && !queryAuth) {
+      return { url };
+    }
+    const target = new URL(url);
+    const engine = getNunjucksEngine();
+    for (const [name, value] of params) {
+      target.searchParams.append(name, engine.renderString(value, vars));
+    }
+    if (queryAuth) {
+      const authKey = engine.renderString(queryAuth.keyName, vars);
+      target.searchParams.set(authKey, engine.renderString(queryAuth.value, vars));
+      return { url: target.href, authKey };
+    }
+    return { url: target.href };
+  }
 
+  private async prepareRequest(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ) {
+    const vars = this.templateVars(prompt, context);
+    const authType = this.config.auth?.type;
+    if (authType === 'oauth' || authType === 'file') {
+      const authToken =
+        authType === 'oauth'
+          ? await this.refreshOAuthTokenIfNeeded(vars)
+          : await this.refreshFileTokenIfNeeded(prompt, vars, context);
       if (hasOwnProperty(vars, 'token')) {
         logger.warn(
           '[HTTP Provider Auth]: `token` is already defined in vars and will be overwritten',
         );
       }
-
-      vars.token = authToken.token;
-    } else if (this.config.auth?.type === 'file') {
-      const authToken = await this.refreshFileTokenIfNeeded(prompt, vars, context);
-
-      if (hasOwnProperty(vars, 'token')) {
-        logger.warn(
-          '[HTTP Provider Auth]: `token` is already defined in vars and will be overwritten',
-        );
-      }
-      if (hasOwnProperty(vars, 'expiration')) {
+      if (authType === 'file' && hasOwnProperty(vars, 'expiration')) {
         logger.warn(
           '[HTTP Provider Auth]: `expiration` is already defined in vars and will be overwritten',
         );
       }
-
       vars.token = authToken.token;
-      vars.expiration = authToken.expiresAt;
+      if (authType === 'file') {
+        vars.expiration = authToken.expiresAt;
+      }
     }
 
     if (this.config.signatureAuth) {
@@ -2447,21 +2278,21 @@ export class HttpProvider implements ApiProvider {
     }
 
     if (this.config.request) {
-      return this.callApiWithRawRequest(vars, context, options);
+      return this.prepareRawRequest(vars, context);
     }
 
-    const body = this.config.body === '' ? undefined : this.config.body;
+    const method = getNunjucksEngine().renderString(
+      this.config.method || (this.config.multipart ? 'POST' : 'GET'),
+      vars,
+    );
+    const bodyless = ['GET', 'HEAD'].includes(method.toUpperCase());
+    if (this.config.multipart && bodyless) {
+      throw new Error(`HTTP provider ${method} requests cannot use multipart`);
+    }
+    const body = bodyless || this.config.body === '' ? undefined : this.config.body;
     const defaultHeaders = this.getDefaultHeaders(body);
-    const headers = await this.getHeaders(defaultHeaders, vars);
-
-    // Add W3C Trace Context headers if provided
-    if (context?.traceparent) {
-      headers.traceparent = context.traceparent;
-      logger.debug(`[HTTP Provider]: Adding traceparent header: ${context.traceparent}`);
-    }
-    if (context?.tracestate) {
-      headers.tracestate = context.tracestate;
-    }
+    const headers = this.renderHeaders(defaultHeaders, vars);
+    this.applyTraceHeaders(headers, context);
 
     if (this.config.multipart) {
       removeMultipartContentType(headers);
@@ -2473,72 +2304,22 @@ export class HttpProvider implements ApiProvider {
     const transformedPrompt = await (await this.transformRequest)(prompt, vars, context);
     logTransformedPrompt(transformedPrompt, prompt, headers);
 
+    const url = getNunjucksEngine().renderString(this.url, vars);
     const renderedConfig: Partial<HttpProviderConfig> = {
-      url: getNunjucksEngine().renderString(this.url, vars),
-      method: getNunjucksEngine().renderString(
-        this.config.method || (this.config.multipart ? 'POST' : 'GET'),
-        vars,
-      ),
+      method,
       headers,
       body:
         body === undefined
           ? undefined
           : determineRequestBody(contentTypeIsJson(headers), transformedPrompt, body, vars),
-      queryParams: (() => {
-        const baseQueryParams = this.config.queryParams
-          ? Object.fromEntries(
-              Object.entries(this.config.queryParams).map(([key, value]) => [
-                key,
-                getNunjucksEngine().renderString(value, vars),
-              ]),
-            )
-          : {};
-
-        // Add API Key to query params if configured
-        if (this.config.auth?.type === 'api_key' && this.config.auth.placement === 'query') {
-          const renderedKeyName = getNunjucksEngine().renderString(this.config.auth.keyName, vars);
-          const renderedValue = getNunjucksEngine().renderString(this.config.auth.value, vars);
-          baseQueryParams[renderedKeyName] = renderedValue;
-        }
-
-        return Object.keys(baseQueryParams).length > 0 ? baseQueryParams : undefined;
-      })(),
-      transformResponse: this.config.transformResponse || this.config.responseParser,
     };
-
-    const method = renderedConfig.method || 'POST';
-
-    invariant(typeof method === 'string', 'Expected method to be a string');
-    invariant(typeof headers === 'object', 'Expected headers to be an object');
-    if (this.config.multipart && ['GET', 'HEAD'].includes(method.toUpperCase())) {
-      throw new Error(`HTTP provider ${method} requests cannot use multipart`);
-    }
-
-    // Template the base URL first, then construct URL with query parameters
-    let url = renderedConfig.url as string;
-    if (renderedConfig.queryParams) {
-      try {
-        const urlObj = new URL(url);
-        // Add each query parameter to the URL object
-        Object.entries(renderedConfig.queryParams).forEach(([key, value]) => {
-          urlObj.searchParams.append(key, value);
-        });
-        url = urlObj.toString();
-      } catch (err) {
-        // Fallback for potentially malformed URLs
-        logger.warn(`[HTTP Provider]: Failed to construct URL object: ${String(err)}`);
-        const queryString = new URLSearchParams(renderedConfig.queryParams).toString();
-        url = `${url}${url.includes('?') ? '&' : '?'}${queryString}`;
-      }
-    }
-
     const sanitizedRenderedConfig = sanitizeObject(renderedConfig, {
       context: 'request config',
     }) as Partial<HttpProviderConfig>;
     sanitizedRenderedConfig.body = sanitizeRequestBodyForMetadata(renderedConfig.body, headers) as
       | HttpProviderConfig['body']
       | undefined;
-    logger.debug(`[HTTP Provider]: Calling ${sanitizeUrl(url)} with config.`, {
+    logger.debug(`[HTTP Provider]: Calling ${sanitizeUrlForLogging(url)} with config.`, {
       config: sanitizedRenderedConfig,
     });
 
@@ -2553,148 +2334,10 @@ export class HttpProvider implements ApiProvider {
         )
       : undefined;
 
-    // Prepare fetch options with dispatcher if HTTPS agent is configured
-    const httpsAgent = await this.getHttpsAgent();
-    const fetchOptions: any = {
-      method: renderedConfig.method,
-      headers: renderedConfig.headers,
-      ...(options?.abortSignal && { signal: options.abortSignal }),
-      ...(method !== 'GET' &&
-        multipartBody && {
-          body: multipartBody.body,
-        }),
-      ...(method !== 'GET' &&
-        !multipartBody &&
-        renderedConfig.body != null && {
-          body: contentTypeIsJson(headers)
-            ? typeof renderedConfig.body === 'string'
-              ? renderedConfig.body // Already a JSON string, use as-is
-              : JSON.stringify(renderedConfig.body) // Object, needs stringifying
-            : typeof renderedConfig.body === 'string'
-              ? renderedConfig.body.trim()
-              : String(renderedConfig.body),
-        }),
-    };
-
-    // Add HTTPS agent as dispatcher if configured
-    if (httpsAgent) {
-      fetchOptions.dispatcher = httpsAgent;
-      logger.debug('[HTTP Provider]: Using custom HTTPS agent for TLS connection');
-    }
-
-    let data,
-      cached = false,
-      status,
-      statusText,
-      responseHeaders,
-      latencyMs: number | undefined;
-    try {
-      ({
-        data,
-        cached,
-        status,
-        statusText,
-        headers: responseHeaders,
-        latencyMs,
-      } = await fetchWithCache(
-        url,
-        fetchOptions,
-        getRequestTimeoutMs(),
-        'text',
-        multipartBody ? true : (context?.bustCache ?? context?.debug),
-        this.config.maxRetries,
-      ));
-    } catch (err) {
-      throw err;
-    }
-
-    if (!(await this.validateStatus)(status)) {
-      throw new Error(`HTTP call failed with status ${status} ${statusText}: ${data}`);
-    }
-    logger.debug(`[HTTP Provider]: Response (HTTP ${status}) received`, {
-      length: typeof data === 'string' ? data.length : undefined,
-      cached,
-    });
-
-    const ret: ProviderResponse = {};
-    ret.raw = data;
-    ret.latencyMs = latencyMs;
-    ret.cached = cached;
-    ret.metadata = {
-      http: {
-        status,
-        statusText,
-        headers: sanitizeObject(responseHeaders, { context: 'response headers' }),
-        ...(context?.debug && {
-          requestHeaders: sanitizeObject(renderedConfig.headers, { context: 'request headers' }),
-        }),
-      },
-    };
-    if (context?.debug) {
-      ret.metadata.transformedRequest = sanitizeTransformedRequestForMetadata(
-        transformedPrompt,
-        renderedConfig.headers,
-      );
-      if (multipartBody) {
-        ret.metadata.multipart = {
-          fields: sanitizeMultipartFields(multipartBody.fields),
-          files: sanitizeMultipartFiles(multipartBody.files),
-        };
-      } else {
-        ret.metadata.finalRequestBody = sanitizeRequestBodyForMetadata(
-          renderedConfig.body,
-          renderedConfig.headers,
-        );
-      }
-    }
-
-    const rawText = data as string;
-    let parsedData;
-    try {
-      parsedData = JSON.parse(rawText);
-    } catch {
-      parsedData = null;
-    }
-
-    // If we used a session endpoint, set the sessionId we used
-    // This can be overridden by sessionParser if the server returns a different session
-    if (vars.sessionId && this.config.session) {
-      ret.sessionId = vars.sessionId;
-    }
-
-    try {
-      const sessionId =
-        this.sessionParser == null
-          ? undefined
-          : (await this.sessionParser)({ headers: responseHeaders, body: parsedData ?? rawText });
-      if (sessionId) {
-        ret.sessionId = sessionId;
-      }
-    } catch (err) {
-      logger.error(
-        `Error parsing session ID: ${String(err)}. Got headers: ${safeJsonStringify(sanitizeObject(responseHeaders, { context: 'response headers' }))} and parsed body: ${safeJsonStringify(sanitizeObject(parsedData, { context: 'response body' }))}`,
-      );
-      throw err;
-    }
-    const parsedOutput = (await this.transformResponse)(parsedData, rawText, {
-      response: { data, status, statusText, headers: responseHeaders, cached, latencyMs },
-    });
-
-    return this.processResponseWithTokenEstimation(
-      ret,
-      parsedOutput,
-      rawText,
-      transformedPrompt,
-      prompt,
-      parsedData,
-    );
+    return { url, renderedConfig, multipartBody, vars, transformedPrompt, prompt };
   }
 
-  private async callApiWithRawRequest(
-    vars: Record<string, any>,
-    context?: CallApiContextParams,
-    options?: CallApiOptionsParams,
-  ): Promise<ProviderResponse> {
+  private async prepareRawRequest(vars: Record<string, any>, context?: CallApiContextParams) {
     invariant(this.config.request, 'Expected request to be set in http provider config');
 
     // Transform prompt using request transform
@@ -2714,7 +2357,7 @@ export class HttpProvider implements ApiProvider {
     logTransformedPrompt(transformedPrompt, prompt, parsedRequest.headers);
 
     const protocol = this.url.startsWith('https') || this.config.useHttps ? 'https' : 'http';
-    let url = new URL(
+    const url = new URL(
       parsedRequest.url,
       `${protocol}://${parsedRequest.headers['host']}`,
     ).toString();
@@ -2722,67 +2365,7 @@ export class HttpProvider implements ApiProvider {
     // Remove content-length header from raw request if the user added it, it will be added by fetch with the correct value
     delete parsedRequest.headers['content-length'];
 
-    // Add W3C Trace Context headers if provided
-    if (context?.traceparent) {
-      parsedRequest.headers.traceparent = context.traceparent;
-      logger.debug(`[HTTP Provider]: Adding traceparent header: ${context.traceparent}`);
-    }
-    if (context?.tracestate) {
-      parsedRequest.headers.tracestate = context.tracestate;
-    }
-
-    // Add OAuth Bearer token if configured
-    if (this.config.auth?.type === 'oauth' && typeof vars.token === 'string') {
-      parsedRequest.headers.authorization = `Bearer ${vars.token}`;
-    }
-
-    // Add Bearer token if configured
-    if (this.config.auth?.type === 'bearer') {
-      const renderedToken = getNunjucksEngine().renderString(this.config.auth.token, vars);
-      parsedRequest.headers.authorization = `Bearer ${renderedToken}`;
-    }
-
-    // Add Basic Auth credentials if configured
-    if (this.config.auth?.type === 'basic') {
-      const renderedUsername = getNunjucksEngine().renderString(this.config.auth.username, vars);
-      const renderedPassword = getNunjucksEngine().renderString(this.config.auth.password, vars);
-      const credentials = Buffer.from(`${renderedUsername}:${renderedPassword}`).toString('base64');
-      parsedRequest.headers.authorization = `Basic ${credentials}`;
-    }
-
-    // Add API Key to header if configured
-    if (this.config.auth?.type === 'api_key' && this.config.auth.placement === 'header') {
-      const renderedKeyName = getNunjucksEngine().renderString(this.config.auth.keyName, vars);
-      const renderedValue = getNunjucksEngine().renderString(this.config.auth.value, vars);
-      parsedRequest.headers[renderedKeyName.toLowerCase()] = renderedValue;
-    }
-
-    // Add API Key to query params if configured
-    if (this.config.auth?.type === 'api_key' && this.config.auth.placement === 'query') {
-      try {
-        const renderedKeyName = getNunjucksEngine().renderString(this.config.auth.keyName, vars);
-        const renderedValue = getNunjucksEngine().renderString(this.config.auth.value, vars);
-        const urlObj = new URL(url);
-        urlObj.searchParams.append(renderedKeyName, renderedValue);
-        url = urlObj.toString();
-        // Extract the path and query from the full URL
-        const urlPath = urlObj.pathname + urlObj.search;
-        // Update the request line with the new URL path
-        const requestLines = renderedRequest.split('\n');
-        const firstLine = requestLines[0];
-        const method = firstLine.split(' ')[0];
-        const protocol = firstLine.split(' ').slice(-1)[0];
-        requestLines[0] = `${method} ${urlPath} ${protocol}`;
-        // Re-parse with updated URL
-        const updatedRequest = requestLines.join('\n');
-        const reParsed = parseRawRequest(updatedRequest.trim());
-        Object.assign(parsedRequest, reParsed);
-      } catch (err) {
-        logger.warn(
-          `[HTTP Provider]: Failed to add API key to query params in raw request: ${String(err)}`,
-        );
-      }
-    }
+    this.applyTraceHeaders(parsedRequest.headers, context);
 
     // Determine body content:
     // - For JSON/text bodies, http-z provides body.text
@@ -2796,11 +2379,11 @@ export class HttpProvider implements ApiProvider {
     }
 
     logger.debug(
-      `[HTTP Provider]: Calling ${sanitizeUrl(url)} with raw request: ${parsedRequest.method}`,
+      `[HTTP Provider]: Calling ${sanitizeUrlForLogging(url)} with raw request: ${parsedRequest.method}`,
       {
         request: {
           method: parsedRequest.method,
-          url: sanitizeUrl(parsedRequest.url),
+          url: sanitizeUrlForLogging(parsedRequest.url),
           httpVersion: parsedRequest.httpVersion,
           headers: sanitizeObject(parsedRequest.headers, { context: 'request headers' }),
           body: sanitizeTransformedRequestForMetadata(bodyContent, parsedRequest.headers),
@@ -2808,130 +2391,136 @@ export class HttpProvider implements ApiProvider {
       },
     );
 
-    // Prepare fetch options with dispatcher if HTTPS agent is configured
+    return { url, parsedRequest, bodyContent, vars, transformedPrompt, prompt };
+  }
+
+  private async sendRequest(
+    request: Awaited<ReturnType<HttpProvider['prepareRequest']>>,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ) {
+    const raw = 'parsedRequest' in request;
+    const { method, headers } = raw ? request.parsedRequest : request.renderedConfig;
     const httpsAgent = await this.getHttpsAgent();
-
-    const fetchOptions: any = {
-      method: parsedRequest.method,
-      headers: parsedRequest.headers,
+    const body = raw
+      ? request.bodyContent || undefined
+      : structuredRequestBody(request.renderedConfig, request.multipartBody);
+    // Inject credentials only into the wire request. Custom key names may evade redaction.
+    const fetchOptions = {
+      method,
+      headers: { ...headers, ...this.authHeaders(request.vars) },
       ...(options?.abortSignal && { signal: options.abortSignal }),
-      ...(bodyContent && { body: bodyContent }),
+      ...(body !== undefined && { body }),
+      ...(httpsAgent && { dispatcher: httpsAgent }),
     };
-
-    // Add HTTPS agent as dispatcher if configured
     if (httpsAgent) {
-      fetchOptions.dispatcher = httpsAgent;
       logger.debug('[HTTP Provider]: Using custom HTTPS agent for TLS connection');
     }
+    const { url, authKey } = this.requestUrl(request.url, request.vars);
+    return fetchWithCache<string>(
+      url,
+      fetchOptions,
+      getRequestTimeoutMs(),
+      'text',
+      {
+        bust: (!raw && !!request.multipartBody) || shouldBustProviderCache(context),
+        sensitiveQueryKey: authKey,
+      },
+      this.config.maxRetries,
+    );
+  }
 
-    let data,
-      cached = false,
+  async callApi(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    const request = await this.prepareRequest(prompt, context, options);
+    const { vars, transformedPrompt } = request;
+    const raw = 'parsedRequest' in request;
+    const {
+      data,
+      cached,
       status,
       statusText,
-      responseHeaders,
-      latencyMs: number | undefined;
-    try {
-      ({
-        data,
-        cached,
-        status,
-        statusText,
-        headers: responseHeaders,
-        latencyMs,
-      } = await fetchWithCache(
-        url,
-        fetchOptions,
-        getRequestTimeoutMs(),
-        'text',
-        context?.bustCache ?? context?.debug,
-        this.config.maxRetries,
-      ));
-    } catch (err) {
-      throw err;
-    }
+      headers: responseHeaders,
+      latencyMs,
+    } = await this.sendRequest(request, context, options);
 
-    logger.debug('[HTTP Provider]: Response received', {
-      length: typeof data === 'string' ? data.length : undefined,
+    logger.debug(`[HTTP Provider]: Response (HTTP ${status}) received`, {
+      length: data.length,
       cached,
     });
-
     if (!(await this.validateStatus)(status)) {
       throw new Error(`HTTP call failed with status ${status} ${statusText}: ${data}`);
     }
 
-    const rawText = data as string;
+    // Preserve the smaller raw response outside debug mode. Snapshot both modes
+    // before invoking user parsers, which may modify the response headers.
+    const includeRaw = !raw || context?.debug;
+    const headers = raw ? request.parsedRequest.headers : request.renderedConfig.headers;
+    const http = {
+      status,
+      statusText,
+      ...(includeRaw && {
+        headers: sanitizeObject(responseHeaders, { context: 'response headers' }),
+      }),
+      ...(context?.debug && {
+        requestHeaders: sanitizeObject(headers, { context: 'request headers' }),
+      }),
+    };
+    const metadata: NonNullable<ProviderResponse['metadata']> = { http };
+    const ret: ProviderResponse = { latencyMs, cached, metadata, ...(includeRaw && { raw: data }) };
+    if (context?.debug) {
+      metadata.transformedRequest =
+        raw && !this.config.transformRequest
+          ? formatRawRequestForDebugMetadata(request.parsedRequest, request.bodyContent)
+          : sanitizeTransformedRequestForMetadata(transformedPrompt, headers);
+      if (raw) {
+        metadata.headers = http.headers;
+        metadata.finalRequestBody = this.config.transformRequest
+          ? sanitizeTransformedRequestForMetadata(request.bodyContent, headers)
+          : sanitizeRequestBodyForMetadata(request.bodyContent, headers);
+      } else if (request.multipartBody) {
+        metadata.multipart = {
+          fields: sanitizeMultipartFields(request.multipartBody.fields),
+          files: sanitizeMultipartFiles(request.multipartBody.files),
+        };
+      } else {
+        metadata.finalRequestBody = sanitizeRequestBodyForMetadata(
+          request.renderedConfig.body,
+          headers,
+        );
+      }
+    }
+
     let parsedData;
     try {
-      parsedData = JSON.parse(rawText);
+      parsedData = JSON.parse(data);
     } catch {
       parsedData = null;
     }
-    const ret: ProviderResponse = {};
-    ret.latencyMs = latencyMs;
-    ret.cached = cached;
 
-    // If we used a session endpoint, set the sessionId we used
-    if (vars.sessionId && this.config.session) {
+    const sessionId = await (await this.sessionParser)({
+      headers: responseHeaders,
+      body: parsedData ?? data,
+    });
+    if (sessionId) {
+      ret.sessionId = sessionId;
+    } else if (this.config.session && vars.sessionId) {
       ret.sessionId = vars.sessionId;
     }
 
-    // Also check sessionParser for raw request mode
-    try {
-      const sessionId =
-        this.sessionParser == null
-          ? undefined
-          : (await this.sessionParser)({ headers: responseHeaders, body: parsedData ?? rawText });
-      if (sessionId) {
-        ret.sessionId = sessionId;
-      }
-    } catch (err) {
-      logger.error(
-        `Error parsing session ID: ${String(err)}. Got headers: ${safeJsonStringify(sanitizeObject(responseHeaders, { context: 'response headers' }))} and parsed body: ${safeJsonStringify(sanitizeObject(parsedData, { context: 'response body' }))}`,
-      );
-      throw err;
-    }
-
-    // Always include HTTP status for error detection (e.g., aborting on non-transient errors)
-    ret.metadata = {
-      ...ret.metadata,
-      http: {
-        status,
-        statusText,
-      },
-    };
-
-    if (context?.debug) {
-      ret.raw = data;
-      ret.metadata = {
-        ...ret.metadata,
-        headers: sanitizeObject(responseHeaders, { context: 'response headers' }),
-        // If no transform was applied, show the final raw request body with nunjucks applied
-        // Otherwise show the transformed prompt
-        transformedRequest: this.config.transformRequest
-          ? sanitizeTransformedRequestForMetadata(transformedPrompt, parsedRequest.headers)
-          : formatRawRequestForDebugMetadata(parsedRequest, bodyContent),
-        finalRequestBody: this.config.transformRequest
-          ? sanitizeTransformedRequestForMetadata(bodyContent, parsedRequest.headers)
-          : sanitizeRequestBodyForMetadata(bodyContent, parsedRequest.headers),
-        http: {
-          status,
-          statusText,
-          headers: sanitizeObject(responseHeaders, { context: 'response headers' }),
-          requestHeaders: sanitizeObject(parsedRequest.headers, { context: 'request headers' }),
-        },
-      };
-    }
-
-    const parsedOutput = (await this.transformResponse)(parsedData, rawText, {
+    const parsedOutput = (await this.transformResponse)(parsedData, data, {
       response: { data, status, statusText, headers: responseHeaders, cached, latencyMs },
     });
 
     return this.processResponseWithTokenEstimation(
       ret,
       parsedOutput,
-      rawText,
+      data,
       transformedPrompt,
-      prompt,
+      request.prompt,
       parsedData,
     );
   }
