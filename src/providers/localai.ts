@@ -72,6 +72,7 @@ async function generate(
   context?: CallApiContextParams,
   signal?: AbortSignal,
 ): Promise<ProviderResponse> {
+  signal?.throwIfAborted();
   const chat = endpoint === 'chat/completions';
   const input = chat
     ? { messages: parseChatPrompt(prompt, [{ role: 'user', content: prompt }]) }

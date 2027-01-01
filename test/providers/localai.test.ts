@@ -63,12 +63,29 @@ describe.each([
     expect(http).toHaveBeenCalledOnce();
   });
 
-  it('does not send a request that was already cancelled', async () => {
+  it('rejects a late success when the caller bypasses the cache', async () => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    http.mockImplementationOnce(async () => {
+      controller.abort(reason);
+      return Response.json({ choices: [choice] });
+    });
+    await expect(
+      new Provider(model).callApi(
+        'hi',
+        { prompt: { raw: 'hi', label: 'hi' }, vars: {}, bustCache: true },
+        { abortSignal: controller.signal },
+      ),
+    ).rejects.toBe(reason);
+    expect(http).toHaveBeenCalledOnce();
+  });
+
+  it('checks cancellation before parsing the prompt or sending a request', async () => {
     const controller = new AbortController();
     const reason = new Error('cancelled');
     controller.abort(reason);
     await expect(
-      new Provider(model).callApi('hi', undefined, { abortSignal: controller.signal }),
+      new Provider(model).callApi('- role: [', undefined, { abortSignal: controller.signal }),
     ).rejects.toBe(reason);
     expect(http).not.toHaveBeenCalled();
   });
