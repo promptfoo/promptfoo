@@ -1,11 +1,11 @@
 ---
 sidebar_label: Meta Model API
-description: Configure Meta's Model API to evaluate Muse Spark reasoning models with reasoning effort, multimodal input, tool calling, and search grounding in promptfoo
+description: Configure Meta's Model API to evaluate Muse Wonder, Spark, and Ember with reasoning effort, multimodal input, tool calling, and search grounding in promptfoo
 ---
 
 # Meta Model API
 
-The [Meta Model API](https://dev.meta.ai/) (public preview) serves Meta Superintelligence Labs' Muse Spark models through an OpenAI-compatible API. The Meta provider extends the [OpenAI provider](/docs/providers/openai/) and supports its compatible options.
+The [Meta Model API](https://dev.meta.ai/) serves [Muse models](https://dev.meta.ai/docs/models) through an OpenAI-compatible API. The Meta provider extends the [OpenAI provider](/docs/providers/openai/) and supports its compatible options.
 
 :::note
 
@@ -20,20 +20,18 @@ This provider uses the Meta Model API at `api.meta.ai` for Muse models. Meta ret
 
 ```yaml
 providers:
-  - id: meta:muse-spark-1.3
+  - id: meta:muse-ember-1.1
 ```
 
-`meta:<model>` defaults to the [Responses API](#responses-api) — Meta's full-feature surface and the one its docs recommend. Use `meta:chat:<model>` for the OpenAI-compatible chat completions endpoint, or `meta:messages:<model>` for the Anthropic-compatible [Messages API](#messages-api). If you omit the model, the provider defaults to `muse-spark-1.1`; select `muse-spark-1.3` explicitly to use the latest model.
+`meta:<model>` uses the [Responses API](#responses-api) by default. Use `meta:chat:<model>` for the OpenAI-compatible chat completions endpoint, or `meta:messages:<model>` for the Anthropic-compatible [Messages API](#messages-api).
 
 ## Available Models
 
-Check the [models page](https://dev.meta.ai/docs/models) for the live list. As of writing:
+Use `meta:muse-wonder-1.0`, `meta:muse-spark-1.3`, or `meta:muse-ember-1.1`. If you omit the model ID, Promptfoo uses `muse-spark-1.1`.
 
-- `muse-spark-1.3` — latest model for coding and agentic workflows, with a 1,048,576-token context window, text/image/video/PDF input, tool calling, structured output, and search grounding.
-- `muse-spark-1.3-contributor` — the same model with discounted pricing. Selecting this ID permits Meta to use your prompts and completions to train future models.
-- `muse-spark-1.1` — original Muse Spark model, still supported.
+Meta retired Spark's `-contributor` IDs on December 16, 2026. Remove the suffix to use standard pricing.
 
-Both 1.3 IDs work with the Responses, Chat Completions, and Messages APIs. Meta notes that audio understanding in 1.3 is not fully supported and may produce degraded responses.
+[Muse Glimmer 1.5](https://dev.meta.ai/docs/muse-glimmer) is open-weight and isn't hosted by the Meta Model API. Use [`openrouter:meta/muse-glimmer-1.5`](./openrouter.md) or point [`openai:chat:<model>`](./openai.md) at your own compatible server. The `meta:` provider does not implement Meta's image, video, or voice generation endpoints.
 
 ## Configuration
 
@@ -50,7 +48,7 @@ providers:
 
 The provider accepts compatible [OpenAI provider](/docs/providers/openai/) options. Notable behavior:
 
-- `reasoning_effort` — `minimal`, `low`, `medium`, `high`, or `xhigh`. When omitted, the model picks its own reasoning depth. Muse Spark does not support `none`; the provider rejects it with a clear error. Reasoning tokens bill at the output rate and count toward the output cap.
+- `reasoning_effort` — `minimal`, `low`, `medium`, `high`, or `xhigh`. Wonder 1.0, Spark 1.3, and Ember 1.0 and 1.1 also accept `max`. Omit the option to use the [model's default](https://dev.meta.ai/docs/reasoning). Reasoning tokens bill at the output rate and count toward the output cap.
 - `max_completion_tokens` — caps generation on the chat endpoint (Meta accepts `max_tokens` only as a deprecated alias; if you set it, the provider forwards it as the canonical `max_completion_tokens`). On the [Responses API](#responses-api) the cap is `max_output_tokens`, and the provider maps `max_completion_tokens`/`max_tokens` onto it. When unset, no cap is sent so reasoning can use the full output budget.
 - `temperature` — supported (0–2, API default 1.0). Promptfoo sends its deterministic default of `0` unless you override it.
 - `response_format` — structured output with guaranteed JSON schema matching.
@@ -62,9 +60,9 @@ On Chat Completions and Responses, promptfoo rejects `logprobs`, `n > 1`, `stop`
 
 ### Cost Tracking
 
-Promptfoo estimates token costs from [Meta's pricing](https://dev.meta.ai/docs/pricing-rate-limits), including cached input.
+Promptfoo applies [Meta's token prices](https://dev.meta.ai/docs/pricing-rate-limits) per request, including each call in a tool loop. Above 200,000 input tokens (including cache reads), Ember 1.0 bills the entire request at higher rates. [Ember 1.1](https://dev.meta.ai/docs/muse-ember) uses flat rates.
 
-Contributor pricing requires opting into Meta's training data terms by selecting the Contributor model ID. Override token prices with `cost`, `inputCost`, `outputCost`, or `cacheReadCost` (USD per token) for custom rates. Token cost excludes web-search charges.
+Override prices with `cost`, `inputCost`, `outputCost`, or `cacheReadCost` in USD per token. Estimates exclude web search charges.
 
 ## Responses API
 
@@ -117,38 +115,7 @@ The explicit `apiKey` is required — the provider does not read `MODEL_API_KEY`
 
 ### Claude Code
 
-The [`anthropic:claude-agent-sdk` provider](/docs/providers/claude-agent-sdk/) forwards `config.env` to the agent subprocess. Pass the environment Meta's guide prescribes, with `apiKey` set to your Meta key:
-
-```yaml
-providers:
-  - id: anthropic:claude-agent-sdk
-    # Provider-level `env` outranks the eval's top-level `env`, pinning the
-    # routing values a suite-wide ANTHROPIC_BASE_URL (e.g. an Anthropic
-    # gateway) would otherwise override — which would send the Meta key there.
-    env:
-      ANTHROPIC_BASE_URL: https://api.meta.ai
-      ANTHROPIC_CUSTOM_HEADERS: ''
-    config:
-      apiKey: '{{env.MODEL_API_KEY}}'
-      env:
-        ANTHROPIC_BASE_URL: https://api.meta.ai
-        ANTHROPIC_AUTH_TOKEN: '{{env.MODEL_API_KEY}}'
-        ANTHROPIC_CUSTOM_HEADERS: ''
-        ANTHROPIC_MODEL: muse-spark-1.3
-        ANTHROPIC_DEFAULT_OPUS_MODEL: muse-spark-1.3
-        ANTHROPIC_DEFAULT_SONNET_MODEL: muse-spark-1.3
-        ANTHROPIC_DEFAULT_HAIKU_MODEL: muse-spark-1.3
-        CLAUDE_CODE_SUBAGENT_MODEL: muse-spark-1.3
-        ENABLE_TOOL_SEARCH: 'true' # Claude Code disables MCP tool search for non-first-party hosts
-```
-
-:::warning
-
-Do not omit `apiKey`, the empty `ANTHROPIC_CUSTOM_HEADERS` override, or the provider-level `env` block. The provider forwards its resolved API key into the agent subprocess as `ANTHROPIC_API_KEY` after `env:` is applied — if `apiKey` is unset and a real `ANTHROPIC_API_KEY` is exported in your shell, that Anthropic credential would be transmitted to Meta's endpoint. Clearing `ANTHROPIC_CUSTOM_HEADERS` prevents an inherited gateway or proxy secret from being sent to Meta. The provider-level `env` block matters because the subprocess environment is layered `process.env` < `config.env` < provider/suite `env`: without the pin, a top-level `env.ANTHROPIC_BASE_URL` in the same config would silently re-route the agent — and your Meta key — to that URL.
-
-:::
-
-Pin every model alias as shown — Claude Code otherwise routes background tasks, Plan Mode, or subagents to Claude models the Meta API doesn't serve. See Meta's [coding agents guide](https://dev.meta.ai/docs/coding-agents) for the full setup pattern.
+The Agent SDK's credential fallback can route an ambient Anthropic key to a custom endpoint if a destination key is missing. This guide does not provide a runnable Claude Code proxy recipe. Use Meta's [coding agents guide](https://dev.meta.ai/docs/coding-agents) and verify destination-specific authentication before integrating a custom host.
 
 ## Example Usage
 
@@ -175,7 +142,6 @@ npx promptfoo@latest init --example provider-meta
 
 - Base URL: `https://api.meta.ai/v1` (override with `apiBaseUrl`; the Messages surface uses the bare host `https://api.meta.ai`).
 - OpenAI-compatible chat completions (`/chat/completions`) and Responses (`/responses`) endpoints, plus the Anthropic-compatible Messages (`/messages`) endpoint.
-- Rate limits apply per team, not per key: 3,000 RPM / 4M TPM for Standard models and 100 RPM / 3M TPM for Contributor models.
 - Full [API documentation](https://dev.meta.ai/docs/overview).
 
 ## See Also

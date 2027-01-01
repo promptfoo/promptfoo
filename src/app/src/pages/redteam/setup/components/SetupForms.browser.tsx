@@ -150,13 +150,7 @@ it('keeps plugin settings actions visible while scrolling to the last field on a
   await page.viewport(375, 667);
   const targetUrls = Array.from({ length: 16 }, (_, i) => 'https://example.test/' + i);
   renderWithProviders(
-    <PluginConfigDialog
-      open
-      plugin="ssrf"
-      config={{ targetUrls }}
-      onSave={vi.fn()}
-      onClose={vi.fn()}
-    />,
+    <PluginConfigDialog plugin="ssrf" config={{ targetUrls }} onSave={vi.fn()} onClose={vi.fn()} />,
   );
   const first = page.getByPlaceholder('Target URL 1', { exact: true });
   const guidance = page.getByPlaceholder(/financial app/);

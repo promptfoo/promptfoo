@@ -2,6 +2,7 @@ import request from 'supertest';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDb } from '../../src/database';
 import { spansTable, tracesTable } from '../../src/database/tables';
+import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { OTLPReceiver, startOTLPReceiver, stopOTLPReceiver } from '../../src/tracing/otlpReceiver';
@@ -238,6 +239,19 @@ describe('trace ingestion', () => {
 });
 
 describe('redaction before storage', () => {
+  it.each([json, protobuf])('omits protected data from %s request diagnostics', async (type) => {
+    await createTrace(traceId, { otlpHttpRedactAttributes: ['private'] });
+    const debug = vi.spyOn(logger, 'debug');
+    const name = 'fixture-echo';
+    const attributes = [attr('private.body', 'fixture-body'), attr('private.name', name)];
+    const batch = traces([
+      { ...span, traceId: base64(traceId), spanId: base64(parent), name, attributes },
+    ]);
+    await postTraces(type === protobuf ? encodeOTLPRequest(batch) : batch, type).expect(200);
+    expect(await stored()).toMatchObject([{ name: '[REDACTED]' }]);
+    expect(JSON.stringify(debug.mock.calls)).not.toMatch(/fixture-(body|echo)/);
+  });
+
   it('applies case-insensitive patterns recursively and scrubs echoed values', async () => {
     receiver = new OTLPReceiver({
       redactAttributes: ['password', 'authorization', 'tool.arguments', 'secret'],

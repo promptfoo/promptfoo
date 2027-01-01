@@ -104,7 +104,7 @@ jobs:
           df -h
 
       - name: Checkout repository
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SOURCE_REF }}
           persist-credentials: false
@@ -167,7 +167,7 @@ jobs:
       # Give the scanner the saved image only, without access to the Docker socket.
       - name: Inventory the official runtime image
         env:
-          SYFT_IMAGE: ghcr.io/anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a
+          SYFT_IMAGE: ghcr.io/anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03
         run: |
           archive="$RUNNER_TEMP/image.tar"
           trap 'rm -f "$archive"' EXIT
@@ -303,7 +303,7 @@ jobs:
       - *validate-release-tag
 
       - name: Checkout repository
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.test.outputs.sha }}
           persist-credentials: false

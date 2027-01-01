@@ -11,6 +11,7 @@ import {
 } from '../../../../src/cache';
 import { ElevenLabsTTSProvider } from '../../../../src/providers/elevenlabs/tts';
 import { mockHttp } from '../../mockHttp';
+import { context } from '../fixtures';
 
 import type { ElevenLabsTTSConfig } from '../../../../src/providers/elevenlabs/tts/types';
 
@@ -111,6 +112,20 @@ describe('ElevenLabs synthesis cache', () => {
     expect(cached).toMatchObject({ cached: true, audio: primed.audio });
     expect(await synthesize()).toMatchObject({ cached: true, audio: primed.audio });
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps custom gateways and cache-busting calls out of the shared cache', async () => {
+    const original = await synthesize();
+    send.mockImplementation(async () => new Response('other speech'));
+    expect((await synthesize({ baseUrl: 'https://example.org/tts' })).cached).toBe(false);
+    const provider = new ElevenLabsTTSProvider('elevenlabs:tts:fixture-voice', {
+      config: { apiKey: 'secret' },
+    });
+    expect((await provider.callApi('Hello', { ...context({}), bustCache: true })).cached).toBe(
+      false,
+    );
+    expect(await synthesize()).toMatchObject({ cached: true, audio: original.audio });
+    expect(send).toHaveBeenCalledTimes(3);
   });
 
   it('honors provider cache false inside an enabled scope', async () => {
