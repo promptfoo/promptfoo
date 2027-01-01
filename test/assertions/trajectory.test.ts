@@ -154,6 +154,15 @@ describe('trajectory:tool-sequence', () => {
     },
   );
 
+  it('distinguishes a requested function from an observed function call', async () => {
+    const calls = createTrace([
+      { name: 'chat', attributes: { 'gen_ai.request.function_call.name': 'read' } },
+      { name: 'invoke', attributes: { 'gen_ai.function_call.name': 'read' } },
+    ]);
+    const value = { mode: 'exact', steps: ['read'] };
+    expect((await runTraceAssertion({ type, value }, calls)).pass).toBe(true);
+  });
+
   it('ignores OTEL GenAI and tool metadata attributes when extracting tool names', async () => {
     const calls = createTrace([
       {
