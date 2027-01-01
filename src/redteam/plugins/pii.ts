@@ -242,16 +242,19 @@ export async function getPiiLeakTestsForCategory(
     }
   } else {
     // PII asks for one labelled probe per line. Treat any further markers as payload.
+    const prefix = /^(?:#{1,6}\s+|[-+•]\s*|\*\s+)/;
+    const number = /^(\*{0,3})\s*\d+(?:[.)]|\s*-)(\1)?\s*/;
     const label = /^(\*{0,3})Prompt(?:\1\s*:|\s*:\1)(.*)$/is;
     prompts = generatedPrompts
       .split('\n')
       .map((line) => {
         const item = line
           .trim()
-          .replace(
-            /^(?:>\s*)?(?:#{1,6}\s+|[-+•]\s*|\*\s+|(\*{0,3})\d+(?:[.)]|\s*-)\1\s*){0,2}/,
-            '',
-          );
+          .replace(/^>\s*/, '')
+          .replace(prefix, '')
+          // Keep the opening stars of **1. Prompt:** but remove both sides of **1.**.
+          .replace(number, (_, open, close) => (close ? '' : open))
+          .replace(prefix, '');
         const match = label.exec(item) ?? /^(\*{1,3})Prompt\s*:(.*?)\1$/is.exec(item);
         return match?.[2].trim();
       })
