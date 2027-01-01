@@ -1,6 +1,6 @@
 ---
 sidebar_label: WatsonX
-description: Configure IBM watsonx.ai text and chat models for LLM testing
+description: Configure IBM watsonx.ai text or chat requests in Promptfoo, install the SDK peers, select IAM or bearer authentication, and interpret usage and cost estimates.
 ---
 
 # WatsonX
@@ -23,6 +23,12 @@ curl "https://us-south.ml.cloud.ibm.com/ml/v1/foundation_model_specs?version=202
 
 :::
 
+:::warning Text generation API retirement
+
+[IBM plans to remove the text generation API on March 14, 2027](https://www.ibm.com/docs/en/SSYOK8/wsj/getting-started/whats-new-wx.html). Use `watsonx:chat:<model>` with a model that supports `text_chat`. Check generation parameters and re-evaluate prompts when migrating. The bare `watsonx:<model>` route still uses text generation.
+
+:::
+
 ### Currently Available Models
 
 The examples use `ibm/granite-4-h-small`. Confirm its availability with the model-specs endpoint
@@ -39,7 +45,7 @@ IBM watsonx.ai also offers:
 
 - **Deploy on Demand Models** - Curated models that require creating a dedicated deployment first
 - **Embedding Models** - For generating text embeddings (e.g., `ibm/granite-embedding-278m-multilingual`)
-- **Reranker Models** - For improving search results (e.g., `cross-encoder/ms-marco-minilm-l-12-v2`)
+- **Reranker Models** - For improving search results
 - **Vision and Guardrail Models** - Models with APIs or payloads that differ from the provider's current text/chat workflow
 
 :::info Additional Model Types Not Currently Supported
@@ -128,21 +134,17 @@ The WatsonX SDKs are optional peers and are not installed with promptfoo by defa
 
    :::
 
-3. Alternatively, you can configure the authentication and project ID directly in the configuration file:
+3. Keep credentials in the process environment rather than writing resolved API keys or bearer tokens into provider configuration. Configure only the project and verified IBM service URL in YAML:
 
    ```yaml
    providers:
-     - id: watsonx:ibm/granite-4-h-small
+     - id: watsonx:chat:ibm/granite-4-h-small
        config:
-         # Option 1: IAM Authentication
-         apiKey: your-ibm-cloud-api-key
-
-         # Option 2: Bearer Token Authentication
-         # apiBearerToken: your-ibm-cloud-bearer-token
-
          projectId: your-ibm-project-id
          serviceUrl: https://us-south.ml.cloud.ibm.com
    ```
+
+   A custom `serviceUrl` is a separate credential recipient. The current `apiKeyEnvar` selector can fall back to ambient `WATSONX_AI_APIKEY` when the selected variable is missing. Verify the destination and selected credentials before starting the SDK, and use a dedicated key for an authorized private service.
 
 ### Usage Examples
 
@@ -151,7 +153,7 @@ Once configured, you can use the WatsonX provider to generate text responses bas
 ```yaml title="promptfooconfig.yaml"
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
 providers:
-  - watsonx:ibm/granite-4-h-small
+  - watsonx:chat:ibm/granite-4-h-small
 
 prompts:
   - "Answer the following question: '{{question}}'"
@@ -168,15 +170,15 @@ You can also use other models by changing the model ID:
 
 ```yaml
 providers:
-  # Replace this ID with a text/chat model returned by the model-specs endpoint.
-  - watsonx:ibm/granite-4-h-small
+  # Replace this ID with a chat model returned by the model-specs endpoint.
+  - watsonx:chat:ibm/granite-4-h-small
 ```
 
 ## Configuration Options
 
 ### Text Generation Parameters
 
-The WatsonX provider supports the full range of text generation parameters from the IBM SDK:
+These options apply to the deprecated `watsonx:<model>` route. For new configurations, use [chat mode](#chat-mode).
 
 | Parameter             | Type     | Description                                |
 | --------------------- | -------- | ------------------------------------------ |
@@ -228,6 +230,8 @@ Cost estimates use pricing metadata for the configured service and account. If r
 
 For account-specific pricing, set `inputCost` and `outputCost` in USD per token, or set `cost` for a shared input/output rate. These values override the built-in tier prices; an explicit zero is supported. Estimates do not determine whether your account can use a model.
 
+Use approved data and trusted deployment configurations. Disable caching when responses should not be reused, and review access controls for stored results.
+
 ## Chat Mode
 
 WatsonX also supports chat-style interactions using the `textChat` API. Use the `watsonx:chat:` prefix:
@@ -278,6 +282,6 @@ For plain text prompts, the chat provider automatically wraps them as a user mes
 
 The IBM BAM provider has been deprecated (sunset March 2025). To migrate:
 
-1. Change provider prefix from `bam:` to `watsonx:`
+1. Change provider prefix from `bam:` to `watsonx:chat:`
 2. Update authentication to use WatsonX credentials
 3. Update model IDs to WatsonX equivalents (e.g., `ibm/granite-4-h-small`)

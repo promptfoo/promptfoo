@@ -40,11 +40,7 @@ function useDocTOC() {
   const mobile = canRender ? <DocItemTOCMobile /> : undefined;
   const desktop = canRender && isWide ? <DocItemTOCDesktop /> : undefined;
 
-  return {
-    hidden,
-    mobile,
-    desktop,
-  };
+  return { hidden, mobile, desktop };
 }
 
 export default function DocItemLayout({ children }: Props): ReactNode {
