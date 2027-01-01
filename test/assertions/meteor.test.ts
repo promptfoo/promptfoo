@@ -141,17 +141,13 @@ describe('METEOR matching', () => {
     // Three exact matches in one chunk give F-mean 1 with a fragmentation penalty of 1/54.
     expect((await score(sentence + suffix, sentence)).score).toBeCloseTo(53 / 54, 12);
     expect((await score(sentence, sentence + suffix)).score).toBeCloseTo(53 / 54, 12);
-    // A full stop inside a word stays.
-    expect((await score('北京。今天下雨', '北京今天下雨')).score).toBe(0);
+    expect((await score(`北京${suffix}今天`, '北京今天')).score).toBe(0);
   });
 
-  it('does not match two words that were nothing but full stops', async () => {
-    // Stripping leaves an empty word behind; two of them must not match each other and earn a
-    // chunk, so a lone full stop scores like the word on its own.
-    const oneWord = (await score('北京', '北京')).score;
-
-    expect((await score('北京 。', '北京 ．')).score).toBeCloseTo(oneWord, 12);
-    expect((await score('北京 .', '北京 。')).score).toBeCloseTo(oneWord, 12);
+  it('does not count standalone full stops as matched words', async () => {
+    // Only 北京 matches, so the single-word fragmentation penalty applies.
+    expect((await score('北京 。', '北京 ．')).score).toBe(0.5);
+    expect((await score('北京 .', '北京 。')).score).toBe(0.5);
   });
 
   it('ignores surrounding whitespace and full-stop tokens across references', async () => {

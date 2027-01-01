@@ -53,15 +53,10 @@ export function countOverlap(candidate: Map<string, number>, reference: Map<stri
   return overlap;
 }
 
-const TRAILING_FULL_STOPS = '.。．';
-
-/**
- * Removes the full stops a sentence can end with, in the ASCII, ideographic and fullwidth
- * forms, so that a word is matched by the metrics whichever form the text uses.
- */
+// Scan backwards to avoid regex backtracking on long runs of internal full stops.
 export function stripTrailingFullStops(word: string): string {
   let end = word.length;
-  while (end > 0 && TRAILING_FULL_STOPS.includes(word[end - 1])) {
+  while (end > 0 && '.。．'.includes(word[end - 1])) {
     end--;
   }
   return word.slice(0, end);
