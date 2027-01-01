@@ -380,14 +380,18 @@ describe('nested file variables (#1613)', () => {
     const absolute = 'file://' + (process.platform === 'win32' ? '/' : '') + report;
     const vars = {
       reporting_period: { previous: { report: 'file://report.txt' } },
-      items: ['literal', 'file://schema.yaml', { _conversation: { report: absolute } }],
+      items: [
+        'literal',
+        'file://schema.yaml',
+        { report: absolute, _conversation: { report: absolute } },
+      ],
     };
     expect(
       await renderNested(
-        '{{reporting_period.previous.report}}|{{items[0]}}|{{items[1]}}|{{items[2]._conversation.report}}',
+        '{{reporting_period.previous.report}}|{{items[0]}}|{{items[1]}}|{{items[2].report}}|{{items[2]._conversation.report}}',
         vars,
       ),
-    ).toBe('<h1>Sample Report</h1>|literal|{"key":"value"}|<h1>Sample Report</h1>');
+    ).toBe('<h1>Sample Report</h1>|literal|{"key":"value"}|<h1>Sample Report</h1>|' + absolute);
   });
 
   it('leaves skipped and runtime variables, embedded file URLs and script references untouched', async () => {

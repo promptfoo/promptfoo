@@ -261,6 +261,7 @@ export function mergeVariableSources(row: Row, ...layers: (Row | undefined)[]) {
 
 export function snapshotHookInputs(input: Row) {
   const data = new Set(dataKeys(input));
+  const hasTextFileInputs = input.metadata?.__promptfoo?.hasTextFileInputs === true;
   // A transform can decode arbitrary hook data (for example, a JSON string)
   // into a file reference. Compare the full input before any such transform.
   const snapshot = structuredClone(input.vars ?? {});
@@ -269,6 +270,12 @@ export function snapshotHookInputs(input: Row) {
   return (row: Row) => {
     if (local) {
       row[localKeys] = local;
+    }
+    if (hasTextFileInputs && !row.metadata?.__promptfoo?.hasTextFileInputs) {
+      row.metadata = {
+        ...row.metadata,
+        __promptfoo: { ...row.metadata?.__promptfoo, hasTextFileInputs },
+      };
     }
     restoreFileChoices(row, original);
     const literal = new Set(literalKeys(row));
@@ -514,7 +521,7 @@ export function promptFunctionUsesConversation(prompt: Pick<Prompt, 'raw' | 'fun
   );
 }
 
-// Fill one complete set of simple placeholders in a text or message field.
+// Fill one complete set of simple placeholders across the entire prompt.
 // Never run a template engine on output that may contain untrusted data.
 function renderProtectedPrompt(prompt: string, fields: Map<string, VarValue>): string {
   if (!prompt.includes('{{') || getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')) {
@@ -533,35 +540,31 @@ function renderProtectedPrompt(prompt: string, fields: Map<string, VarValue>): s
   if (payloads.includes(prompt)) {
     return prompt;
   }
-  let changed = false;
+  const remaining = new Set(fields.keys());
+  let valid = true;
   function fill(value: string): string {
-    if (changed || !value.includes('{{') || payloads.some((payload) => value.includes(payload))) {
+    if (!value.includes('{{') || payloads.some((payload) => value.includes(payload))) {
       return value;
     }
-    const remaining = new Set(fields.keys());
-    let valid = true;
-    const rendered = value.replace(/\{\{\s*(\w+)\s*\}\}|[{}\\]/g, (token, key) => {
+    return value.replace(/\{\{\s*(\w+)\s*\}\}|[{}\\]/g, (token, key) => {
       if (!remaining.delete(key)) {
         valid = false;
         return token;
       }
       return String(fields.get(key) ?? '');
     });
-    if (!valid || remaining.size) {
-      return value;
-    }
-    changed = true;
-    return rendered;
   }
 
+  let rendered: string;
   try {
     const parsed = JSON.parse(prompt, (_name, value) =>
       typeof value === 'string' ? fill(value) : value,
     );
-    return changed ? JSON.stringify(parsed, null, 2) : prompt;
+    rendered = JSON.stringify(parsed, null, 2);
   } catch {
-    return fill(prompt);
+    rendered = fill(prompt);
   }
+  return valid && remaining.size === 0 ? rendered : prompt;
 }
 
 async function resolveNestedFiles(

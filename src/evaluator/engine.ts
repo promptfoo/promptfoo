@@ -1,3 +1,4 @@
+import { deserialize, serialize } from 'node:v8';
 import { isDeepStrictEqual } from 'util';
 
 import async from 'async';
@@ -1179,7 +1180,10 @@ async function applyInputTransform(
   const literalVars = literalKeys(testCase);
   const imported = loadedKeys(testCase);
   const protectChanges =
-    literalVars.length > 0 || imported.length > 0 || hasNestedLiteralInputs(testCase);
+    literalVars.length > 0 ||
+    imported.length > 0 ||
+    testCase.metadata?.__promptfoo?.hasTextFileInputs ||
+    hasNestedLiteralInputs(testCase);
   // A transform can mutate its input, including nested objects shared with the assigned trial.
   // Keep the originals for comparison and leave the assignment intact.
   const inputVars = protectChanges ? structuredClone(testCase.vars) : testCase.vars;
@@ -2637,7 +2641,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       ? snapshotHookInputs(evalStep.test)
       : undefined;
     if (markHookData) {
-      evalStep.test = { ...evalStep.test, vars: structuredClone(evalStep.test.vars) };
+      // V8's round trip preserves Buffer methods, shared references and cycles.
+      // structuredClone would expose Buffers to JavaScript hooks as Uint8Arrays.
+      evalStep.test = { ...evalStep.test, vars: deserialize(serialize(evalStep.test.vars)) };
     }
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
       test: evalStep.test,

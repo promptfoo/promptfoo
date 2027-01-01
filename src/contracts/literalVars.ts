@@ -29,6 +29,10 @@ export function getLiteralVarNames(
 
 // Remote vars are entirely data. Other exports mark individual names.
 export function getConfigLiteralKeys(parent: object, key: string): true | string[] | undefined {
+  // Conversation history may contain model output at any nesting depth.
+  if (key === '_conversation') {
+    return true;
+  }
   if (key !== 'vars' && key !== 'inputVars') {
     return;
   }
