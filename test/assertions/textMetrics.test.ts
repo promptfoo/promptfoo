@@ -402,12 +402,13 @@ describe('word count', () => {
   });
 });
 
-it.each(['rouge-n', 'gleu', 'bleu', 'meteor'] as const)(
+it.each(['rouge-n', 'rouge-l', 'rouge-s', 'gleu', 'bleu', 'meteor'] as const)(
   'compares a numeric %s reference as text',
   async (type) => {
+    // A single token has no skip-bigrams, so even an exact ROUGE-S match scores zero.
     const literal = await grade({ type, value: '42' }, '42');
     await expect(grade({ type, value: 42 }, '42')).resolves.toMatchObject({
-      pass: true,
+      pass: type !== 'rouge-s',
       score: literal.score,
       reason: literal.reason,
     });
