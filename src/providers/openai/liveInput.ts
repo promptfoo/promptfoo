@@ -1,8 +1,7 @@
 import { parseChatPrompt } from '../shared';
 
 export type LiveAudioFormat =
-  | { type: 'audio/pcm'; rate: 16_000 | 24_000 }
-  | { type: 'audio/pcmu' | 'audio/pcma'; rate: 8_000 };
+  { type: 'audio/pcm'; rate: 16_000 | 24_000 } | { type: 'audio/pcmu' | 'audio/pcma'; rate: 8_000 };
 
 export interface LiveInputMessage {
   type: 'message';
@@ -205,7 +204,11 @@ export function prepareLiveInput(
   prompt: string,
   format: LiveAudioFormat,
 ): { input: LiveInputMessage[]; audio: Buffer } {
-  const messages = parseChatPrompt<unknown>(prompt, [{ role: 'user', content: prompt }]);
+  const messages = parseChatPrompt<unknown>(
+    prompt,
+    [{ role: 'user', content: prompt }],
+    'passthrough',
+  );
   if (!Array.isArray(messages) || messages.length === 0 || !prompt.trim()) {
     throw new Error('GPT-Live expects a text prompt or a nonempty array of chat messages.');
   }

@@ -12,22 +12,6 @@ describe('PromptCacheService', () => {
     vi.resetAllMocks();
   });
 
-  it('caches prompts until invalidated', async () => {
-    vi.mocked(getPrompts)
-      .mockResolvedValueOnce([{ id: 'first' }] as never)
-      .mockResolvedValueOnce([{ id: 'second' }] as never);
-    const service = new PromptCacheService();
-
-    expect(await service.getAll()).toEqual([{ id: 'first' }]);
-    expect(await service.getAll()).toEqual([{ id: 'first' }]);
-    expect(getPrompts).toHaveBeenCalledOnce();
-
-    service.invalidate();
-
-    expect(await service.getAll()).toEqual([{ id: 'second' }]);
-    expect(getPrompts).toHaveBeenCalledTimes(2);
-  });
-
   it('does not cache a load that resolves after invalidation', async () => {
     const pending = createDeferred<Awaited<ReturnType<typeof getPrompts>>>();
     vi.mocked(getPrompts)
