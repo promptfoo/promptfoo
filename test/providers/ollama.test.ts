@@ -303,6 +303,24 @@ describe.each([
     expect(http).toHaveBeenCalledTimes(2);
   });
 
+  it('reads escaped service errors after malformed data without exposing the raw body', async () => {
+    reply('malformed\n{"\\u0065rror":"failed","done":true}');
+    expect(await new Provider(model).callApi('hi')).toEqual({ error: 'Ollama error: failed' });
+  });
+
+  it('preserves the original failure if a stale partial cannot be evicted', async () => {
+    const remove = vi.fn().mockRejectedValue(new Error('cache failure'));
+    vi.spyOn(cache, 'fetchWithCache').mockResolvedValueOnce({
+      data: '{"done":false}',
+      status: 200,
+      statusText: 'OK',
+      cached: true,
+      deleteFromCache: remove,
+    });
+    expect((await new Provider(model).callApi('hi')).error).toContain('done: true');
+    expect(remove).toHaveBeenCalledOnce();
+  });
+
   it('keeps a completed generation when a concurrent partial response arrives later', async () => {
     const provider = new Provider('qwen3');
     const pending = holdRequest(http);

@@ -450,14 +450,11 @@ function applyOllamaThinking(output: unknown, thinking: string, showThinking?: b
 function parseOllamaGeneration(
   data: unknown,
 ): { frames: OllamaGenerationFrame[] } | { error: string } {
-  const message = extractOllamaErrorMessage(data);
-  if (message !== undefined) {
-    return { error: `Ollama error: ${message}` };
-  }
   if (typeof data !== 'string') {
     return { error: 'Ollama API response error: expected text' };
   }
   const frames: OllamaGenerationFrame[] = [];
+  let invalid: string | undefined;
   for (const line of data.split('\n')) {
     if (!line.trim()) {
       continue;
@@ -466,15 +463,22 @@ function parseOllamaGeneration(
     try {
       chunk = JSON.parse(line);
     } catch {
-      return { error: 'Ollama API response error: invalid JSON' };
+      invalid ??= 'invalid JSON';
+      continue;
     }
     if (!chunk || typeof chunk !== 'object' || Array.isArray(chunk)) {
-      return { error: 'Ollama API response error: expected a JSON object' };
+      invalid ??= 'expected a JSON object';
+      continue;
+    }
+    // An explicit service error takes precedence over earlier malformed or partial frames.
+    const message = extractOllamaErrorMessage(chunk);
+    if (message !== undefined) {
+      return { error: `Ollama error: ${message}` };
     }
     frames.push(chunk as OllamaGenerationFrame);
   }
-  if (!frames.length) {
-    return { error: 'Ollama API response error: empty response' };
+  if (invalid || !frames.length) {
+    return { error: `Ollama API response error: ${invalid ?? 'empty response'}` };
   }
   // Compatible endpoints may omit done entirely. Explicit partials need a final frame.
   if (frames[frames.length - 1].done !== true && frames.some((frame) => frame.done === false)) {
@@ -533,7 +537,10 @@ async function fetchOllamaGeneration(
   const result = parsed ?? parseOllamaGeneration(response.data);
   if ('error' in result && response.cached && response.deleteFromCache) {
     // Only stale entries need eviction. A late invalid generation must not delete a fresh one.
-    await waitForPromiseWithAbort(response.deleteFromCache(), signal);
+    await waitForPromiseWithAbort(
+      response.deleteFromCache().catch(() => undefined),
+      signal,
+    );
   }
   throwIfAborted(signal);
   return 'error' in result ? result : { ...result, cached: response.cached };
