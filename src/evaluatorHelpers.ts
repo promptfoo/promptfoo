@@ -175,7 +175,9 @@ function* sources(value: unknown, respectMarkers = true) {
   const cache = fileReferenceCache();
   while (pending.length) {
     const { item, keys } = pending.pop()!;
-    if (keys === true) {
+    // Provider configuration may invoke callbacks later with the full vars,
+    // even when the prompt function itself never read them.
+    if (keys === true || (!respectMarkers && typeof item === 'function')) {
       yield null;
       continue;
     }
@@ -187,16 +189,22 @@ function* sources(value: unknown, respectMarkers = true) {
         continue;
       }
       seen.set(item, item);
-      for (const [key, child] of Object.entries(item)) {
-        if (keys?.includes(key)) {
+      for (const key of Object.keys(item)) {
+        if (
+          keys?.includes(key) ||
+          (!respectMarkers && Object.getOwnPropertyDescriptor(item, key)?.get)
+        ) {
           yield null;
         } else {
           pending.push({
-            item: child,
+            item: (item as Record<string, unknown>)[key],
             keys: respectMarkers ? getConfigLiteralKeys(item, key) : undefined,
           });
         }
       }
+    } else if (!respectMarkers && item && typeof item === 'object') {
+      // Non-plain objects can supply inherited fields during provider rendering.
+      yield null;
     }
   }
 }
@@ -282,7 +290,7 @@ const rowSources = new AsyncLocalStorage<{
   allowed: Map<string, string>;
   protectedKeys: Set<string>;
   inputKeys: Set<string>;
-  datasetColumns?: Set<string>;
+  datasetColumns: Set<string>;
   hasNestedFileData: boolean;
 }>();
 
@@ -300,21 +308,18 @@ export function withVariableSources<T>(test: Row, registers: EvalRegisters = {},
       allowed.set(name, value);
     }
   }
+  const remote = test.metadata?.__promptfoo?.remote;
+  const columns = remote ? Object.keys(test.vars ?? {}) : loadedKeys(test);
   return rowSources.run(
     {
       allowed,
       hasNestedFileData: false,
-      datasetColumns: test.metadata?.__promptfoo?.remote
-        ? new Set(
-            Object.keys(test.vars ?? {}).filter(
-              (name) =>
-                !isRuntimeVar(name) && !Object.prototype.hasOwnProperty.call(registers, name),
-            ),
-          )
-        : undefined,
-      inputKeys: new Set(
-        test.metadata?.__promptfoo?.remote ? [] : [...loadedKeys(test), ...Object.keys(registers)],
+      datasetColumns: new Set(
+        columns.filter(
+          (name) => !isRuntimeVar(name) && !Object.prototype.hasOwnProperty.call(registers, name),
+        ),
       ),
+      inputKeys: new Set(remote ? [] : [...columns, ...Object.keys(registers)]),
       protectedKeys: new Set(Object.keys(registers).filter((name) => !allowed.has(name))),
     },
     run,
@@ -709,8 +714,11 @@ export async function renderPrompt(
     }
   }
 
-  // Load files
-  for (const [varName, value] of Object.entries(vars)) {
+  // Scripts can return nested data or copy it into another variable. Only
+  // original values and loaders without access to vars can supply templates.
+  const entries = Object.entries(vars);
+  const authored = provenance.hasNestedFileData ? new Map(entries) : undefined;
+  for (const [varName, value] of entries) {
     if (skipRenderVars?.includes(varName)) {
       continue;
     }
@@ -737,6 +745,7 @@ export async function renderPrompt(
           );
         }
         vars[varName] = javascriptOutput.output;
+        authored?.delete(varName);
       } else if (fileExtension === 'py') {
         const pythonScriptOutput = (await runPython(filePath, 'get_var', [
           varName,
@@ -754,6 +763,7 @@ export async function renderPrompt(
           `pythonScriptOutput.output must be a string. Received: ${typeof pythonScriptOutput.output}`,
         );
         vars[varName] = pythonScriptOutput.output.trim();
+        authored?.delete(varName);
       } else if (fileExtension === 'pdf' && !getEnvBool('PROMPTFOO_DISABLE_PDF_AS_TEXT')) {
         telemetry.record('feature_used', {
           feature: 'extract_text_from_pdf',
@@ -845,12 +855,17 @@ export async function renderPrompt(
         );
       }
       vars[varName] = javascriptOutput.output;
+      authored?.delete(varName);
     } else {
       continue;
     }
-    // All configured loaders can return a template. Preserve that exact text
-    // on strategy renders, without authorizing another file or package load.
+    if (authored && !authored.has(varName)) {
+      continue;
+    }
+    // Preserve a configured template on strategy renders, without authorizing
+    // another file or package load.
     const text = vars[varName];
+    authored?.set(varName, text);
     if (
       row?.allowed.get(varName) === value &&
       typeof text === 'string' &&
@@ -859,6 +874,16 @@ export async function renderPrompt(
       !isPackagePath(text)
     ) {
       row.allowed.set(varName, text);
+    }
+  }
+
+  if (authored) {
+    for (const [name, value] of Object.entries(vars)) {
+      // Alias substitution stringifies arrays, including arrays changed in place.
+      if (Array.isArray(value) || authored.get(name) !== value) {
+        skipRenderVars.push(name);
+        row?.protectedKeys.add(name);
+      }
     }
   }
 
@@ -888,7 +913,7 @@ export async function renderPrompt(
         if (result.config) {
           if (
             (options?.literalFunctionResult && Object.keys(result.config).length) ||
-            ((row?.protectedKeys.size || (readVars && provenance.hasNestedFileData)) &&
+            ((row?.protectedKeys.size || provenance.hasNestedFileData) &&
               !sources(result.config, false).next().done)
           ) {
             throw new Error(

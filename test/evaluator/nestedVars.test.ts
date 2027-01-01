@@ -74,18 +74,74 @@ it('keeps nested file data literal through prompt functions and strategy renders
   expect(fixed.response?.output).toBe('Hello Ada');
 });
 
-it('rejects a tool source returned from a nested file by a prompt function', async () => {
-  const file = path.join(dir, 'prompt-tools.txt');
-  writeFileSync(file, input);
+it.each(['direct', 'callback', 'context'])(
+  'rejects a %s tool source returned from a nested file by a prompt function',
+  async (kind) => {
+    const file = path.join(dir, 'prompt-tools.txt');
+    writeFileSync(file, input);
+    const [result] = await runEval({
+      ...options,
+      prompt: {
+        ...toPrompt('source'),
+        function: async (ctx) => {
+          const tools =
+            kind === 'context'
+              ? ({ vars }: { vars: { doc: { text: string } } }) => vars.doc.text
+              : kind === 'callback'
+                ? () => ctx.vars.doc.text
+                : ctx.vars.doc.text;
+          return { prompt: 'ok', config: { tools } };
+        },
+      },
+      test: { vars: { doc: { text: 'file://' + file } } },
+    });
+    expect(result.error).toContain('Move dynamic prompt config to static config');
+  },
+);
+
+it('keeps nested data literal when a variable loader forwards it or adds an alias', async () => {
+  const file = path.join(dir, 'load-data.txt');
+  const script = path.join(dir, 'forward.cjs');
+  const text = '{{name}} {% if true %}tag{% endif %}';
+  writeFileSync(file, text);
+  writeFileSync(
+    script,
+    'module.exports = (_, __, vars) => {vars.side = [vars.doc.text]; return {output: vars.doc.text}}',
+  );
+  const prompt = toPrompt('{{forwarded}}|{{alias}}|{{sideAlias}}');
   const [result] = await runEval({
     ...options,
-    prompt: {
-      ...toPrompt('source'),
-      function: async ({ vars }) => ({ prompt: 'ok', config: { tools: vars.doc.text } }),
+    prompt,
+    test: {
+      vars: {
+        name: 'Ada',
+        doc: { text: 'file://' + file },
+        forwarded: 'file://' + script,
+        alias: '{{forwarded}}',
+        sideAlias: '{{side}}',
+      },
     },
-    test: { vars: { doc: { text: 'file://' + file } } },
+    provider: {
+      ...echo,
+      callApi: async (output, ctx) => ({
+        output: [output, await renderPrompt(prompt, { ...ctx?.vars })],
+      }),
+    },
   });
-  expect(result.error).toContain('Move dynamic prompt config to static config');
+  const expected = [text, text, text].join('|');
+  expect(result.response?.output).toEqual([expected, expected]);
+});
+
+it('fills fixed slots from multiple local file columns without rendering their contents', async () => {
+  const [result] = await runEval({
+    ...options,
+    prompt: { ...toPrompt('fixed'), function: async () => '{{first}} {{second}}' },
+    test: {
+      vars: { first: 'first!', second: 'second! {{first}}' },
+      metadata: { __promptfoo: { varsFileKeys: ['first', 'second'] } },
+    },
+  });
+  expect(result.response?.output).toBe('first! second! {{first}}');
 });
 
 it('preserves Buffer values and isolates JavaScript beforeEach mutations', async () => {

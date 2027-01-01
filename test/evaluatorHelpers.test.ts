@@ -333,6 +333,17 @@ describe('external variables', () => {
     expect(await render('{{first}} {{second}}', vars)).toBe('common module');
   });
 
+  it.each(sources)('keeps nested file contents literal when forwarded by %s', async (source) => {
+    const text = '{{env.RENDER_TEST}}';
+    await writeFile(path.join(dir, 'forward.txt'), text);
+    const vars = { data: source, result: { output: 'file://forward.txt' } };
+    const output = await renderPrompt(toPrompt('{{data}}'), vars, undefined, provider, [], {
+      nestedFileVarNames: new Set(['result']),
+    });
+    expect(output).toBe(text);
+    expect(await render('{{data}}', { data: source, result: { output: text } })).toBe('preview');
+  });
+
   it.each(sources)('passes variable name, raw prompt and vars to %s', async (source) => {
     const result = await render('{{data}}', { data: source, describe: true, message: 'hello' });
     expect(result).toBe(
