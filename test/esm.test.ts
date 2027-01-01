@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { clearWrapperDirCache, getWrapperDir, importModule, isCjsInEsmError } from '../src/esm';
 import logger from '../src/logger';
 import { parsePackageProvider } from '../src/providers/packageParser';
+import { TestCaseSchema } from '../src/types/index';
 import { setupTempFiles } from './util/tempFiles';
 
 const files = setupTempFiles("promptfoo-O'Brien-");
@@ -126,6 +127,14 @@ it('loads a function exported directly from a CommonJS file', async () => {
 
 // Vite delegates JS files beneath node_modules to Node, where a .js in this package is ESM.
 const native = 'node_modules/project/';
+it('validates vars loaded through the CJS fallback', async () => {
+  write(native + 'package.json', '{"type":"module"}');
+  const file = write(native + 'cases.js', 'module.exports = [{ vars: { input: "hello" } }];');
+  const [test] = await importModule(file);
+  expect(Object.getPrototypeOf(test.vars)).not.toBe(Object.prototype);
+  expect(TestCaseSchema.parse(test).vars).toEqual({ input: 'hello' });
+});
+
 it('loads CommonJS files starting with each legacy global in an ESM package', async () => {
   write(native + 'package.json', '{"type":"module"}');
   write(native + 'value.cjs', 'module.exports = 42');
