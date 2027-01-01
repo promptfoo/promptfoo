@@ -5,7 +5,8 @@ prompts:
   - '{{question}}'
 
 providers:
-  - file://retrieve.py
+  - id: file://retrieve.py
+    label: RAG retrieval
 
 tests:
   - vars:
