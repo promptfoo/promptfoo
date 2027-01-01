@@ -78,6 +78,20 @@ describe('evaluator execution control', () => {
     expect(record.results).toMatchObject([{ success: true, response: { output: 'Test prompt' } }]);
   });
 
+  it('keeps generated media inline when an evaluation has no persisted row', async () => {
+    const data = Buffer.alloc(2048, 1).toString('base64');
+    const response = {
+      output: 'Generated speech',
+      audio: { data, format: 'wav' },
+    };
+    const provider = createMockProvider({ response });
+    const record = new Eval({});
+    await evaluate(singleStep(provider), record, {});
+    expect(record.persisted).toBe(false);
+    expect(record.results).toMatchObject([{ success: true, response }]);
+    expect(record.results[0].response?.audio?.blobRef).toBeUndefined();
+  });
+
   it('keeps raw SVG text available to llm-rubric judges while indexing media metadata', async () => {
     const svg = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>';
     const provider = createMockProvider({ response: { output: svg } });
@@ -117,11 +131,29 @@ describe('evaluator execution control', () => {
       raw: '{{ {"history": _conversation}["history"][0].output }} {{ question }}',
       peak: 1,
     },
+    {
+      name: 'similar name in a prompt function',
+      raw: '({ vars }) => vars.pre_conversation_context',
+      callable: async () => 'ok',
+      peak: 2,
+    },
+    {
+      name: 'similar non-ASCII name in a prompt function',
+      raw: '({ vars }) => vars.café_conversation',
+      callable: async () => 'ok',
+      peak: 2,
+    },
+    {
+      name: 'a conversation template that no test selects',
+      raw: '{{ question }}',
+      unselected: '{{ _conversation | length }}',
+      peak: 1,
+    },
     { name: 'persistent browser session', raw: '{{ question }}', persistSession: true, peak: 1 },
     { name: 'independent browser sessions', raw: '{{ question }}', persistSession: false, peak: 2 },
   ])(
     'limits concurrent target calls to $peak for $name',
-    async ({ raw, persistSession, malformed, peak }) => {
+    async ({ raw, callable, persistSession, malformed, unselected, peak }) => {
       useEvaluationTimers();
       const release = createDeferred<void>();
       const provider = {
@@ -134,8 +166,15 @@ describe('evaluator execution control', () => {
       };
       const suite = {
         providers: [provider],
-        prompts: malformed ? [toPrompt(malformed), toPrompt(raw)] : [toPrompt(raw)],
-        tests: [{ vars: { question: 'first' } }, { vars: { question: 'second' } }],
+        prompts: [
+          ...(malformed ? [toPrompt(malformed)] : []),
+          ...(unselected ? [toPrompt(unselected)] : []),
+          { ...toPrompt(raw), function: callable },
+        ],
+        tests: ['first', 'second'].map((question) => ({
+          vars: { question },
+          ...(unselected && { prompts: [raw] }),
+        })),
       };
       const pending = evaluate(suite, new Eval({}), { maxConcurrency: 2 });
       await vi.advanceTimersByTimeAsync(0);
