@@ -639,6 +639,12 @@
         "SNOWFLAKE_ACCOUNT_IDENTIFIER": {
           "type": "string"
         },
+        "SPARKRAY_API_BASE_URL": {
+          "type": "string"
+        },
+        "SPARKRAY_API_KEY": {
+          "type": "string"
+        },
         "TOGETHER_API_KEY": {
           "type": "string"
         },
