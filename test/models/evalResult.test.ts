@@ -38,6 +38,26 @@ async function batch(input: EvaluateResult) {
   return reload(row);
 }
 
+it('keeps large images inline when constructing a result without persistence', async () => {
+  const data = `data:image/png;base64,${Buffer.alloc(2048, 1).toString('base64')}`;
+  const response = { output: 'Image', images: [{ data, mimeType: 'image/png' }] };
+  const row = await create({ response }, false);
+  expect(row.response).toMatchObject(response);
+  expect(row.response?.images?.[0].blobRef).toBeUndefined();
+});
+
+it('loads a large test selection without exceeding the SQLite variable limit', async () => {
+  const save = (id: string, testIdx: number) =>
+    EvalResult.createFromEvaluateResult(id, createEvaluateResult({ testIdx }));
+  const last = await save('large', 50_001);
+  await save('large', 0);
+  await save('other', 50_001);
+
+  const indices = Array.from({ length: 50_001 }, (_, i) => i + 1);
+  const rows = await EvalResult.findManyByEvalIdAndTestIndices('large', indices);
+  expect(rows.map((row) => row.id)).toEqual([last.id]);
+});
+
 it('protects the WebSocket provider ID and settings when saving a templated endpoint (#10171)', async () => {
   const base = 'ws://127.0.0.1/sessions/{{ sessionId }}?token=';
   const config = { url: base + 'runtime-secret', messageTemplate: '{{ prompt }}' };

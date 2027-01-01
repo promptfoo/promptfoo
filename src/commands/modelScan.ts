@@ -9,7 +9,7 @@ import chalk from 'chalk';
 import ora from 'ora';
 import semver from 'semver';
 import { z } from 'zod';
-import { getEnvBool, isCI } from '../envars';
+import { isCI } from '../envars';
 import { getAuthor } from '../globalConfig/accounts';
 import { cloudConfig } from '../globalConfig/cloud';
 import logger from '../logger';
@@ -20,6 +20,7 @@ import { getHuggingFaceMetadata, isHuggingFaceModel } from '../util/huggingfaceM
 import { getModelAuditDelegationEnv, parseModelAuditArgs } from '../util/modelAuditCliParser';
 import { checkModelAuditInstalled } from '../util/modelAuditInstall';
 import { getModelAuditVerdict, parseCompleteModelAuditResults } from '../util/modelAuditResults';
+import { shouldShareResults } from '../util/sharing';
 import type { Command } from 'commander';
 
 import type { ModelAuditIssue, ModelAuditScanResults } from '../types/modelAudit';
@@ -58,6 +59,7 @@ interface ScanOptions {
   maxSize?: string;
   verbose?: boolean;
   sbom?: string;
+  sarifBaseline?: string;
   strict?: boolean;
   dryRun?: boolean;
   cache?: boolean;
@@ -626,19 +628,12 @@ async function processJsonResults(
     revisionInfo,
   );
 
-  // Determine if we should share (matches eval command behavior)
-  const hasExplicitDisable =
-    options.share === false || options.noShare === true || getEnvBool('PROMPTFOO_DISABLE_SHARING');
-
-  let wantsToShare: boolean;
-  if (hasExplicitDisable) {
-    wantsToShare = false;
-  } else if (options.share === true) {
-    wantsToShare = true;
-  } else {
-    // Default: auto-share when cloud is enabled
-    wantsToShare = cloudConfig.isEnabled();
-  }
+  const wantsToShare = shouldShareResults({
+    cliShare: options.share,
+    cliNoShare: options.noShare,
+    // Keep legacy scan defaults. Hosted project logins honor the eval sharing preference.
+    configShare: cloudConfig.hasHostedLogin() ? undefined : cloudConfig.isEnabled(),
+  });
 
   // Check if sharing is actually possible (cloud enabled or custom share URL configured)
   const canShare = isModelAuditSharingEnabled();
@@ -815,6 +810,10 @@ export function modelScanCommand(program: Command): void {
     // Output configuration
     .option('-o, --output <path>', 'Output file path (prints to stdout if not specified)')
     .option('-f, --format <format>', 'Output format (text, json, sarif)', 'text')
+    .option(
+      '--sarif-baseline <path>',
+      'Compare with a previous ModelAudit SARIF report (requires --no-write --format sarif)',
+    )
     .option('--sbom <path>', 'Write CycloneDX SBOM to the specified file')
     .option('--no-write', 'Do not write results to database')
     .option('--name <name>', 'Name for the audit (when saving to database)')
@@ -861,6 +860,19 @@ export function modelScanCommand(program: Command): void {
         return;
       }
 
+      // Persisted scans always request JSON, even when the user selects SARIF.
+      const saveToDatabase = options.write !== false;
+      if (
+        options.sarifBaseline !== undefined &&
+        (saveToDatabase || options.format !== 'sarif' || options.dryRun || options.listScanners)
+      ) {
+        logger.error(
+          '--sarif-baseline requires --no-write --format sarif and cannot be used with --dry-run or --list-scanners.',
+        );
+        process.exitCode = 2;
+        return;
+      }
+
       // Check modelaudit installation
       const { installed, version: currentScannerVersion } = await checkModelAuditInstalled();
       if (!installed) {
@@ -892,9 +904,6 @@ export function modelScanCommand(program: Command): void {
         await runPassthroughModelAudit(args, delegationEnv);
         return;
       }
-
-      // Determine if we should save to database
-      const saveToDatabase = options.write === undefined || options.write === true;
 
       // Look up the audit to update and its pre-scan revision.
       const { existingAudit: existingAuditToUpdate, huggingFaceRevision } = saveToDatabase

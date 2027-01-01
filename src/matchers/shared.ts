@@ -70,6 +70,23 @@ export function invertScore(score: number): number {
   return Math.min(1, Math.max(0, 1 - (Number.isFinite(score) ? score : 0)));
 }
 
+export function isValidEmbedding(value: unknown, dimensions?: number): value is number[] {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    (dimensions !== undefined && value.length !== dimensions)
+  ) {
+    return false;
+  }
+  // Iteration visits sparse slots as undefined, unlike Array#every.
+  for (const element of value) {
+    if (!Number.isFinite(element)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function cosineSimilarity(vecA: number[], vecB: number[]): number {
   const product = dotProduct(vecA, vecB);
   const vecAMagnitude = Math.sqrt(vecA.reduce((acc, val) => acc + val * val, 0));

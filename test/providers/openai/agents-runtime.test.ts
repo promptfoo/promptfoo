@@ -7,6 +7,7 @@ import {
 } from '@openai/agents';
 import OpenAI from 'openai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadApiProvider } from '../../../src/providers';
 import { OpenAiAgentsProvider } from '../../../src/providers/openai/agents';
 import { createDeferred } from '../../util/utils';
 import type { Model, ModelRequest, ModelResponse, StreamEvent } from '@openai/agents';
@@ -95,10 +96,12 @@ describe('OpenAiAgentsProvider with the installed SDK', () => {
 
   it('preserves conversation history and numeric usage through the real runner and session', async () => {
     const model = scriptedModel(async () => reply('Remembered.'));
-    const provider = new OpenAiAgentsProvider('session-fixture', {
-      config: {
-        agent: new Agent({ name: 'Session fixture', model }),
-        session: { type: 'memory', sessionId: 'sdk-session' },
+    const provider = await loadApiProvider('openai:agents:session-fixture', {
+      options: {
+        config: {
+          agent: new Agent({ name: 'Session fixture', model }),
+          session: { type: 'memory', sessionId: 'sdk-session' },
+        },
       },
     });
 

@@ -1741,7 +1741,7 @@ describe('suite environment loading', () => {
       {
         'nested/cases.json': '[' + row + ']',
         'nested/cases.jsonl': row,
-        'nested/cases.cjs': 'module.exports = () => [' + row + '];',
+        'nested/cases.cjs': "module.exports = () => require('./cases.json');",
       },
     );
     const { testSuite } = await load(configPath);

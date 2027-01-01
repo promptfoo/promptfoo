@@ -44,7 +44,11 @@ export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
   }
 
   readCompletedIndexPairs(options?: { excludeErrors?: boolean }): Promise<Set<string>> {
-    return EvalResult.getCompletedIndexPairs(this.id, options);
+    return EvalResult.getCompletedIndexPairs(this.id, {
+      ...options,
+      restoreOutcomesFor:
+        options?.excludeErrors || this.evaluation.useOldResults() ? undefined : this.prompts,
+    });
   }
 
   readErrorIndexRows() {
