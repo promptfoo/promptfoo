@@ -14,7 +14,7 @@ Promptfoo automatically handles rate limits from LLM providers. When a provider 
 Rate limit handling is built into the evaluator and requires no configuration:
 
 - **Automatic retry**: Failed requests are retried up to 3 times with exponential backoff by default (overridable per provider via `maxRetries`, including `0` to disable retries)
-- **Header-aware delays**: Respects `retry-after` headers from providers
+- **Header-aware delays**: On HTTP 429, Promptfoo honors `Retry-After` or `retry-after-ms`. Otherwise it waits for all exhausted quotas to reset. When no reset can be tied to an exhausted quota, it uses the earliest available reset, up to 60 seconds.
 - **Adaptive concurrency**: Reduces concurrent requests when rate limits are hit
 - **Per-provider isolation**: Each provider and API key has separate rate limit tracking
 

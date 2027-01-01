@@ -347,7 +347,9 @@ export class ProviderRateLimitState extends EventEmitter {
     isRateLimited: boolean,
     selectedResetAt?: number,
   ): void {
-    const parsed = parseRateLimitHeaders(headers, headerReceiptTimes.get(headers));
+    const parsed = parseRateLimitHeaders(headers, headerReceiptTimes.get(headers), {
+      purpose: isRateLimited ? 'retry' : 'window',
+    });
     if (
       !isRateLimited &&
       selectedResetAt === undefined &&
