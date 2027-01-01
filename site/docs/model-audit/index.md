@@ -91,10 +91,9 @@ docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
 
 For reproducible scans, use a release tag such as `0.3.0` in place of `latest`. To scan a directory, use `-v "$PWD/models:/models:ro"` and pass `/models` as the scan path.
 
-For extra framework support, build the variant you need from the [ModelAudit source](https://github.com/promptfoo/modelaudit).
+For additional framework support, review the [ModelAudit source](https://github.com/promptfoo/modelaudit) and build the variant you need from a trusted checkout in `./modelaudit`.
 
 ```bash
-git clone https://github.com/promptfoo/modelaudit.git
 docker build -f modelaudit/Dockerfile.full -t modelaudit:full ./modelaudit
 docker build -f modelaudit/Dockerfile.tensorflow -t modelaudit:tensorflow ./modelaudit
 ```

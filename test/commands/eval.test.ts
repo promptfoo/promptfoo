@@ -1677,3 +1677,20 @@ it.each([false, true])(
     }
   },
 );
+
+it.each(['caller', 'suite', 'restricted'] as const)(
+  'preserves worker revision permissions for %s settings',
+  async (source) => {
+    const inspect = vi.spyOn(await import('../../src/evaluator'), 'evaluate');
+    const envPath = [file('host.env', 'TICKET_FIXTURE=1')];
+    const evaluateOptions = { allowedMetaTicketRevisions: ['public'], showProgressBar: false };
+    await run(
+      { write: false, ...(source === 'caller' && { envPath }) },
+      { evaluateOptions, ...(source !== 'restricted' && { commandLineOptions: { envPath } }) },
+      { allowedMetaTicketRevisions: source === 'restricted' ? [] : ['blind'] },
+    );
+    expect(inspect.mock.lastCall![2]?.allowedMetaTicketRevisions).toEqual(
+      source === 'caller' ? ['blind'] : [],
+    );
+  },
+);
