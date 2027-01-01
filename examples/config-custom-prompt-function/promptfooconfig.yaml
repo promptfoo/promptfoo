@@ -82,8 +82,11 @@ providers:
   # Sonnet 4.6 supports the sampling controls varied by these prompt functions.
   # - id: anthropic:claude-sonnet-4-6
   #   label: Claude Sonnet 4.6
-  # - id: openai:gpt-4.1-mini
-  #   label: GPT-4o Mini
+  # - id: openai:gpt-6-luna
+  #   label: GPT-6 Luna
+  #   config:
+  #     reasoning:
+  #       effort: none
   # config below is overridden by prompt functions with config
   # config:
   #   temperature: 0.0 # Default temperature, will be overridden by prompt function

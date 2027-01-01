@@ -25,6 +25,10 @@ describe('contains-html', () => {
 
   it.each([
     'if (a<b) return c>d',
+    'if (b<a) { return c>d; }',
+    'for (let i = 0; i<a.length; i++) {}',
+    'function f(m: Map<Input, Output>) {}',
+
     'Generic <example> text',
     '<custom/>',
     '</custom>',
