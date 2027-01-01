@@ -104,8 +104,6 @@ import { handleWebhook } from './webhook';
 import { handleWordCount } from './wordCount';
 import { handleIsXml } from './xml';
 
-export { renderMetricName };
-
 import type {
   AssertionOrSet,
   AssertionParams,
@@ -122,7 +120,6 @@ const DEFAULT_TRACE_FETCH_STABLE_POLLS = 2;
 const MAX_TRACE_FETCH_MAX_ATTEMPTS = 30;
 const MAX_TRACE_FETCH_RETRY_DELAY_MS = 5000;
 const MAX_TRACE_FETCH_STABLE_POLLS = 10;
-const nunjucks = getNunjucksEngine();
 
 export const MODEL_GRADED_ASSERTION_TYPES = new Set<AssertionType>([
   'agent-rubric',
@@ -320,6 +317,11 @@ const ASSERTION_HANDLERS: Record<
   webhook: handleWebhook,
   'word-count': handleWordCount,
 };
+
+const nunjucks = getNunjucksEngine();
+
+// Keep the existing assertion-module import path available to callers.
+export { renderMetricName };
 
 /**
  * Tests whether an assertion is inverse e.g. "not-equals" is inverse of "equals"

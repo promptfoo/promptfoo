@@ -514,7 +514,8 @@ export function getNunjucksEngine(
   return env;
 }
 
-const metricNameNunjucks = getNunjucksEngine();
+// Configuring Nunjucks changes its global environment. Defer it until a metric needs rendering.
+let metricNameNunjucks: nunjucks.Environment | undefined;
 
 /**
  * Renders a metric name template with test variables.
@@ -530,8 +531,9 @@ export function renderMetricName(
     return metric;
   }
   try {
+    metricNameNunjucks ??= getNunjucksEngine();
     const rendered = metricNameNunjucks.renderString(metric, vars);
-    if (rendered === '' && metric !== '') {
+    if (rendered === '') {
       logger.debug(`Metric template "${metric}" rendered to empty string`);
     }
     return rendered;
