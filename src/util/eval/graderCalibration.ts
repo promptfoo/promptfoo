@@ -172,6 +172,151 @@ function stableStringify(value: unknown): string {
   return parts.join('');
 }
 
+// The calibration identity of an assertion: its type and value
+// only, with the value read as JSON serialization leaves it.
+// Provider, transform, config, rubric, weight, and threshold
+// configuration never change which observation a component
+// records, and a callable in any of them is dropped when a
+// scorer returns its list through JSON while the retained
+// component still holds it: keying on the whole assertion made
+// that serialized alias read as a different observation from
+// the component it duplicates, so a promoted root scored
+// beside its retained component live and only merged with it
+// after a reload. A function value is likewise absent after
+// serialization, and function properties inside an object
+// value are dropped exactly as JSON drops them. The traversal
+// is iterative, like stableStringify, so a deeply nested saved
+// value cannot overflow the stack, and a value that cannot be
+// read falls back to its type instead of throwing.
+function calibrationAssertionKey(
+  assertion: GraderCalibrationGradingResult['assertion'],
+): string | undefined {
+  if (!assertion || typeof assertion !== 'object') {
+    return undefined;
+  }
+  let valueKey: string;
+  try {
+    valueKey = calibrationAssertionValueKey(assertion.value);
+  } catch {
+    valueKey = typeof assertion.value;
+  }
+  return stableStringify({ type: assertion.type ?? null, value: valueKey });
+}
+
+function calibrationAssertionValueKey(value: unknown): string {
+  if (value === undefined || typeof value === 'function' || typeof value === 'symbol') {
+    return 'undefined';
+  }
+  const parts: string[] = [];
+  const seen = new Set<object>();
+  type Task =
+    | { kind: 'value'; value: unknown; arrayEntry?: boolean; skipToJSON?: boolean }
+    | { kind: 'text'; text: string }
+    | { kind: 'exit'; object: object };
+  // toJSON results, resolved once per object: the property
+  // filter below reads a result to decide whether JSON would
+  // drop that property, and the value task then keys the
+  // same result instead of calling the method again.
+  const toJSONResults = new Map<object, unknown>();
+  const resolveToJSON = (object: object): unknown => {
+    if (!toJSONResults.has(object)) {
+      const toJSON = (object as { toJSON?: unknown }).toJSON;
+      toJSONResults.set(
+        object,
+        typeof toJSON === 'function' ? (toJSON as () => unknown).call(object) : undefined,
+      );
+    }
+    return toJSONResults.get(object);
+  };
+  const serializesToNothing = (entry: unknown): boolean =>
+    entry === undefined ||
+    typeof entry === 'function' ||
+    typeof entry === 'symbol' ||
+    (entry !== null &&
+      typeof entry === 'object' &&
+      typeof (entry as { toJSON?: unknown }).toJSON === 'function' &&
+      (resolveToJSON(entry) === undefined ||
+        typeof resolveToJSON(entry) === 'function' ||
+        typeof resolveToJSON(entry) === 'symbol'));
+  const stack: Task[] = [{ kind: 'value', value }];
+  while (stack.length > 0) {
+    const task = stack.pop()!;
+    if (task.kind === 'text') {
+      parts.push(task.text);
+      continue;
+    }
+    if (task.kind === 'exit') {
+      seen.delete(task.object);
+      continue;
+    }
+    const current = task.value;
+    if (current === undefined || typeof current === 'function' || typeof current === 'symbol') {
+      // An array entry serializes as null; the value itself,
+      // or a toJSON result in its place, serializes as no
+      // value at all. Object properties holding such a
+      // value are filtered out below, exactly as JSON
+      // serialization drops them.
+      parts.push(task.arrayEntry ? 'null' : 'undefined');
+      continue;
+    }
+    if (current === null || typeof current !== 'object') {
+      parts.push(JSON.stringify(current) ?? typeof current);
+      continue;
+    }
+    if (seen.has(current)) {
+      parts.push('"[Circular]"');
+      continue;
+    }
+    seen.add(current);
+    // An object carrying toJSON serializes as whatever that
+    // method returns, a Date as its ISO string: key the
+    // returned value, with the object itself held in the
+    // seen set while it is keyed, so a toJSON returning its
+    // own object reads as a cycle instead of recursing.
+    if (!task.skipToJSON && typeof (current as { toJSON?: unknown }).toJSON === 'function') {
+      // JSON calls toJSON once for a value and then keys
+      // the result as it stands, without calling a toJSON
+      // the result itself carries.
+      stack.push({ kind: 'exit', object: current });
+      stack.push({
+        kind: 'value',
+        value: resolveToJSON(current),
+        arrayEntry: task.arrayEntry,
+        skipToJSON: true,
+      });
+      continue;
+    }
+    if (Array.isArray(current)) {
+      stack.push({ kind: 'exit', object: current });
+      stack.push({ kind: 'text', text: ']' });
+      for (let i = current.length - 1; i >= 0; i--) {
+        stack.push({ kind: 'value', value: current[i], arrayEntry: true });
+        if (i > 0) {
+          stack.push({ kind: 'text', text: ',' });
+        }
+      }
+      stack.push({ kind: 'text', text: '[' });
+      continue;
+    }
+    const record = current as Record<string, unknown>;
+    const keys = Object.keys(record)
+      .filter((key) => !serializesToNothing(record[key]))
+      .sort();
+    stack.push({ kind: 'exit', object: current });
+    stack.push({ kind: 'text', text: '}' });
+    for (let i = keys.length - 1; i >= 0; i--) {
+      const key = keys[i];
+      stack.push({ kind: 'value', value: record[key] });
+      stack.push({ kind: 'text', text: `${JSON.stringify(key)}:` });
+      if (i > 0) {
+        stack.push({ kind: 'text', text: ',' });
+      }
+    }
+    stack.push({ kind: 'text', text: '{' });
+  }
+  return parts.join('');
+}
+
 // The occurrence identity of one component result, built from the node's
 // own fields and the identities of its children. AssertionsResult
 // .testResult() flattens nested component results, so a classifier inside
@@ -238,7 +383,7 @@ function componentOwnFieldsKey(
           ...(renderedAssertionValue !== undefined && { renderedAssertionValue }),
         };
   return stableStringify({
-    assertion,
+    assertion: calibrationAssertionKey(assertion),
     metadata,
     pass: component.pass,
     score: component.score,
@@ -637,7 +782,7 @@ export class GraderCalibrationCalculator {
             ? undefined
             : componentContext?.renderedAssertionValue;
       return stableStringify({
-        assertion: componentContext?.assertion,
+        assertion: calibrationAssertionKey(componentContext?.assertion),
         ...(classification !== undefined &&
           classification !== null &&
           typeof classification === 'object' && {
@@ -744,9 +889,9 @@ export class GraderCalibrationCalculator {
       const componentContext = assertionContext(component, inheritedContext);
       const childContext = childAssertionContext(component, inheritedContext);
       const visitedKey = stableStringify([
-        componentContext?.assertion,
+        calibrationAssertionKey(componentContext?.assertion),
         componentContext?.renderedAssertionValue,
-        childContext?.assertion,
+        calibrationAssertionKey(childContext?.assertion),
         childContext?.renderedAssertionValue,
       ]);
       let visitedContexts = visited.get(component);

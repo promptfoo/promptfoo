@@ -9208,6 +9208,72 @@ function nestedCopyEntryIndexes(
       GradingResult,
       { list: GradingResult[]; index: number; supported?: boolean }
     >();
+    // The indexes in a returned owner's list that hold the
+    // copy roles that owner record names as skipped. Distinct
+    // owners can share one received list, as a spread copy of
+    // an aggregate beside the aggregate itself: in process
+    // both hold the same array, so its recorded copies keep
+    // their roles at each owner, but a scorer returning its
+    // list through JSON expands the shared array into one
+    // array per owner, and list identity alone then reads
+    // the second owner's recorded copy as a genuine repeat.
+    // The role therefore follows the recorded entry itself,
+    // by resolved identity and recorded multiplicity, within
+    // its owner's list: reordering, filtering, or extending
+    // that list moves the role with the entry, an extra
+    // occurrence past the recorded count is a genuine
+    // addition, and occurrences the preserved-genuine
+    // assignment already settled keep that role instead.
+    // A fresh wrapper holding the same entry earns no role:
+    // it is no received owner, or no record names the entry
+    // in its list. Computed once per owner node, so a wide
+    // list with many copies is not rescanned per copy.
+    const recordedOwnerRoleCache = new Map<GradingResult, Set<number>>();
+    const recordedOwnerRoles = (
+      node: GradingResult,
+      components: GradingResult[],
+      savedRecordedIndexes: number[] | undefined,
+      preservedGenuine: Set<number>,
+    ): Set<number> => {
+      let roles = recordedOwnerRoleCache.get(node);
+      if (roles !== undefined) {
+        return roles;
+      }
+      roles = new Set<number>();
+      recordedOwnerRoleCache.set(node, roles);
+      const received = receivedLists?.get(resolveIdentity(node));
+      if (!received || savedRecordedIndexes === undefined) {
+        return roles;
+      }
+      const recorded = new Set(savedRecordedIndexes);
+      const recordedCounts = new Map<GradingResult, number>();
+      received.forEach((entry, index) => {
+        if (entry && typeof entry === 'object' && recorded.has(index)) {
+          const resolved = resolveIdentity(entry);
+          recordedCounts.set(resolved, (recordedCounts.get(resolved) ?? 0) + 1);
+        }
+      });
+      if (recordedCounts.size === 0) {
+        return roles;
+      }
+      const assignedCounts = new Map<GradingResult, number>();
+      components.forEach((component, index) => {
+        if (!component || typeof component !== 'object' || preservedGenuine.has(index)) {
+          return;
+        }
+        const resolved = resolveIdentity(component);
+        const recordedCount = recordedCounts.get(resolved);
+        if (recordedCount === undefined) {
+          return;
+        }
+        const assigned = assignedCounts.get(resolved) ?? 0;
+        if (assigned < recordedCount) {
+          roles.add(index);
+          assignedCounts.set(resolved, assigned + 1);
+        }
+      });
+      return roles;
+    };
     const originSlotCaches: OriginSlotCaches = {
       matchingSlots: new Map(),
       recordedCopySlots: new Map(),
@@ -9396,11 +9462,13 @@ function nestedCopyEntryIndexes(
         // candidates are resolved against the whole retained tree
         // after the walk.
         const recorded = new Set(copyEntryIndexes);
+        const savedRecordedIndexes =
+          nestedMapRecordedIndexes.get(node) ??
+          savedCopyIndexes(node.metadata?.componentResultsCopyEntries);
         const preservedGenuine = preservedRecordedGenuineIndexes(
           node,
           components,
-          nestedMapRecordedIndexes.get(node) ??
-            savedCopyIndexes(node.metadata?.componentResultsCopyEntries),
+          savedRecordedIndexes,
           receivedLists,
           resolveIdentity,
         );
@@ -9494,6 +9562,13 @@ function nestedCopyEntryIndexes(
         // only its first occurrence in the whole tree can resolve as a
         // copy against an occurrence surviving outside the list.
         const prunedIndexes: number[] = [];
+        const recordedOwnerRoleSet = recordedOwnerRoles(
+          node,
+          components,
+          savedRecordedIndexes,
+          preservedGenuine,
+        );
+        let recordedOwnerRoleIndexes: Set<number> | undefined;
         components.forEach((component, index) => {
           const resolved =
             component && typeof component === 'object' ? resolveIdentity(component) : undefined;
@@ -9585,9 +9660,26 @@ function nestedCopyEntryIndexes(
               rootCopies?.has(seen.index) === true &&
               components !== scoringComponents &&
               (genuineSurrogates?.has(entryCanonicalSurrogate(resolved)) ?? false);
+            // A copy holding a recorded role in its owner's
+            // list keeps that role at this owner occurrence
+            // even when an earlier owner of the same received
+            // list claimed the allowance first: serialization
+            // expanding the shared list into separate arrays
+            // does not make this occurrence a genuine repeat.
+            // Only a would-be repeat earns the exemption: a
+            // sole recorded occurrence still settles through
+            // candidate resolution, so a copy whose external
+            // original a scorer removed counts as the
+            // surviving occurrence instead of staying skipped
+            // on its stale record.
+            const recordedOwnerRole = seen !== undefined && recordedOwnerRoleSet.has(index);
+            if (recordedOwnerRole) {
+              (recordedOwnerRoleIndexes ??= new Set()).add(index);
+            }
             const repeat =
               seen !== undefined &&
               !supportedBesideOriginal &&
+              !recordedOwnerRole &&
               (rootSpentBesideOriginal ||
                 (seen.list === components
                   ? seen.index !== index
@@ -9642,7 +9734,7 @@ function nestedCopyEntryIndexes(
             const entryPath = `${path}.${index}`;
             if (prunedCandidatePaths.has(entryPath)) {
               prunedIndexes.push(index);
-            } else if (!recorded.has(index) && !repeat) {
+            } else if (!recorded.has(index) && !recordedOwnerRole && !repeat) {
               (candidateIndexesInList ??= new Set()).add(index);
               const { canonical, copyOrigin, originParent, originParents, emittedKey } =
                 originSlotInfo(component);
@@ -9706,6 +9798,7 @@ function nestedCopyEntryIndexes(
           ...new Set([
             ...copyEntryIndexes.filter((index) => !repeatIndexes?.has(index)),
             ...multiSupportedIndexes,
+            ...(recordedOwnerRoleIndexes ?? []),
             ...prunedIndexes,
           ]),
         ];

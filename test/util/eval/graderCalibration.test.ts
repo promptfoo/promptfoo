@@ -7847,7 +7847,8 @@ describe('calculateGraderCalibration', () => {
         const inputs = [group([leaf]), classifier('dog')];
         const serialized = () =>
           aggregate(inputs, async (_s, context) => {
-            await new Promise((resolve) => setTimeout(resolve, 5));
+            await Promise.resolve();
+            await Promise.resolve();
             return {
               pass: true,
               score: 1,
@@ -7857,7 +7858,8 @@ describe('calculateGraderCalibration', () => {
           });
         const transfer = () =>
           aggregate(inputs, async (_s, context) => {
-            await new Promise((resolve) => setTimeout(resolve, 5));
+            await Promise.resolve();
+            await Promise.resolve();
             const received = context!.componentResults!;
             return {
               pass: true,
@@ -15073,6 +15075,308 @@ describe('calculateGraderCalibration', () => {
           expect(summary!.scoredAssertions).toBe(scored);
           expect(summary!.accuracy).toBeCloseTo(accuracy);
         }
+      }
+    });
+    it('5114928466 excludes callable assertion fields from promoted identity', async () => {
+      // A classifier assertion carrying a function-valued
+      // transform, provider, config, or rubric loses that
+      // callable when a scorer returns a JSON clone of the
+      // selected leaf, while the retained component still
+      // holds it. The promoted root duplicates that retained
+      // component, so both readings score two observations at
+      // 1 / 2; keying the promoted identity on the whole
+      // assertion scored the root beside its component live
+      // (three at 2 / 3) and merged them only after a reload.
+      const expectReading = (
+        result: GradingResult,
+        scored: number,
+        accuracy: number,
+        excluded = 0,
+      ): void => {
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary).toBeDefined();
+          expect(summary!.scoredAssertions).toBe(scored);
+          expect(summary!.accuracy).toBeCloseTo(accuracy);
+          expect(summary!.excludedAssertions).toBe(excluded);
+        }
+      };
+      const withAssertion = (assertion: Record<string, unknown>): GradingResult => ({
+        ...classifier('cat'),
+        assertion: assertion as GradingResult['assertion'],
+      });
+      const callable = () => 'cat';
+      for (const assertion of [
+        { type: 'classifier', value: 'cat', transform: callable },
+        { type: 'classifier', value: 'cat', contextTransform: callable },
+        { type: 'classifier', value: 'cat', provider: callable },
+        { type: 'classifier', value: 'cat', provider: { id: 'grader', callApi: callable } },
+        { type: 'classifier', value: 'cat', config: { transform: callable } },
+        { type: 'classifier', value: 'cat', rubricPrompt: callable },
+        { type: 'classifier', value: 'cat', transform: 'output' },
+        { type: 'classifier', value: 'cat', weight: 2, metric: 'm', threshold: 0.5 },
+      ]) {
+        const result = await aggregate(
+          [withAssertion(assertion), classifier('dog')],
+          async (_scores, context) =>
+            JSON.parse(JSON.stringify(context!.componentResults![0])) as GradingResult,
+        );
+        expect(result.metadata?.promotedComponentPath).toEqual([0]);
+        expectReading(result, 2, 1 / 2);
+      }
+      // A function value has no expected label on either side
+      // of serialization: the retained component is excluded
+      // once and the promoted root does not add a second
+      // exclusion live. An object value holding a callable
+      // reads the same way.
+      for (const assertion of [
+        { type: 'classifier', value: callable },
+        { type: 'classifier', value: { label: 'cat', transform: callable } },
+        { type: 'classifier', value: ['cat', callable] },
+        { type: 'classifier', value: { toJSON: () => undefined } },
+        { type: 'classifier', value: { label: 'cat', when: { toJSON: () => undefined } } },
+      ]) {
+        const result = await aggregate(
+          [withAssertion(assertion), classifier('dog')],
+          async (_scores, context) =>
+            JSON.parse(JSON.stringify(context!.componentResults![0])) as GradingResult,
+        );
+        expect(result.metadata?.promotedComponentPath).toEqual([0]);
+        expectReading(result, 1, 0, 1);
+      }
+      // Legacy promoted record with no path: the deep content
+      // search uses the same calibration identity, so a
+      // serialized root still aliases the retained component
+      // holding the callable.
+      const leaf = withAssertion({ type: 'classifier', value: 'cat', transform: callable });
+      const legacy: GradingResult = {
+        ...JSON.parse(JSON.stringify(leaf)),
+        metadata: { classification: distribution, promotedComponentResult: true },
+        componentResults: [leaf, classifier('dog')],
+      };
+      expectReading(legacy, 2, 1 / 2);
+      // A flattened copy serialized beside its group: the
+      // copy identity likewise ignores the callable the
+      // original still holds.
+      const manual: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'root',
+        componentResults: [
+          {
+            pass: true,
+            score: 1,
+            reason: 'group',
+            metadata: { assertionSet: true },
+            componentResults: [leaf],
+          },
+          JSON.parse(JSON.stringify(leaf)) as GradingResult,
+          classifier('dog'),
+        ],
+      };
+      expectReading(manual, 2, 1 / 2);
+      // Two genuinely distinct components differing only in
+      // provider and metric still count twice: the identity
+      // merges a component with its own alias, not with a
+      // sibling evaluation.
+      expectReading(
+        await aggregate([
+          withAssertion({ type: 'classifier', value: 'cat', provider: 'a', metric: 'm1' }),
+          withAssertion({ type: 'classifier', value: 'cat', provider: 'b', metric: 'm2' }),
+          classifier('dog'),
+        ]),
+        3,
+        2 / 3,
+      );
+      // A forged promoted path naming a different classifier
+      // still records nothing: the root counts beside both
+      // retained components.
+      const forged: GradingResult = {
+        ...classifier('cat'),
+        metadata: {
+          classification: distribution,
+          promotedComponentResult: true,
+          promotedComponentPath: [1],
+        },
+        componentResults: [classifier('cat'), classifier('dog')],
+      };
+      expectReading(forged, 3, 2 / 3);
+    });
+
+    it('5114928470 preserves saved copy roles for distinct owners of a shared list', async () => {
+      // Two received owners sharing one already-recorded
+      // component list: in process both hold the same array
+      // and its recorded copy is skipped at each owner, four
+      // observations at 1 / 2. A scorer returning its list
+      // through JSON expands the shared array into separate
+      // arrays; neither owner occurs twice, so no whole-list
+      // repeat marker applies, and the second owner's recorded
+      // copy read as a genuine observation (five at 3 / 5,
+      // preserved by persistence). The recorded role now
+      // follows the recorded entry within its owner's list.
+      const group = (children: GradingResult[]): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason: 'group ok',
+        componentResults: children,
+      });
+      const expectReading = (result: GradingResult, scored: number, accuracy: number): void => {
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary).toBeDefined();
+          expect(summary!.scoredAssertions).toBe(scored);
+          expect(summary!.accuracy).toBeCloseTo(accuracy);
+          expect(summary!.excludedAssertions).toBe(0);
+        }
+      };
+      const inner = async (): Promise<GradingResult> =>
+        aggregate([group([classifier('cat')]), classifier('dog')]);
+      const serialized = async (
+        _scores: Record<string, number>,
+        context: { componentResults?: GradingResult[] } | undefined,
+      ): Promise<GradingResult> => ({
+        pass: true,
+        score: 1,
+        reason: 'custom scoring',
+        componentResults: JSON.parse(JSON.stringify(context!.componentResults)),
+      });
+      // Exact shape, both owner orders, and the recorded
+      // nested indexes at each owner.
+      for (const inputs of [
+        async () => {
+          const result = await inner();
+          return [{ ...result }, result];
+        },
+        async () => {
+          const result = await inner();
+          return [result, { ...result }];
+        },
+      ]) {
+        const result = await aggregate(await inputs(), serialized);
+        expectReading(result, 4, 1 / 2);
+        expect(result.metadata?.componentResultsNestedCopyEntries).toEqual({
+          '0': [1],
+          '4': [1],
+        });
+        expectReading(await aggregate([result]), 4, 1 / 2);
+        expectReading(
+          await aggregate([JSON.parse(JSON.stringify(result)) as GradingResult]),
+          4,
+          1 / 2,
+        );
+      }
+      // Three owners of the shared list, serialized.
+      {
+        const result = await inner();
+        const outer = await aggregate([{ ...result }, { ...result }, result], serialized);
+        expectReading(outer, 6, 1 / 2);
+        expect(outer.metadata?.componentResultsNestedCopyEntries).toEqual({
+          '0': [1],
+          '4': [1],
+          '8': [1],
+        });
+      }
+      // One owner live beside one serialized owner, either
+      // way round: the expanded array still keeps its role.
+      for (const serializedIndex of [0, 4]) {
+        const result = await inner();
+        const outer = await aggregate([{ ...result }, result], async (_scores, context) => {
+          const returned = [...context!.componentResults!];
+          returned[serializedIndex] = JSON.parse(JSON.stringify(returned[serializedIndex]));
+          return { pass: true, score: 1, reason: 'custom scoring', componentResults: returned };
+        });
+        expectReading(outer, 4, 1 / 2);
+        expect(outer.metadata?.componentResultsNestedCopyEntries).toEqual({
+          '0': [1],
+          '4': [1],
+        });
+      }
+      // The role moves with the recorded entry when each
+      // expanded owner list is reordered, filtered, or
+      // extended the same way.
+      for (const mutate of [
+        (list: GradingResult[]) => list.reverse(),
+        (list: GradingResult[]) => list.splice(2, 1),
+        (list: GradingResult[]) => list.push(harmless()),
+        (list: GradingResult[]) => {
+          [list[1], list[2]] = [list[2], list[1]];
+        },
+      ]) {
+        const result = await inner();
+        const outer = await aggregate([{ ...result }, result], async (_scores, context) => {
+          const returned = JSON.parse(JSON.stringify(context!.componentResults)) as GradingResult[];
+          mutate(returned[0].componentResults!);
+          mutate(returned[4].componentResults!);
+          return { pass: true, score: 1, reason: 'custom scoring', componentResults: returned };
+        });
+        expectReading(outer, 4, 1 / 2);
+      }
+      // Only one expanded owner list changed, and owners
+      // whose recorded roles come from a reloaded aggregate
+      // rather than the in-process nested map.
+      {
+        const result = await inner();
+        const outer = await aggregate([{ ...result }, result], async (_scores, context) => {
+          const returned = JSON.parse(JSON.stringify(context!.componentResults)) as GradingResult[];
+          returned[4].componentResults!.reverse();
+          return { pass: true, score: 1, reason: 'custom scoring', componentResults: returned };
+        });
+        expectReading(outer, 4, 1 / 2);
+        const reloaded = JSON.parse(JSON.stringify(await inner())) as GradingResult;
+        expectReading(await aggregate([{ ...reloaded }, reloaded], serialized), 4, 1 / 2);
+      }
+      // An extra occurrence of the recorded copy past the
+      // recorded count, added to each expanded owner list,
+      // is a genuine addition at each owner.
+      {
+        const result = await inner();
+        const outer = await aggregate([{ ...result }, result], async (_scores, context) => {
+          const returned = JSON.parse(JSON.stringify(context!.componentResults)) as GradingResult[];
+          for (const ownerIndex of [0, 4]) {
+            const list = returned[ownerIndex].componentResults!;
+            list.push(JSON.parse(JSON.stringify(list[1])) as GradingResult);
+          }
+          return { pass: true, score: 1, reason: 'custom scoring', componentResults: returned };
+        });
+        expectReading(outer, 6, 2 / 3);
+        expect(outer.metadata?.componentResultsNestedCopyEntries).toEqual({
+          '0': [1],
+          '4': [1],
+        });
+      }
+      // A standalone copy at the root beside its group, with
+      // the shared owners serialized after it, reads the
+      // same as the live return.
+      {
+        const result = await inner();
+        const outer = await aggregate(
+          [group([classifier('cat')]), result.componentResults![1], { ...result }, result],
+          serialized,
+        );
+        expectReading(outer, 6, 2 / 3);
+      }
+      // Controls: distinct aggregates, the same owner twice,
+      // and owners nested in wrappers all read four, live and
+      // serialized; a standalone copy repeated in fresh
+      // wrappers is still a genuine addition.
+      expectReading(await aggregate([await inner(), await inner()], serialized), 4, 1 / 2);
+      {
+        const result = await inner();
+        expectReading(await aggregate([result, result], serialized), 4, 1 / 2);
+        const wrap = (entry: GradingResult): GradingResult => ({
+          pass: true,
+          score: 1,
+          reason: 'wrapper ok',
+          componentResults: [entry],
+        });
+        expectReading(await aggregate([wrap({ ...result }), wrap(result)], serialized), 4, 1 / 2);
+        const copy = result.componentResults![1];
+        expectReading(await aggregate([wrap(copy), wrap(copy), classifier('dog')]), 3, 2 / 3);
+        expectReading(
+          await aggregate([wrap(copy), wrap(copy), classifier('dog')], serialized),
+          3,
+          2 / 3,
+        );
       }
     });
   });
