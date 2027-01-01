@@ -11,9 +11,7 @@ import {
   providerDeclarations,
 } from '../util/gradingProvider';
 import { safeJsonStringify } from '../util/json';
-import { snapshotResponseFormatEnv } from '../util/render';
 import {
-  isCredentialHeader,
   isSecretField,
   mapTestProviderRefs,
   projectOperationalMetadata,
@@ -325,29 +323,6 @@ function isReplayableId(id: string): boolean {
 
 type ReplayRole = 'target' | 'grader';
 
-function redactSchemaCredentials(provider: ApiProvider, overrides: EnvOverrides) {
-  const credentials = new Set<string>();
-  const apiKey = provider.config?.apiKey;
-  if (typeof apiKey === 'string') {
-    credentials.add(apiKey.trim());
-  }
-  for (const [name, header] of Object.entries(provider.config?.headers ?? {})) {
-    if (typeof header === 'string' && isCredentialHeader(name, header)) {
-      const trimmed = header.trim();
-      credentials.add(trimmed);
-      credentials.add(trimmed.replace(/^\S+\s+/, ''));
-    }
-  }
-  for (const [key, value] of Object.entries(overrides)) {
-    if (
-      key === provider.config?.apiKeyEnvar ||
-      (typeof value === 'string' && credentials.has(value.trim()))
-    ) {
-      overrides[key] = REDACTED;
-    }
-  }
-}
-
 function serializeDeclaration(provider: ApiProvider, saved: ProviderOptions, role: ReplayRole) {
   const declaration = providerDeclarations.get(provider);
   if (!declaration || typeof saved.id !== 'string') {
@@ -367,17 +342,6 @@ function serializeDeclaration(provider: ApiProvider, saved: ProviderOptions, rol
   // silently select a process-wide key on the next load.
   if (scopedApiKey) {
     saved.env = { [scopedApiKey]: REDACTED };
-  }
-  const format = asRecord(provider.config?.response_format);
-  const savedFormat = asRecord(saved.config?.response_format);
-  if (format && savedFormat) {
-    const overrides = snapshotResponseFormatEnv(format, savedFormat);
-    if (overrides) {
-      if (overrides !== REDACTED) {
-        redactSchemaCredentials(provider, overrides);
-      }
-      saved.config = { ...saved.config, __promptfooResponseFormatEnv: overrides };
-    }
   }
   const headers = asRecord(saved.config?.headers);
   if (headers) {

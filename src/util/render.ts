@@ -1,8 +1,7 @@
 import { processConfigField } from '../contracts/literalVars';
 import { getEnvBool } from '../envars';
 import logger from '../logger';
-import { isSecretEnvVarName, REDACTED, sanitizeObject } from './sanitizer';
-import { collectTemplateEnvKeys, getNunjucksEngine } from './templates';
+import { getNunjucksEngine } from './templates';
 
 import type { VarValue } from '../types';
 import type { EnvOverrides } from '../types/env';
@@ -26,82 +25,6 @@ function replaceTemplates(value: string, replace: (template: string) => string):
   }
 }
 
-// A Responses schema is rendered with the prompt. Keep its loader scope out of serialized config.
-const responseFormatProvider = /^(?:openai(?::|$)|(?:azure(?:openai)?|xai):(?:responses\b|\{\{))/;
-const responseFormatEnvs = new WeakMap<object, EnvOverrides>();
-
-function defersResponseFormat(id: string | undefined, value: unknown): value is object {
-  return Boolean(
-    id &&
-      (responseFormatProvider.test(id) || id.startsWith('{{')) &&
-      value &&
-      typeof value === 'object' &&
-      'type' in value &&
-      value.type === 'json_schema',
-  );
-}
-
-export function getResponseFormatEnv(format: object) {
-  return responseFormatEnvs.get(format);
-}
-
-// Snapshot only explicit overrides named by the saved schema. Rendering here would
-// turn env values into template source when the provider is replayed.
-export function snapshotResponseFormatEnv(
-  format: object,
-  saved: object,
-): EnvOverrides | typeof REDACTED | undefined {
-  const env = responseFormatEnvs.get(format);
-  if (!env || !Object.keys(env).length) {
-    return undefined;
-  }
-  const names = new Set<string | undefined>();
-  JSON.stringify(saved, (_key, value) => {
-    if (typeof value === 'string') {
-      collectTemplateEnvKeys(value, names);
-    }
-    return value;
-  });
-  // Never guess which part of a scoped environment a runtime expression will read.
-  if (names.has(undefined)) {
-    return REDACTED;
-  }
-  const entries = Object.entries(env).filter(([key]) => names.has(key));
-  if (!entries.length) {
-    return undefined;
-  }
-  const { env: sanitized } = sanitizeObject(
-    { env: Object.fromEntries(entries) },
-    { sanitizeUrls: true, throwOnError: true },
-  );
-  return Object.fromEntries(
-    entries.map(([key, value]) => [
-      key,
-      isSecretEnvVarName(key.replace(/\W/g, '_')) || sanitized[key] !== value ? REDACTED : value,
-    ]),
-  );
-}
-
-// Keep saved values scoped to the format. Provider.env can change endpoint or key selection.
-function bindResponseFormatEnv(format: object, config: unknown, env: EnvOverrides = {}) {
-  const saved =
-    config &&
-    typeof config === 'object' &&
-    '__promptfooResponseFormatEnv' in config &&
-    config.__promptfooResponseFormatEnv;
-  if (saved === REDACTED && !Object.keys(env).length) {
-    throw new Error('Supply the provider environment to replay a dynamic schema lookup.');
-  }
-  if (saved && typeof saved === 'object') {
-    const overrides = Object.entries(saved).filter(([, value]) => typeof value === 'string');
-    env = { ...Object.fromEntries(overrides), ...env };
-    if (overrides.some(([key]) => env[key] === REDACTED)) {
-      throw new Error('Supply redacted schema values before replaying the provider.');
-    }
-  }
-  responseFormatEnvs.set(format, env);
-}
-
 /**
  * Renders ONLY environment variable templates in an object, leaving all other templates untouched.
  * This allows env vars to be resolved at provider load time while preserving runtime var templates.
@@ -123,14 +46,12 @@ function bindResponseFormatEnv(format: object, config: unknown, env: EnvOverride
  * @param obj - The object to process
  * @param envOverrides - Optional env vars to merge with (or replace) the base env
  * @param replaceBase - If true, envOverrides replaces the base env entirely instead of merging
- * @param providerId - The resolved provider ID when rendering a standalone provider config.
  * @returns The object with only env templates rendered
  */
 export function renderEnvOnlyInObject<T>(
   obj: T,
   envOverrides?: EnvOverrides,
   replaceBase?: boolean,
-  providerId?: string,
 ): T {
   if (getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')) {
     return obj;
@@ -198,42 +119,26 @@ export function renderEnvOnlyInObject<T>(
       return match;
     });
 
-  const render = (value: unknown, parent?: string): unknown => {
+  const render = (value: unknown): unknown => {
     if (typeof value === 'string') {
       return renderString(value);
     }
 
     if (Array.isArray(value)) {
-      return value.map((item) => render(item));
+      return value.map(render);
     }
 
     if (typeof value === 'object' && value !== null) {
-      return mapObjectValues(value, (key, child) => {
-        // History and saved substitutions are data, never a new source of templates.
-        if (key === '_conversation' || key === '__promptfooResponseFormatEnv') {
-          return child;
-        }
-        if (key === 'response_format' && defersResponseFormat(parent, child)) {
-          // Never reinterpret env-provided text as a second template on the request path.
-          const format = { ...child };
-          bindResponseFormatEnv(format, providerId && obj, envOverrides);
-          return format;
-        }
-        // A provider map's key selects the route. Its inner id may just be a label.
-        if (key === 'config' && child && typeof child === 'object' && 'response_format' in child) {
-          const id =
-            parent ?? ('id' in value && typeof value.id === 'string' ? value.id : undefined);
-          return render(child, id);
-        }
-        const route = key === 'openai' || key.includes(':') || key.includes('{{') ? key : undefined;
-        return processConfigField(value, key, child, (item) => render(item, route));
-      });
+      return mapObjectValues(value, (key, child) =>
+        // Conversation history is runtime data and may contain untrusted model output.
+        key === '_conversation' ? child : processConfigField(value, key, child, render),
+      );
     }
 
     return value;
   };
 
-  return render(obj, providerId) as T;
+  return render(obj) as T;
 }
 
 /**

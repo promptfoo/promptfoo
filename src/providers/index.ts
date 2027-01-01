@@ -207,18 +207,14 @@ async function createApiProvider(
   const templateEnv =
     completeTemplateEnv ??
     mergeProviderEnv({ id: providerPath, preserveAliases: true }, env, options.env);
-  const renderTemplate = <T>(value: T, providerId?: string): T =>
-    cliState.withEnv(templateEnv, () =>
-      renderEnvOnlyInObject(value, templateEnv, false, providerId),
-    );
+  const renderTemplate = <T>(value: T): T =>
+    cliState.withEnv(templateEnv, () => renderEnvOnlyInObject(value, templateEnv));
   const renderedProviderPath = renderTemplate(providerPath);
 
   // Render ONLY environment variable templates at load time (e.g., {{ env.AZURE_ENDPOINT }})
   // This allows constructors to access real env values while preserving runtime templates
   // like {{ vars.* }} for per-test customization at callApi() time
-  const renderedConfig = options.config
-    ? renderTemplate(options.config, renderedProviderPath)
-    : undefined;
+  const renderedConfig = options.config ? renderTemplate(options.config) : undefined;
   const renderedId = options.id ? renderTemplate(options.id) : undefined;
   const ids =
     renderedId && renderedId !== renderedProviderPath
@@ -256,9 +252,6 @@ async function createApiProvider(
     },
     env: mergedEnv,
   };
-
-  // The schema renderer has already consumed these replay-only values.
-  delete providerOptions.config.__promptfooResponseFormatEnv;
 
   // Extra names from a saved evaluation are selectors only, never adapter settings.
   const aliases = providerOptions.config.__promptfooProviderAliases;
