@@ -220,7 +220,7 @@ Similarity assertions require non-empty embedding vectors containing only finite
 
 The `select-best` criteria support test `vars`, so they can adapt to each test case. The resolved criteria are recorded as `metadata.renderedAssertionValue` while the original template remains in the assertion value. See [using variables in criteria](/docs/configuration/expected-outputs/model-graded/select-best#using-variables-in-criteria) for an example and for how to pass Nunjucks delimiters literally with a `{% raw %}` block.
 
-For a failed similarity check, inspect the grading reason to distinguish a mismatch from an embedding or provider error.
+For a failed similarity check, inspect the grading reason to distinguish a mismatch from an embedding or provider error. With multiple references, usage includes each comparison made. Only live comparisons add to incurred usage.
 
 ### Red-team grading evidence
 

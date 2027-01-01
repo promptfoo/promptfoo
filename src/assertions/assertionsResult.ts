@@ -50,7 +50,7 @@ function mergeMetadata(
   };
 }
 
-function normalizeAssertionTokenUsage(result: GradingResult) {
+export function normalizeAssertionTokenUsage(result: GradingResult) {
   const tokensUsed = result.tokensUsed;
   if (!tokensUsed) {
     return undefined;

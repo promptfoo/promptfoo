@@ -5,6 +5,8 @@ import { runAssertions } from '../../src/assertions/index';
 import cliState from '../../src/cliState';
 import { DefaultGradingJsonProvider } from '../../src/providers/openai/defaults';
 import { ReplicateModerationProvider } from '../../src/providers/replicate';
+import * as generation from '../../src/redteam/remoteGeneration';
+import * as remoteGrading from '../../src/remoteGrading';
 import { createMockProvider } from '../factories/provider';
 
 import type { AssertionOrSet, AtomicTestCase, ProviderResponse } from '../../src/types/index';
@@ -266,3 +268,151 @@ describe('runAssertions with PROMPTFOO_ASSERTIONS_MAX_CONCURRENCY', () => {
     expect(await peakConcurrency()).toBe(1);
   });
 });
+
+it.each([
+  { type: 'similar', refs: ['far', 'near', 'unused'], pass: true, score: 1 },
+  { type: 'similar', refs: ['far', 'closer'], pass: false, score: 0.5 },
+  { type: 'not-similar', refs: ['far', 'near', 'unused'], pass: false, score: 0 },
+  { type: 'not-similar', refs: ['far', 'closer'], pass: true, score: 0.5 },
+] as const)(
+  'counts all evaluated comparisons for $type (pass=$pass)',
+  async ({ type, refs, pass, score }) => {
+    const callSimilarityApi = vi.fn(async (reference: string) => ({
+      similarity: reference === 'near' ? 1 : reference === 'closer' ? 0.5 : 0,
+      tokenUsage:
+        reference === 'far'
+          ? { total: 3, prompt: 3, numRequests: 1, generation: { prompt: 1 } }
+          : { total: 5, prompt: 5, cached: 2, numRequests: 1 },
+    }));
+    const provider = Object.assign(createMockProvider(), { callSimilarityApi });
+    const result = await grade([{ type, value: [...refs] }], { options: { provider } });
+    expect(callSimilarityApi.mock.calls.map(([reference]) => reference)).toEqual(refs.slice(0, 2));
+    const tokensUsed = { total: 8, prompt: 8, cached: 2, numRequests: 2 };
+    expect(result).toMatchObject({ pass, score, tokensUsed });
+    expect(result.componentResults?.[0]).toMatchObject({
+      tokensUsed: { ...tokensUsed, generation: { total: 1, prompt: 1 } },
+    });
+  },
+);
+
+function compareRemotely(type: 'similar' | 'not-similar', value: string[]) {
+  vi.spyOn(generation, 'shouldGenerateRemote').mockReturnValue(true);
+  return cliState.withConfig({ redteam: {} }, () => grade([{ type, value }]));
+}
+
+it.each([
+  { firstCached: false, secondCached: true, cached: 5, incurred: 3 },
+  { firstCached: true, secondCached: false, cached: 3, incurred: 5 },
+  { firstCached: true, secondCached: true, cached: 8, incurred: 0 },
+])(
+  'preserves usage when the first comparison is cached=$firstCached and the second cached=$secondCached',
+  async ({ firstCached, secondCached, cached, incurred }) => {
+    const remote = vi.spyOn(remoteGrading, 'doRemoteGrading');
+    for (const [pass, total, hit] of [
+      [false, 3, firstCached],
+      [true, 5, secondCached],
+    ] as const) {
+      remote.mockResolvedValueOnce({
+        pass,
+        score: Number(pass),
+        reason: 'remote result',
+        tokensUsed: hit
+          ? { total: 0, cached: total, numRequests: 0 }
+          : { total, prompt: total, numRequests: 1 },
+        metadata: hit ? { cachedResponse: true } : undefined,
+      });
+    }
+    const result = await compareRemotely('similar', ['far', 'match', 'unused']);
+    expect(remote).toHaveBeenCalledTimes(2);
+    const tokensUsed = {
+      total: 8,
+      cached,
+      numRequests: 2,
+      incurredTokenUsage: { total: incurred, numRequests: incurred > 0 ? 1 : 0 },
+    };
+    expect(result).toMatchObject({ pass: true, score: 1, tokensUsed });
+    expect(result.componentResults?.[0]).toMatchObject({ tokensUsed });
+    expect(result.componentResults?.[0].metadata?.cachedResponse).toBe(
+      firstCached && secondCached ? true : undefined,
+    );
+  },
+);
+
+it('preserves a cached grader error without erasing live usage', async () => {
+  vi.spyOn(remoteGrading, 'doRemoteGrading')
+    .mockResolvedValueOnce({
+      pass: false,
+      score: 0,
+      reason: 'unavailable',
+      tokensUsed: { total: 0, cached: 5, numRequests: 0 },
+      metadata: { cachedResponse: true, graderError: true },
+    })
+    .mockResolvedValueOnce({
+      pass: true,
+      score: 1,
+      reason: 'far',
+      tokensUsed: { total: 3, numRequests: 1 },
+    });
+  const result = await compareRemotely('not-similar', ['broken', 'far']);
+  expect(result.componentResults?.[0]).toMatchObject({
+    pass: false,
+    reason: 'unavailable',
+    metadata: { graderError: true },
+  });
+  expect(result.componentResults?.[0].metadata?.cachedResponse).toBeUndefined();
+  expect(result.tokensUsed).toMatchObject({ total: 8, incurredTokenUsage: { total: 3 } });
+});
+
+it.each([
+  { type: 'similar', firstTotal: undefined, firstIncurred: undefined, expected: 8, incurred: 6 },
+  {
+    type: 'not-similar',
+    firstTotal: undefined,
+    firstIncurred: undefined,
+    expected: 8,
+    incurred: 6,
+  },
+  { type: 'similar', firstTotal: 0, firstIncurred: undefined, expected: 5, incurred: 6 },
+  { type: 'not-similar', firstTotal: undefined, firstIncurred: 0, expected: 8, incurred: 4 },
+] as const)(
+  'derives only omitted totals for remote $type comparisons (total: $firstTotal, incurred: $firstIncurred)',
+  async ({ type, firstTotal, firstIncurred, expected, incurred }) => {
+    const inverse = type === 'not-similar';
+    const remote = vi
+      .spyOn(remoteGrading, 'doRemoteGrading')
+      .mockResolvedValueOnce({
+        pass: inverse,
+        score: 0,
+        reason: 'far',
+        tokensUsed: {
+          total: firstTotal,
+          prompt: 2,
+          completion: 1,
+          numRequests: 1,
+          incurredTokenUsage: { total: firstIncurred, prompt: 2, numRequests: 1 },
+        },
+      })
+      .mockResolvedValueOnce({
+        pass: !inverse,
+        score: 1,
+        reason: 'near',
+        tokensUsed: {
+          prompt: 5,
+          numRequests: 1,
+          incurredTokenUsage: { prompt: 3, completion: 1, numRequests: 1 },
+        },
+      });
+
+    const result = await compareRemotely(type, ['far', 'near', 'unused']);
+    expect(remote).toHaveBeenCalledTimes(2);
+    const tokensUsed = {
+      total: expected,
+      prompt: 7,
+      completion: 1,
+      numRequests: 2,
+      incurredTokenUsage: { total: incurred, prompt: 5, completion: 1, numRequests: 2 },
+    };
+    expect(result.tokensUsed).toMatchObject(tokensUsed);
+    expect(result.componentResults?.[0].tokensUsed).toMatchObject(tokensUsed);
+  },
+);
