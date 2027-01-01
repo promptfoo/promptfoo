@@ -338,7 +338,7 @@ export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
   /** @internal Older evaluations selected providers by result ID or label only. */
   providerSelectorMode?: 'runtime-first';
   /** @internal The OR-filtered test selection cannot be replayed. */
-  metadataAnyFiltered?: true;
+  unreplayableTestSelection?: boolean;
 };
 
 const PromptMetricsSchema = z.object({
@@ -1545,6 +1545,7 @@ export interface ResultsFile {
   config: Partial<UnifiedConfig>;
   author: string | null;
   prompts?: CompletedPrompt[];
+  runtimeOptions?: Pick<EvalRuntimeOptions, 'unreplayableTestSelection'>;
   /** Persisted display order for table variable columns. */
   vars?: string[];
   // Included by readResult() in util.

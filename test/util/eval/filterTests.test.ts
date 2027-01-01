@@ -120,7 +120,7 @@ describe('metadata filters', () => {
     'rejects an empty alternative in %s even without tests',
     async (metadata) => {
       await expect(filterTests({ ...suite, tests: [] }, { metadata })).rejects.toThrow(
-        '--filter-metadata has an empty value in "' + metadata + '"',
+        /^--filter-metadata has an empty value$/,
       );
     },
   );

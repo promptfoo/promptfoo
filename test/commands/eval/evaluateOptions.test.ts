@@ -570,6 +570,24 @@ it('applies the configured first tests per scenario and honors a CLI override', 
   expect(await outputs(await run(config, { filterFirstN: 2 }))).toHaveLength(4);
 });
 
+it('honors configured OR conditions, CLI overrides and scenario rejection', async () => {
+  const cases = tests.map((test) => ({ ...test, metadata: { owner: test.vars.name } }));
+  const config = {
+    tests: cases,
+    commandLineOptions: { filterMetadataAny: ['owner=Bob', 'owner=Bob'] },
+  };
+  const selected = await run(config, { write: true });
+  expect(await outputs(selected)).toEqual(['Hello Bob']);
+  await expect(resume(selected.id)).rejects.toThrow('--filter-metadata-any');
+  expect(await outputs(await run(config, { filterMetadataAny: 'owner=Alice' }))).toEqual([
+    'Hello Alice',
+  ]);
+  const scenarios = [{ config: [{}], tests: cases }];
+  await expect(run({ scenarios }, { filterMetadataAny: 'owner=Alice' })).rejects.toThrow(
+    'top-level tests only',
+  );
+});
+
 it('uses the configured sample seed to select two known inputs', async () => {
   const config = { tests, commandLineOptions: { filterSample: 2, filterSampleSeed: '42' } };
   expect(await outputs(await run(config))).toEqual(['Hello Bob', 'Hello Carol']);

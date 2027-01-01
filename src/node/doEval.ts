@@ -46,7 +46,7 @@ import {
   getPersistedProviderFilterOptions,
   getProviderFilterRegexError,
 } from '../util/eval/filterProviders';
-import { filterTests, restoreTestPattern } from '../util/eval/filterTests';
+import { filterTests, InvalidTestFilterError, restoreTestPattern } from '../util/eval/filterTests';
 import { InvalidResultsFileError } from '../util/eval/filterTestsUtil';
 import { warnIfRedteamConfigHasNoTests } from '../util/eval/redteamWarning';
 import { generateEvalSummary } from '../util/eval/summary';
@@ -64,9 +64,9 @@ import { resolveTestsWatchPaths } from '../util/testCaseReader';
 import { TokenUsageTracker } from '../util/tokenUsage';
 import { isUuid } from '../util/uuid';
 import {
+  assertReplayableSelection,
   deleteErrorResults,
   getErrorResultIds,
-  METADATA_ANY_REPLAY_ERROR,
   recalculatePromptMetrics,
 } from './retry';
 import { notCloudEnabledShareInstructions } from './shareInstructions';
@@ -119,6 +119,7 @@ async function resolveReplayConfigs(
   evalRecord: Eval,
   action: 'resuming' | 'retrying errors for',
 ): Promise<Awaited<ReturnType<typeof resolveConfigs>>> {
+  assertReplayableSelection(evalRecord.runtimeOptions);
   const providerFilterOptions = getPersistedProviderFilterOptions(
     evalRecord.runtimeOptions?.providerFilter,
   );
@@ -503,9 +504,6 @@ async function doEvalWithEnv(
           logForCli: () => logger.error(message),
         });
       }
-      if (resumeEval.runtimeOptions?.metadataAnyFiltered) {
-        return failEvalRun(METADATA_ANY_REPLAY_ERROR, isCliInvocation);
-      }
       logger.info(chalk.cyan(`Resuming evaluation ${resumeEval.id}...`));
       // Use the saved config as our base to ensure identical test ordering
       ({
@@ -534,9 +532,6 @@ async function doEvalWithEnv(
         });
       }
 
-      if (latestEval.runtimeOptions?.metadataAnyFiltered) {
-        return failEvalRun(METADATA_ANY_REPLAY_ERROR, isCliInvocation);
-      }
       // Get all ERROR result IDs - capture BEFORE retry so we know what to delete on success
       retryErrorResultIds = await getErrorResultIds(latestEval.id);
       if (retryErrorResultIds.length === 0) {
@@ -933,7 +928,7 @@ async function doEvalWithEnv(
       filterPattern: cmdObj.filterPattern || undefined,
       ...(providerFilter ? { providerFilter } : {}),
       providerSelectorMode: 'runtime-first',
-      ...(filterMetadataAny === undefined ? {} : { metadataAnyFiltered: true }),
+      ...(filterMetadataAny === undefined ? {} : { unreplayableTestSelection: true }),
     };
 
     if (!resumeEval && config.metadata && 'generationAccounting' in config.metadata) {
@@ -1423,7 +1418,7 @@ async function doEvalWithEnv(
       );
     } catch (error) {
       // Scenario filters run during config resolution, before ordinary test filters.
-      if (error instanceof InvalidResultsFileError) {
+      if (error instanceof InvalidResultsFileError || error instanceof InvalidTestFilterError) {
         throw new ConfigResolutionError(error.message);
       }
       throw error;

@@ -180,7 +180,7 @@ it('rebuilds weighted totals and rendered assertion counts from a legacy row and
 
 it('leaves saved errors untouched when the original metadata selection cannot be replayed', async () => {
   const record = await create();
-  record.runtimeOptions = { metadataAnyFiltered: true };
+  record.runtimeOptions = { unreplayableTestSelection: true };
   await record.save();
   await seed(record);
   const ids = await getErrorResultIds(record.id);
@@ -191,6 +191,10 @@ it('leaves saved errors untouched when the original metadata selection cannot be
       '--filter-metadata-any',
     );
   }
+  const log = vi.spyOn(logger, 'error');
+  await cli(record.id, '-c', 'missing.json', '--no-share');
+  expect(process.exitCode).toBe(1);
+  expect(log).toHaveBeenCalledWith(expect.stringContaining('--filter-metadata-any'));
   expect(await getErrorResultIds(record.id)).toEqual(ids);
 });
 

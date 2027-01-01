@@ -63,6 +63,8 @@ export interface FilterOptions {
   sampleSeed?: number;
 }
 
+export class InvalidTestFilterError extends Error {}
+
 type Tests = NonNullable<TestSuite['tests']>;
 type TestFilterFn = (test: TestCase) => boolean;
 type MetadataFilter = { key: string; values: string[] };
@@ -76,11 +78,11 @@ function parseMetadataFilters(
     const [key, ...valueParts] = filter.split('=');
     const value = valueParts.join('=');
     if (!key || !value) {
-      throw new Error(`${flag} must be specified in key=value format`);
+      throw new InvalidTestFilterError(`${flag} must be specified in key=value format`);
     }
     const values = splitMetadataFilterValue(value);
     if (values.includes('')) {
-      throw new Error(`${flag} has an empty value in "${filter}"`);
+      throw new InvalidTestFilterError(`${flag} has an empty value`);
     }
     return { key, values };
   });
@@ -91,10 +93,10 @@ function createMetadataFilter(
   options: FilterOptions,
 ): TestFilterFn | undefined {
   const anyFilters = parseMetadataFilters(options.metadataAny, '--filter-metadata-any');
-  if (options.metadata === undefined && anyFilters.length === 0) {
+  const allFilters = parseMetadataFilters(options.metadata, '--filter-metadata');
+  if (!anyFilters.length && !allFilters.length) {
     return undefined;
   }
-  const allFilters = parseMetadataFilters(options.metadata, '--filter-metadata');
   const defaultMetadata =
     anyFilters.length > 0 && typeof testSuite.defaultTest === 'object'
       ? testSuite.defaultTest.metadata
@@ -248,7 +250,6 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
   let tests = testSuite.tests || [];
   const metadataFilter = createMetadataFilter(testSuite, options);
 
-  logger.debug(`Starting filterTests with ${Object.keys(options).length} options`);
   logger.debug(`Initial test count: ${tests.length}`);
 
   if (Object.keys(options).length === 0) {

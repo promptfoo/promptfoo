@@ -96,7 +96,7 @@ it.each(['category=,auth', 'category=auth,', 'category=auth,,profile'])(
     );
     expect(exitCode).not.toBe(0);
     expect(stdout + stderr).toContain('--filter-metadata has an empty value');
-    expect(stdout + stderr).toContain(filter);
+    expect(stdout + stderr).not.toContain(filter);
   },
 );
 

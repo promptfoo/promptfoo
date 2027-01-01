@@ -23,11 +23,8 @@ import { getJsonlOutputPaths } from '../util/outputFormats';
 import { shouldShareResults } from '../util/sharing';
 import { accumulateGradingTokenUsage, accumulateResponseTokenUsage } from '../util/tokenUsageUtils';
 
-import type { PromptMetrics } from '../types/index';
+import type { EvalRuntimeOptions, PromptMetrics } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
-
-export const METADATA_ANY_REPLAY_ERROR =
-  'Evaluations selected with --filter-metadata-any must be started again to preserve the original selection.';
 
 export interface RetryCommandOptions {
   config?: string;
@@ -35,6 +32,15 @@ export interface RetryCommandOptions {
   maxConcurrency?: number;
   delay?: number;
   share?: boolean;
+}
+
+// Validate saved selection before loading providers or a replacement config.
+export function assertReplayableSelection(options?: EvalRuntimeOptions) {
+  if (options?.unreplayableTestSelection) {
+    throw new ConfigResolutionError(
+      'Evaluations selected with --filter-metadata-any must be started again to preserve the original selection.',
+    );
+  }
 }
 
 function assertRetryProviderFilterMatched(
@@ -295,9 +301,7 @@ export async function retryCommand(evalId: string, cmdObj: RetryCommandOptions) 
     throw new Error(`Evaluation with ID ${evalId} not found`);
   }
 
-  if (originalEval.runtimeOptions?.metadataAnyFiltered) {
-    throw new ConfigResolutionError(METADATA_ANY_REPLAY_ERROR);
-  }
+  assertReplayableSelection(originalEval.runtimeOptions);
 
   // Only delete these rows once their replacements have been saved.
   const errorResultIds = await getErrorResultIds(evalId);
