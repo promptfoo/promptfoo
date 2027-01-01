@@ -1,12 +1,13 @@
 ---
 title: NotHoly
 sidebar_label: NotHoly
-description: Use NotHoly's abliterated open-weight models in promptfoo through the OpenAI-compatible provider, as an eval target or as the red team attack model.
+sidebar_position: 60
+description: Evaluate NotHoly chat models on security questions in promptfoo. Configure the OpenAI-compatible endpoint, reasoning controls and red team generation settings.
 ---
 
 # NotHoly
 
-[NotHoly](https://notholy.com) hosts abliterated open-weight models for offensive security work such as reverse engineering, pentesting, bug bounty and malware analysis. Its API is compatible with OpenAI Chat Completions, so use promptfoo's [OpenAI provider](/docs/providers/openai/) with NotHoly's endpoint and API key.
+Use the [OpenAI provider](/docs/providers/openai/) to evaluate [NotHoly](https://docs.notholy.com/en/api/chat-completions) chat models on security questions.
 
 NotHoly describes how the API handles request data in its [documentation](https://docs.notholy.com) and [terms](https://notholy.com/en/terms).
 
@@ -22,7 +23,6 @@ providers:
       apiKeyEnvar: NOTHOLY_API_KEY
       headers:
         OpenAI-Organization: ''
-      omitDefaults: true
       temperature: 0
       max_tokens: 4096
       showThinking: false
@@ -34,19 +34,19 @@ providers:
 
 ## Configuration
 
-- `omitDefaults: true` drops promptfoo's default output limit and temperature. Values you set explicitly, and `OPENAI_MAX_TOKENS` / `OPENAI_TEMPERATURE`, still apply.
 - `max_tokens` caps output, reasoning tokens included. Raise it if a model spends the budget on reasoning before it answers.
 - The models return their reasoning in `reasoning_content`. `showThinking: false` keeps it out of the answer that assertions grade.
 - `reasoning_effort` under `passthrough` is sent as written. NotHoly runs the closest effort level the model supports.
 
-`GET https://api.notholy.com/v1/models` lists the current model IDs, context lengths and supported reasoning levels, and works without a key. See [pricing](https://notholy.com/en/pricing) for current rates and the [API reference](https://docs.notholy.com/en/api/chat-completions) for supported parameters.
+`GET https://api.notholy.com/v1/models` lists model IDs and supported reasoning levels.
 
 ## Red team attack generation
 
-`redteam.provider` sets the model that writes adversarial inputs and grades the results (see [Changing the model](/docs/red-team/configuration/#changing-the-model)). To use a NotHoly model there:
+To use NotHoly as the [red team provider](/docs/red-team/configuration/#changing-the-model) for an authorized assessment, configure `redteam.provider` separately from the target.
 
 ```yaml
 redteam:
+  strategies: [basic]
   provider:
     id: openai:chat:notholy-vector
     config:
@@ -58,7 +58,7 @@ redteam:
       showThinking: false
 ```
 
-Set `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true` if every attack should be generated locally by this provider instead of promptfoo's hosted generation service.
+Set `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true` to disable Promptfoo's remote generation service. NotHoly still receives data as a hosted provider. Choose plugins that support local generation and use `strategies: [basic]` to avoid the default `jailbreak:composite` strategy, which requires remote generation. [Check generated counts and skipped cases](/docs/red-team/configuration/#how-attacks-are-generated).
 
 ## Example
 
