@@ -67,6 +67,10 @@ it('rechecks a missing installation and enables scanning for the selected model'
   expect(screen.queryByText('Network error')).not.toBeInTheDocument();
   expect(await screen.findByText('Not Installed')).toBeInTheDocument();
   expect(button('ModelAudit Not Installed')).toBeDisabled();
+  expect(screen.getByRole('link', { name: 'Python requirements on PyPI' })).toHaveAttribute(
+    'href',
+    'https://pypi.org/project/modelaudit/',
+  );
   expect(screen.getByRole('link', { name: 'installation guide' })).toHaveAttribute(
     'href',
     'https://www.promptfoo.dev/docs/model-audit/#installation',
