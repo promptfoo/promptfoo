@@ -18,6 +18,7 @@ import {
   resolveConfigs,
 } from '../../../src/util/config/load';
 import { filterProviders } from '../../../src/util/eval/filterProviders';
+import { filterTests } from '../../../src/util/eval/filterTests';
 import {
   sanitizeConfigForOutput,
   sanitizeTracingConfigForPersistence,
@@ -1161,6 +1162,32 @@ tests:
       }
     },
   );
+});
+
+it('matches a saved scenario choice against its own config and the authored list', async () => {
+  file('body.txt', 'Hi {{name}}');
+  file('vars.yaml', { name: 'Ada', greeting: ['file://body.txt', 'Welcome {{name}}'] });
+  const first = 'file://' + file('first.txt', 'first');
+  const second = 'file://' + file('second.txt', 'second');
+  const { config } = await resolveFiles({
+    ...basic,
+    prompts: ['{{document}} {{greeting}}'],
+    scenarios: [
+      {
+        config: [{ vars: { document: first } }, { vars: { document: second } }],
+        tests: [{ vars: 'vars.yaml' }],
+      },
+    ],
+  });
+  const vars = { document: second, name: 'Ada', greeting: 'Welcome {{name}}' };
+  const testCase = { vars, metadata: { conversationId: '__scenario_1__' } };
+  const filterFailing = file('failed.json', {
+    results: { version: 2, results: [{ success: false, vars, testCase }] },
+  });
+  const filtered = await resolve({ filterFailing }, JSON.parse(JSON.stringify(config)));
+  filtered.testSuite.tests = await filterTests(filtered.testSuite, { failing: filterFailing });
+  const rows = await run(filtered);
+  expect(rows.map((row) => row.response?.output)).toEqual(['second Welcome Ada']);
 });
 
 it('uses the configured matrix when replaying an expanded scenario row', async () => {

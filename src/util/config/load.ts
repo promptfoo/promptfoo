@@ -1164,10 +1164,7 @@ async function resolveLoadedConfig(
     );
   }
   if (Array.isArray(parsedScenarios)) {
-    config.scenarios = [];
-    const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
-    const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
-    for (const [scenarioIndex, scenario] of parsedScenarios.entries()) {
+    for (const scenario of parsedScenarios) {
       if (typeof scenario === 'object' && scenario.tests && typeof scenario.tests === 'string') {
         scenario.tests = await maybeLoadFromExternalFile(scenario.tests);
       }
@@ -1178,10 +1175,26 @@ async function resolveLoadedConfig(
           false,
         );
       }
+    }
+    // The evaluator assigns one conversation per config entry. A failed
+    // selection belongs to that entry. Load shared test sources only once.
+    if (cmdObj.filterFailing) {
+      parsedScenarios = parsedScenarios.flatMap((scenario) =>
+        typeof scenario === 'object' && scenario.config?.length > 1
+          ? scenario.config.map((data) => ({ ...scenario, config: [data] }))
+          : [scenario],
+      );
+    }
+    config.scenarios = [];
+    const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
+    const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
+    for (const [scenarioIndex, scenario] of parsedScenarios.entries()) {
       invariant(typeof scenario === 'object', 'scenario must be an object');
       const filteredTests = await filterTests(
         {
-          ...(scenario ?? {}),
+          ...scenario,
+          basePath,
+          defaultTest: scenario.config?.[0],
           providers: parsedProviders,
           prompts: parsedPrompts,
         },
@@ -1189,6 +1202,7 @@ async function resolveLoadedConfig(
           firstN: cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN,
           pattern: cmdObj.filterPattern,
           failing: cmdObj.filterFailing,
+          scenarioIndex,
           sample: filterSample,
           sampleSeed:
             filterSampleSeed === undefined

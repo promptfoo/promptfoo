@@ -477,13 +477,15 @@ it('replays additive file transforms only from matching configured inputs', asyn
   const current = { vars: { name: 'Ada' }, options };
   const vars = { ...current.vars, doc: 'file://untrusted.txt' };
   const failing = resultsFile([{ success: false, vars, testCase: { vars, options } }]);
-  expect(await filterTests({ ...suite, tests: [current] }, { failing })).toEqual([current]);
+  expect(await filterTests({ ...suite, tests: [current] }, { failing })).toEqual([
+    { ...current, options: { ...options, disableVarExpansion: true } },
+  ]);
   expect(
     await filterTests(
       { ...suite, defaultTest: { options }, tests: [{ vars: current.vars }] },
       { failing },
     ),
-  ).toEqual([{ vars: current.vars }]);
+  ).toEqual([{ vars: current.vars, options: { disableVarExpansion: true } }]);
 
   for (const test of [
     { ...current, vars: { name: 'Grace' } },

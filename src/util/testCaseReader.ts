@@ -585,12 +585,14 @@ function markLoadedVars(test: TestCase, keys: string[], hasTextFileInputs = fals
 }
 
 // Consume saved markers only when reading local configuration, before hooks.
-function restoreTemplateChoices(test: TestCase) {
+function restoreTemplateChoices(test: TestCase, consume: boolean) {
   const { varsFileTemplates, ...rest } = test.metadata?.__promptfoo ?? {};
   if (!test.vars || !Array.isArray(varsFileTemplates)) {
     return;
   }
-  test.metadata = { ...test.metadata, __promptfoo: rest };
+  if (consume) {
+    test.metadata = { ...test.metadata, __promptfoo: rest };
+  }
   const saved = new Set(varsFileTemplates);
   for (const name of getLiteralVarNames(test, 'vars', 'varsFileKeys') ?? []) {
     const list = test.vars[name];
@@ -760,9 +762,9 @@ async function readTestWithEnv(
     loadProviders ? undefined : basePath,
   );
 
-  if (loadProviders) {
-    restoreTemplateChoices(testCase);
-  }
+  // Scenarios are filtered before provider loading. Keep the markers on
+  // replayable configs until the final read, but validate the list now.
+  restoreTemplateChoices(testCase, loadProviders);
 
   const providerId =
     typeof testCase.provider === 'string' ? testCase.provider : testCase.provider?.id;

@@ -139,14 +139,12 @@ export function containsFileReference(input: unknown, seen = new WeakSet<object>
 
 /** Validate a saved variable choice against the current test. Expand each configured glob at most once. */
 export function configuredVariableChoices(basePath = cliState.basePath) {
-  const disabled = getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION');
+  if (getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION')) {
+    return;
+  }
   const matches = new Map<string, Set<string>>();
   return (test: TestCase, name: string, choice: VarValue): VarValue | undefined => {
-    if (
-      disabled ||
-      test.metadata?.__promptfoo?.remote ||
-      getLiteralVarNames(test)?.includes(name)
-    ) {
+    if (test.metadata?.__promptfoo?.remote || getLiteralVarNames(test)?.includes(name)) {
       return;
     }
     const value = test.vars?.[name];

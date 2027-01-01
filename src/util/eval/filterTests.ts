@@ -59,6 +59,8 @@ export interface FilterOptions {
   sample?: number | string;
   /** Seed used to make random sampling repeatable */
   sampleSeed?: number;
+  /** Index of the configuration being matched during scenario loading. */
+  scenarioIndex?: number;
 }
 
 type Tests = NonNullable<TestSuite['tests']>;
@@ -123,12 +125,32 @@ async function filterFailingTests(
   testSuite: TestSuite,
   pathOrId: string,
   extractedTestFilter?: TestFilterFn,
+  scenarioIndex?: number,
 ): Promise<Tests> {
-  // Filter for all non-successful results (both assertion failures and errors)
+  // Scenario failures are filtered during config loading. Extracting the
+  // same result as a top-level runtime row loses its configured sources.
+  const scenarioIds = new Set(
+    testSuite.scenarios
+      ?.flatMap((scenario) => scenario.config)
+      .map((_, index) => `__scenario_${index}__`),
+  );
   return filterTestsByResults(
     testSuite,
     pathOrId,
-    (result) => !result.success,
+    (result) => {
+      if (result.success) {
+        return false;
+      }
+      const id = result.testCase?.metadata?.conversationId;
+      if (scenarioIndex === undefined) {
+        return !scenarioIds.has(id);
+      }
+      return (
+        typeof id !== 'string' ||
+        !/^__scenario_\d+__$/.test(id) ||
+        id === `__scenario_${scenarioIndex}__`
+      );
+    },
     extractedTestFilter,
   );
 }
@@ -293,8 +315,17 @@ export async function filterTests(testSuite: TestSuite, options: FilterOptions):
     }
   } else if (options.failing) {
     // --filter-failing includes both failures and errors
-    tests = await filterFailingTests(resultFilterTestSuite, options.failing, metadataFilter);
-    if (tests.length === 0) {
+    tests = await filterFailingTests(
+      resultFilterTestSuite,
+      options.failing,
+      metadataFilter,
+      options.scenarioIndex,
+    );
+    if (
+      tests.length === 0 &&
+      options.scenarioIndex === undefined &&
+      !testSuite.scenarios?.some((scenario) => scenario.tests?.length)
+    ) {
       logNoTestsWarning('filter-failing', options.failing, 'no failures/errors');
     }
   } else if (options.failingOnly) {
