@@ -4,6 +4,7 @@ import { getEnvString, getProcessEnv } from '../../src/envars';
 import { getEnvOverridesProvider, setEnvOverridesProvider } from '../../src/envOverrides';
 import {
   analyzeTemplateReference,
+  extractVariablesFromTemplate,
   extractVariablesFromTemplates,
   getNunjucksEngine,
   templateReferencesVariable,
@@ -192,4 +193,25 @@ it.each([
   const template = `{% for ${item} in ${iterable} %}{{ ${item} }}{% endfor %}`;
 
   expect(extractVariablesFromTemplates([template])).toEqual([iterable]);
+});
+
+it.each([
+  ['dotted', '{% for item in data.items %}{{ item }}{% endfor %}', 'data.items'],
+  ['property access', '{% for item in data.items %}{{ item.name }}{% endfor %}', 'data.items'],
+  ['bracketed', '{% for item in data["items"] %}{{ item }}{% endfor %}', 'data["items"]'],
+  ['filtered', '{% for item in data.items | reverse %}{{ item }}{% endfor %}', 'data.items'],
+  ['whitespace control', '{%- for item in data.items -%}{{ item }}{%- endfor -%}', 'data.items'],
+  ['key/value', '{% for key, value in data.items %}{{ key }}{{ value }}{% endfor %}', 'data.items'],
+])(
+  'extracts the iterable from a %s loop without adding the loop binding',
+  (_, template, iterable) => {
+    expect(extractVariablesFromTemplate(template)).toEqual([iterable]);
+  },
+);
+
+it('does not treat a nested loop iterable from an outer binding as a template variable', () => {
+  const template =
+    '{% for row in data.rows %}{% for cell in row.cells %}{{ cell }}{% endfor %}{% endfor %}';
+
+  expect(extractVariablesFromTemplate(template)).toEqual(['data.rows']);
 });

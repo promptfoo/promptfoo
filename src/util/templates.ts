@@ -521,8 +521,7 @@ export function getNunjucksEngine(
  */
 export function extractVariablesFromTemplate(template: string): string[] {
   const variableSet = new Set<string>();
-  const regex =
-    /\{\{[\s]*([^{}\s|]+)[\s]*(?:\|[^}]+)?\}\}|\{%[\s]*(?:if|for)[\s]+([^{}\s]+)[\s]*.*?%\}/g;
+  const regex = /\{\{[\s]*([^{}\s|]+)[\s]*(?:\|[^}]+)?\}\}|\{%[\s]*if[\s]+([^{}\s]+)[\s]*.*?%\}/g;
   const commentRegex = /\{#[\s\S]*?#\}/g;
 
   // Whitespace controls affect rendered spacing, not variable identity.
@@ -532,16 +531,46 @@ export function extractVariablesFromTemplate(template: string): string[] {
   while ((match = regex.exec(template)) !== null) {
     const variable = match[1] || match[2];
     if (variable) {
-      // Split by dot and add only the full path
       variableSet.add(variable);
     }
   }
 
-  // Handle for loops separately
-  const forLoopRegex = /\{%[\s]*for[\s]+(\p{ID_Continue}+)[\s]+in[\s]+(\p{ID_Continue}+)[\s]*%\}/gu;
+  // For loops bind their loop variable, so only the iterable is a template variable.
+  const loopBindings = new Set<string>();
+  const loopIterables: string[] = [];
+  const bindingStack: Set<string>[] = [];
+  const forLoopRegex = /\{%[\s]*(?:(for)[\s]+([\s\S]+?)[\s]+in[\s]+([\s\S]+?)|(endfor))[\s]*%\}/gu;
   while ((match = forLoopRegex.exec(template)) !== null) {
-    variableSet.delete(match[1]); // Remove loop variable
-    variableSet.add(match[2]); // Add the iterated variable
+    if (match[4]) {
+      bindingStack.pop();
+      continue;
+    }
+    const bindings = new Set<string>();
+    for (const binding of match[2].match(/[\p{ID_Start}_][\p{ID_Continue}]*/gu) ?? []) {
+      loopBindings.add(binding);
+      bindings.add(binding);
+    }
+    const iterable =
+      /^\s*([\p{ID_Start}_][\p{ID_Continue}]*(?:(?:\.[\p{ID_Start}_][\p{ID_Continue}]*)|(?:\[[^\]]*\]))*)/u.exec(
+        match[3],
+      )?.[1];
+    if (iterable) {
+      const root = /^[^.[]+/.exec(iterable)?.[0] ?? iterable;
+      if (!bindingStack.some((scope) => scope.has(root))) {
+        loopIterables.push(iterable);
+      }
+    }
+    bindingStack.push(bindings);
+  }
+
+  for (const variable of Array.from(variableSet)) {
+    const root = /^[^.[]+/.exec(variable)?.[0] ?? variable;
+    if (loopBindings.has(root)) {
+      variableSet.delete(variable);
+    }
+  }
+  for (const iterable of loopIterables) {
+    variableSet.add(iterable);
   }
 
   return Array.from(variableSet);

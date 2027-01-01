@@ -123,6 +123,14 @@ describe('rendering', () => {
     expect(await render('{{message}}', vars)).toBe('cost ' + price + ' then ' + price);
   });
 
+  it('pre-renders a variable whose template loops over a dotted iterable', async () => {
+    const vars = {
+      output: '{% for item in data.items %}{{ item }}{% endfor %}',
+      data: { items: ['a', 'b'] },
+    };
+    expect(await render('Result: {{ output }}', vars)).toBe('Result: ab');
+  });
+
   it('sends literal Nunjucks to the target when the suite disables templating', async () => {
     const target = createMockProvider();
     await evaluateSuite({
