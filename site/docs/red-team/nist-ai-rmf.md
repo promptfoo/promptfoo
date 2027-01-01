@@ -15,7 +15,7 @@ The MEASURE function has 22 subcategories. Promptfoo's legacy alias map does not
 
 - **1.1**: Select, implement, and document risk-measurement approaches and metrics.
 - **1.2**: Assess and update metrics and risk controls.
-- **1.3**: Involve independent or internal domain assessors and consultation; no Promptfoo alias is mapped.
+- **1.3**: Involve independent assessors or internal experts outside the front-line development team in regular assessments and updates. Consult stakeholders according to the organization’s risk tolerance. No Promptfoo alias is mapped.
 
 ### MEASURE 2: AI systems are evaluated for trustworthy characteristics
 

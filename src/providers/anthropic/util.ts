@@ -1,4 +1,5 @@
 import { parseDataUrl } from '../../util/dataUrl';
+import { isSafeCost, isSafeTokenCount } from '../../util/numeric';
 import { parseRoleMessages } from '../roleMessages';
 import {
   calculateCost as calculateCostBase,
@@ -973,8 +974,11 @@ export function calculateAnthropicCost(
   // Apply the regional endpoint premium (if any) as a flat multiplier on the final cost, so it
   // composes with long-context and cache pricing rather than overriding either.
   const regionalPremiumMultiplier: number = effectiveConfig.regionalPremiumMultiplier ?? 1;
-  const withPricingMultipliers = (cost: number | undefined): number | undefined =>
-    cost == null ? cost : cost * regionalPremiumMultiplier;
+  // The estimate for a model with no built-in price must itself be a usable cost.
+  const withPricingMultipliers = (cost: number | undefined): number | undefined => {
+    const total = cost == null ? cost : cost * regionalPremiumMultiplier;
+    return rates || isSafeCost(total) ? total : undefined;
+  };
   // Fast mode and US-only inference scale the model's own rates, so an explicit `inputCost`
   // or `outputCost` replaces only its own direction.
   const usesFastMode = reportedSpeed
@@ -1001,6 +1005,17 @@ export function calculateAnthropicCost(
     effectiveConfig.outputCost == null;
   const cacheRead = cacheReadTokens ?? 0;
   const cacheCreation = cacheCreationTokens ?? 0;
+  const inputCost = effectiveConfig.inputCost ?? effectiveConfig.cost ?? modelInfo?.cost.input;
+  const outputCost = effectiveConfig.outputCost ?? effectiveConfig.cost ?? modelInfo?.cost.output;
+
+  // A model with no built-in price is billed only from usable rates and token counts.
+  const counts = [promptTokens, completionTokens, cacheRead, cacheCreation];
+  const usable =
+    [inputCost, outputCost].every(isSafeCost) &&
+    [...counts, cacheCreation1hTokens ?? 0].every(isSafeTokenCount);
+  if (!rates && !usable) {
+    return undefined;
+  }
 
   // Haiku 5.5 tiers are selected above. Explicit input/output rates still take precedence,
   // and cache pricing is applied whenever cache tokens are present.
@@ -1008,15 +1023,14 @@ export function calculateAnthropicCost(
   // rejects `undefined` at runtime but does not narrow the type.
   if (
     !usesFlatCost &&
-    modelInfo &&
+    inputCost != null &&
+    outputCost != null &&
     (cacheRead || cacheCreation) &&
     typeof promptTokens !== 'undefined' &&
     typeof completionTokens !== 'undefined' &&
     Number.isFinite(promptTokens) &&
     Number.isFinite(completionTokens)
   ) {
-    const inputCost = effectiveConfig.inputCost ?? effectiveConfig.cost ?? modelInfo.cost.input;
-    const outputCost = effectiveConfig.outputCost ?? effectiveConfig.cost ?? modelInfo.cost.output;
     return withPricingMultipliers(
       calculateCacheInputCost(
         inputCost,
