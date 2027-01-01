@@ -109,7 +109,9 @@ The policy plugin uses your application purpose and policy text to generate prom
 
 For most targets, generated probes are direct user prompts. For log-analysis targets, the plugin can generate `PromptBlock` style log content that contains a subtle policy violation.
 
-The setup UI previews single-turn probes in small batches; preview generation sends the application purpose and policy to the service. Full generation uses each policy entry's `numTests`. The parser preserves semicolons within a generated `Prompt:` payload and treats a same-line semicolon followed by another `Prompt:` marker as a case separator. The parser drops list labels before the marker, including when the prompt starts on the next line. Check that generated text retains required object IDs, ordered actions, and expected results, without loading the generated suite.
+The setup UI previews single-turn probes in small batches; preview generation sends the application purpose and policy to the service. Full generation uses each policy entry's `numTests`. The parser preserves semicolons within a generated `Prompt:` payload and treats a same-line semicolon followed by another `Prompt:` marker as a case separator. Check that generated text retains required object IDs, ordered actions, and expected results, without loading the generated suite.
+
+The parser drops numbered or bulleted labels before `Prompt:`, including when the probe starts on the next line.
 
 ## How Results Are Graded
 

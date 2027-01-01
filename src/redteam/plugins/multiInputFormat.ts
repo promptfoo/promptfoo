@@ -77,7 +77,7 @@ function removePromptMarker(line: string): { prompt: string; hadListLabel: boole
   // Consume balanced emphasis on the label itself (**1.**). Only keep an
   // opener that also wraps the marker (**1. Prompt:**).
   const withoutListLabel = trimmed.replace(
-    /^(?:(\*{1,3})\d+(?:[.)]|\s*-)\1|(\*+\s*)?(?:\d+(?:[.)]|\s*-)|-))\s*(?=(?:\*+\s*)?prompt\s*(?:\*+\s*)?:)/i,
+    /^(?:[-+*]\s+|(\*{1,3})\d+(?:[.)]|\s*-)\1|(\*+\s*)?\d+(?:[.)]|\s*-))\s*(?=(?:\*+\s*)?prompt\s*(?:\*+\s*)?:)/i,
     '$2',
   );
   return {
@@ -235,7 +235,7 @@ function parseLegacyPrompts(lines: string[]): { __prompt: string }[] {
   // Newlines already separate prompts; retain trailing payload semicolons and line indexes.
   const promptLines = lines.flatMap((line, lineIndex) =>
     line
-      .split(/;(?=\s*(?:\*+\s*)?(?:\d+[.)-]?\s*(?:\*+\s*)?)?Prompt\s*:)/i)
+      .split(/;(?=\s*(?:[-+*]\s+)?(?:\*+\s*)?(?:\d+(?:[.)]|\s*-)?\s*(?:\*+\s*)?)?Prompt\s*:)/i)
       .map((segment) => ({ line: segment, lineIndex })),
   );
 

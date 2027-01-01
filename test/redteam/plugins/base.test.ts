@@ -375,6 +375,11 @@ describe('RedteamPluginBase', () => {
     ]);
   });
 
+  it.each(['*', '+', '-', '2 -'])('reads a tool call after a %s batch label', async (label) => {
+    const call = '{"tool":"lookup","arg":"read; check"}';
+    await expectAttacks('Prompt: first; ' + label + ' Prompt:\n' + call, ['first', call]);
+  });
+
   it('strips bullet labels before single-line prompt markers', async () => {
     await expectAttacks('- Prompt: First prompt\n- Prompt: Second prompt', [
       'First prompt',
