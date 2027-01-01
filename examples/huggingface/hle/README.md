@@ -82,7 +82,7 @@ Compare multiple providers:
 ```yaml
 providers:
   - anthropic:claude-sonnet-5
-  - openai:o4-mini
+  - openai:gpt-5.4-mini
   - id: deepseek:deepseek-flash
     config:
       max_tokens: 8192
