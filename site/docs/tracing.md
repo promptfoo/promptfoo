@@ -622,6 +622,8 @@ Each bar's width represents its duration relative to the total trace time. Hover
 - Custom attributes you've added
 - Error messages (if any)
 
+For [XML assertions](/docs/configuration/expected-outputs/deterministic/#is-xml), one grader span covers all required paths. A passing score can reflect matches in different repeated elements.
+
 ### Span Details Panel
 
 Click the expand icon on any span to reveal a detailed attributes panel showing:
