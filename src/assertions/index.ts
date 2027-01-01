@@ -632,7 +632,7 @@ async function runAssertionInternal({
 
   const assertionParams: AssertionParams = {
     assertion,
-    baseType: getAssertionBaseType(assertion),
+    baseType,
     providerCallContext,
     assertionValueContext: context,
     cost,
@@ -640,7 +640,9 @@ async function runAssertionInternal({
     latencyMs,
     logProbs,
     output,
-    outputString: coerceString(output),
+    // Refusal assertions inspect structured values directly, including cyclic transform results.
+    outputString:
+      baseType === 'is-refusal' && typeof output === 'object' ? '' : coerceString(output),
     prompt,
     provider,
     providerResponse,
