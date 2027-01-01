@@ -51,7 +51,7 @@ app.post('/inference', async (req, res) => {
 
     // Make inference request with full conversation history
     const completion = await openai.chat.completions.create({
-      model: 'gpt-4o-2024-08-06',
+      model: 'gpt-6.1-terra',
       messages: history,
     });
 
