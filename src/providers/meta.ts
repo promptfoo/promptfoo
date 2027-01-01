@@ -29,7 +29,7 @@ const META_MESSAGES_API_BASE_URL = 'https://api.meta.ai';
 // quickstart use. Use `apiKeyEnvar` (or `apiKey`) in the provider config to
 // source the key from somewhere else.
 const META_API_KEY_ENVAR = 'MODEL_API_KEY';
-const DEFAULT_META_MODEL = 'muse-spark-1.1';
+const DEFAULT_META_MODEL = 'muse-spark-1.3';
 const DEFAULT_META_MAX_OUTPUT_TOKENS = 131_072;
 const UNSUPPORTED_META_SUBTYPES = new Set([
   'assistant',
@@ -81,6 +81,7 @@ type MetaMessagesProviderOptions = Omit<ProviderOptions, 'config'> & {
 // Published Meta Model API pricing, converted from USD per million tokens.
 // https://dev.meta.ai/docs/pricing-rate-limits
 const sparkRates = tokenRates(1.25, 0.15, 4.25);
+const contributorRates = tokenRates(0.1, 0.002, 0.2);
 const emberLongContextRates = tokenRates(0.3, 0.012, 1.5);
 export const META_MODEL_PRICES: Record<string, ReturnType<typeof tokenRates>> = {
   'muse-wonder-1.0': tokenRates(4, 0.2, 20),
@@ -89,8 +90,9 @@ export const META_MODEL_PRICES: Record<string, ReturnType<typeof tokenRates>> = 
   'muse-spark-1.3': sparkRates,
   'muse-spark-1.2': sparkRates,
   'muse-spark-1.1': sparkRates,
-  // Historical pricing. Meta retired this API ID in December 2026.
-  'muse-spark-1.3-contributor': tokenRates(0.1, 0.002, 0.2),
+  // Historical pricing. Meta retired both API IDs in December 2026.
+  'muse-spark-1.3-contributor': contributorRates,
+  'muse-spark-1.2-contributor': contributorRates,
 };
 
 // Resolve the key from Meta-specific sources only — unlike the OpenAI base

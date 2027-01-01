@@ -27,9 +27,11 @@ providers:
 
 ## Available Models
 
-Use `meta:muse-wonder-1.0`, `meta:muse-spark-1.3`, or `meta:muse-ember-1.1`. If you omit the model ID, Promptfoo uses `muse-spark-1.1`.
+Use `meta:muse-wonder-1.0`, `meta:muse-spark-1.3`, `meta:muse-ember-1.1`, or `meta:muse-ember-1.0`. If you omit the model ID, `meta:`, `meta:chat`, `meta:responses`, and `meta:messages` use `muse-spark-1.3`. To keep using Spark 1.1, specify its ID, for example `meta:muse-spark-1.1`.
 
-Meta retired Spark's `-contributor` IDs on December 16, 2026. Remove the suffix to use standard pricing.
+For audio input, use `meta:muse-spark-1.2` instead of the default. Meta notes that Spark 1.3 has limited audio support. Use a JSON message array with the content parts for your endpoint, such as `input_audio` or `input_video`, as shown in [Meta's media guide](https://dev.meta.ai/docs/media-understanding).
+
+Meta [retired Spark's `-contributor` IDs](https://dev.meta.ai/help/policies-and-privacy/contributor-tier) on December 16, 2026. Remove the suffix to use standard pricing. Promptfoo retains the old rates for historical cost estimates.
 
 [Muse Glimmer 1.5](https://dev.meta.ai/docs/muse-glimmer) is open-weight and isn't hosted by the Meta Model API. Use [`openrouter:meta/muse-glimmer-1.5`](./openrouter.md) or point [`openai:chat:<model>`](./openai.md) at your own compatible server. The `meta:` provider does not implement Meta's image, video, or voice generation endpoints.
 
@@ -61,6 +63,14 @@ On Chat Completions and Responses, promptfoo rejects `logprobs`, `n > 1`, `stop`
 ### Cost Tracking
 
 Promptfoo applies [Meta's token prices](https://dev.meta.ai/docs/pricing-rate-limits) per request, including each call in a tool loop. Above 200,000 input tokens (including cache reads), Ember 1.0 bills the entire request at higher rates. [Ember 1.1](https://dev.meta.ai/docs/muse-ember) uses flat rates.
+
+| Model                                                | Input / 1M | Cached input / 1M | Output / 1M |
+| ---------------------------------------------------- | ---------- | ----------------- | ----------- |
+| `muse-wonder-1.0`                                    | $4.00      | $0.20             | $20.00      |
+| `muse-spark-1.3`, `muse-spark-1.2`, `muse-spark-1.1` | $1.25      | $0.15             | $4.25       |
+| `muse-ember-1.1`                                     | $0.07      | $0.002            | $0.35       |
+| `muse-ember-1.0`, up to 200K input                   | $0.10      | $0.004            | $0.50       |
+| `muse-ember-1.0`, over 200K input                    | $0.30      | $0.012            | $1.50       |
 
 Override prices with `cost`, `inputCost`, `outputCost`, or `cacheReadCost` in USD per token. Estimates exclude web search charges.
 
@@ -96,7 +106,7 @@ Muse Spark's reasoning arrives on this surface as encrypted `redacted_thinking` 
 
 ## Using with coding-agent providers
 
-Meta positions Muse Spark as a backend for coding agents, and promptfoo's agentic providers can evaluate those setups end to end. In both recipes, set `apiKey` explicitly: the agent subprocesses inherit your shell environment, and an explicit key guarantees your Meta key is used instead of an ambient `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` that belongs to another service.
+When you use Muse models with a coding agent, set `apiKey` explicitly. Agent subprocesses can inherit credentials for other services from your shell.
 
 ### Codex CLI
 
