@@ -242,6 +242,8 @@ export default class GoatProvider implements ApiProvider {
       output: string;
       outputAudio?: MediaData;
       outputImage?: MediaData;
+      graderError?: string;
+      gradingInputHash?: string;
       inputVars?: Record<string, string>;
     }> = [];
 
@@ -835,7 +837,8 @@ export default class GoatProvider implements ApiProvider {
             gradingContext,
           );
           graderPassed = getGraderVerdict(grade);
-          if (graderPassed === undefined) {
+          // The final assertion can still resolve an incomplete verifier result with late evidence.
+          if (graderPassed === undefined && grade.metadata?.verifierStatus !== 'incomplete') {
             ungradedRoundError = grade.reason;
           }
           storedGraderResult = accumulateGraderResult(
@@ -850,6 +853,12 @@ export default class GoatProvider implements ApiProvider {
               assertion: assertToUse,
             },
           );
+          if (graderPassed === undefined) {
+            Object.assign(redteamHistory.at(-1)!, {
+              graderError: grade.reason || 'Grading failed',
+              gradingInputHash: storedGraderResult.metadata?.redteamGradingInputHash,
+            });
+          }
           flaggedTurn ??= captureFlaggedTurn(storedGraderResult, gradedTurn);
           awaitingGrade = false;
         }
