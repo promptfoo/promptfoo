@@ -1,9 +1,7 @@
-import logger from '../../logger';
 import invariant from '../../util/invariant';
 import { resolveProviderApiKey } from '../credentials';
-import { callOpenAiImageApi, formatOutput, OpenAiImageProvider } from '../openai/image';
+import { formatOutput, OpenAiImageProvider } from '../openai/image';
 import { appendOpenAiApiPath } from '../openai/util';
-import { getRequestTimeoutMs } from '../shared';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -120,7 +118,7 @@ export class NscaleImageProvider extends OpenAiImageProvider {
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
-    _callApiOptions?: CallApiOptionsParams,
+    callApiOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const apiKey = this.getApiKey();
     if (!apiKey) {
@@ -158,30 +156,18 @@ export class NscaleImageProvider extends OpenAiImageProvider {
       ...config.headers,
     } as Record<string, string>;
 
-    let data: any, status: number, statusText: string;
-    let cached = false;
-    try {
-      ({ data, cached, status, statusText } = await callOpenAiImageApi(
-        appendOpenAiApiPath(this.getApiUrl(), endpoint),
-        body,
-        headers,
-        getRequestTimeoutMs(),
-      ));
-      if (status < 200 || status >= 300) {
-        return {
-          error: `API error: ${status} ${statusText}\n${typeof data === 'string' ? data : JSON.stringify(data)}`,
-        };
-      }
-    } catch (err) {
-      logger.error(`API call error: ${String(err)}`);
-      await data?.deleteFromCache?.();
-      return {
-        error: `API call error: ${String(err)}`,
-      };
+    const response = await this.requestImage(
+      appendOpenAiApiPath(this.getApiUrl(), endpoint),
+      body,
+      headers,
+      callApiOptions?.abortSignal,
+    );
+    if ('error' in response) {
+      return response;
     }
 
-    if (data.error) {
-      await data?.deleteFromCache?.();
+    const { data, cached } = response;
+    if (data?.error) {
       return {
         error: typeof data.error === 'string' ? data.error : JSON.stringify(data.error),
       };
@@ -202,7 +188,6 @@ export class NscaleImageProvider extends OpenAiImageProvider {
         ...(responseFormat === 'b64_json' ? { isBase64: true, format: 'json' } : {}),
       };
     } catch (err) {
-      await data?.deleteFromCache?.();
       return {
         error: `API error: ${String(err)}: ${JSON.stringify(data)}`,
       };
