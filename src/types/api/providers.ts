@@ -84,24 +84,12 @@ export const TestProviderRequestSchema = z.object({
 });
 
 const ProviderTransformResultSchema = z.union([
-  z.object({
-    success: z.literal(true),
-    result: z.unknown(),
-  }),
-  z.object({
-    success: z.literal(false),
-    error: z.string(),
-    result: z.unknown().optional(),
-  }),
+  z.object({ success: z.literal(true), result: z.unknown() }),
+  z.object({ success: z.literal(false), error: z.string(), result: z.unknown().optional() }),
 ]);
 
 export const ConfigStatusResponseSchema = z.union([
-  z.object({
-    success: z.literal(true),
-    data: z.object({
-      hasCustomConfig: z.boolean(),
-    }),
-  }),
+  z.object({ success: z.literal(true), data: z.object({ hasCustomConfig: z.boolean() }) }),
   ErrorResponseSchema,
 ]);
 
@@ -163,11 +151,7 @@ export const DiscoverResponseSchema = z.object({
         name: z.string(),
         description: z.string(),
         arguments: z.array(
-          z.object({
-            name: z.string(),
-            description: z.string(),
-            type: z.string(),
-          }),
+          z.object({ name: z.string(), description: z.string(), type: z.string() }),
         ),
       })
       .nullable(),
@@ -185,10 +169,7 @@ export type HttpGeneratorRequest = z.infer<typeof HttpGeneratorRequestSchema>;
 export const TestSessionRequestSchema = z.object({
   provider: ProviderOptionsWithIdSchema,
   sessionConfig: z
-    .object({
-      sessionSource: z.string().optional(),
-      sessionParser: z.string().optional(),
-    })
+    .object({ sessionSource: z.string().optional(), sessionParser: z.string().optional() })
     .optional(),
   mainInputVariable: z.string().optional(),
 });
@@ -196,11 +177,7 @@ export const TestSessionRequestSchema = z.object({
 export const TestRequestTransformResponseSchema = ProviderTransformResultSchema;
 export const TestResponseTransformResponseSchema = ProviderTransformResultSchema;
 export const TestSessionResponseSchema = z
-  .object({
-    success: z.boolean(),
-    message: z.string().optional(),
-    error: z.string().optional(),
-  })
+  .object({ success: z.boolean(), message: z.string().optional(), error: z.string().optional() })
   .passthrough();
 
 export type TestSessionRequest = z.infer<typeof TestSessionRequestSchema>;

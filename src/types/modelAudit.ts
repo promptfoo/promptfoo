@@ -27,11 +27,7 @@ export interface ModelAuditAsset {
 export interface ModelAuditFileMetadata {
   // File hash information - making these optional
   file_size?: number;
-  file_hashes?: {
-    md5?: string;
-    sha256?: string;
-    sha512?: string;
-  };
+  file_hashes?: { md5?: string; sha256?: string; sha512?: string };
 
   // Analysis metadata - all optional
   max_stack_depth?: number;

@@ -17,10 +17,7 @@ export interface PromptConfig {
 export interface PromptFunctionContext {
   vars: Record<string, VarValue>;
   config: Record<string, any>;
-  provider: {
-    id: string;
-    label?: string;
-  };
+  provider: { id: string; label?: string };
 }
 
 /**

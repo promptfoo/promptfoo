@@ -5,11 +5,7 @@ import path from 'node:path';
 
 import { load } from 'js-yaml';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import {
-  readGlobalConfig,
-  writeGlobalConfig,
-  writeGlobalConfigPartial,
-} from '../src/globalConfig/globalConfig';
+import * as settings from '../src/globalConfig/globalConfig';
 import { setConfigDirectoryPath } from '../src/util/config/manage';
 
 let dir: string;
@@ -28,27 +24,24 @@ afterEach(() => {
 it('initializes settings in a missing directory and returns the same ID on reload', () => {
   setConfigDirectoryPath(path.join(dir, 'nested', 'config'));
   file = path.join(dir, 'nested', 'config', 'promptfoo.yaml');
-  const { id } = readGlobalConfig();
+  const { id } = settings.readGlobalConfig();
   expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
   expect(stored()).toEqual({ id });
-  expect(readGlobalConfig().id).toBe(id);
+  expect(settings.readGlobalConfig().id).toBe(id);
 });
 
-it.each(['', 'custom: 123\naccount:\n  email: local@example.com'])(
-  'migrates a file without an ID, retaining its fields (%j)',
-  (text) => {
-    writeFileSync(file, text);
-    const { id } = readGlobalConfig();
-    expect(id).toBeTruthy();
-    expect(stored()).toEqual(
-      text ? { id, custom: 123, account: { email: 'local@example.com' } } : { id },
-    );
-  },
-);
+const textCases = ['', 'custom: 123\naccount:\n  email: local@example.com'];
+it.each(textCases)('migrates a file without an ID, retaining its fields (%j)', (text) => {
+  writeFileSync(file, text);
+  const { id } = settings.readGlobalConfig();
+  expect(id).toBeTruthy();
+  const account = { email: 'local@example.com' };
+  expect(stored()).toEqual(text ? { id, custom: 123, account } : { id });
+});
 
 it('fails to read broken YAML and leaves its contents available for recovery', () => {
   writeFileSync(file, 'account: [incomplete');
-  expect(() => readGlobalConfig()).toThrow();
+  expect(() => settings.readGlobalConfig()).toThrow();
   expect(readFileSync(file, 'utf8')).toBe('account: [incomplete');
 });
 
@@ -59,13 +52,10 @@ it('replaces one section, removes explicitly unset keys and preserves false and 
     cloud: { apiKey: 'secret' },
     hasHarmfulRedteamConsent: true,
   };
-  writeGlobalConfig(original);
+  settings.writeGlobalConfig(original);
   expect(stored()).toEqual(original);
-  writeGlobalConfigPartial({
-    account: { email: 'b' },
-    cloud: undefined,
-    hasHarmfulRedteamConsent: false,
-  });
+  const account = { email: 'b' };
+  settings.writeGlobalConfigPartial({ account, cloud: undefined, hasHarmfulRedteamConsent: false });
   expect(stored()).toEqual({ id: 'old', account: { email: 'b' }, hasHarmfulRedteamConsent: false });
 });
 
@@ -78,7 +68,7 @@ it('can read a credential on a read-only mount', () => {
   });
   syncBuiltinESMExports();
   try {
-    expect(readGlobalConfig()).toEqual(config);
+    expect(settings.readGlobalConfig()).toEqual(config);
     if (process.platform === 'win32') {
       expect(chmod).not.toHaveBeenCalled();
     } else {

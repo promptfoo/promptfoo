@@ -69,10 +69,7 @@ export function getEnvString(key: EnvVarKey, defaultValue?: string): string | un
   }
 
   const value = getEnvOverrides('file')?.[key] ?? process.env[key];
-  if (value === undefined) {
-    return defaultValue;
-  }
-  return value;
+  return value === undefined ? defaultValue : value;
 }
 
 /**
@@ -90,10 +87,9 @@ export function parseEnvBool(input: string | undefined, defaultValue?: boolean):
   if (typeof value === 'boolean') {
     return value;
   }
-  if (typeof value === 'string') {
-    return ['1', 'true', 'yes', 'yup', 'yeppers'].includes(value.toLowerCase());
-  }
-  return Boolean(defaultValue);
+  return typeof value === 'string'
+    ? ['1', 'true', 'yes', 'yup', 'yeppers'].includes(value.toLowerCase())
+    : Boolean(defaultValue);
 }
 
 /** Suite flags can restrict template access to process.env, but cannot lift operator restrictions. */
@@ -121,10 +117,7 @@ export function getEnvInt(key: EnvVarKey, defaultValue?: number): number | undef
     return defaultValue;
   }
   const parsedValue = Number.parseInt(str, 10);
-  if (!Number.isNaN(parsedValue)) {
-    return parsedValue;
-  }
-  return defaultValue;
+  return Number.isNaN(parsedValue) ? defaultValue : parsedValue;
 }
 
 /**
@@ -141,10 +134,7 @@ export function getEnvFloat(key: EnvVarKey, defaultValue?: number): number | und
     return defaultValue;
   }
   const parsedValue = Number.parseFloat(str);
-  if (!Number.isNaN(parsedValue)) {
-    return parsedValue;
-  }
-  return defaultValue;
+  return Number.isNaN(parsedValue) ? defaultValue : parsedValue;
 }
 
 /**

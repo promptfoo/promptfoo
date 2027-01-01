@@ -21,6 +21,7 @@ import {
   setEnvOverridesProvider,
   setExplicitProviderEnv,
 } from '../src/envOverrides';
+import { throwsError } from './util/throwing';
 import { createTempDir, mockProcessEnv, removeTempDir } from './util/utils';
 
 import type { EnvVarKey } from '../src/envars';
@@ -30,23 +31,18 @@ const registered = getEnvOverridesProvider();
 const key = 'CUSTOM_AUTH' as EnvVarKey;
 afterEach(() => {
   setEnvOverridesProvider(registered);
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
+  vi.unstubAllEnvs().restoreAllMocks();
 });
 
 it('uses the suite above file values while child processes inherit the file and host', () => {
-  vi.stubEnv(key, 'host');
-  vi.stubEnv('INHERITED', 'saved');
+  vi.stubEnv(key, 'host').stubEnv('INHERITED', 'saved');
   const file = { CUSTOM_AUTH: 'file', LOCAL: 'file-only', INHERITED: undefined };
   cliState.withEnvFileOverrides(file, () => {
     expect(getEnvString(key)).toBe('file');
     cliState.withEnv({ CUSTOM_AUTH: 'suite', PRIVATE_SETTING: 'suite-only' }, () => {
       expect(getEnvString(key)).toBe('suite');
-      expect(getProcessEnv()).toMatchObject({
-        CUSTOM_AUTH: 'file',
-        LOCAL: 'file-only',
-        INHERITED: 'saved',
-      });
+      const expected = { CUSTOM_AUTH: 'file', LOCAL: 'file-only', INHERITED: 'saved' };
+      expect(getProcessEnv()).toMatchObject(expected);
       expect(getProcessEnv().PRIVATE_SETTING).toBeUndefined();
       expect(process.env.CUSTOM_AUTH).toBe('host');
     });
@@ -83,12 +79,7 @@ it('reads provider credentials in explicit, registered and retained order withou
 
 it('falls back to explicit values and host values when the registered reader throws', () => {
   vi.stubEnv(key, 'host');
-  setEnvOverridesProvider(
-    () => {
-      throw new Error('reader unavailable');
-    },
-    { providerLayer: true },
-  );
+  setEnvOverridesProvider(throwsError('reader unavailable'), { providerLayer: true });
   expect(getEnvString(key)).toBe('host');
   expect(getProcessEnv().CUSTOM_AUTH).toBe('host');
   expect(getProviderEnvString({ CUSTOM_AUTH: 'explicit' }, key)).toBe('explicit');
@@ -125,16 +116,14 @@ it('recognizes the supported affirmative strings and honors explicit negatives o
     expect(getEnvBool(key), value).toBe(true);
   }
   for (const value of ['false', '0', 'maybe']) {
-    cliState.withEnv({ CUSTOM_AUTH: value }, () =>
-      expect(getEnvBool(key, true), value).toBe(false),
-    );
+    const env = { CUSTOM_AUTH: value };
+    cliState.withEnv(env, () => expect(getEnvBool(key, true), value).toBe(false));
   }
 });
 
 it('keeps whole-evaluation and individual timeouts independent', () => {
   expect(getMaxEvalTimeMs()).toBe(0);
-  vi.stubEnv('PROMPTFOO_MAX_EVAL_TIME_MS', '2000');
-  vi.stubEnv('PROMPTFOO_EVAL_TIMEOUT_MS', '100');
+  vi.stubEnv('PROMPTFOO_MAX_EVAL_TIME_MS', '2000').stubEnv('PROMPTFOO_EVAL_TIMEOUT_MS', '100');
   cliState.withEnv({ PROMPTFOO_MAX_EVAL_TIME_MS: '0' }, () => {
     expect(getMaxEvalTimeMs(10)).toBe(0);
     expect(getEvalTimeoutMs()).toBe(100);
@@ -159,9 +148,7 @@ const ciVars = {
   JENKINS_URL: 'https://jenkins.test',
 };
 it.each(Object.entries(ciVars))('detects %s=%s and honors explicit CI opt-outs', (name, value) => {
-  for (const variable of Object.keys(ciVars)) {
-    vi.stubEnv(variable, 'false');
-  }
+  Object.keys(ciVars).forEach((variable) => vi.stubEnv(variable, 'false'));
   vi.stubEnv(name, value);
   expect(isCI()).toBe(true);
   cliState.withEnv({ [name]: '0' }, () => expect(isCI()).toBe(false));
@@ -193,8 +180,7 @@ it.each([undefined, 'DOTENV_PATH', 'DOTENV_CONFIG_PATH', 'cleared'])(
     const file = path.join(dir, '.env');
     fs.writeFileSync(file, probe + '=fixture');
     vi.spyOn(process, 'cwd').mockReturnValue(dir);
-    vi.stubEnv(probe, undefined);
-    vi.stubEnv('DOTENV_PATH', undefined);
+    vi.stubEnv(probe, undefined).stubEnv('DOTENV_PATH', undefined);
     const restore = selection === 'cleared' ? mockProcessEnv({}, { clear: true }) : undefined;
     if (selection && selection !== 'cleared') {
       vi.stubEnv(selection, file);
@@ -226,21 +212,12 @@ it('keeps implicit file loading for downstream Vitest consumers', () => {
       'globalThis.__vitest_worker__={}; await import(' +
       JSON.stringify(url) +
       '); process.stdout.write(process.env.PROMPTFOO_DOTENV_PROBE ?? "missing");';
-    const output = execFileSync(
-      process.execPath,
-      ['--import', tsx, '--input-type=module', '--eval', script],
-      {
-        cwd: dir,
-        encoding: 'utf8',
-        env: {
-          VITEST: 'true',
-          SystemRoot: process.env.SystemRoot,
-          TEMP: dir,
-          TMP: dir,
-          TMPDIR: dir,
-        },
-      },
-    );
+    const args = ['--import', tsx, '--input-type=module', '--eval', script];
+    const output = execFileSync(process.execPath, args, {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { VITEST: 'true', SystemRoot: process.env.SystemRoot, TEMP: dir, TMP: dir, TMPDIR: dir },
+    });
     expect(output).toBe('fixture');
   } finally {
     removeTempDir(dir);

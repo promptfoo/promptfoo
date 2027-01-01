@@ -14,10 +14,7 @@ const positiveInteger = z.union([
   EnvironmentTemplateInputSchema,
 ]);
 const scriptConfig = z
-  .object({
-    basePath: z.string().optional(),
-    linkedTargetId: LinkedTargetIdInputSchema.optional(),
-  })
+  .object({ basePath: z.string().optional(), linkedTargetId: LinkedTargetIdInputSchema.optional() })
   .catchall(z.json());
 
 // Zod strips __proto__ from objects, even inside z.json(). Escape it (and the

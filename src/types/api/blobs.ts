@@ -97,16 +97,7 @@ export type MediaLibraryEvalsResponse = z.infer<typeof MediaLibraryEvalsResponse
 
 /** Grouped schemas for server-side validation. */
 export const BlobsSchemas = {
-  Get: {
-    Params: GetBlobParamsSchema,
-    BinaryResponse: BlobBinaryResponseSchema,
-  },
-  Library: {
-    Query: MediaLibraryQuerySchema,
-    Response: MediaLibraryResponseSchema,
-  },
-  LibraryEvals: {
-    Query: MediaLibraryEvalsQuerySchema,
-    Response: MediaLibraryEvalsResponseSchema,
-  },
+  Get: { Params: GetBlobParamsSchema, BinaryResponse: BlobBinaryResponseSchema },
+  Library: { Query: MediaLibraryQuerySchema, Response: MediaLibraryResponseSchema },
+  LibraryEvals: { Query: MediaLibraryEvalsQuerySchema, Response: MediaLibraryEvalsResponseSchema },
 } as const;

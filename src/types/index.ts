@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ProviderEnvOverridesSchema } from '../contracts/env';
+import { type EnvOverrides, ProviderEnvOverridesSchema } from '../contracts/env';
 import {
   BaseTokenUsageSchema,
   type NormalizedTokenUsage,
@@ -32,7 +32,6 @@ export {
   isCliEventSource,
 } from './eventSource';
 
-import type { EnvOverrides } from '../contracts/env';
 import type { Prompt, PromptFunction } from '../contracts/prompts';
 import type {
   PluginConfig,
@@ -176,12 +175,7 @@ export const GradingConfigSchema = z.object({
     .union([
       z.string(),
       z.array(z.string()),
-      z.array(
-        z.object({
-          role: z.string(),
-          content: z.string(),
-        }),
-      ),
+      z.array(z.object({ role: z.string(), content: z.string() })),
     ])
     .optional(),
   provider: z
@@ -322,9 +316,7 @@ export const EvaluateOptionsSchema = z.object({
    */
   filterRange: FilterRangeSchema,
 });
-export type EvaluateOptions = z.infer<typeof EvaluateOptionsSchema> & {
-  abortSignal?: AbortSignal;
-};
+export type EvaluateOptions = z.infer<typeof EvaluateOptionsSchema> & { abortSignal?: AbortSignal };
 
 /** Runtime options stored with an evaluation for reproducible resume and retry behavior. */
 export type EvalRuntimeOptions = Partial<EvaluateOptions> & {
@@ -378,11 +370,7 @@ export interface PromptWithMetadata {
   prompt: Prompt;
   recentEvalDate: Date;
   recentEvalId: string;
-  evals: {
-    id: string;
-    datasetId: string;
-    metrics: CompletedPrompt['metrics'];
-  }[];
+  evals: { id: string; datasetId: string; metrics: CompletedPrompt['metrics'] }[];
   count: number;
 }
 
@@ -461,10 +449,7 @@ export interface EvaluateTableRow {
 }
 
 export interface EvaluateTable {
-  head: {
-    prompts: CompletedPrompt[];
-    vars: string[];
-  };
+  head: { prompts: CompletedPrompt[]; vars: string[] };
   body: EvaluateTableRow[];
 }
 
@@ -932,10 +917,7 @@ export type ScoringFunction = (
   namedScores: Record<string, number>,
   context?: {
     threshold?: number;
-    parentAssertionSet?: {
-      index: number;
-      assertionSet: AssertionSet;
-    };
+    parentAssertionSet?: { index: number; assertionSet: AssertionSet };
     componentResults?: GradingResult[];
     tokensUsed?: {
       total: number;
@@ -1058,9 +1040,7 @@ export const ScenarioSchema = z.object({
 export type Scenario = z.infer<typeof ScenarioSchema>;
 
 // Same as a TestCase, except the `vars` object has been flattened into its final form.
-export const AtomicTestCaseSchema = TestCaseSchema.extend({
-  vars: VarsSchema.optional(),
-}).strict();
+export const AtomicTestCaseSchema = TestCaseSchema.extend({ vars: VarsSchema.optional() }).strict();
 
 export type AtomicTestCase = z.infer<typeof AtomicTestCaseSchema>;
 
@@ -1238,9 +1218,7 @@ export const TestSuiteSchema = z.object({
             const parts = value.split(':');
             return parts.length === 3 && parts.every((part) => part.trim() !== '');
           },
-          {
-            error: 'Extension must be of the form file://path/to/file.py:function_name',
-          },
+          { error: 'Extension must be of the form file://path/to/file.py:function_name' },
         )
         .refine(
           (value) => {
@@ -1279,12 +1257,7 @@ export const TestSuiteSchema = z.object({
               redactAttributes: z.array(z.string()).optional(),
             })
             .optional(),
-          grpc: z
-            .object({
-              enabled: z.boolean(),
-              port: z.number(),
-            })
-            .optional(),
+          grpc: z.object({ enabled: z.boolean(), port: z.number() }).optional(),
         })
         .optional(),
       storage: z
@@ -1331,11 +1304,7 @@ export const TestSuiteConfigSchema = z.object({
     z.array(
       z.union([
         z.string(),
-        z.object({
-          id: z.string(),
-          label: z.string().optional(),
-          raw: z.string().optional(),
-        }),
+        z.object({ id: z.string(), label: z.string().optional(), raw: z.string().optional() }),
         PromptSchema,
       ]),
     ),
@@ -1371,10 +1340,7 @@ export const TestSuiteConfigSchema = z.object({
   sharing: z
     .union([
       z.boolean(),
-      z.object({
-        apiBaseUrl: z.string().optional(),
-        appBaseUrl: z.string().optional(),
-      }),
+      z.object({ apiBaseUrl: z.string().optional(), appBaseUrl: z.string().optional() }),
     ])
     .optional(),
 
@@ -1441,10 +1407,7 @@ export const TestSuiteConfigSchema = z.object({
             })
             .optional(),
           grpc: z
-            .object({
-              enabled: z.boolean().prefault(false),
-              port: z.number().prefault(4317),
-            })
+            .object({ enabled: z.boolean().prefault(false), port: z.number().prefault(4317) })
             .optional(),
         })
         .optional(),
@@ -1491,11 +1454,8 @@ export const UnifiedConfigSchema = UnifiedConfigInputSchema.refine(
   const config = normalizeConfigProviderAlias(data);
 
   // Handle null extensions, undefined extensions, or empty arrays by deleting the field
-  if (
-    config.extensions === null ||
-    config.extensions === undefined ||
-    (Array.isArray(config.extensions) && config.extensions.length === 0)
-  ) {
+  const noExtensions = config.extensions === null || config.extensions === undefined;
+  if (noExtensions || (Array.isArray(config.extensions) && config.extensions.length === 0)) {
     delete config.extensions;
   }
 
@@ -1566,10 +1526,7 @@ export type EvalSummary = ResultLightweightWithLabel & {
   isRedteam: boolean;
   passRate: number;
   label: string;
-  providers: {
-    id: string;
-    label: string | null;
-  }[];
+  providers: { id: string; label: string | null }[];
   attackSuccessRate?: number;
 };
 

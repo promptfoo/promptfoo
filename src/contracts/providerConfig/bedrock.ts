@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ProviderEnvOverridesSchema } from '../env.js';
 import { InputsInputSchema } from '../shared.js';
+import { inputJsonSchema } from './inputJsonSchema.js';
 import { McpClientConfigInputSchema } from './mcp.js';
 import { ToolFileReferenceInputSchema } from './shared.js';
 
@@ -123,11 +124,9 @@ export type BedrockConverseConfigInput = z.input<typeof BedrockConverseConfigInp
 export type BedrockConverseProviderOptionsInput = z.input<
   typeof BedrockConverseProviderOptionsInputSchema
 >;
-export const BedrockConverseConfigInputJsonSchema = z.toJSONSchema(
+export const BedrockConverseConfigInputJsonSchema = inputJsonSchema(
   BedrockConverseConfigInputSchema,
-  { target: 'draft-07', io: 'input', unrepresentable: 'throw' },
 );
-export const BedrockConverseProviderOptionsInputJsonSchema = z.toJSONSchema(
+export const BedrockConverseProviderOptionsInputJsonSchema = inputJsonSchema(
   BedrockConverseProviderOptionsInputSchema,
-  { target: 'draft-07', io: 'input', unrepresentable: 'throw' },
 );

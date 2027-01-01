@@ -9,10 +9,7 @@ import type { UnifiedConfig } from '../../types/index';
 export async function loadDefaultConfig(
   dir?: string,
   configName: string = 'promptfooconfig',
-): Promise<{
-  defaultConfig: Partial<UnifiedConfig>;
-  defaultConfigPath: string | undefined;
-}> {
+): Promise<{ defaultConfig: Partial<UnifiedConfig>; defaultConfigPath: string | undefined }> {
   dir = dir || process.cwd();
 
   for (const ext of DEFAULT_CONFIG_EXTENSIONS) {

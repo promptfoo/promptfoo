@@ -21,6 +21,8 @@ import {
   ProviderEnvOverridesSchema,
   StringOrFunctionSchema,
 } from '../../src/contracts';
+import { withReasoning } from '../factories/literalFixtures';
+import { expectContains } from '../util/matchers';
 
 describe('contracts leaf surface', () => {
   describe('barrel exports', () => {
@@ -42,12 +44,9 @@ describe('contracts leaf surface', () => {
     });
 
     it('requires a successful login and strips private identity fields', () => {
-      const login = {
-        success: true,
-        user: { id: 'u', name: 'User', email: 'u@example.com' },
-        organization: { id: 'o', name: 'Org' },
-        app: { url: 'https://app.promptfoo.dev' },
-      };
+      const user = { id: 'u', name: 'User', email: 'u@example.com' };
+      const app = { url: 'https://app.promptfoo.dev' };
+      const login = { success: true, user, organization: { id: 'o', name: 'Org' }, app };
       const privateUser = { ...login.user, apiKey: 'private' };
       expect(LoginResponseSchema.parse({ ...login, user: privateUser })).toEqual(login);
       expect(LoginResponseSchema.safeParse({ ...login, success: false }).success).toBe(false);
@@ -79,20 +78,12 @@ describe('contracts leaf surface', () => {
         cacheReadInputTokens: 5,
         cacheCreationInputTokens: 0,
       };
+      const tokenCounts = { prompt: 10, completion: 5, total: 15, numRequests: 1, cached: 10 };
       const usage = {
-        prompt: 10,
-        completion: 5,
-        total: 15,
-        numRequests: 1,
-        cached: 10,
+        ...tokenCounts,
         incurredTokenUsage: { total: 0, assertions: { total: 2 } },
         completionDetails,
-        assertions: {
-          prompt: 1,
-          completion: 1,
-          numRequests: 1,
-          completionDetails: { reasoning: 1 },
-        },
+        assertions: withReasoning(1, { prompt: 1, completion: 1, numRequests: 1 }),
         attacker: { prompt: 8, completion: 2, total: 10, numRequests: 1 },
         generation: { prompt: 12, completion: 4, total: 16, numRequests: 2 },
       };
@@ -100,9 +91,8 @@ describe('contracts leaf surface', () => {
       expect(BaseTokenUsageSchema.parse(usage)).toEqual(usage);
     });
 
-    it('rejects non-number token counts', () => {
-      expect(BaseTokenUsageSchema.safeParse({ prompt: '10' }).success).toBe(false);
-    });
+    it('rejects non-number token counts', () =>
+      expect(BaseTokenUsageSchema.safeParse({ prompt: '10' }).success).toBe(false));
   });
 
   it('preserves callable template filters and rejects unresolved names', () => {
@@ -132,26 +122,17 @@ describe('contracts leaf surface', () => {
     for (const placement of ['comment', 'footnote']) {
       expect(DocumentMediaInjectionPlacementSchema.safeParse(placement).success).toBe(false);
     }
-    const image = {
-      description: 'screenshot',
-      type: 'image',
-      config: { injectionPlacements: ['comment'] },
-    };
+    const config = { injectionPlacements: ['comment'] };
+    const image = { description: 'screenshot', type: 'image', config };
     expect(InputDefinitionObjectSchema.safeParse(image).success).toBe(false);
   });
 
   it('preserves typed document options and normalizes legacy input descriptions', () => {
-    const report = {
-      description: 'uploaded report',
-      type: 'pdf' as const,
-      config: { benign: true, injectionPlacements: ['header'] },
-    };
+    const config = { benign: true, injectionPlacements: ['header'] };
+    const report = { description: 'uploaded report', type: 'pdf' as const, config };
     const text = { description: 'user question', type: 'text' as const };
-    const inputs = InputsSchema.parse({
-      _report: report,
-      user_question: 'user question',
-      typed: text,
-    });
+    const input = { _report: report, user_question: 'user question', typed: text };
+    const inputs = InputsSchema.parse(input);
     expect(normalizeInputs(inputs)).toEqual({ _report: report, user_question: text, typed: text });
     expect(normalizeInputs(undefined)).toBeUndefined();
     expect(normalizeInputDefinition({ description: 'user question' })).toEqual(text);
@@ -166,20 +147,15 @@ describe('contracts leaf surface', () => {
       ['image', 'image'],
     ] as const) {
       const prompt = buildInputPromptDescription({ description: 'uploaded report', type });
-      expect(prompt).toContain('uploaded report');
-      expect(prompt).toContain(label);
+      expectContains(prompt, 'uploaded report', label);
       expect(prompt).toMatch(/embed.*file/i);
     }
   });
 
   it('requests non-adversarial content only for inputs marked benign', () => {
     expect(buildInputPromptDescription('a question')).toBe('a question');
-    const prompt = buildInputPromptDescription({
-      description: 'a question',
-      type: 'text',
-      config: { benign: true },
-    });
-    expect(prompt).toContain('a question');
-    expect(prompt).toContain('non-adversarial');
+    const config = { benign: true };
+    const prompt = buildInputPromptDescription({ description: 'a question', type: 'text', config });
+    expectContains(prompt, 'a question', 'non-adversarial');
   });
 });

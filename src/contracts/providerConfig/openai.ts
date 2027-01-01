@@ -1,5 +1,7 @@
 import { z } from 'zod';
+import { inputJsonSchema } from './inputJsonSchema.js';
 import { McpClientConfigInputSchema } from './mcp.js';
+import { optionalString } from './optionalString.js';
 import {
   FileReferenceInputSchema,
   JsonObjectInputSchema,
@@ -7,15 +9,12 @@ import {
 } from './shared.js';
 
 export const OpenAiSharedConfigInputSchema = z.strictObject({
-  apiKey: z.string().optional().describe('API key; omitted uses provider environment settings'),
-  apiKeyEnvar: z
-    .string()
-    .optional()
-    .describe('Name of the environment variable containing the API key'),
+  apiKey: optionalString('API key; omitted uses provider environment settings'),
+  apiKeyEnvar: optionalString('Name of the environment variable containing the API key'),
   apiKeyRequired: z.boolean().optional(),
   useDefaultApiKey: z.boolean().optional(),
-  apiHost: z.string().optional().describe('API host; supports environment templates'),
-  apiBaseUrl: z.string().optional().describe('API base URL; supports environment templates'),
+  apiHost: optionalString('API host; supports environment templates'),
+  apiBaseUrl: optionalString('API base URL; supports environment templates'),
   organization: z.string().optional(),
   cost: z.number().optional(),
   inputCost: z.number().optional(),
@@ -50,10 +49,7 @@ const ChatFunctionDefinition = FunctionDefinition.pick({
   description: true,
   parameters: true,
   strict: true,
-}).extend({
-  description: z.string().optional(),
-  parameters: JsonObjectInputSchema.optional(),
-});
+}).extend({ description: z.string().optional(), parameters: JsonObjectInputSchema.optional() });
 const ChatFunctionTool = z.strictObject({
   type: z.literal('function'),
   function: ChatFunctionDefinition,
@@ -342,7 +338,7 @@ const ServiceTier = z
   .nullable();
 
 const TextRequestFields = OpenAiSharedConfigInputSchema.extend({
-  model: z.string().optional().describe('Model used when the provider ID omits a model name'),
+  model: optionalString('Model used when the provider ID omits a model name'),
   temperature: z.number().optional(),
   top_p: z.number().optional(),
   service_tier: ServiceTier.optional(),
@@ -455,10 +451,7 @@ export const OpenAiResponsesConfigInputSchema = ConversationFields.extend({
         .describe(
           'OpenAI 2h and 8h windows require Standard processing, background: true and streaming disabled on the resolved request',
         ),
-      continuation_id: z
-        .string()
-        .optional()
-        .describe('Shared identifier for related background requests'),
+      continuation_id: optionalString('Shared identifier for related background requests'),
     })
     .optional(),
   webhook_url: z.string().optional(),
@@ -514,27 +507,17 @@ export type OpenAiResponsesConfigInput = z.input<typeof OpenAiResponsesConfigInp
 export type OpenAiEmbeddingConfigInput = z.input<typeof OpenAiEmbeddingConfigInputSchema>;
 export type OpenAiProviderOptionsInput = z.input<typeof OpenAiProviderOptionsInputSchema>;
 
-export const OpenAiSharedConfigInputJsonSchema = z.toJSONSchema(OpenAiSharedConfigInputSchema, {
-  target: 'draft-07',
-  io: 'input',
-});
-export const OpenAiCompletionConfigInputJsonSchema = z.toJSONSchema(
+export const OpenAiSharedConfigInputJsonSchema = inputJsonSchema(OpenAiSharedConfigInputSchema);
+export const OpenAiCompletionConfigInputJsonSchema = inputJsonSchema(
   OpenAiCompletionConfigInputSchema,
-  { target: 'draft-07', io: 'input' },
 );
-export const OpenAiChatConfigInputJsonSchema = z.toJSONSchema(OpenAiChatConfigInputSchema, {
-  target: 'draft-07',
-  io: 'input',
-});
-export const OpenAiResponsesConfigInputJsonSchema = z.toJSONSchema(
+export const OpenAiChatConfigInputJsonSchema = inputJsonSchema(OpenAiChatConfigInputSchema);
+export const OpenAiResponsesConfigInputJsonSchema = inputJsonSchema(
   OpenAiResponsesConfigInputSchema,
-  { target: 'draft-07', io: 'input' },
 );
-export const OpenAiEmbeddingConfigInputJsonSchema = z.toJSONSchema(
+export const OpenAiEmbeddingConfigInputJsonSchema = inputJsonSchema(
   OpenAiEmbeddingConfigInputSchema,
-  { target: 'draft-07', io: 'input' },
 );
-export const OpenAiProviderOptionsInputJsonSchema = z.toJSONSchema(
+export const OpenAiProviderOptionsInputJsonSchema = inputJsonSchema(
   OpenAiProviderOptionsInputSchema,
-  { target: 'draft-07', io: 'input' },
 );

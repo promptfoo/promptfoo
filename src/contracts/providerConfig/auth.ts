@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { inputJsonSchema } from './inputJsonSchema.js';
+import { optionalString } from './optionalString.js';
 
 const OAuthScopesSchema = z
   .union([z.array(z.string()), z.string()])
@@ -30,7 +32,7 @@ const ApiKeyAuthBaseSchema = z.object({
     .string()
     .describe('Legacy alias for value; used when value is empty or omitted')
     .optional(),
-  keyName: z.string().optional().describe('Header or query parameter name; defaults to X-API-Key'),
+  keyName: optionalString('Header or query parameter name; defaults to X-API-Key'),
   placement: z
     .enum(['header', 'query'])
     .optional()
@@ -58,10 +60,7 @@ const OAuthClientCredentialsAuthInputSchema = z.object({
     .optional()
     .describe('Defaults to client_credentials at runtime'),
   scopes: OAuthScopesSchema.optional(),
-  tokenUrl: z
-    .string()
-    .optional()
-    .describe('OAuth token endpoint; the shared MCP client discovers it when omitted'),
+  tokenUrl: optionalString('OAuth token endpoint; the shared MCP client discovers it when omitted'),
   type: z.literal('oauth'),
 });
 
@@ -94,9 +93,7 @@ export const McpAuthInputSchema = z.union([
   BasicAuthSchema.strict(),
   z.union(
     ApiKeyAuthSchema.options.map((schema) => schema.strict()),
-    {
-      error: 'api_key auth requires value or api_key',
-    },
+    { error: 'api_key auth requires value or api_key' },
   ),
   OAuthClientCredentialsAuthInputSchema.strict(),
   OAuthPasswordAuthSchema.strict(),
@@ -107,7 +104,4 @@ export const McpAuthSchema = z.union([NoAuthSchema, ProviderAuthSchema]);
 export type McpAuthInput = z.input<typeof McpAuthInputSchema>;
 export type McpAuthParsed = z.output<typeof McpAuthSchema>;
 
-export const McpAuthInputJsonSchema = z.toJSONSchema(McpAuthInputSchema, {
-  target: 'draft-07',
-  io: 'input',
-});
+export const McpAuthInputJsonSchema = inputJsonSchema(McpAuthInputSchema);

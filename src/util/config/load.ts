@@ -41,11 +41,7 @@ import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
 import { PromptSchema } from '../../validators/prompts';
 import { filterPrompts } from '../eval/filterPrompts';
-import {
-  excludedProviderIdentities,
-  filterProviderConfigs,
-  getProviderIdAndLabel,
-} from '../eval/filterProviders';
+import * as filters from '../eval/filterProviders';
 import { filterTests } from '../eval/filterTests';
 import { promptfooCommand } from '../promptfooCommand';
 import { normalizeProviderRef } from '../providerRef';
@@ -123,9 +119,8 @@ function deriveScenarioSampleSeed(seed: number, scenarioIndex: number): number {
 /**
  * Type guard to check if a test case has vars property
  */
-function isTestCaseWithVars(test: unknown): test is { vars: Record<string, unknown> } {
-  return typeof test === 'object' && test !== null && 'vars' in test;
-}
+const isTestCaseWithVars = (test: unknown): test is { vars: Record<string, unknown> } =>
+  typeof test === 'object' && test !== null && 'vars' in test;
 
 function firstTargetHasInputs(providers: UnifiedConfig['providers'] | undefined): boolean {
   if (!Array.isArray(providers)) {
@@ -165,7 +160,7 @@ export function resolveCliProvidersWithConfig(
   // re-calling getProviderIdAndLabel on every find() iteration.
   const indexed = configProviders.map((cp, i) => ({
     provider: cp,
-    ...getProviderIdAndLabel(cp, i),
+    ...filters.getProviderIdAndLabel(cp, i),
   }));
 
   return cliProviders.map((cliProvider) => {
@@ -182,11 +177,7 @@ export function resolveCliProvidersWithConfig(
     }
 
     const prefixMatch = indexed.find((entry) => entry.id.endsWith(':' + cliProvider));
-    if (prefixMatch) {
-      return prefixMatch.provider;
-    }
-
-    return cliProvider;
+    return prefixMatch ? prefixMatch.provider : cliProvider;
   });
 }
 
@@ -266,10 +257,8 @@ function renderConfigEnvTemplatesInScope<T extends { env?: Record<string, string
   const renderedConfig = cliState.withEnv(filteredConfigEnv, () =>
     renderEnvOnlyInObject(config, filteredConfigEnv),
   );
-  preserveTracingCredentialReferences(
-    config as Partial<UnifiedConfig>,
-    renderedConfig as Partial<UnifiedConfig>,
-  );
+  const sourceConfig = config as Partial<UnifiedConfig>;
+  preserveTracingCredentialReferences(sourceConfig, renderedConfig as Partial<UnifiedConfig>);
   return renderedConfig;
 }
 
@@ -355,9 +344,7 @@ function normalizeLoadedConfig(
           const hasProviders = data.providers !== undefined;
           return (hasTargets && !hasProviders) || (!hasTargets && hasProviders);
         },
-        {
-          message: "Exactly one of 'targets' or 'providers' must be provided, but not both",
-        },
+        { message: "Exactly one of 'targets' or 'providers' must be provided, but not both" },
       )
     : UnifiedConfigSchema;
   const validationResult = validationSchema.safeParse(ret);
@@ -439,10 +426,7 @@ export async function maybeReadConfig(configPath: string): Promise<UnifiedConfig
  * that differ only by their transform or other function fields.
  */
 function providerDedupeKey(provider: unknown, functionIds: Map<Function, number>): unknown {
-  if (typeof provider === 'string') {
-    return provider;
-  }
-  if (typeof provider === 'function' || isApiProvider(provider)) {
+  if (typeof provider === 'string' || typeof provider === 'function' || isApiProvider(provider)) {
     return provider;
   }
   try {
@@ -498,9 +482,7 @@ async function prepareCombinedConfig(
   for (const configPath of configPaths) {
     const resolvedPath = path.resolve(process.cwd(), configPath);
 
-    const globPaths = globSync(resolvedPath, {
-      windowsPathsNoEscape: true,
-    });
+    const globPaths = globSync(resolvedPath, { windowsPathsNoEscape: true });
 
     if (globPaths.length === 0) {
       throw new Error(
@@ -555,10 +537,7 @@ async function prepareCombinedConfig(
   for (const config of configs) {
     if (config.redteam) {
       if (!redteam) {
-        redteam = {
-          plugins: [],
-          strategies: [],
-        };
+        redteam = { plugins: [], strategies: [] };
       }
       for (const redteamKey of Object.keys(config.redteam) as Array<keyof typeof redteam>) {
         if (['entities', 'plugins', 'strategies'].includes(redteamKey)) {
@@ -779,12 +758,10 @@ async function prepareCombinedConfig(
         metadata: { ...prevObj?.metadata, ...currDefaultTest?.metadata },
       };
     }, undefined) as UnifiedConfig['defaultTest'],
-    derivedMetrics: configs.reduce<UnifiedConfig['derivedMetrics']>((prev, curr) => {
-      if (curr.derivedMetrics) {
-        return [...(prev ?? []), ...curr.derivedMetrics];
-      }
-      return prev;
-    }, undefined),
+    derivedMetrics: configs.reduce<UnifiedConfig['derivedMetrics']>(
+      (prev, curr) => (curr.derivedMetrics ? [...(prev ?? []), ...curr.derivedMetrics] : prev),
+      undefined,
+    ),
     nunjucksFilters: configs.reduce((prev, curr) => ({ ...prev, ...curr.nunjucksFilters }), {}),
     env: combinedEnv,
     evaluateOptions: configs.reduce((prev, curr) => ({ ...prev, ...curr.evaluateOptions }), {}),
@@ -818,10 +795,7 @@ async function prepareCombinedConfig(
     promptBasePaths: (Array.isArray(prompts) ? prompts : Object.keys(prompts)).map(
       (prompt) => promptBasePaths.get(prompt as string | Prompt) ?? configSources[0].basePath,
     ),
-    testSources: configSources.map(({ config, basePath }) => ({
-      tests: config.tests,
-      basePath,
-    })),
+    testSources: configSources.map(({ config, basePath }) => ({ tests: config.tests, basePath })),
   };
 }
 
@@ -919,9 +893,7 @@ async function resolveLoadedConfig(
   const configPaths = cmdObj.config;
   // Standalone assertion mode
   if (cmdObj.assertions) {
-    telemetry.record('feature_used', {
-      feature: 'standalone assertions mode',
-    });
+    telemetry.record('feature_used', { feature: 'standalone assertions mode' });
     if (!cmdObj.modelOutputs) {
       throw new ConfigResolutionError('You must provide --model-outputs when using --assertions');
     }
@@ -933,10 +905,8 @@ async function resolveLoadedConfig(
     fileConfig.providers = ['echo'];
     fileConfig.tests = modelOutputs.map((entry) => {
       const { output, tags } = typeof entry === 'string' ? { output: entry } : entry;
-      return {
-        vars: { output, ...(tags === undefined ? {} : { tags: tags.join(', ') }) },
-        assert: assertions,
-      };
+      const vars = { output, ...(tags === undefined ? {} : { tags: tags.join(', ') }) };
+      return { vars, assert: assertions };
     });
   }
 
@@ -1028,10 +998,7 @@ async function resolveLoadedConfig(
 
       ${chalk.green(promptfooCommand('init'))}
     `;
-    throw new ConfigResolutionError('No promptfooconfig found', {
-      cliMessage,
-      logLevel: 'warn',
-    });
+    throw new ConfigResolutionError('No promptfooconfig found', { cliMessage, logLevel: 'warn' });
   }
   if (!hasPrompts) {
     throw new ConfigResolutionError('You must provide at least 1 prompt');
@@ -1078,8 +1045,8 @@ async function resolveLoadedConfig(
   // Filter providers BEFORE instantiation to avoid loading providers that won't be used.
   // Filtering on resolved configs allows matching by provider id/label from file-based providers.
   const filterOption = cmdObj.filterProviders || cmdObj.filterTargets;
-  const excluded: ReturnType<typeof getProviderIdAndLabel>[] = [];
-  const filteredProviderConfigs = filterProviderConfigs(
+  const excluded: ReturnType<typeof filters.getProviderIdAndLabel>[] = [];
+  const filteredProviderConfigs = filters.filterProviderConfigs(
     cliFilteredProviderConfigs,
     filterOption,
     excluded,
@@ -1119,20 +1086,15 @@ async function resolveLoadedConfig(
     }
   }
 
-  const parsedProviders = await loadApiProviders(filteredProviderConfigs, {
-    env: runtimeEnv,
-    basePath,
-  });
+  const options = { env: runtimeEnv, basePath };
+  const parsedProviders = await loadApiProviders(filteredProviderConfigs, options);
   if (excluded.length) {
-    excludedProviderIdentities.set(parsedProviders, excluded);
+    filters.excludedProviderIdentities.set(parsedProviders, excluded);
   }
-  const testConfigs = await readTestSources(
-    testSources?.length
-      ? testSources
-      : [{ tests: config.tests || [], basePath: cmdObj.tests ? '' : basePath }],
-    runtimeEnv,
-    false,
-  );
+  const sources = testSources?.length
+    ? testSources
+    : [{ tests: config.tests || [], basePath: cmdObj.tests ? '' : basePath }];
+  const testConfigs = await readTestSources(sources, runtimeEnv, false);
   config.tests = testConfigs.map((test) =>
     clone(isApiProvider(test.provider) ? { ...test, provider: undefined } : test),
   );
@@ -1171,11 +1133,7 @@ async function resolveLoadedConfig(
       }
       invariant(typeof scenario === 'object', 'scenario must be an object');
       const filteredTests = await filterTests(
-        {
-          ...(scenario ?? {}),
-          providers: parsedProviders,
-          prompts: parsedPrompts,
-        },
+        { ...(scenario ?? {}), providers: parsedProviders, prompts: parsedPrompts },
         {
           firstN: cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN,
           pattern: cmdObj.filterPattern,

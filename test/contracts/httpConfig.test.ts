@@ -1,11 +1,6 @@
 import Ajv from 'ajv';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
-import {
-  HttpAuthInputJsonSchema,
-  HttpAuthInputSchema,
-  HttpProviderConfigInputJsonSchema,
-  HttpProviderConfigInputSchema,
-} from '../../src/contracts';
+import * as contracts from '../../src/contracts';
 import { HttpProviderConfigFieldsSchema } from '../../src/contracts/providerConfig/http';
 import { HttpMultipartConfigSchema as PortableMultipartSchema } from '../../src/contracts/providerConfig/httpMultipart';
 import { HttpProviderConfigSchema, SessionEndpointConfigSchema } from '../../src/providers/http';
@@ -95,20 +90,19 @@ const invalidSignatures = [
 ];
 
 describe('HTTP authoring contracts', () => {
-  const validate = new Ajv({ strict: true, allowUnionTypes: true }).compile(
-    HttpProviderConfigInputJsonSchema,
-  );
-  const validateAuth = new Ajv({ strict: true }).compile(HttpAuthInputJsonSchema);
+  const opts = { strict: true, allowUnionTypes: true };
+  const validate = new Ajv(opts).compile(contracts.HttpProviderConfigInputJsonSchema);
+  const validateAuth = new Ajv({ strict: true }).compile(contracts.HttpAuthInputJsonSchema);
 
   it.each(validAuth)('preserves HTTP auth semantics: %j', (auth) => {
-    expect(HttpAuthInputSchema.parse(auth)).toEqual(auth);
+    expect(contracts.HttpAuthInputSchema.parse(auth)).toEqual(auth);
     expect(validateAuth(auth), JSON.stringify(validateAuth.errors)).toBe(true);
     expect(HttpProviderConfigSchema.parse({ auth }).auth).toEqual(auth);
     expect(validate({ method: 'GET', auth })).toBe(true);
   });
 
   it.each(invalidAuth)('rejects invalid auth in Zod and exported schemas: %j', (auth) => {
-    expect(HttpAuthInputSchema.safeParse(auth).success).toBe(false);
+    expect(contracts.HttpAuthInputSchema.safeParse(auth).success).toBe(false);
     expect(validateAuth(auth)).toBe(false);
     expect(validate({ method: 'GET', auth })).toBe(false);
     expect(HttpProviderConfigSchema.safeParse({ auth }).success).toBe(false);
@@ -143,7 +137,7 @@ describe('HTTP authoring contracts', () => {
     },
     ...validSignatures.map((signatureAuth) => ({ method: 'GET', signatureAuth })),
   ])('preserves raw authoring input with matching JSON Schema acceptance: %j', (input) => {
-    expect(HttpProviderConfigInputSchema.parse(input)).toEqual(input);
+    expect(contracts.HttpProviderConfigInputSchema.parse(input)).toEqual(input);
     expect(validate(input), JSON.stringify(validate.errors)).toBe(true);
   });
 
@@ -163,7 +157,7 @@ describe('HTTP authoring contracts', () => {
     { method: 'GET', tokenEstimation: { multiplier: 0 } },
     ...invalidSignatures.map((signatureAuth) => ({ method: 'GET', signatureAuth })),
   ])('rejects malformed complete configs in Zod and JSON Schema: %j', (input) => {
-    expect(HttpProviderConfigInputSchema.safeParse(input).success).toBe(false);
+    expect(contracts.HttpProviderConfigInputSchema.safeParse(input).success).toBe(false);
     expect(validate(input), JSON.stringify(validate.errors)).toBe(false);
   });
 
@@ -181,20 +175,16 @@ describe('HTTP authoring contracts', () => {
       },
     },
   ])('rejects unknown authoring fields without tightening the runtime schema: %j', (input) => {
-    expect(HttpProviderConfigInputSchema.safeParse(input).success).toBe(false);
+    expect(contracts.HttpProviderConfigInputSchema.safeParse(input).success).toBe(false);
     expect(validate(input)).toBe(false);
     expect(HttpProviderConfigSchema.safeParse(input).success).toBe(true);
   });
 
   it('preserves legacy defaults and signature normalization only at runtime', () => {
-    const input = {
-      multipart,
-      session: { url: 'url', responseParser: 'data.id' },
-      tls: {},
-      tokenEstimation: {},
-      signatureAuth: { type: 'pem', certificateContent: 'cHJpdmF0ZS1rZXk=' },
-    };
-    expect(HttpProviderConfigInputSchema.parse(input)).toEqual(input);
+    const session = { url: 'url', responseParser: 'data.id' };
+    const signatureAuth = { type: 'pem', certificateContent: 'cHJpdmF0ZS1rZXk=' };
+    const input = { multipart, session, tls: {}, tokenEstimation: {}, signatureAuth };
+    expect(contracts.HttpProviderConfigInputSchema.parse(input)).toEqual(input);
     expect(HttpProviderConfigSchema.parse(input)).toMatchObject({
       multipart: { parts: [{ source: { generator: 'basic-document', format: 'pdf' } }] },
       session: { method: 'POST' },
@@ -208,12 +198,10 @@ describe('HTTP authoring contracts', () => {
         signatureAlgorithm: 'SHA256',
       },
     });
-    expect(HttpProviderConfigSchema.safeParse({ signatureAuth: { type: 'pem' } }).success).toBe(
-      true,
-    );
-    expect(HttpProviderConfigSchema.parse({ body: {}, ignored: true })).not.toHaveProperty(
-      'ignored',
-    );
+    const actual = HttpProviderConfigSchema.safeParse({ signatureAuth: { type: 'pem' } }).success;
+    expect(actual).toBe(true);
+    const result = HttpProviderConfigSchema.parse({ body: {}, ignored: true });
+    expect(result).not.toHaveProperty('ignored');
     expect(HttpMultipartConfigSchema).toBe(PortableMultipartSchema);
   });
 
@@ -227,40 +215,38 @@ describe('HTTP authoring contracts', () => {
       'validateStatus',
     ]) {
       const input = { method: 'GET', [field]: transform };
-      expect(HttpProviderConfigInputSchema.safeParse(input).success).toBe(false);
+      expect(contracts.HttpProviderConfigInputSchema.safeParse(input).success).toBe(false);
       expect(HttpProviderConfigSchema.safeParse(input).success).toBe(true);
     }
-    expect(
-      SessionEndpointConfigSchema.safeParse({ url: 'url', responseParser: transform }).success,
-    ).toBe(true);
+    const parsed = SessionEndpointConfigSchema.safeParse({ url: 'url', responseParser: transform });
+    expect(parsed.success).toBe(true);
     const input = { method: 'GET', tls: { pfx: Buffer.from('bundle') } };
-    expect(HttpProviderConfigInputSchema.safeParse(input).success).toBe(false);
+    expect(contracts.HttpProviderConfigInputSchema.safeParse(input).success).toBe(false);
     expect(HttpProviderConfigSchema.safeParse(input).success).toBe(true);
-    expect(HttpProviderConfigInputSchema.safeParse({ body: { callback: transform } }).success).toBe(
-      false,
-    );
-    expect(HttpProviderConfigInputSchema.safeParse({ body: { value: Infinity } }).success).toBe(
-      false,
-    );
+    const body = { callback: transform };
+    expect(contracts.HttpProviderConfigInputSchema.safeParse({ body }).success).toBe(false);
+    const actual = contracts.HttpProviderConfigInputSchema.safeParse({
+      body: { value: Infinity },
+    }).success;
+    expect(actual).toBe(false);
     expect(transform).not.toHaveBeenCalled();
   });
 
   it('documents the deprecated response parser and open body', () => {
-    expect(HttpProviderConfigFieldsSchema.shape.responseParser.meta()).toMatchObject({
-      deprecated: true,
-    });
+    const actual = HttpProviderConfigFieldsSchema.shape.responseParser.meta();
+    expect(actual).toMatchObject({ deprecated: true });
     expect(HttpProviderConfigFieldsSchema.shape.body.description).toContain('intentionally open');
   });
 
   it('keeps public documented types schema-derived', () => {
     expectTypeOf<HttpProviderConfigInput>().toExtend<
-      z.input<typeof HttpProviderConfigInputSchema>
+      z.input<typeof contracts.HttpProviderConfigInputSchema>
     >();
     expectTypeOf<
-      z.input<typeof HttpProviderConfigInputSchema>
+      z.input<typeof contracts.HttpProviderConfigInputSchema>
     >().toExtend<HttpProviderConfigInput>();
     expectTypeOf<HttpProviderConfig>().toEqualTypeOf<z.output<typeof HttpProviderConfigSchema>>();
-    expectTypeOf<HttpAuthInput>().toEqualTypeOf<z.input<typeof HttpAuthInputSchema>>();
+    expectTypeOf<HttpAuthInput>().toEqualTypeOf<z.input<typeof contracts.HttpAuthInputSchema>>();
     expectTypeOf<{ method: 'POST' }>().toExtend<HttpProviderConfigInput>();
     expectTypeOf<{
       body: {};
@@ -289,7 +275,7 @@ describe('HTTP authoring contracts', () => {
     { jksContent: 'AP8=', passphrase: 'test', certPath: 'retired.pem' },
   ])('accepts TLS config with absent, paired or bundled credentials: %j', (tls) => {
     const input = { method: 'GET', tls };
-    expect(HttpProviderConfigInputSchema.parse(input)).toEqual(input);
+    expect(contracts.HttpProviderConfigInputSchema.parse(input)).toEqual(input);
     expect(validate(input)).toBe(true);
     expect(HttpProviderConfigSchema.safeParse(input).success).toBe(true);
   });
@@ -305,7 +291,7 @@ describe('HTTP authoring contracts', () => {
     { key: [] },
   ])('rejects an unpaired TLS certificate or key without a bundle: %j', (tls) => {
     const input = { method: 'GET', tls };
-    expect(HttpProviderConfigInputSchema.safeParse(input).success).toBe(false);
+    expect(contracts.HttpProviderConfigInputSchema.safeParse(input).success).toBe(false);
     expect(validate(input)).toBe(false);
     expect(HttpProviderConfigSchema.safeParse(input).success).toBe(false);
   });

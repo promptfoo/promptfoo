@@ -3,6 +3,7 @@ import { HttpAuthInputSchema } from './httpAuth.js';
 import { HttpMultipartInputSchema } from './httpMultipart.js';
 import { HttpSignatureAuthInputSchema } from './httpSignature.js';
 import { HttpTlsInputSchema } from './httpTls.js';
+import { optionalString } from './optionalString.js';
 
 const JsonValueSchema = z.json();
 const JsonObjectSchema = z.record(z.string(), JsonValueSchema);
@@ -54,20 +55,16 @@ export const HttpProviderConfigFieldsSchema = z.strictObject({
     .min(0)
     .optional()
     .describe('Maximum retry count; omitted uses the execution-time default'),
-  method: z
-    .string()
-    .optional()
-    .describe('HTTP method; supports templates. Defaults to POST for multipart, otherwise GET'),
+  method: optionalString(
+    'HTTP method; supports templates. Defaults to POST for multipart, otherwise GET',
+  ),
   multipart: HttpMultipartInputSchema.optional().describe(
     'Multipart upload; cannot be combined with body or a nonempty raw request',
   ),
   queryParams: StringMapSchema.optional().describe(
     'Query parameters; names are open and values support templates',
   ),
-  request: z
-    .string()
-    .optional()
-    .describe('Raw HTTP request or file reference; takes precedence over body'),
+  request: optionalString('Raw HTTP request or file reference; takes precedence over body'),
   /** Tools in OpenAI format; transformToolsFormat converts them for other providers. */
   tools: z
     .array(JsonObjectSchema)
@@ -89,25 +86,21 @@ export const HttpProviderConfigFieldsSchema = z.strictObject({
   session: HttpSessionInputSchema.optional().describe(
     'Endpoint called to obtain a session ID before the main request',
   ),
-  sessionParser: z
-    .string()
-    .optional()
-    .describe('Expression or module reference extracting the session ID from the main response'),
+  sessionParser: optionalString(
+    'Expression or module reference extracting the session ID from the main response',
+  ),
   sessionSource: z.enum(['client', 'server', 'endpoint']).optional(),
   stateful: z.boolean().optional(),
-  transformRequest: z
-    .string()
-    .optional()
-    .describe('Request transform expression or module reference; executed only at runtime'),
-  transformResponse: z
-    .string()
-    .optional()
-    .describe('Response transform expression or module reference; executed only at runtime'),
-  url: z.string().optional().describe('Overrides the provider URL; supports templates'),
-  validateStatus: z
-    .string()
-    .optional()
-    .describe('Expression or module reference deciding whether a status code is successful'),
+  transformRequest: optionalString(
+    'Request transform expression or module reference; executed only at runtime',
+  ),
+  transformResponse: optionalString(
+    'Response transform expression or module reference; executed only at runtime',
+  ),
+  url: optionalString('Overrides the provider URL; supports templates'),
+  validateStatus: optionalString(
+    'Expression or module reference deciding whether a status code is successful',
+  ),
   /** @deprecated Use transformResponse instead. */
   responseParser: z
     .string()

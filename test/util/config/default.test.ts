@@ -6,7 +6,7 @@ import { clearCjsModuleCache, importModule } from '../../../src/esm';
 import { getLogLevel, globalLogCallback, setLogCallback, setLogLevel } from '../../../src/logger';
 import { loadDefaultConfig } from '../../../src/util/config/default';
 import { readConfig } from '../../../src/util/config/load';
-import { createDeferred, createTempDir, removeTempDir } from '../utils';
+import { createTempDir, removeTempDir } from '../utils';
 
 describe('default config discovery', () => {
   let directory: string;
@@ -82,11 +82,8 @@ describe('default config discovery', () => {
     expect((await read()).map((r) => r.defaultConfigPath)).toEqual(files);
     await fs.writeFile(files[1], 'description: named');
     await fs.writeFile(files[2], 'description: nested');
-    expect((await read()).map((r) => r.defaultConfig.description)).toEqual([
-      'original',
-      'named',
-      'nested',
-    ]);
+    const expected = ['original', 'named', 'nested'];
+    expect((await read()).map((r) => r.defaultConfig.description)).toEqual(expected);
   });
 
   it.each([
@@ -108,10 +105,9 @@ describe('default config discovery', () => {
     await write('edited');
     expect((await loadDefaultConfig(directory)).defaultConfig.description).toBe('first');
     await fs.unlink(configPath);
-    expect(await loadDefaultConfig(directory)).toEqual({
-      defaultConfig: { description: 'fallback', prompts: ['{{prompt}}'] },
-      defaultConfigPath: fallback,
-    });
+    const result = await loadDefaultConfig(directory);
+    const defaultConfig = { description: 'fallback', prompts: ['{{prompt}}'] };
+    expect(result).toEqual({ defaultConfig, defaultConfigPath: fallback });
     await fs.unlink(fallback);
     expect(await loadDefaultConfig(directory)).toEqual(absent);
   });
@@ -124,37 +120,23 @@ describe('default config discovery', () => {
         ? "module.exports = { description: 'typed' };"
         : "const description: string = 'typed'; export default { description };",
     );
-    expect(await loadDefaultConfig(directory)).toEqual({
-      defaultConfig: { description: 'typed', prompts: ['{{prompt}}'] },
-      defaultConfigPath: file,
-    });
+    const defaultConfig = { description: 'typed', prompts: ['{{prompt}}'] };
+    expect(await loadDefaultConfig(directory)).toEqual({ defaultConfig, defaultConfigPath: file });
   });
 
+  const throwingSource = "throw new Error('config initialization failed');";
+  const missingModule = 'ERR_MODULE_NOT_FOUND';
+
   it.each([
-    [
-      'missing package',
-      'debug',
-      "import 'promptfoo-not-a-real-package';",
-      { code: 'ERR_MODULE_NOT_FOUND' },
-    ],
-    [
-      'missing dependency',
-      'error',
-      "import './missing-dependency.mjs';",
-      { code: 'ERR_MODULE_NOT_FOUND' },
-    ],
+    ['missing package', 'debug', "import 'promptfoo-not-a-real-package';", { code: missingModule }],
+    ['missing dependency', 'error', "import './missing-dependency.mjs';", { code: missingModule }],
     [
       'invalid syntax',
       'error',
       'export default {;',
       { message: expect.stringMatching(/syntax|Unexpected token/i) },
     ],
-    [
-      'runtime failure',
-      'debug',
-      "throw new Error('config initialization failed');",
-      { message: 'config initialization failed' },
-    ],
+    ['runtime failure', 'debug', throwingSource, { message: 'config initialization failed' }],
   ] as const)('reports a present config’s %s at %s level', async (_, level, source, error) => {
     const logs = captureLogs(level);
     await fs.writeFile(path.join(directory, 'promptfooconfig.mjs'), source);
@@ -205,10 +187,8 @@ describe('default config discovery', () => {
     });
 
     it('shares a pending thenable and resolves its named export', async () => {
-      const file = await config(
-        'thenable',
-        '{then(resolve){setImmediate(() => resolve({description:"ready", value:{}}))}}',
-      );
+      const input = '{then(resolve){setImmediate(() => resolve({description:"ready", value:{}}))}}';
+      const file = await config('thenable', input);
       const read = (name?: string) => importModule(file, name, { cacheCjsFallback: true });
       const [a, b, named] = await Promise.all([read(), read(), read('value')]);
       expect(a.value).toEqual({});
@@ -217,14 +197,11 @@ describe('default config discovery', () => {
       expect(await load('thenable')).toBe('ready');
     });
 
+    const asyncConfig = 'Promise.resolve({commandLineOptions:{filterSampleSeed:"bad"}})';
     it.each([
       ['synchronous failure', '(() => {throw new Error("init failed")})()', 'init failed'],
       ['rejected promise', 'Promise.reject(new Error("init failed"))', 'init failed'],
-      [
-        'invalid config',
-        'Promise.resolve({commandLineOptions:{filterSampleSeed:"bad"}})',
-        'filterSampleSeed',
-      ],
+      ['invalid config', asyncConfig, 'filterSampleSeed'],
     ])('retries a repaired %s and retains a healthy sibling', async (_, expression, error) => {
       await config('sibling', '{description:"stable"}');
       expect(await load('sibling')).toBe('stable');
@@ -236,43 +213,36 @@ describe('default config discovery', () => {
       expect(await load('sibling')).toBe('stable');
     });
 
+    const badSeed = { commandLineOptions: { filterSampleSeed: 'bad' } };
     it.each([
       ['success', { description: 'old' }, { value: 'old' }],
       ['rejection', new Error('late failure'), { error: 'late failure' }],
-      [
-        'invalid config',
-        { commandLineOptions: { filterSampleSeed: 'bad' } },
-        { error: expect.stringContaining('filterSampleSeed') },
-      ],
-    ] as const)(
-      'retains the newer config after an older pending %s',
-      async (_, outcome, expected) => {
-        const started = createDeferred<void>();
-        const old = createDeferred<unknown>();
-        vi.stubGlobal('oldConfig', () => {
-          started.resolve();
-          return old.promise;
-        });
-        await config('pending', 'globalThis.oldConfig()');
-        const initial = load('pending');
-        await Promise.race([started.promise, initial]);
-        clearCjsModuleCache();
-        await config('pending', '{description:"new"}');
-        expect(await load('pending')).toBe('new');
-        await config('pending', '{description:"unexpected reload"}');
-        if (outcome instanceof Error) {
-          old.reject(outcome);
-        } else {
-          old.resolve(outcome);
-        }
-        expect(
-          await initial.then(
-            (value) => ({ value }),
-            (err) => ({ error: err.message }),
-          ),
-        ).toEqual(expected);
-        expect(await load('pending')).toBe('new');
-      },
-    );
+      ['invalid config', badSeed, { error: expect.stringContaining('filterSampleSeed') }],
+    ])('retains the newer config after an older pending %s', async (_, outcome, expected) => {
+      const started = Promise.withResolvers<void>();
+      const old = Promise.withResolvers<unknown>();
+      vi.stubGlobal('oldConfig', () => {
+        started.resolve();
+        return old.promise;
+      });
+      await config('pending', 'globalThis.oldConfig()');
+      const initial = load('pending');
+      await Promise.race([started.promise, initial]);
+      clearCjsModuleCache();
+      await config('pending', '{description:"new"}');
+      expect(await load('pending')).toBe('new');
+      await config('pending', '{description:"unexpected reload"}');
+      if (outcome instanceof Error) {
+        old.reject(outcome);
+      } else {
+        old.resolve(outcome);
+      }
+      const result = await initial.then(
+        (value) => ({ value }),
+        (err) => ({ error: err.message }),
+      );
+      expect(result).toEqual(expected);
+      expect(await load('pending')).toBe('new');
+    });
   });
 });

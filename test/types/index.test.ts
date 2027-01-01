@@ -19,6 +19,7 @@ import {
 import { dereferenceConfig } from '../../src/util/config/load';
 import { PromptConfigSchema } from '../../src/validators/prompts';
 import { createMockProvider } from '../factories/provider';
+import { throwsError } from '../util/throwing';
 
 import type { GradingResult, TestSuiteConfig } from '../../src/types/index';
 
@@ -72,7 +73,7 @@ describe('isGradingResult', () => {
   const grade = { pass: true, score: 1, reason: '' };
   const branch = (...componentResults: GradingResult[]) => ({ ...grade, componentResults });
 
-  it('accepts optional diagnostics on a failing grade', () => {
+  it('accepts optional diagnostics on a failing grade', () =>
     expect(
       isGradingResult({
         pass: false,
@@ -84,8 +85,7 @@ describe('isGradingResult', () => {
         assertion: { type: 'equals', value: 'expected' },
         comment: 'Needs improvement',
       }),
-    ).toBe(true);
-  });
+    ).toBe(true));
 
   it('accepts a null metric map or child list at the root and on a child', () => {
     const nullable: GradingResult[] = [
@@ -93,14 +93,12 @@ describe('isGradingResult', () => {
       { ...grade, namedScoreWeights: null },
       { ...grade, componentResults: null },
     ];
-    for (const result of nullable) {
-      expect(isGradingResult(result)).toBe(true);
-    }
+    nullable.forEach((result) => expect(isGradingResult(result)).toBe(true));
     expect(isGradingResult(branch(...nullable))).toBe(true);
   });
 
   it('requires a verdict, numeric score, and reason on an object', () => {
-    for (const result of [
+    [
       null,
       undefined,
       123,
@@ -109,9 +107,7 @@ describe('isGradingResult', () => {
       { pass: true, score: 1 },
       { pass: true, reason: 'test' },
       { score: 1, reason: 'test' },
-    ]) {
-      expect(isGradingResult(result), JSON.stringify(result)).toBe(false);
-    }
+    ].forEach((result) => expect(isGradingResult(result), JSON.stringify(result)).toBe(false));
   });
 
   it('rejects incorrectly typed fields on a complete grade', () => {
@@ -131,72 +127,55 @@ describe('isGradingResult', () => {
   });
 
   it.each([-2, 0, 2])('accepts a finite score of %s in a result and its metrics', (score) => {
-    const result = {
-      ...grade,
-      pass: false,
-      score,
-      namedScores: { quality: score },
-      namedScoreWeights: { quality: 0 },
-    };
+    const namedScores = { quality: score };
+    const result = { ...grade, pass: false, score, namedScores, namedScoreWeights: { quality: 0 } };
     expect(isGradingResult({ ...result, componentResults: [{ ...grade, score }] })).toBe(true);
   });
 
-  it.each([NaN, Infinity, -Infinity])(
-    'rejects %s in a score, metric, weight or grandchild',
-    (value) => {
-      const result = { ...grade, score: value };
-      expect(isGradingResult(result)).toBe(false);
-      expect(isGradingResult(branch(branch(result)))).toBe(false);
-      expect(isGradingResult({ ...grade, namedScores: { quality: value } })).toBe(false);
-      expect(isGradingResult({ ...grade, namedScoreWeights: { quality: value } })).toBe(false);
-    },
-  );
+  const valueCases = [NaN, Infinity, -Infinity];
+  it.each(valueCases)('rejects %s in a score, metric, weight or grandchild', (value) => {
+    const result = { ...grade, score: value };
+    expect(isGradingResult(result)).toBe(false);
+    expect(isGradingResult(branch(branch(result)))).toBe(false);
+    expect(isGradingResult({ ...grade, namedScores: { quality: value } })).toBe(false);
+    expect(isGradingResult({ ...grade, namedScoreWeights: { quality: value } })).toBe(false);
+  });
 
-  it.each(['score', 'namedScores', 'namedScoreWeights'])(
-    'accepts a readable %s and rejects a failed read',
-    (field) => {
-      const read = vi.fn(() => 0.75);
-      const result = { ...grade };
-      if (field === 'score') {
-        Object.defineProperty(result, field, { get: read });
-      } else {
-        Object.assign(result, {
-          [field]: {
-            get quality() {
-              return read();
-            },
+  const fieldCases = ['score', 'namedScores', 'namedScoreWeights'];
+  it.each(fieldCases)('accepts a readable %s and rejects a failed read', (field) => {
+    const read = vi.fn(() => 0.75);
+    const result = { ...grade };
+    if (field === 'score') {
+      Object.defineProperty(result, field, { get: read });
+    } else {
+      Object.assign(result, {
+        [field]: {
+          get quality() {
+            return read();
           },
-        });
-      }
-      expect(isGradingResult(result)).toBe(true);
-      expect(read).toHaveBeenCalledOnce();
-      expect(isGradingResult(branch(result))).toBe(true);
-      read.mockImplementation(() => {
-        throw new Error('Unavailable');
+        },
       });
-      expect(isGradingResult(result)).toBe(false);
-      expect(isGradingResult(branch(result))).toBe(false);
-    },
-  );
+    }
+    expect(isGradingResult(result)).toBe(true);
+    expect(read).toHaveBeenCalledOnce();
+    expect(isGradingResult(branch(result))).toBe(true);
+    read.mockImplementation(throwsError('Unavailable'));
+    expect(isGradingResult(result)).toBe(false);
+    expect(isGradingResult(branch(result))).toBe(false);
+  });
 
-  it.each(['namedScores', 'namedScoreWeights'])(
-    'accepts numeric records in %s without coercion',
-    (field) => {
-      class Metrics {
-        quality = 0.8;
-      }
-      for (const record of [
-        { quality: 2 },
-        Object.setPrototypeOf({ quality: -2 }, null),
-        new Metrics(),
-      ]) {
-        expect(isGradingResult({ ...grade, [field]: record })).toBe(true);
-      }
-      for (const quality of ['1', true, null, undefined]) {
-        expect(isGradingResult({ ...grade, [field]: { quality } }), String(quality)).toBe(false);
-      }
-    },
-  );
+  const cases = ['namedScores', 'namedScoreWeights'];
+  it.each(cases)('accepts numeric records in %s without coercion', (field) => {
+    class Metrics {
+      quality = 0.8;
+    }
+    [{ quality: 2 }, Object.setPrototypeOf({ quality: -2 }, null), new Metrics()].forEach(
+      (record) => expect(isGradingResult({ ...grade, [field]: record })).toBe(true),
+    );
+    ['1', true, null, undefined].forEach((quality) =>
+      expect(isGradingResult({ ...grade, [field]: { quality } }), String(quality)).toBe(false),
+    );
+  });
 
   it.each(['namedScores', 'namedScoreWeights'])(
     'rejects containers even when disguised as %s records',
@@ -207,9 +186,8 @@ describe('isGradingResult', () => {
         Object.defineProperty(record, Symbol.toStringTag, { value: 'Object' });
         expect(hasValidMetrics(record)).toBe(false);
       }
-      const inherited = Object.assign(Object.create({ [Symbol.toStringTag]: 'Object' }), {
-        quality: 1,
-      });
+      const details = { quality: 1 };
+      const inherited = Object.assign(Object.create({ [Symbol.toStringTag]: 'Object' }), details);
       expect(hasValidMetrics(inherited)).toBe(false);
     },
   );
@@ -244,9 +222,7 @@ describe('isGradingResult', () => {
     expect(read).toHaveBeenCalledOnce();
     expect(isGradingResult(branch(result))).toBe(true);
     expect(read).toHaveBeenCalledTimes(2);
-    read.mockImplementation(() => {
-      throw new Error('Child unavailable');
-    });
+    read.mockImplementation(throwsError('Child unavailable'));
     expect(isGradingResult(result)).toBe(false);
   });
 
@@ -258,9 +234,7 @@ describe('isGradingResult', () => {
     children[0] = { ...grade, score: Infinity };
     expect(isGradingResult(result)).toBe(false);
     children[0] = grade;
-    children[Symbol.iterator] = () => {
-      throw new Error('Unexpected iteration');
-    };
+    children[Symbol.iterator] = throwsError('Unexpected iteration');
     expect(isGradingResult(result)).toBe(true);
   });
 
@@ -303,23 +277,19 @@ describe('TestCaseSchema', () => {
     'file:///absolute/my.score.ts:namespace.scoreFunc',
     'file://score.py:score_func',
   ])('keeps scoring function reference %s for the loader', (assertScoringFunction) => {
-    expect(TestCaseSchema.parse({ assertScoringFunction }).assertScoringFunction).toBe(
-      assertScoringFunction,
-    );
+    const actual = TestCaseSchema.parse({ assertScoringFunction }).assertScoringFunction;
+    expect(actual).toBe(assertScoringFunction);
   });
 
   it('preserves a programmatic scoring function', () => {
     const score = () => ({ pass: true, score: 1, reason: 'passed' });
-    expect(TestCaseSchema.parse({ assertScoringFunction: score }).assertScoringFunction).toBe(
-      score,
-    );
+    const actual = TestCaseSchema.parse({ assertScoringFunction: score }).assertScoringFunction;
+    expect(actual).toBe(score);
   });
 
   it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])(
     'should reject invalid per-test repeat %s',
-    (repeat) => {
-      expect(TestCaseSchema.safeParse({ options: { repeat } }).success).toBe(false);
-    },
+    (repeat) => expect(TestCaseSchema.safeParse({ options: { repeat } }).success).toBe(false),
   );
 
   // Spreading duplicate keys would silently discard one schema's validation.
@@ -339,10 +309,8 @@ describe('TestCaseSchema', () => {
 });
 
 const config = { providers: ['echo'], prompts: ['{{input}}'] };
-const suite = {
-  providers: [createMockProvider()],
-  prompts: [{ raw: '{{input}}', label: 'prompt' }],
-};
+const prompts = [{ raw: '{{input}}', label: 'prompt' }];
+const suite = { providers: [createMockProvider()], prompts };
 
 describe('TestSuiteConfigSchema', () => {
   it('coerces numeric and boolean env overrides to strings', () => {
@@ -361,23 +329,18 @@ describe('TestSuiteConfigSchema', () => {
   });
 
   it('defaults the OTLP HTTP receiver to loopback', () => {
-    const result = TestSuiteConfigSchema.parse({
-      ...config,
-      tracing: { enabled: true, otlp: { http: {} } },
-    });
+    const tracing = { enabled: true, otlp: { http: {} } };
+    const result = TestSuiteConfigSchema.parse({ ...config, tracing });
     expect(result.tracing?.otlp?.http?.host).toBe('127.0.0.1');
   });
 });
 
 describe('example configurations', () => {
   const rootDir = path.join(__dirname, '../..');
-  const configFiles = globSync(`${rootDir}/examples/**/promptfooconfig.{yaml,yml,json}`, {
-    windowsPathsNoEscape: true,
-  });
+  const options = { windowsPathsNoEscape: true };
+  const configFiles = globSync(`${rootDir}/examples/**/promptfooconfig.{yaml,yml,json}`, options);
 
-  it('discovers example configs', () => {
-    expect(configFiles.length).toBeGreaterThan(0);
-  });
+  it('discovers example configs', () => expect(configFiles.length).toBeGreaterThan(0));
 
   for (const file of configFiles) {
     it(`should validate ${path.relative(rootDir, file)}`, async () => {
@@ -412,13 +375,10 @@ describe('TestSuiteSchema extensions', () => {
 
   it('keeps Python and JavaScript hooks with their entrypoints', () => {
     const extensions = [
-      'file://./relative.py:run',
-      'file:///absolute.py:run',
-      'file://hooks.js:run',
-      'file://./relative.ts:run',
-      'file:///absolute.mjs:run',
-      'file://hooks.cjs:run',
-    ];
+      ['file://./relative.py:run', 'file:///absolute.py:run'],
+      ['file://hooks.js:run', 'file://./relative.ts:run'],
+      ['file:///absolute.mjs:run', 'file://hooks.cjs:run'],
+    ].flat();
     expect(TestSuiteSchema.parse({ ...suite, extensions }).extensions).toEqual(extensions);
   });
 
@@ -444,23 +404,15 @@ describe.each([
     expect(schema.parse(base).defaultTest).toBeUndefined();
     const defaultTest = 'file://defaults.yaml';
     expect(schema.parse({ ...base, defaultTest }).defaultTest).toBe(defaultTest);
-    expect(() => schema.parse({ ...base, defaultTest: 'defaults.yaml' })).toThrow(
-      'defaultTest string must start with file://',
-    );
+    const expectedError = 'defaultTest string must start with file://';
+    expect(() => schema.parse({ ...base, defaultTest: 'defaults.yaml' })).toThrow(expectedError);
   });
 
   it('preserves inline defaults while omitting the description', () => {
-    const defaults = {
-      assert: [{ type: 'contains', value: 'test' }],
-      vars: { enabled: true },
-      options: { provider: 'echo' },
-      threshold: 0.8,
-    };
-    expect(
-      schema.parse({
-        ...base,
-        defaultTest: { ...defaults, description: 'Example' },
-      }).defaultTest,
-    ).toEqual(defaults);
+    const assert = [{ type: 'contains', value: 'test' }];
+    const options = { provider: 'echo' };
+    const defaults = { assert, vars: { enabled: true }, options, threshold: 0.8 };
+    const parsed = schema.parse({ ...base, defaultTest: { ...defaults, description: 'Example' } });
+    expect(parsed.defaultTest).toEqual(defaults);
   });
 });

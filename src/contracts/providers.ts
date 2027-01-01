@@ -144,11 +144,7 @@ export interface ProviderEmbeddingResponse {
   embedding?: number[];
   latencyMs?: number;
   tokenUsage?: Partial<TokenUsage>;
-  metadata?: {
-    transformed?: boolean;
-    originalText?: string;
-    [key: string]: any;
-  };
+  metadata?: { transformed?: boolean; originalText?: string; [key: string]: any };
 }
 
 export interface ProviderSimilarityResponse {

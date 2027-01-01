@@ -3,7 +3,7 @@ import * as path from 'node:path';
 
 import { dump } from 'js-yaml';
 import nunjucks from 'nunjucks';
-import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AssertValidationError } from '../../../src/assertions/validateAssertions';
 import cliState from '../../../src/cliState';
 import { getEnvString, getProcessEnv } from '../../../src/envars';
@@ -29,14 +29,21 @@ import { getNunjucksEngineForFilePath } from '../../../src/util/file';
 import { sanitizeConfigForOutput } from '../../../src/util/sanitizer';
 import { getNunjucksEngine } from '../../../src/util/templates';
 import { loadTestsFromGlob, readTest, readTests } from '../../../src/util/testCaseReader';
+import { tempoTracing } from '../../factories/literalFixtures';
 import { mockHttp } from '../../providers/mockHttp';
 import { withoutCache } from '../../providers/openai/shared';
-import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../utils';
+import { createTempDir, mockProcessEnv, removeTempDir } from '../utils';
 
-import type { TestCase, TestSuite, UnifiedConfig } from '../../../src/types/index';
+import type {
+  EvaluateTestSuite,
+  TestCase,
+  TestSuite,
+  UnifiedConfig,
+} from '../../../src/types/index';
 
-const send = mockHttp('OPENAI_');
-aroundEach(withoutCache);
+const evaluateUncached = (suite: EvaluateTestSuite) => evaluate(suite, { cache: false });
+
+const send = mockHttp('OPENAI_', withoutCache);
 
 vi.mock('../../../src/telemetry');
 vi.mock('../../../src/util/azureBlob', async (importOriginal) => ({
@@ -60,9 +67,7 @@ describe('suite environment loading', () => {
     previousConfig = cliState.config;
     previousBasePath = cliState.basePath;
     previousProviders = cliState.selectedProviderConfigs;
-    cliState.config = {
-      env: openAiEnv('previous'),
-    };
+    cliState.config = { env: openAiEnv('previous') };
     tempDir = createTempDir();
     restoreEnv = mockProcessEnv(
       {
@@ -79,8 +84,7 @@ describe('suite environment loading', () => {
   });
 
   afterEach(() => {
-    vi.resetAllMocks();
-    vi.restoreAllMocks();
+    vi.resetAllMocks().restoreAllMocks();
     restoreEnv();
     cliState.config = previousConfig;
     cliState.basePath = previousBasePath;
@@ -107,9 +111,7 @@ describe('suite environment loading', () => {
     return path.join(directory, 'config.json');
   }
 
-  function load(...config: string[]) {
-    return resolveConfigs({ config }, {});
-  }
+  const load = (...config: string[]) => resolveConfigs({ config }, {});
 
   it('combines prompt lists larger than the JavaScript function argument limit', async () => {
     const prompts = Array.from({ length: 140_000 }, (_, index) => `prompt ${index}`);
@@ -122,10 +124,7 @@ describe('suite environment loading', () => {
     const configs = names.map((name) =>
       writeConfig(
         name,
-        {
-          prompts: ['file://prompt.txt', 'prompt.txt'],
-          tests: 'tests.yaml',
-        },
+        { prompts: ['file://prompt.txt', 'prompt.txt'], tests: 'tests.yaml' },
         { 'prompt.txt': name, 'tests.yaml': JSON.stringify([{ vars: { source: name } }]) },
       ),
     );
@@ -140,9 +139,8 @@ describe('suite environment loading', () => {
     expect(testSources?.map((source) => path.basename(source.basePath!))).toEqual(order);
   });
 
-  function reloadSnapshot(config: Partial<UnifiedConfig>) {
-    return resolveConfigs({}, JSON.parse(JSON.stringify(config)));
-  }
+  const reloadSnapshot = (config: Partial<UnifiedConfig>) =>
+    resolveConfigs({}, JSON.parse(JSON.stringify(config)));
 
   it('stringifies env before loading providers and validating the suite, and saves authored values', async () => {
     const env = {
@@ -160,8 +158,7 @@ describe('suite environment loading', () => {
     });
     const { config, testSuite } = await load(configPath);
     for (const provider of [testSuite.providers[0], testSuite.tests?.[0].provider]) {
-      const request = await call(provider);
-      expect(request.url).toBe('http://127.0.0.1:19999/v1/chat/completions');
+      expect((await call(provider)).url).toBe('http://127.0.0.1:19999/v1/chat/completions');
     }
     expect(testSuite.env).toEqual({
       OPENCLAW_GATEWAY_PORT: '19999',
@@ -177,23 +174,12 @@ describe('suite environment loading', () => {
 
   it('applies published tracing defaults to executable and saved file configurations', async () => {
     const input = { enabled: true, otlp: { http: {}, grpc: {} }, storage: {} };
-    const configPath = writeConfig('tracing-defaults', {
-      tracing: input as UnifiedConfig['tracing'],
-    });
-    const resolved = await load(configPath);
-    const expected = {
-      enabled: true,
-      otlp: {
-        http: {
-          enabled: true,
-          port: 4318,
-          host: '127.0.0.1',
-          acceptFormats: ['json', 'protobuf'],
-        },
-        grpc: { enabled: false, port: 4317 },
-      },
-      storage: { type: 'sqlite', retentionDays: 30 },
-    };
+    const tracing = input as UnifiedConfig['tracing'];
+    const resolved = await load(writeConfig('tracing-defaults', { tracing }));
+    const acceptFormats = ['json', 'protobuf'];
+    const grpc = { enabled: false, port: 4317 };
+    const otlp = { http: { enabled: true, port: 4318, host: '127.0.0.1', acceptFormats }, grpc };
+    const expected = { enabled: true, otlp, storage: { type: 'sqlite', retentionDays: 30 } };
 
     expect(resolved.testSuite.tracing).toEqual(expected);
     expect(resolved.config.tracing).toEqual(expected);
@@ -215,15 +201,13 @@ describe('suite environment loading', () => {
   const verdict = '{"pass":true,"score":1,"reason":"ok"}';
 
   function completion(content: string) {
-    return Response.json({
-      choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }],
-    });
+    const choices = [{ message: { role: 'assistant', content }, finish_reason: 'stop' }];
+    return Response.json({ choices });
   }
 
   it('keeps file defaults below suite overrides without adding them to config.env', async () => {
-    const configPath = writeConfig('file-defaults', {
-      env: { OPENAI_API_KEY: '{{env.OPENAI_API_KEY}}' },
-    });
+    const config = { env: { OPENAI_API_KEY: '{{env.OPENAI_API_KEY}}' } };
+    const configPath = writeConfig('file-defaults', config);
     await cliState.withEnvFileOverrides(
       { OPENAI_API_KEY: 'file-key', OPENAI_API_BASE_URL: undefined, OPENAI_ORGANIZATION: '' },
       async () => {
@@ -232,8 +216,7 @@ describe('suite environment loading', () => {
           OPENAI_API_BASE_URL: 'https://process.example/v1',
           OPENAI_ORGANIZATION: '',
         });
-        const config = await readConfig(configPath);
-        expect(config.env?.OPENAI_API_KEY).toBe('file-key');
+        expect((await readConfig(configPath)).env?.OPENAI_API_KEY).toBe('file-key');
         expect(cliState.env).toBeUndefined();
         for (const env of [undefined, {}, { OPENAI_API_KEY: undefined }]) {
           cliState.withEnv(env, () => {
@@ -251,42 +234,32 @@ describe('suite environment loading', () => {
     expect(process.env.OPENAI_API_KEY).toBe('process-key');
   });
 
-  it.each(['process', 'file', 'suite'] as const)(
-    'honors %s restrictions when templating file defaults',
-    async (source) => {
-      mockProcessEnv({
-        PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS: source === 'process' ? 'true' : 'false',
-      });
-      await cliState.withEnvFileOverrides(
-        {
-          OPENAI_API_KEY: 'file-key',
-          PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS: source === 'file' ? 'true' : 'false',
-        },
-        () =>
-          cliState.withEnv(
-            { PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS: source === 'suite' ? 'true' : 'false' },
-            async () => {
-              expect(getEnvString('OPENAI_API_KEY')).toBe('file-key');
-              expect(getNunjucksEngine().renderString('{{env.OPENAI_API_KEY}}', {})).toBe('');
-              expect(
-                getNunjucksEngine().renderString(
-                  '{% for key, value in env %}{{value}}{% endfor %}',
-                  {},
-                ),
-              ).not.toContain('file-key');
-              if (source !== 'suite') {
-                const config = await readConfig(
-                  writeConfig('blocked-file-defaults', {
-                    env: { OPENAI_API_KEY: '{{env.OPENAI_API_KEY}}' },
-                  }),
-                );
-                expect(config.env?.OPENAI_API_KEY).toBe('{{env.OPENAI_API_KEY}}');
-              }
-            },
-          ),
-      );
-    },
-  );
+  const sourceCases = ['process', 'file', 'suite'] as const;
+  it.each(sourceCases)('honors %s restrictions when templating file defaults', async (source) => {
+    const env = { PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS: source === 'process' ? 'true' : 'false' };
+    mockProcessEnv(env);
+    await cliState.withEnvFileOverrides(
+      {
+        OPENAI_API_KEY: 'file-key',
+        PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS: source === 'file' ? 'true' : 'false',
+      },
+      () =>
+        cliState.withEnv(
+          { PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS: source === 'suite' ? 'true' : 'false' },
+          async () => {
+            expect(getEnvString('OPENAI_API_KEY')).toBe('file-key');
+            expect(getNunjucksEngine().renderString('{{env.OPENAI_API_KEY}}', {})).toBe('');
+            const filters = '{% for key, value in env %}{{value}}{% endfor %}';
+            expect(getNunjucksEngine().renderString(filters, {})).not.toContain('file-key');
+            if (source !== 'suite') {
+              const env = { OPENAI_API_KEY: '{{env.OPENAI_API_KEY}}' };
+              const config = await readConfig(writeConfig('blocked-file-defaults', { env }));
+              expect(config.env?.OPENAI_API_KEY).toBe('{{env.OPENAI_API_KEY}}');
+            }
+          },
+        ),
+    );
+  });
 
   function requireProvider(value: unknown) {
     if (!isApiProvider(value)) {
@@ -320,35 +293,30 @@ describe('suite environment loading', () => {
     return requests.sort();
   }
 
-  it.each([undefined, {}])(
-    'selects the same optional env in readers and loaders (%j)',
-    async (env) => {
-      await cliState.withEnv(openAiEnv('scoped'), async () => {
-        const test = { provider: 'openai:chat:test-model' };
-        const loaded = [
-          (await readTest(test, '', false, env)).provider,
-          (await readTests([test], '', env))[0].provider,
-          await loadApiProvider(test.provider, { env }),
-          (await loadApiProviders([test.provider], { env }))[0],
-        ];
-        await cliState.withEnv(openAiEnv('later'), async () => {
-          for (const provider of loaded) {
-            await expectRequest(provider, env ? 'later' : 'scoped');
-          }
-        });
-        const fn = await resolveProvider(
-          async () => ({ output: getEnvString('OPENAI_API_KEY') }),
-          {},
-          { env },
-        );
-        expect(
-          await cliState.withEnv({ OPENAI_API_KEY: 'later-key' }, () => fn.callApi('')),
-        ).toEqual({
-          output: env ? 'process-key' : 'scoped-key',
-        });
+  const envCases = [undefined, {}];
+  it.each(envCases)('selects the same optional env in readers and loaders (%j)', async (env) => {
+    await cliState.withEnv(openAiEnv('scoped'), async () => {
+      const test = { provider: 'openai:chat:test-model' };
+      const loaded = [
+        (await readTest(test, '', false, env)).provider,
+        (await readTests([test], '', env))[0].provider,
+        await loadApiProvider(test.provider, { env }),
+        (await loadApiProviders([test.provider], { env }))[0],
+      ];
+      await cliState.withEnv(openAiEnv('later'), async () => {
+        for (const provider of loaded) {
+          await expectRequest(provider, env ? 'later' : 'scoped');
+        }
       });
-    },
-  );
+      const fn = await resolveProvider(
+        async () => ({ output: getEnvString('OPENAI_API_KEY') }),
+        {},
+        { env },
+      );
+      const actual = await cliState.withEnv({ OPENAI_API_KEY: 'later-key' }, () => fn.callApi(''));
+      expect(actual).toEqual({ output: env ? 'process-key' : 'scoped-key' });
+    });
+  });
 
   const fileEndpoint = 'https://file.example/v1/chat/completions';
   const suiteEndpoint = 'https://suite.example/v1/chat/completions';
@@ -371,19 +339,15 @@ describe('suite environment loading', () => {
     'selects credentials for concrete and default targets and graders on %s SDK rows',
     async (source, env, graderEndpoint, modelEndpoint) => {
       send.mockImplementation(async () => completion(verdict));
+      const provider = writeProvider('target');
+      const embedding = 'file://unused.yaml';
       const rows = [
-        {
-          provider: writeProvider('target'),
-          assert: [{ ...rubric, provider: writeProvider('assertion') }],
-        },
+        { provider, assert: [{ ...rubric, provider: writeProvider('assertion') }] },
         {
           provider: 'openai:chat:test-model',
           assert: [
             { type: 'equals' as const, value: verdict },
-            {
-              ...rubric,
-              provider: { text: writeProvider('typed'), embedding: 'file://unused.yaml' },
-            },
+            { ...rubric, provider: { text: writeProvider('typed'), embedding } },
           ],
         },
         { options: { provider: writeProvider('options') }, assert: [rubric] },
@@ -392,17 +356,14 @@ describe('suite environment loading', () => {
       writeFiles({ [file]: JSON.stringify(rows) });
       const absolute = path.join(tempDir, file);
       const tests = { inline: rows, relative: file, absolute, object: { path: absolute } };
-      const result = await evaluate(
-        {
-          basePath: tempDir,
-          env,
-          providers: ['echo'],
-          defaultTest: { provider: writeProvider('default') },
-          prompts: ['answer'],
-          tests: tests[source],
-        },
-        { cache: false },
-      );
+      const result = await evaluateUncached({
+        basePath: tempDir,
+        env,
+        providers: ['echo'],
+        defaultTest: { provider: writeProvider('default') },
+        prompts: ['answer'],
+        tests: tests[source],
+      });
       expect(await result.getResults()).toMatchObject(Array(3).fill({ success: true, score: 1 }));
       expect(await modelRequests()).toEqual([
         ['assertion', graderEndpoint, 'Bearer suite-key'],
@@ -422,11 +383,9 @@ describe('suite environment loading', () => {
       writeProvider('scalar', tempDir),
     ];
     const assertions = graders.map((provider) => ({ ...rubric, provider }));
-    const suite: TestSuite = {
-      providers: await loadApiProviders(['echo']),
-      prompts: [{ raw: 'answer', label: 'answer' }],
-      tests: [{ assert: assertions }],
-    };
+    const prompts = [{ raw: 'answer', label: 'answer' }];
+    const tests = [{ assert: assertions }];
+    const suite: TestSuite = { providers: await loadApiProviders(['echo']), prompts, tests };
     const original = structuredClone(assertions);
     send.mockImplementation(async () => completion(verdict));
     for (const key of ['first-key', 'second-key']) {
@@ -446,7 +405,7 @@ describe('suite environment loading', () => {
   it.each(['sdk', 'resolved', 'cloud'] as const)(
     'isolates credentials, grader and selected target in overlapping %s evaluations',
     async (mode) => {
-      const bothStarted = createDeferred<void>();
+      const bothStarted = Promise.withResolvers<void>();
       let started = 0;
       const previous = cliState.config;
       cliState.selectedProviderConfigs = ['promptfoo://provider/stale'];
@@ -455,8 +414,7 @@ describe('suite environment loading', () => {
       const results = await Promise.all(
         ['first', 'second'].map(async (name) => {
           const target = 'promptfoo://provider/' + name;
-          const key = name + '-key';
-          const env = { OPENAI_API_KEY: key };
+          const env = { OPENAI_API_KEY: name + '-key' };
           let observed: unknown;
           const provider = {
             id: () => 'target-' + name,
@@ -479,15 +437,12 @@ describe('suite environment loading', () => {
               return { output: prompt + ':' + getEnvString('OPENAI_API_KEY') };
             },
           };
-          const config = {
-            defaultTest: { options: { provider: { id: 'echo', label: name } } },
-            redteam: { purpose: name },
-            env,
-          };
+          const defaultTest = { options: { provider: { id: 'echo', label: name } } };
+          const config = { defaultTest, redteam: { purpose: name }, env };
           const suite = { providers: [provider], tests, env };
           const evaluation =
             mode === 'sdk'
-              ? await evaluate({ ...config, ...suite, prompts: [raw] }, { cache: false })
+              ? await evaluateUncached({ ...config, ...suite, prompts: [raw] })
               : await evaluateResolved(
                   { ...suite, prompts: [{ raw, label: 'prompt' }] },
                   new Eval({ ...config, providers: ['promptfoo://provider/unselected'] }),
@@ -497,12 +452,8 @@ describe('suite environment loading', () => {
         }),
       );
       for (const { name, observed, rows } of results) {
-        expect(observed).toEqual({
-          grader: name,
-          target: name,
-          purpose: name,
-          rubric: name + '-key',
-        });
+        const expected = { grader: name, target: name, purpose: name, rubric: name + '-key' };
+        expect(observed).toEqual(expected);
         expect(rows).toMatchObject([
           { success: true, score: 1, response: { output: name + '-key:' + name + '-key' } },
         ]);
@@ -524,8 +475,7 @@ describe('suite environment loading', () => {
       } }] }]
     };`,
     );
-    const config = await combineConfigs([configPath]);
-    const first = config.scenarios?.[0];
+    const first = (await combineConfigs([configPath])).scenarios?.[0];
     const vars = first && typeof first === 'object' ? first.tests?.[0].vars : undefined;
     expect(vars?.date).toBeInstanceOf(Date);
     expect(vars?.url).toBeInstanceOf(URL);
@@ -579,11 +529,9 @@ describe('suite environment loading', () => {
       { 'tests.yaml': '- provider: openai:chat:external' },
     );
     const { config, testSuite } = await load(configPath);
-    const next = writeConfig('next', {
-      providers: [
-        { id: 'openai:chat:next', config: { apiBaseUrl: '{{ env.OPENAI_API_BASE_URL }}' } },
-      ],
-    });
+    const id = 'openai:chat:next';
+    const apiBaseUrl = '{{ env.OPENAI_API_BASE_URL }}';
+    const next = writeConfig('next', { providers: [{ id, config: { apiBaseUrl } }] });
     const withoutEnv = await load(next);
     await expectRequest(withoutEnv.testSuite.providers[0], 'process');
     const providers = {
@@ -605,56 +553,42 @@ describe('suite environment loading', () => {
     const tests = ['excluded', 'match-one', 'match-two', 'match-three', 'match-four'].map(
       (description) => ({ description, provider: 'echo', vars: { source: description } }),
     );
-    const path = writeConfig('filtered-scenario', {
-      scenarios: [{ config: [{}], tests }],
-      commandLineOptions: { filterSample: 2, filterSampleSeed: 0 },
-    });
-    const initial = await resolveConfigs(
-      { config: [path], filterPattern: '^match', filterFirstN: 3 },
-      {},
-    );
+    const name = 'filtered-scenario';
+    const commandLineOptions = { filterSample: 2, filterSampleSeed: 0 };
+    const path = writeConfig(name, { scenarios: [{ config: [{}], tests }], commandLineOptions });
+    const filterPattern = '^match';
+    const initial = await resolveConfigs({ config: [path], filterPattern, filterFirstN: 3 }, {});
     expect(initial.config.scenarios).toMatchObject([{ tests: [tests[2], tests[3]] }]);
     const replay = await reloadSnapshot(initial.config);
     for (const { testSuite } of [initial, replay]) {
-      expect(testSuite.scenarios?.[0].tests.map((test) => test.vars?.source)).toEqual([
-        'match-two',
-        'match-three',
-      ]);
+      const expected = ['match-two', 'match-three'];
+      expect(testSuite.scenarios?.[0].tests.map((test) => test.vars?.source)).toEqual(expected);
     }
   });
 
-  it.each(['PROMPTFOO_DISABLE_TEMPLATING', 'PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS'] as const)(
-    'applies config-local %s before rendering env aliases',
-    async (flag) => {
-      mockProcessEnv({ ACTUAL_SECRET: 'fixture-short' });
-      const configPath = writeConfig('restricted-alias', {
-        env: { [flag]: 'true', VISIBLE_VALUE: '{{ env.ACTUAL_SECRET }}' },
-        metadata: { visible: '{{ env.VISIBLE_VALUE }}' },
-      });
-      const config = await readConfig(configPath);
-      expect(JSON.stringify(config)).not.toContain('fixture-short');
-      expect(process.env.ACTUAL_SECRET).toBe('fixture-short');
-    },
-  );
+  const flags = ['PROMPTFOO_DISABLE_TEMPLATING', 'PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS'] as const;
+  it.each(flags)('applies config-local %s before rendering env aliases', async (flag) => {
+    mockProcessEnv({ ACTUAL_SECRET: 'fixture-short' });
+    const configPath = writeConfig('restricted-alias', {
+      env: { [flag]: 'true', VISIBLE_VALUE: '{{ env.ACTUAL_SECRET }}' },
+      metadata: { visible: '{{ env.VISIBLE_VALUE }}' },
+    });
+    const config = await readConfig(configPath);
+    expect(JSON.stringify(config)).not.toContain('fixture-short');
+    expect(process.env.ACTUAL_SECRET).toBe('fixture-short');
+  });
 
   it('persists dataset rows independently of their source path', async () => {
     const snapshots = [];
     for (const name of ['first', 'second']) {
-      const configPath = writeConfig(
-        name,
-        { tests: 'file://tests.csv' },
-        {
-          'tests.csv': 'source\nalpha\nbeta\n',
-        },
-      );
+      const tests = 'file://tests.csv';
+      const configPath = writeConfig(name, { tests }, { 'tests.csv': 'source\nalpha\nbeta\n' });
       const { config } = await load(configPath);
       snapshots.push(config.tests);
     }
     expect(snapshots[0]).toEqual(snapshots[1]);
-    expect(snapshots[0]).toMatchObject([
-      { vars: { source: 'alpha' } },
-      { vars: { source: 'beta' } },
-    ]);
+    const vars = { source: 'alpha' };
+    expect(snapshots[0]).toMatchObject([{ vars }, { vars: { source: 'beta' } }]);
   });
 
   const privateTarget = (name: string) => `class Target {
@@ -710,13 +644,11 @@ describe('suite environment loading', () => {
       const warning = vi.spyOn(logger, 'warn');
       const { config, testSuite } = await load(configPath);
       const result = await evaluateResolved(testSuite, new Eval(config), {});
-      expect(await result.getResults()).toMatchObject([
-        { success: true, response: { output: 'from target' } },
-      ]);
+      const actual = await result.getResults();
+      expect(actual).toMatchObject([{ success: true, response: { output: 'from target' } }]);
       expect(JSON.stringify(config)).not.toContain('private-runtime-value');
-      expect(warning).toHaveBeenCalledWith(
-        expect.stringContaining('cannot be saved for resume/retry'),
-      );
+      const expectedText = 'cannot be saved for resume/retry';
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining(expectedText));
     },
   );
 
@@ -732,28 +664,22 @@ describe('suite environment loading', () => {
     }`,
     );
     const assertion = { type: 'llm-rubric' as const, value: 'ok', provider: 'file://judge.cjs' };
-    const result = await evaluate(
-      {
-        basePath: tempDir,
-        prompts: ['answer'],
-        providers: [{ id: 'file://judge.cjs', config: { marker: 'configured' } }],
-        tests: [
-          { assert: [assertion] },
-          {
-            options: { provider: 'file://judge.cjs' },
-            assert: [{ type: 'llm-rubric', value: 'ok' }],
-          },
-          { assert: [{ ...assertion, provider: { text: 'file://judge.cjs' } }] },
-          { assert: [{ type: 'assert-set', assert: [assertion] }] },
-        ],
-      },
-      { cache: false },
-    );
+    const options = { provider: 'file://judge.cjs' };
+    const result = await evaluateUncached({
+      basePath: tempDir,
+      prompts: ['answer'],
+      providers: [{ id: 'file://judge.cjs', config: { marker: 'configured' } }],
+      tests: [
+        { assert: [assertion] },
+        { options, assert: [{ type: 'llm-rubric', value: 'ok' }] },
+        { assert: [{ ...assertion, provider: { text: 'file://judge.cjs' } }] },
+        { assert: [{ type: 'assert-set', assert: [assertion] }] },
+      ],
+    });
     const rows = await result.getResults();
     expect(rows).toHaveLength(4);
-    expect(rows.map(({ success, score }) => ({ success, score }))).toEqual(
-      Array(4).fill({ success: true, score: 1 }),
-    );
+    const actual = rows.map(({ success, score }) => ({ success, score }));
+    expect(actual).toEqual(Array(4).fill({ success: true, score: 1 }));
   });
 
   it.each(['scalar', 'array'])(
@@ -775,12 +701,8 @@ describe('suite environment loading', () => {
           ${providerModule('local')}`,
       });
       const metadata = { source: 'dataset', __promptfoo: { retained: 1 } };
-      const data = {
-        description: 'remote',
-        vars,
-        provider,
-        assert: [{ type: 'equals', value: 'hello' }],
-      };
+      const assert = [{ type: 'equals', value: 'hello' }];
+      const data = { description: 'remote', vars, provider, assert };
       const rows = [
         { path: generator, vars: { source: 'remote' } },
         { ...data, metadata },
@@ -791,33 +713,25 @@ describe('suite environment loading', () => {
       const filename = writeConfig('remote', { tests: form === 'array' ? [uri] : uri });
       const first = await load(filename);
       expect(first.testSuite.tests).toMatchObject(rows);
-      expect(first.testSuite.tests?.[1].metadata?.__promptfoo).toEqual({
-        retained: 1,
-        remote: true,
-      });
-      const result = await evaluate(
-        { prompts: ['hello'], providers: ['echo'], tests: first.testSuite.tests },
-        { cache: false },
-      );
-      expect(await result.getResults()).toMatchObject(
-        Array(2).fill({ success: true, response: { output: 'hello' } }),
-      );
-      expect(await readTests(JSON.parse(JSON.stringify(first.testSuite.tests)))).toEqual(
-        first.testSuite.tests,
-      );
+      const expected = { retained: 1, remote: true };
+      expect(first.testSuite.tests?.[1].metadata?.__promptfoo).toEqual(expected);
+      const suite = { prompts: ['hello'], providers: ['echo'], tests: first.testSuite.tests };
+      const result = await evaluateUncached(suite);
+      const actual = await result.getResults();
+      expect(actual).toMatchObject(Array(2).fill({ success: true, response: { output: 'hello' } }));
+      const pending = readTests(JSON.parse(JSON.stringify(first.testSuite.tests)));
+      expect(await pending).toEqual(first.testSuite.tests);
 
       const exported = sanitizeConfigForOutput(first.config, { shouldStripMetadata: true });
       for (const snapshot of [first.config, exported]) {
-        const replay = await reloadSnapshot(snapshot);
-        expect(replay.testSuite.tests).toMatchObject([rows[0], data]);
+        expect((await reloadSnapshot(snapshot)).testSuite.tests).toMatchObject([rows[0], data]);
       }
       expect(readAzureBlobText).toHaveBeenCalledExactlyOnceWith(uri);
       expect(fs.existsSync(marker)).toBe(false);
       expect(fs.existsSync(imported)).toBe(false);
 
       // Use the same files locally after the remote checks so the module cache starts cold.
-      const local = await readTests(rows as unknown as TestCase[], tempDir);
-      expect(local).toMatchObject([
+      expect(await readTests(rows as unknown as TestCase[], tempDir)).toMatchObject([
         { vars: { source: 'local' } },
         { vars: { source: 'local' }, provider: { label: 'local' } },
       ]);
@@ -834,28 +748,22 @@ describe('suite environment loading', () => {
       'filter.cjs': "module.exports = (value) => 'filtered:' + value;",
     });
     const outputPath = path.join(tempDir, 'sdk-results.json');
-    const result = await evaluate(
-      {
-        basePath: path.relative(process.cwd(), tempDir),
-        outputPath,
-        env: { OPENAI_API_KEY: content, PROMPTFOO_STRIP_PROMPT_TEXT: 'true' },
-        prompts: ['file://prompt.yaml'],
-        providers: ['echo'],
-        tests: [{ vars: { input: 'sdk' } }],
-        nunjucksFilters: { selected: 'filter.cjs' },
-      },
-      { cache: false },
-    );
-    const [row] = await result.getResults();
-    expect(JSON.parse(row.response!.output as string)).toEqual({
-      content: 'suite content',
-      filtered: 'filtered:sdk',
+    const result = await evaluateUncached({
+      basePath: path.relative(process.cwd(), tempDir),
+      outputPath,
+      env: { OPENAI_API_KEY: content, PROMPTFOO_STRIP_PROMPT_TEXT: 'true' },
+      prompts: ['file://prompt.yaml'],
+      providers: ['echo'],
+      tests: [{ vars: { input: 'sdk' } }],
+      nunjucksFilters: { selected: 'filter.cjs' },
     });
+    const [row] = await result.getResults();
+    const expected = { content: 'suite content', filtered: 'filtered:sdk' };
+    expect(JSON.parse(row.response!.output as string)).toEqual(expected);
     expect(result.config.basePath).toBe(tempDir);
     const exported = JSON.parse(fs.readFileSync(outputPath, 'utf8'));
-    expect(exported.results.prompts.map((prompt: { raw: string }) => prompt.raw)).toEqual([
-      '[prompt stripped]',
-    ]);
+    const actual = exported.results.prompts.map((prompt: { raw: string }) => prompt.raw);
+    expect(actual).toEqual(['[prompt stripped]']);
   });
 
   it('loads standalone assertions against model outputs from an absolute path', async () => {
@@ -882,11 +790,9 @@ describe('suite environment loading', () => {
     cliState.config = {
       env: { PROMPTFOO_DISABLE_REF_PARSER: 'true', PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS: 'true' },
     };
-    const config = {
-      definitions: { meta: { source: 'current' } },
-      metadata: { $ref: '#/definitions/meta' },
-      description: '{{ env.OPENAI_API_KEY }}',
-    };
+    const definitions = { meta: { source: 'current' } };
+    const metadata = { $ref: '#/definitions/meta' };
+    const config = { definitions, metadata, description: '{{ env.OPENAI_API_KEY }}' };
     const configPath = writeConfig('ref-parser', config);
     for (const result of [
       await readConfig(configPath),
@@ -899,22 +805,16 @@ describe('suite environment loading', () => {
   });
 
   it('keeps config value and file paths literal when templating is disabled', async () => {
-    const configPath = writeConfig(
-      'literal-paths',
-      {
-        env: { SOURCE: 'rendered', PROMPTFOO_DISABLE_TEMPLATING: 'true' },
-        description: '{{ env.SOURCE }}',
-        defaultTest: 'file://{{ env.SOURCE }}-default.yaml',
-        scenarios: ['file://{{ env.SOURCE }}-scenario.yaml'],
-      },
-      {
-        '{{ env.SOURCE }}-default.yaml': 'vars: { source: literal }',
-        'rendered-default.yaml': 'vars: { source: wrong }',
-        '{{ env.SOURCE }}-scenario.yaml':
-          '- config: [{}]\n  tests: [{ vars: { source: literal } }]',
-        'rendered-scenario.yaml': '- config: [{}]\n  tests: [{ vars: { source: wrong } }]',
-      },
-    );
+    const env = { SOURCE: 'rendered', PROMPTFOO_DISABLE_TEMPLATING: 'true' };
+    const defaultTest = 'file://{{ env.SOURCE }}-default.yaml';
+    const scenarios = ['file://{{ env.SOURCE }}-scenario.yaml'];
+    const config = { env, description: '{{ env.SOURCE }}', defaultTest, scenarios };
+    const configPath = writeConfig('literal-paths', config, {
+      '{{ env.SOURCE }}-default.yaml': 'vars: { source: literal }',
+      'rendered-default.yaml': 'vars: { source: wrong }',
+      '{{ env.SOURCE }}-scenario.yaml': '- config: [{}]\n  tests: [{ vars: { source: literal } }]',
+      'rendered-scenario.yaml': '- config: [{}]\n  tests: [{ vars: { source: wrong } }]',
+    });
     expect((await readConfig(configPath)).description).toBe('{{ env.SOURCE }}');
     const { testSuite } = await load(configPath);
     expect(testSuite.defaultTest).toMatchObject({ vars: { source: 'literal' } });
@@ -928,20 +828,14 @@ describe('suite environment loading', () => {
     { type: 'assert-set', assert: null },
     { type: 'assert-set', assert: {} },
   ])('reports malformed assertion %j through assertion validation', async (assertion) => {
-    const configPath = writeConfig(
-      'invalid-assertion',
-      { tests: 'tests.json' },
-      {
-        'tests.json': JSON.stringify([{ assert: [assertion] }]),
-      },
-    );
+    const config = { tests: 'tests.json' };
+    const files = { 'tests.json': JSON.stringify([{ assert: [assertion] }]) };
+    const configPath = writeConfig('invalid-assertion', config, files);
     await expect(load(configPath)).rejects.toBeInstanceOf(AssertValidationError);
   });
 
-  const typo = {
-    description: 'checks output',
-    asssert: [{ type: 'equals', value: 'never checked' }],
-  };
+  const asssert = [{ type: 'equals', value: 'never checked' }];
+  const typo = { description: 'checks output', asssert };
   it.each([
     { source: 'inline', tests: [typo] },
     { source: 'jsonl', tests: 'cases.jsonl' },
@@ -961,13 +855,9 @@ describe('suite environment loading', () => {
   });
 
   it('retains configured grader selection from an external defaultTest', async () => {
-    const configPath = writeConfig(
-      'default-grader',
-      { defaultTest: 'file://defaults.yaml' },
-      {
-        'defaults.yaml': 'options: { provider: openai:chat:configured-judge }',
-      },
-    );
+    const config = { defaultTest: 'file://defaults.yaml' };
+    const files = { 'defaults.yaml': 'options: { provider: openai:chat:configured-judge }' };
+    const configPath = writeConfig('default-grader', config, files);
     redteamProviderManager.clearProvider();
     try {
       await load(configPath);
@@ -980,47 +870,32 @@ describe('suite environment loading', () => {
   });
 
   it('accepts a description-only generator row', async () => {
-    fs.writeFileSync(
-      path.join(tempDir, 'description.cjs'),
-      "module.exports = () => [{ description: 'only a description' }];",
-    );
-    const result = await evaluate(
-      {
-        basePath: tempDir,
-        prompts: ['hello'],
-        providers: ['echo'],
-        tests: { path: 'description.cjs' },
-      },
-      { cache: false },
-    );
-    expect(await result.getResults()).toMatchObject([
-      {
-        testCase: { description: 'only a description' },
-        success: true,
-        response: { output: 'hello' },
-      },
-    ]);
+    const contents = "module.exports = () => [{ description: 'only a description' }];";
+    fs.writeFileSync(path.join(tempDir, 'description.cjs'), contents);
+    const prompts = ['hello'];
+    const providers = ['echo'];
+    const tests = { path: 'description.cjs' };
+    const result = await evaluateUncached({ basePath: tempDir, prompts, providers, tests });
+    const testCase = { description: 'only a description' };
+    const response = { output: 'hello' };
+    expect(await result.getResults()).toMatchObject([{ testCase, success: true, response }]);
   });
 
   it.each(['string', 'array'] as const)('preserves a %s remote scenario source', async (form) => {
     const uri = 'az://account/container/tests.yaml';
     vi.mocked(readAzureBlobText).mockResolvedValue('- vars: { source: remote }');
-    const configPath = writeConfig('remote-scenario', {
-      scenarios: [
-        { config: [{}], tests: (form === 'string' ? uri : [uri]) as unknown as TestCase[] },
-      ],
-    });
-    const { testSuite } = await load(configPath);
+    const scenarios = [
+      { config: [{}], tests: (form === 'string' ? uri : [uri]) as unknown as TestCase[] },
+    ];
+    const { testSuite } = await load(writeConfig('remote-scenario', { scenarios }));
     expect(testSuite.scenarios?.[0].tests?.map((test) => test.vars?.source)).toEqual(['remote']);
     expect(readAzureBlobText).toHaveBeenCalledExactlyOnceWith(uri);
   });
 
   it('replays top-level and scenario rows from two configs after deleting their generators', async () => {
     const configs = ['first', 'second'].map((name) => {
-      const source = {
-        path: 'cases.cjs',
-        config: { value: 'file://value.json', next: ['file://next.json'] },
-      };
+      const config = { value: 'file://value.json', next: ['file://next.json'] };
+      const source = { path: 'cases.cjs', config };
       return writeConfig(
         name,
         {
@@ -1046,12 +921,8 @@ describe('suite environment loading', () => {
     }
     const replay = await reloadSnapshot(first.config);
     for (const { testSuite } of [first, replay]) {
-      expect(testSuite.tests?.map((test) => test.vars?.source)).toEqual([
-        'first',
-        'first-next',
-        'second',
-        'second-next',
-      ]);
+      const expected = ['first', 'first-next', 'second', 'second-next'];
+      expect(testSuite.tests?.map((test) => test.vars?.source)).toEqual(expected);
       expect(testSuite.scenarios?.map((s) => s.tests.map((test) => test.vars?.source))).toEqual([
         ['first', 'first-next'],
         ['first', 'first-next'],
@@ -1106,16 +977,10 @@ describe('suite environment loading', () => {
   });
 
   it('renders default, scenario, and nested test paths using the combined env before making paths absolute', async () => {
-    const source = writeConfig('source', {
-      defaultTest: 'file://{{ env.SHARED_DIR }}/default.yaml',
-      scenarios: [
-        'file://{{ env.SHARED_DIR }}/scenarios.yaml',
-        {
-          config: [{}],
-          tests: ['file://{{ env.SHARED_DIR }}/tests.yaml'] as unknown as TestCase[],
-        },
-      ],
-    });
+    const tests = ['file://{{ env.SHARED_DIR }}/tests.yaml'] as unknown as TestCase[];
+    const defaultTest = 'file://{{ env.SHARED_DIR }}/default.yaml';
+    const scenarios = ['file://{{ env.SHARED_DIR }}/scenarios.yaml', { config: [{}], tests }];
+    const source = writeConfig('source', { defaultTest, scenarios });
     const shared = writeConfig(
       'shared',
       {
@@ -1132,61 +997,46 @@ describe('suite environment loading', () => {
     );
     const { testSuite } = await load(source, shared);
     expect(testSuite.defaultTest).toMatchObject({ vars: { source: 'default' } });
-    expect(testSuite.scenarios?.map((s) => s.tests[0].vars?.source)).toEqual([
-      'scenario',
-      'nested',
-    ]);
+    const expected = ['scenario', 'nested'];
+    expect(testSuite.scenarios?.map((s) => s.tests[0].vars?.source)).toEqual(expected);
   });
 
-  it.each(['top-level', 'scenario'])(
-    'reports a missing literal %s source as a config error',
-    async (location) => {
-      const configPath = writeConfig('missing-scenario', {
-        ...(location === 'scenario'
-          ? {
-              scenarios: [
-                { config: [{}], tests: ['file://missing.yaml'] as unknown as TestCase[] },
-              ],
-            }
-          : { tests: ['file://missing.yaml'] }),
-      });
-      const result = load(configPath);
-      await expect(result).rejects.toBeInstanceOf(ConfigResolutionError);
-      await expect(result).rejects.toThrow(path.join(path.dirname(configPath), 'missing.yaml'));
-    },
-  );
+  const locations = ['top-level', 'scenario'];
+  it.each(locations)('reports a missing literal %s source as a config error', async (location) => {
+    const tests = ['file://missing.yaml'];
+    const configPath = writeConfig('missing-scenario', {
+      ...(location === 'scenario'
+        ? { scenarios: [{ config: [{}], tests: ['file://missing.yaml'] as unknown as TestCase[] }] }
+        : { tests }),
+    });
+    const result = load(configPath);
+    await expect(result).rejects.toBeInstanceOf(ConfigResolutionError);
+    await expect(result).rejects.toThrow(path.join(path.dirname(configPath), 'missing.yaml'));
+  });
 
   it.each([
     { flag: 'tests', file: 'tests/cases.yaml', expected: 'working-directory' },
     { flag: 'vars', file: 'tests/cases.yaml', expected: 'config-directory' },
     { flag: 'vars', file: 'only-in-config.csv', expected: 'from-csv' },
-  ] as const)(
-    'resolves --$flag $file from its released relative path base',
-    async ({ flag, file, expected }) => {
-      const configPath = writeConfig(
-        'cli-path',
-        { tests: ['file://ignored.cjs'] },
-        {
-          'ignored.cjs': "throw new Error('Ignored test source was executed');",
-          'tests/cases.yaml': '- vars: {source: config-directory}',
-          'only-in-config.csv': 'source\nfrom-csv\n',
-        },
-      );
-      writeFiles({ 'tests/cases.yaml': '- vars: {source: working-directory}' });
-      vi.spyOn(process, 'cwd').mockReturnValue(tempDir);
-      const { testSuite } = await resolveConfigs({ config: [configPath], [flag]: file }, {});
-      expect(testSuite.tests).toMatchObject([{ vars: { source: expected } }]);
-    },
-  );
+  ] as const)('resolves --$flag $file from its released relative path base', async (sample) => {
+    const { flag, file, expected } = sample;
+    const config = { tests: ['file://ignored.cjs'] };
+    const configPath = writeConfig('cli-path', config, {
+      'ignored.cjs': "throw new Error('Ignored test source was executed');",
+      'tests/cases.yaml': '- vars: {source: config-directory}',
+      'only-in-config.csv': 'source\nfrom-csv\n',
+    });
+    writeFiles({ 'tests/cases.yaml': '- vars: {source: working-directory}' });
+    vi.spyOn(process, 'cwd').mockReturnValue(tempDir);
+    const { testSuite } = await resolveConfigs({ config: [configPath], [flag]: file }, {});
+    expect(testSuite.tests).toMatchObject([{ vars: { source: expected } }]);
+  });
 
   it('loads nested defaults from the config root and merges independent command affixes', async () => {
+    const prompts = ['value={{value}}'];
     const configPath = writeConfig(
       'default-runtime-file',
-      {
-        prompts: ['value={{value}}'],
-        defaultTest: 'file://defaults/default.yaml',
-        tests: [{ description: 'echo' }],
-      },
+      { prompts, defaultTest: 'file://defaults/default.yaml', tests: [{ description: 'echo' }] },
       {
         'defaults/default.yaml':
           "vars: vars.yaml\nprovider: file://provider.yaml\noptions: { suffix: ':CONFIG' }",
@@ -1196,48 +1046,31 @@ describe('suite environment loading', () => {
         'defaults/provider.yaml': 'id: echo\nlabel: wrong-shadow',
       },
     );
-    const { config, testSuite } = await resolveConfigs(
-      { config: [configPath], promptPrefix: 'CLI:', promptSuffix: ':CLI' },
-      {},
-    );
+    const options = { config: [configPath], promptPrefix: 'CLI:', promptSuffix: ':CLI' };
+    const { config, testSuite } = await resolveConfigs(options, {});
     expect(testSuite.defaultTest).toMatchObject({ provider: { label: 'root' } });
     const result = await evaluateResolved(testSuite, new Eval(config), { cache: false });
-    expect(await result.getResults()).toMatchObject([
-      {
-        success: true,
-        response: { output: 'CLI:value=from-file:CONFIG' },
-      },
-    ]);
+    const response = { output: 'CLI:value=from-file:CONFIG' };
+    expect(await result.getResults()).toMatchObject([{ success: true, response }]);
   });
 
+  const configDefaults = { vars: { inherited: true }, options: { prefix: 'CONFIG:' } };
   it.each([
     ['no configured default', undefined, '[value=inline]'],
     ['metadata-only default', { metadata: { purpose: 'control' } }, '[value=inline]'],
-    [
-      'configured prefix and command suffix',
-      { vars: { inherited: true }, options: { prefix: 'CONFIG:' } },
-      'CONFIG:value=inline]',
-    ],
-  ] as const)(
-    'evaluates %s without losing independent command affixes',
-    async (_, defaults, output) => {
-      const configPath = writeConfig('default-runtime-inline', {
-        prompts: ['value={{value}}'],
-        ...(defaults && { defaultTest: defaults }),
-        tests: [{ vars: { value: 'inline' } }],
-      });
-      const { config, testSuite } = await resolveConfigs(
-        { config: [configPath], promptPrefix: '[', promptSuffix: ']' },
-        {},
-      );
+    ['configured prefix and command suffix', configDefaults, 'CONFIG:value=inline]'],
+  ])('evaluates %s without losing independent command affixes', async (_, defaults, output) => {
+    const configPath = writeConfig('default-runtime-inline', {
+      prompts: ['value={{value}}'],
+      ...(defaults && { defaultTest: defaults }),
+      tests: [{ vars: { value: 'inline' } }],
+    });
+    const options = { config: [configPath], promptPrefix: '[', promptSuffix: ']' };
+    const { config, testSuite } = await resolveConfigs(options, {});
 
-      const result = await evaluateResolved(testSuite, new Eval(config), { cache: false });
-      expect((await result.getResults())[0]).toMatchObject({
-        success: true,
-        response: { output },
-      });
-    },
-  );
+    const result = await evaluateResolved(testSuite, new Eval(config), { cache: false });
+    expect((await result.getResults())[0]).toMatchObject({ success: true, response: { output } });
+  });
 
   it('uses each resolved suite’s own credentials and deferred grader after another config loads', async () => {
     const suites = [
@@ -1266,10 +1099,8 @@ describe('suite environment loading', () => {
   it('keeps the previous suite’s target, credentials and directory if resolution fails', async () => {
     cliState.selectedProviderConfigs = ['promptfoo://provider/previous'];
     cliState.basePath = tempDir;
-    const configPath = writeConfig('invalid', {
-      prompts: ['file://missing-prompt.txt'],
-      env: openAiEnv('rejected'),
-    });
+    const prompts = ['file://missing-prompt.txt'];
+    const configPath = writeConfig('invalid', { prompts, env: openAiEnv('rejected') });
     await expect(load(configPath)).rejects.toThrow('missing-prompt.txt');
     expect(getRemoteGradingContext()).toEqual({ targetId: 'previous' });
     expect(cliState.basePath).toBe(tempDir);
@@ -1297,10 +1128,8 @@ describe('suite environment loading', () => {
       const read = async (env?: Record<string, string>) =>
         (await loadTests('cases.csv', tempDir, env))[0].vars;
       cliState.config = { env: { PROMPTFOO_CSV_DELIMITER: '|' } };
-      expect(await read({ PROMPTFOO_CSV_DELIMITER: ';' })).toEqual({
-        'first,second': 'one,two',
-        third: 'three',
-      });
+      const expected = { 'first,second': 'one,two', third: 'three' };
+      expect(await read({ PROMPTFOO_CSV_DELIMITER: ';' })).toEqual(expected);
       expect(getEnvString('PROMPTFOO_CSV_DELIMITER')).toBe('|');
       await cliState.withEnv({ PROMPTFOO_CSV_DELIMITER: ';' }, async () => {
         expect(await read()).toEqual({ 'first,second': 'one,two', third: 'three' });
@@ -1312,20 +1141,13 @@ describe('suite environment loading', () => {
   it.each([{}, { OPENAI_API_KEY: 'replacement-key' }])(
     'isolates provider URL templates with explicit env %j',
     async (env) => {
-      const [provider] = await loadApiProviders(
-        [
-          {
-            id: 'openai:chat:test-model',
-            config: { apiBaseUrl: '{{ env.OPENAI_API_BASE_URL }}' },
-          },
-        ],
-        { env },
-      );
+      const id = 'openai:chat:test-model';
+      const config = { apiBaseUrl: '{{ env.OPENAI_API_BASE_URL }}' };
+      const [provider] = await loadApiProviders([{ id, config }], { env });
       const request = await cliState.withEnv(openAiEnv('later'), () => call(provider));
       expect(request.url).toBe('https://process.example/v1/chat/completions');
-      expect(request.headers.get('authorization')).toBe(
-        'Bearer ' + (env.OPENAI_API_KEY ?? 'later-key'),
-      );
+      const actual = request.headers.get('authorization');
+      expect(actual).toBe('Bearer ' + (env.OPENAI_API_KEY ?? 'later-key'));
     },
   );
 
@@ -1341,9 +1163,8 @@ describe('suite environment loading', () => {
         },
         () => {
           const env = engine.getGlobal('env');
-          expect(engine.renderString('{{ env.OPENAI_API_KEY }}', {})).toBe(
-            disabled ? '' : 'process-key',
-          );
+          const actual = engine.renderString('{{ env.OPENAI_API_KEY }}', {});
+          expect(actual).toBe(disabled ? '' : 'process-key');
           expect('OPENAI_API_KEY' in env).toBe(!disabled);
           expect(Object.keys(env).includes('OPENAI_API_KEY')).toBe(!disabled);
           expect(env.OPENAI_API_BASE_URL).toBe('');
@@ -1375,47 +1196,31 @@ describe('suite environment loading', () => {
 
   it.each(['', ' with context'])('refreshes env in cached imported macros%s', (context) => {
     const engine = getNunjucksEngine();
-    vi.spyOn(nunjucks.FileSystemLoader.prototype, 'getSource').mockReturnValue({
-      src: '{% macro key() %}{{ env.OPENAI_API_KEY }}{% endmacro %}',
-      path: 'macros.njk',
-      noCache: false,
-    });
+    const src = '{% macro key() %}{{ env.OPENAI_API_KEY }}{% endmacro %}';
+    const response = { src, path: 'macros.njk', noCache: false };
+    vi.spyOn(nunjucks.FileSystemLoader.prototype, 'getSource').mockReturnValue(response);
     const template = `{% import "macros.njk" as m${context} %}{{ m.key() }}`;
     for (const key of ['first-key', 'second-key']) {
-      expect(
-        cliState.withEnv({ OPENAI_API_KEY: key }, () => engine.renderString(template, {})),
-      ).toBe(key);
+      const env = { OPENAI_API_KEY: key };
+      expect(cliState.withEnv(env, () => engine.renderString(template, {}))).toBe(key);
     }
   });
 
-  it.each(['PROMPTFOO_SELF_HOSTED', 'PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS'] as const)(
-    'keeps operator restrictions when a suite sets %s=false',
-    (flag) => {
-      mockProcessEnv({
-        PROMPTFOO_SELF_HOSTED: 'true',
-        PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS: undefined,
+  const flagCases = ['PROMPTFOO_SELF_HOSTED', 'PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS'] as const;
+  it.each(flagCases)('keeps operator restrictions when a suite sets %s=false', (flag) => {
+    const env = { PROMPTFOO_SELF_HOSTED: 'true', PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS: undefined };
+    mockProcessEnv(env);
+    cliState.withEnv({ [flag]: 'false' }, () => {
+      expect(getNunjucksEngine().renderString('{{ env.OPENAI_API_KEY }}', {})).toBe('');
+      expect(getNunjucksEngineForFilePath().renderString('{{ env.OPENAI_API_KEY }}', {})).toBe('');
+      const resolved = nodeEvaluatorRuntime.resolveRuntimeTestSuite!({
+        providers: [],
+        prompts: [],
+        tracing: tempoTracing('https://tempo.example.com', '{{ env.OPENAI_API_KEY }}'),
       });
-      cliState.withEnv({ [flag]: 'false' }, () => {
-        expect(getNunjucksEngine().renderString('{{ env.OPENAI_API_KEY }}', {})).toBe('');
-        expect(getNunjucksEngineForFilePath().renderString('{{ env.OPENAI_API_KEY }}', {})).toBe(
-          '',
-        );
-        const resolved = nodeEvaluatorRuntime.resolveRuntimeTestSuite!({
-          providers: [],
-          prompts: [],
-          tracing: {
-            enabled: true,
-            provider: {
-              id: 'tempo',
-              endpoint: 'https://tempo.example.com',
-              auth: { token: '{{ env.OPENAI_API_KEY }}' },
-            },
-          },
-        });
-        expect(resolved.tracing?.provider?.auth?.token).toBe('{{ env.OPENAI_API_KEY }}');
-      });
-    },
-  );
+      expect(resolved.tracing?.provider?.auth?.token).toBe('{{ env.OPENAI_API_KEY }}');
+    });
+  });
 
   it('does not enumerate process.env for ordinary renders', () => {
     const ownKeys = vi.fn(Reflect.ownKeys);
@@ -1484,47 +1289,33 @@ describe('suite environment loading', () => {
     ['array', { OPENAI_API_KEY: 'function-key' }, 'function-key'],
     ['single', {}, 'process-key'],
     ['single', undefined, 'process-key'],
-  ] as const)(
-    'retains %s function-provider env %j in a later scope',
-    async (form, env, expected) => {
-      const callback = async () => ({ output: getEnvString('OPENAI_API_KEY') });
-      const [provider] = await cliState.withEnv(undefined, () =>
-        loadApiProviders(form === 'single' ? callback : [callback], { env }),
-      );
-      const response = await cliState.withEnv({ OPENAI_API_KEY: 'later-key' }, () =>
-        provider.callApi('Hello'),
-      );
-      expect(response.output).toBe(expected);
-      expect(getEnvString('OPENAI_API_KEY')).toBe('previous-key');
-    },
-  );
+  ])('retains %s function-provider env %j in a later scope', async (form, env, expected) => {
+    const callback = async () => ({ output: getEnvString('OPENAI_API_KEY') });
+    const [provider] = await cliState.withEnv(undefined, () =>
+      loadApiProviders(form === 'single' ? callback : [callback], { env }),
+    );
+    const overrides = { OPENAI_API_KEY: 'later-key' };
+    const response = await cliState.withEnv(overrides, () => provider.callApi('Hello'));
+    expect(response.output).toBe(expected);
+    expect(getEnvString('OPENAI_API_KEY')).toBe('previous-key');
+  });
 
-  it.each(['inline', 'file'] as const)(
-    'inherits credentials past undefined %s provider overrides',
-    async (form) => {
-      const providerFile = path.join(tempDir, 'provider.yaml');
-      fs.writeFileSync(
-        providerFile,
-        'id: openai:chat:test-model\nenv:\n  OPENAI_API_KEY: file-key',
-      );
-      const provider = await loadApiProvider(
-        form === 'file' ? `file://${providerFile}` : 'openai:chat:test-model',
-        {
-          env: openAiEnv('suite'),
-          options: { env: { OPENAI_API_KEY: undefined } },
-        },
-      );
-      await cliState.withEnv(openAiEnv('later'), () => expectRequest(provider, 'suite'));
-    },
-  );
+  const forms = ['inline', 'file'] as const;
+  it.each(forms)('inherits credentials past undefined %s provider overrides', async (form) => {
+    const providerFile = path.join(tempDir, 'provider.yaml');
+    fs.writeFileSync(providerFile, 'id: openai:chat:test-model\nenv:\n  OPENAI_API_KEY: file-key');
+    const provider = await loadApiProvider(
+      form === 'file' ? `file://${providerFile}` : 'openai:chat:test-model',
+      { env: openAiEnv('suite'), options: { env: { OPENAI_API_KEY: undefined } } },
+    );
+    await cliState.withEnv(openAiEnv('later'), () => expectRequest(provider, 'suite'));
+  });
 
   it('passes provider overrides through registry wrappers and constructor env reads', async () => {
+    const env = { CLOUDFLARE_API_KEY: 'provider-key', CLOUDFLARE_ACCOUNT_ID: 'provider-account' };
     const provider = await loadApiProvider('cloudflare-ai:chat:test-model', {
       env: { CLOUDFLARE_API_KEY: 'suite-key', CLOUDFLARE_ACCOUNT_ID: 'suite-account' },
-      options: {
-        env: { CLOUDFLARE_API_KEY: 'provider-key', CLOUDFLARE_ACCOUNT_ID: 'provider-account' },
-        config: { accountIdEnvar: 'CLOUDFLARE_ACCOUNT_ID' },
-      },
+      options: { env, config: { accountIdEnvar: 'CLOUDFLARE_ACCOUNT_ID' } },
     });
     const request = await call(provider);
     expect(request.url).toBe(
@@ -1536,14 +1327,9 @@ describe('suite environment loading', () => {
   it('uses suite env while expanding nested prompt files', async () => {
     writeFiles({ 'previous.json': '"previous content"', 'suite.json': '"suite content"' });
     cliState.config = { env: { OPENAI_API_KEY: path.join(tempDir, 'previous.json') } };
-    const configPath = writeConfig(
-      'prompt',
-      {
-        env: { OPENAI_API_KEY: path.join(tempDir, 'suite.json') },
-        prompts: ['file://prompt.yaml'],
-      },
-      { 'prompt.yaml': 'content: file://{{ env.OPENAI_API_KEY }}' },
-    );
+    const env = { OPENAI_API_KEY: path.join(tempDir, 'suite.json') };
+    const files = { 'prompt.yaml': 'content: file://{{ env.OPENAI_API_KEY }}' };
+    const configPath = writeConfig('prompt', { env, prompts: ['file://prompt.yaml'] }, files);
     const { testSuite } = await load(configPath);
     expect(JSON.parse(testSuite.prompts[0].raw)).toEqual({ content: 'suite content' });
   });
@@ -1606,10 +1392,8 @@ describe('suite environment loading', () => {
         { provider: 'python:provider.py:custom_call' },
         { provider: { id: 'file://provider.py:custom_call', config: { limit: 0 } } },
       ];
-      const sources = {
-        first: typeof source === 'string' ? source : [...source],
-        second: [filename],
-      };
+      const second = [filename];
+      const sources = { first: typeof source === 'string' ? source : [...source], second };
       const paths = Object.entries(sources).map(([name, tests]) =>
         writeConfig(
           name,
@@ -1654,19 +1438,15 @@ describe('suite environment loading', () => {
           expect(bare.vars).toEqual({ doc: `file://${path.join(root, 'doc.txt')}` });
           for (const { provider } of [bare, named]) {
             expect(requireProvider(provider).id()).toBe('./provider.cjs');
-            expect(await requireProvider(provider).callApi('hello')).toEqual({
-              output: [name, basePath],
-            });
+            const actual = await requireProvider(provider).callApi('hello');
+            expect(actual).toEqual({ output: [name, basePath] });
           }
-          expect((config.tests as TestCase[])[start + 3].provider).toBe(
-            `file://${path.join(basePath, 'provider.py')}:custom_call`,
-          );
+          const actual = (config.tests as TestCase[])[start + 3].provider;
+          expect(actual).toBe(`file://${path.join(basePath, 'provider.py')}:custom_call`);
           for (const { provider } of python) {
-            expect(provider).toMatchObject({
-              scriptPath: 'provider.py',
-              functionName: 'custom_call',
-              options: { config: { basePath } },
-            });
+            const scriptPath = 'provider.py';
+            const options = { config: { basePath } };
+            expect(provider).toMatchObject({ scriptPath, functionName: 'custom_call', options });
           }
           expect(python[2].provider).toMatchObject({ options: { config: { limit: 0 } } });
         }
@@ -1680,10 +1460,7 @@ describe('suite environment loading', () => {
       // >=64 base64-like characters trigger the generic sanitizer's token heuristic on POSIX.
       const configPath = writeConfig(
         'exported-provider-origins-' + 'd'.repeat(40),
-        {
-          tests: ['nested/cases.yaml'],
-          env: { PROMPTFOO_STRIP_METADATA: String(stripMetadata) },
-        },
+        { tests: ['nested/cases.yaml'], env: { PROMPTFOO_STRIP_METADATA: String(stripMetadata) } },
         {
           'nested/cases.yaml': '- rows/case.yaml\n- vars: {}\n  provider: python:provider.py',
           'nested/rows/case.yaml':
@@ -1704,29 +1481,22 @@ describe('suite environment loading', () => {
         const [js, python] = testSuite.tests!;
         expect(js.vars).toEqual({ source: 'selected' });
         expect(await requireProvider(js.provider).callApi('hello')).toEqual({ output: 'selected' });
-        expect(python.provider).toMatchObject({
-          scriptPath: 'provider.py',
-          options: { config: { basePath: nested } },
-        });
+        const expected = { scriptPath: 'provider.py', options: { config: { basePath: nested } } };
+        expect(python.provider).toMatchObject(expected);
       }
     },
   );
 
-  it.each(['cjs', 'py'])(
-    'rejects file://provider.%s without a function suffix',
-    async (extension) => {
-      const file = 'provider.' + extension;
-      const configPath = writeConfig(
-        'unsupported-provider',
-        { tests: 'nested/cases.yaml' },
-        {
-          [file]: extension === 'cjs' ? providerModule('wrong-root') : 'def call_api(): pass',
-          'nested/cases.yaml': '- vars: {}\n  provider: file://' + file,
-        },
-      );
-      await expect(load(configPath)).rejects.toThrow('Could not identify provider:');
-    },
-  );
+  const extensions = ['cjs', 'py'];
+  it.each(extensions)('rejects file://provider.%s without a function suffix', async (extension) => {
+    const file = 'provider.' + extension;
+    const config = { tests: 'nested/cases.yaml' };
+    const configPath = writeConfig('unsupported-provider', config, {
+      [file]: extension === 'cjs' ? providerModule('wrong-root') : 'def call_api(): pass',
+      'nested/cases.yaml': '- vars: {}\n  provider: file://' + file,
+    });
+    await expect(load(configPath)).rejects.toThrow('Could not identify provider:');
+  });
 
   it.each([
     'nested/cases.json',
@@ -1757,9 +1527,7 @@ describe('suite environment loading', () => {
       writeConfig(
         name,
         { prompts: { 'file://prompt.txt': name, 'Inline prompt': 'inline' } },
-        {
-          'prompt.txt': name,
-        },
+        { 'prompt.txt': name },
       ),
     );
     const { testSuite } = await load(...paths);

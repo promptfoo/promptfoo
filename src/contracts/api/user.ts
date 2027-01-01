@@ -25,22 +25,15 @@ export type GetUserResponse = z.infer<typeof GetUserResponseSchema>;
 
 // GET /api/user/id
 
-export const GetUserIdResponseSchema = z.object({
-  id: z.string(),
-});
+export const GetUserIdResponseSchema = z.object({ id: z.string() });
 
 export type GetUserIdResponse = z.infer<typeof GetUserIdResponseSchema>;
 
 // POST /api/user/email
 
-export const UpdateUserRequestSchema = z.object({
-  email: EmailSchema,
-});
+export const UpdateUserRequestSchema = z.object({ email: EmailSchema });
 
-export const UpdateUserResponseSchema = z.object({
-  success: z.boolean(),
-  message: z.string(),
-});
+export const UpdateUserResponseSchema = z.object({ success: z.boolean(), message: z.string() });
 
 export type UpdateUserRequest = z.infer<typeof UpdateUserRequestSchema>;
 export type UpdateUserResponse = z.infer<typeof UpdateUserResponseSchema>;
@@ -84,18 +77,9 @@ export const LoginRequestSchema = z.object({
 /** Response from successful login. */
 export const LoginResponseSchema = z.object({
   success: z.literal(true),
-  user: z.object({
-    id: z.string(),
-    name: z.string(),
-    email: EmailSchema,
-  }),
-  organization: z.object({
-    id: z.string(),
-    name: z.string(),
-  }),
-  app: z.object({
-    url: z.string(),
-  }),
+  user: z.object({ id: z.string(), name: z.string(), email: EmailSchema }),
+  organization: z.object({ id: z.string(), name: z.string() }),
+  app: z.object({ url: z.string() }),
 });
 
 export type LoginRequest = z.infer<typeof LoginRequestSchema>;
@@ -104,50 +88,25 @@ export type LoginResponse = z.infer<typeof LoginResponseSchema>;
 // POST /api/user/logout
 
 /** Response from logout endpoint. */
-export const LogoutResponseSchema = z.object({
-  success: z.literal(true),
-  message: z.string(),
-});
+export const LogoutResponseSchema = z.object({ success: z.literal(true), message: z.string() });
 
 export type LogoutResponse = z.infer<typeof LogoutResponseSchema>;
 
 // GET /api/user/cloud-config
 
 /** Response from cloud config endpoint. */
-export const CloudConfigResponseSchema = z.object({
-  appUrl: z.string(),
-  isEnabled: z.boolean(),
-});
+export const CloudConfigResponseSchema = z.object({ appUrl: z.string(), isEnabled: z.boolean() });
 
 export type CloudConfigResponse = z.infer<typeof CloudConfigResponseSchema>;
 
 /** Grouped schemas for server-side validation. */
 export const UserSchemas = {
-  Get: {
-    Response: GetUserResponseSchema,
-  },
-  GetId: {
-    Response: GetUserIdResponseSchema,
-  },
-  Update: {
-    Request: UpdateUserRequestSchema,
-    Response: UpdateUserResponseSchema,
-  },
-  ClearEmail: {
-    Response: ClearUserEmailResponseSchema,
-  },
-  EmailStatus: {
-    Query: GetEmailStatusQuerySchema,
-    Response: GetEmailStatusResponseSchema,
-  },
-  Login: {
-    Request: LoginRequestSchema,
-    Response: LoginResponseSchema,
-  },
-  Logout: {
-    Response: LogoutResponseSchema,
-  },
-  CloudConfig: {
-    Response: CloudConfigResponseSchema,
-  },
+  Get: { Response: GetUserResponseSchema },
+  GetId: { Response: GetUserIdResponseSchema },
+  Update: { Request: UpdateUserRequestSchema, Response: UpdateUserResponseSchema },
+  ClearEmail: { Response: ClearUserEmailResponseSchema },
+  EmailStatus: { Query: GetEmailStatusQuerySchema, Response: GetEmailStatusResponseSchema },
+  Login: { Request: LoginRequestSchema, Response: LoginResponseSchema },
+  Logout: { Response: LogoutResponseSchema },
+  CloudConfig: { Response: CloudConfigResponseSchema },
 } as const;

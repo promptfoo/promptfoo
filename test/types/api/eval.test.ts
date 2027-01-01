@@ -25,11 +25,8 @@ describe('Eval API schemas', () => {
     });
     const head = { prompts: [], vars: [] };
 
-    const parsed = EvalSchemas.Table.Response.parse({
-      ...response,
-      table: { head, body },
-      extra: 'preserved',
-    });
+    const extra = 'preserved';
+    const parsed = EvalSchemas.Table.Response.parse({ ...response, table: { head, body }, extra });
 
     expect(parsed.extra).toBe('preserved');
     expect(parsed.version).toBe(4);
@@ -47,12 +44,8 @@ describe('Eval API schemas', () => {
 
   it('requires the row identifier and preserves the full persisted rating', () => {
     const schema = EvalSchemas.SubmitRating.Response;
-    const rating = {
-      success: true,
-      score: 0.75,
-      gradingResult: { pass: true, score: 0.75, reason: 'manual override' },
-      promptIdx: 0,
-    };
+    const gradingResult = { pass: true, score: 0.75, reason: 'manual override' };
+    const rating = { success: true, score: 0.75, gradingResult, promptIdx: 0 };
     const row = { id: 'result-123', ...rating };
     expect(schema.parse(row)).toEqual(row);
     expect(schema.safeParse(rating).success).toBe(false);

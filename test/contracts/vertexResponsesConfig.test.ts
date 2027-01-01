@@ -46,12 +46,11 @@ describe('portable OpenAI Responses on Google Cloud contracts', () => {
     expect(VertexResponsesProviderOptionsInputSchema.safeParse(provider).success).toBe(false);
   });
 
-  it('checks passthrough against a configured model even without a provider ID', () => {
+  it('checks passthrough against a configured model even without a provider ID', () =>
     expect(
       VertexResponsesConfigInputSchema.safeParse({ model: 'a', passthrough: { model: 'b' } })
         .success,
-    ).toBe(false);
-  });
+    ).toBe(false));
 
   it.each([
     {},
@@ -95,20 +94,14 @@ describe('portable OpenAI Responses on Google Cloud contracts', () => {
     expect(validateProvider({ id, config })).toBe(false);
   });
 
-  it.each([
-    'vertex:responses',
-    'vertex:responses:',
-    'vertex:responses:a b',
-    'vertex:gemini-4-argon',
-    'vertex:gpt-6-luna-preview',
-    'vertex:gpt-6.3-astra-healthcare',
-    'vertex:chat:gpt-6-luna',
-    'google:responses:model',
-    'openai:responses:model',
-  ])('rejects another or incomplete provider route: %s', (otherId) => {
-    expect(VertexResponsesProviderOptionsInputSchema.safeParse({ id: otherId }).success).toBe(
-      false,
-    );
+  const wrongRoutes = [
+    ['vertex:responses', 'vertex:responses:', 'vertex:responses:a b'],
+    ['vertex:gemini-4-argon', 'vertex:gpt-6-luna-preview', 'vertex:gpt-6.3-astra-healthcare'],
+    ['vertex:chat:gpt-6-luna', 'google:responses:model', 'openai:responses:model'],
+  ].flat();
+  it.each(wrongRoutes)('rejects another or incomplete provider route: %s', (otherId) => {
+    const actual = VertexResponsesProviderOptionsInputSchema.safeParse({ id: otherId }).success;
+    expect(actual).toBe(false);
     expect(validateProvider({ id: otherId })).toBe(false);
   });
 });

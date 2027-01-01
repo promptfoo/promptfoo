@@ -34,9 +34,8 @@ describe('browser symbols and source compatibility', () => {
     expect(legacyPageSize).toBe(EVAL_TABLE_MAX_PAGE_SIZE);
     expect(EVAL_TABLE_MAX_PAGE_SIZE).toBe(1000);
     expect(EvalTableQuerySchema.safeParse({ limit: EVAL_TABLE_MAX_PAGE_SIZE }).success).toBe(true);
-    expect(EvalTableQuerySchema.safeParse({ limit: EVAL_TABLE_MAX_PAGE_SIZE + 1 }).success).toBe(
-      false,
-    );
+    const actual = EvalTableQuerySchema.safeParse({ limit: EVAL_TABLE_MAX_PAGE_SIZE + 1 }).success;
+    expect(actual).toBe(false);
     expect(
       EvalTableQuerySchema.safeParse({ limit: EVAL_TABLE_MAX_PAGE_SIZE + 1, format: 'json' })
         .success,
