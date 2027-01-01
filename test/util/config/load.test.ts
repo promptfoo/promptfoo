@@ -18,7 +18,10 @@ import {
   resolveConfigs,
 } from '../../../src/util/config/load';
 import { filterProviders } from '../../../src/util/eval/filterProviders';
-import { sanitizeTracingConfigForPersistence } from '../../../src/util/sanitizer';
+import {
+  sanitizeConfigForOutput,
+  sanitizeTracingConfigForPersistence,
+} from '../../../src/util/sanitizer';
 import { receiveHttp } from '../../providers/http/receiver';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../utils';
 
@@ -712,6 +715,61 @@ def get_assert(output, ctx):
     });
     const { testSuite } = await resolve({ config: [config] }, {});
     expect(testSuite.defaultTest).toMatchObject(defaults);
+  });
+
+  it.each([false, true])(
+    'replays only unchanged authored templates in an imported list (strip metadata %s)',
+    async (shouldStripMetadata) => {
+      file('body.txt', 'Hi {{name}}');
+      file('vars.yaml', {
+        name: 'Ada',
+        greeting: ['file://body.txt', 'Hi {{name}}', 'Welcome {{name}}'],
+      });
+      const { config } = await resolveFiles({
+        ...basic,
+        prompts: ['{{greeting}}'],
+        tests: [{ vars: 'vars.yaml' }],
+      });
+      const stripped = sanitizeConfigForOutput(config, { shouldStripTestVars: true });
+      expect(JSON.stringify(stripped.tests)).not.toContain('varsFileTemplates');
+      const [row] = JSON.parse(
+        JSON.stringify(sanitizeConfigForOutput(config, { shouldStripMetadata }).tests),
+      );
+      expect(row.metadata.__promptfoo.varsFileTemplates).toHaveLength(2);
+      const edited = structuredClone(row);
+      edited.vars.greeting = ['Changed {{name}}', 'Changed {{name}}', 'file://body.txt'];
+      const projected = sanitizeConfigForOutput({ tests: [edited] }, { shouldStripMetadata: true });
+      expect(JSON.stringify(projected.tests)).not.toContain('varsFileTemplates');
+      const replay = await resolveFiles({
+        ...basic,
+        prompts: ['{{greeting}}'],
+        tests: [row, edited],
+      });
+      const rows = await run(replay);
+      expect(rows.map((r) => r.response?.output)).toEqual([
+        'Hi {{name}}',
+        'Hi Ada',
+        'Welcome Ada',
+        'Changed {{name}}',
+        'Changed {{name}}',
+        'file://body.txt',
+      ]);
+      expect(rows[1].testCase.metadata?.__promptfoo?.varsFileTemplates).toBeUndefined();
+    },
+  );
+
+  it('preserves mixed imported choices when cloning a file default', async () => {
+    file('body.txt', 'Hi {{name}}');
+    file('vars.yaml', { name: 'Ada', greeting: ['file://body.txt', 'Hi {{name}}'] });
+    file('default.yaml', { vars: 'vars.yaml' });
+    const config = file('config.json', {
+      ...basic,
+      prompts: ['{{greeting}}'],
+      defaultTest: 'file://default.yaml',
+      tests: [{ vars: { extra: 1 } }],
+    });
+    const rows = await run(await resolve({ config: [config] }, {}));
+    expect(rows.map((row) => row.response?.output)).toEqual(['Hi {{name}}', 'Hi Ada']);
   });
 
   it('reports the YAML location of an unknown prompt in an inline test', async () => {

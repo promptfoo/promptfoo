@@ -14,8 +14,10 @@ import { getLiteralVarNames } from '../contracts/literalVars';
 import { getEnvBool, getEnvInt } from '../envars';
 import {
   collectFileMetadata,
+  dataKeys,
   promptFunctionUsesConversation,
   renderPrompt,
+  withVariableSources,
 } from '../evaluatorHelpers';
 import logger from '../logger';
 import {
@@ -306,7 +308,7 @@ function createRunEvalState({
   promptIndex: number;
 }): RunEvalState {
   const vars = structuredClone(test.vars || {});
-  const fileMetadata = collectFileMetadata(vars, getLiteralVarNames(test));
+  const fileMetadata = collectFileMetadata(vars, dataKeys(test));
   // Provider identifiers and prompt ids can both collide, but every result-table
   // column has a unique index. Encode the components as a tuple because identifiers
   // can contain separators that would make concatenated keys ambiguous.
@@ -448,17 +450,22 @@ async function renderRunEvalPrompt({
   if (outcome) {
     promptForRender.raw = outcome.raw;
   }
-  const literalVars = getLiteralVarNames(test);
-  const skipRenderVars = shouldSkipRedteamInjectVar(test, testSuite, isRedteam)
-    ? [getRedteamInjectVar(test, promptForRender, testSuite), ...(literalVars ?? [])]
-    : literalVars;
+  const skipRenderVars = dataKeys(test);
+  if (shouldSkipRedteamInjectVar(test, testSuite, isRedteam)) {
+    const inject = getRedteamInjectVar(test, promptForRender, testSuite);
+    // An injection name may refer to an exact key or a nested property.
+    skipRenderVars.push(inject, inject.split(/[.[]/, 1)[0]);
+  }
   const renderedPrompt = await renderPrompt(
     promptForRender,
     vars,
     filters,
     provider,
     skipRenderVars,
-    { literalFunctionResult: Boolean(literalVars?.length) },
+    {
+      literalFunctionResult: Boolean(getLiteralVarNames(test)?.length),
+      nestedFileVarNames: new Set(Object.keys(test.vars ?? {})),
+    },
   );
   if (outcome?.requireExactOwner && renderedPrompt !== outcome.message) {
     throw new Error(
@@ -1445,7 +1452,12 @@ export async function runEval(options: RunEvalOptions): Promise<EvaluateResult[]
   );
 }
 
-export async function runEvalInternal(
+export function runEvalInternal(...args: Parameters<typeof runEvalRow>): Promise<EvaluateResult[]> {
+  const { test, registers } = args[0];
+  return withVariableSources(test, registers, () => runEvalRow(...args));
+}
+
+async function runEvalRow(
   {
     provider,
     prompt, // raw prompt

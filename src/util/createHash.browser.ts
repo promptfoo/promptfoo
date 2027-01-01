@@ -20,3 +20,9 @@ export async function sha256(str: string): Promise<string> {
   const hashArray = Array.from(new Uint8Array(hashBuffer));
   return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
 }
+
+// The synchronous config projection must omit unverified template markers
+// when the browser's async-only hash implementation cannot validate them.
+export function templateChoiceId(): undefined {
+  return undefined;
+}

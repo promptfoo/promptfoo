@@ -1,3 +1,4 @@
+import { deserialize, serialize } from 'node:v8';
 import { isDeepStrictEqual } from 'util';
 
 import async from 'async';
@@ -13,10 +14,18 @@ import { getCache, isCacheEnabled, withCacheEnabled, withCacheNamespace } from '
 import cliState from '../cliState';
 import { DEFAULT_MAX_CONCURRENCY } from '../constants';
 import { AgentOutcomeCaseSchema } from '../contracts/agentOutcomes';
-import { getLiteralVarNames } from '../contracts/literalVars';
 import { InputsSchema } from '../contracts/shared';
 import { getEnvBool, getEvalTimeoutMs, getMaxEvalTimeMs, isCI } from '../envars';
-import { runExtensionHook } from '../evaluatorHelpers';
+import {
+  hasNestedLiteralInputs,
+  literalKeys,
+  loadedKeys,
+  loadedKeysForChoice,
+  mergeVariableSources,
+  runExtensionHook,
+  setLoadedKeys,
+  snapshotHookInputs,
+} from '../evaluatorHelpers';
 import logger, { isDebugEnabled } from '../logger';
 import { selectMaxScore } from '../matchers/comparison';
 import { CIProgressReporter } from '../progress/ciProgressReporter';
@@ -324,15 +333,29 @@ function getNonTransientTargetStatus(row: EvaluateResult): number | undefined {
 export function generateVarCombinations(
   vars: Record<string, string | string[] | unknown>,
   literalVars?: string[],
+  preloaded: string[] = [],
 ): Record<string, VarValue>[] {
+  return expandVariables(vars, literalVars, preloaded).map((row) => row.vars);
+}
+
+function expandVariables(
+  vars: Record<string, unknown>,
+  literalVars: string[] | undefined,
+  preloaded: string[],
+) {
   const keys = Object.keys(vars);
-  const combinations: Record<string, VarValue>[] = [{}];
+  const combinations: { vars: Vars; preloaded: string[] }[] = [{ vars: {}, preloaded }];
 
   for (const key of keys) {
     let values: Array<string | object> = [];
 
     const literal = literalVars?.includes(key);
-    if (!literal && typeof vars[key] === 'string' && vars[key].startsWith('file://')) {
+    if (
+      !literal &&
+      !preloaded.includes(key) &&
+      typeof vars[key] === 'string' &&
+      vars[key].startsWith('file://')
+    ) {
       const filePath = vars[key].slice('file://'.length);
 
       // For glob patterns, we need to resolve the base directory and use relative patterns
@@ -358,11 +381,13 @@ export function generateVarCombinations(
       values = [vars[key]];
     }
 
-    const newCombinations: Record<string, VarValue>[] = [];
-
+    const newCombinations: typeof combinations = [];
     for (const combination of combinations) {
-      for (const value of values) {
-        newCombinations.push({ ...combination, [key]: value });
+      for (const [index, value] of values.entries()) {
+        newCombinations.push({
+          vars: { ...combination.vars, [key]: value },
+          preloaded: loadedKeysForChoice(combination.preloaded, key, values, index),
+        });
       }
     }
 
@@ -549,7 +574,37 @@ async function runBeforeAllExtensions(testSuite: TestSuite): Promise<TestSuite> 
     testSuite = { ...testSuite, providerPromptMap: map };
   }
 
-  const { suite } = await runExtensionHook(testSuite.extensions, 'beforeAll', { suite: testSuite });
+  const rows = (suite: TestSuite) => [
+    ...(suite.tests ?? []),
+    ...(typeof suite.defaultTest === 'object' ? [suite.defaultTest] : []),
+    ...(suite.scenarios ?? []).flatMap((scenario) => [
+      ...scenario.config,
+      ...(scenario.tests ?? []),
+    ]),
+  ];
+  const inputs = rows(testSuite);
+  // A JSON round trip loses object identity, and a hook can reorder the rows.
+  // Keep the reference outside vars and remove it before processing the results.
+  const marker = '__promptfoo_row_' + crypto.randomUUID();
+  const byRow = new Map(inputs.map((row) => [row, snapshotHookInputs(row)]));
+  const unknownRow = snapshotHookInputs({});
+  let suite = testSuite;
+  try {
+    inputs.forEach((row, index) => Reflect.set(row, marker, index));
+    ({ suite } = await runExtensionHook(testSuite.extensions, 'beforeAll', { suite: testSuite }));
+    for (const row of rows(suite)) {
+      const ref = Object.prototype.hasOwnProperty.call(row, marker)
+        ? Reflect.get(row, marker)
+        : undefined;
+      const original = Number.isInteger(ref) ? inputs[ref] : undefined;
+      const markHookData = byRow.get(row) ?? (original && byRow.get(original)) ?? unknownRow;
+      markHookData(row);
+    }
+  } finally {
+    for (const row of [...inputs, ...rows(suite)]) {
+      Reflect.deleteProperty(row, marker);
+    }
+  }
   if (seededMap) {
     // Hooks may mutate legacy map arrays. Only changed entries override instance filters;
     // untouched seeds must not merge duplicate providers or exclude newly added prompts.
@@ -1066,7 +1121,7 @@ function mergeScenarioTest(
   };
   mergedMetadata.conversationId ??= `__scenario_${scenarioIndex}__`;
 
-  return {
+  const row = {
     ...(defaultTest || {}),
     ...data,
     ...test,
@@ -1083,6 +1138,8 @@ function mergeScenarioTest(
     assert: [...(data.assert || []), ...(test.assert || [])],
     metadata: mergedMetadata,
   } as AtomicTestCase;
+  mergeVariableSources(row, defaultTest, data, test);
+  return row;
 }
 
 async function prepareTestVariables(
@@ -1093,6 +1150,7 @@ async function prepareTestVariables(
   const inputTransformDefault = getDefaultTest(testSuite)?.options?.transformVars;
 
   for (const testCase of tests) {
+    mergeVariableSources(testCase, getDefaultTest(testSuite), testCase);
     testCase.vars = {
       ...(getDefaultTest(testSuite)?.vars || {}),
       ...testCase?.vars,
@@ -1110,6 +1168,12 @@ async function prepareTestVariables(
   return varNames;
 }
 
+// Detach mutable inputs without converting Buffers to Uint8Arrays. V8 also
+// preserves aliases and cycles across the entire variable graph.
+function cloneVariableInput<T>(value: T): T {
+  return deserialize(serialize(value));
+}
+
 async function applyInputTransform(
   testCase: AtomicTestCase,
   inputTransformDefault: NonNullable<AtomicTestCase['options']>['transformVars'] | undefined,
@@ -1119,10 +1183,16 @@ async function applyInputTransform(
     return;
   }
 
-  const literalVars = getLiteralVarNames(testCase);
+  const literalVars = literalKeys(testCase);
+  const imported = loadedKeys(testCase);
+  const protectChanges =
+    literalVars.length > 0 ||
+    imported.length > 0 ||
+    testCase.metadata?.__promptfoo?.hasTextFileInputs ||
+    hasNestedLiteralInputs(testCase);
   // A transform can mutate its input, including nested objects shared with the assigned trial.
   // Keep the originals for comparison and leave the assignment intact.
-  const inputVars = literalVars?.length ? structuredClone(testCase.vars) : testCase.vars;
+  const inputVars = protectChanges ? cloneVariableInput(testCase.vars) : testCase.vars;
   const transformedVars = await transform(
     inputTransform,
     inputVars,
@@ -1138,14 +1208,15 @@ async function applyInputTransform(
     'Transform function did not return a valid object',
   );
   const vars = { ...inputVars, ...transformedVars };
-  if (literalVars?.length) {
+  if (protectChanges) {
     // Arbitrary transforms can derive a value from any input. Only unchanged operator vars
     // may still be interpreted as files, scripts or templates, including on replay.
-    const names = new Set(literalVars);
+    const names = new Set(literalVars.length ? literalVars : imported);
     for (const [name, value] of Object.entries(vars)) {
+      const original = testCase.vars?.[name];
       if (
         !Object.hasOwn(testCase.vars ?? {}, name) ||
-        !isDeepStrictEqual(testCase.vars?.[name], value)
+        !isDeepStrictEqual(cloneVariableInput(original), value)
       ) {
         // On replay the schema resolver follows $ref before variable loading, and
         // names from literalVars occur as strings in config metadata. Secret-looking
@@ -1158,12 +1229,20 @@ async function applyInputTransform(
           'Cannot replay transformVars output with an unsafe variable name or a $ref. Keep the generated content as a literal string under a short, fixed variable name.',
         );
         names.add(name);
+      } else if (Array.isArray(original) && imported.includes(name)) {
+        // Keep the reader's choice positions when a transform leaves the list intact.
+        vars[name] = original;
       }
     }
-    testCase.metadata = {
-      ...testCase.metadata,
-      __promptfoo: { ...testCase.metadata?.__promptfoo, literalVars: [...names] },
-    };
+    if (literalVars.length) {
+      testCase.metadata = {
+        ...testCase.metadata,
+        __promptfoo: { ...testCase.metadata?.__promptfoo, literalVars: [...names] },
+      };
+    } else {
+      // Keep imported list alternatives expandable without interpreting their values.
+      setLoadedKeys(testCase, [...names]);
+    }
   }
   testCase.vars = vars;
 }
@@ -1331,10 +1410,11 @@ function appendRunEvalOptionsForTestCase({
 }) {
   const promptPrefix = testCase.options?.prefix ?? getDefaultTest(testSuite)?.options?.prefix ?? '';
   const promptSuffix = testCase.options?.suffix ?? getDefaultTest(testSuite)?.options?.suffix ?? '';
+  const imported = loadedKeys(testCase);
   const varCombinations =
     getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
-      ? [testCase.vars]
-      : generateVarCombinations(testCase.vars || {}, getLiteralVarNames(testCase));
+      ? [{ vars: testCase.vars, preloaded: imported }]
+      : expandVariables(testCase.vars || {}, literalKeys(testCase), imported);
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
   const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);
@@ -1343,7 +1423,11 @@ function appendRunEvalOptionsForTestCase({
     repeat: testRepeat,
   };
   for (let repeatIndex = 0; repeatIndex < testRepeat; repeatIndex++) {
-    for (const [varCombinationIndex, vars] of varCombinations.entries()) {
+    for (const [varCombinationIndex, { vars, preloaded }] of varCombinations.entries()) {
+      const row = preloaded === imported ? testCase : { ...testCase };
+      if (row !== testCase) {
+        setLoadedKeys(row, preloaded);
+      }
       appendRunEvalOptionsForVars({
         concurrency,
         conversations,
@@ -1359,7 +1443,7 @@ function appendRunEvalOptionsForTestCase({
           testRepeat > 1 ? `test-${testCaseIndex}-vars-${varCombinationIndex}` : undefined,
         repeatIndex,
         runEvalOptions,
-        testCase,
+        testCase: row,
         testIdx: nextTestIdx,
         testSuite,
         vars,
@@ -2557,10 +2641,19 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite: TestSuite;
     },
   ) {
+    // Repeats and columns otherwise share the same vars object. Snapshot before
+    // a hook can mutate it in place or return a serialized replacement.
+    const markHookData = testSuite.extensions?.length
+      ? snapshotHookInputs(evalStep.test)
+      : undefined;
+    if (markHookData) {
+      evalStep.test = { ...evalStep.test, vars: cloneVariableInput(evalStep.test.vars) };
+    }
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
       test: evalStep.test,
     });
     evalStep.test = beforeEachOut.test;
+    markHookData?.(evalStep.test);
     // Resolve graders after the hook: Python hooks get the test as JSON, which strips
     // provider instances down to plain objects.
     resolveRuntimeGradingProviderReferences(

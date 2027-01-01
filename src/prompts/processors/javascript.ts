@@ -3,16 +3,26 @@ import invariant from '../../util/invariant';
 
 import type { ApiProvider, Prompt, PromptFunctionContext, VarValue } from '../../types/index';
 
-export const transformContext = (context: {
-  vars: Record<string, VarValue>;
-  provider?: ApiProvider;
-  config?: Record<string, unknown>;
-}): PromptFunctionContext => {
+export const transformContext = (
+  context: {
+    vars: Record<string, VarValue>;
+    provider?: ApiProvider;
+    config?: Record<string, unknown>;
+  },
+  config = context.config ?? {},
+): PromptFunctionContext => {
   invariant(context.provider, 'Provider is required');
   return {
-    vars: context.vars,
+    // Forward vars lazily so the evaluator can distinguish a fixed template
+    // from a result that may contain data copied by the user function.
+    get vars() {
+      return context.vars;
+    },
+    set vars(value) {
+      context.vars = value;
+    },
     provider: { id: context.provider.id(), label: context.provider.label },
-    config: context.config ?? {},
+    config,
   };
 };
 
@@ -37,13 +47,7 @@ export async function processJsFile(
         : functionName
           ? `${labelPath}:${functionName}`
           : labelPath,
-      function: (context) =>
-        promptFunction(
-          transformContext({
-            ...context,
-            config: prompt.config ?? {},
-          }),
-        ),
+      function: (context) => promptFunction(transformContext(context, prompt.config)),
       config: prompt.config ?? {},
     },
   ];

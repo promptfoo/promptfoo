@@ -7,6 +7,7 @@ import { AIStudioChatProvider } from '../../../src/providers/google/ai.studio';
 import {
   calculateGoogleCost,
   calculateGoogleCostFromUsage,
+  geminiFormatAndSystemInstructions,
   getEffectiveGeminiApiModel,
   getGoogleApiBaseUrl,
   loadGoogleTools,
@@ -292,6 +293,33 @@ describe('Gemini chat history', () => {
 describe('Gemini inline media', () => {
   const jpeg = '/9j/4AAQSkZJRgABAQEAYABg';
   const png = 'iVBORw0KGgoAAAANSUhEUgAA';
+
+  it('discovers images inside deep and cyclic variables without walking binary values', () => {
+    const binary = Object.defineProperty(new Uint8Array(2), 'extra', {
+      enumerable: true,
+      get() {
+        throw new Error('binary values should not be traversed');
+      },
+    });
+    let nested: object = { image: jpeg };
+    for (let i = 0; i < 15_000; i++) {
+      nested = [nested];
+    }
+    const vars = { nested, binary, cyclic: {} };
+    Object.assign(vars.cyclic, { self: vars.cyclic });
+    const { contents } = geminiFormatAndSystemInstructions(jpeg, vars);
+    expect(contents[0].parts).toEqual([{ inlineData: { mimeType: 'image/jpeg', data: jpeg } }]);
+  });
+
+  it('ignores runtime history even through a root alias but includes authored nested fields', () => {
+    const vars = { _conversation: [{ output: jpeg }], data: { _conversation: [png] } };
+    Object.assign(vars, { self: vars });
+    const { contents } = geminiFormatAndSystemInstructions(jpeg + '\n' + png, vars);
+    expect(contents[0].parts).toEqual([
+      { text: jpeg },
+      { inlineData: { mimeType: 'image/png', data: png } },
+    ]);
+  });
 
   it('leaves whitespace and native parts untouched without a matching media variable', async () => {
     const contents = [

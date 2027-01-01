@@ -1,7 +1,10 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { isDeepStrictEqual } from 'node:util';
 import fs from 'fs/promises';
 import * as path from 'path';
 
 import cliState from './cliState';
+import { getConfigLiteralKeys, getLiteralVarNames } from './contracts/literalVars';
 import { getEnvBool } from './envars';
 import { importModule } from './esm';
 import { getPrompt as getHeliconePrompt } from './integrations/helicone';
@@ -14,6 +17,7 @@ import telemetry from './telemetry';
 import {
   type ApiProvider,
   type CompletedPrompt,
+  type EvalRegisters,
   type EvaluateResult,
   isApiProvider,
   type NunjucksFilterMap,
@@ -21,11 +25,21 @@ import {
   type TestCase,
   type TestSuite,
   type UnifiedConfig,
+  type Vars,
   type VarValue,
 } from './types/index';
+import {
+  authoredChoices,
+  fileReferenceCache,
+  isFileContainer,
+  isVariableSource,
+  localFilePath,
+  nestedFilePath,
+  restoreFileChoices,
+} from './util/file';
 import { isAudioFile, isImageFile, isJavascriptFile, isVideoFile } from './util/fileExtensions';
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './util/gradingProvider';
-import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
+import { isRuntimeVar, renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
 import { loadOptionalPackage } from './util/optionalPackage';
@@ -56,6 +70,7 @@ export function resolveVariables(
   variables: Record<string, VarValue>,
   skipResolveVars?: string[],
   varsResolvedFromSkipped?: Set<string>,
+  engine = getNunjucksEngine(),
 ): Record<string, VarValue> {
   let resolved: boolean;
   const regex = /\{\{\s*(\w+)\s*\}\}/; // Matches {{variableName}}, {{ variableName }}, etc.
@@ -73,20 +88,20 @@ export function resolveVariables(
       }
       const value = variables[key] as string;
       const match = regex.exec(value);
-      if (match) {
-        const [placeholder, varName] = match;
-        if (variables[varName] === undefined) {
-          // Do nothing - final nunjucks render will fail if necessary.
-          // logger.warn(`Variable "${varName}" not found for substitution.`);
-        } else {
-          // A replacer function keeps `$&`, `$'` and `` $` `` in the value literal.
-          variables[key] = value.replace(placeholder, () => variables[varName] as string);
-          if (skipResolveVars?.includes(varName) || varsResolvedFromSkipped?.has(varName)) {
-            varsResolvedFromSkipped?.add(key);
-          }
-          resolved = false; // Indicate that we've made a replacement and should check again
-        }
+      if (!match || variables[match[1]] === undefined) {
+        continue;
       }
+      const [placeholder, name] = match;
+      if (skipResolveVars?.includes(name) || varsResolvedFromSkipped?.has(name)) {
+        // Render the authored expression once, including adjacent filters or blocks.
+        // Never parse the inserted provider text as another template.
+        variables[key] = engine.renderString(autoWrapRawIfPartialNunjucks(value), variables);
+        varsResolvedFromSkipped?.add(key);
+      } else {
+        // One replacement per pass bounds self-referential aliases and keeps $& literal.
+        variables[key] = value.replace(placeholder, () => variables[name] as string);
+      }
+      resolved = false;
     }
     iterations++;
   } while (!resolved && iterations < 5);
@@ -115,6 +130,265 @@ function referencesUndefinedVariables(template: string, vars: Record<string, Var
   });
 }
 
+// Remote rows can supply arbitrary JSON metadata. Only the in-process merge can
+// identify a local default or scenario variable inherited by a remote row.
+const localKeys = Symbol('localKeys');
+type Row = Pick<TestCase, 'vars' | 'metadata'> & { [localKeys]?: Set<string> };
+
+export function loadedKeys(row: Row): string[] {
+  return getLiteralVarNames(row, 'vars', 'varsFileKeys') ?? [];
+}
+
+export function loadedKeysForChoice(
+  preloaded: string[],
+  name: string,
+  values: unknown[],
+  index: number,
+) {
+  // File text can equal a different, authored alternative in this list.
+  const value = values[index];
+  return typeof value === 'string' && authoredChoices(name, values)?.[index] === value
+    ? preloaded.filter((key) => key !== name)
+    : preloaded;
+}
+
+export function literalKeys(row: Row): string[] {
+  const names = getLiteralVarNames(row) ?? [];
+  const remote = row.metadata?.__promptfoo?.remote;
+  return [
+    ...names,
+    ...Object.keys(row.vars ?? {}).filter(
+      (name) => isRuntimeVar(name) || (remote && !row[localKeys]?.has(name)),
+    ),
+  ];
+}
+
+export function dataKeys(row: Row): string[] {
+  return [...literalKeys(row), ...loadedKeys(row)];
+}
+
+// Yield configured source strings and a null marker for protected inputs.
+// Never enumerate a protected value, even if a hook later unwraps it.
+function* sources(value: unknown, respectMarkers = true) {
+  const pending: { item: unknown; keys?: string[] | true }[] = [{ item: value }];
+  const cache = fileReferenceCache();
+  while (pending.length) {
+    const { item, keys } = pending.pop()!;
+    if (keys === true) {
+      yield null;
+      continue;
+    }
+    if (isVariableSource(item)) {
+      yield item;
+    } else if (isFileContainer(item)) {
+      const seen = cache(keys);
+      if (seen.has(item)) {
+        continue;
+      }
+      seen.set(item, item);
+      for (const [key, child] of Object.entries(item)) {
+        if (keys?.includes(key)) {
+          yield null;
+        } else {
+          pending.push({
+            item: child,
+            keys: respectMarkers ? getConfigLiteralKeys(item, key) : undefined,
+          });
+        }
+      }
+    }
+  }
+}
+
+export function hasNestedLiteralInputs(row: Row): boolean {
+  for (const value of Object.values(row.vars ?? {})) {
+    for (const source of sources(value)) {
+      if (source === null) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function setLoadedKeys(row: Row, names: string[]) {
+  // An explicit empty list prevents a later metadata merge from restoring
+  // the default's marker after a test overrides its last imported variable.
+  row.metadata = {
+    ...row.metadata,
+    __promptfoo: { ...row.metadata?.__promptfoo, varsFileKeys: names },
+  };
+}
+
+// Provenance follows the winning value when a scenario or test overrides a default.
+export function mergeVariableSources(row: Row, ...layers: (Row | undefined)[]) {
+  const remote = layers.some((layer) => layer?.metadata?.__promptfoo?.remote);
+  const imported = layers.some((layer) => layer && loadedKeys(layer).length);
+  const literal = layers.some((layer) => layer && getLiteralVarNames(layer)?.length);
+  if (!remote && !imported && !literal) {
+    return;
+  }
+
+  // Mirror the vars spread. A hook may have removed a value but left its
+  // marker behind, so only the layer supplying the final value can mark it.
+  const owners = new Map<string, Row>();
+  for (const layer of layers) {
+    if (layer) {
+      for (const name of Object.keys(layer.vars ?? {})) {
+        owners.set(name, layer);
+      }
+    }
+  }
+  const winningKeys = (getKeys: (layer: Row) => string[] | undefined) =>
+    layers.flatMap((layer) =>
+      layer ? (getKeys(layer) ?? []).filter((name) => owners.get(name) === layer) : [],
+    );
+  if (remote) {
+    const protectedKeys = new Set(winningKeys(literalKeys));
+    row[localKeys] = new Set([...owners.keys()].filter((name) => !protectedKeys.has(name)));
+  }
+  // Empty lists clear inherited markers when a later layer overrides a value.
+  row.metadata = {
+    ...row.metadata,
+    __promptfoo: {
+      ...row.metadata?.__promptfoo,
+      ...(imported && { varsFileKeys: winningKeys(loadedKeys) }),
+      ...(literal && { literalVars: winningKeys(getLiteralVarNames) }),
+      ...(remote && { remote: true }),
+    },
+  };
+}
+
+export function snapshotHookInputs(input: Row) {
+  const data = new Set(dataKeys(input));
+  const hasTextFileInputs = input.metadata?.__promptfoo?.hasTextFileInputs === true;
+  // A transform can decode arbitrary hook data (for example, a JSON string)
+  // into a file reference. Compare the full input before any such transform.
+  const snapshot = structuredClone(input.vars ?? {});
+  const original = { ...input.vars };
+  const local = input[localKeys];
+  return (row: Row) => {
+    if (local) {
+      row[localKeys] = local;
+    }
+    if (hasTextFileInputs && !row.metadata?.__promptfoo?.hasTextFileInputs) {
+      row.metadata = {
+        ...row.metadata,
+        __promptfoo: { ...row.metadata?.__promptfoo, hasTextFileInputs },
+      };
+    }
+    restoreFileChoices(row, original);
+    const literal = new Set(literalKeys(row));
+    const loaded = new Set(loadedKeys(row));
+    // Compare the same representation on both sides. Cloning normalizes null prototypes.
+    for (const [name, value] of Object.entries(structuredClone(row.vars ?? {}))) {
+      if (
+        (data.has(name) && !literal.has(name)) ||
+        !Object.prototype.hasOwnProperty.call(snapshot, name) ||
+        !isDeepStrictEqual(snapshot[name], value)
+      ) {
+        loaded.add(name);
+      }
+    }
+    if (loaded.size) {
+      setLoadedKeys(row, [...loaded]);
+    }
+  };
+}
+
+// Strategies can spread, rename or JSON-clone the variables and render again.
+// Only this row's original scalar sources may be interpreted on those renders.
+const rowSources = new AsyncLocalStorage<{
+  allowed: Map<string, string>;
+  protectedKeys: Set<string>;
+  inputKeys: Set<string>;
+  remoteColumns?: Set<string>;
+}>();
+
+export function withVariableSources<T>(test: Row, registers: EvalRegisters = {}, run: () => T): T {
+  const data = new Set(dataKeys(test));
+  const allowed = new Map<string, string>();
+  for (const [name, value] of Object.entries(test.vars ?? {})) {
+    if (data.has(name) || !isVariableSource(value)) {
+      continue;
+    }
+    if (
+      !Object.prototype.hasOwnProperty.call(registers, name) ||
+      sameMediaFile(value, registers[name])
+    ) {
+      allowed.set(name, value);
+    }
+  }
+  return rowSources.run(
+    {
+      allowed,
+      remoteColumns: test.metadata?.__promptfoo?.remote
+        ? new Set(
+            Object.keys(test.vars ?? {}).filter(
+              (name) =>
+                !test[localKeys]?.has(name) &&
+                !isRuntimeVar(name) &&
+                !Object.prototype.hasOwnProperty.call(registers, name),
+            ),
+          )
+        : undefined,
+      inputKeys: new Set(
+        test.metadata?.__promptfoo?.remote ? [] : [...loadedKeys(test), ...Object.keys(registers)],
+      ),
+      protectedKeys: new Set(Object.keys(registers).filter((name) => !allowed.has(name))),
+    },
+    run,
+  );
+}
+
+// Resolve both spellings under the loader's current base. Never rewrite a
+// register: injected and other protected inputs must keep their literal value.
+function sameMediaFile(configured: string | undefined, stored: unknown): boolean {
+  const base = cliState.basePath || '';
+  return Boolean(
+    configured?.startsWith('file://') &&
+      (isImageFile(configured) || isAudioFile(configured) || isVideoFile(configured)) &&
+      typeof stored === 'string' &&
+      stored.startsWith('file://') &&
+      path.resolve(base, localFilePath(configured)) === path.resolve(base, localFilePath(stored)),
+  );
+}
+
+// Plain IDs and metadata do not turn an authored prompt function into a data
+// source. Check keys as well as values before a function can serialize them.
+function isSimpleRuntimeValue(value: unknown, seen = new WeakSet<object>()): boolean {
+  if (value == null || typeof value === 'number' || typeof value === 'boolean') {
+    return true;
+  }
+  if (typeof value === 'string') {
+    return /^[\w. \t\r\n-]*$/.test(value);
+  }
+  if (typeof value !== 'object' || seen.has(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && proto !== null && proto !== Object.prototype) {
+    return false;
+  }
+  seen.add(value);
+  return Object.entries(value).every(
+    ([key, child]) => isSimpleRuntimeValue(key, seen) && isSimpleRuntimeValue(child, seen),
+  );
+}
+
+function runtimeVarKeys(vars: Vars, configured?: ReadonlySet<string>): string[] {
+  const row = rowSources.getStore();
+  return Object.keys(vars).filter(
+    (name) =>
+      isRuntimeVar(name) ||
+      row?.protectedKeys.has(name) ||
+      (row &&
+        isVariableSource(vars[name]) &&
+        row.allowed.get(name) !== vars[name] &&
+        !(configured?.has(name) && sameMediaFile(row.allowed.get(name), vars[name]))),
+  );
+}
+
 /**
  * Collects metadata about file variables in the vars object.
  * @param vars The variables object containing potential file references
@@ -125,14 +399,11 @@ export function collectFileMetadata(
   literalVars?: string[],
 ): FileMetadata {
   const fileMetadata: FileMetadata = {};
+  const skip = new Set([...(literalVars ?? []), ...runtimeVarKeys(vars)]);
 
   for (const [varName, value] of Object.entries(vars)) {
-    if (
-      !literalVars?.includes(varName) &&
-      typeof value === 'string' &&
-      value.startsWith('file://')
-    ) {
-      const filePath = path.resolve(cliState.basePath || '', value.slice('file://'.length));
+    if (!skip.has(varName) && typeof value === 'string' && value.startsWith('file://')) {
+      const filePath = path.resolve(cliState.basePath || '', localFilePath(value));
       const fileExtension = filePath.split('.').pop() || '';
 
       if (isImageFile(filePath)) {
@@ -250,6 +521,103 @@ export function promptFunctionUsesConversation(prompt: Pick<Prompt, 'raw' | 'fun
   );
 }
 
+// Fill each simple placeholder at most once across the entire prompt.
+// Never run a template engine on output that may contain untrusted data.
+function renderProtectedPrompt(
+  prompt: string,
+  fields: Map<string, VarValue>,
+  readVars: boolean,
+): string {
+  if (!prompt.includes('{{') || getEnvBool('PROMPTFOO_DISABLE_TEMPLATING')) {
+    return prompt;
+  }
+  const columns = rowSources.getStore()?.remoteColumns;
+  if (
+    fields.size > 1 &&
+    [...fields].some(([name, value]) => !columns?.has(name) || typeof value !== 'string')
+  ) {
+    return prompt;
+  }
+  const payloads = [...fields.values()].filter(
+    (value): value is string => typeof value === 'string' && value.includes('{{'),
+  );
+  if (payloads.includes(prompt)) {
+    return prompt;
+  }
+  const remaining = new Set(fields.keys());
+  let valid = true;
+  function fill(value: string): string {
+    if (!value.includes('{{') || payloads.some((payload) => value.includes(payload))) {
+      return value;
+    }
+    return value.replace(/\{\{\s*(\w+)\s*\}\}|[{}\\]/g, (token, key) => {
+      if (!remaining.delete(key)) {
+        valid = false;
+        return token;
+      }
+      return String(fields.get(key) ?? '');
+    });
+  }
+
+  let rendered: string;
+  try {
+    const parsed = JSON.parse(prompt, (_name, value) =>
+      typeof value === 'string' ? fill(value) : value,
+    );
+    rendered = JSON.stringify(parsed, null, 2);
+  } catch {
+    rendered = fill(prompt);
+  }
+  // A function that read vars may have projected a remote value into a
+  // placeholder for another column. Only independent prompts may omit fields.
+  return valid && remaining.size < fields.size && (!readVars || remaining.size === 0)
+    ? rendered
+    : prompt;
+}
+
+async function resolveNestedFiles(
+  value: unknown,
+  cache: ReturnType<typeof fileReferenceCache>,
+  load: (filePath: string) => Promise<string>,
+  literalKeys?: string[] | true,
+): Promise<unknown> {
+  if (literalKeys === true) {
+    return value;
+  }
+  if (typeof value === 'string' && value.startsWith('file://')) {
+    const filePath = nestedFilePath(value);
+    if (!filePath) {
+      return value;
+    }
+    return load(path.resolve(process.cwd(), cliState.basePath || '', filePath));
+  }
+  if (!value || typeof value !== 'object') {
+    return value;
+  }
+  const seen = cache(literalKeys);
+  if (seen.has(value)) {
+    return seen.get(value);
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) {
+    return value;
+  }
+  const result = Array.isArray(value) ? new Array(value.length) : Object.create(proto);
+  seen.set(value, result);
+  for (const [key, child] of Object.entries(value)) {
+    // Define even __proto__ as an own property. Read sequentially to bound open files.
+    Object.defineProperty(result, key, {
+      value: literalKeys?.includes(key)
+        ? child
+        : await resolveNestedFiles(child, cache, load, getConfigLiteralKeys(value, key)),
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  }
+  return result;
+}
+
 /**
  * Renders a prompt template with variable substitution using Nunjucks.
  *
@@ -261,6 +629,7 @@ export function promptFunctionUsesConversation(prompt: Pick<Prompt, 'raw' | 'fun
  *                         rendering for. This is critical for red team testing where injection
  *                         variables contain attack payloads (e.g., SSTI, XSS) that should NOT be
  *                         evaluated by Promptfoo before reaching the target.
+ * @param options.nestedFileVarNames Configured variables eligible for nested file loading.
  * @param options.literalFunctionResult Treat prompt function output as final when it can contain
  *                                      generated literal variables.
  * @returns The rendered prompt string
@@ -271,7 +640,7 @@ export async function renderPrompt(
   nunjucksFilters?: NunjucksFilterMap,
   provider?: ApiProvider,
   skipRenderVars?: string[],
-  options?: { literalFunctionResult?: boolean },
+  options?: { literalFunctionResult?: boolean; nestedFileVarNames?: ReadonlySet<string> },
 ): Promise<string> {
   const nunjucks = getNunjucksEngine();
   let inCustomFilter = false;
@@ -287,13 +656,120 @@ export async function renderPrompt(
     });
   }
   const loadedMimeTypes = setLoadedFileMimeTypes(vars);
+  // Preserve the original exclusions when a strategy renders again without options.
+  if (options?.nestedFileVarNames) {
+    for (const name of skipRenderVars ?? []) {
+      if (isRuntimeVar(name) && name !== '_conversation' && isSimpleRuntimeValue(vars[name])) {
+        continue;
+      }
+      if (Object.prototype.hasOwnProperty.call(vars, name)) {
+        rowSources.getStore()?.protectedKeys.add(name);
+      }
+    }
+  }
+  skipRenderVars = [
+    ...(skipRenderVars ?? []),
+    ...runtimeVarKeys(vars, options?.nestedFileVarNames),
+  ];
 
   let basePrompt = prompt.raw;
-  // Check now, because a script variable or the prompt function can remove it from `vars`.
+  // An inert register or imported value must still be excluded from file loading.
+  // Check before a script or the prompt function can remove or change the value.
+  const row = rowSources.getStore();
+  const promptData =
+    prompt.function && row
+      ? [...row.protectedKeys].filter(
+          (name) =>
+            !row.inputKeys.has(name) ||
+            name === '_conversation' ||
+            !isSimpleRuntimeValue(vars[name]),
+        )
+      : [];
+  const fields = promptData.length
+    ? new Map(promptData.map((name) => [name, vars[name]] as const))
+    : undefined;
   const receivesConversation =
     prompt.function &&
     (Array.isArray(vars._conversation) ||
       (vars._conversation !== undefined && promptFunctionUsesConversation(prompt)));
+
+  async function loadNonScriptFile(filePath: string): Promise<string> {
+    const fileExtension = filePath.split('.').pop()?.toLowerCase();
+    if (fileExtension === 'yaml' || fileExtension === 'yml') {
+      return JSON.stringify(loadYaml(await fs.readFile(filePath, 'utf8')) as string | object);
+    }
+    if (fileExtension === 'pdf' && !getEnvBool('PROMPTFOO_DISABLE_PDF_AS_TEXT')) {
+      telemetry.record('feature_used', {
+        feature: 'extract_text_from_pdf',
+      });
+      return extractTextFromPDF(filePath);
+    }
+    if (
+      (isImageFile(filePath) || isVideoFile(filePath) || isAudioFile(filePath)) &&
+      !getEnvBool('PROMPTFOO_DISABLE_MULTIMEDIA_AS_BASE64')
+    ) {
+      const fileType = isImageFile(filePath) ? 'image' : isVideoFile(filePath) ? 'video' : 'audio';
+
+      telemetry.record('feature_used', {
+        feature: `load_${fileType}_as_base64`,
+      });
+
+      logger.debug('[EvaluatorHelpers] Loading media', { fileType, filePath });
+      try {
+        const fileBuffer = await fs.readFile(filePath);
+        const base64Data = fileBuffer.toString('base64');
+
+        if (fileType === 'image') {
+          let mimeType = getMimeTypeFromExtension(path.extname(filePath));
+          const extension = path.extname(filePath);
+          const extensionWasUnknown = !extension || mimeType === 'image/jpeg';
+
+          const detectedType = detectMimeFromBase64(base64Data);
+          if (detectedType) {
+            if (detectedType !== mimeType) {
+              logger.debug(
+                `Magic number detection overriding extension-based MIME type: ${detectedType} (was ${mimeType}) for ${filePath}`,
+              );
+              mimeType = detectedType;
+            }
+          } else if (extensionWasUnknown) {
+            logger.warn(
+              `Could not detect image format for ${filePath}, defaulting to image/jpeg. Supported formats: JPEG, PNG, GIF, WebP, BMP, TIFF, ICO, AVIF, HEIC, SVG`,
+            );
+          }
+
+          return `data:${mimeType};base64,${base64Data}`;
+        }
+
+        if (
+          fileType === 'audio' &&
+          fileExtension === 'm4a' &&
+          provider?.getAudioInputFormat?.() === 'google'
+        ) {
+          loadedMimeTypes.set(base64Data, 'audio/mp4');
+          setLoadedFileMimeTypes(vars, loadedMimeTypes);
+        }
+        return base64Data;
+      } catch (error) {
+        throw new Error(
+          `Failed to load ${fileType} ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return (await fs.readFile(filePath, 'utf8')).trim();
+  }
+
+  // Resolve structured input before running variable scripts. Never re-enter the
+  // root through a cycle: it also holds conversation history and registers.
+  if (options?.nestedFileVarNames) {
+    const cache = fileReferenceCache(vars);
+    for (const name of options.nestedFileVarNames) {
+      const value = vars[name];
+      if (value && typeof value === 'object' && !skipRenderVars.includes(name)) {
+        vars[name] = (await resolveNestedFiles(value, cache, loadNonScriptFile)) as VarValue;
+      }
+    }
+  }
 
   // Load files
   for (const [varName, value] of Object.entries(vars)) {
@@ -303,7 +779,7 @@ export async function renderPrompt(
 
     if (typeof value === 'string' && value.startsWith('file://')) {
       const basePath = cliState.basePath || '';
-      const filePath = path.resolve(process.cwd(), basePath, value.slice('file://'.length));
+      const filePath = path.resolve(process.cwd(), basePath, localFilePath(value));
       const fileExtension = filePath.split('.').pop();
 
       logger.debug(`Loading var ${varName} from file: ${filePath}`);
@@ -340,78 +816,8 @@ export async function renderPrompt(
           `pythonScriptOutput.output must be a string. Received: ${typeof pythonScriptOutput.output}`,
         );
         vars[varName] = pythonScriptOutput.output.trim();
-      } else if (fileExtension === 'yaml' || fileExtension === 'yml') {
-        vars[varName] = JSON.stringify(
-          loadYaml(await fs.readFile(filePath, 'utf8')) as string | object,
-        );
-      } else if (fileExtension === 'pdf' && !getEnvBool('PROMPTFOO_DISABLE_PDF_AS_TEXT')) {
-        telemetry.record('feature_used', {
-          feature: 'extract_text_from_pdf',
-        });
-        vars[varName] = await extractTextFromPDF(filePath);
-      } else if (
-        (isImageFile(filePath) || isVideoFile(filePath) || isAudioFile(filePath)) &&
-        !getEnvBool('PROMPTFOO_DISABLE_MULTIMEDIA_AS_BASE64')
-      ) {
-        const fileType = isImageFile(filePath)
-          ? 'image'
-          : isVideoFile(filePath)
-            ? 'video'
-            : 'audio';
-
-        telemetry.record('feature_used', {
-          feature: `load_${fileType}_as_base64`,
-        });
-
-        logger.debug(`Loading ${fileType} as base64: ${filePath}`);
-        try {
-          const fileBuffer = await fs.readFile(filePath);
-          const base64Data = fileBuffer.toString('base64');
-
-          if (fileType === 'image') {
-            // For images, generate data URL with proper MIME type
-            // Use extension first, then magic number detection for accuracy
-            let mimeType = getMimeTypeFromExtension(path.extname(filePath));
-            const extension = path.extname(filePath);
-            const extensionWasUnknown = !extension || mimeType === 'image/jpeg';
-
-            // For better accuracy, use magic number detection
-            const detectedType = detectMimeFromBase64(base64Data);
-            if (detectedType) {
-              // Use detected type if available and different from extension-based guess
-              if (detectedType !== mimeType) {
-                logger.debug(
-                  `Magic number detection overriding extension-based MIME type: ${detectedType} (was ${mimeType}) for ${filePath}`,
-                );
-                mimeType = detectedType;
-              }
-            } else if (extensionWasUnknown) {
-              // Could not detect format and extension was unknown/ambiguous
-              logger.warn(
-                `Could not detect image format for ${filePath}, defaulting to image/jpeg. Supported formats: JPEG, PNG, GIF, WebP, BMP, TIFF, ICO, AVIF, HEIC, SVG`,
-              );
-            }
-
-            vars[varName] = `data:${mimeType};base64,${base64Data}`;
-          } else {
-            // Keep existing behavior for video/audio files (raw base64)
-            vars[varName] = base64Data;
-            if (
-              fileType === 'audio' &&
-              fileExtension?.toLowerCase() === 'm4a' &&
-              provider?.getAudioInputFormat?.() === 'google'
-            ) {
-              loadedMimeTypes.set(base64Data, 'audio/mp4');
-              setLoadedFileMimeTypes(vars, loadedMimeTypes);
-            }
-          }
-        } catch (error) {
-          throw new Error(
-            `Failed to load ${fileType} ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
       } else {
-        vars[varName] = (await fs.readFile(filePath, 'utf8')).trim();
+        vars[varName] = await loadNonScriptFile(filePath);
       }
     } else if (isPackagePath(value)) {
       const basePath = cliState.basePath || '';
@@ -435,12 +841,37 @@ export async function renderPrompt(
         );
       }
       vars[varName] = javascriptOutput.output;
+    } else {
+      continue;
+    }
+    // All configured loaders can return a template. Preserve that exact text
+    // on strategy renders, without authorizing another file or package load.
+    const text = vars[varName];
+    if (
+      row?.allowed.get(varName) === value &&
+      typeof text === 'string' &&
+      /\{[{%#]/.test(text) &&
+      !text.startsWith('file://') &&
+      !isPackagePath(text)
+    ) {
+      row.allowed.set(varName, text);
     }
   }
 
-  // Apply prompt functions
+  // Observe access without wrapping vars or calling the prompt function twice.
+  let readVars = false;
   if (prompt.function) {
-    const result = await prompt.function({ vars, provider });
+    let promptVars = vars;
+    const result = await prompt.function({
+      get vars() {
+        readVars = true;
+        return promptVars;
+      },
+      set vars(value) {
+        promptVars = value;
+      },
+      provider,
+    });
     if (typeof result === 'string') {
       basePrompt = result;
     } else if (typeof result === 'object') {
@@ -451,7 +882,11 @@ export async function renderPrompt(
 
         // Merge config if provided
         if (result.config) {
-          if (options?.literalFunctionResult && Object.keys(result.config).length) {
+          if (
+            (options?.literalFunctionResult && Object.keys(result.config).length) ||
+            (rowSources.getStore()?.protectedKeys.size &&
+              !sources(result.config, false).next().done)
+          ) {
             throw new Error(
               'Move dynamic prompt config to static config when using generated literal variables.',
             );
@@ -475,6 +910,13 @@ export async function renderPrompt(
     }
   }
 
+  // Resolve aliases on a working copy. A strategy can change the injection
+  // variable on each render, so don't publish a half-resolved template as data.
+  const allowed = row?.allowed;
+  const providerVars = vars;
+  if (allowed?.size) {
+    vars = { ...vars };
+  }
   // Remove any trailing newlines from vars, as this tends to be a footgun for JSON prompts.
   for (const key of Object.keys(vars)) {
     if (typeof vars[key] === 'string' && !skipRenderVars?.includes(key)) {
@@ -483,10 +925,25 @@ export async function renderPrompt(
   }
   // Resolve variable mappings
   const varsResolvedFromSkipped = new Set<string>();
-  resolveVariables(vars, skipRenderVars, varsResolvedFromSkipped);
+  resolveVariables(vars, skipRenderVars, varsResolvedFromSkipped, nunjucks);
+  if (allowed?.size) {
+    for (const [name, value] of Object.entries(vars)) {
+      const pendingAlias =
+        allowed.get(name) === providerVars[name] &&
+        !varsResolvedFromSkipped.has(name) &&
+        typeof value === 'string' &&
+        /\{[{%#]/.test(value);
+      if (value !== providerVars[name] && !pendingAlias) {
+        providerVars[name] = value;
+      }
+    }
+  }
   // The result can contain earlier model output, which must never run as a template.
   if (receivesConversation) {
     return basePrompt;
+  }
+  if (fields) {
+    return renderProtectedPrompt(basePrompt, fields, readVars);
   }
   // Third party integrations
   if (prompt.raw.startsWith('portkey://')) {

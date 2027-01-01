@@ -4,10 +4,16 @@ import path from 'node:path';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../src/cliState';
-import { getExtensionHookName, renderPrompt, runExtensionHook } from '../src/evaluatorHelpers';
+import {
+  getExtensionHookName,
+  renderPrompt,
+  resolveVariables,
+  runExtensionHook,
+} from '../src/evaluatorHelpers';
 import logger from '../src/logger';
 import { runDbMigrations } from '../src/migrate';
 import { AIStudioChatProvider } from '../src/providers/google/ai.studio';
+import { geminiFormatAndSystemInstructions } from '../src/providers/google/util';
 import { evaluateSuite, toPrompt } from './evaluator/helpers';
 import { createEvaluateResult } from './factories/eval';
 import { createMockProvider } from './factories/provider';
@@ -115,6 +121,10 @@ describe('rendering', () => {
   it('renders blocks spanning JSON values via the whole-prompt fallback', async () => {
     const input = '["{% if show %}a", "b{% endif %}"]';
     expect(JSON.parse(await render(input, { show: true }))).toEqual(['a', 'b']);
+  });
+
+  it('bounds self-referential aliases containing multiple placeholders', () => {
+    expect(resolveVariables({ self: '{{self}}{{self}}' }).self).toBe('{{self}}'.repeat(33));
   });
 
   it('inserts replacement-string dollar sequences literally through nested and repeated aliases (#11366)', async () => {
@@ -353,6 +363,95 @@ describe('external variables', () => {
   it('identifies a non-callable package export', async () => {
     const data = 'package:@fixture/vars:invalidVariable';
     await expect(render('{{data}}', { data })).rejects.toThrow(data + ' must export a function');
+  });
+});
+
+describe('nested file variables (#1613)', () => {
+  function renderNested(input: string, vars: Record<string, VarValue>, skip?: string[]) {
+    return renderPrompt(toPrompt(input), vars, undefined, provider, skip, {
+      nestedFileVarNames: new Set(Object.keys(vars)),
+    });
+  }
+
+  it('loads authored text and YAML in objects and arrays without modifying other strings', async () => {
+    const report = path.join(dir, 'report.txt');
+    await writeFile(report, '  <h1>Sample Report</h1>\n');
+    await writeFile(path.join(dir, 'schema.yaml'), 'key: value');
+    // Canonical file URLs put a slash before Windows drive letters.
+    const absolute = 'file://' + (process.platform === 'win32' ? '/' : '') + report;
+    const vars = {
+      reporting_period: { previous: { report: 'file://report.txt' } },
+      items: [
+        'literal',
+        'file://schema.yaml',
+        { report: absolute, _conversation: { report: absolute } },
+      ],
+    };
+    expect(
+      await renderNested(
+        '{{reporting_period.previous.report}}|{{items[0]}}|{{items[1]}}|{{items[2].report}}|{{items[2]._conversation.report}}',
+        vars,
+      ),
+    ).toBe('<h1>Sample Report</h1>|literal|{"key":"value"}|<h1>Sample Report</h1>|' + absolute);
+  });
+
+  it('leaves skipped and runtime variables, embedded file URLs and script references untouched', async () => {
+    const vars = {
+      skip: { path: 'file://skipped.txt' },
+      _conversation: [{ output: 'file://history.txt' }],
+      data: ['see file://example.txt', 'file://missing.js:run', 'file://missing.py:run'],
+    };
+    expect(
+      await renderNested('{{skip.path}}|{{_conversation[0].output}}|{{data | join(",")}}', vars, [
+        'skip',
+      ]),
+    ).toBe(
+      'file://skipped.txt|file://history.txt|see file://example.txt,file://missing.js:run,file://missing.py:run',
+    );
+  });
+
+  it('preserves shared references, cycles, own keys and non-plain objects', async () => {
+    await writeFile(path.join(dir, 'label.txt'), 'label');
+    const date = new Date('2024-01-01');
+    const item = JSON.parse(
+      '{"__proto__":"metadata","constructor":"custom","label":"file://label.txt"}',
+    );
+    item.self = item;
+    const vars = { item, alias: [item], date };
+    expect(await renderNested('{{item.label}}/{{alias[0].self.label}}', vars)).toBe('label/label');
+    expect(vars.item).toBe(vars.alias[0]);
+    expect(vars.item.self).toBe(vars.item);
+    expect(Object.hasOwn(vars.item, '__proto__')).toBe(true);
+    expect(vars.item.constructor).toBe('custom');
+    expect(vars.date).toBe(date);
+  });
+
+  it('extracts PDF text and encodes images inside objects', async () => {
+    const png = 'iVBORw0KGgo=';
+    await writeFile(path.join(dir, 'graphic.png'), Buffer.from(png, 'base64'));
+    const vars = { doc: { text: 'file://' + pdf, image: 'file://graphic.png' } };
+    const rendered = await renderNested('{{doc.text}}|{{doc.image}}', vars);
+    expect(rendered).toContain('Overview of CP prediction ensemble pipeline');
+    expect(rendered).toContain('|data:image/png;base64,' + png);
+  });
+
+  it('keeps nested M4A audio recognizable on a second Gemini render', async () => {
+    const bytes = Buffer.from('000000186674797069736f6d0000000069736f6d6d703432', 'hex');
+    await writeFile(path.join(dir, 'track.m4a'), bytes);
+    const gemini = new AIStudioChatProvider('gemini-2.5-flash');
+    const prompt = toPrompt('{{track.audio}}');
+    let vars = { track: { audio: 'file://track.m4a' } };
+    for (let pass = 0; pass < 2; pass++) {
+      const rendered = await renderPrompt(prompt, vars, undefined, gemini, undefined, {
+        nestedFileVarNames: new Set(['track']),
+      });
+      const data = bytes.toString('base64');
+      expect(rendered).toBe(data);
+      expect(geminiFormatAndSystemInstructions(rendered, vars).contents[0].parts).toEqual([
+        { inlineData: { mimeType: 'audio/mp4', data } },
+      ]);
+      vars = { ...vars };
+    }
   });
 });
 

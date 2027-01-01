@@ -6,7 +6,7 @@ import { parse as csvParse } from 'csv-parse/sync';
 import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
 import nunjucks from 'nunjucks';
 import cliState from '../cliState';
-import { processConfigField } from '../contracts/literalVars';
+import { getLiteralVarNames, processConfigField } from '../contracts/literalVars';
 import {
   getEnvBool,
   getEnvOverrides,
@@ -20,16 +20,196 @@ import { isJavascriptFile } from './fileExtensions';
 import { localFilePath, parseFileUrl, parsePromptScriptPath } from './functions/loadFunction';
 import { relativeFilePath, safeJoin, safeResolve } from './pathUtils';
 import { renderVarsInObject } from './render';
+import { isRuntimeVar } from './runtimeVars';
 import { loadYaml } from './yamlLoad';
 
-import type { NunjucksFilterMap, OutputFile, VarValue } from '../types';
+import type { NunjucksFilterMap, OutputFile, TestCase, VarValue } from '../types';
 
 export { localFilePath };
+
+export function isVariableSource(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    (value.startsWith('file://') || value.startsWith('package:') || /\{[{%#]/.test(value))
+  );
+}
+
+export function nestedFilePath(reference: string): string | undefined {
+  const { filePath } = parseFileUrl(reference);
+  const extension = path.extname(filePath).toLowerCase();
+  if (isJavascriptFile(filePath) || extension === '.py') {
+    return;
+  }
+  return filePath;
+}
+
+// Only the reader knows which alternatives it decoded. Keep the original
+// authored strings in process. A copied or changed list stays data by default.
+const authored = new WeakMap<unknown[], { name: string; entries: (string | undefined)[] }>();
+
+export function recordChoices(name: string, raw: unknown[], loaded: unknown[]) {
+  authored.set(loaded, {
+    name,
+    entries: raw.map((item) =>
+      typeof item === 'string' && !item.startsWith('file://') ? item : undefined,
+    ),
+  });
+}
+
+export function authoredChoices(name: string, values: unknown[]) {
+  const source = authored.get(values);
+  return source?.name === name ? source.entries : undefined;
+}
+
+// A config clone or serialized hook can lose the array identity. A JS hook
+// can also borrow a list from another row. Keep only this row's choices.
+export function restoreFileChoices(row: Pick<TestCase, 'vars'>, original: TestCase['vars']) {
+  for (const [name, value] of Object.entries(row.vars ?? {})) {
+    const before = original?.[name];
+    if (!Array.isArray(value) || value === before) {
+      continue;
+    }
+    const source = Array.isArray(before) && authored.get(before);
+    if (source || authored.has(value)) {
+      const copy = value.slice();
+      row.vars = { ...row.vars, [name]: copy };
+      if (source && source.name === name) {
+        authored.set(copy, source);
+      }
+    }
+  }
+}
+
+// A shared object can occur both as a normal input and under literal keys.
+// Remember cycles and aliases separately for each policy and base directory.
+export function fileReferenceCache(root?: object, result = root) {
+  const views = new Map<string, WeakMap<object, object>>();
+  return (literalKeys?: string[], basePath?: string) => {
+    const policy = literalKeys?.length || basePath ? JSON.stringify([basePath, literalKeys]) : '';
+    let seen = views.get(policy);
+    if (!seen) {
+      seen = new WeakMap();
+      if (root && result) {
+        seen.set(root, result);
+      }
+      views.set(policy, seen);
+    }
+    return seen;
+  };
+}
+
+export function markExpandedChoices(row: TestCase, choices: object) {
+  const imported = getLiteralVarNames(row, 'vars', 'varsFileKeys');
+  if (imported?.length) {
+    const remaining = imported.filter(
+      (name) => !Object.prototype.hasOwnProperty.call(choices, name),
+    );
+    row.metadata = {
+      ...row.metadata,
+      __promptfoo: { ...row.metadata?.__promptfoo, varsFileKeys: remaining },
+    };
+  }
+}
+
+export function isFileContainer(value: unknown): value is object {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return Array.isArray(value) || prototype === Object.prototype || prototype === null;
+}
+
+export function containsFileReference(input: unknown, seen = new WeakSet<object>()): boolean {
+  if (typeof input === 'string') {
+    return input.startsWith('file://');
+  }
+  if (!isFileContainer(input) || seen.has(input)) {
+    return false;
+  }
+  seen.add(input);
+  return Object.values(input).some((child) => containsFileReference(child, seen));
+}
+
+/** Validate a saved variable choice against the current test. Expand each configured glob at most once. */
+export function configuredVariableChoices(basePath = cliState.basePath) {
+  const disabled = getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION');
+  const matches = new Map<string, Set<string>>();
+  return (test: TestCase, name: string, choice: string) => {
+    if (disabled) {
+      return false;
+    }
+    const value = test.vars?.[name];
+    if (test.metadata?.__promptfoo?.remote || getLiteralVarNames(test)?.includes(name)) {
+      return false;
+    }
+    const imported = getLiteralVarNames(test, 'vars', 'varsFileKeys')?.includes(name);
+    if (Array.isArray(value)) {
+      const entries = authoredChoices(name, value);
+      // A report has no choice index. If the text also came from a file, keep it literal.
+      return (
+        typeof value[0] === 'string' &&
+        value.includes(choice) &&
+        (!imported || value.every((item, index) => item !== choice || entries?.[index] === choice))
+      );
+    }
+    if (
+      imported ||
+      typeof value !== 'string' ||
+      !value.startsWith('file://') ||
+      !choice.startsWith('file://')
+    ) {
+      return false;
+    }
+    const pattern = localFilePath(value);
+    if (!hasMagic(pattern, { magicalBraces: true, windowsPathsNoEscape: true })) {
+      return false;
+    }
+    if (!matches.has(pattern)) {
+      matches.set(
+        pattern,
+        new Set(
+          globSync(pattern, {
+            cwd: basePath || process.cwd(),
+            windowsPathsNoEscape: true,
+          }),
+        ),
+      );
+    }
+    return matches.get(pattern)?.has(localFilePath(choice));
+  };
+}
 
 const loadedFileMimeTypes = Symbol('loadedFileMimeTypes');
 type VarsWithFileMimeTypes = Record<string, unknown> & {
   [loadedFileMimeTypes]?: ReadonlyMap<string, string>;
 };
+
+/** Media discovery and MIME retention must see the same strings, including nested aliases. */
+export function* mediaVariableStrings(vars: Record<string, unknown>): Generator<string> {
+  // A back-reference to the vars root must not expose skipped conversation history.
+  const seen = new WeakSet<object>([vars]);
+  const pending = Object.keys(vars)
+    // A scalar register may itself be the media rendered in the prompt.
+    .filter(
+      (key) => !isRuntimeVar(key) || (key !== '_conversation' && typeof vars[key] === 'string'),
+    )
+    .map((key) => vars[key]);
+  while (pending.length) {
+    const value = pending.pop();
+    if (typeof value === 'string') {
+      yield value;
+    } else if (value && typeof value === 'object' && !seen.has(value)) {
+      const proto = Object.getPrototypeOf(value);
+      if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) {
+        continue;
+      }
+      seen.add(value);
+      for (const child of Object.values(value)) {
+        pending.push(child);
+      }
+    }
+  }
+}
 
 /** Preserve loaded-file provenance through object copies, outside serialized vars. */
 export function setLoadedFileMimeTypes(
@@ -38,15 +218,13 @@ export function setLoadedFileMimeTypes(
 ): Map<string, string> {
   const current = (vars as VarsWithFileMimeTypes)[loadedFileMimeTypes];
   const next = new Map(mimeTypes);
-  if (!mimeTypes) {
+  if (!mimeTypes && current) {
     // Rerenders keep only unchanged loaded values. Each render owns a fresh map so
     // pruning or loading another file cannot mutate a sibling copy of vars.
-    for (const value of Object.values(vars)) {
-      if (typeof value === 'string') {
-        const mimeType = current?.get(value);
-        if (mimeType) {
-          next.set(value, mimeType);
-        }
+    for (const value of mediaVariableStrings(vars)) {
+      const mimeType = current.get(value);
+      if (mimeType) {
+        next.set(value, mimeType);
       }
     }
   }

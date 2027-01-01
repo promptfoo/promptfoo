@@ -1,10 +1,17 @@
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { getDbIfExists } from '../../database';
 import logger from '../../logger';
 import Eval from '../../models/eval';
 import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
-import { pathExists } from '../../util/file';
+import {
+  configuredVariableChoices,
+  containsFileReference,
+  isVariableSource,
+  markExpandedChoices,
+  pathExists,
+} from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
@@ -36,6 +43,93 @@ function mergeDefaultVars(test: TestCase, defaultTest: TestSuite['defaultTest'])
       ...test.vars,
     },
   };
+}
+
+function matchConfiguredSource(
+  result: EvaluateResult,
+  tests: Tests,
+  defaults: TestCase | undefined,
+  isChoice: ReturnType<typeof configuredVariableChoices>,
+): TestCase | undefined {
+  // A glob match or list alternative identifies one concrete row. Only restore
+  // choices authorized by the current test. Keep all other report data literal.
+  const saved = filterRuntimeVars(result.testCase?.vars) ?? {};
+  // Some reports store rendered values in result.vars and the original
+  // template, package or file reference in testCase. Match the whole row.
+  const hasSource = containsFileReference(saved) || Object.values(saved).some(isVariableSource);
+  const strategy = result.testCase?.metadata?.strategyId || 'none';
+  const runtime = extractRuntimeVars(result.vars);
+  const origin = result.testCase?.metadata?.__promptfoo;
+  const savedTransform =
+    runtime ||
+    extractRuntimeVars(result.testCase?.vars) ||
+    origin?.remote ||
+    origin?.hasTextFileInputs ||
+    origin?.literalVars?.length ||
+    origin?.varsFileKeys?.length
+      ? undefined
+      : result.testCase?.options?.transformVars;
+  const matches: TestCase[] = [];
+  for (const test of tests) {
+    if ((test.metadata?.strategyId ?? defaults?.metadata?.strategyId ?? 'none') !== strategy) {
+      continue;
+    }
+    const disabled = test.options?.disableVarExpansion ?? defaults?.options?.disableVarExpansion;
+    const choices = disabled
+      ? {}
+      : Object.fromEntries(
+          Object.entries(saved).filter(([name, value]) => {
+            const owner = Object.prototype.hasOwnProperty.call(test.vars ?? {}, name)
+              ? test
+              : defaults;
+            return typeof value === 'string' && owner && isChoice(owner, name, value);
+          }),
+        );
+    const expanded = Object.keys(choices).length > 0;
+    if (!expanded && !hasSource) {
+      continue;
+    }
+    const row = {
+      ...test,
+      vars: { ...test.vars, ...choices, ...runtime },
+    };
+    const configured = mergeDefaultVars(row, defaults);
+    // The stored test case is post-transform. For an unchanged additive transform
+    // compare the configured inputs after validating any atomic choices above.
+    // The evaluator runs only the current transform, once, on the current inputs.
+    const transform = test.options?.transformVars || defaults?.options?.transformVars;
+    const matchInputs = typeof transform === 'string' && transform && transform === savedTransform;
+    const inputs = matchInputs
+      ? Object.fromEntries(
+          Object.entries(saved).filter(([name]) =>
+            Object.prototype.hasOwnProperty.call(configured.vars ?? {}, name),
+          ),
+        )
+      : saved;
+    if (resultIsForTestCase({ ...result, vars: inputs }, configured)) {
+      // This is already an atomic choice. A filename can itself contain glob syntax.
+      if (expanded) {
+        row.options = { ...test.options, disableVarExpansion: true };
+        markExpandedChoices(row, choices);
+      }
+      matches.push(row);
+    }
+  }
+  if (matches.every((row) => isDeepStrictEqual(row, matches[0]))) {
+    return matches[0];
+  }
+  // An expanded choice can occur in multiple rows. Compare the assertions the
+  // evaluator actually used, including inherited defaults. Never guess by order.
+  const sameAssertions = matches.filter((row) => {
+    const inherited = row.options?.disableDefaultAsserts ? [] : (defaults?.assert ?? []);
+    return isDeepStrictEqual([...inherited, ...(row.assert ?? [])], result.testCase?.assert ?? []);
+  });
+  if (sameAssertions.length === 1) {
+    return sameAssertions[0];
+  }
+  const candidates = sameAssertions.length ? sameAssertions : matches;
+  const described = candidates.filter((row) => row.description === result.testCase?.description);
+  return described.length === 1 ? described[0] : undefined;
 }
 
 /**
@@ -199,7 +293,6 @@ export async function filterTestsByResults(
   // This captures runtime-generated tests (e.g., from remote plugins like cipher-code, wordplay)
   // that exist in results but not in the config file.
   const extractedTests: TestCase[] = [];
-  const extractedTestKeys = new Set<string>();
   const matchedResultKeys = new Set<string>();
 
   // Track which results matched config tests
@@ -215,6 +308,8 @@ export async function filterTestsByResults(
     }
   }
 
+  const isChoice = configuredVariableChoices(testSuite.basePath);
+  const defaults = typeof testSuite.defaultTest === 'object' ? testSuite.defaultTest : undefined;
   // Extract tests from unmatched results
   for (const result of filteredResults) {
     const resultKey = JSON.stringify(filterRuntimeVars(result.vars));
@@ -234,22 +329,33 @@ export async function filterTestsByResults(
       continue;
     }
 
-    // Skip if we already extracted a test with these vars (dedup within extraction)
-    if (extractedTestKeys.has(resultKey)) {
+    // Distinct source files may have identical contents. Deduplicate by the
+    // matched config variables below, not by the rendered result value.
+    const configured = matchConfiguredSource(result, testSuite.tests, defaults, isChoice);
+    if (configured) {
+      matchedTests.push(configured);
       continue;
     }
 
     // Extract test case, filtering runtime vars and omitting provider (security)
+    const vars = filterRuntimeVars(result.testCase.vars) || {};
+    const options = result.testCase.options;
     const extractedTest: TestCase = {
       description: result.testCase.description,
-      vars: filterRuntimeVars(result.testCase.vars) || {},
+      vars,
       assert: result.testCase.assert,
-      metadata: result.testCase.metadata,
-      options: result.testCase.options,
+      metadata: {
+        ...result.testCase.metadata,
+        __promptfoo: { ...result.testCase.metadata?.__promptfoo, literalVars: Object.keys(vars) },
+      },
+      // A saved transform already ran. Drop it, using the identity transform
+      // only if needed to prevent a default from transforming the result again.
+      options: options?.transformVars
+        ? { ...options, transformVars: defaults?.options?.transformVars ? 'vars' : undefined }
+        : options,
       // Intentionally omit: provider (security - may contain stale credentials)
     };
     extractedTests.push(extractedTest);
-    extractedTestKeys.add(JSON.stringify(filterRuntimeVars(extractedTest.vars)));
   }
 
   if (extractedTests.length > 0) {
