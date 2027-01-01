@@ -525,6 +525,26 @@ export function extractVariablesFromTemplate(template: string): string[] {
   const loops: { vars: Set<string>; iterable: string; start: number; end: number }[] = [];
   let searchStart = 0;
 
+  // Track comment regions {# #} to exclude {{ }} variables inside comments
+  const commentRegions: { start: number; end: number }[] = [];
+  let commentSearchStart = 0;
+  while (true) {
+    const commentStart = template.indexOf('{#', commentSearchStart);
+    if (commentStart === -1) break;
+    const commentEnd = template.indexOf('#}', commentStart + 2);
+    if (commentEnd === -1) break;
+    commentRegions.push({ start: commentStart, end: commentEnd + 2 });
+    commentSearchStart = commentEnd + 2;
+  }
+
+  // Mark positions that are inside comments (for exclusion)
+  const commentSet = new Set<string>();
+  for (const cr of commentRegions) {
+    for (let i = cr.start; i < cr.end; i++) {
+      commentSet.add(i.toString());
+    }
+  }
+
   while (true) {
     // Match {%for %}, {% for %}, {%  for %} etc. by finding {% and then "for"
     const tagStart = template.indexOf("{%", searchStart);
@@ -532,6 +552,10 @@ export function extractVariablesFromTemplate(template: string): string[] {
 
     // Find "for" after the opening tag
     const forIdx = template.indexOf("for", tagStart + 2);
+    if (forIdx === -1) { searchStart = tagStart + 1; continue; }
+    // Require that "for" is the tag's opening keyword: characters between {% and for must be only whitespace
+    const between = template.substring(tagStart + 2, forIdx);
+    if (!/^\s*$/.test(between)) { searchStart = tagStart + 1; continue; }
     if (forIdx === -1) { searchStart = tagStart + 1; continue; }
 
     // Expect "in" after "for"
@@ -576,12 +600,17 @@ export function extractVariablesFromTemplate(template: string): string[] {
   }
 
   // Step 4: Extract {{ var }} variables with scope-aware suppression
-  // Only suppress a loop variable if {{ var }} appears after the loop's start position
+  // Skip variables inside {# #} comment blocks
   const doubleBraceRegex = /\{\{[\s]*([^{}\s|]+)[\s]*(?:\|[^}]+)?\}\}/g;
   let match;
   while ((match = doubleBraceRegex.exec(template)) !== null) {
     const variable = match[1];
     const varPos = match.index;
+
+    // Skip if this {{ var }} is inside a comment block
+    if (commentSet.has(varPos.toString())) {
+      continue;
+    }
 
     // Check if this variable is a loop variable
     const isLoopVar = allLoopVars.has(variable);
@@ -603,6 +632,21 @@ export function extractVariablesFromTemplate(template: string): string[] {
       if (!suppress) {
         variableSet.add(variable);
       }
+    }
+  }
+
+  // Step 5: Extract variables from {% %} control structures
+  // Such as {% if var %}, {% unless var %} -- NOT {% set %}
+  // Variables from {% set %} are assignments, not references
+  const controlVarRegex = /\{%\s*(?:if|unless)\s+([^{}\s|]+)/g;
+  let controlMatch;
+  while ((controlMatch = controlVarRegex.exec(template)) !== null) {
+    const variable = controlMatch[1].trim();
+    // Only add if it's a valid identifier (not a keyword, not empty)
+    if (variable && /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(variable)) {
+      // Don't add if it's already a loop variable (will be handled by step 3)
+      // But we do want to add variables from if/unless/set that aren't loop vars
+      variableSet.add(variable);
     }
   }
 
