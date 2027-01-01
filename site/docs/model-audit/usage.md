@@ -43,7 +43,7 @@ Give the scanner read access to the model files. The examples below use Bash and
 
 #### HuggingFace
 
-For private or gated repositories, set `HF_TOKEN` to a [Hugging Face access token](https://huggingface.co/settings/tokens) with read access. For a gated model, request access from the same account first.
+For private or gated repositories, set `HF_TOKEN` to a [Hugging Face access token](https://huggingface.co/settings/tokens) with read access. For a gated model, request access from the same account first. Promptfoo also uses this token to look up revision metadata for saved model scans.
 
 In a local shell, you can read the token without displaying it or saving its value in your command history.
 
