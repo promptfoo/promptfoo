@@ -423,7 +423,7 @@ function getPrefixPattern(prefix: string): RegExp {
   return new RegExp(String.raw`${wrapped}|${label}\s*:`, 'i');
 }
 
-export const promptMarker = getPrefixPattern('Prompt');
+const promptMarker = getPrefixPattern('Prompt');
 
 /**
  * Extracts the short name from a fully qualified plugin ID.

@@ -22,7 +22,11 @@ import {
   isBasicRefusal,
   isEmptyResponse,
 } from '../util';
-import { getPromptOutputFormatter, hasPromptMarker, type PromptOutputFormatter } from './multiInputFormat';
+import {
+  getPromptOutputFormatter,
+  hasPromptMarker,
+  type PromptOutputFormatter,
+} from './multiInputFormat';
 
 import type {
   ApiProvider,

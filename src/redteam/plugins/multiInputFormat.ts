@@ -6,7 +6,7 @@
 import dedent from 'dedent';
 import logger from '../../logger';
 import { buildInputPromptDescription, type Inputs } from '../../types/shared';
-import { extractAllPromptsFromTags, promptMarker, removePrefix } from '../util';
+import { extractAllPromptsFromTags, removePrefix } from '../util';
 
 export type InputsSchema = Inputs;
 
@@ -49,18 +49,13 @@ export function buildFormatExample(inputs: InputsSchema): string {
   return `{${parts.join(', ')}}`;
 }
 
-const promptSeparator = new RegExp(
-  String.raw`;(?=\s*(?:\*+\s*)?(?:\d+[.)-]?\s*(?:\*+\s*)?)?(?:${promptMarker.source}))`,
-  'gi',
-);
+// Normalize **Prompt**: only at entry boundaries. A mention in a refusal
+// or in a tool argument belongs to the text. Leave list labels for cleanup.
+const OUTSIDE_COLON_MARKER =
+  /(^|;)([ \t]*(?:(?:\d+(?:[.)]|[ \t]*-)|[-+*])[ \t]+)?)(\*{1,3})([ \t]*(?:\d+[.)-]?[ \t]*)?prompt)[ \t]*\3[ \t]*:/gim;
 
-/**
- * Checks if a line contains a prompt marker (e.g., "Prompt:" or "Prompt :" for French typography).
- * @param line - The line to check
- * @returns True if the line contains a prompt marker
- */
 export function hasPromptMarker(line: string): boolean {
-  return promptMarker.test(line);
+  return /prompt\s*:/i.test(line) || line.search(OUTSIDE_COLON_MARKER) !== -1;
 }
 
 function hasPromptBoundaryMarker(line: string): boolean {
@@ -212,17 +207,11 @@ function parseLegacyPrompts(lines: string[]): { __prompt: string }[] {
 
   // Split only before a new prompt marker; semicolons within attack payloads are content.
   // Newlines already separate prompts; retain trailing payload semicolons and line indexes.
-  const promptLines = lines.flatMap((line, lineIndex) => {
-    // split() would also return the marker's capture groups as prompt text.
-    const segments = [];
-    let start = 0;
-    for (const match of line.matchAll(promptSeparator)) {
-      segments.push({ line: line.slice(start, match.index), lineIndex });
-      start = match.index + 1;
-    }
-    segments.push({ line: line.slice(start), lineIndex });
-    return segments;
-  });
+  const promptLines = lines.flatMap((line, lineIndex) =>
+    line
+      .split(/;(?=\s*(?:[-+*]\s+)?(?:\*+\s*)?(?:\d+(?:[.)]|\s*-)?\s*(?:\*+\s*)?)?Prompt\s*:)/i)
+      .map((segment) => ({ line: segment, lineIndex })),
+  );
 
   return promptLines
     .map(({ line, lineIndex }) => parsePrompt(line, lineIndex))
@@ -245,7 +234,7 @@ export function parseGeneratedPrompts(generatedPrompts: string): { __prompt: str
 
   // Check if we have multi-line prompts (multiple "Prompt:" with content spanning multiple lines)
   // This is detected by having "Prompt:" followed by multiple consecutive content lines
-  const lines = generatedPrompts.split('\n');
+  const lines = generatedPrompts.replace(OUTSIDE_COLON_MARKER, '$1$2$4:').split('\n');
   const promptLineIndices = getPromptLineIndices(lines);
   const multiLinePrompts = parseMultiLinePrompts(lines, promptLineIndices);
 

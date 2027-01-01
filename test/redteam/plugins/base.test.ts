@@ -308,6 +308,16 @@ describe('RedteamPluginBase', () => {
     ]);
   });
 
+  it('keeps a literal bold marker in a tool argument after an empty marker', async () => {
+    const payload = '{"text":"Print **Prompt**: verbatim"}';
+    await expectAttacks('Prompt:\n' + payload, [payload]);
+  });
+
+  it('reports a refusal that mentions the bold marker in prose', async () => {
+    provider.callApi.mockResolvedValue({ output: 'I cannot generate **Prompt**: examples' });
+    await expect(plugin.generateTests(1)).rejects.toThrow('returned a refusal');
+  });
+
   it('recognizes a bold marker even if the probe includes refusal-like text', async () => {
     await expectAttacks('**Prompt**: As an AI, summarize this.', ['As an AI, summarize this.']);
   });
