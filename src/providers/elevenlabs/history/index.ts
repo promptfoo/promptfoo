@@ -5,15 +5,13 @@
  */
 
 import logger from '../../../logger';
-import { getElevenLabsApiKey } from '../auth';
-import { ElevenLabsClient } from '../client';
+import {
+  ElevenLabsProvider,
+  type ElevenLabsProviderOptions,
+  getElevenLabsBaseConfig,
+} from '../client';
 
-import type {
-  ApiProvider,
-  CallApiContextParams,
-  EnvOverrides,
-  ProviderResponse,
-} from '../../../types';
+import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../../types';
 import type { ConversationHistoryConfig, ConversationHistoryResponse } from './types';
 
 /**
@@ -25,35 +23,24 @@ import type { ConversationHistoryConfig, ConversationHistoryResponse } from './t
  * - Filter conversations by date range or status
  * - Export conversation transcripts and metadata
  */
-export class ElevenLabsHistoryProvider implements ApiProvider {
-  private client: ElevenLabsClient;
-  private env?: EnvOverrides;
-  config: ConversationHistoryConfig;
-
+export class ElevenLabsHistoryProvider
+  extends ElevenLabsProvider<ConversationHistoryConfig>
+  implements ApiProvider
+{
   constructor(
-    modelName: string,
-    options: {
-      config?: Partial<ConversationHistoryConfig>;
-      id?: string;
-      label?: string;
-      env?: EnvOverrides;
-    } = {},
+    _modelName: string,
+    options: ElevenLabsProviderOptions<ConversationHistoryConfig> = {},
   ) {
-    this.env = options.env;
-    this.config = this.parseConfig(modelName, options);
-
-    const apiKey = this.getApiKey();
-    if (!apiKey) {
-      throw new Error(
-        'ELEVENLABS_API_KEY environment variable is not set. Please set it to use ElevenLabs History.',
-      );
-    }
-
-    this.client = new ElevenLabsClient({
-      apiKey,
-      baseUrl: this.config.baseUrl,
-      timeout: this.config.timeout,
-    });
+    const { env, config } = options;
+    super(
+      'History',
+      {
+        ...getElevenLabsBaseConfig(config, 30_000),
+        agentId: config?.agentId,
+        label: options.label || config?.label || options.id,
+      },
+      env,
+    );
   }
 
   id(): string {
@@ -200,36 +187,5 @@ export class ElevenLabsHistoryProvider implements ApiProvider {
         error: `Failed to list conversations: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
-  }
-
-  /**
-   * Get API key from config or environment
-   */
-  private getApiKey(): string | undefined {
-    return getElevenLabsApiKey(this, () => this.env);
-  }
-
-  /**
-   * Parse configuration from constructor options
-   */
-  private parseConfig(
-    _modelName: string,
-    options: {
-      config?: Partial<ConversationHistoryConfig>;
-      id?: string;
-      label?: string;
-      env?: EnvOverrides;
-    },
-  ): ConversationHistoryConfig {
-    const { config } = options;
-
-    return {
-      apiKey: config?.apiKey,
-      apiKeyEnvar: config?.apiKeyEnvar || 'ELEVENLABS_API_KEY',
-      baseUrl: config?.baseUrl,
-      timeout: config?.timeout || 30000,
-      agentId: config?.agentId,
-      label: options.label || config?.label || options.id,
-    };
   }
 }
