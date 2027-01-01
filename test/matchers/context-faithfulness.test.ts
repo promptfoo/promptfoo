@@ -54,6 +54,9 @@ describe('matchesContextFaithfulness', () => {
 
   it.each([
     [header + 'Yes.', 1 / 3],
+    [header + 'No — the receipt reads\n**yes**.', 0],
+    [header + 'No — the customer said\nyes.', 0],
+    [header + 'Yes, the policy started in\n2024. No.', 1 / 3],
     [header + 'No — unsupported\nYes. No.', 1 / 3],
     [header + 'No. No\nYes', 1 / 3],
     [header + '1. No, they said yes, but the claim is unsupported.', 0],
@@ -98,6 +101,8 @@ describe('matchesContextFaithfulness', () => {
     [{ output: 'I cannot grade this claim.' }, 'Could not parse'],
     [{ output: header + '1. No. 2. Cannot answer yes or no.' }, 'Could not parse'],
     [{ output: header + 'Yes-or-no question.' }, 'Could not parse'],
+    [{ output: header + 'Yes/No.' }, 'Could not parse'],
+    [{ output: header + 'Yes or no?' }, 'Could not parse'],
     [{ output: header + '+ Yes\n+ 2' }, 'Could not parse'],
     [{ output: header + '1. Yes\n- 2' }, 'Could not parse'],
     [{ output: header + '- Verdict: Yes\n- 2' }, 'Could not parse'],

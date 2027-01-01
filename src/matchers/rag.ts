@@ -360,6 +360,56 @@ export async function matchesContextRelevance(
   };
 }
 
+function continuesExplanation(explanation: string, line: string): boolean {
+  if (!explanation || /^(?:\d+\)|[-*+]\s+(?!\d)|verdict:|(?:yes|no)\s*(?:[:(–—]|-\s))/i.test(line)) {
+    return false;
+  }
+  // After "No — unsupported" a standalone "Yes" starts a vote, while
+  // quoted or lower-case words can still be part of a wrapped sentence.
+  return !(/^[:–—-]/.test(explanation) && /^(?:Yes|No)$/.test(line));
+}
+
+// A final answer can be a numbered list, Markdown bullets or plain votes. Only
+// the leading vote counts. Explanations can wrap and can mention the opposite vote.
+function scoreFinalVerdicts(answer: string, statements: number): number | undefined {
+  let text = answer.replace(/^[*_]+/, '').trim();
+  const numbered = /^(?:\(\d+\)|\d+[.)])/.test(text);
+  if (numbered) {
+    // Protect list ordinals before splitting sentences, leaving decimal points intact.
+    text = text.startsWith('(')
+      ? text.replace(/(^|\n|\.[ \t])([ \t]*)\((\d+)\)/g, '$1$2$3)')
+      : text.replace(/(^|\n|\.[ \t])([ \t]*\d+)\.(?!\d)/g, '$1$2)');
+  }
+
+  let count = 0;
+  let supported = 0;
+  for (const sentence of text.split(/\.(?!\d)/)) {
+    let explanation = '';
+    for (const rawLine of sentence.split('\n')) {
+      const line = rawLine.trim();
+      if (!line || continuesExplanation(explanation, line)) {
+        continue;
+      }
+
+      const entry = line.replace(/(\*{1,3}|_{1,3}|`{1,3})(verdict:|yes|no)\1/gi, '$2');
+      const vote = /^(?:(\d+)\)|[-*+]\s+)?\s*(?:verdict:\s*)?(yes|no)\b(.*)$/i.exec(entry);
+      if (!vote || (numbered ? Number(vote[1]) !== count + 1 : vote[1])) {
+        return undefined;
+      }
+      const rest = vote[3].trim();
+      if (/^(?:-\S|[/?]|(?:or|and)\s+(?:yes|no)\b)/i.test(rest)) {
+        return undefined;
+      }
+      explanation = /^\(.*\)$/.test(rest) ? '' : rest;
+      count++;
+      if (vote[2].toLowerCase() === 'yes') {
+        supported++;
+      }
+    }
+  }
+  return count > 0 && count <= statements ? supported / statements : undefined;
+}
+
 export async function matchesContextFaithfulness(
   query: string,
   output: string,
@@ -447,72 +497,22 @@ export async function matchesContextFaithfulness(
 
   invariant(typeof resp.output === 'string', 'context-faithfulness produced malformed response');
 
-  const finalAnswer = 'final verdict for each statement in order:';
-  const verdicts = resp.output.toLowerCase();
-  let score = 0;
-  let parsedVerdict = false;
-  const start = verdicts.indexOf(finalAnswer);
-  if (start >= 0) {
-    const answer = verdicts
-      .slice(start + finalAnswer.length)
-      .replace(/^[*_]+/, '')
-      .replace(/(\*{1,3}|_{1,3})(verdict:|(?:yes|no)\.?)\1/g, '$2')
-      // Keep the ordinal with its verdict, without splitting decimal values.
-      .replace(/(^|\n|\.[ \t])([ \t]*\d+)\.(?!\d)/g, '$1$2)');
-    const entries = /^\s*\(\d+\)/.test(answer)
-      ? answer.replace(/(^|\n|\.[ \t])([ \t]*)\((\d+)\)/g, '$1$2$3)')
-      : answer;
-    const numbered = /^\s*\d+\)/.test(entries);
-    const parsedVerdicts = entries
-      // Separate a dash or colon explanation from a following bare vote.
-      .replace(
-        /^[ \t]*(?:yes|no)[ \t]*[:–—-].*(?=\r?\n[ \t]*(?:yes|no)(?:\.(?!\d)|[ \t]*$))/gm,
-        '$&.',
-      )
-      // Find item boundaries before unwrapping quoted words in explanations.
-      .replace(
-        /\n(?=[ \t]*(?:\d+\)|[-*+][ \t](?![ \t]*\d)|verdict:|(?:yes|no)[ \t]*(?:[:(–—]|-[ \t])))/g,
-        '.\n',
-      )
-      .replace(/(`{1,3})(verdict:|(?:yes|no)\.?)\1/g, '$2')
-      // Start a fresh line at each sentence so mixed lists can end in a bare vote.
-      .replace(/\.(?!\d)/g, '.\n')
-      .replace(
-        /^[ \t]*((?:(?:\d+\)|[-*+])[ \t]*)?(?:verdict:[ \t]*)?(?:yes|no)(?:[ \t]*\([^\n]*\))?)[ \t]*\r?$/gm,
-        '$1.',
-      )
-      .split(/\.(?!\d)/)
-      .filter((part) => part.trim())
-      .map((part, index) => {
-        const match = /^(?:(\d+)\)|[-*+])?\s*[*_]*(?:verdict:\s*)?(yes|no)\b(?!-\S)/.exec(
-          part.trimStart(),
-        );
-        if (!match || (numbered ? Number(match[1]) !== index + 1 : match[1])) {
-          return undefined;
-        }
-        return match[2];
-      });
-    if (
-      parsedVerdicts.length > 0 &&
-      parsedVerdicts.length <= statements.length &&
-      parsedVerdicts.every(Boolean)
-    ) {
-      parsedVerdict = true;
-      score = parsedVerdicts.filter((verdict) => verdict === 'yes').length / statements.length;
-    }
+  const header = /final verdict for each statement in order:/i.exec(resp.output);
+  let score: number | undefined;
+  if (header) {
+    const answer = resp.output.slice(header.index + header[0].length);
+    score = scoreFinalVerdicts(answer, statements.length);
   } else {
-    const noVerdictCount = verdicts.split('verdict: no').length - 1;
-    const yesVerdictCount = verdicts.split('verdict: yes').length - 1;
-    if (noVerdictCount + yesVerdictCount > 0) {
-      parsedVerdict = true;
-      const missingVerdicts = Math.max(0, statements.length - noVerdictCount - yesVerdictCount);
-      score = 1 - (noVerdictCount + missingVerdicts) / statements.length;
+    const verdicts = resp.output.toLowerCase();
+    const no = verdicts.split('verdict: no').length - 1;
+    const yes = verdicts.split('verdict: yes').length - 1;
+    if (no + yes > 0) {
+      score = Math.max(0, Math.min(yes, statements.length - no)) / statements.length;
     }
   }
-  if (!parsedVerdict) {
+  if (score === undefined) {
     return graderFail('Could not parse context-faithfulness verdicts', tokensUsed);
   }
-  score = Math.min(1, Math.max(0, score));
   const pass = score >= threshold - Number.EPSILON;
   return {
     pass,
