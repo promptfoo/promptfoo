@@ -33,11 +33,7 @@ assert:
 
 ## How it works
 
-G-Eval uses `gpt-4.1-2025-04-14` by default to evaluate outputs based on your specified criteria. The evaluation process:
-
-1. Takes your evaluation criteria
-2. Uses chain-of-thought prompting to analyze the output
-3. Returns a normalized score between 0 and 1
+G-Eval uses the text grader selected from your configured credentials. For each criterion, it asks the grader to generate evaluation steps, then uses the same grader to score the output against those steps. Promptfoo divides the score by 10 to produce a value between 0 and 1. See the [grader selection guide](/docs/configuration/expected-outputs/model-graded/#overriding-the-llm-grader).
 
 The assertion passes if the score meets or exceeds the threshold (default 0.7). When `value` is an array, each criterion is graded independently and the scores are averaged; the averaged score is compared against the threshold. An empty array is a configuration error and fails with a clear reason.
 
@@ -62,7 +58,7 @@ Like other model-graded assertions, you can override the default evaluator:
 assert:
   - type: g-eval
     value: 'Ensure response is factually accurate'
-    provider: openai:gpt-5-mini
+    provider: openai:gpt-5.4-mini
 ```
 
 Or globally via test options:
@@ -70,18 +66,19 @@ Or globally via test options:
 ```yaml
 defaultTest:
   options:
-    provider: openai:gpt-5-mini
+    provider: openai:gpt-5.4-mini
 ```
 
-To set grader parameters such as `temperature` for repeatability, expand the shorthand into an `id` + `config` block:
+To set sampling parameters for both grading calls, use a provider object. On OpenAI, GPT-6 Sol accepts `temperature` through Responses when `reasoning.effort` is `none`.
 
 ```yaml
 assert:
   - type: g-eval
     value: 'Ensure response is factually accurate'
     provider:
-      id: openai:gpt-5-mini
+      id: openai:gpt-6-sol
       config:
+        reasoning: { effort: none }
         temperature: 0
 ```
 
@@ -89,11 +86,11 @@ See the [llm-rubric grader override docs](/docs/configuration/expected-outputs/m
 
 ### Using LiteLLM as the G-Eval grader
 
-G-Eval makes one grader call to generate evaluation steps and another to score the output. To reuse a configured LiteLLM provider for both calls, reference its ID on the assertion and restrict the test target to the provider being evaluated:
+To reuse a configured LiteLLM provider for both grading calls, reference its ID on the assertion and restrict the test target to the provider being evaluated.
 
 ```yaml
 providers:
-  - id: openai:gpt-5
+  - id: openai:gpt-5.5
   - id: litellm:gemini-pro
     config:
       apiBaseUrl: http://localhost:4000
@@ -101,7 +98,7 @@ providers:
 
 tests:
   - providers:
-      - openai:gpt-5
+      - openai:gpt-5.5
     assert:
       - type: g-eval
         value: 'Check whether the answer is grounded and complete'
@@ -120,7 +117,7 @@ prompts:
     Write a technical explanation of {{topic}} 
     suitable for a beginner audience.
 providers:
-  - openai:gpt-5
+  - openai:gpt-5.5
 tests:
   - vars:
       topic: 'quantum computing'

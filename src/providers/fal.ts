@@ -3,7 +3,7 @@ import { createHmac } from 'crypto';
 import { getCache, isCacheEnabled } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
-import { ellipsize } from '../util/text';
+import { formatImageOutput } from './mediaOutput';
 import type { Cache } from 'cache-manager';
 
 import type { EnvOverrides } from '../types/env';
@@ -139,7 +139,7 @@ class FalProvider<Input = Record<string, unknown>> implements ApiProvider {
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
     if (!this.apiKey) {
       throw new Error(
-        'fal.ai API key is not set. Set the FAL_KEY environment variable or or add `apiKey` to the provider config.',
+        'fal.ai API key is not set. Set the FAL_KEY environment variable or add `apiKey` to the provider config.',
       );
     }
 
@@ -240,12 +240,7 @@ export class FalImageGenerationProvider extends FalProvider<FalImageGenerationIn
   async runInference<Result = string>(input: FalImageGenerationInput): Promise<Result> {
     const result = await super.runInference<FalResult<FalImageOutput>>(input);
     const url = this.resolveImageUrl(result.data);
-    const sanitizedPrompt = input.prompt
-      .replace(/\r?\n|\r/g, ' ')
-      .replace(/\[/g, '(')
-      .replace(/\]/g, ')');
-    const ellipsizedPrompt = ellipsize(sanitizedPrompt, 50);
-    return `![${ellipsizedPrompt}](${url})` as Result;
+    return formatImageOutput(input.prompt, url) as Result;
   }
 
   protected resolveImageUrl(output: FalImageOutput): string {
