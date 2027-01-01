@@ -520,55 +520,79 @@ export function getNunjucksEngine(
  * @returns An array of variables used in the template.
  */
 export function extractVariablesFromTemplate(template: string): string[] {
+  // Step 1: Find ALL for loops with their vars, iterables, and positions
+  const loops: { vars: Set<string>; iterable: string; start: number; end: number }[] = [];
+  let searchStart = 0;
+
+  while (true) {
+    const forIdx = template.indexOf("{% for ", searchStart);
+    if (forIdx === -1) break;
+
+    const inIdx = template.indexOf(" in ", forIdx + 7);
+    if (inIdx === -1) { searchStart = forIdx + 1; continue; }
+
+    const varsBeforeIn = template.substring(forIdx + 7, inIdx).trim();
+    const loopVars = new Set<string>();
+    if (varsBeforeIn) {
+      const parts = varsBeforeIn.split(",");
+      for (const p of parts) {
+        const t = p.trim();
+        if (t) loopVars.add(t);
+      }
+    }
+
+    const afterIn = inIdx + 4;
+    const endIdx = template.indexOf("%}", afterIn);
+    if (endIdx === -1) { searchStart = forIdx + 1; continue; }
+    const iterable = template.substring(afterIn, endIdx).trim();
+
+    loops.push({ vars: loopVars, iterable, start: forIdx, end: endIdx + 2 });
+
+    searchStart = endIdx + 2;
+  }
+
+  // Step 2: Add ALL loop iterables to the variable set
   const variableSet = new Set<string>();
-  const loopVariables = new Set<string>();
-  const commentRegex = /\{#[\s\S]*?#\}/g;
+  for (const loop of loops) {
+    if (loop.iterable) variableSet.add(loop.iterable);
+  }
 
-  // Whitespace controls affect rendered spacing, not variable identity.
-  template = template.replace(commentRegex, '').replace(/(\{\{|\{%)-|-(\}\}|%\})/g, '$1$2');
-
-  // Handle for loops using string operations to avoid regex backtracking issues
-  // (e.g. {% for a, a, a, ...a %} causes exponential backtracking).
-  // This uses indexOf/substring instead of nested quantifiers.
-  const forStart = template.indexOf("{% for ");
-  if (forStart !== -1) {
-    const inPos = template.indexOf(" in ", forStart + 7);
-    if (inPos !== -1) {
-      // Extract loop variables between "for " and "in"
-      const varsSection = template.substring(forStart + 7, inPos).trim();
-      // Parse loop variables by splitting on commas
-      if (varsSection) {
-        const vars = varsSection.split(",");
-        for (const varName of vars) {
-          const trimmed = varName.trim();
-          if (trimmed) {
-            loopVariables.add(trimmed);
-          }
-        }
-      }
-
-      // Extract iterable after "in" until %}
-      const iterableStart = inPos + 4; // length of " in "
-      const endMarker = "%}";
-      const iterableEnd = template.indexOf(endMarker, iterableStart);
-      if (iterableEnd !== -1) {
-        const iterable = template.substring(iterableStart, iterableEnd).trim();
-        if (iterable) {
-          variableSet.add(iterable);
-        }
-      }
+  // Step 3: Collect ALL loop variable names across ALL loops
+  const allLoopVars = new Set<string>();
+  for (const loop of loops) {
+    for (const v of loop.vars) {
+      allLoopVars.add(v);
     }
   }
 
-  // Extract double-bound variables ({{ var }}) after for loops are processed,
-  // but skip any that are loop variables
+  // Step 4: Extract {{ var }} variables with scope-aware suppression
+  // Only suppress a loop variable if {{ var }} appears after the loop's start position
   const doubleBraceRegex = /\{\{[\s]*([^{}\s|]+)[\s]*(?:\|[^}]+)?\}\}/g;
   let match;
   while ((match = doubleBraceRegex.exec(template)) !== null) {
     const variable = match[1];
-    if (variable && !loopVariables.has(variable)) {
-      // Split by dot and add only the full path
+    const varPos = match.index;
+
+    // Check if this variable is a loop variable
+    const isLoopVar = allLoopVars.has(variable);
+
+    if (!isLoopVar) {
+      // Not a loop variable - always include
       variableSet.add(variable);
+    } else {
+      // It IS a loop variable - suppress only if {{ var }} appears after the loop start
+      let suppress = false;
+      for (const loop of loops) {
+        if (loop.vars.has(variable)) {
+          if (varPos > loop.start) {
+            suppress = true;
+          }
+          break;
+        }
+      }
+      if (!suppress) {
+        variableSet.add(variable);
+      }
     }
   }
 
