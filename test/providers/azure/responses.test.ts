@@ -230,6 +230,54 @@ describe('Azure Responses', () => {
     expect(body).not.toHaveProperty('temperature');
   });
 
+  it('normalizes chat content without flattening native Responses messages', async () => {
+    const previous = {
+      id: 'msg_old',
+      type: 'message',
+      role: 'assistant',
+      status: 'completed',
+      content: [{ type: 'output_text', text: '4', annotations: [] }],
+    };
+    const image = { url: 'https://example.com/square.png', detail: 'low' };
+    const prompt = JSON.stringify([
+      previous,
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Color?' },
+          { type: 'image_url', image_url: image },
+        ],
+      },
+    ]);
+    http.mockResolvedValueOnce(Response.json(answer));
+    expect((await provider().callApi(prompt)).error).toBeUndefined();
+    expect((await sentBody()).input).toEqual([
+      previous,
+      {
+        role: 'user',
+        content: [
+          { type: 'input_text', text: 'Color?' },
+          { type: 'input_image', image_url: image.url, detail: 'low' },
+        ],
+      },
+    ]);
+  });
+
+  it.each([
+    ['gpt-4.1', 'gpt-5.6', true],
+    ['gpt-5.6', 'gpt-4.1', false],
+  ] as const)(
+    'uses the passthrough model %s -> %s for capabilities',
+    async (modelName, model, reasoning) => {
+      const p = provider('writer', { modelName, passthrough: { model }, temperature: 0.4 });
+      expect(p.isReasoningModel()).toBe(reasoning);
+      expect(p.supportsTemperature()).toBe(!reasoning);
+      const body = await request(p);
+      expect(body.model).toBe(model);
+      expect(body.temperature).toBe(reasoning ? undefined : 0.4);
+    },
+  );
+
   it('applies the fixed reasoning alias per prompt while preserving its summary', async () => {
     const passthrough = { reasoning: { effort: 'high', summary: 'auto' } };
     const body = await request(provider('writer', { modelName: 'gpt-4.1' }), {
@@ -403,6 +451,32 @@ describe('Azure Responses billing', () => {
       expect(http).toHaveBeenCalledTimes(count);
     },
   );
+  it.each([
+    ['gpt-5.6', {}, 'writer', 0.02],
+    ['gpt-4.1', { modelName: 'gpt-5.6' }, 'writer', 0.02],
+    ['gpt-5.6', { modelName: 'gpt-4.1' }, 'writer', 0.006],
+    ['gpt-5.6', { passthrough: { model: 'gpt-4.1' } }, 'gpt-4.1', 0.006],
+  ] as const)(
+    'bills the model behind %s with prompt settings %j',
+    async (modelName, config, wire, cost) => {
+      http.mockResolvedValueOnce(
+        Response.json({
+          ...answer,
+          usage: { input_tokens: 1000, output_tokens: 500 },
+        }),
+      );
+      const result = await provider('writer', { modelName }).callApi('2+2', {
+        vars: {},
+        prompt: { raw: '2+2', label: 'alias', config },
+      });
+      expect(result.output).toBe('4');
+      expect(result.cost).toBeCloseTo(cost, 12);
+      const body = await sentBody();
+      expect(body.model).toBe(wire);
+      expect(body).not.toHaveProperty('modelName');
+    },
+  );
+
   it('separates discounted upstream reads from replayed usage', async () => {
     http.mockResolvedValueOnce(Response.json(answer));
     const p = provider('gpt-5.6');
