@@ -55,7 +55,7 @@ export function handleRougeScore({
     reason: pass
       ? 'Assertion passed'
       : `${baseType.toUpperCase()} score ${score.toFixed(2)} is ${
-          score >= threshold ? 'greater than or equal to' : 'less than'
+          inverse ? 'greater than or equal to' : 'less than'
         } threshold ${threshold}`,
     assertion,
   };
