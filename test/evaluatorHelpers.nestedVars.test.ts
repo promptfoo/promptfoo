@@ -8,6 +8,7 @@ import {
   renderPrompt,
   resolveVariables,
   runtimeVarKeys,
+  snapshotRuntimeVars,
   withVariableSources,
 } from '../src/evaluatorHelpers';
 import { runPython } from '../src/python/pythonUtils';
@@ -125,6 +126,56 @@ describe('evaluatorHelpers', () => {
       );
       expect(JSON.parse(rendered).message).toBe(saved);
     });
+    it('protects a nested runtime value copied by a direct prompt function', async () => {
+      const vars = {
+        wrapper: { child: markRuntimeVar({ text: '{{ secret }}' }), file: 'file://ok.txt' },
+        secret: 'private',
+        nested: { text: '' },
+        note: '',
+      };
+      readFile.mockResolvedValue('loaded');
+      const prompt: Prompt = {
+        ...toPrompt('direct'),
+        function: async () => {
+          vars.nested.text = vars.wrapper.child.text;
+          vars.note = vars.wrapper.child.text;
+          return '{{ nested.text }} | {{ note }} | {{ wrapper.file }}';
+        },
+      };
+      expect(await renderPrompt(prompt, vars)).toBe('{{ secret }} | {{ secret }} | loaded');
+    });
+
+    it('retains a nested runtime tag across an in-place transform and a copy', async () => {
+      const file = 'file://private.txt';
+      const vars = { data: { inner: markRuntimeVar({ file }), sibling: 'file://ok.txt' } };
+      const restore = snapshotRuntimeVars(vars);
+      vars.data.inner = { ...vars.data.inner };
+      const copy = structuredClone(vars);
+      restore(copy);
+      readFile.mockResolvedValue('loaded');
+      const prompt = toPrompt('{{ data.inner.file }} | {{ data.sibling }}');
+      for (const row of [vars, copy]) {
+        expect(await renderPrompt(prompt, row)).toBe(file + ' | loaded');
+      }
+      expect(readFile).toHaveBeenCalledTimes(2);
+    });
+
+    it('retains settled descendants across an in-place transform and a copy', async () => {
+      const goal = 'file://private.txt';
+      const vars = { goal, data: { inner: { text: '{{ goal }}' }, sibling: 'file://ok.txt' } };
+      resolveVariables(vars, ['goal']);
+      const restore = snapshotRuntimeVars(vars);
+      vars.data.inner = { ...vars.data.inner };
+      const copy = structuredClone(vars);
+      restore(copy);
+      readFile.mockResolvedValue('loaded');
+      const prompt = toPrompt('{{ data.inner.text }} | {{ data.sibling }}');
+      for (const row of [vars, copy]) {
+        expect(await renderPrompt(prompt, row, {}, undefined, ['goal'])).toBe(goal + ' | loaded');
+      }
+      expect(readFile).toHaveBeenCalledTimes(2);
+    });
+
     it('renders templates from configured variable scripts without opaque inputs', async () => {
       const vars = {
         sessionId: 'ordinary',
