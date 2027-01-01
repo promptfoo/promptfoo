@@ -928,6 +928,7 @@ export const VarsSchema = z.custom<Vars>((data) => {
     if (
       Object.getPrototypeOf(proto) !== null ||
       typeof ctor !== 'function' ||
+      ctor.prototype !== proto ||
       Function.prototype.toString.call(ctor) !== Function.prototype.toString.call(Object)
     ) {
       return false;
