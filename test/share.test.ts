@@ -15,7 +15,7 @@ import {
   hasEvalBeenShared,
   stripAuthFromUrl,
 } from '../src/share';
-import { TraceStore } from '../src/tracing/store';
+import { getTraceStore } from '../src/tracing/store';
 import { prepareBlobStore } from './blobs/localStore';
 import { createCompletedPrompt, createEvaluateResult } from './factories/eval';
 import { mockHttp } from './providers/mockHttp';
@@ -56,12 +56,15 @@ const savedSpan = {
   },
 };
 
-async function saveTrace() {
-  const saved = await Eval.create({}, [], { id: 'local' });
-  onTestFinished(() => saved.delete());
-  const store = new TraceStore();
-  await store.createTrace(savedTrace);
-  await store.addSpans('trace', [{ ...savedSpan, statusCode: 1 }]);
+async function saveTrace(owner = evaluation) {
+  const store = getTraceStore();
+  const release = owner.persisted ? undefined : store.beginInMemoryEvaluation(owner);
+  try {
+    await store.createTrace({ ...savedTrace, evaluationId: owner.id });
+    await store.addSpans('trace', [{ ...savedSpan, statusCode: 1 }]);
+  } finally {
+    release?.();
+  }
 }
 
 let evaluation: Eval;
@@ -165,12 +168,7 @@ it.each([
 it.each(['preset@example.com', null])(
   'shares the saved author %s or backfills a missing author in a terminal',
   async (author) => {
-    const original = process.stdout.isTTY;
-    process.stdout.isTTY = true;
-    onTestFinished(() => {
-      process.stdout.isTTY = original;
-    });
-    vi.spyOn(envars, 'isCI').mockReturnValue(false);
+    vi.spyOn(envars, 'isNonInteractive').mockReturnValue(false);
     setUserEmail(author ? '' : 'stored@example.com');
     vi.mocked(input).mockResolvedValue('unexpected@example.com');
     const record = await Eval.create({}, [], { id: 'saved', author });
@@ -728,6 +726,38 @@ it('sends tags and trace spans with the cloud snapshot and keeps results in the 
     results: [],
     traces: [{ ...savedTrace, spans: [{ ...savedSpan, status: { code: 'ok' } }] }],
   });
+  expect(await body(1)).toEqual([{ id: 'first' }, { id: 'second' }]);
+});
+
+it('shares saved traces only with their persisted evaluation, even with the same ID', async () => {
+  useCloud();
+  const saved = await Eval.create({}, [createCompletedPrompt()], { id: evaluation.id });
+  onTestFinished(() => saved.delete());
+  await saved.addResult(createEvaluateResult());
+  await saveTrace(saved);
+  expect(await evaluation.getTotalResultRowCount()).toBe(2);
+  expect(await saved.getTotalResultRowCount()).toBe(1);
+  await share();
+  expect((await body(0)).traces).toEqual([]);
+  await expectUploadsToExclude(/private-trace/);
+  await share(saved);
+  expect((await body(2)).traces).toMatchObject([
+    { ...savedTrace, spans: [{ ...savedSpan, status: { code: 'ok' } }] },
+  ]);
+});
+
+it('keeps no-write results and traces in memory when collecting a share email', async () => {
+  useCloud();
+  vi.spyOn(envars, 'isNonInteractive').mockReturnValue(false);
+  setUserEmail('');
+  vi.mocked(input).mockResolvedValue('author@example.com');
+  evaluation.author = null;
+  await saveTrace();
+  const save = vi.spyOn(evaluation, 'save');
+  await share();
+  expect(save).not.toHaveBeenCalled();
+  expect(evaluation.persisted).toBe(false);
+  expect(await body(0)).toMatchObject({ author: 'author@example.com', traces: [savedTrace] });
   expect(await body(1)).toEqual([{ id: 'first' }, { id: 'second' }]);
 });
 

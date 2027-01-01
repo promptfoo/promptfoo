@@ -1,5 +1,6 @@
-import { type Option as sqlParserOption } from 'node-sql-parser';
+import { loadOptionalPackage } from '../util/optionalPackage';
 import { coerceString } from './utils';
+import type { Parser as SqlParser, Option as sqlParserOption } from 'node-sql-parser';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
@@ -110,32 +111,7 @@ function stripIgnoredSqlText(sql: string, databaseType: string): string {
   return chunks.join('');
 }
 
-type SqlParserConstructor = typeof import('node-sql-parser').Parser;
-type SqlParserModule = {
-  Parser?: SqlParserConstructor;
-  default?: { Parser?: SqlParserConstructor };
-};
-
-async function createSqlParser() {
-  let sqlParserModule: SqlParserModule;
-  try {
-    sqlParserModule = await import('node-sql-parser');
-  } catch {
-    throw new Error('node-sql-parser is not installed. Please install it first');
-  }
-
-  const SqlParser = sqlParserModule.Parser ?? sqlParserModule.default?.Parser;
-  if (!SqlParser) {
-    throw new Error('node-sql-parser is not installed. Please install it first');
-  }
-  return new SqlParser();
-}
-
-function hasSqlStatement(
-  parser: InstanceType<SqlParserConstructor>,
-  sql: string,
-  opt: sqlParserOption,
-) {
+function hasSqlStatement(parser: SqlParser, sql: string, opt: sqlParserOption) {
   try {
     const ast = parser.astify(sql, opt);
     // Comments and semicolons can produce empty or nested empty arrays.
@@ -143,6 +119,20 @@ function hasSqlStatement(
   } catch {
     return false;
   }
+}
+
+function getColumnPatterns(allowedColumns: string[]): string[] {
+  const patterns = [...allowedColumns];
+  for (const item of allowedColumns) {
+    const parts = item.split('::');
+    if (parts.length === 3 && parts[1] !== 'null') {
+      const alt = `${parts[0]}::null::${parts[2]}`;
+      if (!patterns.includes(alt)) {
+        patterns.push(alt);
+      }
+    }
+  }
+  return patterns;
 }
 
 export const handleIsSql = async ({
@@ -170,7 +160,14 @@ export const handleIsSql = async ({
     throw new Error('is-sql assertion must have a object value.');
   }
 
-  const sqlParser = await createSqlParser();
+  const { Parser } = loadOptionalPackage<typeof import('node-sql-parser')>(
+    'node-sql-parser',
+    '^5.4.0',
+  );
+  if (!Parser) {
+    throw new Error('node-sql-parser has no Parser export');
+  }
+  const sqlParser = new Parser();
 
   const opt: sqlParserOption = { database: databaseType };
 
@@ -198,67 +195,35 @@ export const handleIsSql = async ({
     );
   }
 
-  if (allowedTables) {
-    opt.type = 'table';
+  function checkAccess(type: 'table' | 'column', allowed: string[] | undefined) {
+    if (!allowed) {
+      return;
+    }
+    opt.type = type;
+    const patterns = type === 'column' ? getColumnPatterns(allowed) : allowed;
     try {
-      sqlParser.whiteListCheck(outputString, allowedTables, opt);
-    } catch (err) {
-      const error = err as Error;
-      // Extract actual tables from SQL for better error message
-      let actualTables: string[] = [];
+      sqlParser.whiteListCheck(outputString, patterns, opt);
+    } catch (error) {
+      let actual: string[] = [];
       try {
-        const { tableList } = sqlParser.parse(outputString, opt);
-        actualTables = tableList || [];
+        actual = sqlParser.parse(outputString, opt)[`${type}List`] || [];
       } catch {
-        // If parsing fails, just use the original error
+        // Keep the original validation error if references cannot be extracted.
       }
-      if (actualTables.length > 0) {
+      if (actual.length > 0) {
         failureReasons.push(
-          `SQL references unauthorized table(s). ` +
-            `Found: [${actualTables.join(', ')}]. ` +
-            `Allowed: [${allowedTables.join(', ')}].`,
+          `SQL references unauthorized ${type}(s). ` +
+            `Found: [${actual.join(', ')}]. ` +
+            `Allowed: [${allowed.join(', ')}].`,
         );
       } else {
-        failureReasons.push(`SQL validation failed: ${error.message}.`);
+        failureReasons.push(`SQL validation failed: ${(error as Error).message}.`);
       }
     }
   }
 
-  if (allowedColumns) {
-    opt.type = 'column';
-    const normalizedAllowedColumns = [...allowedColumns];
-    for (const item of allowedColumns) {
-      const parts = item.split('::');
-      if (parts.length === 3 && parts[1] !== 'null') {
-        const alt = `${parts[0]}::null::${parts[2]}`;
-        if (!normalizedAllowedColumns.includes(alt)) {
-          normalizedAllowedColumns.push(alt);
-        }
-      }
-    }
-    try {
-      sqlParser.whiteListCheck(outputString, normalizedAllowedColumns, opt);
-    } catch (err) {
-      const error = err as Error;
-      // Extract actual columns from SQL for better error message
-      let actualColumns: string[] = [];
-      try {
-        const { columnList } = sqlParser.parse(outputString, opt);
-        actualColumns = columnList || [];
-      } catch {
-        // If parsing fails, just use the original error
-      }
-      if (actualColumns.length > 0) {
-        failureReasons.push(
-          `SQL references unauthorized column(s). ` +
-            `Found: [${actualColumns.join(', ')}]. ` +
-            `Allowed: [${allowedColumns.join(', ')}].`,
-        );
-      } else {
-        failureReasons.push(`SQL validation failed: ${error.message}.`);
-      }
-    }
-  }
+  checkAccess('table', allowedTables);
+  checkAccess('column', allowedColumns);
 
   const pass = inverse ? failureReasons.length > 0 : failureReasons.length === 0;
   if (inverse && !pass) {

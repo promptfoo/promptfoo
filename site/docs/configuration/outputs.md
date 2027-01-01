@@ -120,7 +120,7 @@ Each test case gets one row, with its prompt and provider results in separate co
 
 - Test variables
 - Prompt used
-- Model outputs, with booleans written as `true` or `false` and numeric zero as `0`
+- Model outputs, with booleans written as `true` or `false` and numeric zero as `0`. A result without output shows its error, or the reason an assertion failed. A result with an error but no assertion list, as in imported OpenAI Evals, shows the error instead of its output.
 - Pass/fail status
 - Latency
 - Token usage
@@ -444,14 +444,10 @@ Creates a shareable link with:
 
 ### Large Output Files
 
-For extensive evaluations:
+For large evals, use JSONL to process results one row at a time. If you only need scores and assertion verdicts in a JSON export, set `PROMPTFOO_STRIP_RESPONSE_OUTPUT=true` when running the eval:
 
-```yaml
-# Limit output size
-outputPath: results.json
-sharing:
-  # Exclude raw outputs from file
-  includeRawOutputs: false
+```bash
+PROMPTFOO_STRIP_RESPONSE_OUTPUT=true promptfoo eval --output results.json
 ```
 
 ### Encoding Issues

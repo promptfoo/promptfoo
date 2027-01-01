@@ -68,12 +68,11 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     provider: options.provider,
   });
   const configAddition = { tests: results.map((result) => ({ vars: result })) };
-  const yamlString = yaml.dump(configAddition);
   if (options.output) {
     if (options.output.endsWith('.csv')) {
       await fs.writeFile(options.output, serializeObjectArrayAsCSV(results));
-    } else if (options.output.endsWith('.yaml')) {
-      await fs.writeFile(options.output, yamlString);
+    } else if (options.output.endsWith('.yaml') || options.output.endsWith('.yml')) {
+      await fs.writeFile(options.output, yaml.dump(configAddition));
     } else {
       throw new Error(`Unsupported output file type: ${options.output}`);
     }
@@ -84,7 +83,7 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     printBorder();
     logger.info('New test Cases');
     printBorder();
-    logger.info(yamlString);
+    logger.info(yaml.dump(configAddition));
   }
 
   printBorder();

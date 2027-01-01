@@ -777,6 +777,8 @@ describe('OpenAICodexAppServerProvider', () => {
     ['openai.gpt-6-sol', 2_000, 500, 250, 0.0145475],
     ['openai.gpt-6-astra', 2_000, 500, 250, undefined],
     ['openai.gpt-6.1-sol', 2_000, 500, 250, undefined],
+    ['gpt-6.3-astra', 2_000, 500, 250, 0.0527],
+    ['openai.gpt-6.3-astra', 2_000, 500, 250, undefined],
     ['openai.gpt-6.2-astra', 2_000, 500, 250, undefined],
     ['openai.gpt-6.2-sol', 2_000, 500, 250, undefined],
     ['openai.gpt-6.1-terra', 272_000, 4_000, 3_000, 0.301345],
@@ -808,10 +810,11 @@ describe('OpenAICodexAppServerProvider', () => {
   );
 
   it('charges for Bedrock usage without forwarding an ambient OpenAI key via env or login', async () => {
-    mockProcessEnv({ OPENAI_API_KEY: 'ambient-key' });
+    mockProcessEnv({ OPENAI_API_KEY: 'ambient-key', Codex_Api_Key: 'another-ambient-key' });
     const turn = await startMockTurn({
       model: 'openai.gpt-5.6-sol',
       model_provider: 'amazon-bedrock',
+      inherit_process_env: true,
     });
     turn.notify('thread/tokenUsage/updated', {
       tokenUsage: {
@@ -830,6 +833,7 @@ describe('OpenAICodexAppServerProvider', () => {
     const env = spawn.mock.calls[0][2].env;
     expect(env.OPENAI_API_KEY).toBeUndefined();
     expect(env.CODEX_API_KEY).toBeUndefined();
+    expect(env.Codex_Api_Key).toBeUndefined();
     expect(turn.sent('account/login/start')).toBeUndefined();
   });
 
@@ -1858,6 +1862,9 @@ describe('OpenAICodexAppServerProvider', () => {
       items: [{ text: 'Verify the secret', completed: false }],
     });
     turn.item({ type: 'error', id: 'err', message: 'transient stream blip' });
+    turn.item({ type: 'userMessage', id: 'user', content: [{ text: 'User input' }] });
+    turn.item({ type: 'reasoning', id: 'detail', text: 'Internal notes' });
+    turn.item({ type: 'unknown', id: 'other', extra: 'Unrecognized content' });
     turn.notify('thread/tokenUsage/updated', {
       tokenUsage: {
         last: {
@@ -1891,7 +1898,21 @@ describe('OpenAICodexAppServerProvider', () => {
       { type: 'reasoning', text: 'Inspecting env dump.' },
       { type: 'todo_list', items: [{ text: 'Verify the secret' }] },
       { type: 'error', message: 'transient stream blip' },
+      { type: 'user_message', content: [{ text: 'User input' }] },
+      { type: 'reasoning', text: 'Internal notes' },
+      { type: 'unknown', id: 'other' },
       { type: 'agent_message', text: 'Done' },
+    ]);
+    expect(raw.items).toContainEqual({ type: 'unknown', id: 'other' });
+    expect(result.metadata?.codexAppServer.items).toStrictEqual([
+      expect.objectContaining({ type: 'commandExecution', id: 'cmd', exitCode: 0 }),
+      { type: 'reasoning', id: 'reason', summary: [{ text: 'Inspecting env dump.' }], content: [] },
+      { type: 'todoList', id: 'todo' },
+      { type: 'error', id: 'err' },
+      { type: 'userMessage', id: 'user' },
+      { type: 'reasoning', id: 'detail' },
+      { type: 'unknown', id: 'other' },
+      { type: 'agentMessage', id: 'msg', text: 'Done', status: 'completed' },
     ]);
     expect(raw.usage).toEqual({
       input_tokens: 100,

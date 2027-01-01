@@ -6,8 +6,8 @@ prompts:
   - file://prompts.txt
 
 providers:
-  - openai:gpt-4.1-mini
-  - openai:gpt-4.1
+  - openai:gpt-6-luna
+  - openai:gpt-6.1-terra
   - anthropic:claude-sonnet-5
 
 tests:
