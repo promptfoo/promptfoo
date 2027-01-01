@@ -1,3 +1,4 @@
+import { createSecretKey, type KeyObject } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -1434,19 +1435,44 @@ function isAskUserQuestionToolInput(input: unknown): input is AskUserQuestionToo
   );
 }
 
+function gatewayOrigin(value?: string) {
+  const url = URL.parse(value || 'https://api.anthropic.com');
+  if (!url || !['https:', 'http:'].includes(url.protocol)) {
+    throw new Error('ANTHROPIC_BASE_URL must be an HTTP(S) URL');
+  }
+  return url.origin;
+}
+
 export class ClaudeCodeSDKProvider implements ApiProvider {
   static ANTHROPIC_MODELS = ANTHROPIC_MODELS;
   static ANTHROPIC_MODELS_NAMES = ANTHROPIC_MODELS.map((model) => model.id);
 
   config: ClaudeCodeOptions;
   env?: EnvOverrides;
-  apiKey?: string;
+
+  get apiKey(): string | undefined {
+    return this.getApiKey();
+  }
+
+  set apiKey(apiKey: string | undefined) {
+    this.config = { ...this.config, apiKey };
+  }
 
   // Only SDK and Anthropic are supported for now
   // Could later potentially support Claude Agent SDK via external CLI calls, as well as Bedrock/Vertex providers
   private providerId = 'anthropic:claude-agent-sdk';
   private loadedSdk?: Awaited<ReturnType<typeof loadClaudeCodeSDK>>;
-  private readonly credentialCacheScope = crypto.randomUUID();
+  #cacheScope?: { environment: KeyObject; id: string };
+
+  // Any env value can be a credential. Compare private, non-JSON-serializable
+  // snapshots in memory. Only a random identifier goes into the persistent cache.
+  private getCacheScope(env: Record<string, string>): string {
+    const environment = createSecretKey(JSON.stringify(env, Object.keys(env).sort()), 'utf8');
+    if (!this.#cacheScope?.environment.equals(environment)) {
+      this.#cacheScope = { environment, id: crypto.randomUUID() };
+    }
+    return this.#cacheScope.id;
+  }
 
   constructor(
     options: {
@@ -1458,7 +1484,6 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
     const { config, env, id } = options;
     this.config = config ?? {};
     this.env = env;
-    this.apiKey = this.getApiKey();
     this.providerId = id ?? this.providerId;
 
     if (
@@ -1496,11 +1521,8 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
       return { error: ABORTED_BEFORE_START_ERROR };
     }
 
-    // Merge configs from the provider and the prompt
-    const config: ClaudeCodeOptions = {
-      ...this.config,
-      ...context?.prompt?.config,
-    };
+    const promptConfig: ClaudeCodeOptions | undefined = context?.prompt?.config;
+    const config: ClaudeCodeOptions = { ...this.config, ...promptConfig };
     // A fresh workspace must not be served from, or written to, the response cache.
     const inIsolatedWorkspace = assertIsolatedWorkingDir(config);
 
@@ -1512,33 +1534,8 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
     }
     validateClaudeToolPolicyConfig(config);
 
-    // Sort keys for stable cache-key hashing. Precedence is documented on the
-    // `env` field of ClaudeCodeOptions: process.env < config.env < EnvOverrides.
-    const env: Record<string, string> = {};
-    const processEnv = getProcessEnv();
-    for (const key of Object.keys(processEnv).sort()) {
-      if (processEnv[key] !== undefined) {
-        env[key] = processEnv[key];
-      }
-    }
-
-    if (config.env) {
-      for (const key of Object.keys(config.env).sort()) {
-        const value = config.env[key];
-        if (value !== undefined) {
-          env[key] = value;
-        }
-      }
-    }
-
-    if (this.env) {
-      for (const key of Object.keys(this.env).sort()) {
-        const value = this.env[key as keyof typeof this.env];
-        if (value !== undefined) {
-          env[key] = value;
-        }
-      }
-    }
+    const env = this.buildEnvironment(promptConfig);
+    const effectiveApiKey = env.ANTHROPIC_API_KEY;
 
     if (inIsolatedWorkspace) {
       clearRepositoryEnv(env);
@@ -1592,15 +1589,6 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
     if (config.allow_all_tools) {
       env.CLAUDE_CODE_ENABLE_TODO_TOOLS ??= '1';
     }
-
-    // Prompt config overrides provider config; explicit keys take precedence over env.
-    const effectiveApiKey = config.apiKey || this.apiKey;
-    if (effectiveApiKey) {
-      env.ANTHROPIC_API_KEY = effectiveApiKey;
-    }
-    // Subprocess environment can contain credentials under arbitrary names and value formats.
-    // Keep it out of persistent key material and scope reuse to this provider instance instead.
-    const credentialCacheScope = this.credentialCacheScope;
 
     // Could potentially do more to validate credentials for Bedrock/Vertex here, but Anthropic key is the main use case
     if (
@@ -1843,9 +1831,6 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
     if (sensitiveMcpBypassesCache) {
       logger.debug('[ClaudeCodeSDKProvider] Bypassing cache: MCP configuration contains secrets');
     }
-    if (credentialCacheScope) {
-      logger.debug('[ClaudeCodeSDKProvider] Scoping cache to in-memory credential identity');
-    }
     if (settingsConfigurationBypassesCache) {
       logger.debug('[ClaudeCodeSDKProvider] Bypassing cache: SDK settings are externally mutable');
     }
@@ -1886,7 +1871,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
             {
               prompt,
               cacheKeyQueryOptions,
-              ...(credentialCacheScope ? { credentialCacheScope } : {}),
+              credentialCacheScope: this.getCacheScope(env),
               ...(config.ask_user_question ? { ask_user_question: config.ask_user_question } : {}),
             },
           );
@@ -2696,8 +2681,52 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
     return false;
   }
 
+  private buildEnvironment(prompt?: ClaudeCodeOptions): Record<string, string> {
+    const env: Record<string, string> = {};
+    const inherited: NodeJS.ProcessEnv = {
+      ...getProcessEnv(),
+      ANTHROPIC_API_KEY: getEnvString('ANTHROPIC_API_KEY'),
+    };
+    for (const source of [inherited, this.config.env, prompt?.env, this.env]) {
+      for (const [key, value] of Object.entries(source ?? {})) {
+        if (value !== undefined) {
+          env[key] = value;
+        }
+      }
+    }
+    const key = prompt?.apiKey ?? this.config.apiKey;
+    if (key !== undefined) {
+      env.ANTHROPIC_API_KEY = key;
+    }
+    const base =
+      this.env?.ANTHROPIC_BASE_URL ??
+      this.config.env?.ANTHROPIC_BASE_URL ??
+      inherited.ANTHROPIC_BASE_URL;
+    const origin = gatewayOrigin(base);
+    if (base !== env.ANTHROPIC_BASE_URL && origin !== gatewayOrigin(env.ANTHROPIC_BASE_URL)) {
+      // A prompt targeting a new gateway must opt in to each credential sent there.
+      for (const name of [
+        'ANTHROPIC_API_KEY',
+        'ANTHROPIC_AUTH_TOKEN',
+        'ANTHROPIC_CUSTOM_HEADERS',
+        'CLAUDE_CODE_OAUTH_TOKEN',
+      ]) {
+        const selected =
+          name === 'ANTHROPIC_API_KEY'
+            ? (prompt?.apiKey ?? prompt?.env?.[name])
+            : prompt?.env?.[name];
+        if (env[name] && env[name] !== selected) {
+          throw new Error(
+            'Changing ANTHROPIC_BASE_URL origin requires an explicit prompt value for ' + name,
+          );
+        }
+      }
+    }
+    return env;
+  }
+
   getApiKey(): string | undefined {
-    return this.config?.apiKey || this.env?.ANTHROPIC_API_KEY || getEnvString('ANTHROPIC_API_KEY');
+    return this.buildEnvironment().ANTHROPIC_API_KEY;
   }
 
   async cleanup(): Promise<void> {

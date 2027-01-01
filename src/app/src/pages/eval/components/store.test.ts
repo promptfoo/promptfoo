@@ -185,6 +185,27 @@ describe('fetchEvalData', () => {
     filteredCount: 120,
   });
 
+  it.each(['http', 'network', 'abort'])(
+    'preserves the loaded offset on %s failure',
+    async (failure) => {
+      reply(withPage('second'));
+      await state().fetchEvalData('eval', { pageIndex: 1, pageSize: 20 });
+      if (failure === 'http') {
+        reply(null, 500);
+      } else {
+        send.mockRejectedValueOnce(
+          failure === 'abort' ? new DOMException('', 'AbortError') : new Error(),
+        );
+      }
+      expect(await state().fetchEvalData('eval', { pageIndex: 2, pageSize: 20 })).toBeNull();
+      expect(state().table?.body[0].vars).toEqual(['second']);
+      state().setTable({ ...state().table! });
+      expect(state().tablePageOffset).toBe(20);
+      state().setTable(null);
+      expect(state().tablePageOffset).toBe(0);
+    },
+  );
+
   it('does not let a delayed background refresh overwrite a newly selected page', async () => {
     const late = holdResponse();
     const refresh = state().fetchEvalData('eval', { pageIndex: 1, skipLoadingState: true });

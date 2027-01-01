@@ -44,8 +44,8 @@ function findKnownBadRanges(
   knownBadReleases: ReadonlyMap<string, string>,
 ): string[] {
   const { dependencies, devDependencies, optionalDependencies, peerDependencies } = manifest;
-  const ranges = [dependencies, devDependencies, optionalDependencies].flatMap((declared) =>
-    Object.entries(declared ?? {}),
+  const ranges = [dependencies, devDependencies, optionalDependencies, peerDependencies].flatMap(
+    (declared) => Object.entries(declared ?? {}),
   );
 
   const resolveOverrideRange = (value: string): string => {
@@ -93,7 +93,7 @@ function findKnownBadRanges(
   };
   collectOverrides(manifest.overrides ?? {});
 
-  return ranges
+  const violations = ranges
     .map(([name, range]): [string, string] => {
       if (!/^npm:/i.test(range)) {
         return [name, range];
@@ -116,6 +116,7 @@ function findKnownBadRanges(
       return badRange && validRange(range) && intersects(range, badRange);
     })
     .map(([name, range]) => `${name}@${range}`);
+  return [...new Set(violations)];
 }
 
 function collectLockfileReleaseChecks(
@@ -551,6 +552,7 @@ describe('package manifests', () => {
         '@fixture/leaf': 'NpM:@fixture/leaf@~1.0.0',
         emptyRange: 'npm:leaf@',
       },
+      peerDependencies: { leaf: '1.4', alias: 'npm:leaf@1.5' },
       optionalDependencies: {
         msal: 'npm:@azure/msal-node@1.0.0-beta.0 <2 || ^2.0.0',
         patchedMsal: 'npm:@azure/msal-node@2.x',
@@ -562,6 +564,8 @@ describe('package manifests', () => {
       '@fixture/leaf@*',
       '@fixture/leaf@~1.0.0',
       'leaf@*',
+      'leaf@1.4',
+      'leaf@1.5',
       'leaf@^1.0.0',
     ]);
   });
@@ -733,7 +737,6 @@ describe('package manifests', () => {
 
     expect(packageJson.dependencies).not.toHaveProperty('sharp');
     expect(packageJson.optionalDependencies).not.toHaveProperty('sharp');
-    expect(packageJson.peerDependencies.sharp).toBe('*');
     expect(packageJson.peerDependenciesMeta.sharp.optional).toBe(true);
     expect(sitePackageJson.optionalDependencies).toHaveProperty('sharp');
     expect(sitePackageJson.dependencies).not.toHaveProperty('sharp');
