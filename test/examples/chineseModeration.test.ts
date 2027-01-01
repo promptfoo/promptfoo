@@ -26,14 +26,15 @@ const provider: ApiProvider = {
 };
 
 describe('Chinese moderation example', () => {
-  it.each([undefined, 'BLOCK', { label: 'block' }])(
+  it.each([undefined, '', 'BLOCK', { label: 'block' }])(
     'grades the fixture with invalid predictions: %s',
     async (invalid) => {
+      const override = invalid !== undefined;
       const scores: Record<string, number> = {};
       let passes = 0;
       for (const test of cases) {
         const output =
-          invalid && test.vars?.expected === 'block' && test.providerOutput === 'allow'
+          override && test.vars?.expected === 'block' && test.providerOutput === 'allow'
             ? invalid
             : test.providerOutput;
         const result = await runAssertions({
@@ -51,13 +52,13 @@ describe('Chinese moderation example', () => {
       expect(scores).toEqual({
         TP: 4,
         FP: 2,
-        FN: invalid ? 0 : 2,
+        FN: override ? 0 : 2,
         TN: 4,
-        invalid_predictions: invalid ? 2 : 0,
+        invalid_predictions: override ? 2 : 0,
       });
       for (const metric of config.derivedMetrics) {
         expect(compileDerivedMetricFormula(metric.name, metric.value)(scores)).toBeCloseTo(
-          invalid ? 0 : 2 / 3,
+          override ? 0 : 2 / 3,
         );
       }
     },
