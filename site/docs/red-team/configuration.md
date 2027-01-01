@@ -736,7 +736,7 @@ redteam:
 
 ### Purpose
 
-The `purpose` field provides context to guide the generation of adversarial inputs.
+The `purpose` field provides context to guide the generation of adversarial inputs. If you omit it and local extraction fails, Promptfoo logs a warning and uses the default purpose, `An AI system`, so graders still receive a purpose. Set `purpose` explicitly when the tests require specific context.
 
 The purpose should be descriptive, as it will be used as the basis for generated adversarial tests and grading. For example:
 

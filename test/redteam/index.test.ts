@@ -104,6 +104,37 @@ afterEach(async () => {
 });
 
 describe('synthesize', () => {
+  it('keeps generated tests gradable when local purpose extraction fails', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    provider.callApi
+      .mockRejectedValueOnce(new Error('purpose unavailable'))
+      .mockResolvedValue({ output: 'Prompt: Check my reservation' });
+
+    const result = await generate({ purpose: undefined, prompts: ['Book {{query}}'] });
+
+    expect(result.purpose).toBe('An AI system');
+    expect(result.testCases.map((test) => test.vars?.query)).toEqual(['Check my reservation']);
+  });
+
+  it('stops before entity extraction if cancelled during a failed purpose request', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const controller = new AbortController();
+    provider.callApi.mockImplementationOnce(async () => {
+      controller.abort();
+      throw new Error('Cancelled');
+    });
+
+    await expect(
+      generate({
+        abortSignal: controller.signal,
+        purpose: undefined,
+        entities: undefined,
+        prompts: ['Book {{query}}'],
+      }),
+    ).rejects.toThrow('Operation cancelled');
+    expect(provider.callApi).toHaveBeenCalledTimes(1);
+  });
+
   it('carries the linked target through purpose, entity, plugin and goal requests', async () => {
     const prompts: SynthesizeOptions['prompts'] = ['{{role}}', '{{message}}'];
     const targetId = 'cloud-db-id';

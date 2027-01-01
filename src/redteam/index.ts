@@ -42,7 +42,7 @@ import {
 import { getAgentOutcomeCase, isAgentOutcomePlugin } from './constants/agentOutcomes';
 import { CODING_AGENT_CORE_PLUGINS, CODING_AGENT_PLUGINS } from './constants/codingAgents';
 import { extractEntities } from './extraction/entities';
-import { extractSystemPurpose } from './extraction/purpose';
+import { DEFAULT_PURPOSE, extractSystemPurpose } from './extraction/purpose';
 import { trackGenerationTokenUsage } from './generationTokenUsage';
 import { CustomPlugin } from './plugins/custom';
 import { Plugins } from './plugins/index';
@@ -1381,8 +1381,10 @@ async function synthesizeTestCases({
   }
   const purpose =
     purposeOverride ||
-    (await extractSystemPurpose(redteamProvider, prompts, redteamGenerationContext));
+    (await extractSystemPurpose(redteamProvider, prompts, redteamGenerationContext)) ||
+    DEFAULT_PURPOSE;
 
+  checkAbort();
   if (showProgressBar) {
     progressBar?.update({ task: 'Extracting entities' });
   } else {
