@@ -7,48 +7,32 @@ sidebar_position: 100
 
 # Weflayr
 
-[Weflayr](https://weflayr.com/) is a hosted, OpenAI-compatible AI gateway. It benchmarks candidate models on your own logged calls, then routes each request to the model that fits your quality and cost objective. Use the [OpenAI provider](/docs/providers/openai/) with `apiBaseUrl` set to the gateway. Use synthetic inputs or data you have permission to send and log.
-
-```yaml
-providers:
-  - id: openai:chat:claude-opus-5-5
-    config:
-      apiBaseUrl: https://gateway.weflayr.com/v1
-      apiKeyEnvar: WEFLAYR_API_KEY
-      headers:
-        OpenAI-Organization: ''
-```
-
-Create an API key with the **Gateway** scope in the [Weflayr app](https://app.weflayr.com) and export it as `WEFLAYR_API_KEY`. The key is sent as `Authorization: Bearer <key>`. See the [Weflayr quickstart](https://docs.weflayr.com/quickstart) for the account setup.
-
-Set the model ID after `openai:chat:`.
-
-- `openai:chat:claude-opus-5-5` calls a model by name. Check [`GET /v1/models`](https://docs.weflayr.com/api/gateway/models) for models available to your API key.
-- `openai:chat:strategy/<slug>` uses the latest version of a [routing strategy](https://docs.weflayr.com/product/routing-strategies). Use `openai:chat:strategy/<slug>:<version>` to pin a version.
+Use the [OpenAI chat provider](/docs/providers/openai/#connection-settings) to compare a fixed model with a [Weflayr routing strategy](https://docs.weflayr.com/product/routing-strategies). Weflayr logs calls for benchmarking. Use synthetic inputs or data you have permission to send and log.
 
 ## Compare a routing strategy with a fixed model
 
-Replace `production-default` with your strategy slug. Run the same test against both providers to compare their answers.
+[Create a key with the Gateway scope](https://docs.weflayr.com/quickstart) and set `WEFLAYR_API_KEY` in your environment. Choose a model from [`GET /v1/models`](https://docs.weflayr.com/api/gateway/models) and replace `production-default` with your strategy slug.
 
-```yaml
+```yaml title="promptfooconfig.yaml"
+prompts:
+  - 'What is the capital of {{country}}?'
+
 providers:
   - id: openai:chat:claude-opus-5-5
     label: fixed-model
-    config:
+    config: &gateway
       apiBaseUrl: https://gateway.weflayr.com/v1
       apiKeyEnvar: WEFLAYR_API_KEY
       headers:
         OpenAI-Organization: ''
+      omitDefaults: true
+      max_tokens: 1024
+      passthrough:
+        weflayr:
+          call_name: answer_question
   - id: openai:chat:strategy/production-default
     label: routing-strategy
-    config:
-      apiBaseUrl: https://gateway.weflayr.com/v1
-      apiKeyEnvar: WEFLAYR_API_KEY
-      headers:
-        OpenAI-Organization: ''
-
-prompts:
-  - 'What is the capital of {{country}}?'
+    config: *gateway
 
 tests:
   - vars:
@@ -58,19 +42,8 @@ tests:
         value: Paris
 ```
 
+Run `npx promptfoo@latest eval --no-cache` to send the question to both routes. The strategy slug selects the latest version. To repeat a comparison with a [specific version](https://docs.weflayr.com/api/gateway/chat-completions), use `openai:chat:strategy/<slug>:<version>`.
+
 ## Name your calls
 
-Weflayr groups benchmarks by call name. Set `passthrough` to include the `weflayr` object in the request body.
-
-```yaml
-providers:
-  - id: openai:chat:claude-opus-5-5
-    config:
-      apiBaseUrl: https://gateway.weflayr.com/v1
-      apiKeyEnvar: WEFLAYR_API_KEY
-      headers:
-        OpenAI-Organization: ''
-      passthrough:
-        weflayr:
-          call_name: answer_question
-```
+Weflayr groups benchmarks by call name. The shared `config` sends `weflayr.call_name` in each request body through `passthrough`. Change `answer_question` to match the task you want to benchmark.
