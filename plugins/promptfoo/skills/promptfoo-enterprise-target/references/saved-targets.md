@@ -8,7 +8,6 @@ options in `target`. For hosted HTTP and HTTPS endpoints use provider ID
 
 ## Example of an unclear permission
 
-Knowing which roles have a tool today may leave the intended policy unclear.
 Suppose a support sandbox maps anonymous requests to a shopper. The shopper
 assistant gets only a tracking tool. A staff route has a role check and a
 cancellation tool. That check protects the staff route. It doesn't tell us
@@ -74,34 +73,37 @@ selects the provider implementation. The service derives the target type.
 Keep session settings and application context at the level the tool specifies.
 Keep authenticated identity separate from caller-controlled inputs.
 
-The example assumes a simple success envelope. A selector alone cannot detect
-missing fields or distinguish errors and guardrail blocks. Check the actual API
-contract. Some hosted schemas allow only selectors and omit local options such
-as `validateStatus`. Preserve required error handling when converting a provider.
+The example assumes successful responses contain an `output` field. Check
+how the API reports missing fields, errors and guardrail blocks. A selector
+alone can't distinguish these cases. Some hosted schemas allow only selectors
+and omit local options such as `validateStatus`. Preserve required error
+handling when converting a provider.
 
 ## Credentials and execution
 
-Use supported team-secret references. Check their scope without retrieving
+Use supported references to team secrets. Check their scope without retrieving
 values. Never inline local tokens, print raw tool responses, or assume a local
 `{{env.VAR}}` is available on the runner. If a secret needs provisioning,
-report the required name and action. Request redacted reads when available.
+give its name and explain how to provision it. Request redacted responses when available.
 A `file://` provider needs its files and interpreter on the runner. A private
 endpoint may only be reachable from a CLI runner.
 
 ## Updates and retries
 
-Treat `applicationDescription` as a replacement when supplied. For a requested
-partial edit, merge against the complete current description. If only the identity
-is readable, obtain the missing content or an explicitly approved full replacement.
-Omit the field entirely for unrelated edits.
+Supplying `applicationDescription` replaces the entire description. To edit
+part of it, read the full description and change only the requested fields.
+If you can't read it, ask for the missing content or explicit approval for
+a full replacement. Omit `applicationDescription` for unrelated edits.
 
 Pass the saved ID as `targetId` to `update_target`. Omit `target` for metadata-only
 edits. Supplying it replaces all provider options, including inputs. Merge changes
 into the complete current options, checking for concurrent edits when possible.
-An identity listing is insufficient to reconstruct them. If options are missing
-or redacted, obtain the complete intended replacement or stop. Never write back
-redaction markers or resolved secrets. Reconcile uncertain writes by ID or team
-and name before retrying. A name alone cannot prove which record was created.
+If options are missing or redacted, obtain the complete intended replacement
+or stop. Never write back redaction markers or resolved secrets.
+
+If you can't tell whether a write succeeded, look up the target by ID or
+by team and name before retrying. A name alone can't establish which record
+was created.
 
 ## Optional CLI validation
 
@@ -110,12 +112,12 @@ in to the same deployment with access to the saved target. If unavailable,
 report the skipped check and the missing prerequisite. Do not install software
 or change accounts solely for this optional check.
 
-With the verified CLI invocation, run `promptfoo validate target -t <saved-uuid>`
+Using the CLI you verified, run `promptfoo validate target -t <saved-uuid>`
 without a config file. The CLI recognizes UUID versions 1–5. Other IDs are
 treated as provider names. This calls the target locally and can send config,
 headers, and responses to Promptfoo's remote validation helper. Only proceed
-when those calls and destinations are authorized. Local success does not prove
-hosted connectivity.
+when those calls and destinations are authorized. A successful local test
+doesn't tell you whether the hosted runner can reach the target.
 
 Review connectivity, session results, and suggestions separately. Check failures
 against the API contract and runner environment. Missing local credentials,

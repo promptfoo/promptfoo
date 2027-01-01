@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { afterEach, expect, it, vi } from 'vitest';
-import { runInstalledBinVersion } from '../../scripts/testPackageArtifact';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  assertProviderTypeDocumentation,
+  runInstalledBinVersion,
+} from '../../scripts/testPackageArtifact';
 import { createTempDir, removeTempDir } from '../util/utils';
 
 const platform = process.platform;
@@ -58,3 +61,85 @@ it.each(['promptfoo', 'pf'] as const)(
     );
   },
 );
+
+const declarationFixture = `export type McpConfigInput = {
+  /** Request timeout, default 60000 (60 seconds), configurable by MCP_REQUEST_TIMEOUT_MS. */
+  timeout?: number;
+  /** Reset the request timeout when progress notifications arrive. */
+  resetTimeoutOnProgress?: boolean;
+  /** Maximum total request timeout. */
+  maxTotalTimeout?: number;
+  /** Ping the server on connection. */
+  pingOnConnect?: boolean;
+  /** @deprecated Use transformResponse instead. */
+  responseParser?: string;
+};
+export type McpConfig = McpConfigInput;
+export type McpConfigParsed = McpConfigInput;
+export type HttpProviderConfigInput = {
+  /** Tools available to the provider. */
+  tools?: unknown[];
+  /** Select a tool. */
+  tool_choice?: string;
+  /** Convert the tool format. */
+  transformToolsFormat?: string;
+  /** Track the provider session. */
+  session?: string;
+  /** @deprecated Use transformResponse instead. */
+  responseParser?: string;
+};
+`;
+
+describe('installed declaration documentation', () => {
+  function declarations(contents = declarationFixture) {
+    root = createTempDir('declaration documentation ');
+    const dist = path.join(root, 'dist', 'src');
+    fs.mkdirSync(dist, { recursive: true });
+    for (const name of ['contracts.d.ts', 'contracts.d.cts']) {
+      fs.writeFileSync(path.join(dist, name), contents);
+    }
+    return dist;
+  }
+
+  it('uses the native compiler API to inspect ESM and CommonJS documentation', () => {
+    declarations();
+    expect(() => assertProviderTypeDocumentation(root)).not.toThrow();
+  });
+
+  it.each(['contracts.d.ts', 'contracts.d.cts'])(
+    'rejects missing JSDoc in %s and can inspect a subsequent valid artifact',
+    (declaration) => {
+      const dist = declarations();
+      const file = path.join(dist, declaration);
+      fs.writeFileSync(
+        file,
+        declarationFixture.replace(
+          '  /** Request timeout, default 60000 (60 seconds), configurable by MCP_REQUEST_TIMEOUT_MS. */\n',
+          '',
+        ),
+      );
+      expect(() => assertProviderTypeDocumentation(root)).toThrow(
+        `Missing JSDoc for McpConfigInput.timeout in ${declaration}`,
+      );
+      fs.writeFileSync(file, declarationFixture);
+      expect(() => assertProviderTypeDocumentation(root)).not.toThrow();
+    },
+  );
+
+  it.each(['contracts.d.ts', 'contracts.d.cts'])(
+    'rejects a missing deprecation tag in %s',
+    (declaration) => {
+      const dist = declarations();
+      fs.writeFileSync(
+        path.join(dist, declaration),
+        declarationFixture.replace(
+          '@deprecated Use transformResponse instead.',
+          'Use transformResponse instead.',
+        ),
+      );
+      expect(() => assertProviderTypeDocumentation(root)).toThrow(
+        `Missing responseParser deprecation in McpConfigInput in ${declaration}`,
+      );
+    },
+  );
+});
