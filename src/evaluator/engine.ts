@@ -2471,7 +2471,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     accumulateNamedMetrics(metrics, {
       namedScores: row.namedScores,
       gradingResult: row.gradingResult,
-      testVars: row.testCase?.vars || {},
+      testVars: row.testCase?.vars,
     });
 
     if (derivedMetrics) {

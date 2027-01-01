@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accumulateNamedMetrics } from '../../src/util/namedMetrics';
+import { accumulateNamedMetrics, backfillNamedScoreWeights } from '../../src/util/namedMetrics';
 
 import type { GradingResult } from '../../src/types/index';
 import type { NamedMetricAccumulator } from '../../src/util/namedMetrics';
@@ -72,6 +72,23 @@ describe('accumulateNamedMetrics', () => {
       namedScores: { Accuracy: 2, Completeness: 1 },
       namedScoresCount: { Accuracy: 3, Completeness: 1 },
       namedScoreWeights: { Accuracy: 3, Completeness: 1 },
+    });
+  });
+
+  it('keeps prototype names as numeric metrics when restoring a saved row', () => {
+    const namedScores = { constructor: 1, toString: 1, ['__proto__']: 1 };
+    const accumulator = empty();
+    accumulateNamedMetrics(accumulator, { namedScores, gradingResult: null });
+    expect(accumulator.namedScores).toEqual(namedScores);
+    const saved = JSON.parse(JSON.stringify(accumulator));
+    delete saved.namedScoreWeights;
+    backfillNamedScoreWeights(saved);
+    accumulateNamedMetrics(saved, { namedScores, gradingResult: null });
+    const totals = { constructor: 2, toString: 2, ['__proto__']: 2 };
+    expect(saved).toEqual({
+      namedScores: totals,
+      namedScoresCount: totals,
+      namedScoreWeights: totals,
     });
   });
 

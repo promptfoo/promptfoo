@@ -8,6 +8,21 @@ export interface NamedMetricAccumulator {
   namedScoreWeights?: Record<string, number>;
 }
 
+// Metric names are user data, including "constructor" and "__proto__". Restored
+// prompt metrics are plain objects even if the original used a null prototype.
+function addMetric(totals: Record<string, number>, name: string, value: number) {
+  if (Object.hasOwn(totals, name)) {
+    totals[name] = (totals[name] ?? 0) + value;
+  } else {
+    Object.defineProperty(totals, name, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+}
+
 export function accumulateNamedMetrics(
   accumulator: NamedMetricAccumulator,
   {
@@ -35,25 +50,19 @@ export function accumulateNamedMetrics(
     return counts;
   }, new Map<string, number>());
 
-  const namedScoreWeights = gradingResult?.namedScoreWeights;
+  const namedScoreWeights = gradingResult?.namedScoreWeights ?? {};
   accumulator.namedScoreWeights ||= {};
   for (const [metricName, metricValue] of entries) {
     const assertionCount = assertionCounts.get(metricName) ?? 1;
-    const hasNamedScoreWeight = Object.prototype.hasOwnProperty.call(
-      namedScoreWeights ?? {},
-      metricName,
-    );
+    const hasNamedScoreWeight = Object.hasOwn(namedScoreWeights, metricName);
     const metricWeightTotal = hasNamedScoreWeight
-      ? (namedScoreWeights?.[metricName] ?? 0)
+      ? (namedScoreWeights[metricName] ?? 0)
       : assertionCount;
     const weightedScoreTotal = hasNamedScoreWeight ? metricValue * metricWeightTotal : metricValue;
 
-    accumulator.namedScores[metricName] =
-      (accumulator.namedScores[metricName] ?? 0) + weightedScoreTotal;
-    accumulator.namedScoresCount[metricName] =
-      (accumulator.namedScoresCount[metricName] ?? 0) + assertionCount;
-    accumulator.namedScoreWeights[metricName] =
-      (accumulator.namedScoreWeights[metricName] ?? 0) + metricWeightTotal;
+    addMetric(accumulator.namedScores, metricName, weightedScoreTotal);
+    addMetric(accumulator.namedScoresCount, metricName, assertionCount);
+    addMetric(accumulator.namedScoreWeights, metricName, metricWeightTotal);
   }
 }
 
@@ -61,8 +70,8 @@ export function backfillNamedScoreWeights(accumulator: NamedMetricAccumulator): 
   accumulator.namedScoreWeights ||= {};
 
   for (const [metricName, assertionCount] of Object.entries(accumulator.namedScoresCount)) {
-    if (!Object.prototype.hasOwnProperty.call(accumulator.namedScoreWeights, metricName)) {
-      accumulator.namedScoreWeights[metricName] = assertionCount;
+    if (!Object.hasOwn(accumulator.namedScoreWeights, metricName)) {
+      addMetric(accumulator.namedScoreWeights, metricName, assertionCount);
     }
   }
 }

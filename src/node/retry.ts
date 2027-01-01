@@ -213,7 +213,7 @@ export async function recalculatePromptMetrics(evalRecord: Eval): Promise<void> 
         accumulateNamedMetrics(metrics, {
           namedScores: result.namedScores || {},
           gradingResult: result.gradingResult,
-          testVars: result.testCase?.vars || {},
+          testVars: result.testCase?.vars,
         });
 
         // Update assertion counts
