@@ -383,6 +383,24 @@ describe('background runs', () => {
     await cancel().expect(400, { error: 'No job currently running' });
   });
 
+  it('keeps the active run on competing launches and malformed or stale cancellations', async () => {
+    const pending = createDeferred<Result>();
+    run.mockReturnValueOnce(pending.promise);
+    const id = await start();
+    const stale = '00000000-0000-4000-8000-000000000000';
+    const conflict = await post('run', { config: { purpose: 'assistant' } }).expect(409);
+    expect(conflict.body).toMatchObject({ success: false, jobId: id });
+    expect(run).toHaveBeenCalledTimes(1);
+    await post('cancel', { jobId: stale }).expect(409);
+    await post('cancel', { jobId: 3 }).expect(400);
+    await post('cancel', { jobID: stale }).expect(400);
+    await cancel().type('text').send(stale).expect(400);
+    expect(args().abortSignal?.aborted).toBe(false);
+    await status(id);
+    await post('cancel', { jobId: id }).expect(200);
+    pending.resolve(result);
+  });
+
   it.each(['summary resolves', 'run rejects'])(
     'keeps the replacement active when the previous %s',
     async (outcome) => {
@@ -399,12 +417,6 @@ describe('background runs', () => {
       const first = await start();
       const initial = args();
       initial.logCallback?.('first');
-      const conflict = await post('run', { config: { purpose: 'assistant' } }).expect(409);
-      expect(conflict.body.jobId).toBe(first);
-      expect(initial.abortSignal?.aborted).toBe(false);
-      await post('cancel', { jobId: '00000000-0000-4000-8000-000000000000' }).expect(409);
-      await post('cancel', { jobId: 3 }).expect(400);
-      await status(first);
       await post('cancel', { jobId: first }).expect(200);
       const second = await start();
       await post('cancel', { jobId: first }).expect(409);

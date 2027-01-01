@@ -148,7 +148,7 @@ export const RedteamSchemas = {
     Conflict: RedteamRunConflictSchema,
   },
   Cancel: {
-    Request: z.object({ jobId: z.string().uuid().optional() }),
+    Request: z.strictObject({ jobId: z.string().uuid().optional() }),
     Response: RedteamCancelResponseSchema,
   },
   Task: {

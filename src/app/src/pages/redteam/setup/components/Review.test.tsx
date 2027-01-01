@@ -518,6 +518,35 @@ describe('validation during run preparation', () => {
     await expectRunRejected(changed);
   });
 
+  it('rejects a running status without a job ID before posting a new run', async () => {
+    mockCallApiRoutes([noJob, verified, { ...noJob, response: { hasRunningJob: true } }]);
+    render(review());
+    await userEvent.setup().click(button('Run Now'));
+    await expectRunRejected(/identify/);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('does not offer cancellation or poll when a conflict lacks a job ID', async () => {
+    mockCallApiRoutes([noJob, verified, noJob, { ...run, status: 409, response: {} }]);
+    render(review());
+    await userEvent.setup().click(button('Run Now'));
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(expect.stringMatching(/identify/), 'error'),
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(jobStore().jobId).toBeNull();
+    expect(button('Run Now')).toBeEnabled();
+  });
+
+  it('retries after explicitly cancelling the job identified by the server', async () => {
+    const user = userEvent.setup();
+    mockCallApiRoutes([noJob, verified, serverJob, cancel, verified, noJob, run]);
+    render(review());
+    await user.click(button('Run Now'));
+    await user.click(await screen.findByRole('button', { name: 'Cancel Existing & Run New' }));
+    await waitFor(() => expect(jobStore().jobId).toBe('new-job'));
+  });
+
   it('handles a competing launch and never restarts after a stale cancellation', async () => {
     const user = userEvent.setup();
     mockCallApiRoutes([
@@ -536,6 +565,24 @@ describe('validation during run preparation', () => {
     );
     expect(showToast).toHaveBeenCalledWith('The selected job is no longer running.', 'error');
     expect(getCallApiMock().mock.calls.filter(([path]) => path === run.path)).toHaveLength(1);
+  });
+
+  it('does not cancel or restart with missing credentials after opening the dialog', async () => {
+    const user = userEvent.setup();
+    mockCallApiRoutes([noJob, verified, serverJob, cancel, verified, noJob, run]);
+    render(review());
+    await user.click(button('Run Now'));
+    const restart = await screen.findByRole('button', { name: 'Cancel Existing & Run New' });
+    act(() => {
+      configStore().updateConfig('provider', {
+        id: 'openai:chat:grader',
+        config: { apiKey: '[Re-enter credential]' },
+      });
+    });
+    await user.click(restart);
+    await expectRunRejected(/missing test generation credential/);
+    expect(getCallApiMock().mock.calls.map(([path]) => path)).not.toContain(cancel.path);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('requires the originally confirmed target after cancelling an existing job', async () => {

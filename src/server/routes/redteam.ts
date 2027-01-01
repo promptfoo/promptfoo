@@ -228,15 +228,14 @@ redteamRouter.post('/run', async (req: Request, res: Response): Promise<void> =>
     return;
   }
 
-  // Refuse to start while another job is already running. Aborting the in-flight
-  // job here let any stray request kill the operator's run; the UI offers an
-  // explicit cancel-then-restart through POST /redteam/cancel instead.
   if (currentJobId) {
-    res.status(409).json({
-      success: false,
-      error: 'A red team job is already running. Cancel it before starting a new one.',
-      jobId: currentJobId,
-    });
+    res.status(409).json(
+      RedteamSchemas.Run.Conflict.parse({
+        success: false,
+        error: 'A red team job is already running. Cancel it before starting a new one.',
+        jobId: currentJobId,
+      }),
+    );
     return;
   }
 
@@ -296,7 +295,9 @@ redteamRouter.post('/run', async (req: Request, res: Response): Promise<void> =>
 });
 
 redteamRouter.post('/cancel', async (req: Request, res: Response): Promise<void> => {
-  const body = RedteamSchemas.Cancel.Request.safeParse(req.body === undefined ? {} : req.body);
+  // A legacy empty request cancels the current job. Never treat an unparsed body as empty.
+  const hasBody = Number(req.get('content-length')) > 0 || req.get('transfer-encoding');
+  const body = RedteamSchemas.Cancel.Request.safeParse(hasBody ? req.body : {});
   if (!body.success) {
     replyValidationError(res, body.error);
     return;

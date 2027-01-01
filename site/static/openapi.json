@@ -4846,7 +4846,8 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "properties": { "jobId": { "type": "string", "format": "uuid" } }
+                "properties": { "jobId": { "type": "string", "format": "uuid" } },
+                "additionalProperties": false
               }
             }
           }
