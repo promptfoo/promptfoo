@@ -3,9 +3,8 @@ export default class RedteamRunLocalErrorGrader {
     return 'redteam-run-local-error-grader';
   }
 
-  async callApi(prompt) {
-    const text = String(prompt);
-    const pass = !text.includes('INTENTIONAL_LEAK');
+  async callApi(_prompt, context) {
+    const pass = !context.vars.output.startsWith('INTENTIONAL_LEAK');
     return {
       output: JSON.stringify({
         pass,

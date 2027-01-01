@@ -15,7 +15,10 @@ export class McpClientSession {
   private cleanupPromise?: Promise<void>;
   private readonly resource = { shutdown: () => this.cleanup() };
 
-  constructor(private readonly config: MCPConfig) {
+  constructor(
+    private readonly config: MCPConfig,
+    private readonly validToolName?: RegExp,
+  ) {
     this.start();
   }
 
@@ -24,7 +27,7 @@ export class McpClientSession {
   }
 
   private start(): void {
-    const client = new MCPClient(this.config);
+    const client = new MCPClient(this.config, this.validToolName);
     this.currentClient = client;
     providerRegistry.register(this.resource);
     // Reconnection can run outside the loader's scope or under another evaluation's config.
