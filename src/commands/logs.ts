@@ -15,6 +15,7 @@ import {
   formatFileSize,
   getLogDirectory,
   getLogFiles,
+  parseLogCount,
   readFirstLines,
   readLastLines,
 } from '../util/logs';
@@ -370,22 +371,17 @@ export function logsCommand(program: Command) {
           }
           const logType = cmdObj.type as LogType;
 
-          // Validate numeric options
-          if (cmdObj.lines) {
-            const lineCount = parseInt(cmdObj.lines, 10);
-            if (isNaN(lineCount) || lineCount <= 0) {
-              logger.error('--lines must be a positive number');
-              process.exitCode = 1;
-              return;
-            }
+          const lines = cmdObj.lines === undefined ? undefined : parseLogCount(cmdObj.lines);
+          const head = cmdObj.head === undefined ? undefined : parseLogCount(cmdObj.head);
+          if (cmdObj.lines !== undefined && lines === undefined) {
+            logger.error('--lines must be a positive integer');
+            process.exitCode = 1;
+            return;
           }
-          if (cmdObj.head) {
-            const headCount = parseInt(cmdObj.head, 10);
-            if (isNaN(headCount) || headCount <= 0) {
-              logger.error('--head must be a positive number');
-              process.exitCode = 1;
-              return;
-            }
+          if (cmdObj.head !== undefined && head === undefined) {
+            logger.error('--head must be a positive integer');
+            process.exitCode = 1;
+            return;
           }
 
           // Validate grep pattern
@@ -454,8 +450,8 @@ export function logsCommand(program: Command) {
           await printLogHeader(logPath, isCurrentSession);
 
           await printLogContent(logPath, {
-            lines: cmdObj.lines ? parseInt(cmdObj.lines, 10) : undefined,
-            head: cmdObj.head ? parseInt(cmdObj.head, 10) : undefined,
+            lines,
+            head,
             grep: grepPattern,
             noColor: !cmdObj.color,
           });

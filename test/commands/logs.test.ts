@@ -160,6 +160,10 @@ it('reports the path when reading is forbidden and the underlying cause when rea
 it.each([
   [['--type', 'invalid'], 'Invalid log type'],
   [['list', '--type', 'invalid'], 'Invalid log type'],
+  [['--lines', ''], '--lines'],
+  [['--lines', '5abc'], '--lines'],
+  [['--head', '1.5'], '--head'],
+  [['--head', '9007199254740992'], '--head'],
   [['--lines', '0'], '--lines'],
   [['--head', 'invalid'], '--head'],
   [['--grep', '['], 'Invalid grep'],
