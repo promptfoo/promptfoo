@@ -56,7 +56,6 @@ jobs:
           package-manager-cache: false
       - name: Install Wrangler
         env:
-          # renovate: datasource=npm depName=wrangler
           WRANGLER_VERSION: '4.169.0'
         run: |
           npm install --prefix "$RUNNER_TEMP/wrangler" --ignore-scripts --min-release-age=10 \

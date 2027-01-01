@@ -562,7 +562,7 @@ jobs:
           git -c core.hooksPath=/dev/null switch -C "$branch" origin/main
 
           # Replace only the generated release-artifact paths. The mirror repo
-          # owns every other path (.github/, renovate.json, AGENTS.md, ...);
+          # owns every other path (.github/, AGENTS.md, ...);
           # syncing the whole tree with `rsync --delete` silently deleted those
           # and broke the mirror's validate-release-pr check.
           rm -rf dist
