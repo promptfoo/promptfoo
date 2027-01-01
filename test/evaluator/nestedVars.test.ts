@@ -563,6 +563,23 @@ it('allows unused remote grading columns only for prompts that did not access va
   expect(await render(async ({ vars }) => '{{' + vars.query + '}}', 'answer')).toBe('{{answer}}');
 });
 
+it('fills repeated fixed slots across chat messages without rendering their contents', async () => {
+  const messages = (text: string) => [
+    { role: 'system', content: text },
+    { role: 'user', content: text + ' / ' + text },
+  ];
+  const query = '{{answer}}';
+  const [result] = await runEval({
+    ...options,
+    prompt: { ...toPrompt('chat'), function: async () => messages('{{query}}') },
+    test: {
+      vars: { query, answer: 'private' },
+      metadata: { __promptfoo: { remote: true } },
+    },
+  });
+  expect(JSON.parse(String(result.response?.output))).toEqual(messages(query));
+});
+
 it('fills fixed scalar slots from remote rows and local defaults in one pass', async () => {
   const record = await evaluateSuite({
     providers: [echo],

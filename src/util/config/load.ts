@@ -62,6 +62,7 @@ import {
   readTestConfigs,
   readTests,
 } from '../testCaseReader';
+import { copyTransformChoices } from '../transform';
 import {
   type PromptReferenceSource,
   validateTestPromptReferences,
@@ -1203,7 +1204,9 @@ async function resolveLoadedConfig(
         ),
       });
       scenario.tests = await Promise.all(
-        filteredTests.map((test) => readTest(test, basePath, false, runtimeEnv)),
+        filteredTests.map(async (test) =>
+          copyTransformChoices(test, await readTest(test, basePath, false, runtimeEnv)),
+        ),
       );
     }
   }

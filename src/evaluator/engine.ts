@@ -122,6 +122,7 @@ import {
 } from '../util/tokenUsageUtils';
 import {
   cloneVariableInput,
+  copyTransformChoices,
   TransformInputType,
   transform,
   transformChoiceInputs,
@@ -1143,7 +1144,7 @@ function mergeScenarioTest(
     metadata: mergedMetadata,
   } as AtomicTestCase;
   mergeVariableSources(row, defaultTest, data, test);
-  return row;
+  return copyTransformChoices(test, row);
 }
 
 async function prepareTestVariables(

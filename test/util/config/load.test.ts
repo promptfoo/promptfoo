@@ -1163,6 +1163,21 @@ tests:
   );
 });
 
+it('uses the configured matrix when replaying an expanded scenario row', async () => {
+  const options = { transformVars: '({count: vars.count ?? vars.input.length})' };
+  const vars = { input: 'a', count: 2 };
+  const filterFailing = file('failed.json', {
+    results: { version: 2, results: [{ success: false, vars, testCase: { vars, options } }] },
+  });
+  const config = file('matrix.json', {
+    providers: ['echo'],
+    prompts: ['{{input}}|{{count}}'],
+    scenarios: [{ config: [{}], tests: [{ vars: { input: ['a', 'b'] }, options }] }],
+  });
+  const rows = await run(await resolve({ config: [config], filterFailing }, {}));
+  expect(rows.map((row) => row.response?.output)).toEqual(['a|2']);
+});
+
 it('isolates an empty runtime scenario list from its authored and saved configs', async () => {
   const authored = { ...basic, scenarios: [] };
   const { testSuite, config } = await resolve({}, authored);

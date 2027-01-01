@@ -53,6 +53,15 @@ export function cloneVariableInput<T>(value: T): T {
 // expansion. Keep the original configured inputs out of saved reports.
 export const transformChoiceInputs = new WeakMap<TestCase, { vars: Vars; imported: boolean }>();
 
+// Keep replay state on the corresponding row when a loader or hook replaces it.
+export function copyTransformChoices<T extends TestCase>(source: TestCase, row: T): T {
+  const matrix = transformChoiceInputs.get(source);
+  if (matrix) {
+    transformChoiceInputs.set(row, matrix);
+  }
+  return row;
+}
+
 export const TransformInputType = {
   OUTPUT: 'output',
   VARS: 'vars',

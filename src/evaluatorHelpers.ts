@@ -44,7 +44,7 @@ import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
 import { loadOptionalPackage } from './util/optionalPackage';
 import { extractVariablesFromTemplate, getNunjucksEngine } from './util/templates';
-import { transform, transformChoiceInputs } from './util/transform';
+import { copyTransformChoices, transform } from './util/transform';
 import { loadYaml } from './util/yamlLoad';
 
 type FileMetadata = Record<string, { path: string; type: string; format?: string }>;
@@ -261,7 +261,6 @@ export function mergeVariableSources(row: Row, ...layers: (Row | undefined)[]) {
 
 export function snapshotHookInputs(input: Row) {
   const data = new Set(dataKeys(input));
-  const matrix = transformChoiceInputs.get(input);
   const hasTextFileInputs = input.metadata?.__promptfoo?.hasTextFileInputs === true;
   // A transform can decode arbitrary hook data (for example, a JSON string)
   // into a file reference. Compare the full input before any such transform.
@@ -278,9 +277,7 @@ export function snapshotHookInputs(input: Row) {
         __promptfoo: { ...row.metadata?.__promptfoo, hasTextFileInputs },
       };
     }
-    if (matrix) {
-      transformChoiceInputs.set(row, matrix);
-    }
+    copyTransformChoices(input, row);
     restoreFileChoices(row, original);
     const literal = new Set(literalKeys(row));
     const loaded = new Set(loadedKeys(row));
@@ -523,7 +520,7 @@ export function promptFunctionUsesConversation(prompt: Pick<Prompt, 'raw' | 'fun
   );
 }
 
-// Fill each simple placeholder at most once across the entire prompt.
+// Fill simple placeholders in one pass without inspecting the inserted text.
 // Never run a template engine on output that may contain untrusted data.
 function renderProtectedPrompt(
   prompt: string,
@@ -564,12 +561,13 @@ function renderProtectedPrompt(
     return value.replace(/\{\{\s*(\w+)\s*\}\}|[{}\\]/g, (token, key) => {
       const field = fields.get(key);
       if (
-        !remaining.delete(key) ||
+        !(fixed ? fields : remaining).has(key) ||
         (fields.size > 1 && !['string', 'number', 'boolean'].includes(typeof field))
       ) {
         valid = false;
         return token;
       }
+      remaining.delete(key);
       return String(field ?? '');
     });
   }

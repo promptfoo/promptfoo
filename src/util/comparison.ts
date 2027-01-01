@@ -2,6 +2,7 @@ import deepEqual from 'fast-deep-equal';
 import logger from '../logger';
 import { type EvaluateResult, type TestCase } from '../types';
 import { providerToIdentifier } from './provider';
+import { transformChoiceInputs } from './transform';
 
 import type { Vars } from '../types/index';
 
@@ -86,7 +87,10 @@ export function varsMatch(vars1: Vars | undefined, vars2: Vars | undefined) {
 export function getTestCaseDeduplicationKey(testCase: TestCase): string {
   const filteredVars = filterRuntimeVars(testCase.vars);
   const strategyId = testCase.metadata?.strategyId || 'none';
-  return JSON.stringify({ vars: filteredVars, strategyId });
+  // The same selected value can produce different outputs before expansion.
+  const matrix = transformChoiceInputs.get(testCase);
+  const transform = matrix && testCase.options?.transformVars;
+  return JSON.stringify({ vars: filteredVars, strategyId, matrix, transform });
 }
 
 /**

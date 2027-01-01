@@ -395,6 +395,27 @@ it('keeps an ambiguous transformed choice literal when the original lists differ
   expect(selected.metadata?.__promptfoo?.literalVars).toEqual(['input', 'doc']);
 });
 
+it.each(['matrix', 'transform'])(
+  'preserves distinct replay sources with the same selection and a different %s',
+  async (difference) => {
+    const tests = ['first', 'second'].map((description) => ({
+      description,
+      vars: { input: ['picked', difference === 'matrix' ? description : 'other'] },
+      options: {
+        transformVars:
+          difference === 'matrix' ? '({doc: vars.input[1]})' : `({doc: "${description}"})`,
+      },
+    }));
+    const failures = tests.map(({ description, options }) => {
+      const vars = { input: 'picked', doc: description };
+      return { success: false, vars, testCase: { vars, options, description } };
+    });
+    const failing = resultsFile([...failures, ...failures]);
+    const rows = await filterTests({ ...suite, tests }, { failing });
+    expect(rows.map((row) => row.description)).toEqual(['first', 'second']);
+  },
+);
+
 it('keeps disabled alternatives inert on replay', async () => {
   const vars = { doc: 'file://canary.js' };
   const failing = resultsFile([{ vars, testCase: { vars }, success: false }]);
