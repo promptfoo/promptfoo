@@ -119,6 +119,13 @@ describe('llm-rubric', () => {
     });
   });
 
+  it('reports usage without a public price on private endpoints', async () => {
+    reply({ model: 'jev-1.16.0', answers: { grade: noul(0.9) }, usage });
+    const result = await grade({ apiBaseUrl: 'http://localhost:8080' });
+    expect(result.tokenUsage?.prompt).toBe(1_000);
+    expect(result.cost).toBeUndefined();
+  });
+
   it('reports live costs, replays cached tokens and keeps bypasses out of cache', async () => {
     const provider = createProvider({ threshold: 0.7 });
     const call = (flags?: Pick<CallApiContextParams, 'bustCache' | 'debug'>) =>
@@ -144,17 +151,61 @@ describe('llm-rubric', () => {
     expect(await call({ debug: true, bustCache: false })).toEqual({
       ...live,
       cached: true,
-      tokenUsage: { cached: 1_020, total: 1_020 },
+      tokenUsage: { ...live.tokenUsage, cached: 1_020, numRequests: 0, incurredTokenUsage: {} },
     });
     expect(send).toHaveBeenCalledTimes(3);
   });
 
-  it('leaves unpriced models unbilled and defaults absent usage to zero', async () => {
-    reply({ model: 'jev-9.0.0', answers: { grade: noul(0.9) } });
-    const result = await grade();
-    expect(result.cost).toBeUndefined();
-    expect(result.tokenUsage).toEqual({ total: 0, prompt: 0, completion: 0, numRequests: 1 });
+  it.each([
+    ['jev-1.14.0', '2026-12-31T23:59:59Z', 0.042],
+    ['jev-1.16.0', '2026-12-31T23:59:59Z', 0.021],
+    ['jev-1.16.0', '2027-01-01T00:00:00Z', 0.042],
+  ] as const)('prices the returned %s on %s', async (model, date, rate) => {
+    reply({ model, answers: { grade: noul(0.9) }, usage }, { headers: { date } });
+    const result = await grade({ apiBaseUrl: 'https://api.us.typesafe.ai/' });
+    expect(result.cost).toBeCloseTo((rate * 1.1) / 1000, 12);
   });
+
+  it('opts into image questions without attaching the assets to rubric calls', async () => {
+    const assets = { photo: { type: 'image', format: 'jpg', data_base64: 'AQID' } } as const;
+    const questions = { mug: { type: 'box', instructions: 'Find the mug' } } as const;
+    expect((await createProvider({ questions }).callApi('photo')).error).toContain('assets');
+    const malformed = { photo: { ...assets.photo, data_base64: 'data:image/png;base64,AQID' } };
+    expect(
+      (await createProvider({ questions, assets: malformed }).callApi('photo')).error,
+    ).toContain('raw base64');
+    const configured = { photo: { ...assets.photo, token: 'private' } };
+    const provider = createProvider({ questions, assets: configured });
+    const mug = { type: 'box', box: { left: 0.1, right: 0.3, top: 0.2, bottom: 0.5 } };
+    reply({ model: 'jev-1.14.0', answers: { mug } });
+    expect((await provider.callApi('photo')).output).toEqual({ mug });
+    expect(lastBody()).toMatchObject({ questions, state: 'photo' });
+    expect(lastBody().assets).toEqual(assets);
+    expect(send.mock.calls[0][1]).toMatchObject({
+      redirect: 'manual',
+      headers: { 'TypeSafe-Danger-Zone-Images': 'true' },
+    });
+
+    answer(noul(0.8));
+    await provider.callApi('rendered', rubric);
+    expect(send.mock.calls[1][1]?.redirect).toBe('manual');
+    expect(lastBody()).not.toHaveProperty('assets');
+    expect(send.mock.calls[1][1]?.headers).not.toHaveProperty('TypeSafe-Danger-Zone-Images');
+  });
+
+  it.each([
+    ['jev-9.0.0', usage, 1000],
+    ['jev-1.16.0', undefined, undefined],
+    ['jev-1.16.0', { input_tokens: -1 }, undefined],
+  ] as const)(
+    'leaves unknown rates or invalid counts unpriced for %s',
+    async (model, counts, prompt) => {
+      reply({ model, answers: { grade: noul(0.9) }, usage: counts });
+      const result = await grade();
+      expect(result.cost).toBeUndefined();
+      expect(result.tokenUsage).toMatchObject({ prompt, numRequests: 1 });
+    },
+  );
 
   it('normalizes Score answers against the ordered levels and names the nearest level', async () => {
     answer(score(1.43));
@@ -458,7 +509,7 @@ describe('llm-rubric media', () => {
 
 describe('Choice classification', () => {
   it('asks about each label and grades with its probability', async () => {
-    reply({ model: version, answers: { classification: choice } });
+    reply({ model: 'jev-1.14.0', answers: { classification: choice }, usage });
     const result = await matchesClassification('billing', 'Charged twice', 0.5, {
       provider: createProvider(classifier),
     });
@@ -473,7 +524,8 @@ describe('Choice classification', () => {
         },
       },
     });
-    expect(result).toEqual({
+    expect(result).toMatchObject({
+      tokensUsed: { total: 1020, numRequests: 1 },
       pass: true,
       score: 0.88,
       reason: 'Classification billing has score 0.88 >= 0.5',
@@ -484,7 +536,9 @@ describe('Choice classification', () => {
     const labels = { billing: 'Payments', technical: 'Bugs', sales: null };
     reply({ answers: { classification: choice } });
     const provider = createProvider({ ...classifier, labels });
-    expect(await provider.callClassificationApi('text')).toEqual({ classification: probabilities });
+    expect(await provider.callClassificationApi('text')).toMatchObject({
+      classification: probabilities,
+    });
     expect(lastBody().questions.classification.criteria).toEqual(labels);
   });
 
@@ -510,7 +564,8 @@ describe('configured questions', () => {
   it('asks all configured questions about the prompt and returns the answers', async () => {
     const answers = { urgent: noul(0.95), team: choice };
     reply({ model: version, answers, usage });
-    const result = await createProvider({ questions }).callApi('Payouts are failing!');
+    const result = await createProvider({ questions, assets: {} }).callApi('Payouts are failing!');
+    expect(send.mock.calls[0][1]?.headers).not.toHaveProperty('TypeSafe-Danger-Zone-Images');
     expect(lastBody()).toEqual({ state: 'Payouts are failing!', model: 'jev-latest', questions });
     expect(result).toEqual({
       output: answers,
@@ -723,12 +778,17 @@ describe('malformed response eviction', () => {
 
   it.each([
     { type: 'choice', choice: 'billing' },
+    { type: 'choice', probabilities: { billing: 1 } },
+    { type: 'choice', probabilities: { billing: 1.1, technical: -0.1, sales: 0 } },
+    { type: 'choice', probabilities: { billing: 1, technical: 0, other: 0 } },
     { type: 'choice', probabilities: { billing: 0.1, technical: '0.9', sales: 0 } },
   ])('replaces invalid probabilities %j', async (invalid) => {
     reply({ answers: { classification: invalid } });
     reply({ answers: { classification: choice } });
     const provider = createProvider(classifier);
     expect((await provider.callClassificationApi('text')).error).toContain('unexpected response');
-    expect(await provider.callClassificationApi('text')).toEqual({ classification: probabilities });
+    expect(await provider.callClassificationApi('text')).toMatchObject({
+      classification: probabilities,
+    });
   });
 });

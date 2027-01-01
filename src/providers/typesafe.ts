@@ -1,6 +1,6 @@
 /**
  * TypeSafe provider for Jev, a "System One" model. Jev does not generate text: it answers
- * typed questions (Noul, Score, Choice) about a `state` with calibrated probabilities.
+ * typed questions (Noul, Score, Choice, Box) about a `state`.
  *
  * - As an `llm-rubric` grader, the rubric is asked about the graded output as a yes/no
  *   Noul question, or as a Score question when `levels` is configured.
@@ -11,6 +11,7 @@
  * API reference: https://docs.typesafe.ai/api
  */
 
+import { z } from 'zod';
 import { fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
@@ -24,7 +25,12 @@ import {
   makeNoulOrScoreQuestion,
   resolveDecisionThreshold,
 } from './decisionGrading';
-import { getRequestTimeoutMs, parseChatPrompt } from './shared';
+import {
+  getRequestTimeoutMs,
+  parseChatPrompt,
+  shouldBustProviderCache,
+  withResponseCacheMetadata,
+} from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -43,14 +49,26 @@ const DEFAULT_RETRY_AFTER_MS = 2000;
 // receive Jev's answers.
 const UNSUPPORTED_GRADER_LABELS = ['agent-rubric', 'trajectory:goal-success'];
 // https://docs.typesafe.ai/models: priced per input token; output tokens are free.
-const INPUT_COST_PER_TOKEN: Record<string, number> = {
-  'jev-1.13.0': 0.042 / 1_000_000,
-};
+function inputCostPerToken(model: string, baseUrl: string, responseDate?: string) {
+  if (!['jev-1.13.0', 'jev-1.14.0', 'jev-1.16.0'].includes(model)) {
+    return undefined;
+  }
+  // A cached response may predate the end of the introductory rate.
+  const date = Date.parse(responseDate ?? '') || Date.now();
+  const discounted = model === 'jev-1.16.0' && date < Date.UTC(2027, 0, 1);
+  const origin = new URL(baseUrl).origin;
+  const regional = origin === 'https://api.us.typesafe.ai';
+  if (!regional && origin !== DEFAULT_API_BASE_URL) {
+    return undefined;
+  }
+  return ((discounted ? 0.021 : 0.042) * (regional ? 1.1 : 1)) / 1_000_000;
+}
 
 /** Jev accepts a string, a JSON object, or an array wherever it takes content. */
 type TypeSafeEntry = string | Record<string, unknown> | unknown[];
 
 type TypeSafeQuestion =
+  | { type: 'box'; instructions: TypeSafeEntry }
   | {
       type: 'noul';
       instructions: TypeSafeEntry;
@@ -63,12 +81,23 @@ type TypeSafeQuestion =
       criteria: Record<string, TypeSafeEntry | null>;
     };
 
+const images = z.record(
+  z.string().min(1),
+  z.object({
+    type: z.literal('image'),
+    format: z.enum(['jpg', 'jpeg', 'png']),
+    data_base64: z.base64().min(1),
+  }),
+);
+
 export interface TypeSafeConfig extends DecisionGradingConfig<TypeSafeEntry, TypeSafeEntry> {
   apiKey?: string;
   /** Defaults to https://api.typesafe.ai */
   apiBaseUrl?: string;
   /** Regular provider: the questions to ask about each prompt, keyed by an id you choose. */
   questions?: Record<string, TypeSafeQuestion>;
+  /** Images referenced in the state or questions. Only sent by the regular provider. */
+  assets?: z.infer<typeof images>;
 }
 
 interface TypeSafeResponseBody {
@@ -126,8 +155,8 @@ function hasMediaGradingContent(prompt: string): boolean {
   );
 }
 
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value);
+function isScore(value: unknown, max = 1): value is number {
+  return typeof value === 'number' && value >= 0 && value <= max;
 }
 
 /**
@@ -235,7 +264,7 @@ export class TypeSafeProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const config: TypeSafeConfig = { ...this.config, ...context?.prompt?.config };
-    const bustCache = context?.bustCache ?? context?.debug;
+    const bustCache = shouldBustProviderCache(context);
     const abortSignal = options?.abortSignal;
     const label = context?.prompt?.label;
 
@@ -263,7 +292,15 @@ export class TypeSafeProvider implements ApiProvider {
         error: `TypeSafe provider ${this.id()} needs \`questions\` in its config to answer prompts. To grade with Jev instead, use it as the provider for \`llm-rubric\` or \`classifier\` assertions.`,
       };
     }
-    const result = await this.ask(toEntry(prompt), questions, bustCache, abortSignal);
+    const parsed = images.safeParse(config.assets ?? {});
+    if (!parsed.success) {
+      return { error: 'TypeSafe assets must be named PNG or JPEG images with raw base64 content.' };
+    }
+    const assets = Object.keys(parsed.data).length ? parsed.data : undefined;
+    if (!assets && Object.values(questions).some((q) => q?.type === 'box')) {
+      return { error: 'TypeSafe Box questions require an image in `assets`.' };
+    }
+    const result = await this.ask(toEntry(prompt), questions, bustCache, abortSignal, assets);
     if ('error' in result) {
       return result;
     }
@@ -286,10 +323,15 @@ export class TypeSafeProvider implements ApiProvider {
     }
 
     const { probabilities } = result.answers.classification;
-    if (!isPlainObject(probabilities) || !Object.values(probabilities).every(isFiniteNumber)) {
+    const names = Object.keys(criteria);
+    if (
+      !isPlainObject(probabilities) ||
+      Object.keys(probabilities).length !== names.length ||
+      !names.every((label) => isScore(probabilities[label]))
+    ) {
       return result.malformed();
     }
-    return { classification: probabilities as Record<string, number> };
+    return { ...result.response, classification: probabilities as Record<string, number> };
   }
 
   private async grade(
@@ -322,7 +364,7 @@ export class TypeSafeProvider implements ApiProvider {
     const answer = result.answers.grade;
     const raw = levels ? answer.score : answer.noul;
     const top = levels ? levels.length - 1 : 1;
-    if (!isFiniteNumber(raw) || raw < 0 || raw > top) {
+    if (!isScore(raw, top)) {
       return result.malformed();
     }
 
@@ -347,6 +389,7 @@ export class TypeSafeProvider implements ApiProvider {
     questions: Record<string, TypeSafeQuestion>,
     bustCache?: boolean,
     abortSignal?: AbortSignal,
+    assets?: TypeSafeConfig['assets'],
   ): Promise<TypeSafeResult> {
     const apiKey = this.getApiKey();
     if (!apiKey) {
@@ -361,18 +404,21 @@ export class TypeSafeProvider implements ApiProvider {
       questions: Object.keys(questions),
     });
 
+    const baseUrl = (this.config.apiBaseUrl || DEFAULT_API_BASE_URL).replace(/\/+$/, '');
     let fetched;
     try {
       // Read text so an error page or empty body still reports its HTTP status.
       fetched = await fetchWithCache<string>(
-        `${this.config.apiBaseUrl || DEFAULT_API_BASE_URL}/v1/systemone`,
+        `${baseUrl}/v1/systemone`,
         {
           method: 'POST',
+          redirect: 'manual',
           headers: {
             'Content-Type': 'application/json',
+            ...(assets && { 'TypeSafe-Danger-Zone-Images': 'true' }),
             Authorization: `Bearer ${apiKey}`,
           },
-          body: JSON.stringify({ state, model: this.modelName, questions }),
+          body: JSON.stringify({ state, model: this.modelName, questions, assets }),
           ...(abortSignal ? { signal: abortSignal } : {}),
         },
         getRequestTimeoutMs(),
@@ -433,22 +479,30 @@ export class TypeSafeProvider implements ApiProvider {
       return malformed();
     }
 
-    const { input_tokens: prompt = 0, output_tokens: completion = 0 } = body.usage ?? {};
-    const total = prompt + completion;
-    const inputCost = INPUT_COST_PER_TOKEN[body.model ?? this.modelName];
+    const prompt = tokenCount(body.usage?.input_tokens);
+    const completion = tokenCount(body.usage?.output_tokens);
+    const total =
+      prompt !== undefined && completion !== undefined
+        ? tokenCount(prompt + completion)
+        : undefined;
+    const inputCost = inputCostPerToken(body.model ?? this.modelName, baseUrl, headers.date);
     return {
       answers,
       malformed,
-      response: {
+      response: withResponseCacheMetadata(
+        {
+          latencyMs,
+          tokenUsage: { total, prompt, completion, numRequests: 1 },
+          cost: prompt === undefined || inputCost === undefined ? undefined : prompt * inputCost,
+          // The versioned model that answered; `jev-latest` is an alias that moves.
+          metadata: { typesafe: { model: body.model, ...(requestId && { requestId }) } },
+        },
         cached,
-        latencyMs,
-        tokenUsage: cached
-          ? { cached: total, total }
-          : { total, prompt, completion, numRequests: 1 },
-        cost: inputCost === undefined ? undefined : prompt * inputCost,
-        // The versioned model that answered; `jev-latest` is an alias that moves.
-        metadata: { typesafe: { model: body.model, ...(requestId && { requestId }) } },
-      },
+      ),
     };
   }
+}
+
+function tokenCount(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
