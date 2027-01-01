@@ -167,8 +167,9 @@ export class ElevenLabsAlignmentProvider
         .join(' ');
 
       if (vtt) {
-        // WebVTT reserves the literal arrow for timing lines.
-        lines.push(timing.replace(/,/g, '.'), text.replace(/-->/g, '--&gt;'), '');
+        // Keep spoken text literal, including WebVTT markup and character references.
+        const cueText = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        lines.push(timing.replace(/,/g, '.'), cueText, '');
       } else {
         lines.push(String(subtitleNumber++), timing, text, '');
       }
