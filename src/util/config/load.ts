@@ -10,7 +10,6 @@ import Clone from 'rfdc';
 import { z } from 'zod';
 import { validateAssertions } from '../../assertions/validateAssertions';
 import cliState from '../../cliState';
-import { processConfigField } from '../../contracts/literalVars';
 import { getEnvBool, isCI, isTemplateProcessEnvDisabled } from '../../envars';
 import { clearCjsModuleCache, ensureTypescriptLoader, importModule } from '../../esm';
 import logger from '../../logger';
@@ -35,7 +34,7 @@ import {
   UnifiedConfigSchema,
 } from '../../types/index';
 import { isApiProvider } from '../../types/providers';
-import { localFilePath, maybeLoadFromExternalFile, pathExists } from '../../util/file';
+import { maybeLoadFromExternalFile, pathExists } from '../../util/file';
 import { isJavascriptFile } from '../../util/fileExtensions';
 import { readFilters, renderEnvOnlyInObject } from '../../util/index';
 import invariant from '../../util/invariant';
@@ -47,6 +46,7 @@ import {
   getProviderIdAndLabel,
 } from '../eval/filterProviders';
 import { filterTests } from '../eval/filterTests';
+import { resolveLocalFilePath } from '../functions/loadFunction';
 import { promptfooCommand } from '../promptfooCommand';
 import { normalizeProviderRef } from '../providerRef';
 import { preserveTracingCredentialReferences } from '../sanitizer';
@@ -62,6 +62,7 @@ import {
   validateTestPromptReferences,
 } from '../validateTestPromptReferences';
 import { validateTestProviderReferences } from '../validateTestProviderReferences';
+import { mapVarFileReferences, pinVarFileReference } from '../varFileReferences';
 import { loadYaml } from '../yamlLoad';
 import { DEFAULT_CONFIG_EXTENSIONS } from './extensions';
 
@@ -468,18 +469,42 @@ export async function combineConfigs(configPaths: string[]): Promise<UnifiedConf
   return { ...config, tests: await readTestSources(testSources, config.env) };
 }
 
-type TestSource = { tests: TestSuiteConfig['tests']; basePath: string };
+type TestSource = {
+  tests: TestSuiteConfig['tests'];
+  basePath: string;
+  testsBasePath?: string;
+};
+
+/** Resolves a local path or `file://` reference from a directory; remote and templated references pass through. */
+function resolveReferenceFromDirectory(directory: string, reference: string): string {
+  if (reference.includes('{{') || isRemoteTestsReference(reference)) {
+    return reference;
+  }
+  const prefix = reference.startsWith('file://') ? 'file://' : '';
+  return prefix + resolveLocalFilePath(reference, directory);
+}
 
 async function readTestSources(
   sources: TestSource[],
   env: TestSuite['env'],
   loadProviders = true,
+  // Directory the evaluation resolves `file://` vars from; see readTestConfigs.
+  suiteBasePath?: string,
 ): Promise<TestCase[]> {
-  const read = loadProviders ? readTests : readTestConfigs;
   const tests: TestCase[] = [];
   for (const source of sources) {
     try {
-      tests.push(...(await read(source.tests, source.basePath, env)));
+      tests.push(
+        ...(loadProviders
+          ? await readTests(source.tests, source.basePath, env)
+          : await readTestConfigs(
+              source.tests,
+              source.basePath,
+              env,
+              suiteBasePath ?? source.basePath,
+              source.testsBasePath ?? source.basePath,
+            )),
+      );
     } catch (error) {
       throw new ConfigResolutionError(
         `Failed to load tests from ${source.basePath || process.cwd()}: ${error instanceof Error ? error.message : String(error)}`,
@@ -493,7 +518,12 @@ async function readTestSources(
 async function prepareCombinedConfig(
   configPaths: string[],
   promptReferenceSources?: PromptReferenceSource[],
-): Promise<{ config: UnifiedConfig; testSources: TestSource[]; promptBasePaths: string[] }> {
+): Promise<{
+  config: UnifiedConfig;
+  testSources: TestSource[];
+  promptBasePaths: string[];
+  defaultTestBasePath?: string;
+}> {
   const configSources: { config: UnifiedConfig; basePath: string }[] = [];
   for (const configPath of configPaths) {
     const resolvedPath = path.resolve(process.cwd(), configPath);
@@ -586,16 +616,14 @@ async function prepareCombinedConfig(
   const promptLabels = configsAreStringOrArray ? undefined : new Map<string, string>();
   const promptBasePaths = new Map<string | Prompt, string>();
 
-  const resolveConfigPath = (basePath: string, reference: string): string => {
-    if (reference.includes('{{')) {
-      reference = cliState.withEnv(combinedEnv, () => renderEnvOnlyInObject(reference));
-    }
-    if (reference.includes('{{') || isRemoteTestsReference(reference)) {
-      return reference;
-    }
-    const prefix = reference.startsWith('file://') ? 'file://' : '';
-    return prefix + path.resolve(basePath, localFilePath(reference));
-  };
+  // The env can come from any of the configs, so templates are rendered with the combined one.
+  const renderReference = (reference: string): string =>
+    reference.includes('{{')
+      ? cliState.withEnv(combinedEnv, () => renderEnvOnlyInObject(reference))
+      : reference;
+
+  const resolveConfigPath = (basePath: string, reference: string): string =>
+    resolveReferenceFromDirectory(basePath, renderReference(reference));
 
   const resolveNestedFileReferences = (basePath: string, value: unknown): unknown => {
     if (typeof value === 'string') {
@@ -635,6 +663,7 @@ async function prepareCombinedConfig(
     throw new Error(`Invalid prompt object: ${JSON.stringify(prompt)}`);
   };
 
+  const suiteBasePath = configSources[0] ? path.resolve(configSources[0].basePath) : undefined;
   const makeTestAbsolute = (basePath: string, test: unknown): unknown => {
     if (typeof test === 'string') {
       return resolveConfigPath(basePath, test);
@@ -650,18 +679,28 @@ async function prepareCombinedConfig(
       };
     }
     const source = test as TestCase;
+    // `file://` vars resolve from the suite directory at run time. Rows authored there keep
+    // their references relative; only rows from another config's directory are pinned. Env
+    // templates in a reference are rendered either way.
+    const prepareReference =
+      path.resolve(basePath) === suiteBasePath
+        ? renderReference
+        : (reference: string) => {
+            const rendered = renderReference(reference);
+            return rendered.startsWith('file://') && !rendered.includes('{{')
+              ? pinVarFileReference(rendered, basePath)
+              : resolveReferenceFromDirectory(basePath, rendered);
+          };
     // Keep grader IDs unchanged so references can reuse configured providers.
     return {
       ...source,
       ...(source.vars && {
         vars:
           typeof source.vars === 'string'
-            ? resolveConfigPath(basePath, source.vars)
+            ? prepareReference(source.vars)
             : Array.isArray(source.vars)
-              ? source.vars.map((value) => resolveConfigPath(basePath, value))
-              : processConfigField(source, 'vars', source.vars, (value) =>
-                  resolveNestedFileReferences(basePath, value),
-                ),
+              ? source.vars.map((value) => prepareReference(value))
+              : mapVarFileReferences(source, prepareReference),
       }),
       ...(typeof source.provider === 'string' &&
         source.provider.startsWith('file://') && {
@@ -729,21 +768,38 @@ async function prepareCombinedConfig(
             )
           : source;
       for (const scenario of [loaded].flat()) {
-        scenarios.push(
-          typeof scenario === 'object' && scenario?.tests
-            ? {
-                ...scenario,
-                ...(Array.isArray(scenario.config) && {
-                  config: scenario.config.map((test: unknown) => makeTestAbsolute(basePath, test)),
-                }),
-                tests: [scenario.tests].flat().map((test) => makeTestAbsolute(basePath, test)),
-              }
-            : scenario,
-        );
+        if (typeof scenario !== 'object' || !scenario?.tests) {
+          scenarios.push(scenario);
+          continue;
+        }
+        const scenarioTests = [scenario.tests]
+          .flat()
+          .map((test) => makeTestAbsolute(basePath, test));
+        scenarios.push({
+          ...scenario,
+          ...(Array.isArray(scenario.config) && {
+            config: scenario.config.map((test: unknown) => makeTestAbsolute(basePath, test)),
+          }),
+          // Scenario tests are read later, from the suite directory, which leaves the file
+          // vars in the rows of a test file relative to that directory. For a config in
+          // another directory they are read here instead, where their own directory is
+          // known, so that those rows are pinned like the ones written inline.
+          tests:
+            path.resolve(basePath) === suiteBasePath
+              ? scenarioTests
+              : await readTestSources(
+                  [{ tests: scenarioTests as TestSuiteConfig['tests'], basePath }],
+                  combinedEnv,
+                  false,
+                  suiteBasePath,
+                ),
+        });
       }
     }
   }
 
+  // External defaults use the declaring config root, even when the file is nested.
+  let defaultTestBasePath: string | undefined;
   // Combine all configs into a single UnifiedConfig
   const combinedConfig: UnifiedConfig = {
     tags: configs.reduce((prev, curr) => ({ ...prev, ...curr.tags }), {}),
@@ -757,7 +813,8 @@ async function prepareCombinedConfig(
       const { config: curr, basePath } = source;
       // The last file default wins; inline defaults only merge when no file was selected.
       if (typeof curr.defaultTest === 'string') {
-        return makeTestAbsolute(basePath, curr.defaultTest) as string;
+        defaultTestBasePath = basePath;
+        return resolveConfigPath(basePath, curr.defaultTest);
       }
       // If prev is already a string (file reference), keep it
       if (typeof prev === 'string') {
@@ -767,8 +824,13 @@ async function prepareCombinedConfig(
       if (!prev && !curr.defaultTest) {
         return undefined;
       }
-      // Otherwise merge objects
-      const currDefaultTest = typeof curr.defaultTest === 'object' ? curr.defaultTest : {};
+      // Otherwise merge objects. Each inline default is prepared in its own directory first,
+      // like any other row, so that file vars from another config's directory do not resolve
+      // from the suite's.
+      const currDefaultTest =
+        typeof curr.defaultTest === 'object'
+          ? (makeTestAbsolute(basePath, curr.defaultTest) as Partial<TestCase>)
+          : {};
       const prevObj = typeof prev === 'object' ? prev : {};
       return {
         ...prevObj,
@@ -815,6 +877,7 @@ async function prepareCombinedConfig(
 
   return {
     config: combinedConfig,
+    defaultTestBasePath,
     promptBasePaths: (Array.isArray(prompts) ? prompts : Object.keys(prompts)).map(
       (prompt) => promptBasePaths.get(prompt as string | Prompt) ?? configSources[0].basePath,
     ),
@@ -856,13 +919,15 @@ export async function resolveConfigs(
   let fileConfig: Partial<UnifiedConfig> = {};
   let testSources: TestSource[] | undefined;
   let promptBasePaths: string[] | undefined;
+  let defaultTestBasePath: string | undefined;
   let defaultConfig = _defaultConfig;
   const configPaths = cmdObj.config;
   const promptReferenceSources: PromptReferenceSource[] = [];
   if (configPaths) {
     const prepared = await prepareCombinedConfig(configPaths, promptReferenceSources);
-    fileConfig = prepared.config;
     promptBasePaths = prepared.promptBasePaths;
+    defaultTestBasePath = prepared.defaultTestBasePath;
+    fileConfig = prepared.config;
     testSources = cmdObj.tests || cmdObj.vars || cmdObj.assertions ? [] : prepared.testSources;
     // The user has provided a config file, so we do not want to use the default config.
     defaultConfig = {};
@@ -878,6 +943,7 @@ export async function resolveConfigs(
           type,
           testSources,
           promptBasePaths,
+          defaultTestBasePath,
         ),
       ),
     ),
@@ -915,6 +981,7 @@ async function resolveLoadedConfig(
   type?: 'DatasetGeneration' | 'AssertionGeneration',
   testSources?: TestSource[],
   promptBasePaths?: string[],
+  defaultTestBasePath?: string,
 ) {
   const configPaths = cmdObj.config;
   // Standalone assertion mode
@@ -1055,7 +1122,13 @@ async function resolveLoadedConfig(
   const runtimeEnv = stringifyEnvValues(config.env);
 
   config.defaultTest = processedDefaultTest
-    ? await readTestConfig(processedDefaultTest, basePath, true, runtimeEnv)
+    ? await readTestConfig(
+        processedDefaultTest,
+        defaultTestBasePath ?? basePath,
+        true,
+        runtimeEnv,
+        basePath,
+      )
     : undefined;
   const parsedDefaultTest = config.defaultTest
     ? await readTest(clone(config.defaultTest), basePath, true, runtimeEnv)
@@ -1129,9 +1202,18 @@ async function resolveLoadedConfig(
   const testConfigs = await readTestSources(
     testSources?.length
       ? testSources
-      : [{ tests: config.tests || [], basePath: cmdObj.tests ? '' : basePath }],
+      : [
+          {
+            // --tests is located from the working directory, while references inside its
+            // rows resolve from the config directory like every other test.
+            tests: config.tests || [],
+            basePath,
+            testsBasePath: cmdObj.tests ? process.cwd() : basePath,
+          },
+        ],
     runtimeEnv,
     false,
+    basePath,
   );
   config.tests = testConfigs.map((test) =>
     clone(isApiProvider(test.provider) ? { ...test, provider: undefined } : test),
@@ -1167,6 +1249,7 @@ async function resolveLoadedConfig(
           [{ tests: scenario.tests, basePath }],
           runtimeEnv,
           false,
+          basePath,
         );
       }
       invariant(typeof scenario === 'object', 'scenario must be an object');

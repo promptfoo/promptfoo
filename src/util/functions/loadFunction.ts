@@ -106,6 +106,14 @@ export function localFilePath(reference: string): string {
     : reference;
 }
 
+/** Resolve a local reference for path comparison without reading the file or expanding globs. */
+export function resolveLocalFilePath(
+  reference: string,
+  basePath = cliState.basePath || '',
+): string {
+  return path.resolve(basePath, localFilePath(reference));
+}
+
 /**
  * Extracts the file path and optional function name from a `file://` URL.
  *
