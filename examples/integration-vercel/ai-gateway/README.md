@@ -34,9 +34,9 @@ npx promptfoo eval -c examples/integration-vercel/ai-gateway/promptfooconfig.yam
 
 The configuration compares responses from three different providers, all accessed through Vercel AI Gateway:
 
-- **OpenAI** (gpt-4o-mini)
+- **OpenAI** (gpt-6-luna)
 - **Anthropic** (claude-haiku-4.5)
-- **Google** (gemini-2.5-flash)
+- **Google** (gemini-3.5-flash-lite)
 
 Each provider answers questions about technical topics. Assertions verify that responses contain relevant keywords and finish naturally rather than hitting the token limit. Increase `maxTokens` if a model needs more tokens to finish.
 
