@@ -182,11 +182,22 @@ export function getHumanRating(output: EvaluateTableOutput | null | undefined) {
 
 type NamedMetricTotalsSource = Pick<PromptMetrics, 'namedScoresCount' | 'namedScoreWeights'>;
 
+// Grader names can be inherited keys such as constructor after a JSON round trip.
+export function getNamedMetricValue(values: Record<string, number> | undefined, metric: string) {
+  return values && Object.prototype.hasOwnProperty.call(values, metric)
+    ? values[metric]
+    : undefined;
+}
+
 export function getNamedMetricTotal(
   metrics: NamedMetricTotalsSource | null | undefined,
   metric: string,
 ): number {
-  return metrics?.namedScoreWeights?.[metric] ?? metrics?.namedScoresCount?.[metric] ?? 0;
+  return (
+    getNamedMetricValue(metrics?.namedScoreWeights, metric) ??
+    getNamedMetricValue(metrics?.namedScoresCount, metric) ??
+    0
+  );
 }
 
 export function getNamedMetricTotals(
