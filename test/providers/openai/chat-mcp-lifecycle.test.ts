@@ -232,19 +232,24 @@ it('records successful, malformed and rejected MCP calls in order', async ({ onT
   const input = { path: 'report' };
   const calls = [
     { id: 'ok', function: { name, arguments: JSON.stringify(input) } },
+    { id: 'inline', function: { name: 'read', arguments: '{}' } },
     { call_id: 'broken', function: { name, arguments: '{oops' } },
     { id: 'offline', function: { name, arguments: '{}' } },
   ];
   http.mockResolvedValueOnce(Response.json({ choices: [{ message: { tool_calls: calls } }] }));
   const target = provider('files');
   onTestFinished(() => target.cleanup());
-  const result = await target.callApi('Read');
+  const result = await target.callApi('Read', {
+    prompt: { raw: 'Read', label: 'read', config: { functionToolCallbacks: { read: () => 'Ok' } } },
+    vars: {},
+  });
   const syntax = expect.stringContaining('SyntaxError');
   const failure = 'MCP error -32603: Offline';
   expect(lookup.mock.calls).toEqual([[input], [{}]]);
   expect(result.output).toContain('MCP Tool Error (lookup): ' + failure);
   expect(result.metadata?.toolCalls).toEqual([
     { id: 'ok', name, input, output: JSON.stringify(content), is_error: false },
+    { id: 'inline', name: 'read', input: {}, output: 'Ok', is_error: false },
     { id: 'broken', name, input: '{oops', output: syntax, is_error: true },
     { id: 'offline', name, input: {}, output: failure, is_error: true },
   ]);
