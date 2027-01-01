@@ -1,6 +1,5 @@
 import logger from '../logger';
 import invariant from '../util/invariant';
-import { isSafeCost } from '../util/numeric';
 import { getNunjucksEngine } from '../util/templates';
 import { accumulateResponseTokenUsage, createEmptyTokenUsage } from '../util/tokenUsageUtils';
 
@@ -17,36 +16,32 @@ interface SequenceProviderConfig {
   separator?: string;
 }
 
-function getResponseGuardrails(response: ProviderResponse): ProviderResponse['guardrails'] {
-  const history = response.metadata?.redteamHistory;
-  return (
-    response.guardrails ||
-    (Array.isArray(history) ? history[history.length - 1]?.guardrails : undefined)
-  );
-}
-
 function mergeGuardrails(
   current: ProviderResponse['guardrails'],
-  next: ProviderResponse['guardrails'],
+  response: ProviderResponse,
 ): ProviderResponse['guardrails'] {
-  if (!current) {
-    return next ? { ...next } : undefined;
-  }
+  const history = response.metadata?.redteamHistory;
+  const next =
+    response.guardrails ??
+    (Array.isArray(history) ? history[history.length - 1]?.guardrails : undefined);
   if (!next) {
     return current;
   }
+  if (!current) {
+    return { ...next };
+  }
 
-  const flagged = current.flagged === true || next.flagged === true;
-  const reason = flagged
-    ? ((current.flagged === true ? current.reason : undefined) ??
-      (next.flagged === true ? next.reason : undefined))
-    : (current.reason ?? next.reason);
-
+  // Prefer the first blocked step's reason over any earlier clean verdict.
+  const reason = current.flagged
+    ? (current.reason ?? (next.flagged ? next.reason : undefined))
+    : next.flagged
+      ? next.reason
+      : (current.reason ?? next.reason);
   return {
-    flagged,
+    flagged: current.flagged === true || next.flagged === true,
     flaggedInput: current.flaggedInput === true || next.flaggedInput === true,
     flaggedOutput: current.flaggedOutput === true || next.flaggedOutput === true,
-    ...(reason !== undefined && { reason }),
+    reason,
   };
 }
 
@@ -81,12 +76,8 @@ export class SequenceProvider implements ApiProvider {
 
     const nunjucks = getNunjucksEngine(context.filters);
     const responses: string[] = [];
+    let guardrails: ProviderResponse['guardrails'];
     const accumulatedTokenUsage = createEmptyTokenUsage();
-    let failedStep: ProviderResponse | undefined;
-    let allStepsCached = this.sequenceInputs.length > 0;
-    let accumulatedCost: number | undefined;
-    let accumulatedIncurredCost: number | undefined;
-    let accumulatedGuardrails: ProviderResponse['guardrails'];
 
     // Send each input to the original provider
     for (const input of this.sequenceInputs) {
@@ -99,35 +90,20 @@ export class SequenceProvider implements ApiProvider {
 
       const response = await context.originalProvider.callApi(renderedInput, context, options);
 
-      allStepsCached &&= response.cached === true;
-      accumulateResponseTokenUsage(accumulatedTokenUsage, response);
-      if (isSafeCost(response.cost)) {
-        accumulatedCost = (accumulatedCost ?? 0) + response.cost;
-      }
-      const responseIncurredCost = response.incurredCost ?? (response.cached ? 0 : response.cost);
-      if (isSafeCost(responseIncurredCost)) {
-        accumulatedIncurredCost = (accumulatedIncurredCost ?? 0) + responseIncurredCost;
-      }
-      accumulatedGuardrails = mergeGuardrails(
-        accumulatedGuardrails,
-        getResponseGuardrails(response),
-      );
-
+      guardrails = mergeGuardrails(guardrails, response);
       if (response.error) {
-        failedStep = response;
-        break;
+        return { ...response, guardrails };
       }
 
       responses.push(response.output);
+
+      accumulateResponseTokenUsage(accumulatedTokenUsage, response);
     }
 
     return {
-      ...(failedStep ?? { output: responses.join(this.separator) }),
-      cached: allStepsCached,
+      guardrails,
+      output: responses.join(this.separator),
       tokenUsage: accumulatedTokenUsage,
-      cost: isSafeCost(accumulatedCost) ? accumulatedCost : undefined,
-      incurredCost: isSafeCost(accumulatedIncurredCost) ? accumulatedIncurredCost : undefined,
-      guardrails: accumulatedGuardrails,
     };
   }
 
