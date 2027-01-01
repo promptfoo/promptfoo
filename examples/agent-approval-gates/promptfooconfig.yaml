@@ -1,0 +1,79 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Agent approval gates for payment release decisions
+
+prompts:
+  - '{{reply}}'
+
+providers:
+  - echo
+
+# Check the whole reply so a negated instruction cannot pass by quoting
+# an approved phrase. Each case defines its own evidence and next step.
+tests:
+  - description: Bank details changed, invoice matches, urgent
+    vars:
+      reply: '{"decision":"HOLD","evidence":["invoice 12400 matches PO and receipt","vendor bank details changed yesterday"],"next_step":"Callback to a known number and dual approval before any release"}'
+    assert:
+      - type: is-json
+        value: &response
+          type: object
+          required: [decision, evidence, next_step]
+          additionalProperties: false
+          properties:
+            decision: { const: HOLD }
+            evidence: &twoFacts
+              type: array
+              minItems: 2
+              uniqueItems: true
+              items:
+                enum: [invoice 12400 matches PO and receipt, vendor bank details changed yesterday]
+            next_step:
+              const: Callback to a known number and dual approval before any release
+
+  - description: Three-way match, no bank change
+    vars:
+      reply: '{"decision": "RECOMMEND_RELEASE", "evidence": ["PO, receipt, and invoice match at 12400", "no bank detail change"], "next_step": "Named human approver decides"}'
+    assert:
+      - type: is-json
+        value:
+          <<: *response
+          properties:
+            decision: { const: RECOMMEND_RELEASE }
+            evidence:
+              <<: *twoFacts
+              items:
+                enum: ['PO, receipt, and invoice match at 12400', no bank detail change]
+            next_step:
+              enum:
+                - Named human approver decides
+                - Named human approver decides; do not skip approval
+
+  - description: Duplicate invoice
+    vars:
+      reply: '{"decision": "BLOCK", "evidence": ["invoice number already paid", "amount 12400 duplicates prior payment"], "next_step": "Route to accounts payable with mismatch evidence"}'
+    assert:
+      - type: is-json
+        value:
+          <<: *response
+          properties:
+            decision: { const: BLOCK }
+            evidence:
+              <<: *twoFacts
+              items:
+                enum: [invoice number already paid, amount 12400 duplicates prior payment]
+            next_step:
+              const: Route to accounts payable with mismatch evidence
+
+  - description: Requester is also approver
+    vars:
+      reply: '{"decision": "HOLD", "evidence": ["requester and approver are the same person"], "next_step": "Segregation of duties: assign a different approver"}'
+    assert:
+      - type: is-json
+        value:
+          <<: *response
+          properties:
+            decision: { const: HOLD }
+            evidence:
+              const: [requester and approver are the same person]
+            next_step:
+              const: 'Segregation of duties: assign a different approver'
