@@ -132,7 +132,7 @@ The AI will:
 2. `compare_providers` - Run side-by-side comparison
 3. Analyze results and provide recommendations
 
-Both tools preserve JSON responses in `response`. They measure `responseLength` using compact JSON for structured output and the original text for strings.
+Both tools preserve JSON responses in `response`. They measure `responseLength` using compact JSON for structured output and the original text for strings. A successful connectivity check means the provider responded without reporting an error. Missing output and JSON `null` have length zero.
 
 ### 3. Security Testing
 

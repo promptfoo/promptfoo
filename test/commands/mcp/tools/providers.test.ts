@@ -38,10 +38,30 @@ describe('testing and comparing providers over MCP', () => {
   });
 
   it('reports an error returned by the provider during a connection test', async () => {
-    vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({ error: 'model offline' });
+    vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({
+      error: 'model offline',
+      output: 'partial',
+    });
     expect(await session.error('test_provider', { provider: 'echo', testPrompt })).toContain(
       'Provider test failed: model offline',
     );
+  });
+
+  it('measures a successful response without output as zero characters', async () => {
+    vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValueOnce({}).mockResolvedValueOnce({});
+    const result = await session.call('test_provider', { provider: 'echo', testPrompt });
+    expect(result).toMatchObject({
+      success: true,
+      metadata: { responseLength: 0, responseQuality: 'no_response' },
+    });
+    expect(result).not.toHaveProperty('response');
+
+    const comparison = await session.call(tool, { providers: ['echo', 'echo'], testPrompt });
+    expect(comparison.summary.successfulResponses).toBe(2);
+    expect(comparison.analysis.rankings.responseDetail).toMatchObject([
+      { responseLength: testPrompt.length },
+      { responseLength: 0 },
+    ]);
   });
 
   it.each([
