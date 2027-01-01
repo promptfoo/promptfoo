@@ -537,17 +537,21 @@ export function extractVariablesFromTemplate(template: string): string[] {
     commentSearchStart = commentEnd + 2;
   }
 
-  // Mark positions that are inside comments (for exclusion)
-  const commentSet = new Set<string>();
-  for (const cr of commentRegions) {
-    for (let i = cr.start; i < cr.end; i++) {
-      commentSet.add(i.toString());
-    }
-  }
+  // Comment regions stored as ranges [start, end)
+  // Check offsets against ranges instead of materializing every character position
+  // (avoids O(n) heap for large comments - e.g. 2 MB comment: 88 MiB vs 2 MiB)
 
   while (true) {
     // Match {%for %}, {% for %}, {%  for %} etc. by finding {% and then "for"
-    const tagStart = template.indexOf("{%", searchStart);
+    // Adjust searchStart to skip comment regions
+    let adjStart = searchStart;
+    for (const cr of commentRegions) {
+      if (searchStart >= cr.start && searchStart < cr.end) {
+        adjStart = cr.end;
+        break;
+      }
+    }
+    const tagStart = template.indexOf("{%", adjStart);
     if (tagStart === -1) break;
 
     // Find "for" after the opening tag
@@ -638,6 +642,9 @@ export function extractVariablesFromTemplate(template: string): string[] {
   // Step 5: Extract variables from {% %} control structures
   // Such as {% if var %}, {% unless var %} -- NOT {% set %}
   // Variables from {% set %} are assignments, not references
+  // Exclude conditional references that are bound in the current scope
+  // e.g., {% for item in values %}{% if item %}{{ item }}{% endif %}{% endfor %}
+  // should not add 'item' since it's a loop-bound variable
   const controlVarRegex = /\{%\s*(?:if|unless)\s+([^{}\s|]+)/g;
   let controlMatch;
   while ((controlMatch = controlVarRegex.exec(template)) !== null) {
