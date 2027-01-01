@@ -1046,7 +1046,7 @@ async function doEvalWithEnv(
       if (retryErrors && retryErrorResultIds && !paused) {
         try {
           await deleteErrorResults(retryErrorResultIds, ret);
-          await recalculatePromptMetrics(ret);
+          await recalculatePromptMetrics(ret, testSuite.derivedMetrics ?? []);
         } catch (cleanupError) {
           logger.warn('Could not finish retry cleanup', { error: cleanupError });
         }

@@ -80,7 +80,11 @@ import {
 } from '../util/gradingProvider';
 import invariant from '../util/invariant';
 import { safeJsonStringify, summarizeEvaluateResultForLogging } from '../util/json';
-import { accumulateNamedMetric, backfillNamedScoreWeights } from '../util/namedMetrics';
+import {
+  accumulateNamedMetric,
+  backfillNamedScoreWeights,
+  type NamedMetricAccumulator,
+} from '../util/namedMetrics';
 import { filterFiniteScores } from '../util/numeric';
 import { getProviderPromptOverride, isPromptAllowed } from '../util/promptMatching';
 import {
@@ -373,20 +377,27 @@ export function generateVarCombinations(
   return combinations;
 }
 
-function prepareDerivedMetrics(metrics: TestSuite['derivedMetrics']) {
-  return metrics?.map(({ name, value }) => ({
-    name,
-    value: typeof value === 'function' ? value : compileDerivedMetricFormula(name, value),
-  }));
+export function prepareDerivedMetrics(metrics: TestSuite['derivedMetrics']) {
+  return metrics?.map(({ name, value }) => {
+    // JSON serialization drops function-valued properties.
+    if (cliState.retryMode && value === undefined) {
+      throw new Error(
+        `Missing value for derived metric "${name}". Retry with the original configuration: promptfoo retry <evalId> -c <original-config>`,
+      );
+    }
+    return typeof value === 'function'
+      ? { name, fn: value }
+      : { name, formula: compileDerivedMetricFormula(name, value) };
+  });
 }
 
 type PreparedDerivedMetrics = ReturnType<typeof prepareDerivedMetrics>;
 
-function updateDerivedMetrics(
+export function updateDerivedMetrics(
   metrics: PromptMetrics,
   derivedMetrics: NonNullable<PreparedDerivedMetrics>,
-  evalStep: RunEvalOptions,
   promptEvalCount: number,
+  source: { evalStep: RunEvalOptions } | { previous: Record<string, number> },
 ) {
   if (Object.prototype.hasOwnProperty.call(metrics.namedScores, '__count')) {
     logger.warn("Metric name '__count' is reserved for derived metrics and will be overridden.");
@@ -396,15 +407,32 @@ function updateDerivedMetrics(
     ...metrics.namedScores,
     __count: promptEvalCount,
   };
-  for (const metric of derivedMetrics) {
-    metrics.namedScores[metric.name] ??= 0;
+  for (const { name, fn, formula } of derivedMetrics) {
     try {
-      metrics.namedScores[metric.name] = metric.value(evalContext, evalStep);
-      evalContext[metric.name] = metrics.namedScores[metric.name];
+      let value: number;
+      if (formula) {
+        value = formula(evalContext);
+      } else if ('evalStep' in source) {
+        value = fn(evalContext, source.evalStep);
+      } else {
+        // User functions need a real evaluation step. Reuse their result for later formulas.
+        if (Object.hasOwn(source.previous, name)) {
+          metrics.namedScores[name] ??= source.previous[name];
+          evalContext[name] = metrics.namedScores[name];
+        }
+        continue;
+      }
+      if ((cliState.retryMode || 'previous' in source) && !Number.isFinite(value)) {
+        throw new Error('Cannot persist a non-finite score');
+      }
+      metrics.namedScores[name] = value;
+      evalContext[name] = value;
     } catch (error) {
-      logger.debug(
-        `Could not evaluate derived metric '${metric.name}': ${(error as Error).message}`,
-      );
+      metrics.namedScores[name] ??= 'previous' in source ? (source.previous[name] ?? 0) : 0;
+      if ('previous' in source) {
+        evalContext[name] = metrics.namedScores[name];
+      }
+      logger.debug(`Could not evaluate derived metric '${name}': ${(error as Error).message}`);
     }
   }
 }
@@ -2084,7 +2112,12 @@ function trackComparisonRowsForEvalStep(
 function createPromptEvalCounts(prompts: CompletedPrompt[]) {
   return prompts.map((prompt) => {
     const metrics = prompt.metrics;
-    return metrics ? metrics.testPassCount + metrics.testFailCount + metrics.testErrorCount : 0;
+    // Retried rows replace the saved errors and will reserve their own counts.
+    return metrics
+      ? metrics.testPassCount +
+          metrics.testFailCount +
+          (cliState.retryMode ? 0 : metrics.testErrorCount)
+      : 0;
   });
 }
 
@@ -2254,6 +2287,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   rateLimitRegistry: RateLimitRegistry | undefined;
   private readonly comparisonProviders = new Map<string, ComparisonProviders>();
   private readonly currentResultKeys = new Set<string>();
+  private readonly retryContributions = new Map<string, NamedMetricAccumulator>();
   private readonly retryErrorResultIds = new Set(
     cliState.retryMode ? cliState._retryErrorResultIds : [],
   );
@@ -2262,6 +2296,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     store: EvaluationStore<TEvaluation, TResult>,
     options: InternalEvaluateOptions,
     runtime: EvaluatorRuntime<TEvaluation, TResult>,
+    private readonly configuredSuite: TestSuite,
   ) {
     this.testSuite = testSuite;
     this.store = store;
@@ -2454,6 +2489,25 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
   }
 
+  private async collectRetryContributions() {
+    if (!this.store.readScoredErrors) {
+      return;
+    }
+    for await (const row of this.store.readScoredErrors([...this.retryErrorResultIds])) {
+      const key = getResultIndexKey(row);
+      const totals = this.retryContributions.get(key) ?? { namedScores: {}, namedScoresCount: {} };
+      for (const [metricName, metricValue] of Object.entries(row.namedScores ?? {})) {
+        accumulateNamedMetric(totals, {
+          metricName,
+          metricValue,
+          gradingResult: row.gradingResult,
+          testVars: row.testCase?.vars ?? {},
+        });
+      }
+      this.retryContributions.set(key, totals);
+    }
+  }
+
   private updatePromptMetricsForRow({
     derivedMetrics,
     evalStep,
@@ -2467,6 +2521,27 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     promptEvalCount: number;
     row: EvaluateResult;
   }): void {
+    // Only remove a scored error when its replacement arrives. Counts, not
+    // weights, distinguish a missing score from a real zero-weight contribution.
+    const previous = this.retryContributions.get(getResultIndexKey(row));
+    if (previous) {
+      for (const [name, score] of Object.entries(previous.namedScores)) {
+        if (!Object.hasOwn(metrics.namedScoresCount, name)) {
+          continue;
+        }
+        metrics.namedScoresCount[name] -= previous.namedScoresCount[name];
+        if (metrics.namedScoresCount[name] <= 0) {
+          delete metrics.namedScores[name];
+          delete metrics.namedScoreWeights?.[name];
+          delete metrics.namedScoresCount[name];
+        } else {
+          metrics.namedScores[name] -= score;
+          if (metrics.namedScoreWeights && previous.namedScoreWeights) {
+            metrics.namedScoreWeights[name] -= previous.namedScoreWeights[name];
+          }
+        }
+      }
+    }
     metrics.score += row.score;
     for (const [key, value] of Object.entries(row.namedScores)) {
       accumulateNamedMetric(metrics, {
@@ -2478,7 +2553,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
 
     if (derivedMetrics) {
-      updateDerivedMetrics(metrics, derivedMetrics, evalStep, promptEvalCount);
+      updateDerivedMetrics(metrics, derivedMetrics, promptEvalCount, { evalStep });
     }
 
     updatePromptResultCounts(metrics, row);
@@ -4079,6 +4154,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       if (retryError) {
         throw new Error(retryError);
       }
+      // Cleanup uses the effective formulas even when a hook returns a new suite.
+      this.configuredSuite.derivedMetrics = testSuite.derivedMetrics;
     }
     const derivedMetrics = prepareDerivedMetrics(testSuite.derivedMetrics);
     if (
@@ -4149,6 +4226,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       this.store,
       this.retryErrorResultIds,
     );
+    if (derivedMetrics?.length && this.retryErrorResultIds.size) {
+      await this.collectRetryContributions();
+    }
 
     const concurrencySettings = adjustConcurrencyForSerialFeatures({
       concurrency,
@@ -4578,6 +4658,7 @@ export function evaluate<
             store,
             options,
             runtime,
+            testSuite,
           );
           // Capture this entry point's policy for providers and graders loaded
           // through another package copy, including extension-hook imports.

@@ -8,6 +8,8 @@ export {
   getTraceId,
   getTraceLinkage,
   isAllowedPrompt,
+  prepareDerivedMetrics,
   runEval,
+  updateDerivedMetrics,
 } from './engine';
 export { PromptSuggestionsRejectedError } from './errors';

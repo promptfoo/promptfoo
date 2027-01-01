@@ -51,6 +51,10 @@ export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
     });
   }
 
+  readScoredErrors(ids: string[]) {
+    return EvalResult.readScoredErrors(this.id, ids);
+  }
+
   readErrorIndexRows() {
     return EvalResult.getErrorIndexRows(this.id);
   }
