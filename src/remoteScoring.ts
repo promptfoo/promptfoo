@@ -16,21 +16,10 @@ type RemotePiScoringPayload = {
 };
 
 type WithPiGradingResult = {
-  question_scores: Record<string, number>;
+  question_scores?: Record<string, number>;
   total_score: number;
 };
 
-function convertPiResultToGradingResult(
-  result: WithPiGradingResult,
-  threshold: number,
-): GradingResult {
-  return {
-    pass: result.total_score >= threshold,
-    score: result.total_score,
-    namedScores: result.question_scores,
-    reason: 'Pi Scorer',
-  };
-}
 const WITHPI_API_URL = `https://api.withpi.ai/v1/scoring_system/score`;
 export async function doRemoteScoringWithPi(
   payload: RemotePiScoringPayload,
@@ -63,7 +52,17 @@ export async function doRemoteScoringWithPi(
     if (!Number.isFinite(data?.total_score)) {
       throw new Error('Pi scoring response has no numeric total_score');
     }
-    return convertPiResultToGradingResult(data, passThreshold);
+    const { total_score: score, question_scores: namedScores } = data;
+    if (
+      namedScores !== undefined &&
+      (!namedScores ||
+        typeof namedScores !== 'object' ||
+        Array.isArray(namedScores) ||
+        !Object.values(namedScores).every(Number.isFinite))
+    ) {
+      throw new Error('Pi scoring response has invalid question_scores');
+    }
+    return { pass: score >= passThreshold, score, namedScores, reason: 'Pi Scorer' };
   } catch (error) {
     throw new Error(`Could not perform remote grading: ${error}`);
   }
