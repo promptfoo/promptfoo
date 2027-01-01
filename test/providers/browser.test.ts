@@ -2,6 +2,37 @@
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { BrowserProvider } from '../../src/providers/browser';
 
+const cleanupExportFixture = vi.hoisted(() => ({ active: false, value: undefined as unknown }));
+vi.mock('node:module', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:module')>();
+  return {
+    ...actual,
+    createRequire: (filename: string | URL) => {
+      const require = actual.createRequire(filename);
+      if (
+        !cleanupExportFixture.active ||
+        !String(filename).includes('puppeteer-extra-plugin-user-data-dir')
+      ) {
+        return require;
+      }
+      // Model the 2.4.1 child export without requiring an installed rimraf package.
+      return Object.assign(
+        (id: string) => (id === 'rimraf' ? cleanupExportFixture.value : require(id)),
+        require,
+      );
+    },
+  };
+});
+vi.mock('../../src/util/packageVersion', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/util/packageVersion')>();
+  return {
+    ...actual,
+    getPackageVersion: (name: string, entry: string) =>
+      cleanupExportFixture.active && name === 'puppeteer-extra-plugin-user-data-dir'
+        ? '2.4.1'
+        : actual.getPackageVersion(name, entry),
+  };
+});
 vi.mock('playwright-extra', () => ({ addExtra: () => chromium }));
 const create = (steps: object[], config: object = {}) =>
   new BrowserProvider('browser', { config: { steps, ...config } });
@@ -22,6 +53,7 @@ const context = { newPage: vi.fn(() => page), addCookies: vi.fn() };
 const browser = { contexts: () => [], newContext: () => context, close: vi.fn() };
 const chromium = {
   use: () => {},
+  plugins: { setDependencyResolution: vi.fn() },
   launch: vi.fn(() => browser),
   connect: vi.fn(() => browser),
   connectOverCDP: vi.fn(),
@@ -224,9 +256,14 @@ it.each(['playwright', 'playwright-extra', 'puppeteer-extra-plugin-stealth'])(
   async (name) => {
     mockMetadata(name, new Error("Cannot find package '" + name + "'"));
     const { error } = await create([]).callApi('p');
-    expect(error).toMatch(/npm pkg set .*user-preferences.*user-data-dir.*npm install promptfoo/);
+    expect(error).toMatch(
+      /setup.cjs --project .*npm pkg set .*user-preferences.*user-data-dir.*npm install promptfoo/,
+    );
     expect(error).toMatch(
       /npm install promptfoo .*playwright-extra.*puppeteer-extra-plugin-stealth.*npx playwright install chromium/,
+    );
+    expect(error).toMatch(
+      /pnpm-workspace.yaml.*user-preferences@2.4.1>puppeteer-extra-plugin-user-data-dir.*user-data-dir@2.4.1>rimraf.*file:\.\/vendor\/rimraf-compat.*pnpm add .*playwright.*playwright-extra.*puppeteer-extra-plugin-stealth.*pnpm exec playwright install chromium/,
     );
     expect(chromium.launch).not.toHaveBeenCalled();
   },
@@ -249,4 +286,31 @@ it('reports the broken transitive package to the browser caller', async () => {
     "Cannot find package 'broken-transitive' imported from /node_modules/playwright/index.mjs";
   mockMetadata('playwright', Object.assign(new Error(message), { code: 'ERR_MODULE_NOT_FOUND' }));
   expect((await create([]).callApi('p')).error).toBe(message);
+});
+
+it.each([function legacyCallback() {}, null, undefined])(
+  'rejects incompatible 2.4.1 fixture cleanup exports before launching',
+  async (incompatible) => {
+    onTestFinished(() => {
+      cleanupExportFixture.active = false;
+      cleanupExportFixture.value = undefined;
+    });
+    cleanupExportFixture.active = true;
+    cleanupExportFixture.value = incompatible;
+    const response = await create([]).callApi('p');
+    expect(response.error).toContain('cleanup requires the compatibility package');
+    expect(response.error).toContain('ordinary npm update');
+    expect(response.error).toMatch(
+      /pnpm-workspace.yaml.*user-data-dir@2.4.1>rimraf.*file:\.\/vendor\/rimraf-compat.*pnpm install/,
+    );
+    expect(chromium.launch).not.toHaveBeenCalled();
+  },
+);
+
+it('reports browser close failure alongside the original execution error', async () => {
+  browser.close.mockRejectedValueOnce(new Error('close failed'));
+  const response = await create([{ action: 'unknown' }]).callApi('p');
+  expect(response.error).toContain('Unknown action type');
+  expect(response.error).toContain('Browser cleanup error');
+  expect(response.error).toContain('close failed');
 });

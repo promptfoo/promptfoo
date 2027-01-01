@@ -1,3 +1,5 @@
+import { GEMINI_DECISION_MODELS } from './google/modelCatalog';
+import { GEMINI_FILE_TRANSCRIPTION_MODELS } from './google/transcription';
 import { getGpt6Variant, isGpt6Model } from './openai/gpt6';
 import {
   isOpenAiReasoningModel,
@@ -6,21 +8,30 @@ import {
 } from './openai/routing';
 import { isOpenRouterEndpoint } from './openrouterBilling';
 
+export { getGeminiTargetModels, LEGACY_GEMINI_FLASH_MODELS } from './google/modelCatalog';
+
 export const GEMINI_ROBOTICS_STANDARD_MODEL = 'gemini-robotics-er-2-preview';
 
 // Bare google:<model> IDs for these models default to the native Interactions API.
 export const NATIVE_GOOGLE_INTERACTIONS_MODELS = new Set([
+  'gemini-omni-1.2-flash',
   'gemini-omni-flash-preview',
   'gemini-omni-1.1-flash',
-  'gemini-3.5-transcribe',
+  ...GEMINI_FILE_TRANSCRIPTION_MODELS,
   GEMINI_ROBOTICS_STANDARD_MODEL,
 ]);
 
-const GENERATE_CONTENT_MODEL_PREFIXES = ['gemini', 'gemma', 'codegemma', 'paligemma'];
+const GENERATE_CONTENT_MODEL_PREFIXES = ['gemini', 'gemma', 'codegemma', 'paligemma', 'lyria-'];
 
 export function usesGenerateContentApi(modelName: string): boolean {
   return GENERATE_CONTENT_MODEL_PREFIXES.some((prefix) => modelName.startsWith(prefix));
 }
+
+// Nano Banana IDs omit the "-image" suffix used by other Gemini image models.
+export const GEMINI_NANO_BANANA_MODELS = new Set([
+  'gemini-nano-banana-2.1',
+  'gemini-nano-banana-3',
+]);
 
 /** Dispatch metadata only; the Google factory still validates model availability. */
 export function getGoogleProviderRoute(providerPath: string) {
@@ -28,7 +39,7 @@ export function getGoogleProviderRoute(providerPath: string) {
   if ((family !== 'google' && family !== 'palm') || service === undefined) {
     return undefined;
   }
-  if (service === 'decisions' || providerPath === `${family}:gemini-decision-1`) {
+  if (service === 'decisions' || (rest.length === 0 && GEMINI_DECISION_MODELS.has(service))) {
     return {
       api: 'decisions' as const,
       modelName: service === 'decisions' ? rest.join(':') : service,
@@ -58,7 +69,7 @@ export function getGoogleProviderRoute(providerPath: string) {
   const modelName = service;
   const api = NATIVE_GOOGLE_INTERACTIONS_MODELS.has(modelName)
     ? 'interactions'
-    : modelName.includes('-image') || modelName === 'gemini-nano-banana-2.1'
+    : modelName.includes('-image') || GEMINI_NANO_BANANA_MODELS.has(modelName)
       ? 'gemini-image'
       : usesGenerateContentApi(modelName)
         ? 'generate-content'
