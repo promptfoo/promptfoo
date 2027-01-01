@@ -209,6 +209,9 @@ async function generateTestCases(
   logger.debug(`Generated personas prompt:\n${personasPrompt}`);
   const resp = await providerModel.callApi(personasPrompt);
   logger.debug(`Received personas response:\n${resp.output}`);
+  if (resp.error) {
+    throw new Error(`Could not generate personas: ${resp.error}`);
+  }
   invariant(typeof resp.output !== 'undefined', 'resp.output must be defined');
   const output = typeof resp.output === 'string' ? resp.output : JSON.stringify(resp.output);
   const personas = extractPersonas(output);
@@ -262,6 +265,9 @@ async function generateTestCases(
     const personaResponse = await providerModel.callApi(personaPrompt);
     logger.debug(`Received persona response:\n${personaResponse.output}`);
 
+    if (personaResponse.error) {
+      throw new Error(`Could not generate test cases: ${personaResponse.error}`);
+    }
     invariant(
       personaResponse.output !== undefined && personaResponse.output !== null,
       'Expected the test case response to contain a "vars" array of objects.',

@@ -456,6 +456,9 @@ async function generateAssertions(
   logger.debug(`Generated questions prompt:\n${newQuestionsPrompt}`);
   const resp = await providerModel.callApi(newQuestionsPrompt);
   logger.debug(`Received questions response:\n${resp.output}`);
+  if (resp.error) {
+    throw new Error(`Could not generate questions: ${resp.error}`);
+  }
   invariant(typeof resp.output !== 'undefined', 'resp.output must be defined');
   const output = typeof resp.output === 'string' ? resp.output : JSON.stringify(resp.output);
   const respObjects = extractJsonObjects(output);
@@ -509,6 +512,9 @@ async function generateAssertions(
         },
         vars: {},
       });
+      if (resp.error) {
+        throw new Error(`Could not convert question "${q.label}": ${resp.error}`);
+      }
       const output: string = resp.output;
       if (progressBar) {
         progressBar.increment();

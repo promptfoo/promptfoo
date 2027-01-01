@@ -101,7 +101,6 @@ describe('synthesize', () => {
     { output: '{"error": "rate limited", "status": 429}' },
     { output: '{"vars": [null]}' },
     { output: '{"vars": ["not variables"]}' },
-    { error: 'provider unavailable' },
   ])('rejects malformed generated variables %j', async (response) => {
     const callApi = vi
       .fn<ApiProvider['callApi']>()
@@ -109,6 +108,19 @@ describe('synthesize', () => {
       .mockResolvedValue(response);
     vi.mocked(loadApiProvider).mockResolvedValue(createMockProvider({ callApi }));
     await expect(synthesize(options)).rejects.toThrow(/vars/);
+  });
+
+  it.each([
+    ['personas', []],
+    ['test cases', [{ output: '{"personas":["Customer"]}' }]],
+  ])('reports a provider error from the %s call', async (_stage, responses) => {
+    const provider = createMockProvider({ response: { error: 'API error: 401 Unauthorized' } });
+    for (const response of responses) {
+      provider.callApi.mockResolvedValueOnce(response);
+    }
+    vi.mocked(loadApiProvider).mockResolvedValue(provider);
+    await expect(synthesize(options)).rejects.toThrow('API error: 401 Unauthorized');
+    expect(provider.callApi).toHaveBeenCalledTimes(responses.length + 1);
   });
 
   it.each([{ personas: 'Customer' }, { personas: [null] }, '{"invalid": true}'])(
