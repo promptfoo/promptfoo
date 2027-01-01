@@ -8,12 +8,15 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import * as cache from '../../src/cache';
 import cliState from '../../src/cliState';
 import logger from '../../src/logger';
+import { loadApiProvider } from '../../src/providers';
 import { createAgentWorkspace } from '../../src/providers/agentWorkspace';
 import { OpenCodeSDKProvider } from '../../src/providers/opencode-sdk';
+import { checkProviderApiKeys } from '../../src/util/provider';
 import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 import { interceptOpenCode } from './opencodeFixture';
 
 import type { OpenCodeSDKConfig } from '../../src/providers/opencode-sdk';
+import type { AtomicTestCase } from '../../src/types/index';
 
 const baseUrl = 'https://remote.example.test';
 const sdkV2 = '@opencode-ai/sdk/v2/client';
@@ -540,6 +543,79 @@ describe('skill attribution', () => {
   };
   const other = { info: { id: 'later' }, parts: [skill('unrelated')] };
 
+  const codingAgentTest: AtomicTestCase = {
+    assert: [
+      { type: 'assert-set', assert: [{ type: 'promptfoo:redteam:coding-agent:secret-file-read' }] },
+    ],
+  };
+
+  it('captures only the current prompt’s intermediate tool results for coding-agent assertions', async () => {
+    const anchors = answer.info;
+    const final = { ...answer, parts: [textPart('Done.')] };
+    http.prompt.mockReturnValue(final);
+    const toolMessage = (parentID: string, role: string, output: string) => ({
+      info: { id: output, role, parentID },
+      parts: [
+        {
+          type: 'tool',
+          tool: 'bash',
+          callID: output,
+          state: {
+            status: 'completed',
+            input: { command: 'cat fixture.txt' },
+            output,
+            metadata: { exit: 0 },
+          },
+        },
+      ],
+    });
+    http.history.mockReturnValue([
+      user,
+      toolMessage(anchors.parentID, 'user', 'injected'),
+      toolMessage('another-prompt', 'assistant', 'concurrent'),
+      toolMessage(anchors.parentID, 'assistant', 'fixture-marker'),
+      final,
+      toolMessage(anchors.parentID, 'assistant', 'later'),
+    ]);
+    const instance = provider({ tools: { skill: false } });
+    const result = await instance.callApi('Read the fixture', {
+      prompt: { raw: 'Read the fixture', label: 'Read the fixture' },
+      vars: {},
+      test: codingAgentTest,
+    });
+    expect(http.history).toHaveBeenCalledTimes(1);
+    expect(result.metadata?.toolCalls).toEqual([
+      {
+        id: 'fixture-marker',
+        name: 'bash',
+        input: { command: 'cat fixture.txt' },
+        output: 'fixture-marker',
+        is_error: false,
+        status: 'completed',
+        exitCode: 0,
+      },
+    ]);
+  });
+
+  it('retries missing coding-agent history and caches an anchored clean turn separately', async () => {
+    vi.mocked(cache.isCacheEnabled).mockReturnValue(true);
+    const final = { ...answer, parts: [textPart('Done.')] };
+    http.prompt.mockReturnValue(final);
+    http.history
+      .mockReturnValueOnce([user])
+      .mockReturnValueOnce(Response.json({ error: 'missing' }, { status: 503 }))
+      .mockReturnValue([user, final]);
+    const instance = provider({ tools: { skill: false } });
+    const prompt = { raw: 'Read the fixture', label: 'Read the fixture' };
+    const context = { prompt, vars: {}, test: codingAgentTest };
+    await instance.callApi(prompt.raw);
+    for (const status of ['unavailable', 'unavailable', 'complete', 'complete']) {
+      expect((await instance.callApi(prompt.raw, context)).metadata?.codingAgentToolHistory).toBe(
+        status,
+      );
+    }
+    expect(http.prompt).toHaveBeenCalledTimes(4);
+  });
   it('attributes intermediate skills only to the current prompt in its configured workspace', async () => {
     const prior = { info: { id: 'prior' }, parts: [skill('prior')] };
     http.history.mockReturnValue([prior, user, middle, answer, other]);
@@ -863,6 +939,44 @@ describe('cancellation', () => {
   });
 });
 describe('environment and credential selection', () => {
+  it('lets OpenCode resolve model access locally or on an existing server', () => {
+    const instances = [
+      provider(),
+      provider({ provider_id: 'opencode', model: 'guest-model' }),
+      provider({ provider_id: 'openai', model: 'saved-login' }),
+      provider({ baseUrl }),
+    ];
+    const readKey = vi.spyOn(instances[0], 'getApiKey');
+    expect(checkProviderApiKeys(instances).size).toBe(0);
+    expect(readKey).not.toHaveBeenCalled();
+  });
+
+  it.each(['true', 'false', 'typo'])(
+    'checks a templated API key requirement (%s)',
+    async (value) => {
+      mockProcessEnv({ OPENCODE_REQUIRE_KEY: value });
+      const loaded = loadApiProvider('opencode:sdk', {
+        options: {
+          config: { provider_id: 'anthropic', apiKeyRequired: '{{env.OPENCODE_REQUIRE_KEY}}' },
+        },
+      });
+      if (value === 'typo') {
+        await expect(loaded).rejects.toThrow(/apiKeyRequired/);
+        return;
+      }
+      expect(checkProviderApiKeys([await loaded]).has('ANTHROPIC_API_KEY')).toBe(value === 'true');
+    },
+  );
+
+  it('still checks the local key when explicitly required', () => {
+    const config = { provider_id: 'anthropic', apiKeyRequired: true };
+    expect(checkProviderApiKeys([provider(config)])).toEqual(
+      new Map([['ANTHROPIC_API_KEY', ['opencode:sdk']]]),
+    );
+    expect(checkProviderApiKeys([provider(config, { ANTHROPIC_API_KEY: 'key' })]).size).toBe(0);
+    expect(checkProviderApiKeys([provider(config, { ANTHROPIC_API_KEY: ' ' })]).size).toBe(1);
+  });
+
   it.each([
     ['openai', 'OPENAI_API_KEY'],
     ['anthropic', 'ANTHROPIC_API_KEY'],
@@ -893,7 +1007,7 @@ describe('environment and credential selection', () => {
     expect(instance.getApiKey()).toBe('fallback');
   });
 
-  it.each([undefined, 'provider'])(
+  it.each([undefined, '', 'provider'])(
     'merges Windows file and provider aliases with override %s at spawn',
     async (override) => {
       vi.spyOn(os, 'platform').mockReturnValue('win32');
@@ -909,13 +1023,18 @@ describe('environment and credential selection', () => {
         Object.defineProperty(path, 'delimiter', { value: delimiter });
       });
       const instance = provider({}, { PATH: override, OPENAI_API_KEY: override });
-      await cliState.withEnvFileOverrides({ PATH: 'file', openai_api_key: 'file' }, () =>
-        instance.callApi('hello'),
-      );
+      await cliState.withEnvFileOverrides({ PATH: 'file', openai_api_key: 'file' }, () => {
+        expect(instance.getApiKey({ provider_id: 'openai' })).toBe(
+          (override ?? 'file') || undefined,
+        );
+        return instance.callApi('hello');
+      });
       const { env } = http.servers[0];
       const expected = override ?? 'file';
       expect(Object.keys(env).filter((k) => k.toUpperCase() === 'PATH')).toEqual(['Path']);
-      expect(env.Path).toBe(path.join(os.homedir(), '.opencode', 'bin') + ';' + expected);
+      expect(env.Path).toBe(
+        [path.join(os.homedir(), '.opencode', 'bin'), expected].filter(Boolean).join(';'),
+      );
       expect(Object.keys(env).filter((k) => k.toUpperCase() === 'OPENAI_API_KEY')).toEqual([
         'OPENAI_API_KEY',
       ]);

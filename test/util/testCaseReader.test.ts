@@ -338,6 +338,17 @@ describe('structured test files', () => {
     ]);
   });
 
+  it('resolves a reference to data with a literal $ref field in listed JSON', async () => {
+    const fields = { $ref: { type: 'string' } };
+    const rows = [{ vars: { fields } }, { vars: { copy: { $ref: '#/0/vars/fields' } } }];
+    write('cases.json', JSON.stringify(rows));
+
+    await expect(readTests(['cases.json'], base)).resolves.toEqual([
+      rows[0],
+      { vars: { copy: fields } },
+    ]);
+  });
+
   it('rejects invalid CSV bytes and preserves valid UTF-8 text with a BOM', async () => {
     const file = write('encoding.csv', '\uFEFFquestion\n서울');
     await expect(readTests(file)).resolves.toMatchObject([{ vars: { question: '서울' } }]);
