@@ -264,6 +264,13 @@ it('rejects curl credential options while keeping benign curl commands cacheable
     'curl --pass "private key passphrase" https://example.test',
     'curl --proxy-pass "proxy key passphrase" https://example.test',
     'curl --proxy-header "X-Company-Header: opaque" https://example.test',
+    'curl --cert client.pem:testing123 https://example.test',
+    'curl --proxy-cert client.pem:testing123 https://example.test',
+    'curl -Eclient.pem:testing123 https://example.test',
+    'curl --tlspassword testing123 https://example.test',
+    'curl -sHX-Honeycomb-Team:opaque https://example.test',
+    'curl -sH "X-Company-Header: opaque" https://example.test',
+    ['curl', '--data', '{\n"name":"Alice"\n}', '--user', 'user:password', 'https://example.test'],
     '-u user:password https://example.test',
     '--user=user:password https://example.test',
     '--proxy-user user:password https://example.test',
@@ -284,6 +291,9 @@ it('rejects curl credential options while keeping benign curl commands cacheable
     'curl -sSXPOST https://example.test',
     'curl -sS https://example.test',
     'curl -H "Content-Type: application/json" https://example.test',
+    'curl -sHContent-Type:application/json https://example.test',
+    'curl -sH "Content-Type: application/json" https://example.test',
+    'curl --cert-type PEM https://example.test',
     'curl https://example.test | cut -b 1-10',
     'curl https://example.test && echo --user ignored',
     '--user-agent curl https://example.test',
@@ -293,6 +303,7 @@ it('rejects curl credential options while keeping benign curl commands cacheable
     ['curl', 'https://example.test'],
     ['curl', 'https://example.test/?a=1&b=2'],
     ['curl', 'https://example.test', '|', 'cut', '-b', '1-10'],
+    ['curl', '--data', '{\n"name":"Alice"\n}', 'https://example.test'],
   ]) {
     expect(hasSensitiveCacheValue(request)).toBe(false);
   }

@@ -86,7 +86,7 @@ const CURL_HEADER_ARG_RE =
 // Curl options that take credentials or passphrases as an argument. Their
 // values must never reach a persistent cache key, even as a hash.
 const CURL_LONG_CREDENTIAL_OPTION_RE =
-  /^(?:--(?:proxy-)?user|--(?:oauth2-bearer|cookie|proxy-pass|pass))(?:=|$)/;
+  /^(?:--(?:proxy-)?(?:user|cert)|--(?:oauth2-bearer|cookie|proxy-pass|pass|tlspassword))(?:=|$)/;
 // Short curl options that consume the rest of the token (or the next token) as
 // their argument. Used to parse bundled short options such as `-sSuuser:pass`
 // without misreading an earlier option's argument as another flag.
@@ -95,7 +95,7 @@ const SHELL_SEGMENT_OPERATOR_TOKENS = new Set(['|', '||', '&&', ';', '&', '(', '
 // Exec vars can hold only the argument fragment while the command lives in the
 // provider config, so also recognize a credential option at the start.
 const LEADING_CURL_CREDENTIAL_OPTION_RE =
-  /^[ \t]*(?:--(?:proxy-)?user|--(?:oauth2-bearer|cookie|proxy-pass|pass)|-[uUb])(?:[ \t]+|=)/;
+  /^[ \t]*(?:(?:--(?:proxy-)?(?:user|cert)|--(?:oauth2-bearer|cookie|proxy-pass|pass|tlspassword))(?:[ \t]+|=)|-[uUb](?:[ \t]+|=)|-E(?:[ \t]+|=|[^\s]*:[^\s]*))/;
 const SHELL_ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const SHELL_WRAPPER_COMMANDS = new Set([
   'command',
@@ -204,7 +204,30 @@ function isCurlCommandToken(token: string): boolean {
   return base === 'curl' || base === 'curl.exe';
 }
 
-function isCurlCredentialOptionToken(token: string): boolean {
+function isSensitiveCurlHeaderArgument(argument: string): boolean {
+  let text = argument.trim();
+  if (
+    text.length >= 2 &&
+    ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'")))
+  ) {
+    text = text.slice(1, -1).trim();
+  }
+  const colonIndex = text.indexOf(':');
+  if (colonIndex <= 0) {
+    return false;
+  }
+  const name = text.slice(0, colonIndex).trim();
+  if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(name)) {
+    return false;
+  }
+  const value = text.slice(colonIndex + 1).trim();
+  return (
+    isCredentialHeader(name, value) ||
+    ((name.includes('-') || name.includes('_')) && !isCacheableNonCredentialHeader(name))
+  );
+}
+
+function isCurlCredentialOptionToken(token: string, nextToken?: string): boolean {
   if (CURL_LONG_CREDENTIAL_OPTION_RE.test(token)) {
     return true;
   }
@@ -213,8 +236,12 @@ function isCurlCredentialOptionToken(token: string): boolean {
   }
   for (let i = 1; i < token.length; i++) {
     const flag = token[i];
-    if (flag === 'u' || flag === 'U' || flag === 'b') {
+    if (flag === 'u' || flag === 'U' || flag === 'b' || flag === 'E') {
       return true;
+    }
+    if (flag === 'H') {
+      const attached = token.slice(i + 1);
+      return isSensitiveCurlHeaderArgument(attached || nextToken || '');
     }
     if (CURL_SHORT_OPTIONS_WITH_ARGUMENT.has(flag)) {
       return false;
@@ -247,7 +274,7 @@ function tokensHaveCurlCredentialOption(tokens: string[]): boolean {
     return false;
   }
   for (let i = curlIndex + 1; i < tokens.length; i++) {
-    if (isCurlCredentialOptionToken(tokens[i])) {
+    if (isCurlCredentialOptionToken(tokens[i], tokens[i + 1])) {
       return true;
     }
   }
@@ -255,14 +282,12 @@ function tokensHaveCurlCredentialOption(tokens: string[]): boolean {
 }
 
 function argvHasCurlCredentialOption(argv: string[]): boolean {
+  // Argv elements are literal arguments, not shell source: keep newlines and
+  // other characters inside one element intact. Only explicit shell operator
+  // tokens (for argv arrays that model a pipeline) split segments.
   let segment: string[] = [];
   for (const token of argv) {
-    if (
-      SHELL_SEGMENT_OPERATOR_TOKENS.has(token) ||
-      token === '\n' ||
-      token === '\r' ||
-      token.includes('\n')
-    ) {
+    if (SHELL_SEGMENT_OPERATOR_TOKENS.has(token)) {
       if (tokensHaveCurlCredentialOption(segment)) {
         return true;
       }
