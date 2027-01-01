@@ -1,3 +1,4 @@
+import { GEMINI_DECISION_MODELS } from './google/modelCatalog';
 import { GEMINI_FILE_TRANSCRIPTION_MODELS } from './google/transcription';
 import { getGpt6Variant, isGpt6Model } from './openai/gpt6';
 import {
@@ -6,6 +7,8 @@ import {
   shouldDefaultToOpenAiResponses,
 } from './openai/routing';
 import { isOpenRouterEndpoint } from './openrouterBilling';
+
+export { getGeminiTargetModels, LEGACY_GEMINI_FLASH_MODELS } from './google/modelCatalog';
 
 export const GEMINI_ROBOTICS_STANDARD_MODEL = 'gemini-robotics-er-2-preview';
 
@@ -18,7 +21,7 @@ export const NATIVE_GOOGLE_INTERACTIONS_MODELS = new Set([
   GEMINI_ROBOTICS_STANDARD_MODEL,
 ]);
 
-const GENERATE_CONTENT_MODEL_PREFIXES = ['gemini', 'gemma', 'codegemma', 'paligemma'];
+const GENERATE_CONTENT_MODEL_PREFIXES = ['gemini', 'gemma', 'codegemma', 'paligemma', 'lyria-'];
 
 export function usesGenerateContentApi(modelName: string): boolean {
   return GENERATE_CONTENT_MODEL_PREFIXES.some((prefix) => modelName.startsWith(prefix));
@@ -36,7 +39,7 @@ export function getGoogleProviderRoute(providerPath: string) {
   if ((family !== 'google' && family !== 'palm') || service === undefined) {
     return undefined;
   }
-  if (service === 'decisions' || providerPath === `${family}:gemini-decision-1`) {
+  if (service === 'decisions' || (rest.length === 0 && GEMINI_DECISION_MODELS.has(service))) {
     return {
       api: 'decisions' as const,
       modelName: service === 'decisions' ? rest.join(':') : service,
