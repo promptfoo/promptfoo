@@ -1,3 +1,4 @@
+import { coerceString } from '../assertions/utils';
 import cliState from '../cliState';
 import logger from '../logger';
 import {
@@ -358,10 +359,11 @@ export async function matchesFactuality(
     return graderFail(resp.error || 'No output', resp.tokenUsage);
   }
 
-  invariant(typeof resp.output === 'string', 'factuality produced malformed response');
+  // Providers parse the grader's reply into an object when a JSON schema is configured.
+  const responseText = coerceString(resp.output);
 
   try {
-    const parsedJson = parseFactualityJsonResponse(resp.output);
+    const parsedJson = parseFactualityJsonResponse(responseText);
     if (parsedJson) {
       return buildFactualityResult(parsedJson.option, parsedJson.reason, grading, resp);
     }
@@ -372,7 +374,7 @@ export async function matchesFactuality(
   // Fallback to old pattern matching format
   logger.info('Falling back to legacy pattern matching for factuality check');
   try {
-    const parsedLegacy = parseLegacyFactualityResponse(resp.output);
+    const parsedLegacy = parseLegacyFactualityResponse(responseText);
     return buildFactualityResult(parsedLegacy.option, parsedLegacy.reason, grading, resp);
   } catch (err) {
     return graderFail((err as Error).message, resp.tokenUsage);
