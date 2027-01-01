@@ -2,6 +2,7 @@ import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { getEnvBool } from '../envars';
 import logger from '../logger';
 import { sha256 } from '../util/createHash';
+import { type ParsedDataUrl, parseDataUrl } from '../util/dataUrl';
 import { extractBlobHashesFromValue } from './blobRefs';
 import { BLOB_MAX_SIZE, BLOB_MIN_SIZE, BLOB_SCHEME } from './constants';
 import { type BlobRef, recordBlobReference, storeBlob } from './index';
@@ -16,22 +17,18 @@ export interface BlobContext {
 
 type BlobKind = 'audio' | 'image';
 
-function isDataUrl(value: string): boolean {
-  return /^data:(audio|image)\/[^;]+;base64,/.test(value);
-}
+/**
+ * Parse a data URL only when it carries audio or image media, in any casing and
+ * with any parameters. The parsing itself is the shared parser's, so this file
+ * cannot drift from the one providers use; the media-type restriction stays here
+ * because everything non-audio is treated as an image below. Any other data URL
+ * keeps the previous raw-base64 path rather than being decoded here.
+ */
+const MEDIA_DATA_URL_PREFIX = /^data:(audio|image)\//i;
 
-function extractBase64(value: string): { buffer: Buffer; mimeType: string } | null {
-  const match = value.match(/^data:([^;]+);base64,(.+)$/);
-  if (!match) {
-    return null;
-  }
-  const mimeType = match[1];
-  try {
-    return { buffer: Buffer.from(match[2], 'base64'), mimeType };
-  } catch (error) {
-    logger.warn('[BlobExtractor] Failed to parse base64 data URL', { error });
-    return null;
-  }
+function parseMediaDataUrl(value: string): ParsedDataUrl | null {
+  const parsed = parseDataUrl(value);
+  return parsed !== null && /^(audio|image)\//i.test(parsed.mimeType) ? parsed : null;
 }
 
 function shouldExternalize(buffer: Buffer, minSizeBytes = BLOB_MIN_SIZE): boolean {
@@ -94,8 +91,22 @@ function parseBinary(
   base64OrDataUrl: string,
   defaultMimeType: string,
 ): { buffer: Buffer; mimeType: string } | null {
-  if (isDataUrl(base64OrDataUrl)) {
-    return extractBase64(base64OrDataUrl);
+  const parsedUrl = parseMediaDataUrl(base64OrDataUrl);
+  if (!parsedUrl && MEDIA_DATA_URL_PREFIX.test(base64OrDataUrl)) {
+    // A media data URL the shared parser rejected, for example base64 wrapped across
+    // lines. Decoding it as raw base64 would store the URL text itself, so leave it alone.
+    return null;
+  }
+  if (parsedUrl) {
+    try {
+      return {
+        buffer: Buffer.from(parsedUrl.base64Data, 'base64'),
+        mimeType: parsedUrl.mimeType.toLowerCase(),
+      };
+    } catch (error) {
+      logger.warn('[BlobExtractor] Failed to parse base64 data URL', { error });
+      return null;
+    }
   }
 
   try {
@@ -233,10 +244,11 @@ async function externalizeDataUrls(
   location: string,
 ): Promise<{ value: unknown; mutated: boolean }> {
   if (typeof value === 'string') {
-    if (!isDataUrl(value)) {
+    const parsed = parseMediaDataUrl(value);
+    if (!parsed) {
       return { value, mutated: false };
     }
-    const mimeType = value.slice(5, value.indexOf(';'));
+    const mimeType = parsed.mimeType.toLowerCase();
     const storedRef = await storeOnce(value, mimeType, location, getKindFromMimeType(mimeType));
     if (!storedRef) {
       return { value, mutated: false };
@@ -363,7 +375,7 @@ export async function extractAndStoreBinaryData(
   if (response.images?.length) {
     const externalizedImages = await Promise.all(
       response.images.map(async (img, idx) => {
-        if (!img.data || typeof img.data !== 'string' || !isDataUrl(img.data)) {
+        if (!img.data || typeof img.data !== 'string' || !parseMediaDataUrl(img.data)) {
           return img;
         }
         const stored = await storeOnce(
@@ -432,8 +444,10 @@ export async function extractAndStoreBinaryData(
   }
 
   // Output data URL (images/audio) inside string
-  if (typeof response.output === 'string' && isDataUrl(response.output)) {
-    const mimeType = response.output.slice(5, response.output.indexOf(';'));
+  const outputText = typeof response.output === 'string' ? response.output : '';
+  const parsedOutput = parseMediaDataUrl(outputText);
+  if (typeof response.output === 'string' && parsedOutput) {
+    const mimeType = parsedOutput.mimeType.toLowerCase();
     const stored = await storeOnce(
       response.output,
       mimeType,
