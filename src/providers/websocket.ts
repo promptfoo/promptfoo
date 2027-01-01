@@ -136,17 +136,17 @@ export function createTransformResponse(parser: any): (data: any) => ProviderRes
 }
 
 function isInlineHandler(expression: Expression | Super | null | undefined): boolean {
-  // A bound function is still an inline handler, but context.callback.bind(...)
-  // must never turn a value from the caller into an executable transform.
-  while (expression?.type === 'CallExpression' && expression.callee.type === 'MemberExpression') {
-    const { computed, property, object } = expression.callee;
-    const bind = computed
-      ? property.type === 'Literal' && property.value === 'bind'
-      : property.type === 'Identifier' && property.name === 'bind';
-    if (!bind) {
+  // Follow factories and bound inline handlers to their source. A callback
+  // selected from a tuple or supplied by the caller is not itself a handler.
+  while (expression?.type === 'CallExpression') {
+    const callee: Expression | Super = expression.callee;
+    if (callee.type === 'MemberExpression') {
+      expression = callee.object;
+    } else if (callee.type === 'ArrowFunctionExpression' && callee.body.type !== 'BlockStatement') {
+      expression = callee.body;
+    } else {
       return false;
     }
-    expression = object;
   }
   return (
     expression?.type === 'ArrowFunctionExpression' || expression?.type === 'FunctionExpression'
@@ -165,24 +165,17 @@ function compileStreamResponse(source: string) {
     });
     const first = fn.type === 'FunctionExpression' && fn.body.body[0];
     const invoke = first && first.type === 'ReturnStatement' && isInlineHandler(first.argument);
-    return new Function(
-      ...params,
-      `return ${expression}${invoke ? '(accumulator, data, context)' : ''};`,
-    );
+    // An immediately invoked function may already have produced the tuple.
+    const result = invoke
+      ? `(fn => typeof fn === "function" ? fn(accumulator, data, context) : fn)(${expression})`
+      : expression;
+    return new Function(...params, `return ${result};`);
   } catch (error) {
     if (!(error instanceof SyntaxError) || !/\breturn\b/.test(source)) {
       throw error;
     }
     // Keep local declarations in a separate scope from the injected parameters.
     return new Function(...params, `{\n${source}\n}`);
-  }
-}
-
-function requireSynchronousFrame(frame: unknown): void {
-  if (isPromise(frame)) {
-    // Consume any rejection before closing the socket.
-    void frame.catch(() => undefined);
-    throw new TypeError('streamResponse must return [result, complete] synchronously');
   }
 }
 
@@ -354,7 +347,11 @@ export class WebSocketProvider implements ApiProvider {
           resetTimeout();
           try {
             const frame = streamResponse(accumulator, event, context);
-            requireSynchronousFrame(frame);
+            if (isPromise(frame)) {
+              // Consume any rejection before closing the socket.
+              void frame.catch(() => undefined);
+              throw new TypeError('streamResponse must return [result, complete] synchronously');
+            }
             const [newAccumulator, isComplete] = frame;
             accumulator = newAccumulator;
             if (isComplete) {
