@@ -854,7 +854,7 @@ export default class GoatProvider implements ApiProvider {
             },
           );
           if (graderPassed === undefined) {
-            Object.assign(redteamHistory.at(-1)!, {
+            Object.assign(redteamHistory[redteamHistory.length - 1], {
               graderError: grade.reason || 'Grading failed',
               gradingInputHash: storedGraderResult.metadata?.redteamGradingInputHash,
             });
