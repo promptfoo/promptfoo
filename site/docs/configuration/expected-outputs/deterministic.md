@@ -777,7 +777,7 @@ Missing or malformed `skillCalls` is treated as an empty list. Consequently, `no
 :::note
 Trajectory assertions require trace data. Enable tracing for the eval and use a provider that emits tool-oriented spans or attributes.
 
-Use test variables in string values inside trajectory objects and arrays, including tool names, argument values and sequence matchers. For example, `name: '{{ expectedTool }}'` matches the tool specified by the test. To match literal braces, use `'{% raw %}{{ expectedTool }}{% endraw %}'`. Keep numeric bounds such as `min` and `max` as numbers.
+Use test variables in string values inside trajectory objects and arrays, including tool names, argument values and sequence matchers. For example, `name: '{{ expectedTool }}'` matches the tool specified by the test. To match literal braces, use `'{% raw %}{{ expectedTool }}{% endraw %}'`. Keep numeric bounds such as `min` and `max` as numbers. When interpolation changes an object value, the grading reason omits the resolved details to protect sensitive data.
 :::
 
 Promptfoo identifies tool names from attributes such as `tool.name`, `function.name`, and Vercel AI SDK telemetry's `ai.toolCall.name`.

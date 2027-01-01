@@ -37,7 +37,6 @@ import {
 } from '../types/index';
 import { isJavascriptFile } from '../util/fileExtensions';
 import invariant from '../util/invariant';
-import { renderVarsInObject } from '../util/render';
 import { getNunjucksEngine } from '../util/templates';
 import { sleep } from '../util/time';
 import { transform } from '../util/transform';
@@ -486,10 +485,30 @@ async function runAssertionInternal({
   let renderedValue = assertion.value;
   let valueFromScript: ValueFromScriptType;
   const baseType = getAssertionBaseType(assertion);
-  const renderTrajectoryObject = <T>(value: T) =>
-    value && typeof value === 'object' && baseType.startsWith('trajectory:')
-      ? renderVarsInObject(value, resolvedVars, nunjucks)
-      : value;
+  let templatedTrajectory = false;
+  // Only walk configured data. The general-purpose renderer also executes functions.
+  const renderTrajectoryValue = <T>(value: T): T => {
+    if (!baseType.startsWith('trajectory:')) {
+      return value;
+    }
+    if (typeof value === 'string') {
+      const rendered = nunjucks.renderString(value, resolvedVars);
+      templatedTrajectory ||= rendered !== value;
+      return rendered as T;
+    }
+    if (Array.isArray(value)) {
+      return value.map(renderTrajectoryValue) as T;
+    }
+    if (value && typeof value === 'object') {
+      const prototype = Object.getPrototypeOf(value);
+      if (prototype === Object.prototype || prototype === null) {
+        return Object.fromEntries(
+          Object.entries(value).map(([key, child]) => [key, renderTrajectoryValue(child)]),
+        ) as T;
+      }
+    }
+    return value;
+  };
   const loadValue = (reference: string) => {
     const value = processFileReference(reference);
     const graded =
@@ -561,10 +580,10 @@ async function runAssertionInternal({
         }
         return nunjucks.renderString(v, resolvedVars);
       }
-      return renderTrajectoryObject(v);
+      return renderTrajectoryValue(v);
     });
   } else {
-    renderedValue = renderTrajectoryObject(renderedValue);
+    renderedValue = renderTrajectoryValue(renderedValue);
   }
 
   // Centralized script output resolution
@@ -663,6 +682,16 @@ async function runAssertionInternal({
   const handler = ASSERTION_HANDLERS[assertionParams.baseType as keyof typeof ASSERTION_HANDLERS];
   if (handler) {
     const result = await handler(assertionParams);
+
+    // Trajectory diagnostics can echo resolved credentials, even under ordinary argument names.
+    if (templatedTrajectory) {
+      const outcome = result.metadata?.graderError
+        ? 'grader error'
+        : result.pass
+          ? 'passed'
+          : 'failed';
+      result.reason = `${assertion.type} ${outcome} with templated expectations`;
+    }
 
     // Store rendered assertion value in metadata if it differs from the original template
     // This allows the UI to display substituted variable values instead of raw templates

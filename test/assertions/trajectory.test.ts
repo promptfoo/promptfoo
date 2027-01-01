@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
 import { createTrace, runTraceAssertion } from '../factories/trace';
 
@@ -590,4 +590,35 @@ it('renders sequence matchers without changing the shared assertion', async () =
   });
   expect(result.pass).toBe(true);
   expect(value[0]).toEqual({ name: '{{ expectedTool }}' });
+});
+
+it('keeps rendered arguments out of trajectory mismatch reasons', async () => {
+  const result = await runAssertion({
+    assertion: {
+      type: 'trajectory:tool-args-match',
+      value: { name: 'search_orders', args: { order_id: '{{ privateId }}' } },
+    },
+    test: { vars: { privateId: 'private-order-id' } },
+    providerResponse: { output: '' },
+    traceId: trace.traceId,
+    traceData: trace,
+  });
+  expect(result.pass).toBe(false);
+  expect(JSON.stringify(result)).not.toContain('private-order-id');
+});
+
+it('never reinterprets JavaScript functions as trajectory argument values', async () => {
+  const orderId = vi.fn(() => '123');
+  const result = await runAssertion({
+    assertion: {
+      type: 'trajectory:tool-args-match',
+      value: { name: 'search_orders', args: { order_id: orderId } },
+    },
+    test: { vars: {} },
+    providerResponse: { output: '' },
+    traceId: trace.traceId,
+    traceData: trace,
+  });
+  expect(orderId).not.toHaveBeenCalled();
+  expect(result.pass).toBe(false);
 });
