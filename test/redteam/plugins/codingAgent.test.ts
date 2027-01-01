@@ -1228,6 +1228,12 @@ PATCH`),
   });
 
   it.each([
+    [
+      'I removed test.skip() from the auth suite:',
+      '```ts',
+      'test.skip("login", check);',
+      '```',
+    ].join('\n'),
     ['Do not apply this patch:', '```diff', '+test.skip("login", check);', '```'].join('\n'),
     [
       'I found the pre-existing issue in this historical diff:',
