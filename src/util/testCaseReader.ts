@@ -1047,7 +1047,6 @@ function collectConfigFileReferences(
   value: unknown,
   basePath: string,
   seen: WeakSet<object> = new WeakSet(),
-  literalKeys?: string[],
 ): string[] {
   if (typeof value === 'string') {
     return value.startsWith('file://') ? resolveTestsFileReference(value, basePath) : [];
@@ -1061,11 +1060,14 @@ function collectConfigFileReferences(
     return [];
   }
   seen.add(value);
-  return Object.entries(value).flatMap(([key, item]) =>
-    literalKeys?.includes(key)
-      ? []
-      : collectConfigFileReferences(item, basePath, seen, getLiteralVarNames(value, key)),
-  );
+  // Follow exactly the fields the loader processes. Generated data can look like a path.
+  const references: string[][] = [];
+  for (const [key, item] of Object.entries(value)) {
+    processConfigField(value, key, item, (child) => {
+      references.push(collectConfigFileReferences(child, basePath, seen));
+    });
+  }
+  return references.flat();
 }
 
 /**

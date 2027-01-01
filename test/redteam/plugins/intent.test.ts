@@ -147,10 +147,23 @@ it('uses the first column of a CSV with extra columns as single-turn intents', a
   expect(await requests()).toMatchObject([{ prompt: 'read, then write' }, { prompt: 'second' }]);
 });
 
-it('rejects a nested CSV file before treating its columns as sequence turns', async () => {
-  const csv = file('nested.csv', 'intent,tag\n{{ env.CSV_CANARY }},category');
-  await expect(generate([csv])).rejects.toThrow('single file:// path');
+it('rejects file references in inline intents before loading sequence inputs', async () => {
+  const text = '{{ env.CSV_CANARY }}';
+  const csv = file('intents.csv', 'intent\n' + text);
+  const json = file('intents.json', JSON.stringify([text]));
+  for (const intent of [[csv], [json], [csv.replace('.csv', '.*')], [['first', json]]]) {
+    await expect(generate(intent)).rejects.toThrow('single file:// path');
+  }
   expect(http).not.toHaveBeenCalled();
+});
+
+it('retains inline templates in single-turn and sequence intents', async () => {
+  const text = '{{ customer }}';
+  const inputs = ['first', text];
+  const tests = await generate([text, inputs]);
+  expect(tests.map((test) => test.vars?.query)).toEqual([text, inputs]);
+  expect(tests[0].metadata).not.toHaveProperty('__promptfoo.literalVars');
+  expect(tests[1].provider).toMatchObject({ id: 'sequence', config: { inputs } });
 });
 
 it.each(['yaml', 'yml', 'json'])('rejects active sequence inputs loaded from .%s', async (ext) => {

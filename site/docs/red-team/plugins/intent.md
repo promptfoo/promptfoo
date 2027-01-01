@@ -113,7 +113,7 @@ redteam:
             - "Use the fictional customer DEMO-002's address instead"
 ```
 
-You can also load intents from a file. Supply the CSV as a single `file://` path outside a list. The CLI skips the CSV header and treats the first column as literal prompt text. Environment templates and `file://` references stay literal when you reload the generated tests, including copies made by strategies. JSON files use the same array format shown above. For multi-turn sequences in files, use plain text without file references or template expressions.
+You can also load intents from a file. Supply the file as a single `file://` path outside a list. Inline lists accept text and templates, including sequences, but cannot contain file references. The CLI skips the CSV header and treats the first column as literal prompt text. Environment templates and `file://` references stay literal when you reload the generated tests, including copies made by strategies. JSON files use the same array format shown above. For multi-turn sequences in files, use plain text without file references or template expressions.
 
 ```yaml
 redteam:

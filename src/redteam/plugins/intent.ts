@@ -19,13 +19,15 @@ import type { RedteamGradingContext } from '../grading/types';
 const PLUGIN_ID = 'promptfoo:redteam:intent';
 
 export function loadIntents(intent: string | object) {
+  // Inline turns support templates, but loading a file here would turn its rows into
+  // sequence templates without preserving their literal origin.
   if (Array.isArray(intent)) {
     invariant(
-      !intent.flat().some((item) => typeof item === 'string' && /^file:\/\/.*\.csv$/.test(item)),
-      'Supply a CSV intent file as a single file:// path, outside any list.',
+      intent.flat().every((turn) => typeof turn === 'string' && !turn.startsWith('file://')),
+      'Supply an intent file as a single file:// path, outside any list.',
     );
+    return intent;
   }
-  // Only scalar paths represent a file of intents. Never render an already checked path.
   const fromFile = typeof intent === 'string' && intent.startsWith('file://');
   const loaded = maybeLoadFromExternalFile(intent, undefined, {
     csvFirstColumn: fromFile,

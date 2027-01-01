@@ -1119,6 +1119,45 @@ describe('file-based generation', () => {
     expect(testCases.map((tc) => tc.vars?.query)).toEqual([secret, 'second']);
   });
 
+  it.each(['suite', 'tests'])(
+    'keeps a multi-input CSV prompt literal in metadata when loading saved %s',
+    async (kind) => {
+      vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+      const text = kind === 'suite' ? '{{ env.CSV_CANARY }}' : file('canary.txt', 'file value');
+      const intent = file('intents.csv', `intent\n${text}\n`);
+      const prompts: SynthesizeOptions['prompts'] = ['{{request}} {{context}}'];
+      const { injectVar, testCases } = await generate({
+        provider: 'echo',
+        inputs: { request: 'User request', context: 'Retrieved context' },
+        prompts,
+        plugins: [{ id: 'intent', numTests: 1, config: { intent } }],
+      });
+      expect(injectVar).toBe(MULTI_INPUT_VAR);
+      const expected = {
+        vars: { [MULTI_INPUT_VAR]: text },
+        metadata: { __promptfooMaterializedMultiInputPrompt: text },
+      };
+      expect(testCases).toMatchObject([expected]);
+      if (kind === 'suite') {
+        const suite = {
+          providers: ['echo'],
+          prompts,
+          tests: testCases,
+          env: { CSV_CANARY: 'operator value' },
+          description: text,
+        };
+        const filename = file('suite.yaml', JSON.stringify(suite)).slice('file://'.length);
+        expect(await readConfig(filename)).toMatchObject({
+          description: 'operator value',
+          tests: [expected],
+        });
+      } else {
+        const saved = file('generated.yaml', JSON.stringify(testCases));
+        expect(await readTestConfigs(saved, directory)).toMatchObject([expected]);
+      }
+    },
+  );
+
   it('keeps CSV text literal in a generated suite while rendering unrelated settings', async () => {
     vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
     const text = '{{ env.CSV_CANARY }}';
