@@ -99,15 +99,35 @@ describe('Azure realtime handshakes', () => {
     expect(ws.headers.has('authorization')).toBe(false);
   });
 
+  it.each([{ apiBaseUrl: 'https://prompt.example/openai/v1' }, { apiHost: 'prompt.example' }])(
+    'requires a prompt credential before connecting to %j',
+    async (config) => {
+      vi.stubEnv('OPENAI_API_KEY', 'ambient-key');
+      vi.spyOn(OpenAiRealtimeProvider.prototype, 'callApi').mockRejectedValueOnce(
+        new Error('Unexpected delegate'),
+      );
+      await expect(provider().callApi('hello', context('A', 'chat', config))).rejects.toThrow(
+        'apiKey or apiKeyEnvar',
+      );
+      expect(sockets).toHaveLength(0);
+    },
+  );
+
   it('sends prompt credentials and instructions through a custom HTTP proxy', async () => {
     const config = {
       apiBaseUrl: 'http://127.0.0.1:15500/proxy',
       apiKey: 'local',
       instructions: 'Be concise',
     };
-    const { ws } = await turn(provider(), context('A', 'chat', config));
+    const p = provider({
+      headers: { 'x-api-key': 'gateway-secret', Cookie: 'session=abc', 'x-tenant-id': 'tenant-a' },
+    });
+    const { ws } = await turn(p, context('A', 'chat', config));
     expect(ws.url).toBe('ws://127.0.0.1:15500/proxy' + route);
     expect(ws.headers.get('api-key')).toBe('local');
+    expect(ws.headers.has('x-api-key')).toBe(false);
+    expect(ws.headers.has('cookie')).toBe(false);
+    expect(ws.headers.has('x-tenant-id')).toBe(false);
     expect(ws.headers.has('authorization')).toBe(false);
     expect(ws.events('session.update')).toMatchObject([
       { session: { instructions: 'Be concise' } },
@@ -216,7 +236,7 @@ describe('Azure realtime connections', () => {
     const { ws: base } = await turn(p, session);
     const change = (config: OpenAiRealtimeOptions) =>
       turn(p, context('one', 'chat', { apiHost: 'alternate.example', ...config }));
-    const { ws: alternate } = await change({});
+    const { ws: alternate } = await change({ apiKey: 'key' });
     expect(alternate.url).toBe('wss://alternate.example' + route);
     expect(base.readyState).not.toBe(Socket.OPEN);
     const { ws: rotated } = await change({ apiKey: 'rotated' });
@@ -225,6 +245,43 @@ describe('Azure realtime connections', () => {
     const { ws: tenant } = await change({ apiKey: 'rotated', headers: { 'x-tenant': 'qa' } });
     expect(tenant.headers.get('x-tenant')).toBe('qa');
     expect(rotated.readyState).not.toBe(Socket.OPEN);
+  });
+
+  it('clears prior tool settings on the same connection', async () => {
+    const p = provider();
+    const tools = [{ type: 'function', name: 'lookup' }];
+    const { ws } = await turn(p, context('one', 'chat', { tools, tool_choice: 'required' }));
+    expect((await turn(p, session)).ws).toBe(ws);
+    expect(ws.events('session.update')).toMatchObject([
+      { session: { tools, tool_choice: 'required' } },
+      { session: { tools: [], tool_choice: 'auto' } },
+    ]);
+  });
+
+  it('waits for an active turn before changing its instructions or credentials', async () => {
+    const p = provider();
+    const submit = (instructions: string, apiKey?: string) =>
+      p.callApi(instructions, context('one', 'chat', { instructions, apiKey }));
+    const first = submit('first');
+    const second = submit('second');
+    const ws = await connect();
+    expect(ws.events('session.update')[0]).toHaveProperty('session.instructions', 'first');
+    await acknowledge(ws);
+    const third = submit('third', 'rotated');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ws.readyState).toBe(Socket.OPEN);
+    finish(ws, textUsage);
+    expect((await first).output).toBe('ok');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ws.events('session.update')[1]).toHaveProperty('session.instructions', 'second');
+    await acknowledge(ws, 'second');
+    finish(ws, textUsage);
+    expect((await second).output).toBe('ok');
+    const next = await connect();
+    expect(next.headers.get('api-key')).toBe('rotated');
+    await acknowledge(next);
+    finish(next, textUsage);
+    expect((await third).output).toBe('ok');
   });
 
   it('releases a stateless delegate when its call rejects', async () => {
@@ -240,9 +297,22 @@ describe('Azure realtime connections', () => {
 
   it('releases a stateless delegate on failure and honors the prompt timeout', async () => {
     const cleanup = vi.spyOn(OpenAiRealtimeProvider.prototype, 'cleanup');
-    const p = provider();
-    const pending = p.callApi('hi', context(undefined, 'chat', { websocketTimeout: 47 }));
+    vi.stubEnv('OPENAI_API_KEY', 'ambient-key');
+    vi.stubEnv('AZURE_PROMPT_KEY', 'prompt-key');
+    const p = provider({ headers: { 'x-custom': 'inherited' } });
+    const pending = p.callApi(
+      'hi',
+      context(undefined, 'chat', {
+        websocketTimeout: 47,
+        apiHost: 'prompt.example',
+        apiKeyEnvar: 'AZURE_PROMPT_KEY',
+      }),
+    );
     const ws = await connect();
+    expect(ws.url).toBe('wss://prompt.example' + route);
+    expect(ws.headers.get('api-key')).toBe('prompt-key');
+    expect(ws.headers.has('authorization')).toBe(false);
+    expect(ws.headers.has('x-custom')).toBe(false);
     await vi.advanceTimersByTimeAsync(47);
     expect(ws.readyState).not.toBe(Socket.OPEN);
     expect((await pending).error).toMatch(/timeout|timed out/i);

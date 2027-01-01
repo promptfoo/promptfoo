@@ -12,6 +12,17 @@ describe('trace-span-duration', () => {
     { name: 'search', endTime: 1200 },
   ]);
 
+  it('grades more spans than the function argument limit', async () => {
+    const spans = Array.from({ length: 200_000 }, (_, i) => ({
+      name: 'operation',
+      endTime: i === 199_999 ? 750 : 1,
+    }));
+    const result = await runTraceAssertion({ type, value: { max: 1000 } }, createTrace(spans));
+    expect(result.pass).toBe(true);
+    expect(result.reason).toContain('200000 spans');
+    expect(result.reason).toContain('max: 750ms');
+  });
+
   it('applies the inclusive limit to completed matching spans', async () => {
     const assertion = { type, value: { pattern: 'llm.*', max: 500 } } as const;
     const result = await runTraceAssertion(assertion, trace);

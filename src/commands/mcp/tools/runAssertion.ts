@@ -75,10 +75,24 @@ export function registerRunAssertionTool(server: McpServer) {
         .number()
         .optional()
         .describe('Response latency in milliseconds for latency assertions'),
+      cost: z
+        .number()
+        .nonnegative()
+        .optional()
+        .describe('Provider cost in USD for cost and not-cost assertions'),
     },
     async (args) => {
       try {
-        const { output, assertion, prompt, vars = {}, latencyMs } = args;
+        const { output, assertion, prompt, vars = {}, latencyMs, cost } = args;
+
+        if (cost === undefined && (assertion.type === 'cost' || assertion.type === 'not-cost')) {
+          return createToolResponse(
+            'run_assertion',
+            false,
+            undefined,
+            'Provide the response cost in USD using the top-level cost parameter.',
+          );
+        }
 
         // Create a minimal test case for the assertion
         const testCase: AtomicTestCase = {
@@ -90,7 +104,7 @@ export function registerRunAssertionTool(server: McpServer) {
         const providerResponse = {
           output,
           tokenUsage: {},
-          cost: 0,
+          cost,
           cached: false,
         };
 
@@ -110,7 +124,7 @@ export function registerRunAssertionTool(server: McpServer) {
             type: assertion.type,
             value: assertion.value,
             threshold: assertion.threshold,
-            weight: assertion.weight || 1,
+            weight: assertion.weight ?? 1,
             metric: assertion.metric,
           },
           result: {
@@ -126,6 +140,7 @@ export function registerRunAssertionTool(server: McpServer) {
             prompt: prompt?.slice(0, 100) + (prompt && prompt.length > 100 ? '...' : ''),
             vars: Object.keys(vars).length > 0 ? vars : null,
             latencyMs,
+            cost,
           },
           evaluation: {
             passed: result.pass,
