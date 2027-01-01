@@ -9,7 +9,7 @@ npx promptfoo@latest init --example provider-hopbase
 cd provider-hopbase
 ```
 
-Create a key in the [HopBase console](https://api.hop-base.com/login) and set `HOPBASE_API_KEY` in your environment. Then run:
+Create keys in the [HopBase console](https://api.hop-base.com/login) for each model group. Set `HOPBASE_GPT_API_KEY`, `HOPBASE_GLM_API_KEY` and `HOPBASE_CLAUDE_API_KEY` in your environment. The grader uses the GPT key. Then run:
 
 ```bash
 npx promptfoo@latest eval
