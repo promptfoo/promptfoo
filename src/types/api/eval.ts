@@ -1,7 +1,11 @@
 import { z } from 'zod';
 import { EVAL_TABLE_MAX_PAGE_SIZE } from '../evalConstants';
-import { EvalResultsFilterMode, EvaluateOptionsSchema, TestSuiteConfigSchema } from '../index';
-import { ViewerTableDefaultsSchema } from '../viewerTableDefaults';
+import {
+  EvalResultsFilterMode,
+  EvaluateOptionsSchema,
+  TestSuiteConfigSchema,
+  ViewerTableDefaultsSchema,
+} from '../index';
 import { EmailSchema, MessageResponseSchema } from './common';
 
 /** Eval ID parameter schema. */

@@ -50,7 +50,6 @@ import type {
   ProvidersConfig,
 } from './providers';
 import type { TraceData } from './tracing';
-import type { ViewerTableDefaults } from './viewerTableDefaults';
 
 /**
  * Minimal interface for RateLimitRegistry to avoid circular dependency.
@@ -532,8 +531,13 @@ export interface EvaluateSummaryV2 {
   stats: EvaluateStats;
 }
 
+export const ViewerTableDefaultsSchema = z.object({
+  prettifyJson: z.boolean().optional(),
+  showPassFail: z.boolean().optional(),
+});
+
 export type EvalTableDTO = {
-  viewerTableDefaults?: ViewerTableDefaults;
+  viewerTableDefaults?: z.infer<typeof ViewerTableDefaultsSchema>;
   table: EvaluateTable;
   totalCount: number;
   filteredCount: number;

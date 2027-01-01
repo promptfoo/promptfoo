@@ -526,6 +526,16 @@ describe('search and comparison', () => {
     expect(container).toHaveTextContent('Old city');
   });
 
+  it('uses viewer table defaults until a personal choice overrides them', () => {
+    useTableStore.setState({ viewerTableDefaults: { prettifyJson: true, showPassFail: false } });
+    const { container } = renderCell({ text: '{"city":"Oslo"}' });
+    expect(container.querySelector('pre')?.textContent).toBe('{\n  "city": "Oslo"\n}');
+    expect(screen.queryByText('PASS')).toBeNull();
+    act(() => settings.setState({ prettifyJson: false, showPassFail: true }));
+    expect(container.querySelector('pre')).toBeNull();
+    expect(screen.getByText('PASS')).toBeVisible();
+  });
+
   it('preserves formatted JSON for malformed searches and highlights valid matches', () => {
     useTableStore.setState({ shouldHighlightSearchText: true });
     settings.setState({ prettifyJson: true });
