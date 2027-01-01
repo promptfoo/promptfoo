@@ -37,6 +37,7 @@ describe('destinations with conflicting scoped environment values', () => {
     ['localai:model', 'LOCALAI_BASE_URL', 'http://localhost:8080/v1', chat],
     ['litellm:model', 'LITELLM_API_BASE', 'http://0.0.0.0:4000', chat],
     ['abliteration:model', 'ABLIT_API_BASE_URL', 'https://api.abliteration.ai/v1', chat],
+    ['vuto:vuto-2', 'VUTO_API_BASE_URL', 'https://vuto.ai/v2', chat],
     ['nvidia:model', 'NVIDIA_API_BASE_URL', 'https://integrate.api.nvidia.com/v1', chat],
     ['fireworks:model', 'FIREWORKS_API_BASE_URL', 'https://api.fireworks.ai/inference/v1', chat],
     [
