@@ -49,7 +49,7 @@ Choose a Chat Completions or text embedding model from [your region’s catalog]
 <a id="reasoning--research" />
 <a id="coding--math" />
 
-Use `alibaba:qwen4-max` or `alibaba:qwen4-35b-a3b` for chat. Both support a 1M-token context and tool calling. In the example above, `omitDefaults` skips the default 1,024-token output limit and zero temperature. Explicit settings and environment overrides still apply. `showThinking: false` grades only the final answer.
+Use `alibaba:qwen4-max` or `alibaba:qwen4-35b-a3b` for chat. Both support a 1M-token context and tool calling. Promptfoo skips the default 1,024-token cap for Qwen 4 so it doesn’t cut off the answer during reasoning. In the example above, `omitDefaults` also skips the default temperature of zero. `showThinking: false` grades only the final answer.
 
 ### Qwen 3 Flagship
 
@@ -84,6 +84,10 @@ defaultTest:
 The `alibaba` provider does not call image-generation endpoints. To use models such as `qwen-image-3.0`, configure the [HTTP provider](/docs/providers/http/) for [Alibaba's image API](https://www.alibabacloud.com/help/en/model-studio/qwen-image-api).
 
 ## Additional Configuration
+
+For Qwen 4, `deepseek-v4.1-flash`, `deepseek-v4-pro`, `deepseek-v4-pro-0813`, `deepseek-v4-flash-0731`, `glm-5.3`, and `glm-5.2`, Promptfoo forwards `reasoning_effort` and sends an explicit `max_tokens` or `max_completion_tokens` as `max_completion_tokens` to cap reasoning and the answer together. With `glm-5.2` and `passthrough.thinking_budget`, `max_tokens` limits only the answer.
+
+A prompt limit overrides the provider limit. Within each configuration, `passthrough` takes precedence. Set the limit to `null` to clear it, including a limit from `OPENAI_MAX_COMPLETION_TOKENS`. Check [DashScope’s Chat Completions reference](https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions) for the settings each model supports.
 
 Put DashScope-specific request fields under `config.passthrough`. For example, `enable_thinking` controls thinking mode on Qwen3.8 and Qwen3.7 chat models:
 
