@@ -374,17 +374,23 @@ function getRepeatStabilityLines(summary: RepeatStabilitySummary | undefined): s
     `  ${summary.totalGroups.toLocaleString()} repeated group${summary.totalGroups === 1 ? '' : 's'}; ${summary.unstableGroups.toLocaleString()} unstable`,
   ];
 
+  const groupLabel = (group: RepeatStabilitySummary['groups'][number]) =>
+    group.description || group.promptLabel || group.provider.label || group.provider.id;
+
   for (const group of summary.groups.filter((group) => group.unstable).slice(0, 5)) {
     const scored = group.passed + group.failed;
-    const label =
-      group.description || group.promptLabel || group.provider.label || group.provider.id;
+    const label = groupLabel(group);
+    // Stable groups and groups beyond the display limit can share this label too.
+    const location = summary.groups.some((other) => other !== group && groupLabel(other) === label)
+      ? ` [group ${summary.groups.indexOf(group) + 1}, column ${group.promptIdx + 1}]`
+      : '';
     const interval = group.passRateConfidenceInterval;
     const intervalText = interval
       ? `; 95% CI ${formatPassRate(interval.lower)}–${formatPassRate(interval.upper)}`
       : '';
     lines.push(
       chalk.yellow(
-        `  ⚠ ${label}: ${group.passed}/${scored} passed across ${group.repetitions} runs${intervalText}`,
+        `  ⚠ ${label}${location}: ${group.passed}/${scored} passed across ${group.repetitions} runs${intervalText}`,
       ),
     );
   }
