@@ -314,6 +314,56 @@ function synchronizeLegacyTransportHeaders(
   return { ...metadataWithoutHeaders, headers: hookResponseMetadata.headers };
 }
 
+// Apply afterEach hook mutations before persisting. Pass a shallow copy
+// so in-place mutations don't corrupt the row on hook failure.
+async function applyAfterEachHooks(
+  extensions: string[],
+  test: AtomicTestCase,
+  row: EvaluateResult,
+) {
+  try {
+    const originalMetadata = row.metadata;
+    const originalResponseMetadata = row.response?.metadata;
+    const afterEachOut = await runExtensionHook(extensions, 'afterEach', {
+      test,
+      result: {
+        ...row,
+        namedScores: { ...row.namedScores },
+        metadata: { ...row.metadata },
+        response: row.response
+          ? { ...row.response, metadata: { ...row.response.metadata } }
+          : row.response,
+      },
+    });
+    // runExtensionHook sanitizes namedScores via filterFiniteScores;
+    // re-sanitize here to also catch in-place mutations that bypass the merge.
+    row.namedScores = filterFiniteScores(afterEachOut.result.namedScores);
+    // If a hook replaced response.metadata, a legacy top-level metadata.headers copied
+    // from the old transport would otherwise persist as stale credentials. Re-sync it.
+    row.metadata = synchronizeLegacyTransportHeaders(
+      originalMetadata,
+      originalResponseMetadata,
+      afterEachOut.result.metadata,
+      afterEachOut.result.response?.metadata,
+    );
+    if (row.response && afterEachOut.result.response) {
+      row.response.metadata = afterEachOut.result.response.metadata;
+    }
+  } catch (error) {
+    logger.error(`afterEach extension hook failed, persisting row without hook modifications`, {
+      error,
+    });
+  }
+}
+
+function clearReplayedDecision(test: AtomicTestCase, row: EvaluateResult) {
+  // A target or replay can supply metadata with the same name. Only the
+  // current scheduler can attest to a proposal decision for this attempt.
+  if (test.metadata?.agentOutcome?.metaTicketRevision && row.metadata) {
+    delete row.metadata.metaTicketRevisionDecision;
+  }
+}
+
 function getNonTransientTargetStatus(row: EvaluateResult): number | undefined {
   const httpStatus = row.response?.metadata?.http?.status;
   return typeof httpStatus === 'number' && isNonTransientHttpStatus(httpStatus)
@@ -1970,8 +2020,12 @@ function adjustConcurrencyForSerialFeatures({
   return { concurrency, usesConversationVar };
 }
 
+interface TimedStepWork extends CompletedRunWork {
+  beforeEachCompleted?: boolean;
+}
+
 interface ProcessEvalStepOptions {
-  completedWork?: CompletedRunWork;
+  completedWork?: TimedStepWork;
   deferGrading?: boolean;
   onRowsReady?: () => void;
   precomputedRows?: EvaluateResult[];
@@ -2552,7 +2606,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       deferGrading: boolean;
       deferredGradingAbortSignal?: AbortSignal;
       onRowsReady?: () => void;
-      completedWork?: CompletedRunWork;
+      completedWork?: TimedStepWork;
       providerCallQueue?: ProviderCallQueue;
       testSuite: TestSuite;
     },
@@ -2561,6 +2615,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       test: evalStep.test,
     });
     evalStep.test = beforeEachOut.test;
+    if (completedWork) {
+      completedWork.beforeEachCompleted = true;
+    }
     // Resolve graders after the hook: Python hooks get the test as JSON, which strips
     // provider instances down to plain objects.
     resolveRuntimeGradingProviderReferences(
@@ -2603,50 +2660,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       // namedScores tracking here, move afterEach above this call.
       this.trackCompletedRow(evalStep, row, context);
 
-      // Apply afterEach hook mutations before persisting. Pass a shallow copy
-      // so in-place mutations don't corrupt the row on hook failure.
       if (context.testSuite.extensions?.length) {
-        try {
-          const originalMetadata = row.metadata;
-          const originalResponseMetadata = row.response?.metadata;
-          const afterEachOut = await runExtensionHook(context.testSuite.extensions, 'afterEach', {
-            test: evalStep.test,
-            result: {
-              ...row,
-              namedScores: { ...row.namedScores },
-              metadata: { ...row.metadata },
-              response: row.response
-                ? { ...row.response, metadata: { ...row.response.metadata } }
-                : row.response,
-            },
-          });
-          // runExtensionHook sanitizes namedScores via filterFiniteScores;
-          // re-sanitize here to also catch in-place mutations that bypass the merge.
-          row.namedScores = filterFiniteScores(afterEachOut.result.namedScores);
-          // If a hook replaced response.metadata, a legacy top-level metadata.headers copied
-          // from the old transport would otherwise persist as stale credentials. Re-sync it.
-          row.metadata = synchronizeLegacyTransportHeaders(
-            originalMetadata,
-            originalResponseMetadata,
-            afterEachOut.result.metadata,
-            afterEachOut.result.response?.metadata,
-          );
-          if (row.response && afterEachOut.result.response) {
-            row.response.metadata = afterEachOut.result.response.metadata;
-          }
-        } catch (error) {
-          logger.error(
-            `afterEach extension hook failed, persisting row without hook modifications`,
-            { error },
-          );
-        }
+        await applyAfterEachHooks(context.testSuite.extensions, evalStep.test, row);
       }
 
-      // A target or replay can supply metadata with the same name. Only the
-      // current scheduler can attest to a proposal decision for this attempt.
-      if (evalStep.test.metadata?.agentOutcome?.metaTicketRevision && row.metadata) {
-        delete row.metadata.metaTicketRevisionDecision;
-      }
+      clearReplayedDecision(evalStep.test, row);
       const proposed =
         context.metaTicketRevisions &&
         (await context.metaTicketRevisions.decide(index, evalStep, row, rows.length === 1));
@@ -2746,7 +2764,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     };
 
     let timeoutId: NodeJS.Timeout | undefined;
-    const completedWork: CompletedRunWork = { attemptTargetStart: 0, targets: [] };
+    const completedWork: TimedStepWork = { attemptTargetStart: 0, targets: [] };
     const clearEvalStepTimeout = () => {
       if (timeoutId) {
         clearTimeout(timeoutId);
@@ -2800,7 +2818,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     timeoutMs: number,
     error: unknown,
     context: EvalProcessingContext,
-    completedWork: CompletedRunWork,
+    completedWork: TimedStepWork,
   ) {
     const sanitizedTestCase = { ...evalStep.test };
     delete (sanitizedTestCase as Partial<AtomicTestCase>).provider;
@@ -2824,6 +2842,16 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       evalStep.test.assert?.some((assertion) => assertion.type === 'select-best')
     );
     retainTimedOutWork(timeoutResult, completedWork, preservePayload);
+    // The deadline also covers beforeEach. Never run cleanup concurrently with setup,
+    // and expose only the timeout row after the payload retention decision.
+    if (completedWork.beforeEachCompleted && context.testSuite.extensions?.length) {
+      const extensions = context.testSuite.extensions;
+      await withCacheNamespace(
+        getRepeatCacheNamespace(evalStep.repeatIndex, evalStep.evaluateOptions),
+        () => applyAfterEachHooks(extensions, evalStep.test, timeoutResult),
+      );
+      clearReplayedDecision(evalStep.test, timeoutResult);
+    }
     this.trackFinalJsonlResult(timeoutResult);
     await this.store.appendResult(timeoutResult);
     this.trackRowStats(timeoutResult);

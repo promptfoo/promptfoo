@@ -570,6 +570,12 @@ describe('evaluator execution control', () => {
       cleanup: vi.fn(),
     };
 
+    const onResult = vi.fn((_context: { test: TestCase; result: EvaluateResult }) => ({
+      result: {
+        namedScores: { timedOut: 1 },
+        metadata: { processed: true, metaTicketRevisionDecision: 'stale' },
+      },
+    }));
     const suite = singleStep(hangingProvider);
     // Anything able to rewrite a completed row's output keeps raw output off the timeout row.
     const redacted = !['none', 'nested', 'late'].includes(mode);
@@ -580,8 +586,13 @@ describe('evaluator execution control', () => {
     } else if (mode === 'provider transform') {
       hangingProvider.transform = '"public"';
     } else if (mode === 'extension') {
-      vi.spyOn(esm, 'importModule').mockResolvedValue({ afterEach: () => undefined });
-      suite.extensions = ['file://extension.js:afterEach'];
+      vi.spyOn(esm, 'importModule').mockResolvedValue({
+        beforeEach: ({ test }: { test: TestCase }) => ({
+          test: { ...test, metadata: { agentOutcome: { metaTicketRevision: 'public' } } },
+        }),
+        afterEach: onResult,
+      });
+      suite.extensions = ['file://extension.js:beforeEach', 'file://extension.js:afterEach'];
     }
     const evalPromise = evaluate(suite, record, { timeoutMs: 50 });
     await providerStarted.promise;
@@ -609,7 +620,40 @@ describe('evaluator execution control', () => {
       expect(row.response?.video?.id).toBe(redacted ? undefined : 'sample-frame');
       expect(JSON.stringify(row)).not.toContain('PRIVATE_FIXTURE');
     }
+    if (mode === 'extension') {
+      expect(onResult).toHaveBeenCalledOnce();
+      const { test, result } = onResult.mock.calls[0][0];
+      expect(test.metadata?.agentOutcome?.metaTicketRevision).toBe('public');
+      expect(result.failureReason).toBe(ResultFailureReason.ERROR);
+      expect(result.response?.output).toBeUndefined();
+      expect(JSON.stringify(result)).not.toContain('PRIVATE_FIXTURE');
+      expect(row).toMatchObject({
+        namedScores: { timedOut: 1 },
+        metadata: { processed: true },
+      });
+      expect(row.metadata?.metaTicketRevisionDecision).toBeUndefined();
+      expect(record.prompts[0].metrics?.namedScores).toMatchObject({ timedOut: 1 });
+    }
     expect(hangingProvider.cleanup).not.toHaveBeenCalled();
+  });
+
+  it('does not run afterEach while a timed-out beforeEach is still pending', async () => {
+    useEvaluationTimers();
+    const started = createDeferred<void>();
+    const onResult = vi.fn();
+    vi.spyOn(esm, 'importModule').mockResolvedValue({
+      beforeEach: () => new Promise(() => started.resolve()),
+      afterEach: onResult,
+    });
+    const suite = singleStep(createMockProvider());
+    suite.extensions = ['file://extension.js:beforeEach', 'file://extension.js:afterEach'];
+    const record = new Eval({});
+    const pending = evaluate(suite, record, { timeoutMs: 50 });
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(50);
+    await pending;
+    expect(record.results).toMatchObject([{ failureReason: ResultFailureReason.ERROR }]);
+    expect(onResult).not.toHaveBeenCalled();
   });
 
   it('keeps a timed-out output out of select-best', async () => {
