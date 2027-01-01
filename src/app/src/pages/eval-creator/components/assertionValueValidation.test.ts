@@ -247,3 +247,12 @@ it('returns the first failing check in authored order, descending into sets', ()
   ).toBeUndefined();
   expect(getFirstRunnableAssertionValueError(undefined)).toBeUndefined();
 });
+
+it.each(['trajectory:tool-used', 'trajectory:step-count'] as const)(
+  'validates %s limits',
+  (type) => {
+    expect(error(type, { pattern: 'lookup', max: 0 })).toBeUndefined();
+    expect(error(type, { pattern: 'lookup', min: 0, max: 'invalid' })).toMatch(/whole numbers/);
+    expect(error(type, { pattern: 'lookup', min: 2, max: 1 })).toMatch(/exceed/);
+  },
+);

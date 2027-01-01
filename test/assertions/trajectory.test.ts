@@ -68,6 +68,16 @@ describe('trajectory:tool-used', () => {
     });
   });
 
+  it.each([
+    [type, 'delete_order', 2, true],
+    [type, 'search_orders', 0, false],
+    [type, 'search*', 2, true],
+    [inverse, 'search_orders', 0, true],
+  ] as const)('checks %s for %s with only max %i', async (kind, pattern, max, pass) => {
+    const result = await runTraceAssertion({ type: kind, value: { pattern, max } }, trace);
+    expect(result).toMatchObject({ pass, score: Number(pass) });
+  });
+
   it('counts only matching tool calls and includes both bounds', async () => {
     const pattern = 'search*';
     const result = await runTraceAssertion({ type, value: { pattern, min: 2, max: 2 } }, trace);
@@ -548,6 +558,28 @@ describe('trajectory:step-count', () => {
   ])('rejects invalid bounds %j', async (value, message) => {
     await expect(runTraceAssertion({ type, value }, trace)).rejects.toThrow(message);
   });
+});
+
+it.each([
+  'trajectory:tool-used',
+  'not-trajectory:tool-used',
+  'trajectory:step-count',
+  'not-trajectory:step-count',
+] as const)('rejects invalid bounds for %s before applying negation', async (type) => {
+  for (const bounds of [
+    { min: -1 },
+    { max: Infinity },
+    { min: 1.5 },
+    { min: 0, max: 'invalid' },
+    { max: null },
+    { min: 2, max: 1 },
+  ]) {
+    await expect(
+      runTraceAssertion({ type, value: { pattern: 'missing', ...bounds } }, trace),
+    ).rejects.toThrow(/min|max/);
+  }
+  const result = await runTraceAssertion({ type, value: { pattern: 'missing', max: 0 } }, trace);
+  expect(result.pass).toBe(!type.startsWith('not-'));
 });
 
 it('counts multiline commands that match a wildcard', async () => {

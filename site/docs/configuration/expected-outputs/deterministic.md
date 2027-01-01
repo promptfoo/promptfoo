@@ -799,7 +799,9 @@ tests:
 
 - A string, such as `search_orders`
 - An array of strings, such as `['search_orders', 'compose_reply']`
-- An object with `pattern`, `min`, and optional `max`
+- An object with `name` or `pattern` and optional `min` and `max` bounds
+
+Count bounds must be finite, non-negative integers, with `min <= max` when both are supplied. When no bounds are supplied, `min` defaults to 1. With only `max` set, `min` defaults to 0, so `max: 0` requires no matching tools. Invalid bounds produce an error, including for `not-trajectory:tool-used`.
 
 ### trajectory:tool-args-match {#trajectorytool-args-match}
 
@@ -987,6 +989,8 @@ For `anthropic:claude-agent-sdk`, subagent rounds also emit `gen_ai.turn` spans 
 ### trajectory:step-count {#trajectorystep-count}
 
 The `trajectory:step-count` assertion counts normalized trajectory steps. It can filter by step type (`tool`, `command`, `search`, `reasoning`, `message`, or `span`) and by glob-style name pattern.
+
+Supply at least one of `min` or `max` as a finite, non-negative integer. When both are supplied, `min` must not exceed `max`. A `max: 0` bound requires no matching steps; invalid bounds produce an error even with `not-trajectory:step-count`.
 
 Command steps are detected from command attributes such as `command` and `codex.command`, and from command-like tool spans such as OpenAI Agents SDK `exec_command`, `local_shell`, or `shell` calls whose arguments include `cmd`, `command`, or `commands`.
 

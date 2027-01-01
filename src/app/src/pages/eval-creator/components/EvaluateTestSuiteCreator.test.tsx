@@ -282,3 +282,12 @@ it('offers API key settings without a custom server configuration', async () => 
   expect(button('API keys')).toBeVisible();
   expect(showToast).not.toHaveBeenCalled();
 });
+
+it('shows invalid count limits in the setup summary', async () => {
+  await renderCreator({
+    prompts: ['hello'],
+    providers: ['echo'],
+    tests: [{ assert: [{ type: 'trajectory:step-count', value: { min: -1 } }] }],
+  });
+  expect(screen.getByText(/whole numbers, 0 or greater/)).toBeInTheDocument();
+});
