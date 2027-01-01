@@ -70,23 +70,16 @@ npx promptfoo@latest eval --no-cache -o results.json
 | `maxRetries`                                       | HTTP retry limit. Set to `0` to disable retries.                                                                                |
 | `cost`, `inputCost`, `outputCost`                  | Optional per-token prices. Set `cost` for a flat rate, or both `inputCost` and `outputCost`, to enable a cost estimate.         |
 
-To call another service that implements `/v1/decisions`, set `apiBaseUrl` and name its API key environment variable. For example, export `NACE_API_KEY` and use [Nace Drex](https://console.nace.ai/docs/drex/guides/openai-compatible-decisions) to check a support ticket.
+You can run the [quickstart](#quickstart) against another service that implements `/v1/decisions`. To use [Nace Drex](https://console.nace.ai/docs/drex/guides/openai-compatible-decisions), export `NACE_API_KEY`, set `id` to `openai:decisions:drex-max-v2.5`, and add these fields alongside `questions` in `config`.
 
 ```yaml
-providers:
-  - id: openai:decisions:drex-max-v2.5
-    config:
-      apiBaseUrl: https://console.nace.ai/v1
-      apiKeyEnvar: NACE_API_KEY
-      headers:
-        OpenAI-Organization: ''
-      questions:
-        - type: predicate
-          name: duplicate_charge
-          instructions: The customer reports more than one charge for the same purchase.
+apiBaseUrl: https://console.nace.ai/v1
+apiKeyEnvar: NACE_API_KEY
+headers:
+  OpenAI-Organization: ''
 ```
 
-For `llm-rubric`, put the same `id` and `config` under `defaultTest.options.provider` and omit `questions`. Promptfoo builds the grading question from the rubric.
+For [`llm-rubric`](#grade-and-classify-outputs), use the same `id` and `config` under `defaultTest.options.provider` and omit `questions`. Promptfoo builds the question from the rubric.
 
 For gateway-only authentication through a custom `Authorization` header or URL userinfo, set both `apiKeyRequired: false` and `useDefaultApiKey: false`. This skips the OpenAI API-key check and disables ambient `OPENAI_API_KEY` fallback; explicitly configured keys are still honored.
 
