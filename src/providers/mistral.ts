@@ -15,6 +15,7 @@ import {
   withGenAISpan,
 } from '../tracing/genaiTracer';
 import { maybeLoadToolsFromExternalFile } from '../util';
+import { REDACTED } from '../util/sanitizer';
 import { resolveApiKeyWithFallback } from './credentials';
 import { resolveProviderEnv } from './env';
 import {
@@ -720,21 +721,15 @@ export class MistralChatCompletionProvider implements ApiProvider {
 
     logger.debug('Mistral API response', getMistralResponseMetadata(data));
 
-    if (status !== undefined && (status < 200 || status >= 300)) {
-      const statusLabel = statusText ? `${status} ${statusText}` : String(status);
+    const httpError = status !== undefined && (status < 200 || status >= 300);
+    if (httpError || data?.error) {
       const detail = formatMistralErrorDetail(data);
-      return {
-        error: detail
-          ? `Mistral API error: ${statusLabel}: ${detail}`
-          : `Mistral API error: ${statusLabel}`,
-      };
-    }
-
-    if (data?.error) {
-      const detail = formatMistralErrorDetail(data);
-      return {
-        error: `API call error: ${detail || 'Unknown Mistral error'}`,
-      };
+      const error = httpError
+        ? ['Mistral API error', [status, statusText].filter(Boolean).join(' '), detail]
+            .filter(Boolean)
+            .join(': ')
+        : `API call error: ${detail || 'Unknown Mistral error'}`;
+      return { error: error.replaceAll(apiKey, REDACTED) };
     }
     if (!data?.choices?.[0]?.message) {
       return {

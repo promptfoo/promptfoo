@@ -423,6 +423,20 @@ describe('Mistral chat', () => {
     expect(nullBody.error).toBe('Mistral API error: 502 Bad Gateway');
   });
 
+  it('redacts the configured key if the gateway echoes it in an error', async () => {
+    const provider = await loadApiProvider(chatRoute);
+    http.mockResolvedValueOnce(
+      Response.json(
+        { error: { message: `Invalid bearer ${apiKey}` } },
+        { status: 422, statusText: apiKey },
+      ),
+    );
+    const result = await provider.callApi(secret);
+    expect(result.error).toContain('422');
+    expect(result.error).toContain('Invalid bearer');
+    expect(result.error).not.toContain(apiKey);
+  });
+
   it('uses a top-level error message without serializing unrelated response fields', async () => {
     const provider = await loadApiProvider(chatRoute);
     http.mockResolvedValueOnce(
