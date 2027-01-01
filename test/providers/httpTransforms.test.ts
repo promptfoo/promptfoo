@@ -26,6 +26,12 @@ describe('response transforms', () => {
     '(data) => data.value',
     '(data) => {\n const result = data.value;\n return result;\n}',
     'function(data) { return data.value }',
+    '(\n  json,\n  text\n) => json.value',
+    '(json, text = "(") => json.value',
+    'function parse(json) { return json.value; }',
+    '((json) => json.value)',
+    '(\n json\n) => json.value // value',
+    '(json) => json.value /* value */',
   ])('wraps the result of %s in an output envelope', async (source) => {
     const parse = await createTransformResponse(source);
     expect(parse({ value: 42 }, 'text')).toEqual({ output: 42 });
@@ -67,72 +73,12 @@ describe('response transforms', () => {
   });
 });
 
-describe('request transforms', () => {
-  it.each([
-    'prompt + vars.suffix + context.evaluationId',
-    'return prompt + vars.suffix + context.evaluationId',
-    '(q, v, ctx) => q + v.suffix + ctx.evaluationId',
-    '(q, v, ctx) => { return q + v.suffix + ctx.evaluationId }',
-    'function(q, v, ctx) { return q + v.suffix + ctx.evaluationId }',
-  ])('provides all three arguments to %s', async (source) => {
-    const transform = await createTransformRequest(source);
-    expect(
-      await transform(
-        'q',
-        { suffix: '-' },
-        { prompt: { raw: 'q', label: 'q' }, vars: {}, evaluationId: '42' },
-      ),
-    ).toBe('q-42');
-  });
-
-  it('wraps a rejection from a user function', async () => {
-    const transform = await createTransformRequest(async () => {
-      throw new Error('bad prompt');
-    });
-    await expect(transform('q', {})).rejects.toThrow(
-      'Error in request transform function: bad prompt',
-    );
-  });
-
-  it('wraps a runtime error from an inline function body', async () => {
-    const transform = await createTransformRequest('return vars.missing.value');
-    await expect(transform('q', {})).rejects.toThrow('Failed to transform request');
-  });
-});
-
-it.each([
-  ['multiline arrow', '(\n  json,\n  text\n) => json.data'],
-  ['parenthesis in literal', '(json, text = "(") => json.data'],
-  ['named function', 'function parse(json) { return json.data; }'],
-  ['wrapped arrow', '((json) => json.data)'],
-  ['arrow with a final line comment', '(\n json\n) => json.data // value'],
-  ['arrow with a trailing comment', '(json) => json.data /* value */'],
-])('invokes a %s response handler', async (_, source) => {
-  const parser = await createTransformResponse(source);
-  const result = parser({ data: 'value' }, '');
-  expect(result.output).toBe('value');
-});
-
 it('keeps nested arrows inside a response object', async () => {
   const parser = await createTransformResponse(
     '({\n  output: json.items.map((item) => item.name),\n})',
   );
   const result = parser({ items: [{ name: 'a' }, { name: 'b' }] }, '');
   expect(result.output).toEqual(['a', 'b']);
-});
-
-it.each([
-  ['multiline arrow', '(\n  prompt,\n  vars\n) => { return { text: prompt.toUpperCase() } }'],
-  ['parenthesis in literal', '(prompt, vars = ")") => ({ text: prompt.toUpperCase() })'],
-  [
-    'named function with line comment',
-    'function build(prompt) {return {text: prompt.toUpperCase()}} // end',
-  ],
-  ['named function', 'function build(prompt) { return { text: prompt.toUpperCase() } }'],
-])('invokes a %s request handler', async (_, source) => {
-  const transform = await createTransformRequest(source);
-  const result = await transform('hello', {});
-  expect(result).toEqual({ text: 'HELLO' });
 });
 
 it('keeps nested arrows inside a request object', async () => {
@@ -214,4 +160,41 @@ it('keeps the receiver of a selected method', async () => {
     '((object) => object)({ prefix: "seen:", read(j) { return this.prefix + j.data; } }).read',
   );
   expect(parse({ data: 'answer' }, '')).toEqual({ output: 'seen:answer' });
+});
+
+describe('request transforms', () => {
+  it.each([
+    'prompt + vars.suffix + context.evaluationId',
+    'return prompt + vars.suffix + context.evaluationId',
+    '(q, v, ctx) => q + v.suffix + ctx.evaluationId',
+    '(q, v, ctx) => { return q + v.suffix + ctx.evaluationId }',
+    'function(q, v, ctx) { return q + v.suffix + ctx.evaluationId }',
+    '(\n q,\n v, ctx\n) => { return q + v.suffix + ctx.evaluationId }',
+    '(q, v, ctx, extra = ")") => q + v.suffix + ctx.evaluationId',
+    'function build(q, v, ctx) {return q + v.suffix + ctx.evaluationId} // end',
+    'function build(q, v, ctx) {return q + v.suffix + ctx.evaluationId}',
+  ])('provides all three arguments to %s', async (source) => {
+    const transform = await createTransformRequest(source);
+    expect(
+      await transform(
+        'q',
+        { suffix: '-' },
+        { prompt: { raw: 'q', label: 'q' }, vars: {}, evaluationId: '42' },
+      ),
+    ).toBe('q-42');
+  });
+
+  it('wraps a rejection from a user function', async () => {
+    const transform = await createTransformRequest(async () => {
+      throw new Error('bad prompt');
+    });
+    await expect(transform('q', {})).rejects.toThrow(
+      'Error in request transform function: bad prompt',
+    );
+  });
+
+  it('wraps a runtime error from an inline function body', async () => {
+    const transform = await createTransformRequest('return vars.missing.value');
+    await expect(transform('q', {})).rejects.toThrow('Failed to transform request');
+  });
 });

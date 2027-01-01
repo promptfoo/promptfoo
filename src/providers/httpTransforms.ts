@@ -35,15 +35,14 @@ function inlineExpression(source: string, args: string): string | undefined {
     if (!legacy) {
       return expression;
     }
-    // Preserve existing bound handlers and factories, but never call a
-    // container. Member calls must retain the receiver of the method.
-    if (value && value.type !== 'MemberExpression' && value.type !== 'ChainExpression') {
-      return `(fn => typeof fn === "function" ? fn(${args}) : fn)(${expression})`;
-    }
+    // Preserve a method's receiver. Factories can return either a handler or data.
+    return value && (value.type === 'MemberExpression' || value.type === 'ChainExpression')
+      ? call
+      : `(fn => typeof fn === "function" ? fn(${args}) : fn)(${expression})`;
   } catch {
     // Leave statement bodies and syntax errors to the existing evaluator.
+    return legacy ? call : undefined;
   }
-  return legacy ? call : undefined;
 }
 
 function synchronousResponse(value: unknown): ProviderResponse {
@@ -99,10 +98,10 @@ export async function createTransformResponse(
   } else if (typeof parser === 'string') {
     const trimmedParser = parser.trim();
     const expression = inlineExpression(trimmedParser, 'json, text, context');
+    let transformFn: Function | undefined;
     return (data, text, context) => {
       try {
-        // Add process parameter for ESM compatibility - allows process.mainModule.require to work
-        const transformFn = new Function(
+        transformFn ??= new Function(
           'json',
           'text',
           'context',
@@ -110,7 +109,7 @@ export async function createTransformResponse(
           `try { return ${expression ?? `(${trimmedParser})`}; } catch(e) { throw new Error('Transform failed: ' + e.message + ' : ' + text + ' : ' + JSON.stringify(json) + ' : ' + JSON.stringify(context)); }`,
         );
         const processShim = getProcessShim();
-        const resp: unknown = transformFn(data || null, text, context || undefined, processShim);
+        const resp = transformFn(data || null, text, context || undefined, processShim);
 
         return expression ? synchronousResponse(resp) : normalizeResponseTransformResult(resp);
       } catch (err) {
@@ -159,10 +158,10 @@ export async function createTransformRequest(
       !expression && /\breturn\b/.test(trimmedTransform)
         ? trimmedTransform
         : `return ${expression ?? `(${trimmedTransform})`};`;
+    let transformFn: Function | undefined;
     return async (prompt, vars, context) => {
       try {
-        // Add process parameter for ESM compatibility - allows process.mainModule.require to work
-        const transformFn = new Function(
+        transformFn ??= new Function(
           'prompt',
           'vars',
           'context',
@@ -170,8 +169,7 @@ export async function createTransformRequest(
           `try { ${body}\n } catch(e) { throw new Error('Transform failed: ' + e.message); }`,
         );
 
-        const processShim = getProcessShim();
-        return await transformFn(prompt, vars, context || undefined, processShim);
+        return await transformFn(prompt, vars, context || undefined, getProcessShim());
       } catch (err) {
         logger.error(
           `[Http Provider] Error in request transform: ${String(err)}. Prompt: ${prompt}. Vars: ${safeJsonStringify(vars)}. Context: ${safeJsonStringify(sanitizeProviderObject(context, 'request transform'))}.`,
