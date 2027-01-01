@@ -4,6 +4,7 @@ import path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import logger from '../../src/logger';
 import {
   generateOptimizedPromptCandidates,
   optimizePromptTestSuite,
@@ -191,6 +192,7 @@ it('redacts and bounds a graded default test and keeps its prompt on a custom sc
 });
 
 it('adopts the better held-out answer despite a lower search score', async () => {
+  const info = vi.spyOn(logger, 'info');
   const result = await optimizePromptTestSuite(
     {},
     suite({
@@ -208,9 +210,13 @@ it('adopts the better held-out answer despite a lower search score', async () =>
     bestPrompt: { raw: 'better', metrics: { score: 0 } },
     bestValidationPrompt: { raw: 'better', metrics: { score: 1 } },
   });
+  expect(info).toHaveBeenCalledWith(
+    expect.stringContaining('Optimization improved validation score from 0.0000 to 1.0000.'),
+  );
 });
 
 it('keeps search evidence separate and ranks validation ahead of search, using search to break ties', async () => {
+  const info = vi.spyOn(logger, 'info');
   const outputPath = path.join(tempDir(), 'results.jsonl');
   writeFileSync(outputPath, 'original\n');
   suggestions.callApi
@@ -244,6 +250,12 @@ it('keeps search evidence separate and ranks validation ahead of search, using s
     bestPrompt: { raw: 'holdout search {{row}}', metrics: { score: 7 } },
     bestValidationPrompt: { raw: 'holdout search {{row}}', metrics: { score: 7 } },
   });
+  expect(info).toHaveBeenCalledWith(
+    expect.stringContaining(
+      'Validation score tied at 7.0000. Search score improved from 0.0000 to 7.0000.',
+    ),
+  );
+  expect(info).not.toHaveBeenCalledWith(expect.stringContaining('improved validation score'));
   expect(
     result.bestValidationEval?.results.some((r) => r.response?.output === 'holdout search private'),
   ).toBe(true);

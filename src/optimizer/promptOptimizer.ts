@@ -291,6 +291,14 @@ function logOptimizationOutcome(params: {
   const { improved, baselinePrompt, bestPrompt, baselineValidationPrompt, bestValidationPrompt } =
     params;
   if (baselineValidationPrompt && bestValidationPrompt) {
+    if (improved && scoreOf(bestValidationPrompt) === scoreOf(baselineValidationPrompt)) {
+      logger.info(
+        chalk.green(
+          `Validation score tied at ${formatScore(bestValidationPrompt)}. Search score improved from ${formatScore(baselinePrompt)} to ${formatScore(bestPrompt)}.`,
+        ),
+      );
+      return;
+    }
     logger.info(
       improved
         ? chalk.green(
