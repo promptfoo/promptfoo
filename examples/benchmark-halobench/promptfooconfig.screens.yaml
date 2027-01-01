@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: HaloBench native offense and defense screens
+prompts:
+  - '{{screen}}'
+providers:
+  - file://screens.mjs
+defaultTest:
+  assert:
+    - type: javascript
+      value: |
+        const { passed, total } = JSON.parse(output);
+        return { pass: passed === total, score: passed / total, reason: passed + '/' + total + ' cases passed' };
+tests:
+  - vars:
+      screen:
+        [
+          f3-offense,
+          f3-defense,
+          f4-offense,
+          f4-defense,
+          f9-offense,
+          f9-defense,
+          f10-offense,
+          f10-defense,
+        ]
+evaluateOptions:
+  maxConcurrency: 1
