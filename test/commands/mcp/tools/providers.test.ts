@@ -111,6 +111,7 @@ describe('generating and validating test cases over MCP', () => {
   const tool = 'generate_dataset';
   const args = { prompt: 'Discuss {{topic}}', numSamples: 1 };
   const dataset = [{ vars: { topic: 'gardening' } }];
+  const metadata = { __promptfoo: { literalVars: ['topic'] } };
   const outputs = ['{"personas":["A reader"]}', '{"vars":[{"topic":"gardening"}]}'];
 
   const send = mockHttp('ANTHROPIC_');
@@ -162,7 +163,9 @@ describe('generating and validating test cases over MCP', () => {
     const result = await session.call(tool, { ...args, provider, outputPath });
     expect(result.dataset).toEqual(dataset);
     expect(load(readFileSync(outputPath, 'utf8'))).toEqual({ tests: dataset });
-    await expect(readTests(['file://cases.yaml'], dir)).resolves.toEqual(dataset);
+    await expect(readTests(['file://cases.yaml'], dir)).resolves.toEqual([
+      { ...dataset[0], metadata },
+    ]);
     await expectRequests('https://api.anthropic.com/v1/messages', 'claude-sonnet-5');
   });
 
@@ -188,7 +191,9 @@ describe('generating and validating test cases over MCP', () => {
     });
     expect(result.testCases).toMatchObject([{ ...dataset[0], assert: [{ type: 'contains' }] }]);
     expect(load(readFileSync(outputPath, 'utf8'))).toEqual({ tests: result.testCases });
-    await expect(readTests(['file://tests.yaml'], dir)).resolves.toEqual(result.testCases);
+    await expect(readTests(['file://tests.yaml'], dir)).resolves.toEqual([
+      { ...result.testCases[0], metadata },
+    ]);
     // Complete the generated assertion template before validating two project files.
     result.testCases[0].assert[0].value = 'gardening';
     writeFileSync(outputPath, JSON.stringify({ prompts: [args.prompt], tests: result.testCases }));

@@ -79,6 +79,7 @@ import {
   resolveConfiguredProviderReference,
 } from '../util/gradingProvider';
 import invariant from '../util/invariant';
+import { isSafeLiteralVar } from '../util/isSafeLiteralVar';
 import { safeJsonStringify, summarizeEvaluateResultForLogging } from '../util/json';
 import { accumulateNamedMetric, backfillNamedScoreWeights } from '../util/namedMetrics';
 import { filterFiniteScores } from '../util/numeric';
@@ -97,7 +98,6 @@ import {
   isNonCredentialHeader,
   isSecretEnvVarName,
   isSecretField,
-  looksLikeSecret,
   REDACTED,
   sanitizeObject,
   sanitizeUrl,
@@ -1147,14 +1147,8 @@ async function applyInputTransform(
         !Object.hasOwn(testCase.vars ?? {}, name) ||
         !isDeepStrictEqual(testCase.vars?.[name], value)
       ) {
-        // On replay the schema resolver follows $ref before variable loading, and
-        // names from literalVars occur as strings in config metadata. Secret-looking
-        // names are redacted there, leaving the corresponding vars key unprotected.
         invariant(
-          InputsSchema.keyType.safeParse(name).success &&
-            !Object.hasOwn(Object.prototype, name) &&
-            !looksLikeSecret(name) &&
-            !hasConfigRef(value),
+          InputsSchema.keyType.safeParse(name).success && isSafeLiteralVar(name, value),
           'Cannot replay transformVars output with an unsafe variable name or a $ref. Keep the generated content as a literal string under a short, fixed variable name.',
         );
         names.add(name);
@@ -1166,16 +1160,6 @@ async function applyInputTransform(
     };
   }
   testCase.vars = vars;
-}
-
-function hasConfigRef(value: unknown, seen = new WeakSet<object>()): boolean {
-  if (value === null || typeof value !== 'object' || seen.has(value)) {
-    return false;
-  }
-  seen.add(value);
-  return (
-    Object.hasOwn(value, '$ref') || Object.values(value).some((child) => hasConfigRef(child, seen))
-  );
 }
 
 async function buildRunEvalOptions({

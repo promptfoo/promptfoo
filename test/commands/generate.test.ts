@@ -89,8 +89,12 @@ it('wraps generated variables as tests in a separate YAML file that loads via fi
   expect(readYaml(outputPath)).toEqual({ tests });
   expect(readYaml(configPath)).toEqual(config);
   const reference = `file://${path.basename(outputPath)}`;
-  await expect(readTests(reference, directory)).resolves.toEqual(tests);
-  await expect(readTests([reference], directory)).resolves.toEqual(tests);
+  const expected = tests.map((test) => ({
+    ...test,
+    metadata: { __promptfoo: { literalVars: ['city'] } },
+  }));
+  await expect(readTests(reference, directory)).resolves.toEqual(expected);
+  await expect(readTests([reference], directory)).resolves.toEqual(expected);
 });
 
 it('writes CSV columns from generated variables', async () => {

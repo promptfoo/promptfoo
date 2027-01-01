@@ -161,8 +161,56 @@ describe('local tabular test files', () => {
       const tests = [{ vars: { city: 'Lyon' } }, { vars: { city: 'Bordeaux' } }];
       const ref = `file://generated.${ext}`;
       write(`generated.${ext}`, JSON.stringify({ tests }));
-      await expect(readTests([ref], base)).resolves.toEqual(tests);
-      await expect(readTests(ref, base)).resolves.toMatchObject(tests);
+      const expected = tests.map((test) => ({
+        ...test,
+        metadata: { __promptfoo: { literalVars: ['city'] } },
+      }));
+      await expect(readTests([ref], base)).resolves.toEqual(expected);
+      await expect(readTests(ref, base)).resolves.toMatchObject(expected);
+    },
+  );
+
+  it('loads Unicode generated queries as data through a YAML source path', async () => {
+    const vars = { 城市: 'file://missing.yaml' };
+    write('generated.yml', JSON.stringify({ tests: [{ vars }] }));
+    const source = { path: 'file://generated.yml' };
+    const expected = [
+      { vars, description: 'Row #1', metadata: { __promptfoo: { literalVars: ['城市'] } } },
+    ];
+    await expect(readTests(source, base)).resolves.toEqual(expected);
+    await expect(readTests([source], base)).resolves.toEqual(expected);
+  });
+
+  it('keeps generated queries literal on replay and watches only authored references', async () => {
+    restoreEnv = mockProcessEnv({ CANARY: 'from environment' });
+    const file = write('canary.txt', 'from file');
+    const queries = ['file://canary.txt', '{{ env.CANARY }}'];
+    const tests = queries.map((q) => ({ vars: { q } }));
+    write('generated.yaml', JSON.stringify({ tests }));
+    write('authored.yaml', JSON.stringify(tests));
+    for (const [source, expected] of [
+      ['generated.yaml', queries],
+      ['authored.yaml', ['from file', 'from environment']],
+    ] as const) {
+      const rows = await readTestConfigs(source, base);
+      const target = createMockProvider();
+      await evaluateSuite({
+        tests: await readTests(rows, base),
+        prompts: [toPrompt('{{q}}')],
+        providers: [target],
+      });
+      const prompts = target.callApi.mock.calls.map(([prompt]) => prompt);
+      expect(prompts.sort()).toEqual([...expected].sort());
+    }
+    expect(resolveTestsWatchPaths(['generated.yaml'], base)).not.toContain(file);
+    expect(resolveTestsWatchPaths(['authored.yaml'], base)).toContain(file);
+  });
+
+  it.each([{ q: { nested: { $ref: 'missing.json' } } }, { 'file://missing.txt': 'q' }])(
+    'rejects unsafe generated vars before resolving references',
+    async (vars) => {
+      write('unsafe.yaml', JSON.stringify({ tests: [{ vars }] }));
+      await expect(readTests('unsafe.yaml', base)).rejects.toThrow('unsafe variable names');
     },
   );
 
@@ -736,7 +784,11 @@ describe('remote tests', () => {
     const row = { vars: { q: 'file://missing.txt' } };
     vi.mocked(readAzureBlobText).mockResolvedValue(JSON.stringify({ tests: [row] }));
     await expect(readTests(`az://account/container/tests.${ext}`)).resolves.toEqual([
-      { ...row, description: 'Row #1', metadata },
+      {
+        ...row,
+        description: 'Row #1',
+        metadata: { __promptfoo: { remote: true, literalVars: ['q'] } },
+      },
     ]);
   });
 
