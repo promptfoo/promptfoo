@@ -212,4 +212,49 @@ describe('ElevenLabs HTTP client', () => {
       expect(send).toHaveBeenCalledTimes(1);
     },
   );
+
+  it.each([
+    {
+      status: 401,
+      detail: { code: 'invalid_api_key', message: 'Invalid API key' },
+      name: 'ElevenLabsAuthError',
+      message: 'Invalid API key',
+    },
+    {
+      status: 404,
+      detail: { code: 'voice_not_found', message: 'Voice not found' },
+      name: 'ElevenLabsAPIError',
+      message: 'Voice not found',
+    },
+    {
+      status: 422,
+      detail: [{ loc: ['body', 'text'], msg: 'Field required', type: 'missing' }],
+      name: 'ElevenLabsAPIError',
+      message: '[{"loc":["body","text"],"msg":"Field required","type":"missing"}]',
+    },
+    {
+      status: 429,
+      detail: { code: 'concurrent_limit_exceeded', message: 'Too many concurrent requests' },
+      name: 'ElevenLabsRateLimitError',
+      message: 'Rate limit exceeded: Too many concurrent requests',
+    },
+    {
+      status: 400,
+      detail: 'Unsupported model',
+      name: 'ElevenLabsAPIError',
+      message: 'Unsupported model',
+    },
+    {
+      status: 400,
+      detail: null,
+      name: 'ElevenLabsAPIError',
+      message: 'API request failed',
+    },
+  ])(
+    'reports "$message" from the HTTP $status error detail',
+    async ({ status, detail, name, message }) => {
+      send.mockResolvedValueOnce(Response.json({ detail }, { status }));
+      await expect(client.post('/create', {})).rejects.toMatchObject({ name, message });
+    },
+  );
 });

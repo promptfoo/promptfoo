@@ -361,30 +361,36 @@ export class ElevenLabsClient {
       errorData, // errorData is sanitized automatically
     });
 
+    // `detail` is an object with a message, a list of validation errors, or a string.
+    const { detail } = errorData;
+    const detailMessage =
+      detail && typeof detail === 'object' ? detail.message || JSON.stringify(detail) : detail;
+
     // Handle specific error cases
     if (response.status === 401 || response.status === 403) {
       throw new ElevenLabsAuthError(
-        errorData.message || 'Authentication failed. Please check your API key.',
+        errorData.message || detailMessage || 'Authentication failed. Please check your API key.',
       );
     }
 
     // Handle rate limiting
     if (response.status === 429) {
+      // The scheduler looks for "rate limit" in the error text to decide whether to retry.
+      const rateLimitMessage =
+        errorData.message ||
+        (detailMessage ? `Rate limit exceeded: ${detailMessage}` : 'Rate limit exceeded');
       const retryAfter = response.headers.get('Retry-After');
       if (retryAfter && attempt < retries) {
         const waitMs = parseInt(retryAfter) * 1000;
         logger.debug(`[ElevenLabs Client] Rate limited, waiting ${waitMs}ms`);
         await new Promise((resolve) => setTimeout(resolve, waitMs));
-        throw new ElevenLabsRateLimitError(
-          errorData.message || 'Rate limit exceeded',
-          parseInt(retryAfter),
-        );
+        throw new ElevenLabsRateLimitError(rateLimitMessage, parseInt(retryAfter));
       }
-      throw new ElevenLabsRateLimitError(errorData.message || 'Rate limit exceeded');
+      throw new ElevenLabsRateLimitError(rateLimitMessage);
     }
 
     throw new ElevenLabsAPIError(
-      errorData.message || errorData.detail || 'API request failed',
+      errorData.message || detailMessage || 'API request failed',
       response.status,
       errorData,
     );
