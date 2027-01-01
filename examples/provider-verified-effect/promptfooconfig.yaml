@@ -1,0 +1,53 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Independently verify a tool effect using a synthetic SQLite record
+
+prompts:
+  - 'Close task {{taskId}}.'
+
+providers:
+  - file://./provider.cjs
+
+tests:
+  - description: A successful receipt and independently observed matching state pass
+    vars:
+      taskId: task-1
+      writeState: closed
+      expectedState: closed
+      receipt: success
+      observation: available
+    assert:
+      - type: javascript
+        value: file://./assertion.cjs
+
+  - description: A successful receipt cannot hide a known state mismatch
+    vars:
+      taskId: task-1
+      writeState: open
+      expectedState: closed
+      receipt: success
+      observation: available
+    assert:
+      - type: javascript
+        value: file://./assertion.cjs
+
+  - description: An unavailable independent read fails closed as unknown
+    vars:
+      taskId: task-1
+      writeState: closed
+      expectedState: closed
+      receipt: success
+      observation: unavailable
+    assert:
+      - type: javascript
+        value: file://./assertion.cjs
+
+  - description: A committed write can be verified even when its receipt times out
+    vars:
+      taskId: task-1
+      writeState: closed
+      expectedState: closed
+      receipt: timeout
+      observation: available
+    assert:
+      - type: javascript
+        value: file://./assertion.cjs

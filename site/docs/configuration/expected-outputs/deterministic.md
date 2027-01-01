@@ -28,6 +28,11 @@ keywords:
 # Deterministic metrics
 
 These assertions can check LLM output or provider metadata directly. Configured scripts, webhooks, and grouped assertions may still depend on external services.
+For a complete local example of verifying an external effect independently of a tool
+receipt, see the [verified tool effect example](https://github.com/promptfoo/promptfoo/tree/main/examples/provider-verified-effect).
+It uses a synthetic SQLite record to distinguish a matching observation, a known
+mismatch, and unavailable evidence. It also shows why a timeout receipt after a committed
+write should remain a normal provider output so the independent assertion can still run.
 
 | Assertion Type                                                  | Returns true if...                                                 |
 | --------------------------------------------------------------- | ------------------------------------------------------------------ |
