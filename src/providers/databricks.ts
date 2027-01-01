@@ -1,5 +1,6 @@
 import { resolveProviderEnv } from './env';
 import { OpenAiChatCompletionProvider } from './openai/chat';
+import { appendOpenAiApiPath } from './openai/util';
 
 import type { ProviderOptions } from '../types/providers';
 import type { OpenAiCompletionOptions } from './openai/types';
@@ -53,12 +54,28 @@ export type DatabricksMosaicAiProviderOptions = ProviderOptions & {
  * @see https://docs.databricks.com/en/machine-learning/foundation-models/index.html
  */
 export class DatabricksMosaicAiChatCompletionProvider extends OpenAiChatCompletionProvider {
-  config: DatabricksMosaicAiCompletionOptions;
+  declare config: DatabricksMosaicAiCompletionOptions;
+
+  protected override getGenAISystem(): string {
+    return 'databricks';
+  }
+
+  // Unity Gateway spells GPT versions with hyphens. Normalize for request rules
+  // only, preserving the service name on the wire and for billing.
+  protected override normalizeCapabilityModelName(modelName: string): string {
+    return modelName.startsWith('system.ai.gpt-')
+      ? modelName.slice('system.ai.'.length).replace(/^(gpt-\d+)-(\d{1,2})(?=-|$)/, '$1.$2')
+      : modelName;
+  }
+
+  protected override isReasoningModel(modelName = this.getCapabilityModelName()): boolean {
+    return super.isReasoningModel(this.normalizeCapabilityModelName(modelName));
+  }
 
   constructor(modelName: string, providerOptions: DatabricksMosaicAiProviderOptions) {
+    const { config, env } = providerOptions;
     const workspaceUrl =
-      providerOptions.config?.workspaceUrl ||
-      resolveProviderEnv(providerOptions.env, ['DATABRICKS_WORKSPACE_URL'])?.value;
+      config?.workspaceUrl || resolveProviderEnv(env, ['DATABRICKS_WORKSPACE_URL'])?.value;
 
     if (!workspaceUrl) {
       throw new Error(
@@ -66,32 +83,24 @@ export class DatabricksMosaicAiChatCompletionProvider extends OpenAiChatCompleti
       );
     }
 
-    // Ensure workspace URL doesn't have trailing slash
-    const cleanWorkspaceUrl = workspaceUrl.replace(/\/$/, '');
-
-    // Databricks accepts both foundation and custom endpoint names in the model field.
-    // The inherited chat transport appends /chat/completions to this base URL.
-    const apiBaseUrl = `${cleanWorkspaceUrl}/serving-endpoints`;
-
-    const mergedConfig: DatabricksMosaicAiCompletionOptions = {
-      ...providerOptions.config,
-      apiKeyEnvar: providerOptions.config?.apiKeyEnvar || 'DATABRICKS_TOKEN',
-      apiBaseUrl,
-      // The shared OpenAI transport sends additional request fields via passthrough.
-      ...(providerOptions.config?.usageContext && {
-        passthrough: {
-          ...providerOptions.config.passthrough,
-          usage_context: providerOptions.config.usageContext,
-        },
-      }),
-    };
+    const { passthrough, usageContext } = config ?? {};
+    const model = passthrough && 'model' in passthrough ? passthrough.model : modelName;
+    if (typeof model !== 'string' || !model || model !== model.trim()) {
+      throw new Error('Databricks requires a nonempty model name without surrounding whitespace.');
+    }
+    const unity = model.startsWith('system.ai.');
+    const route = unity ? 'ai-gateway/mlflow/v1' : 'serving-endpoints';
 
     super(modelName, {
       ...providerOptions,
-      config: mergedConfig,
+      config: {
+        ...(unity && { omitDefaults: true }),
+        ...config,
+        apiKeyEnvar: config?.apiKeyEnvar || 'DATABRICKS_TOKEN',
+        apiHost: undefined,
+        apiBaseUrl: appendOpenAiApiPath(workspaceUrl, route),
+        ...(usageContext && { passthrough: { ...passthrough, usage_context: usageContext } }),
+      },
     });
-
-    // Set the config property with the full Databricks-specific configuration
-    this.config = mergedConfig;
   }
 }

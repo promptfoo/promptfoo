@@ -7,7 +7,7 @@ import { assert, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import logger from '../../src/logger';
 import Eval from '../../src/models/eval';
 import { ResultFailureReason } from '../../src/types/index';
-import { writeOutput } from '../../src/util/output';
+import { writeMultipleOutputs, writeOutput } from '../../src/util/output';
 import { createEvaluateResult } from '../factories/eval';
 import { createTempDir, removeTempDir } from './utils';
 
@@ -17,10 +17,15 @@ let filename: string;
 let record: Eval;
 const write = () => writeOutput(filename, record, null);
 const read = (file = filename) => fs.readFileSync(file, 'utf8');
+function readRows() {
+  const lines = read().split(os.EOL);
+  expect(lines.pop()).toBe('');
+  return lines.map((line) => JSON.parse(line));
+}
 const original = '{"saved":true}\n';
 const row = (output: string, testIdx = 0, promptIdx = 0) =>
   createEvaluateResult({ testIdx, promptIdx, response: { output } });
-const denied = (code: string) => Object.assign(new Error(code), { code });
+const fsError = (code: string) => Object.assign(new Error(code), { code });
 const posix = it.runIf(process.platform !== 'win32');
 
 beforeEach(async () => {
@@ -45,9 +50,7 @@ it('writes one complete JSON object per line through the 100-result batch bounda
     yield [];
   };
   await write();
-  const lines = read().split(os.EOL);
-  expect(lines.pop()).toBe('');
-  const records = lines.map((line) => JSON.parse(line));
+  const records = readRows();
   expect(records).toHaveLength(101);
   expect(records[0].response.output).toBe('new');
   expect(records[99]).toMatchObject({ testIdx: 99, response: { output: 'line\n99' } });
@@ -122,29 +125,73 @@ it('merges surviving streamed, persisted and finalized rows by test and prompt a
   record.recordResultPersistenceFailure(fresh);
   record.recordFinalJsonlResult(row('final score', 0, 1));
   await write();
-  const results = read()
-    .trim()
-    .split(os.EOL)
-    .map((line) => JSON.parse(line));
-  expect(results.find((r) => r.testIdx === 0 && r.promptIdx === 0)).toMatchObject({
+  const results = readRows().sort((a, b) => a.testIdx - b.testIdx || a.promptIdx - b.promptIdx);
+  expect(results.map((r) => [r.testIdx, r.promptIdx, r.response.output])).toEqual([
+    [0, 0, 'fresh retry'],
+    [0, 1, 'final score'],
+    [1, 0, 'db only'],
+    [1, 1, 'file only'],
+  ]);
+  expect(results[0]).toMatchObject({
     success: true,
     score: 1,
     failureReason: ResultFailureReason.NONE,
   });
-  const values = results.map((r) => [r.testIdx, r.promptIdx, r.response.output]);
-  expect(values).toHaveLength(4);
-  expect(values).toEqual(
-    expect.arrayContaining([
-      [0, 0, 'fresh retry'],
-      [0, 1, 'final score'],
-      [1, 0, 'db only'],
-      [1, 1, 'file only'],
-    ]),
-  );
 });
 
+it('recovers healthy, absent and redirected JSONL without replacing an unreadable stream', async () => {
+  const blocked = path.join(dir, 'blocked.jsonl');
+  const missing = path.join(dir, 'missing.jsonl');
+  const redirected = path.join(dir, 'redirected.jsonl');
+  const sources = [blocked, filename, missing];
+  record = new Eval({ outputPath: sources });
+  const stale = {
+    ...row(''),
+    success: false,
+    error: 'old',
+    failureReason: ResultFailureReason.ERROR,
+  };
+  const retry = row('retry');
+  await record.addResult(stale);
+  record.recordResultPersistenceFailure(retry);
+  fs.writeFileSync(blocked, original);
+  const rows = [stale, retry, row('streamed only', 1)];
+  fs.writeFileSync(filename, rows.map((r) => JSON.stringify(r)).join('\n'));
+
+  const error = fsError('EACCES');
+  const readFile = files.readFile;
+  const reader = vi
+    .spyOn(files, 'readFile')
+    .mockImplementation((file, options) =>
+      file === blocked ? Promise.reject(error) : readFile(file, options),
+    );
+  const alias = dir + path.sep + '.' + path.sep + path.basename(blocked);
+  await expect(
+    writeMultipleOutputs([alias, filename, missing, redirected], record, null),
+  ).rejects.toMatchObject({ errors: [error] });
+  expect(reader.mock.calls.map(([file]) => file).sort()).toEqual([...sources].sort());
+  expect(read(blocked)).toBe(original);
+  expect(read(missing)).toBe(read());
+  expect(read(redirected)).toBe(read());
+  expect(readRows()).toMatchObject([
+    { testIdx: 0, success: true, response: { output: 'retry' } },
+    { testIdx: 1, response: { output: 'streamed only' } },
+  ]);
+});
+
+it.each(['writeFile', 'appendFile', 'rename'] as const)(
+  'preserves the original if %s runs out of space',
+  async (operation) => {
+    fs.writeFileSync(filename, original);
+    vi.spyOn(files, operation).mockRejectedValueOnce(fsError('ENOSPC'));
+    await expect(write()).rejects.toMatchObject({ code: 'ENOSPC' });
+    expect(read()).toBe(original);
+    expect(fs.readdirSync(dir)).toEqual(['out.jsonl']);
+  },
+);
+
 function denySidecar() {
-  vi.spyOn(files, 'writeFile').mockRejectedValueOnce(denied('EACCES'));
+  vi.spyOn(files, 'writeFile').mockRejectedValueOnce(fsError('EACCES'));
 }
 
 it('replaces a writable file even when its directory disallows new entries', async () => {
@@ -162,7 +209,7 @@ it('uses the completed artifact if rename fails after the result cursor closes',
   fs.writeFileSync(filename, original);
   vi.spyOn(files, 'rename').mockImplementationOnce(async () => {
     record.results.length = 0;
-    throw denied('EPERM');
+    throw fsError('EPERM');
   });
   await write();
   expect(JSON.parse(read()).response.output).toBe('new');
@@ -174,7 +221,7 @@ it('surfaces the destination denial on a first-time write', async () => {
   const copy = files.copyFile;
   vi.spyOn(files, 'copyFile').mockImplementation(async (src, dst, mode) => {
     if (dst === filename) {
-      throw denied('EPERM');
+      throw fsError('EPERM');
     }
     await copy(src, dst, mode);
   });
@@ -228,7 +275,7 @@ it.each([true, false])(
 
 it('reports the locations of a retained backup directory and populated sidecar after cleanup errors', async () => {
   fs.writeFileSync(filename, original);
-  vi.spyOn(files, 'rename').mockRejectedValueOnce(denied('EPERM'));
+  vi.spyOn(files, 'rename').mockRejectedValueOnce(fsError('EPERM'));
   vi.spyOn(files, 'rm').mockImplementation(async (file) => {
     if (fs.statSync(file).isDirectory()) {
       onTestFinished(() => removeTempDir(String(file)));

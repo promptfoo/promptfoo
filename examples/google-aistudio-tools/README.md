@@ -1,6 +1,6 @@
 # google-aistudio-tools (Google AI Studio Tools)
 
-This example demonstrates how to use Google AI Studio's function calling, search capabilities, code execution, and URL context features with promptfoo.
+Test function calling, search, code execution, and URL context on Google AI Studio. The weather example uses `google:gemini-3.8-flash` with function declarations, so promptfoo sends the request through GenerateContent. [Gemini API selection](https://www.promptfoo.dev/docs/providers/google/#choosing-a-gemini-text-api)
 
 You can run this example with:
 
@@ -42,7 +42,6 @@ The search grounding configuration (`promptfooconfig.search.yaml`) demonstrates:
 
 - Using Gemini 3.8 Flash with Google Search as a tool
 - Using Gemini 3.5 Flash-Lite with thinking capabilities and Search grounding
-- Comparing a stable Gemini 2.5 model with the new models
 - Testing queries that benefit from real-time web information
 - Verifying responses include relevant information
 
@@ -123,6 +122,6 @@ This example demonstrates three approaches to search:
 
 ## Further Resources
 
-- [Google AI Studio Function Calling documentation](https://ai.google.dev/docs/function_calling)
-- [Google AI Studio Search Grounding documentation](https://ai.google.dev/docs/gemini_api/grounding)
-- [promptfoo Google Provider documentation](/docs/providers/google)
+- [Function calling with the Gemini API](https://ai.google.dev/gemini-api/docs/function-calling)
+- [Grounding with Google Search](https://ai.google.dev/gemini-api/docs/google-search)
+- [Promptfoo Google provider](https://www.promptfoo.dev/docs/providers/google/)

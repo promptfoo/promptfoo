@@ -208,11 +208,24 @@ it.each(['shutdown', 'timeout', 'cleanup'] as const)(
     if (mode !== 'cleanup') {
       expect(helperPids()).toHaveLength(1);
     }
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
-    const operation = mode === 'shutdown' ? pool.shutdown() : call(mode).catch((error) => error);
-    if (mode !== 'shutdown') {
-      await vi.waitUntil(() => existsSync(path.join(directory, 'waiting')), { timeout });
-      vi.advanceTimersByTime(timeout);
+    let operation: Promise<unknown>;
+    if (mode === 'shutdown') {
+      operation = pool.shutdown();
+    } else {
+      const waiting = path.join(directory, 'waiting');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        operation = call(mode).catch((error) => error);
+        // Vitest's polling helpers advance fake timers between attempts.
+        const startup = AbortSignal.timeout(timeout);
+        while (!existsSync(waiting)) {
+          await delay(10, undefined, { signal: startup });
+        }
+        // Trigger only the request deadline. Cleanup schedules timers after restoration.
+        vi.advanceTimersByTime(timeout);
+      } finally {
+        vi.useRealTimers();
+      }
     }
     const deadline = new AbortController();
     onTestFinished(() => deadline.abort());
