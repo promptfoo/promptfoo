@@ -140,7 +140,7 @@ describe('trajectory:tool-sequence', () => {
           'gen_ai.operation.name': 'chat',
           'result.function.call.name': 'result',
           'tool.definition.function.call.name': 'definition',
-          'notatoolcallname': 'metadata',
+          notatoolcallname: 'metadata',
           'code.function.name': 'method',
           'tool.provider': 'fixture',
           'gen_ai.request.tool_choice': 'auto',
@@ -268,7 +268,10 @@ describe('trajectory:tool-args-match', () => {
       'mcp.arguments': '{"order_id":"123"}',
     },
     { 'input.mime_type': 'application/json', 'input.value': '{"order_id":"123"}' },
-    { 'tool.input_schema': '{"type":"object"}', 'langfuse.observation.input': '{"order_id":"123"}' },
+    {
+      'tool.input_schema': '{"type":"object"}',
+      'langfuse.observation.input': '{"order_id":"123"}',
+    },
     { 'input.metadata': 'ignored', 'input.value': '{"order_id":"123"}' },
   ])('prefers recorded arguments over telemetry in %j', async (attributes) => {
     const calls = createTrace([
@@ -282,7 +285,10 @@ describe('trajectory:tool-args-match', () => {
 
   it('reports missing arguments when only usage is recorded', async () => {
     const calls = createTrace([
-      { name: 'invoke', attributes: { 'tool.name': 'search_orders', 'gen_ai.usage.input_tokens': 42 } },
+      {
+        name: 'invoke',
+        attributes: { 'tool.name': 'search_orders', 'gen_ai.usage.input_tokens': 42 },
+      },
     ]);
     const value = { name: 'search_orders', args: { order_id: '123' } };
     expect(await runTraceAssertion({ type, value }, calls)).toMatchObject(
