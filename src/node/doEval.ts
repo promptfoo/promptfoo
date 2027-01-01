@@ -1194,6 +1194,7 @@ async function doEvalWithEnv(
         !repeatStability &&
         targetErrorStatus == null &&
         !cacheHits &&
+        !evaluateOptions.abortSignal?.aborted &&
         !evalRecord.evalTimedOut &&
         !evalRecord.resultPersistenceFailed &&
         !(await hasCachedResults(evalRecord)),

@@ -1759,6 +1759,32 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  'reports an interval only for a completed host run (cancel=%s)',
+  async (cancel) => {
+    const controller = new AbortController();
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => logger);
+    const flags = { passRateCi: true, maxConcurrency: 1, cache: false, write: false };
+    const record = await run(
+      flags,
+      { tests: [{ description: 'first' }, { description: 'second' }] },
+      {
+        abortSignal: controller.signal,
+        progressCallback(completed) {
+          if (cancel && completed === 1) {
+            controller.abort();
+          }
+        },
+      },
+    );
+    expect(await record.getResults()).toHaveLength(cancel ? 1 : 2);
+    const line = info.mock.calls
+      .map(([message]) => String(message))
+      .find((message) => message.includes('passed'));
+    expect(line?.includes('95% CI')).toBe(!cancel);
+  },
+);
+
 it.each(['caller', 'suite', 'restricted'] as const)(
   'preserves worker revision permissions for %s settings',
   async (source) => {
