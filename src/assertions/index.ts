@@ -691,6 +691,10 @@ async function runAssertionInternal({
           ? 'passed'
           : 'failed';
       result.reason = `${assertion.type} ${outcome} with templated expectations`;
+      // Token accounting uses the presence of this field to identify a grader call.
+      if (result.metadata?.renderedGradingPrompt !== undefined) {
+        result.metadata.renderedGradingPrompt = '[Redacted templated trajectory goal]';
+      }
     }
 
     // Store rendered assertion value in metadata if it differs from the original template

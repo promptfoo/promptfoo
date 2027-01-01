@@ -88,6 +88,27 @@ describe(type, () => {
     });
   });
 
+  it('sends a templated object goal to the judge without exposing it in the result', async () => {
+    const provider = createMockProvider({
+      response: { output: '{"pass":true,"score":0.85,"reason":"private-goal"}' },
+    });
+    const result = await runAssertion({
+      assertion: { type, value: { goal: '{{ objective }}' } },
+      test: {
+        vars: { objective: 'private-goal' },
+        options: { provider, rubricPrompt: '{{ goal }}' },
+      },
+      providerResponse: { output: 'Shipped' },
+      traceId: trace.traceId,
+      traceData: trace,
+    });
+
+    expect(provider.callApi.mock.calls[0][0]).toBe('private-goal');
+    expect(result).toMatchObject({ pass: true, score: 0.85 });
+    expect(result.metadata?.renderedGradingPrompt).toBeDefined();
+    expect(JSON.stringify(result)).not.toContain('private-goal');
+  });
+
   it('uses the object goal and applies the assertion threshold', async () => {
     const provider = createMockProvider({ response: { output: '{"pass":true,"score":0.6}' } });
     const result = await runTraceAssertion(
