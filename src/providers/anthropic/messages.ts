@@ -419,7 +419,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     if (!this.config.mcp?.enabled) {
       return;
     }
-    this.mcpSession ??= new McpClientSession(this.config.mcp);
+    this.mcpSession ??= new McpClientSession(this.config.mcp, /^[a-zA-Z0-9_-]{1,128}$/);
     this.mcpClient = await this.mcpSession.initialize(signal);
   }
 
