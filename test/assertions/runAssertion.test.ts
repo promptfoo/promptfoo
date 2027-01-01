@@ -215,17 +215,19 @@ describe('runAssertion', () => {
       ['a numeric string', ['-2']],
       ['a missing token', new Array<number>(3).fill(-2, 1)],
     ] as const;
-    it.each(
-      perplexityTypes.flatMap((type) =>
-        invalidLogProbs.flatMap(([label, logProbs]) =>
-          [undefined, 0.5].map((threshold) => [type, label, threshold, logProbs] as const),
-        ),
-      ),
-    )('%s rejects %s with threshold %s', async (type, _label, threshold, logProbs) => {
-      await expect(
-        measure({ type, threshold }, { logProbs: logProbs as unknown as number[] }),
-      ).rejects.toThrow('logProbs must contain only non-positive numbers');
-    });
+
+    for (const type of perplexityTypes) {
+      for (const threshold of [undefined, 0.5]) {
+        it.each(invalidLogProbs)(
+          `${type} rejects %s with threshold ${threshold}`,
+          async (_label, logProbs) => {
+            await expect(
+              measure({ type, threshold }, { logProbs: logProbs as unknown as number[] }),
+            ).rejects.toThrow('logProbs must contain only non-positive numbers');
+          },
+        );
+      }
+    }
 
     it.each(perplexityTypes)('%s rejects empty log probabilities', async (type) => {
       await expect(measure({ type, threshold: 0.5 }, { logProbs: [] })).rejects.toThrow(
