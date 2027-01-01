@@ -1,4 +1,3 @@
-import { deserialize, serialize } from 'node:v8';
 import { isDeepStrictEqual } from 'util';
 
 import async from 'async';
@@ -121,7 +120,12 @@ import {
   createEmptyAssertions,
   createEmptyTokenUsage,
 } from '../util/tokenUsageUtils';
-import { TransformInputType, transform, transformChoiceInputs } from '../util/transform';
+import {
+  cloneVariableInput,
+  TransformInputType,
+  transform,
+  transformChoiceInputs,
+} from '../util/transform';
 import { compileDerivedMetricFormula } from './derivedMetricFormula';
 import { PromptSuggestionsRejectedError, ticketRevisionRetryError } from './errors';
 import { MetaTicketRevisions } from './metaTicketRevisions';
@@ -1166,12 +1170,6 @@ async function prepareTestVariables(
   }
 
   return varNames;
-}
-
-// Detach mutable inputs without converting Buffers to Uint8Arrays. V8 also
-// preserves aliases and cycles across the entire variable graph.
-function cloneVariableInput<T>(value: T): T {
-  return deserialize(serialize(value));
 }
 
 async function applyInputTransform(

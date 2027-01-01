@@ -13,7 +13,7 @@ import {
   pathExists,
 } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
-import { transformChoiceInputs } from '../transform';
+import { cloneVariableInput, transformChoiceInputs } from '../transform';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
 
@@ -119,7 +119,10 @@ function matchConfiguredSource(
           const original = mergeDefaultVars(test, defaults).vars ?? {};
           const names = Object.keys(choices);
           transformChoiceInputs.set(row, {
-            vars: Object.fromEntries(names.map((name) => [name, original[name]])),
+            // A hook can mutate a default list shared with the selected row.
+            vars: cloneVariableInput(
+              Object.fromEntries(names.map((name) => [name, original[name]])),
+            ),
             imported: names.some((name) =>
               ownerOf(name)?.metadata?.__promptfoo?.varsFileKeys?.includes(name),
             ),

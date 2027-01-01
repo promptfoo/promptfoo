@@ -44,7 +44,7 @@ import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
 import { loadOptionalPackage } from './util/optionalPackage';
 import { extractVariablesFromTemplate, getNunjucksEngine } from './util/templates';
-import { transform } from './util/transform';
+import { transform, transformChoiceInputs } from './util/transform';
 import { loadYaml } from './util/yamlLoad';
 
 type FileMetadata = Record<string, { path: string; type: string; format?: string }>;
@@ -261,6 +261,7 @@ export function mergeVariableSources(row: Row, ...layers: (Row | undefined)[]) {
 
 export function snapshotHookInputs(input: Row) {
   const data = new Set(dataKeys(input));
+  const matrix = transformChoiceInputs.get(input);
   const hasTextFileInputs = input.metadata?.__promptfoo?.hasTextFileInputs === true;
   // A transform can decode arbitrary hook data (for example, a JSON string)
   // into a file reference. Compare the full input before any such transform.
@@ -276,6 +277,9 @@ export function snapshotHookInputs(input: Row) {
         ...row.metadata,
         __promptfoo: { ...row.metadata?.__promptfoo, hasTextFileInputs },
       };
+    }
+    if (matrix) {
+      transformChoiceInputs.set(row, matrix);
     }
     restoreFileChoices(row, original);
     const literal = new Set(literalKeys(row));
@@ -534,11 +538,7 @@ function renderProtectedPrompt(
   const columns = rowSources.getStore()?.remoteColumns;
   // A function that read vars can turn part of a payload into placeholders
   // for other columns, even when every field occurs exactly once.
-  if (
-    fields.size > 1 &&
-    (readVars ||
-      [...fields].some(([name, value]) => !columns?.has(name) || typeof value !== 'string'))
-  ) {
+  if (fields.size > 1 && (readVars || [...fields.keys()].some((name) => !columns?.has(name)))) {
     return prompt;
   }
   const payloads = [...fields.values()].filter(
@@ -554,11 +554,12 @@ function renderProtectedPrompt(
       return value;
     }
     return value.replace(/\{\{\s*(\w+)\s*\}\}|[{}\\]/g, (token, key) => {
-      if (!remaining.delete(key)) {
+      const field = fields.get(key);
+      if (!remaining.delete(key) || (fields.size > 1 && typeof field !== 'string')) {
         valid = false;
         return token;
       }
-      return String(fields.get(key) ?? '');
+      return String(field ?? '');
     });
   }
 

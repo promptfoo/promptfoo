@@ -131,6 +131,41 @@ it.each(['authored', 'imported', 'conversation'])(
   },
 );
 
+it.each([false, true])(
+  'preserves the original matrix across beforeAll (cloned: %s)',
+  async (cloned) => {
+    const hook = path.join(dir, `matrix-${cloned}.cjs`);
+    writeFileSync(
+      hook,
+      `exports.beforeAll = ({suite}) => {
+        suite.defaultTest.vars.input[1] = '{{name}}';
+        if (${cloned}) suite.tests = JSON.parse(JSON.stringify(suite.tests));
+        return {suite};
+      };`,
+    );
+    const options = { transformVars: '({doc: vars.input[1]})' };
+    const vars = { input: 'picked', name: 'private', doc: 'other' };
+    const failing = path.join(dir, 'hook-matrix.json');
+    writeFileSync(
+      failing,
+      JSON.stringify({
+        results: { version: 2, results: [{ success: false, vars, testCase: { vars, options } }] },
+      }),
+    );
+    const suite = {
+      providers: [echo],
+      prompts: [toPrompt('{{input}}|{{doc}}')],
+      extensions: ['file://' + hook + ':beforeAll'],
+      defaultTest: { vars: { input: ['picked', 'other'] } },
+      tests: [{ vars: { name: 'private' }, options }],
+    };
+    const tests = await filterTests(suite, { failing });
+    const record = await evaluateSuite({ ...suite, tests });
+    const { results } = await record.toEvaluateSummary();
+    expect(results.map((row) => row.response?.output)).toEqual(['picked|other']);
+  },
+);
+
 it('keeps nested conversation values opaque when transformed to paths', async () => {
   const record = await evaluateSuite({
     providers: [echo],
@@ -508,7 +543,7 @@ it('allows unused remote grading columns only for prompts that did not access va
       ...options,
       prompt: { ...toPrompt('source'), function: fn },
       test: {
-        vars: { query, answer: 'ground truth' },
+        vars: { query, answer: 'ground truth', id: 1, metadata: { source: 'data' } },
         metadata: { __promptfoo: { remote: true } },
       },
     });
