@@ -187,8 +187,8 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
       logger.warn(error);
     }
     if (key.startsWith('__expected')) {
-      if (value.trim() !== '') {
-        const cell = value.trimStart();
+      const cell = value.trimStart();
+      if (cell) {
         // A literal suffix can end in whitespace, including a newline.
         asserts.push(
           assertionFromString(/^(?:not-)?ends-with[:(]/.test(cell) ? cell : cell.trimEnd()),

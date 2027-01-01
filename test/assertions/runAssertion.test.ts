@@ -697,17 +697,19 @@ Turn 3: Expected tool "execute_create"
   });
 });
 
-it.each(['tail', 'new tail', 'tail middle', 'tail ', 'Tail'])(
-  'checks a case-sensitive suffix of %j',
-  async (output) => {
-    const pass = output === 'tail' || output === 'new tail';
-    expect(await grade({ type: 'ends-with', value: 'tail' }, output)).toMatchObject({
-      pass,
-      score: Number(pass),
-    });
-    expect(await grade({ type: 'not-ends-with', value: 'tail' }, output)).toMatchObject({
-      pass: !pass,
-      score: Number(!pass),
-    });
-  },
-);
+it.each([
+  ['tail', true],
+  ['new tail', true],
+  ['tail middle', false],
+  ['tail ', false],
+  ['Tail', false],
+] as const)('checks a case-sensitive suffix of %j', async (output, pass) => {
+  expect(await grade({ type: 'ends-with', value: 'tail' }, output)).toMatchObject({
+    pass,
+    score: Number(pass),
+  });
+  expect(await grade({ type: 'not-ends-with', value: 'tail' }, output)).toMatchObject({
+    pass: !pass,
+    score: Number(!pass),
+  });
+});

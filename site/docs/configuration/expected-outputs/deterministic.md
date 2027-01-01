@@ -1103,9 +1103,7 @@ See [Python assertions](/docs/configuration/expected-outputs/python).
 
 ### Ends-With
 
-The `ends-with` assertion checks if the LLM output ends with the specified string.
-
-This example checks if the output ends with "END":
+Use `ends-with` to match a literal, case-sensitive suffix and `not-ends-with` to reject it. Spaces and newlines in the suffix count, including in CSV `__expected` cells.
 
 ```yaml
 assert:
