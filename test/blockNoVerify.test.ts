@@ -62,6 +62,31 @@ describe('contributor command hook', () => {
   });
 
   it.each([
+    ['a process priority option', 'nice -n 5 git commit -m "message"'],
+    ['a PowerShell comparison', 'if ($x -ne $null) { git commit -m "message" }'],
+    ['an earlier PowerShell statement', 'if ($code -ne 0) { exit 1 }\ngit commit -m "message"'],
+  ])('allows %s before git in the upgraded CLI', (_description, command) => {
+    // The compatibility hook remains for separate bypass coverage; this checks the upgraded CLI.
+    const result = runHook(hookPaths[0], command);
+    expect(result.status).toBe(0);
+    expect(result.output).toEqual({});
+  });
+
+  it.each([
+    ['a process priority option', 'nice -n 5 git push --no-verify'],
+    ['a PowerShell comparison', 'if ($x -ne $null) { git commit -n -m "message" }'],
+    ['an earlier PowerShell statement', 'if ($code -ne 0) { exit 1 }\ngit commit -nm "message"'],
+  ])('still blocks a git bypass after %s in the upgraded CLI', (_description, command) => {
+    expectBlocked(runHook(hookPaths[0], command));
+  });
+
+  it.each(['-n', '--no-verify'])('blocks %s read before git and expanded later', (flag) => {
+    expectBlocked(
+      runHook(hookPaths[0], `read -r option <<< ${flag}\ngit commit -m message $option`),
+    );
+  });
+
+  it.each([
     ['a command substitution', 'git commit -m "note `HUSKY=0 git commit -m inner`"'],
     // Bash removes the trailing X, leaving the prohibited flag as a separate argument.
     ['a pattern-removal expansion', 'r=--no-verifyX; git commit ${r%[ X]} -m x'],
