@@ -229,8 +229,8 @@ function splitPromptBatch(line: string): string[] {
 
   const parts: string[] = [];
   let start = 0;
-  // Ignore semicolons in JSON strings, but leave inch marks (6" bolts) alone.
-  for (const match of line.matchAll(/(?:^|[:,[{])\s*"(?:[^"\\]|\\.)*"|;/g)) {
+  // Only skip strings between JSON delimiters. Probes can contain unmatched quotes.
+  for (const match of line.matchAll(/[:,[{]\s*"(?:[^"\\]|\\.)*"(?=\s*[:,}\]])|;/g)) {
     if (match[0] === ';') {
       const next = line.slice(match.index + 1);
       const marker =
@@ -265,7 +265,11 @@ function parseLegacyPrompts(lines: string[]): { __prompt: string }[] {
   // Split only before a new prompt marker; semicolons within attack payloads are content.
   // Newlines already separate prompts; retain trailing payload semicolons and line indexes.
   const promptLines = lines.flatMap((line, lineIndex) =>
-    splitPromptBatch(line).map((segment) => ({ line: segment, lineIndex })),
+    splitPromptBatch(line).map((segment) => ({
+      // Unwrap a balanced marker before treating leading stars as a list bullet.
+      line: segment.replace(/^\s*(\*{1,3})\s+(prompt\s*:)\1/i, '$2'),
+      lineIndex,
+    })),
   );
 
   return promptLines
