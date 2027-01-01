@@ -10,6 +10,7 @@ import {
   matchesTrajectoryStep,
   normalizeTrajectoryMatcher,
   summarizeTrajectoryForJudge,
+  type TrajectoryStep,
   type TrajectoryStepMatcher,
 } from './trajectoryUtils';
 
@@ -461,6 +462,17 @@ export const handleTrajectoryToolSequence = (params: AssertionParams): GradingRe
   };
 };
 
+function hasCommandPayload(args: unknown): boolean {
+  return isRecord(args) && ['cmd', 'command', 'commands'].some((key) => Object.hasOwn(args, key));
+}
+
+function hideCommandArgs(step: TrajectoryStep): boolean {
+  // Diagnostics also cover unconfigured shell tools, without changing their step type.
+  return (
+    !!step.commandToolName || step.name.toLowerCase() === 'bash' || hasCommandPayload(step.args)
+  );
+}
+
 export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingResult => {
   const trace = getTraceOrThrow(params);
   const toolSteps = extractToolSteps(trace);
@@ -478,7 +490,7 @@ export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingR
   const pass = applyInverse(basePass, params.inverse);
   // Script-provided arguments and defaults can have getters. Preserve the diagnostic read order.
   // Even ignored keys can reveal shell argument data.
-  const diagnosticStep = matchedStep?.commandToolName ? undefined : matchedStep;
+  const diagnosticStep = matchedStep && !hideCommandArgs(matchedStep) ? matchedStep : undefined;
   const ignoredArgs = diagnosticStep ? stripIgnoredArgs(diagnosticStep.args, ignore).stripped : [];
   const ignoredDefaults = diagnosticStep
     ? stripDefaults(stripIgnoredArgs(diagnosticStep.args, ignore).cleaned, defaults).stripped
@@ -491,14 +503,14 @@ export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingR
       : '';
   const expectedArgsLabel = formatTrajectoryArgs(
     expectedArgs,
-    matchingSteps.some((step) => !!step.commandToolName),
+    hasCommandPayload(expectedArgs) || matchingSteps.some(hideCommandArgs),
   );
   const matchedArgsLabel =
-    matchedStep && formatTrajectoryArgs(matchedStep.args, !!matchedStep.commandToolName);
+    matchedStep && formatTrajectoryArgs(matchedStep.args, hideCommandArgs(matchedStep));
   const observedArgsLabel =
     stepsWithArgs.length > 0
       ? stepsWithArgs
-          .map((step) => formatTrajectoryArgs(step.args, !!step.commandToolName))
+          .map((step) => formatTrajectoryArgs(step.args, hideCommandArgs(step)))
           .join(', ')
       : '(none)';
 

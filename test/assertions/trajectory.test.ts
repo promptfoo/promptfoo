@@ -521,6 +521,8 @@ describe('shell tool calls', () => {
 
   it.each([
     'gen_ai.tool.type',
+    'gen_ai.request.tool_choice.function.name',
+    'tools[0].function.name',
     'gen_ai.tool.call.id',
     'tool.description',
     'tool.name.extra',
@@ -533,9 +535,33 @@ describe('shell tool calls', () => {
     expect((await runTraceAssertion({ type: used, value: 'shell' }, trace)).pass).toBe(false);
   });
 
-  it.each(['tool.call.name', 'vendorToolName'])('recognizes %s attributes', async (key) => {
+  it.each([
+    'tool.call.name',
+    'vendorToolName',
+    'app.tools.tool.call.name',
+    'tool_calls.0.function.name',
+  ])('recognizes %s attributes', async (key) => {
     const trace = createTrace([{ name: 'run', attributes: { [key]: 'shell', command: 'pwd' } }]);
     expect((await runTraceAssertion({ type: used, value: 'shell' }, trace)).pass).toBe(true);
+  });
+
+  it.each([false, true])('hides bash arguments with command classification %s', async (enabled) => {
+    const payload = { command: ['deploy', '--token', 'fixture-private'] };
+    const calls = createTrace([toolSpan('bash', JSON.stringify(payload))]);
+    const trace = { ...calls, metadata: { commandToolNames: enabled ? ['bash'] : [] } };
+    for (const [args, pass] of [
+      [{}, true],
+      [payload, true],
+      [{ command: ['other'] }, false],
+    ] as const) {
+      const value = { name: 'bash', args };
+      for (const prefix of ['', 'not-']) {
+        const assertion = { type: `${prefix}trajectory:tool-args-match`, value } as Assertion;
+        const result = await runTraceAssertion(assertion, trace);
+        expect(result.pass).toBe(prefix ? !pass : pass);
+        expect(result.reason).not.toContain('fixture-private');
+      }
+    }
   });
 
   it('does not disclose ignored argument names from a shell call', async () => {

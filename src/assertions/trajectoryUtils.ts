@@ -136,6 +136,10 @@ function getCommandExecutable(command: string): string | undefined {
   return executable || undefined;
 }
 
+// Flattened tool choices and advertised definitions can end in a valid call field.
+const TOOL_METADATA_PATH =
+  /(^|[._-])(tool[._-]?choice|definitions?|(?:request|available)[._-](?:tools|functions)|(?:tools|functions)(?:[._-]\d+|\[\d+\]))([._-]|\[|$)/i;
+
 function extractToolName(span: TraceSpan): string | undefined {
   const attributes = span.attributes || {};
 
@@ -151,7 +155,7 @@ function extractToolName(span: TraceSpan): string | undefined {
       !/result|output|definition/i.test(key) &&
       (/(^|[._-])(tool|(?:tool|function)(?:[._-]?call)?[._-]?name)$/i.test(key) ||
         /(?:Tool|Function)Name$/.test(key));
-    if (!isNameKey || typeof value !== 'string') {
+    if (!isNameKey || typeof value !== 'string' || TOOL_METADATA_PATH.test(key)) {
       continue;
     }
     const trimmed = value.trim();
@@ -194,7 +198,11 @@ function extractToolArgs(span: TraceSpan): unknown {
   }
 
   for (const [key, rawValue] of Object.entries(attributes)) {
-    if (PROCESS_COMMAND_ATTRIBUTES.has(key) || /result|output|error|status/i.test(key)) {
+    if (
+      PROCESS_COMMAND_ATTRIBUTES.has(key) ||
+      TOOL_METADATA_PATH.test(key) ||
+      /result|output|error|status/i.test(key)
+    ) {
       continue;
     }
 
@@ -224,7 +232,7 @@ function extractCommand(span: TraceSpan, toolArgs: unknown): string | undefined 
       continue;
     }
 
-    if (PROCESS_COMMAND_ATTRIBUTES.has(key)) {
+    if (PROCESS_COMMAND_ATTRIBUTES.has(key) || TOOL_METADATA_PATH.test(key)) {
       continue;
     }
 
