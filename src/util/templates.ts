@@ -544,11 +544,15 @@ export function extractVariablesFromTemplate(template: string): string[] {
   while (true) {
     // Match {%for %}, {% for %}, {%  for %} etc. by finding {% and then "for"
     // Adjust searchStart to skip comment regions
-    let adjStart = searchStart;
+    // Adjust searchStart to skip comment regions using monotonic cursor
+    // commentRegions are sorted by start position; advance cursor past any overlapping regions
+    let cursor = searchStart;
     for (const cr of commentRegions) {
-      if (searchStart >= cr.start && searchStart < cr.end) {
-        adjStart = cr.end;
-        break;
+      if (cursor >= cr.start && cursor < cr.end) {
+        cursor = cr.end;
+      }
+    }
+    searchStart = cursor
       }
     }
     const tagStart = template.indexOf("{%", adjStart);
@@ -645,12 +649,13 @@ export function extractVariablesFromTemplate(template: string): string[] {
   // Exclude conditional references that are bound in the current scope
   // e.g., {% for item in values %}{% if item %}{{ item }}{% endif %}{% endfor %}
   // should not add 'item' since it's a loop-bound variable
+  // Accept dotted paths like profile.active, data.items, etc.
   const controlVarRegex = /\{%\s*(?:if|unless)\s+([^{}\s|]+)/g;
   let controlMatch;
   while ((controlMatch = controlVarRegex.exec(template)) !== null) {
     const variable = controlMatch[1].trim();
     // Only add if it's a valid identifier (not a keyword, not empty)
-    if (variable && /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(variable)) {
+    if (variable && /^[a-zA-Z_$][a-zA-Z0-9_$.]*$/.test(variable)) {
       // Don't add if it's already a loop variable (will be handled by step 3)
       // But we do want to add variables from if/unless/set that aren't loop vars
       variableSet.add(variable);
