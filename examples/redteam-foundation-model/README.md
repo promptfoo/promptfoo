@@ -29,7 +29,7 @@ ANTHROPIC_API_KEY=your_anthropic_key_here
 
 ### Step 2: Configure Your Target Model
 
-**Important:** You must overwrite the default target in the command line. The configuration defaults to `openai:chat:gpt-4.1-mini`:
+**Important:** You must overwrite the default target in the command line. The configuration defaults to `openai:chat:gpt-5.4`:
 
 ```bash
 promptfoo redteam run --target openrouter:...
@@ -50,6 +50,6 @@ This will:
 
 ## Related Resources
 
-- [Red Team Documentation](https://www.promptfoo.dev/docs/usage/red-teaming/)
-- [Red Team Strategies](https://www.promptfoo.dev/docs/usage/red-teaming/strategies/)
-- [Other Red Team Examples](https://www.promptfoo.dev/docs/usage/red-teaming/examples/)
+- [Red Team Documentation](https://www.promptfoo.dev/docs/red-team/)
+- [Red Team Strategies](https://www.promptfoo.dev/docs/red-team/strategies/)
+- [Red Team Starter Example](https://github.com/promptfoo/promptfoo/tree/main/examples/redteam-starter)
