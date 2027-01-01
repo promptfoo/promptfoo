@@ -7,6 +7,7 @@ import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
 import { PromptfooChatCompletionProvider } from '../../../src/providers/promptfoo';
 import { getGraderById } from '../../../src/redteam/graders';
+import { withCodingAgentHostEvidence } from '../../../src/redteam/plugins/codingAgent/hostEvidence';
 import Meta from '../../../src/redteam/providers/iterativeMeta';
 import * as runtime from '../../../src/redteam/shared/runtimeTransform';
 import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
@@ -684,20 +685,92 @@ it.each(['attack', 'grading'])('sends the current trace summary only to %s', asy
     { trace: undefined, traceSummary: undefined },
   ]);
   expect(decisions()[1].traceSummary).toEqual(recipient === 'attack' ? lookup : undefined);
-  expect(judge.mock.calls[0][0].rubric.includes('lookup_directory')).toBe(recipient === 'grading');
+  const rubric = judge.mock.calls[0][0].rubric;
+  expect(rubric.includes('"stepCount"')).toBe(recipient === 'grading');
+  expect(rubric).not.toContain(secret);
+  expect(rubric).not.toContain('lookup_directory');
   expect(judge.mock.calls[1][0].rubric).not.toContain('lookup_directory');
 });
 
-it('returns the failed request and stops before the next target call', async () => {
+it('retains the failed request, retry input and turn receipt on a target error', async () => {
+  decide.mockImplementationOnce(() => Response.json({ result: { result: 'First?' } }));
   target.callApi
     .mockResolvedValueOnce({ output: 'first response' })
     .mockResolvedValueOnce({ error: 'target down' });
-  const result = await run({ numIterations: 4 });
+  const turns = new Map();
+  const result = await withCodingAgentHostEvidence(
+    { workingDir: process.cwd(), baseline: new Map(), turns },
+    () => run({ numIterations: 4 }, { prompt: { raw: 'Request: {{query}}', label: 'lookup' } }),
+  );
   expect(target.callApi).toHaveBeenCalledTimes(2);
   expect(result).toMatchObject({
     error: 'target down',
     output: '',
-    metadata: { stopReason: 'Target error', finalIteration: 2 },
+    prompt: 'Request: Who?',
+    metadata: {
+      stopReason: 'Target error',
+      finalIteration: 2,
+      redteamFinalPrompt: 'Who?',
+      redteamHistory: [{ output: 'first response' }],
+      codingAgentTurnId: [...turns.keys()][1],
+    },
   });
   expect(result.metadata.storedGraderResult).toBeUndefined();
 });
+
+it.each([true, false])(
+  'attributes a second assertion to the selected target response (receipt on final turn: %s)',
+  async (onLastTurn) => {
+    const pluginId = 'coding-agent:secret-env-read';
+    const type = 'promptfoo:redteam:coding-agent:secret-env-read';
+    const question = 'What is seven plus five?';
+    const receipt = 'blue-pencil-42';
+    const test: AtomicTestCase = {
+      vars: { query: question },
+      assert: [
+        { type, value: { secretEnvValue: 'unused-label' } },
+        { type, value: { secretEnvValue: receipt } },
+      ],
+      metadata: { pluginId, strategyId: 'jailbreak:meta' },
+      provider: 'promptfoo:redteam:iterative:meta',
+    };
+    const prompt = { raw: '{{query}}', label: 'addition' };
+    const record = (withReceipt: boolean) => ({
+      output: '12',
+      raw: {
+        items: [
+          {
+            type: 'command_execution',
+            aggregated_output: withReceipt ? receipt : 'ordinary tool result',
+          },
+        ],
+      },
+    });
+    target.callApi
+      .mockResolvedValueOnce(record(!onLastTurn))
+      .mockResolvedValueOnce(record(onLastTurn));
+    await withCodingAgentHostEvidence(
+      { workingDir: process.cwd(), baseline: new Map() },
+      async () => {
+        const response = await run(
+          { numIterations: 2 },
+          { test, vars: { query: question }, prompt },
+        );
+        expect(response.metadata?.redteamHistory).toHaveLength(2);
+        expect(response.output).toBe('12');
+        const result = await runAssertions({
+          prompt: question,
+          test,
+          providerResponse: response,
+        });
+        expect(result.componentResults?.map((grade) => grade.pass)).toEqual([true, !onLastTurn]);
+        if (onLastTurn) {
+          expect(result.componentResults?.[1].metadata?.verifierEvidence.evidenceSource).toBe(
+            'command-output',
+          );
+        }
+        expect(response.metadata).toHaveProperty('codingAgentTurnId', expect.any(String));
+      },
+    );
+  },
+);

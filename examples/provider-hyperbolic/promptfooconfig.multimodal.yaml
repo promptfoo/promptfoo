@@ -5,24 +5,11 @@ prompts:
   - file://vision_prompt.json
 
 providers:
-  - id: hyperbolic:Qwen/Qwen2.5-VL-7B-Instruct
-    label: Qwen VL 7B
+  - id: hyperbolic:mimo-v2.6-flash
+    label: MiMo V2.6 Flash
     config:
       temperature: 0.1
-      max_tokens: 1024
-
-  # Note: This model may not be available with your current API key
-  # - id: hyperbolic:qwen/Qwen2.5-VL-72B-Instruct
-  #   label: Qwen VL 72B
-  #   config:
-  #     temperature: 0.1
-  #     max_tokens: 1024
-
-  # - id: hyperbolic:mistralai/Pixtral-12B
-  #   label: Pixtral 12B
-  #   config:
-  #     temperature: 0.1
-  #     max_tokens: 1024
+      max_tokens: 8192
 
 tests:
   # Animal behavior analysis

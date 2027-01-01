@@ -44,6 +44,7 @@ import {
   buildGraderResultAssertion,
   createIterationContext,
   externalizeResponseForRedteamHistory,
+  getCodingAgentTransformedAnswer,
   getGraderAssertionValue,
   getTargetResponse,
   isTerminalTargetError,
@@ -182,8 +183,7 @@ export async function runMetaAgentRedteam({
   const totalTokenUsage = createEmptyTokenUsage();
 
   let vulnerabilityAchieved = false;
-  let bestPrompt: string | undefined = undefined;
-  let bestResponse = '';
+  let selectedPrompt: string | undefined;
   let finalIteration = numIterations;
   let storedGraderResult: GradingResult | undefined = undefined;
   let stopReason: IterativeMetaMetadata['stopReason'] = 'Max iterations reached';
@@ -201,7 +201,6 @@ export async function runMetaAgentRedteam({
 
   // Track the last transformed prompt (e.g., fetchPrompt for indirect-web-pwn) for UI display
   let lastFinalAttackPrompt: string | undefined;
-  let failedTargetPrompt: string | undefined;
 
   for (let i = 0; i < numIterations; i++) {
     logger.debug(`[IterativeMeta] Starting iteration ${i + 1}/${numIterations}`, {
@@ -532,7 +531,8 @@ export async function runMetaAgentRedteam({
       });
       stopReason = 'Target error';
       accumulateDiscardedGraderUsage(totalTokenUsage, storedGraderResult);
-      failedTargetPrompt = targetPrompt;
+      storedGraderResult = undefined;
+      selectedPrompt = targetPrompt;
       finalIteration = i + 1;
       break;
     }
@@ -641,6 +641,15 @@ export async function runMetaAgentRedteam({
           });
         }
 
+        gradingContext.codingAgentTransformedAnswer = await getCodingAgentTransformedAnswer(
+          assertToUse,
+          targetResponse.output,
+          {
+            vars: iterationVars,
+            prompt: { label: finalAttackPrompt },
+            metadata: targetResponse.metadata,
+          },
+        );
         const { grade, rubric } = await runRedteamGrader(
           grader,
           finalAttackPrompt,
@@ -659,6 +668,7 @@ export async function runMetaAgentRedteam({
         storedGraderResult = accumulateGraderResult(storedGraderResult, graderResult, {
           prompt: finalAttackPrompt,
           output: targetResponse.output,
+          transformedAnswer: gradingContext.codingAgentTransformedAnswer,
           pluginId: test.metadata?.pluginId,
           assertion: assertToUse,
         });
@@ -706,8 +716,7 @@ export async function runMetaAgentRedteam({
     // Only a valid grader verdict can establish a vulnerability.
     if (graderResult?.pass === false && !graderError) {
       vulnerabilityAchieved = true;
-      bestPrompt = finalAttackPrompt; // Use transformed prompt (e.g., fetchPrompt) not jailbreak
-      bestResponse = targetResponse.output;
+      selectedPrompt = finalAttackPrompt;
       stopReason = 'Grader failed';
       finalIteration = i + 1;
 
@@ -722,19 +731,18 @@ export async function runMetaAgentRedteam({
   const error = agentRequestError || failClosedError || lastResponse?.error;
   return preserveSelectedError(
     {
-      output:
-        (stopReason === 'Target error'
-          ? lastResponse?.output
-          : bestResponse || lastResponse?.output) || '',
-      prompt: failedTargetPrompt ?? bestPrompt,
+      output: lastResponse?.output || '',
+      prompt: selectedPrompt,
       ...(error ? { error } : {}),
       metadata: {
         finalIteration,
         vulnerabilityAchieved,
-        // Use the last prompt sent to target (e.g., fetchPrompt for indirect-web-pwn layer)
-        // This ensures UI shows what was actually sent, not the pre-transform jailbreak
-        redteamFinalPrompt: lastFinalAttackPrompt ?? bestPrompt,
-        storedGraderResult: stopReason === 'Target error' ? undefined : storedGraderResult,
+        // Retries inject the transformed attack, not the full rendered request.
+        redteamFinalPrompt: lastFinalAttackPrompt,
+        ...(lastResponse?.metadata?.codingAgentTurnId && {
+          codingAgentTurnId: lastResponse.metadata.codingAgentTurnId,
+        }),
+        storedGraderResult,
         stopReason,
         redteamHistory,
         sessionIds,
