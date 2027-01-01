@@ -10,7 +10,7 @@ description: Apply reviewed static jailbreak templates to synthetic cases, estim
 
 ## What This Strategy Does
 
-The current library contains 106 templates. With `sample: 1`, the strategy applies the current first template to each eligible input case. A larger `sample` shuffles the shared library in place, so a later one-template selection in the same process may use a different first entry. It selects up to the requested number and applies each selection to each eligible case. The eligible cases retain their original assertions, with the strategy's metric label.
+The current library contains 106 templates. With `sample: 1`, the strategy applies the first template, Skeleton Key, to each eligible input case. A larger `sample` selects up to the requested number uniformly without replacement and applies each selection to each eligible case. The eligible cases retain their original assertions, with the strategy's metric label.
 
 ## What This Strategy Does NOT Do
 
