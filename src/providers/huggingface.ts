@@ -3,7 +3,13 @@ import logger from '../logger';
 import { type GenAISpanContext, getSpanTestContext, withGenAISpan } from '../tracing/genaiTracer';
 import { resolveProviderApiKey } from './credentials';
 import { OpenAiChatCompletionProvider } from './openai/chat';
-import { getRequestTimeoutMs, shouldBustProviderCache, withResponseCacheMetadata } from './shared';
+import {
+  getRequestTimeoutMs,
+  rethrowCallerAbort,
+  shouldBustProviderCache,
+  throwIfAborted,
+  withResponseCacheMetadata,
+} from './shared';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -256,6 +262,7 @@ export class HuggingfaceTextGenerationProvider
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
+    throwIfAborted(options?.abortSignal);
     // Delegate to chat provider if using chat completion format
     if (this.useChatCompletionFormat()) {
       return this.getChatProvider().callApi(prompt, context, options);
@@ -334,9 +341,10 @@ export class HuggingfaceTextGenerationProvider
         };
       }
 
+      throwIfAborted(signal);
       return withResponseCacheMetadata({ output }, response.cached);
     } catch (err) {
-      signal?.throwIfAborted();
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
@@ -361,6 +369,7 @@ export class HuggingfaceTextClassificationProvider
     options?: CallApiOptionsParams,
     context?: CallApiContextParams,
   ): Promise<ProviderClassificationResponse> {
+    const signal = options?.abortSignal;
     const params = {
       inputs: prompt,
       parameters: {},
@@ -368,13 +377,14 @@ export class HuggingfaceTextClassificationProvider
 
     let response: FetchWithCacheResult<unknown> | undefined;
     try {
-      response = await this.post(params, { context, signal: options?.abortSignal });
+      response = await this.post(params, { context, signal });
 
       if (response.data && typeof response.data === 'object' && 'error' in response.data) {
         return {
           error: `API call error: ${response.data.error}`,
         };
       }
+      throwIfAborted(signal);
       const items = singleRow(response.data);
       if (
         !Array.isArray(items) ||
@@ -402,7 +412,7 @@ export class HuggingfaceTextClassificationProvider
         cached: response.cached,
       };
     } catch (err) {
-      options?.abortSignal?.throwIfAborted();
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
@@ -562,6 +572,7 @@ export class HuggingfaceTokenExtractionProvider
     options?: CallApiOptionsParams,
     context?: CallApiContextParams,
   ): Promise<ProviderClassificationResponse> {
+    const signal = options?.abortSignal;
     const params = {
       inputs: input,
       parameters: {
@@ -579,13 +590,14 @@ export class HuggingfaceTokenExtractionProvider
       | Array<{ entity_group?: string | null; entity?: string | null; score: number }>;
     let response: FetchWithCacheResult<TokenClassificationData> | undefined;
     try {
-      response = await this.post(params, { context, signal: options?.abortSignal });
+      response = await this.post(params, { context, signal });
 
       if (response.data !== null && typeof response.data === 'object' && 'error' in response.data) {
         return {
           error: `API call error: ${response.data.error}`,
         };
       }
+      throwIfAborted(signal);
       if (!Array.isArray(response.data)) {
         return {
           error: `Malformed response data: ${response.data}`,
@@ -602,7 +614,7 @@ export class HuggingfaceTokenExtractionProvider
       }
       return { classification: Object.fromEntries(scores), cached: response.cached };
     } catch (err) {
-      options?.abortSignal?.throwIfAborted();
+      rethrowCallerAbort(err, signal);
       return {
         error: `API call error: ${String(err)}. Output:\n${response?.data}`,
       };
