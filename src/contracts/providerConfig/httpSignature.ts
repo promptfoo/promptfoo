@@ -133,9 +133,12 @@ const PemFields = SignatureInputFieldsSchema.extend({ type: z.literal('pem') });
 const JksFields = SignatureInputFieldsSchema.extend({ type: z.literal('jks') });
 const PfxFields = SignatureInputFieldsSchema.extend({ type: z.literal('pfx') });
 const LegacyFields = SignatureInputFieldsSchema.extend({ type: z.never().optional() });
-const PemFilename = z.string().regex(/\.([pP][eE][mM]|[kK][eE][yY])$/);
-const JksFilename = z.string().regex(/\.[jJ][kK][sS]$/);
-const PfxFilename = z.string().regex(/\.([pP][fF][xX]|[pP]12)$/);
+const PEM_FILENAME = /\.([pP][eE][mM]|[kK][eE][yY])$/;
+const PemFilename = z.string().regex(PEM_FILENAME);
+const JKS_FILENAME = /\.[jJ][kK][sS]$/;
+const JksFilename = z.string().regex(JKS_FILENAME);
+const PFX_FILENAME = /\.([pP][fF][xX]|[pP]12)$/;
+const PfxFilename = z.string().regex(PFX_FILENAME);
 const InferredFields = LegacyFields.extend({
   certificateFilename: z
     .string()
@@ -162,6 +165,7 @@ const SignatureSourcesSchema = z.union([
   InferredFields.extend({ pfxPath: Source }),
   InferredFields.extend({ pfxContent: Source }),
   InferredFields.extend({ certPath: Source, keyPath: Source }),
+  InferredFields.extend({ certContent: Source, keyContent: Source }),
   LegacyFields.extend({ certificateFilename: PemFilename, privateKey: Source }),
   LegacyFields.extend({ certificateFilename: PemFilename, privateKeyPath: Source }),
   LegacyFields.extend({ certificateFilename: PemFilename, certificateContent: Source }),
@@ -187,3 +191,36 @@ export const HttpSignatureAuthInputSchema: z.ZodType<
 > = SignatureSourcesSchema.describe(
   'Digital signature configuration. Key material is required; files, base64 decoding, passwords and cryptographic usability are checked only during execution',
 );
+
+/** Resolve the configured signing format, falling back to upload names and legacy key fields. */
+export function getHttpSignatureType(
+  auth: Record<string, unknown>,
+): 'pem' | 'pfx' | 'jks' | undefined {
+  if (auth.type) {
+    return auth.type === 'pem' || auth.type === 'pfx' || auth.type === 'jks'
+      ? auth.type
+      : undefined;
+  }
+  const name = typeof auth.certificateFilename === 'string' ? auth.certificateFilename : '';
+  if (PFX_FILENAME.test(name)) {
+    return 'pfx';
+  }
+  if (JKS_FILENAME.test(name)) {
+    return 'jks';
+  }
+  if (PEM_FILENAME.test(name) || auth.privateKeyPath || auth.privateKey) {
+    return 'pem';
+  }
+  if (auth.keystorePath || auth.keystoreContent) {
+    return 'jks';
+  }
+  if (
+    auth.pfxPath ||
+    auth.pfxContent ||
+    (auth.certPath && auth.keyPath) ||
+    (auth.certContent && auth.keyContent)
+  ) {
+    return 'pfx';
+  }
+  return undefined;
+}
