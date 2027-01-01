@@ -357,41 +357,59 @@ function opaqueRuntimeKeys(vars: Record<string, VarValue>): string[] {
   });
 }
 
-// Names survive JSON extension hooks, unlike object identity. Reuse the same literal
-// handling as generated inputs so globs, transforms and rendering agree on ownership.
-export function preserveLiteralVars(test: VariableCase, inherited?: VariableCase): void {
+function isExternalRow(test: VariableCase): boolean {
+  const origin = test.metadata?.__promptfoo;
+  return Boolean(origin?.remote || origin?.replayedVars);
+}
+
+// Classify external inputs before local defaults are merged into the row.
+export function preserveLiteralVars(test: VariableCase, external = isExternalRow(test)): void {
   const origin = test.metadata?.__promptfoo;
   const vars = (test.vars ?? {}) as Record<string, VarValue>;
-  const external = !inherited && (origin?.remote || origin?.replayedVars);
   const keys = external ? Object.keys(vars) : opaqueRuntimeKeys(vars);
-  const inheritedKeys = inherited && getLiteralVarNames(inherited);
-  if (inheritedKeys) {
-    for (const key of inheritedKeys) {
-      if (!Object.prototype.hasOwnProperty.call(test.vars ?? {}, key)) {
-        keys.push(key);
-      }
-    }
-  }
-  // An explicit override must also clear a literal key when defaults are
-  // merged into the metadata later.
-  if (keys.length || inheritedKeys?.length || (external && origin?.importedVars)) {
-    const literalVars = [...new Set([...(getLiteralVarNames(test) ?? []), ...keys])];
-    const inheritedImports = inherited?.metadata?.__promptfoo?.importedVars;
-    const importedVars = Array.isArray(inheritedImports)
-      ? [
-          ...(Array.isArray(origin?.importedVars) ? origin.importedVars : []),
-          ...inheritedImports.filter(
-            (key) => !Object.prototype.hasOwnProperty.call(test.vars ?? {}, key),
-          ),
-        ]
-      : origin?.importedVars;
+  if (keys.length || (external && origin?.importedVars)) {
     test.metadata = {
       ...test.metadata,
       __promptfoo: {
         ...origin,
+        literalVars: [...new Set([...(getLiteralVarNames(test) ?? []), ...keys])],
+        ...(external && origin?.importedVars && { importedVars: [] }),
+      },
+    };
+  }
+}
+
+// The last layer to define a variable owns both its literal and matrix flags.
+// An explicit override must clear inherited flags even when no names remain.
+export function mergeVariableOrigins(target: VariableCase, ...layers: VariableCase[]): void {
+  const importedByName = new Map<string, boolean>();
+  let tracked = false;
+  for (const layer of layers) {
+    for (const key of importedByName.keys()) {
+      if (Object.prototype.hasOwnProperty.call(layer.vars ?? {}, key)) {
+        importedByName.delete(key);
+      }
+    }
+    const literal = getLiteralVarNames(layer);
+    if (literal) {
+      tracked = true;
+      const imports = layer.metadata?.__promptfoo?.importedVars;
+      for (const key of literal) {
+        importedByName.set(key, Array.isArray(imports) && imports.includes(key));
+      }
+    }
+  }
+  if (tracked) {
+    const literalVars = [...importedByName.keys()];
+    const importedVars = literalVars.filter((key) => importedByName.get(key));
+    target.metadata = {
+      ...target.metadata,
+      __promptfoo: {
+        ...target.metadata?.__promptfoo,
         literalVars,
-        // An external row can inherit local choices, but cannot declare its own.
-        ...(importedVars && { importedVars: external ? [] : importedVars }),
+        ...(importedVars.length || target.metadata?.__promptfoo?.importedVars
+          ? { importedVars }
+          : {}),
       },
     };
   }
@@ -506,37 +524,38 @@ function suiteCases(suite: TestSuite): VariableCase[] {
   return cases;
 }
 
-// A hook can copy literal data into another variable or round-trip rows through
-// JSON. Restrict only this hook, leaving unrelated transforms in their own row.
-export async function withReplaySources<
-  T extends BeforeEachExtensionHookContext | BeforeAllExtensionHookContext,
->(input: T, run: (context: T) => Promise<T>): Promise<T> {
-  const cases = (value: T) => ('suite' in value ? suiteCases(value.suite) : [value.test]);
-  const before = cases(input);
-  if (!before.some((test) => getLiteralVarNames(test)?.length)) {
-    return run(input);
-  }
-  // A JS spread or Python round trip replaces identities. Mark only the
-  // temporary beforeAll copies and never grant access by returned position.
-  const scopes = before.map((test) => sourceScope(test));
-  // Use a per-hook key so ordinary fields copied onto a row cannot supply its ID.
-  const marker = 'suite' in input ? `__promptfoo_source_${crypto.randomUUID()}` : undefined;
-  const context = marker ? mapHookLiveValues('beforeAll', input, (value) => value) : input;
+function hookCases(context: BeforeHookContext): VariableCase[] {
+  return context.suite ? suiteCases(context.suite) : context.test ? [context.test] : [];
+}
+
+// Each extension sees the preceding extension's result. A JS spread or a
+// Python round trip may replace or reorder the rows, so never match by position.
+function captureHookSources(input: BeforeHookContext) {
+  const rows = hookCases(input);
+  const hadExternalTest = input.test && isExternalRow(input.test);
+  const guarded = hadExternalTest || rows.some((row) => getLiteralVarNames(row)?.length);
+  const scopes = guarded ? rows.map((row) => sourceScope(row)) : undefined;
+  const marker = scopes && input.suite ? `__promptfoo_source_${crypto.randomUUID()}` : undefined;
   if (marker) {
-    for (const [index, test] of cases(context).entries()) {
-      Reflect.set(test, marker, index);
-    }
+    rows.forEach((row, index) => Reflect.set(row, marker, index));
   }
-  const result = await run(context);
-  for (const test of cases(result)) {
-    const index = marker ? Reflect.get(test, marker) : 0;
-    if (marker) {
-      Reflect.deleteProperty(test, marker);
+  return (result: BeforeHookContext) => {
+    for (const row of hookCases(result)) {
+      const index = marker ? Reflect.get(row, marker) : 0;
+      if (marker) {
+        Reflect.deleteProperty(row, marker);
+      }
+      // An existing external beforeEach row already includes trusted defaults.
+      // New external rows need classification even if the input was all local.
+      const classify = () => preserveLiteralVars(row, !hadExternalTest && isExternalRow(row));
+      if (scopes) {
+        const scope = Number.isInteger(index) ? scopes[index] : undefined;
+        variableSources.run(scope ?? sourceScope({}), classify);
+      } else {
+        classify();
+      }
     }
-    const scope = Number.isInteger(index) ? scopes[index] : undefined;
-    variableSources.run(scope ?? sourceScope({}), () => preserveLiteralVars(test, {}));
-  }
-  return result;
+  };
 }
 
 export function prepareVariableSources(suite: TestSuite): void {
@@ -559,6 +578,22 @@ function rememberTemplate(key: string, value: VarValue): void {
       references.set(key, templates);
     }
   }
+}
+
+// Configured scripts and prompt functions can both write to the live vars
+// map. Only new templates are eligible, never new files or packages.
+function trackTemplateWrites(vars: Record<string, VarValue>) {
+  if (!variableSources.getStore()) {
+    return;
+  }
+  const before = { ...vars };
+  return () => {
+    for (const [key, value] of Object.entries(vars)) {
+      if (value !== before[key]) {
+        rememberTemplate(key, value);
+      }
+    }
+  };
 }
 
 function isRuntimeSource(key: string, value: VarValue): boolean {
@@ -969,11 +1004,10 @@ async function loadVariableSources(
   prompt: string,
   provider: ApiProvider | undefined,
   skipped: Set<string>,
+  hasOpaqueInputs: boolean,
 ): Promise<void> {
   const mimeTypes = setLoadedFileMimeTypes(vars);
-  // A script sees the entire row, including entries after its position.
   const scope = variableSources.getStore();
-  const hasOpaqueInputs = skipped.size > 0 || opaqueRuntimeKeys(vars).length > 0;
   // A script can replace or delete a pending source. Never load the stale
   // reference or interpret its replacement as another source.
   for (const [name, value] of Object.entries(vars)) {
@@ -987,17 +1021,9 @@ async function loadVariableSources(
     }
     const load = async (path: string, ref: string) => {
       const script = ref.endsWith('.py') || isJavascriptFile(ref) || isPackagePath(ref);
-      // JS sources can also write templates to otherVars. Remember only
-      // their writes, and never authorize a new file or package reference.
-      const before = script && !hasOpaqueInputs && scope ? { ...vars } : undefined;
+      const writes = script && !hasOpaqueInputs ? trackTemplateWrites(vars) : undefined;
       const result = await loadVarValue(vars, path, ref, prompt, provider, mimeTypes);
-      if (before) {
-        for (const [key, value] of Object.entries(vars)) {
-          if (value !== before[key]) {
-            rememberTemplate(key, value);
-          }
-        }
-      }
+      writes?.();
       if (script && hasOpaqueInputs) {
         // A script can synthesize part of a template from opaque input
         // and copy it to any key before a prompt function runs.
@@ -1144,10 +1170,15 @@ export async function renderPrompt(
     (Array.isArray(vars._conversation) ||
       (vars._conversation !== undefined && promptFunctionUsesConversation(prompt)));
 
-  await loadVariableSources(vars, basePrompt, provider, skipped);
+  // Scripts and prompt functions can see the entire row. Check it before
+  // loading adds ordinary evaluation bookkeeping keys to the skip set.
+  const hasOpaqueInputs = skipped.size > 0 || opaqueRuntimeKeys(vars).length > 0;
+  await loadVariableSources(vars, basePrompt, provider, skipped, hasOpaqueInputs);
 
   // Apply prompt functions
   if (prompt.function) {
+    const writes =
+      !hasOpaqueInputs && !receivesConversation ? trackTemplateWrites(vars) : undefined;
     const restore = scope?.unusedInputs ? watchInputVars(vars, scope) : undefined;
     try {
       const result = await prompt.function({ vars, provider });
@@ -1172,6 +1203,7 @@ export async function renderPrompt(
         }
         return basePrompt;
       }
+      writes?.();
       if (config) {
         prompt.config = { ...prompt.config, ...config };
       }
@@ -1673,6 +1705,17 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
   logger.debug(`Running ${hookName} hook with ${extensions.length} extension(s)`);
 
   let updatedContext: ExtensionHookContextMap[HookName] = { ...context };
+  const before = hookName === 'beforeAll' || hookName === 'beforeEach';
+  if (before) {
+    // Reusable suites and sibling dispatches can share nested variables.
+    // Detach those maps while retaining live providers and prompt functions.
+    updatedContext = mapHookLiveValues(hookName, context, (value) => value);
+    for (const row of hookCases(updatedContext as BeforeHookContext)) {
+      if (row.vars) {
+        row.vars = structuredClone(row.vars);
+      }
+    }
+  }
 
   for (const extension of extensions) {
     invariant(typeof extension === 'string', 'extension must be a string');
@@ -1714,6 +1757,7 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
       ? extension.slice(0, -extensionHookName.length - 1)
       : extension;
 
+    const classify = before ? captureHookSources(updatedContext as BeforeHookContext) : undefined;
     let extensionReturnValue;
     try {
       const { input, restore } = extensionPath.endsWith('.py')
@@ -1803,6 +1847,7 @@ export async function runExtensionHook<HookName extends keyof ExtensionHookConte
         // intentionally ignored since there is no downstream consumer.
       }
     }
+    classify?.(updatedContext as BeforeHookContext);
   }
 
   return updatedContext;
