@@ -41,6 +41,9 @@ The `promptfoo` command line utility includes these command groups:
   - `logs [file]`
   - `logs list`
 - `mcp` - Start a Model Context Protocol (MCP) server to expose promptfoo tools to AI agents and development environments.
+- `online` - Grade live coding agent turns captured by agent hooks.
+  - `online capture`
+  - `online watch`
 - `optimize` - Improve one configured prompt against one configured provider.
 - `scan-model` - Scan ML models for security vulnerabilities.
 - `show [id]` - Show details of a specific resource (eval, prompt, or dataset).
@@ -260,7 +263,7 @@ If you've used `PROMPTFOO_CONFIG_DIR` to override the promptfoo output directory
 
 ## `promptfoo share [id]` {#promptfoo-share-evalid}
 
-Create a URL that can be shared online. If no ID is provided, promptfoo shares the most recent eval or model audit.
+Create a URL that can be shared online. If no ID is provided, promptfoo shares the most recent eval or model audit. An eval recorded by [`promptfoo online watch`](#promptfoo-online) is only shared when its ID is given.
 
 | Option        | Description                         |
 | ------------- | ----------------------------------- |
@@ -436,6 +439,37 @@ The MCP server provides 14 tools for AI agents:
 - **`read_logs`** - Read promptfoo log file contents with filtering options
 
 For detailed setup instructions and integration examples, see the [MCP Server documentation](/docs/integrations/mcp-server).
+
+## `promptfoo online`
+
+Grade the replies of a coding agent you are already using, without re-running the agent. Agent hooks run `online capture` to queue each finished turn in a local folder. A separate `online watch` worker grades the queued turns with the assertions in a config's `defaultTest` and saves each batch as an eval.
+
+### `promptfoo online capture`
+
+Read one agent hook event as JSON from stdin. A prompt event is stored in the queue directory, and the `Stop` event of the same turn queues it together with the reply. Capture only writes local files. It prints `{}` and exits 0 even when an event cannot be captured, so a hook cannot block the agent, and records the reason in `capture-errors.log` in the queue directory. Events from inside a subagent are skipped, and so is every event while `PROMPTFOO_ONLINE_GRADING` is set, which `online watch` does for the judges it starts.
+
+| Option           | Description                                        | Default               |
+| ---------------- | -------------------------------------------------- | --------------------- |
+| `--agent <name>` | Event format: `claude-code`, `codex`, or `generic` |                       |
+| `--dir <path>`   | Private local queue directory, as an absolute path | `~/.promptfoo/online` |
+
+### `promptfoo online watch`
+
+Grade queued turns and save them as evals.
+
+| Option                | Description                                          | Default               |
+| --------------------- | ---------------------------------------------------- | --------------------- |
+| `-c, --config <path>` | Configuration whose `defaultTest` grades every turn  |                       |
+| `--dir <path>`        | Private local queue directory                        | `~/.promptfoo/online` |
+| `--once`              | Grade the turns that are queued now and exit         |                       |
+| `--retry-errors`      | Also grade the turns that could not be graded before |                       |
+| `--interval <ms>`     | Polling interval in milliseconds, 100 to 60000       | `1000`                |
+
+The captured prompt is available to assertions as `{{input}}` and is used as text: a prompt that looks like a `file://` reference or contains template syntax is not loaded or rendered. Inline `javascript`, `python` and `ruby` assertions run as written and read the prompt from `context.vars.input`.
+
+A turn that could not be graded, for example because the grading provider was unavailable, is kept in the queue's `failed` folder for `--retry-errors`, and `--once` then exits with a non-zero code. Graded turns are stored like any other eval, so each batch becomes the most recent eval. A batch of captured turns cannot be run again with `promptfoo eval --resume`, `promptfoo eval --retry-errors` or `promptfoo retry`.
+
+See the [online agent eval example](https://github.com/promptfoo/promptfoo/tree/main/examples/online-agent-evals) for the hook configuration and for where captured text is stored.
 
 ## `promptfoo show <id>`
 
@@ -938,7 +972,7 @@ Run the complete red teaming process (init, generate, and evaluate).
 | `--remote`                                         | Force remote inference wherever possible                                         | false                |
 | `--force`                                          | Force generation even if no changes are detected                                 | false                |
 | `--no-progress-bar`                                | Do not show progress bar                                                         |                      |
-| `--strict`                                         | Fail if any plugins fail to generate test cases                                  | false                |
+| `--strict`                                         | Fail if any plugin fails or no final test cases are generated                    | false                |
 | `--filter-prompts <pattern>`                       | Only run tests with prompts whose id or label matches the regex pattern          |                      |
 | `--filter-providers, --filter-targets <providers>` | Only run tests with these providers (regex match)                                |                      |
 | `-t, --target <id>`                                | Cloud provider target ID to run the scan on                                      |                      |
@@ -990,8 +1024,10 @@ Generate adversarial test cases to challenge your prompts and models.
 | `--remote`                       | Force remote inference wherever possible                             | false                |
 | `--force`                        | Force generation even if no changes are detected                     | false                |
 | `--no-progress-bar`              | Do not show progress bar                                             |                      |
-| `--strict`                       | Fail if any plugins fail to generate test cases                      | false                |
+| `--strict`                       | Fail if any plugin fails or no final test cases are generated        | false                |
 | `--burp-escape-json`             | Escape special characters in .burp output for JSON payloads          | false                |
+
+If generation yields no final tests, any previous output file stays unchanged. In CI, use `--force --strict` to require fresh cases and only run the evaluation if generation succeeds.
 
 For example, let's suppose we have the following `promptfooconfig.yaml`:
 

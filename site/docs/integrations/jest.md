@@ -1,10 +1,7 @@
 ---
 sidebar_label: Jest & Vitest
-description: Integrate LLM testing into Jest and Vitest workflows with custom matchers for semantic similarity, factuality checks, and automated prompt quality validation
+description: Use Promptfoo matchers to test semantic similarity and LLM rubrics in Jest or Vitest. Run local tests and optionally use an OpenAI grader.
 ---
-
-import Tabs from '@theme/Tabs';
-import TabItem from '@theme/TabItem';
 
 import JestExampleImage from '../assets/jest-example.png';
 
@@ -18,235 +15,56 @@ For more information on supported checks, see the [Assertions & Metrics document
 
 ## Prerequisites
 
-Before you begin, make sure you have the following node packages installed:
+Use a [supported Node.js version](/docs/installation/#nodejs-runtime-support). Download the example and install its dependencies.
 
-- [jest](https://jestjs.io/docs/getting-started): `npm install --save-dev jest`
-- [vitest](https://vitest.dev/guide/): `npm install --save-dev vitest`
-- promptfoo: `npm install --save-dev promptfoo`
+```sh
+npx promptfoo@latest init --example integration-jest
+cd integration-jest
+npm install
+```
+
+Check the downloaded README before running tests. The CLI may fetch a tagged release with different dependencies or graders.
 
 ## Creating custom matchers
 
-First, we'll create custom matchers:
+The example's [matchers.ts](https://github.com/promptfoo/promptfoo/blob/main/examples/integration-jest/matchers.ts) uses `expect.extend` and the public `assertions` API. To use it in an existing project, copy the file and install `promptfoo` as a dev dependency. For JavaScript, remove the type annotations and the `declare global` block.
 
-- `toMatchSemanticSimilarity`: Compares two strings for semantic similarity.
-- `toPassLLMRubric`: Checks if a string meets the specified LLM Rubric criteria.
-- `toMatchFactuality`: Checks if a string meets the specified factuality criteria.
-- `toMatchClosedQA`: Checks if a string meets the specified question-answering criteria.
-
-Create a new file called `matchers.js` and add the following:
-
-<Tabs>
-  <TabItem value="Javascript" label="Javascript" default>
-
-```javascript
-import { assertions } from 'promptfoo';
-
-const { matchesSimilarity, matchesLlmRubric } = assertions;
-
-export function installMatchers() {
-  expect.extend({
-    async toMatchSemanticSimilarity(received, expected, threshold = 0.8) {
-      const result = await matchesSimilarity(received, expected, threshold);
-      const pass = received === expected || result.pass;
-      if (pass) {
-        return {
-          message: () => `expected ${received} not to match semantic similarity with ${expected}`,
-          pass: true,
-        };
-      } else {
-        return {
-          message: () =>
-            `expected ${received} to match semantic similarity with ${expected}, but it did not. Reason: ${result.reason}`,
-          pass: false,
-        };
-      }
-    },
-
-    async toPassLLMRubric(received, expected, gradingConfig) {
-      const gradingResult = await matchesLlmRubric(expected, received, gradingConfig);
-      if (gradingResult.pass) {
-        return {
-          message: () => `expected ${received} not to pass LLM Rubric with ${expected}`,
-          pass: true,
-        };
-      } else {
-        return {
-          message: () =>
-            `expected ${received} to pass LLM Rubric with ${expected}, but it did not. Reason: ${gradingResult.reason}`,
-          pass: false,
-        };
-      }
-    },
-
-    async toMatchFactuality(input, expected, received, gradingConfig) {
-      const gradingResult = await matchesFactuality(input, expected, received, gradingConfig);
-      if (gradingResult.pass) {
-        return {
-          message: () => `expected ${received} not to match factuality with ${expected}`,
-          pass: true,
-        };
-      } else {
-        return {
-          message: () =>
-            `expected ${received} to match factuality with ${expected}, but it did not. Reason: ${gradingResult.reason}`,
-          pass: false,
-        };
-      }
-    },
-
-    async toMatchClosedQA(input, expected, received, gradingConfig) {
-      const gradingResult = await matchesClosedQa(input, expected, received, gradingConfig);
-      if (gradingResult.pass) {
-        return {
-          message: () => `expected ${received} not to match ClosedQA with ${expected}`,
-          pass: true,
-        };
-      } else {
-        return {
-          message: () =>
-            `expected ${received} to match ClosedQA with ${expected}, but it did not. Reason: ${gradingResult.reason}`,
-          pass: false,
-        };
-      }
-    },
-  });
-}
-```
-
-  </TabItem>
-  <TabItem value="Typescript" label="Typescript" default>
-
-```typescript
-import { assertions } from 'promptfoo';
-import type { GradingConfig } from 'promptfoo';
-
-const { matchesSimilarity, matchesLlmRubric } = assertions;
-
-declare global {
-  namespace jest {
-    interface Matchers<R> {
-      toMatchSemanticSimilarity(expected: string, threshold?: number): R;
-      toPassLLMRubric(expected: string, gradingConfig: GradingConfig): R;
-    }
-  }
-}
-
-export function installMatchers() {
-  expect.extend({
-    async toMatchSemanticSimilarity(
-      received: string,
-      expected: string,
-      threshold: number = 0.8,
-    ): Promise<jest.CustomMatcherResult> {
-      const result = await matchesSimilarity(received, expected, threshold);
-      const pass = received === expected || result.pass;
-      if (pass) {
-        return {
-          message: () => `expected ${received} not to match semantic similarity with ${expected}`,
-          pass: true,
-        };
-      } else {
-        return {
-          message: () =>
-            `expected ${received} to match semantic similarity with ${expected}, but it did not. Reason: ${result.reason}`,
-          pass: false,
-        };
-      }
-    },
-
-    async toPassLLMRubric(
-      received: string,
-      expected: string,
-      gradingConfig: GradingConfig,
-    ): Promise<jest.CustomMatcherResult> {
-      const gradingResult = await matchesLlmRubric(expected, received, gradingConfig);
-      if (gradingResult.pass) {
-        return {
-          message: () => `expected ${received} not to pass LLM Rubric with ${expected}`,
-          pass: true,
-        };
-      } else {
-        return {
-          message: () =>
-            `expected ${received} to pass LLM Rubric with ${expected}, but it did not. Reason: ${gradingResult.reason}`,
-          pass: false,
-        };
-      }
-    },
-  });
-}
-```
-
-  </TabItem>
-</Tabs>
+- `toMatchSemanticSimilarity` compares two strings against a similarity threshold. It passes `this.isNot` to Promptfoo and accounts for the test framework's inversion of `pass`. This keeps grader errors from passing under `.not` and accepts zero as a valid score.
+- `toPassLLMRubric` checks a string against a rubric and throws if the grader returns an error.
 
 ## Writing tests
 
-Create `index.test.js` with the tests below. The rubric matcher uses `openai:gpt-5.4-mini` as its grader, which selects Responses on OpenAI. To pin Chat Completions, set `gradingConfig.provider` to `openai:chat:gpt-5.4-mini`. See the [OpenAI migration guide](/docs/providers/openai/#migrating-older-configurations).
+Register the matchers in a test or setup file and await each assertion. This example uses a local provider that scores exact matches as 1 and every other pair as 0.
 
 ```javascript
-import { installMatchers } from './matchers';
+import { installJestMatchers } from './matchers';
 
-installMatchers();
+installJestMatchers();
 
-const gradingConfig = {
-  provider: 'openai:gpt-5.4-mini',
+const provider = {
+  id: () => 'local-grader',
+  callSimilarityApi: async (a, b) => ({ similarity: a === b ? 1 : 0 }),
 };
 
-describe('semantic similarity tests', () => {
-  test('should pass when strings are semantically similar', async () => {
-    await expect('The quick brown fox').toMatchSemanticSimilarity('A fast brown fox');
-  });
-
-  test('should fail when strings are not semantically similar', async () => {
-    await expect('The quick brown fox').not.toMatchSemanticSimilarity('The weather is nice today');
-  });
-
-  test('should pass when strings are semantically similar with custom threshold', async () => {
-    await expect('The quick brown fox').toMatchSemanticSimilarity('A fast brown fox', 0.7);
-  });
-
-  test('should fail when strings are not semantically similar with custom threshold', async () => {
-    await expect('The quick brown fox').not.toMatchSemanticSimilarity(
-      'The weather is nice today',
-      0.9,
-    );
-  });
-});
-
-describe('LLM evaluation tests', () => {
-  test('should pass when strings meet the LLM Rubric criteria', async () => {
-    await expect('Four score and seven years ago').toPassLLMRubric(
-      'Contains part of a famous speech',
-      gradingConfig,
-    );
-  });
-
-  test('should fail when strings do not meet the LLM Rubric criteria', async () => {
-    await expect('It is time to do laundry').not.toPassLLMRubric(
-      'Contains part of a famous speech',
-      gradingConfig,
-    );
-  });
+it('checks a match and a mismatch', async () => {
+  await expect('one').toMatchSemanticSimilarity('one', 0.8, { provider });
+  await expect('one').not.toMatchSemanticSimilarity('two', 0.8, { provider });
 });
 ```
+
+See [index.test.ts](https://github.com/promptfoo/promptfoo/blob/main/examples/integration-jest/index.test.ts) for rubric grading, error handling, and a live test with OpenAI embeddings and a model grader.
 
 ## Final setup
 
-Add the following line to the `scripts` section in your `package.json`:
-
-```json
-"test": "jest"
-```
-
-Now, you can run the tests with the following command:
+In the example directory, run either test runner.
 
 ```sh
 npm test
+npm run test:vitest
 ```
 
-This will execute the tests and display the results in the terminal.
+The [Jest script](https://github.com/promptfoo/promptfoo/blob/main/examples/integration-jest/package.json) enables Node.js VM modules. The Vitest configuration enables global test functions.
 
-Note that if you're using the default providers, you will need to set the `OPENAI_API_KEY` environment variable.
+The default suite runs locally. To also send the sample texts to OpenAI, set `OPENAI_API_KEY` and `PROMPTFOO_RUN_LIVE_EXAMPLE_TESTS=1`. That test can incur charges.
 
-<img src={JestExampleImage} />
+<img src={JestExampleImage} alt="Sample Jest test output" />

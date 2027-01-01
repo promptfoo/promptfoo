@@ -1,6 +1,6 @@
 ---
 sidebar_label: Link to Cloud Targets
-description: Link local custom providers to cloud targets in Promptfoo Cloud using linkedTargetId to consolidate findings and track performance over time
+description: Link a local provider configuration to a Cloud target using the provider UUID format, then check organization access and result consolidation settings.
 ---
 
 # Linking Local Targets to Cloud
@@ -68,15 +68,10 @@ Results will now consolidate under the linked cloud target.
 **Solution:** Ensure format is exactly `promptfoo://provider/<UUID>`:
 
 ```yaml
-# ✅ Correct
 linkedTargetId: 'promptfoo://provider/12345678-1234-1234-1234-123456789abc'
-
-# ❌ Wrong - missing prefix
-linkedTargetId: '12345678-1234-1234-1234-123456789abc'
-
-# ❌ Wrong - incorrect prefix
-linkedTargetId: 'promptfoo://12345678-1234-1234-1234-123456789abc'
 ```
+
+A bare UUID or `promptfoo://<UUID>` omits the required provider prefix.
 
 ### "linkedTargetId not found" Error
 

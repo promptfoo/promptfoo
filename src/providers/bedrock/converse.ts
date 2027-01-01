@@ -228,21 +228,9 @@ function convertToolsToConverseFormat(tools: BedrockConverseToolConfig[]): Tool[
 }
 
 function transformMCPToolsToBedrockConverse(tools: MCPTool[]): BedrockConverseToolConfig[] {
-  // Bedrock rejects duplicate tool names with ValidationException. When two
-  // configured MCP servers expose a tool with the same name, keep only the
-  // first occurrence and warn about the collision so the user can rename one.
-  const seen = new Set<string>();
-  const result: BedrockConverseToolConfig[] = [];
-  for (const tool of tools) {
-    if (seen.has(tool.name)) {
-      logger.warn(
-        `[Bedrock Converse] Duplicate MCP tool name '${tool.name}' detected; using the first server's definition.`,
-      );
-      continue;
-    }
-    seen.add(tool.name);
+  return tools.map((tool) => {
     const { $schema: _$schema, ...cleanSchema } = tool.inputSchema || {};
-    result.push({
+    return {
       toolSpec: {
         name: tool.name,
         ...(tool.description?.trim() ? { description: tool.description } : {}),
@@ -253,9 +241,8 @@ function transformMCPToolsToBedrockConverse(tools: MCPTool[]): BedrockConverseTo
           } as DocumentType,
         },
       },
-    });
-  }
-  return result;
+    };
+  });
 }
 
 /**
@@ -790,7 +777,7 @@ export class AwsBedrockConverseProvider extends AwsBedrockGenericProvider implem
     if (!this.config.mcp) {
       return;
     }
-    this.mcpClient = new MCPClient(this.config.mcp);
+    this.mcpClient = new MCPClient(this.config.mcp, /^[a-zA-Z0-9_-]{1,64}$/);
     // Register BEFORE awaiting initialize() so a partial init failure
     // (e.g., one server connects, a later server fails) still gets cleaned
     // up by `providerRegistry.shutdownAll()`. `cleanup()` is resilient to a

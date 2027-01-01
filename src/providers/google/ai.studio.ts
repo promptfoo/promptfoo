@@ -208,7 +208,12 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
       this.config,
       context?.prompt?.config as Partial<CompletionOptions> | undefined,
     );
-    const messages = parseChatPrompt(prompt, [{ content: prompt }]);
+    const messages = parseChatPrompt(
+      prompt,
+      [{ content: prompt }],
+      (value) =>
+        Array.isArray(value) && value.every((message) => typeof message?.content === 'string'),
+    );
     const body = {
       prompt: { messages },
       temperature: config.temperature,
@@ -483,8 +488,8 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           output,
           ...(audio && { audio }),
           tokenUsage,
-          // Lyria 4 bills per song even when the response has no token counts.
-          cost: cost ?? (audio && this.modelName === 'lyria-4' ? 0.1 : undefined),
+          // Lyria 4 bills per song, whatever token counts the response reports.
+          cost: audio && this.modelName === 'lyria-4' ? 0.1 : cost,
           raw: data,
           ...(guardrails && { guardrails }),
           metadata: {
