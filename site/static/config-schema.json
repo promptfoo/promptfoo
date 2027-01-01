@@ -423,6 +423,9 @@
         "HYPERBOLIC_API_KEY": {
           "type": "string"
         },
+        "IMAGINE_API_KEY": {
+          "type": "string"
+        },
         "HUGGING_FACE_HUB_TOKEN": {
           "type": "string"
         },

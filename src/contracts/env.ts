@@ -85,6 +85,7 @@ export const ProviderEnvOverridesSchema = z.object({
   HF_API_TOKEN: z.string().optional(),
   HF_TOKEN: z.string().optional(),
   HYPERBOLIC_API_KEY: z.string().optional(),
+  IMAGINE_API_KEY: z.string().optional(),
   HUGGING_FACE_HUB_TOKEN: z.string().optional(),
   JFROG_API_KEY: z.string().optional(),
   LANGFUSE_BASE_URL: z.string().optional(),
