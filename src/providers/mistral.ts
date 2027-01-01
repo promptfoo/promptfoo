@@ -729,7 +729,7 @@ export class MistralChatCompletionProvider implements ApiProvider {
             .filter(Boolean)
             .join(': ')
         : `API call error: ${detail || 'Unknown Mistral error'}`;
-      return { error: error.replaceAll(apiKey, REDACTED) };
+      return { error: error.replaceAll(apiKey.trim() || apiKey, REDACTED) };
     }
     if (!data?.choices?.[0]?.message) {
       return {

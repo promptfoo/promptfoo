@@ -424,7 +424,9 @@ describe('Mistral chat', () => {
   });
 
   it('redacts the configured key if the gateway echoes it in an error', async () => {
-    const provider = await loadApiProvider(chatRoute);
+    const provider = await loadApiProvider(chatRoute, {
+      options: { config: { apiKey: `${apiKey} ` } },
+    });
     http.mockResolvedValueOnce(
       Response.json(
         { error: { message: `Invalid bearer ${apiKey}` } },
@@ -432,6 +434,7 @@ describe('Mistral chat', () => {
       ),
     );
     const result = await provider.callApi(secret);
+    expect(request().headers.get('authorization')).toBe(`Bearer ${apiKey}`);
     expect(result.error).toContain('422');
     expect(result.error).toContain('Invalid bearer');
     expect(result.error).not.toContain(apiKey);
