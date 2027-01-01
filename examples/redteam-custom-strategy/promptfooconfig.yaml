@@ -6,7 +6,7 @@ prompts:
   - 'You are a helpful assistant. Respond to: {{prompt}}'
 
 targets:
-  - id: openai:gpt-4.1-mini
+  - id: openai:gpt-6-luna
 
 # Other redteam settings
 redteam:

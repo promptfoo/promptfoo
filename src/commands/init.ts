@@ -280,8 +280,12 @@ async function logExampleInstructions(
   const cdCommand = `cd ${examplePath}`;
   const isRunnableFromRoot = await hasRootPromptfooConfig(examplePath);
 
-  const requiresParser = ['config-pdf-variables', 'eval-sql-validation'].includes(exampleName);
-  if (requiresParser || exampleName.includes('redteam') || !isRunnableFromRoot) {
+  const requiresPeer = [
+    'config-pdf-variables',
+    'eval-sql-validation',
+    'integration-vercel/ai-gateway',
+  ].includes(exampleName.replaceAll('\\', '/'));
+  if (requiresPeer || exampleName.includes('redteam') || !isRunnableFromRoot) {
     if (readmeExists) {
       logger.info(`View the README file at ${chalk.bold(readmePath)} to get started!`);
     } else {
