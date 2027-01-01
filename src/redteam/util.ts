@@ -24,7 +24,7 @@ import {
   getRemoteGenerationUrl,
   neverGenerateRemote,
 } from './remoteGeneration';
-import { remoteGenerationContextPayload } from './remoteGenerationContext';
+import { isRecord, remoteGenerationContextPayload } from './remoteGenerationContext';
 
 import type {
   ApiProvider,
@@ -172,13 +172,13 @@ export function extractAllPromptsFromTags(text: string): string[] {
  * @param inputs - The inputs config specifying which keys to extract
  * @returns An object with the extracted variables as strings
  */
-export function extractVariablesFromJson(
-  parsed: Record<string, unknown>,
-  inputs: Inputs,
-): Record<string, string> {
+export function extractVariablesFromJson(parsed: unknown, inputs: Inputs): Record<string, string> {
+  if (!isRecord(parsed)) {
+    return {};
+  }
   const extractedVars: Record<string, string> = {};
   for (const key of Object.keys(inputs)) {
-    if (key in parsed) {
+    if (Object.prototype.hasOwnProperty.call(parsed, key)) {
       const value = parsed[key];
       extractedVars[key] =
         typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value);
@@ -205,7 +205,7 @@ export async function extractMaterializedVariablesFromJsonWithMetadata(
  *
  * @param prompt - The prompt string (may be JSON or plain text)
  * @param inputs - The inputs config specifying which keys to extract (or undefined if not in multi-input mode)
- * @returns The extracted variables, or undefined if not in multi-input mode or parsing fails
+ * @returns The extracted variables, or undefined if not in multi-input mode or the prompt is not a JSON object
  */
 export function extractInputVarsFromPrompt(
   prompt: string,
@@ -216,6 +216,9 @@ export function extractInputVarsFromPrompt(
   }
   try {
     const parsed = JSON.parse(prompt);
+    if (!isRecord(parsed)) {
+      return undefined;
+    }
     return extractVariablesFromJson(parsed, inputs);
   } catch {
     // If parsing fails, prompt is plain text - no input vars to extract

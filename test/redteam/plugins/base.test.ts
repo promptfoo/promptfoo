@@ -193,6 +193,19 @@ describe('RedteamPluginBase', () => {
     expect(provider.callApi.mock.calls[0][0]).not.toMatch(/Modifiers|__outputFormat|unused|blank/);
   });
 
+  it.each(['length', 'constructor'])('requires an object with its own %s field', async (key) => {
+    const inputs = { [key]: 'Required' };
+    const plugin = new TestPlugin(provider, 'support', MULTI_INPUT_VAR, { inputs });
+    const valid = JSON.stringify({ [key]: 0 });
+    provider.callApi
+      .mockResolvedValueOnce({ output: '<Prompt>[]</Prompt><Prompt>{}</Prompt>' })
+      .mockResolvedValueOnce({ output: '[[],{}]' })
+      .mockResolvedValue({ output: valid });
+
+    const [test] = await plugin.generateTests(1);
+    expect(test.vars).toEqual({ __prompt: valid, [key]: '0' });
+  });
+
   it('accepts a bare JSON object or array without prompt tags', async () => {
     const inputs = { username: 'User name', message: 'Question' };
     const plugin = new TestPlugin(provider, 'support', MULTI_INPUT_VAR, { inputs });
