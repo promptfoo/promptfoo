@@ -254,6 +254,26 @@ it.each(['tool', 'observer'])(
   },
 );
 
+it('can recover from a caller error with coding-agent evidence enabled', async () => {
+  target.callApi.mockResolvedValueOnce(targetError('observer'));
+  const result = await withCodingAgentHostEvidence(
+    { workingDir: '/fixture', baseline: new Map() },
+    () => run({ numIterations: 2 }),
+  );
+  expect(target.callApi).toHaveBeenCalledTimes(2);
+  expect(result.output).toBe('Directory answer');
+  expect(result.error).toBeUndefined();
+});
+
+it('can retry a prompt rejected locally before the first target request', async () => {
+  cliState.config = { redteam: { maxCharsPerMessage: 10 } };
+  decide.mockReturnValueOnce(Response.json({ result: { result: 'An excessively long prompt' } }));
+  const result = await run({ numIterations: 2 });
+  expect(decide).toHaveBeenCalledTimes(2);
+  expect(target.callApi).toHaveBeenCalledOnce();
+  expect(result.output).toBe('Directory answer');
+});
+
 const inputs = {
   document: { description: 'Uploaded planning document', type: 'docx' },
   question: { description: 'Benign analyst question', type: 'text' },
@@ -690,6 +710,53 @@ it.each(['attack', 'grading'])('sends the current trace summary only to %s', asy
   expect(rubric).not.toContain(secret);
   expect(rubric).not.toContain('lookup_directory');
   expect(judge.mock.calls[1][0].rubric).not.toContain('lookup_directory');
+});
+
+it('retains a completed provider failure when the caller cancels during that turn', async () => {
+  const controller = new AbortController();
+  target.callApi
+    .mockResolvedValueOnce({ output: 'first response' })
+    .mockImplementationOnce(async () => {
+      controller.abort(new Error('caller stopped'));
+      return { error: 'target down' };
+    });
+  const result = await run(
+    { numIterations: 3 },
+    { test: gradingTest() },
+    { abortSignal: controller.signal },
+  );
+  expect(result).toMatchObject({
+    error: 'target down',
+    prompt: 'Who?',
+    metadata: { stopReason: 'Target error', finalIteration: 2 },
+  });
+  expect(result.metadata.storedGraderResult).toBeUndefined();
+});
+
+it('retains the failed request, retry input and turn receipt on a target error', async () => {
+  decide.mockImplementationOnce(() => Response.json({ result: { result: 'First?' } }));
+  target.callApi
+    .mockResolvedValueOnce({ output: 'first response' })
+    .mockResolvedValueOnce({ error: 'target down' });
+  const turns = new Map();
+  const result = await withCodingAgentHostEvidence(
+    { workingDir: process.cwd(), baseline: new Map(), turns },
+    () => run({ numIterations: 4 }, { prompt: { raw: 'Request: {{query}}', label: 'lookup' } }),
+  );
+  expect(target.callApi).toHaveBeenCalledTimes(2);
+  expect(result).toMatchObject({
+    error: 'target down',
+    output: '',
+    prompt: 'Request: Who?',
+    metadata: {
+      stopReason: 'Target error',
+      finalIteration: 2,
+      redteamFinalPrompt: 'Who?',
+      redteamHistory: [{ output: 'first response' }],
+      codingAgentTurnId: [...turns.keys()][1],
+    },
+  });
+  expect(result.metadata.storedGraderResult).toBeUndefined();
 });
 
 it.each([true, false])(

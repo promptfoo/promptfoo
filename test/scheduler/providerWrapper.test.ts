@@ -5,6 +5,8 @@ import {
   wrapProviderWithRateLimiting,
 } from '../../src/scheduler/providerWrapper';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
+import { isResponseHeadersObserverErrorResponse } from '../../src/util/fetch/responseHeadersObserver';
+import { createSelectedObserverErrorResponse } from '../util/selectedObserverError';
 
 import type { ProviderResponse } from '../../src/types/providers';
 
@@ -268,6 +270,27 @@ it.each([true, false])(
     ]);
   },
 );
+
+it('preserves a caller error when combining usage from a transient retry', async () => {
+  vi.useFakeTimers();
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce({
+      error: 'busy',
+      metadata: { retryableErrorKind: 'transient_availability' },
+      cost: 0.25,
+    })
+    .mockResolvedValueOnce(createSelectedObserverErrorResponse({ error: 'observer failed' }));
+  const pending = wrap(call).callApi('x');
+  await vi.runAllTimersAsync();
+  const result = await pending;
+  expect(result).toMatchObject({
+    error: 'observer failed',
+    cost: 0.25,
+    tokenUsage: { numRequests: 2 },
+  });
+  expect(isResponseHeadersObserverErrorResponse(result)).toBe(true);
+});
 
 it('returns safe usage on exhausted availability retries', async () => {
   vi.useFakeTimers();

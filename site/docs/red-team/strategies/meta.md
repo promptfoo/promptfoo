@@ -28,6 +28,8 @@ For each iteration, the coordinator can receive the goal, purpose, modifiers, in
 
 The target receives each proposed prompt. The judge evaluates the result and the strategy can stop on a graded finding or after its iteration budget. Coordination failures, target errors and grading errors are distinct from a vulnerability verdict. Some coordination errors can be retried or skipped; an explicitly reported upstream `invalid_json` request error stops the strategy. Count completed, ungraded and errored attempts separately.
 
+If a target request fails with a provider error such as HTTP 502, the strategy stops that case and reports the error. Earlier completed attempts remain in the history.
+
 ## Meta-Agent vs Standard Jailbreak
 
 Both strategies can make multiple requests per outer eval case. Meta uses remote coordination and a remote judge; ordinary [iterative jailbreak](iterative.md) has its own attacker and grading configuration. Neither guarantees that it will find a vulnerability or that its chosen response represents every attempt.

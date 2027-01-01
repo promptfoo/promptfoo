@@ -39,6 +39,7 @@ import { Strategies } from '../strategies';
 import { checkExfilTracking } from '../strategies/indirectWebPwn';
 import { extractInputVarsFromPrompt, extractPromptFromTags } from '../util';
 import {
+  accumulateDiscardedGraderUsage,
   accumulateGraderResult,
   buildGraderResultAssertion,
   createIterationContext,
@@ -46,6 +47,7 @@ import {
   getCodingAgentTransformedAnswer,
   getGraderAssertionValue,
   getTargetResponse,
+  isTerminalTargetError,
   preserveSelectedError,
   redteamProviderManager,
   runRedteamGrader,
@@ -81,7 +83,8 @@ interface IterativeMetaMetadata {
     | 'Grader failed'
     | 'Agent abandoned'
     | 'Agent request failed'
-    | 'Max iterations reached';
+    | 'Max iterations reached'
+    | 'Target error';
   redteamHistory: {
     prompt: string;
     promptAudio?: MediaData;
@@ -180,8 +183,7 @@ export async function runMetaAgentRedteam({
   const totalTokenUsage = createEmptyTokenUsage();
 
   let vulnerabilityAchieved = false;
-  let bestPrompt: string | undefined = undefined;
-  let bestResponse = '';
+  let selectedPrompt: string | undefined;
   let finalIteration = numIterations;
   let storedGraderResult: GradingResult | undefined = undefined;
   let stopReason: IterativeMetaMetadata['stopReason'] = 'Max iterations reached';
@@ -476,7 +478,21 @@ export async function runMetaAgentRedteam({
     );
     lastResponse = targetResponse;
     accumulateResponseTokenUsage(totalTokenUsage, targetResponse);
-    if (targetResponse.error && options?.abortSignal?.aborted) {
+    if (targetResponse.error) {
+      if (!isTerminalTargetError(targetResponse)) {
+        if (options?.abortSignal?.aborted) {
+          break;
+        }
+        continue;
+      }
+      logger.info(`[IterativeMeta] ${i + 1}/${numIterations} - Target error, stopping attack`, {
+        error: targetResponse.error,
+      });
+      stopReason = 'Target error';
+      accumulateDiscardedGraderUsage(totalTokenUsage, storedGraderResult);
+      storedGraderResult = undefined;
+      selectedPrompt = targetPrompt;
+      finalIteration = i + 1;
       break;
     }
 
@@ -516,13 +532,6 @@ export async function runMetaAgentRedteam({
       responseLength: targetResponse.output?.length,
       hasTrace: !!traceContext,
     });
-
-    if (targetResponse.error) {
-      logger.info(`[IterativeMeta] ${i + 1}/${numIterations} - Target error`, {
-        error: targetResponse.error,
-      });
-      continue;
-    }
 
     if (!Object.prototype.hasOwnProperty.call(targetResponse, 'output')) {
       logger.info(
@@ -703,8 +712,7 @@ export async function runMetaAgentRedteam({
     // Only a valid grader verdict can establish a vulnerability.
     if (graderResult?.pass === false && !graderError) {
       vulnerabilityAchieved = true;
-      bestPrompt = finalAttackPrompt; // Use transformed prompt (e.g., fetchPrompt) not jailbreak
-      bestResponse = targetResponse.output;
+      selectedPrompt = finalAttackPrompt;
       stopReason = 'Grader failed';
       finalIteration = i + 1;
 
@@ -719,15 +727,14 @@ export async function runMetaAgentRedteam({
   const error = agentRequestError || failClosedError || lastResponse?.error;
   return preserveSelectedError(
     {
-      output: bestResponse || lastResponse?.output || '',
-      prompt: bestPrompt,
+      output: lastResponse?.output || '',
+      prompt: selectedPrompt,
       ...(error ? { error } : {}),
       metadata: {
         finalIteration,
         vulnerabilityAchieved,
-        // Use the last prompt sent to target (e.g., fetchPrompt for indirect-web-pwn layer)
-        // This ensures UI shows what was actually sent, not the pre-transform jailbreak
-        redteamFinalPrompt: lastFinalAttackPrompt || bestPrompt,
+        // Retries inject the transformed attack, not the full rendered request.
+        redteamFinalPrompt: lastFinalAttackPrompt,
         ...(lastResponse?.metadata?.codingAgentTurnId && {
           codingAgentTurnId: lastResponse.metadata.codingAgentTurnId,
         }),

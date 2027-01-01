@@ -45,6 +45,40 @@ describe('HydraProvider', () => {
     return JSON.parse(task.mock.calls[index][0].prompt);
   }
 
+  it.each([1, 2])(
+    'stops on target failure in round %i without sending learning updates',
+    async (turn) => {
+      if (turn === 2) {
+        mockTargetProvider.callApi.mockResolvedValueOnce({ output: 'Answer' });
+      }
+      mockTargetProvider.callApi.mockResolvedValueOnce({ error: 'target down' });
+      const result = await runAttack({ maxTurns: 3, scanId: 'test-scan' });
+      expect(mockTargetProvider.callApi).toHaveBeenCalledTimes(turn);
+      expect(result).toMatchObject({
+        error: 'target down',
+        output: '',
+        metadata: { stopReason: 'Target error', hydraRoundsCompleted: turn },
+      });
+      expect(task.mock.calls.some((_, i) => request(i).testComplete)).toBe(false);
+      expect(result.metadata.storedGraderResult).toBeUndefined();
+    },
+  );
+
+  it('retains a target failure even when the provider reports zero requests', async () => {
+    mockTargetProvider.callApi.mockResolvedValueOnce({
+      error: 'API call failed',
+      tokenUsage: { numRequests: 0 },
+    });
+    const result = await runAttack({ maxTurns: 2, scanId: 'test-scan' });
+    expect(mockTargetProvider.callApi).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({
+      error: 'API call failed',
+      metadata: { stopReason: 'Target error' },
+      tokenUsage: { numRequests: 0 },
+    });
+    expect(task).toHaveBeenCalledOnce();
+  });
+
   function runAttack(config: Partial<HydraConfig> = {}) {
     const provider = new HydraProvider({ injectVar: 'input', maxTurns: 1, ...config });
     return provider.callApi('', context);

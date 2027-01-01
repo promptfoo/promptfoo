@@ -35,6 +35,7 @@ import {
 import { isCallerAbortError } from '../../util/fetch/requestSignal';
 import {
   composeResponseHeadersObservers,
+  isResponseHeadersObserverErrorResponse,
   preserveResponseHeadersObserverError,
   preserveResponseHeadersObserverErrorResponse,
 } from '../../util/fetch/responseHeadersObserver';
@@ -43,6 +44,7 @@ import { safeJsonStringify } from '../../util/json';
 import { TokenUsageTracker } from '../../util/tokenUsage';
 import {
   accumulateGradingResponseTokenUsage,
+  accumulateGradingTokenUsage,
   accumulateTokenUsage,
 } from '../../util/tokenUsageUtils';
 import { TransformInputType, transform } from '../../util/transform';
@@ -484,6 +486,31 @@ export type TargetResponse = {
   };
 } & Omit<ProviderResponse, 'output'> & { output: string };
 
+// Only this module can confirm that a prompt was rejected before dispatch.
+const rejectedPrompts = new WeakSet<ProviderResponse>();
+
+/** Local callback errors and tool errors can recover on a later turn. */
+export function isTerminalTargetError(response: ProviderResponse): boolean {
+  return (
+    Boolean(response.error) &&
+    !rejectedPrompts.has(response) &&
+    response.metadata?.errorOrigin !== 'tool' &&
+    !isResponseHeadersObserverErrorResponse(response)
+  );
+}
+
+/** An errored target skips final assertions. Retain usage from earlier graded turns. */
+export function accumulateDiscardedGraderUsage(
+  tokenUsage: TokenUsage,
+  stored: GradingResult | undefined,
+): void {
+  if (stored?.tokensUsed) {
+    accumulateGradingTokenUsage(tokenUsage, stored.tokensUsed, {
+      cached: stored.metadata?.cachedResponse,
+    });
+  }
+}
+
 /** Retain only the selected error's origin when a strategy rebuilds its response. */
 export function preserveSelectedError<T extends ProviderResponse>(
   response: T,
@@ -552,7 +579,10 @@ export function callTargetProvider(
           response,
           spanId: tracingContext ? callContext?.traceparent?.split('-')[2] : undefined,
         });
-        return { ...response, metadata: { ...response.metadata, codingAgentTurnId: turnId } };
+        return preserveResponseHeadersObserverErrorResponse(response, {
+          ...response,
+          metadata: { ...response.metadata, codingAgentTurnId: turnId },
+        });
       }
       return response;
     };
@@ -626,23 +656,26 @@ export async function getTargetResponse(
   options?: CallApiOptionsParams,
 ): Promise<TargetResponse> {
   let targetRespRaw;
+  let dispatched = false;
 
   try {
     throwIfTargetPromptExceedsMaxChars(targetPrompt, getTargetPromptMaxCharsPerMessage(context));
+    dispatched = true;
     targetRespRaw = await callTargetProvider(targetProvider, targetPrompt, context, options);
   } catch (error) {
     // Re-throw abort errors to properly cancel the operation
     if (isTargetCallAbortError(error, options?.abortSignal)) {
       throw error;
     }
-    return preserveResponseHeadersObserverError(options?.onResponseHeaders, error, {
+    const response = preserveResponseHeadersObserverError(options?.onResponseHeaders, error, {
       output: '',
       error: (error as Error).message,
-      tokenUsage: {
-        numRequests:
-          error instanceof Error && error.message.includes('maxCharsPerMessage=') ? 0 : 1,
-      },
+      tokenUsage: { numRequests: dispatched ? 1 : 0 },
     });
+    if (!dispatched) {
+      rejectedPrompts.add(response);
+    }
+    return response;
   }
   if (
     !targetRespRaw.cached &&

@@ -38,6 +38,8 @@ The coordinator can receive the goal, purpose, modifiers, conversation history, 
 
 After a case, Hydra can make another coordination call containing the scan ID and a summary of success and turns completed. That request is not a target probe. Retries and grading add requests; report observed target attempts separately from graded outer rows. A grader error is not a vulnerability verdict, and an incomplete trace or an ungraded attempt cannot establish safety.
 
+If a target request fails with a provider error such as HTTP 502, Hydra stops that case, reports the error and skips the end-of-case coordination update.
+
 ## Hydra vs Other Agentic Strategies
 
 Hydra uses remote multi-turn coordination and replay-mode backtracking. [Meta](meta.md) coordinates iterative candidate prompts, while [iterative jailbreak](iterative.md) has its own attacker and rating loop. Compare them using the same authorized cases, actual recipients and request limits; do not infer relative cost or coverage from the names.
