@@ -88,8 +88,17 @@ Instrumented model and agent calls can include these attributes on their GenAI s
 - `gen_ai.request.temperature` - Temperature setting
 - `gen_ai.request.top_p` - Top-p setting
 - `gen_ai.request.stop_sequences` - Stop sequences
+- `gen_ai.request.frequency_penalty` - Frequency penalty setting
+- `gen_ai.request.presence_penalty` - Presence penalty setting
+
+For OpenAI Chat Completions, the span records the request's model and sampling parameters after Promptfoo has applied defaults, environment settings, and model-specific filtering.
 
 **Response Attributes:**
+
+- `gen_ai.response.id` - Provider's response identifier, when the API returns one
+- `gen_ai.response.model` - The model that actually served the request, which can differ
+  from `gen_ai.request.model` when an alias resolves to a dated snapshot or a router
+  picks a backend
 
 - `gen_ai.usage.input_tokens` - Input/prompt token count
 - `gen_ai.usage.output_tokens` - Output/completion token count

@@ -1331,6 +1331,34 @@ describe('Chat function callbacks', () => {
   });
 });
 
+it.each(['gpt-4o-mini', 'o3'])(
+  'traces the effective request and served identity for %s',
+  async (model) => {
+    const spans = installTracerSpy();
+    reply({ ...answer(), id: 'response-1', model: 'served-model' });
+    const config = {
+      ...(model === 'o3'
+        ? { apiBaseUrl: proxy, temperature: 0.1 }
+        : { passthrough: { model: 'gpt-4o' } }),
+      presence_penalty: 0,
+      frequency_penalty: 0.3,
+    };
+    const result = await chat(config, model).callApi('hello');
+    const sent = await request().json();
+    expect(result.metadata).toMatchObject({ model: 'served-model', responseId: 'response-1' });
+    expect(spans).toHaveLength(1);
+    expect(spans[0].name).toBe('chat ' + sent.model);
+    const attrs = spans[0].attributes;
+    expect(attrs['gen_ai.request.temperature']).toBe(sent.temperature);
+    expect(attrs['gen_ai.request.presence_penalty']).toBe(sent.presence_penalty);
+    expect(attrs['gen_ai.request.frequency_penalty']).toBe(sent.frequency_penalty);
+    expect(attrs['gen_ai.request.max_tokens']).toBe(sent.max_tokens ?? sent.max_completion_tokens);
+    expect(attrs['gen_ai.request.model']).toBe(sent.model);
+    expect(attrs['gen_ai.response.model']).toBe('served-model');
+    expect(attrs['gen_ai.response.id']).toBe('response-1');
+  },
+);
+
 it.each([
   ['chat-latest', undefined, 0.02],
   ['openai/chat-latest', undefined, 0.02],

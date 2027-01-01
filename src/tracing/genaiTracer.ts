@@ -9,6 +9,7 @@ import {
   type Tracer,
   trace,
 } from '@opentelemetry/api';
+import { isTracingSuppressed, suppressTracing } from '@opentelemetry/core';
 import logger from '../logger';
 import { getActiveSpanRole, SPAN_ROLE_ATTRIBUTE } from './spanRoles';
 
@@ -404,7 +405,9 @@ export async function withGenAISpan<T>(
       activeSpanContext?.spanId.toLowerCase() !== explicitSpanId?.toLowerCase())
   ) {
     const carrier = { traceparent: ctx.traceparent };
-    parentContext = propagation.extract(ROOT_CONTEXT, carrier);
+    // Honor host suppression without carrying unrelated baggage into another trace.
+    const root = isTracingSuppressed(parentContext) ? suppressTracing(ROOT_CONTEXT) : ROOT_CONTEXT;
+    parentContext = propagation.extract(root, carrier);
   }
 
   // Create the span within the parent context
@@ -767,6 +770,12 @@ export function extractProviderResponseAttributes(response: ProviderResponse): G
   }
   if (response.finishReason) {
     result.finishReasons = [response.finishReason];
+  }
+  if (typeof response.metadata?.model === 'string' && response.metadata.model) {
+    result.responseModel = response.metadata.model;
+  }
+  if (typeof response.metadata?.responseId === 'string' && response.metadata.responseId) {
+    result.responseId = response.metadata.responseId;
   }
   if (response.cached !== undefined) {
     result.cacheHit = response.cached;

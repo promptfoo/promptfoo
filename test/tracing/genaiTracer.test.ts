@@ -1,4 +1,5 @@
-import { SpanKind, SpanStatusCode } from '@opentelemetry/api';
+import { context, propagation, SpanKind, SpanStatusCode } from '@opentelemetry/api';
+import { suppressTracing } from '@opentelemetry/core';
 import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
 import { withCacheEnabled } from '../../src/cache';
 import { loadApiProvider } from '../../src/providers';
@@ -439,4 +440,22 @@ describe('provider instrumentation', () => {
       expect(span.attributes['gen_ai.usage.input_tokens']).toBe(index === 0 ? 100 : 200);
     }
   });
+});
+
+it('preserves active tracing suppression across explicit parents', async () => {
+  const parent = {
+    ...request,
+    traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01',
+  };
+  const baggage = propagation.createBaggage({ tenant: { value: 'unrelated' } });
+  const host = propagation.setBaggage(context.active(), baggage);
+  const run = () =>
+    withGenAISpan(parent, async () => {
+      expect(propagation.getBaggage(context.active())).toBeUndefined();
+      return { output: 'ok' };
+    });
+  await context.with(suppressTracing(host), run);
+  expect(spans).toHaveLength(0);
+  await context.with(host, run);
+  expect(spans).toHaveLength(1);
 });

@@ -857,3 +857,29 @@ it('preserves literal variables for replay when stripping test metadata', () => 
   });
   expect(stripped.tests).toEqual([{}]);
 });
+
+it.each([
+  [
+    'https://instance:glc_s3cr3t@otlp.example.com/v1/traces',
+    'https://***:***@otlp.example.com/v1/traces',
+  ],
+  [
+    'https://otlp.example.com/v1/traces?api-key=abc123def456ghi',
+    'https://otlp.example.com/v1/traces?api-key=%5BREDACTED%5D',
+  ],
+  [
+    'https://otlp.example.com/token/abc123def456ghi',
+    'https://otlp.example.com/token/%5BREDACTED%5D',
+  ],
+  ['  https://user:pass@collector.example', 'https://***:***@collector.example/'],
+  ['/token/abc123def456ghi', '/token/%5BREDACTED%5D'],
+])('redacts endpoint credentials in %s', (endpoint, expected) => {
+  expect(sanitizeObject({ endpoint })).toEqual({ endpoint: expected });
+});
+
+it.each(['http://localhost:4318/v1/traces', 'my-collector', 'otlp.example.com:4318'])(
+  'keeps the non-sensitive endpoint %s intact',
+  (endpoint) => {
+    expect(sanitizeObject({ endpoint })).toEqual({ endpoint });
+  },
+);

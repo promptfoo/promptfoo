@@ -1464,6 +1464,7 @@ function sanitizePlainObject(
       (key === 'url' ||
         key === 'apiBaseUrl' ||
         key === 'server_url' ||
+        key === 'endpoint' ||
         (isEnvMap && key.toUpperCase().endsWith('_URL')))
     ) {
       sanitized[key] =
