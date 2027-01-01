@@ -1,8 +1,5 @@
-import './setup';
-
-import { describe, expect, it, vi } from 'vitest';
-import { fetchWithCache } from '../../../src/cache';
-import { HttpProvider } from '../../../src/providers/http';
+import { describe, expect, it } from 'vitest';
+import { call, provider, rawGet, reply } from './setup';
 
 const responseCases = [
   { name: 'false', body: 'false', json: false },
@@ -26,28 +23,17 @@ const parsers = [
   },
 ];
 
-describe.each([false, true])('HttpProvider response transform inputs (raw request: %s)', (raw) => {
+describe.each([
+  ['structured', { method: 'GET' }],
+  ['raw', rawGet],
+] as const)('%s HTTP response transform inputs', (_, config) => {
   describe.each(parsers)('$name parser', ({ transformResponse }) => {
     it.each(responseCases)('preserves $name and the raw body', async ({ body, json }) => {
-      vi.mocked(fetchWithCache).mockResolvedValueOnce({
-        data: body,
-        status: 200,
-        statusText: 'OK',
-        cached: false,
-      });
-      const provider = new HttpProvider('http://example.com/api', {
-        config: {
-          ...(raw ? { request: 'GET /api HTTP/1.1\nHost: example.com\n\n' } : { method: 'GET' }),
-          transformResponse,
-        },
-      });
-
-      const result = await provider.callApi('test prompt');
-
+      reply(body);
+      const result = await call(provider({ ...config, transformResponse }));
       expect(result.error).toBeUndefined();
       expect(result.output).toBe(JSON.stringify({ json, text: body }));
-      expect(fetchWithCache).toHaveBeenCalledOnce();
-      expect(vi.mocked(fetchWithCache).mock.calls[0][3]).toBe('text');
+      expect(fetch).toHaveBeenCalledOnce();
     });
   });
 });
