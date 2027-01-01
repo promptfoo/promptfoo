@@ -1,12 +1,12 @@
 ---
 sidebar_position: 42
 title: OpenCode SDK
-description: 'Use OpenCode SDK for evals with 75+ providers, built-in tools, and terminal-native AI agent'
+description: 'Run OpenCode agent sessions as Promptfoo targets, configure a model backend, scope local tools and permissions, and inspect observed session metadata.'
 ---
 
 # OpenCode SDK
 
-This provider integrates [OpenCode](https://opencode.ai/), an open-source AI coding agent for the terminal with support for 75+ LLM providers.
+This provider runs [OpenCode](https://opencode.ai/) agent sessions through its SDK. The selected backend can receive prompts, file content, and tool results. Tools execute with the server process's host permissions; a working directory or read-only tool list is not an operating-system sandbox.
 
 ## Provider IDs
 
@@ -71,7 +71,7 @@ If you connect to an existing OpenCode server with `baseUrl`, that server is res
 
 :::
 
-OpenCode supports 75+ providers - see [Supported Providers](#supported-providers) for the full list.
+See [Supported Providers](#supported-providers) for backend configuration. Availability and billing depend on the configured backend.
 
 ## Quick Start
 
@@ -312,10 +312,9 @@ the documented aliases but rejects conflicting values for that group.
 
 ### Tool Configuration
 
-Customize available tools:
+Start with only the file tools needed for a synthetic workspace:
 
 ```yaml
-# Enable additional tools
 providers:
   - id: opencode:sdk
     config:
@@ -323,53 +322,39 @@ providers:
       tools:
         read: true
         grep: true
-        glob: true
-        list: true
-        write: true # Enable file writing
-        edit: true # Enable file editing
-        bash: true # Enable shell commands
-        patch: true # Enable patch application
-        webfetch: true # Enable web fetching
-        question: true # Enable user prompts
-        skill: true # Enable SKILL.md loading
-
-# Disable specific tools
-providers:
-  - id: opencode:sdk
-    config:
-      working_dir: ./project
-      tools:
-        bash: false # Disable shell
+        bash: false
+        edit: false
+        webfetch: false
 ```
+
+Enabling `bash`, `edit`, `write`, `patch`, `webfetch`, or MCP tools grants additional effects or data access. Make each opt-in deliberate and run against a disposable workspace.
 
 ### Permissions
 
-Configure tool permissions using simple values or pattern-based rules:
+Configure permissions separately from tool availability. For example:
 
 ```yaml
-# Simple permissions
 providers:
   - id: opencode:sdk
     config:
       permission:
-        bash: allow # or 'ask' or 'deny'
-        edit: allow
+        bash: deny
+        edit: deny
         webfetch: deny
-        doom_loop: deny # Prevent infinite agent loops
-        external_directory: deny # Block access outside working dir
+        doom_loop: deny
+        external_directory: deny
+```
 
-# Pattern-based permissions
+Pattern rules are an alternative configuration; OpenCode uses the last matching rule:
+
+```yaml
 providers:
   - id: opencode:sdk
     config:
       permission:
         bash:
-          '*': ask # Catch-all first: OpenCode uses the last matching rule
-          'git *': allow # Allow git commands
-          'rm *': deny # Deny rm commands
-        edit:
-          '*.md': allow # Allow editing markdown
-          'src/**': ask # Ask for src directory
+          '*': deny
+          'git status': ask
 ```
 
 | Permission           | Purpose                          |
@@ -410,7 +395,7 @@ sessions started by Promptfoo. Remote (`baseUrl`), resumed, and per-prompt v1 po
 
 :::tip Security Recommendation
 
-For security-conscious deployments, set `doom_loop: deny` and `external_directory: deny` to prevent infinite agent loops and restrict file access to the working directory.
+Set `doom_loop: deny` and `external_directory: deny` to request those OpenCode permission rules. They do not establish an independent host sandbox or prove that every access path is confined.
 
 :::
 
@@ -438,7 +423,7 @@ tests:
 
 Promptfoo normalizes OpenCode's native `skill` tool parts into
 `response.metadata.skillCalls`, so [`skill-used`](/docs/configuration/expected-outputs/deterministic/#skill-used)
-works the same way it does for Claude Agent SDK. Each normalized entry keeps the
+can match an observed successful native skill-tool event. Missing or incomplete history does not prove that no skill was used. Each normalized entry keeps the
 requested skill name and tool input, records tool failures with `is_error: true`,
 and includes the loaded `SKILL.md` path when OpenCode returns the skill directory
 in its result metadata. Those errored entries remain available for diagnostics,
@@ -620,6 +605,8 @@ This provider automatically caches responses based on:
 - Provider and model configuration
 - Tool configuration
 
+The cache key covers the name and permissions of every file and directory in the working directory, and the size and the modification and change times of every file. It does not read file contents or follow symbolic links, so a change to a linked file outside the working directory is not detected. A workspace that is copied or restored from an archive counts as changed, because its change times differ.
+
 When MCP servers are configured, caching is disabled by default because MCP tools typically interact with external state. To opt back into caching for deterministic MCP tools, set `cache_mcp: true`:
 
 ```yaml
@@ -638,7 +625,8 @@ OAuth, URL credentials, or query strings remain uncached so secrets are not incl
 cache keys. Positional command arguments can contain opaque credentials such as database URLs.
 Response caching is also disabled for credential-bearing or signed `baseUrl` values, explicit
 permission rules, `session_id`, `persist_sessions`, and `restart_server_per_call`. API credentials use a non-secret,
-process-local cache scope so different provider instances cannot share responses. Repeated calls
+process-local cache scope so provider instances that start their own server cannot share responses.
+Instances that connect to the same `baseUrl` can, in later evals too. Repeated calls
 through one locally started server retain a stable scope without storing or hashing its credentials
 or environment into the persistent cache key.
 

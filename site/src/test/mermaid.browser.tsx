@@ -19,7 +19,8 @@ function fences(markdown: string) {
   return [...markdown.matchAll(/```mermaid\n([\s\S]*?)```/g)].map((match) => match[1].trim());
 }
 
-const published = [
+const noteSequence = 'sequenceDiagram\nAlice->>Bob: Hello\nNote over Alice,Bob: Readable note';
+const diagrams = [
   {
     name: 'configuration reference',
     value: fences(reference)[0],
@@ -42,15 +43,16 @@ const published = [
       'Purpose & Policies',
       'YAML Configuration',
       'Plugins',
-      'Dynamic payload generators',
+      'Case sources and checks',
       'Strategies',
       'Payload wrappers',
       'Probes',
-      'Dynamic test cases',
+      'Cases and setup rows',
       'HTTP API',
       'REST Endpoints',
       'Direct Model',
       'Browser Testing',
+      'Browser automation',
       'Custom Providers',
       'Response Analysis',
       'Results & Reports',
@@ -60,15 +62,26 @@ const published = [
   {
     name: 'red-team sequence',
     value: fences(architecture)[1],
-    label: 'Promptfoo Client',
+    label: 'Promptfoo CLI',
+    sequence: true,
     labels: [
-      'Promptfoo Server',
-      'AI Models',
-      'Target System',
-      'PHASE 1: Initial Attack',
-      'PHASE 2: Iterate Until Success',
-      'PHASE 3: Report Results',
+      'Configured generator or remote service',
+      'Target',
+      'Configured grader',
+      'Local storage',
+      'Sharing destination',
+      'Local persistence enabled',
+      'Sharing enabled',
     ],
+    switchesTheme: true,
+  },
+  // Keep note contrast coverage independent of the published sequence's optional sections.
+  {
+    name: 'sequence with a note',
+    value: noteSequence,
+    label: 'Alice',
+    labels: ['Bob', 'Readable note'],
+    sequence: true,
     switchesTheme: true,
   },
 ];
@@ -135,26 +148,34 @@ function normalizedSvg(svg: string) {
   return container.querySelector('svg')!.outerHTML;
 }
 
-it.each(published)(
-  'mounts the published $name diagram across light, dark and light modes',
-  async ({ value, label, labels, switchesTheme }) => {
+it.each(diagrams)(
+  'mounts the $name diagram across light, dark and light modes',
+  async ({ value, label, labels, switchesTheme, sequence }) => {
     const renderSpy = vi.spyOn(mermaid, 'render');
+    // Mermaid loads diagram types on demand. Wait for the renderer before polling React's DOM.
+    async function waitForRender(count: number) {
+      await waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(count));
+      return (await renderSpy.mock.results[count - 1].value) as RenderResult;
+    }
+
     const view = render(mounted(value));
-    await waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(1));
-    await renderSpy.mock.results[0].value;
+    await waitForRender(1);
     const lightSvg = await rendered(view.container, label, labels);
     const light = lightSvg.outerHTML;
     const lightPaint = paintSignature(lightSvg);
-    if (label === 'Promptfoo Client') {
-      expect(lightSvg.querySelectorAll('g[class^="note-"] rect.note').length).toBeGreaterThan(0);
+    if (sequence) {
+      if (value === noteSequence) {
+        expect(lightSvg.querySelectorAll('g[class^="note-"] rect.note').length).toBeGreaterThan(0);
+      } else {
+        expect(lightSvg.querySelectorAll('text.loopText').length).toBeGreaterThan(0);
+      }
       expect(lightSvg.querySelectorAll('g.actor-top text').length).toBeGreaterThan(0);
     } else {
       expect(lightSvg.querySelectorAll('g.cluster text.cluster-label').length).toBeGreaterThan(0);
       expect(lightSvg.querySelectorAll('g.node text').length).toBeGreaterThan(0);
     }
     view.rerender(mounted(value, 'dark'));
-    await waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(2));
-    const result = (await renderSpy.mock.results[1].value) as RenderResult;
+    const result = await waitForRender(2);
     await waitFor(() =>
       expect(view.container.querySelector('svg')?.outerHTML).toBe(normalizedSvg(result.svg)),
     );
@@ -165,7 +186,7 @@ it.each(published)(
       expect(paintSignature(darkSvg)).not.toEqual(lightPaint);
     }
     view.rerender(mounted(value, 'light'));
-    await waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(3));
+    await waitForRender(3);
     await waitFor(() => expect(view.container.querySelector('svg')?.outerHTML).toBe(light));
     expect(paintSignature(await rendered(view.container, label, labels))).toEqual(lightPaint);
     for (const call of renderSpy.mock.results) {
@@ -226,7 +247,7 @@ click D "%6aavascript%3AmermaidBrowserCallback()"`),
 
 it.each([
   ['cluster', 'flowchart LR\nsubgraph cluster\nA["text"] --> B["more"]\nend'],
-  ['note', 'sequenceDiagram\nAlice->>Bob: Hello\nNote over Alice,Bob: Readable note'],
+  ['note', noteSequence],
 ])(
   'detects relative-color CSS in the default dynamic %s output and removes it with site options',
   async (_name, value) => {

@@ -208,7 +208,7 @@ it.each([
   ['json.override', 'json.override'],
   [undefined, 'json.saved'],
 ])(
-  'uses method IDs and reports the effective parser with override %s',
+  'uses method IDs and reports changed sessions with parser override %s',
   async (override, expected) => {
     const provider = createMockProvider({
       config: { sessionSource: 'client', model: 'test', sessionParser: 'json.saved' },
@@ -234,30 +234,28 @@ it.each([
       'via-method',
     ]);
     expect(result).toMatchObject({ success: false, reason: 'forgot' });
-    for (const detail of [expected, 'in-response', 'later']) {
-      expect(result.message).toContain(detail);
-    }
+    expect(provider.config).toMatchObject({ sessionSource: 'client', sessionParser: 'json.saved' });
+    expect(result.message).toContain('different');
+    expect(result.message).not.toMatch(/in-response|via-method|later/);
   },
 );
 
-const headers = { 'x-id': '{{sessionId}}', 'x-example': 'value' };
-const both = /x-id: {{sessionId}}\s+x-example: value/;
 it.each([
-  [{ question: '{{prompt}}' }, headers, both, /"question": "{{prompt}}"/],
-  ['{"question":["{{prompt}}"]}', headers, both, /"{{prompt}}"/],
-  ['{{sessionId}}', undefined, /headers:\s*None configured/, /body:\s*{{sessionId}}/],
-  [undefined, headers, both, /body:\s*None configured/],
-] as const)(
-  'reports the headers and %j body when client memory fails',
-  async (body, headers, shownHeaders, shownBody) => {
-    const result = await testProviderSession({
-      provider: createMockProvider({ config: { headers, body } }),
-    });
-    expect(result).toMatchObject({ success: false, reason: 'forgot' });
-    expect(result.message).toMatch(shownHeaders);
-    expect(result.message).toMatch(shownBody);
-  },
-);
+  ['{{ sessionId }}', 'Check that {{sessionId}}'],
+  ['{{prompt}}', 'Include {{sessionId}}'],
+])('offers client advice for %s without exposing the request', async (session, advice) => {
+  const provider = createMockProvider({
+    config: {
+      headers: { Authorization: 'private-header' },
+      body: { session, password: 'private-body' },
+    },
+  });
+  const result = await testProviderSession({ provider });
+  expect(result).toMatchObject({ success: false, reason: 'forgot' });
+  expect(result.message).toContain(advice);
+  expect(result.message).not.toMatch(/private-header|private-body/);
+  expect(provider.callApi.mock.calls.map(([, ctx]) => ctx?.bustCache)).toEqual([true, true]);
+});
 
 it('infers a server session and uses the first returned ID starting on the second turn', async () => {
   const warn = vi.spyOn(logger, 'warn');

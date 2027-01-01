@@ -5,7 +5,7 @@ description: 'Find new models in the OpenRouter catalog, choose the right API en
 
 # OpenRouter
 
-[OpenRouter](https://openrouter.ai/) provides a unified interface for accessing LLM APIs, including models from OpenAI, Meta, Perplexity, and others. It follows the OpenAI API format - see our [OpenAI provider documentation](/docs/providers/openai/) for base API details.
+[OpenRouter](https://openrouter.ai/) receives the prompt and routes it to an upstream model provider. Review the selected route, provider fallback policy, retention, and pricing before sending private data. The adapter uses the OpenAI-compatible Chat Completions request shape.
 
 ## Setup
 
@@ -34,7 +34,8 @@ Listing dates can differ from release dates. Check `supported_parameters` and re
 Compare two models on one prompt. `omitDefaults` skips default sampling and token limits. `showThinking: false` grades only the answer.
 
 ```yaml title="promptfooconfig.yaml"
-# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+prompts:
+  - Reply with a short greeting.
 providers:
   - id: openrouter:google/gemini-helium
     config:
@@ -62,8 +63,8 @@ For a proxy, override `apiBaseUrl` and, if needed, `apiKeyEnvar`. The `openroute
 providers:
   - id: openrouter:openai/gpt-6-luna
     config:
-      apiBaseUrl: https://proxy.example.com/openrouter/api/v1
-      apiKeyEnvar: MY_PROXY_KEY # optional: read the Bearer token from $MY_PROXY_KEY
+      apiBaseUrl: https://openrouter-gateway.example.invalid/api/v1
+      apiKeyEnvar: MY_PROXY_KEY # dedicated credential for the verified gateway
 ```
 
 ### Routing Claude requests
