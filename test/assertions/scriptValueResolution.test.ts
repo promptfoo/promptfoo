@@ -38,6 +38,9 @@ describe('a file script as the expected value', () => {
     ['file://checks.mjs:length', '{ length: null }'],
     ['file://checks.mjs:length', '{ length: {} }'],
     ['file://checks.mjs:toString', '() => false'],
+    ['file://checks.mjs:toString', '{ toString: {} }'],
+    ['javascript:file://checks.mjs:score.json', '() => false'],
+    ['javascript:file://checks.mjs:grade/path.js', '() => false'],
     ['file://checks.mjs:caller', '() => false'],
     ['javascript:file://checks.mjs:metrics', '{ metrics: { metrics: () => true } }'],
   ])(
@@ -50,7 +53,7 @@ describe('a file script as the expected value', () => {
         `export default ${defaultExport};
        export const check = output => output === 'ok';
        export const metrics = () => false;
-       export { check as 'test:grade', check as length, check as toString, check as caller };`,
+       export { check as 'test:grade', check as 'score.json', check as 'grade/path.js', check as length, check as toString, check as caller };`,
       );
       const result = await cliState.withBasePath(directory, () =>
         runAssertion({

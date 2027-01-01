@@ -263,7 +263,9 @@ export async function importModule(
           ? mod[functionName]
           : undefined;
         return typeof own === 'function' ||
-          typeof own?.[functionName] === 'function' ||
+          (own != null &&
+            Object.hasOwn(own, functionName) &&
+            typeof own[functionName] === 'function') ||
           typeof own?.default === 'function'
           ? own
           : importedModule[functionName];

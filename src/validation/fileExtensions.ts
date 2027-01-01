@@ -13,7 +13,19 @@ const assertionSelector = new RegExp(
   'is',
 );
 
-export function splitAssertionReference(reference: string) {
+// A JavaScript assertion can explicitly select an export named "grade.json" or "grade/path.js".
+const javascriptSelector = new RegExp(
+  String.raw`^(.*?\.(?:${JAVASCRIPT_EXTENSIONS.join('|')})):(.*)$`,
+  'is',
+);
+
+export function splitAssertionReference(reference: string, type?: string) {
+  if (type === 'javascript') {
+    const match = javascriptSelector.exec(reference);
+    if (match) {
+      return { filePath: match[1], functionName: match[2] };
+    }
+  }
   // Literal files read by processFileReference can have names like grader.js:expected.txt.
   const match = /\.(?:txt|json|ya?ml)$/.test(reference) ? null : assertionSelector.exec(reference);
   return match ? { filePath: match[1], functionName: match[2] } : { filePath: reference };

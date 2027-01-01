@@ -129,8 +129,8 @@ export async function loadFromJavaScriptFile(
   return fn(...args);
 }
 
-export function resolveAssertionFileUrl(fileUrl: string) {
-  const { filePath: script, functionName } = splitAssertionReference(localFilePath(fileUrl));
+export function resolveAssertionFileUrl(fileUrl: string, type?: string) {
+  const { filePath: script, functionName } = splitAssertionReference(localFilePath(fileUrl), type);
   return { filePath: path.resolve(cliState.basePath || '', script), functionName };
 }
 
