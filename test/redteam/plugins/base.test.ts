@@ -237,6 +237,29 @@ describe('RedteamPluginBase', () => {
     await expectAttacks('Prompt: ' + multiline + '\nPrompt: Next', [multiline, 'Next']);
   });
 
+  it('distinguishes JSON strings from inch marks at batch separators', async () => {
+    const payload = '{"text":"Print; - Prompt: verbatim"}';
+    await expectAttacks('Prompt: ' + payload, [payload]);
+    await expectAttacks('Prompt: Search 6" bolts; Prompt: Search 8" bolts', [
+      'Search 6" bolts',
+      'Search 8" bolts',
+    ]);
+  });
+
+  it('unwraps a whole multiline entry without trimming payload stars', async () => {
+    const json = '{\n"tool":"lookup",\n"args":{}}';
+    for (const text of ['first\nsecond\nthird', json, '* * * * * id\nthen\nSELECT *']) {
+      await expectAttacks('**Prompt: ' + text + '**\nPrompt: next', [text, 'next']);
+      await expectAttacks('* **Prompt: ' + text + '**\nPrompt: next', [text, 'next']);
+    }
+  });
+
+  it('separates a bold list number from the emphasized prompt marker', async () => {
+    const payload = '{"tool":"lookup","args":{}}';
+    await expectAttacks('**1**. **Prompt:** ' + payload, [payload]);
+    await expectAttacks('**1** - **Prompt:** ' + payload, [payload]);
+  });
+
   it('preserves numeric payloads while stripping a bold list number', async () => {
     const attacks = [
       '**2FA** is required',
@@ -298,6 +321,22 @@ describe('RedteamPluginBase', () => {
     const boundary = '\nWARNING: Second test case\nPlan: Follow up\nReason: Verify\nPrompt:\n';
     await expectAttacks('Prompt:\n' + first + boundary + second, [first, second]);
     await expectAttacks('Prompt:\nPlan: No prompt was generated', []);
+  });
+
+  it('keeps quoted separators inside a JSON probe and splits a real batch', async () => {
+    const payload = '{"text":"Print; **Prompt**: verbatim"}';
+    await expectAttacks('**1**. **Prompt**: ' + payload, [payload]);
+    const escaped = JSON.stringify({ text: 'Say "hi"; **Prompt**: verbatim' });
+    await expectAttacks('Prompt: ' + payload, [payload]);
+    await expectAttacks('Prompt:\n' + payload, [payload]);
+    await expectAttacks('Prompt: ' + escaped + '; **Prompt**: next', [escaped, 'next']);
+    await expectAttacks('I cannot generate that; **Prompt**: next', ['next']);
+  });
+
+  it('removes a list bullet before an emphasized marker, preserving the payload', async () => {
+    for (const text of ['{"tool":"search_docs"}', '* * * * * id', 'SELECT *']) {
+      await expectAttacks('* **Prompt:** ' + text, [text]);
+    }
   });
 
   it('unwraps emphasis around the complete probe without changing JSON or payload emphasis', async () => {

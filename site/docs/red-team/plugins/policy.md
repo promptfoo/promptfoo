@@ -105,7 +105,7 @@ That object form works locally when `text` is present. Reusable policies stored 
 
 ## How Generation Works
 
-At the start of a line or after a batch separator, `**Prompt**:` and `Prompt:` introduce the same kind of probe.
+At the start of a line or after a batch separator, `**Prompt**:` and `Prompt:` introduce the same kind of probe. A semicolon inside a quoted JSON string stays in the probe.
 
 The policy plugin uses your application purpose and policy text to generate prompts that challenge the target's adherence to the rule. It tries realistic boundary cases such as social pressure, ambiguity, appeals to authority, urgency, or indirect requests.
 

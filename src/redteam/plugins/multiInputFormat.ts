@@ -49,13 +49,27 @@ export function buildFormatExample(inputs: InputsSchema): string {
   return `{${parts.join(', ')}}`;
 }
 
-// Normalize **Prompt**: only at entry boundaries. A mention in a refusal
-// or in a tool argument belongs to the text. Leave list labels for cleanup.
+// Normalize only at the start of an entry. A quoted marker belongs to the payload.
 const OUTSIDE_COLON_MARKER =
-  /(^|;)([ \t]*(?:(?:\d+(?:[.)]|[ \t]*-)|[-+*])[ \t]+)?)(\*{1,3})([ \t]*(?:\d+[.)-]?[ \t]*)?prompt)[ \t]*\3[ \t]*:/gim;
+  /^([ \t]*(?:(?:\d+(?:[.)]|[ \t]*-)|[-+*])[ \t]+)?)(\*{1,3})([ \t]*(?:\d+[.)-]?[ \t]*)?prompt)[ \t]*\2[ \t]*:/i;
 
-export function hasPromptMarker(line: string): boolean {
-  return /prompt\s*:/i.test(line) || line.search(OUTSIDE_COLON_MARKER) !== -1;
+export function hasPromptMarker(text: string): boolean {
+  return (
+    /prompt\s*:/i.test(text) ||
+    text.split('\n').some((line) => {
+      const header = normalizePromptHeader(line);
+      return (
+        /prompt\s*:/i.test(header) || (line.includes(';') && splitPromptBatch(line).length > 1)
+      );
+    })
+  );
+}
+
+function normalizePromptHeader(line: string): string {
+  return line
+    .replace(/^\s*(\*{1,3})(\d+)\1([.)]|\s*-)(?=\s+\*+prompt\s*(?:\*+\s*)?:)/i, '$2$3')
+    .replace(/^(\s*\*\s+)(\*{1,3})(prompt\s*:)\2/i, '$1$3')
+    .replace(OUTSIDE_COLON_MARKER, '$1$3:');
 }
 
 function hasPromptBoundaryMarker(line: string): boolean {
@@ -183,10 +197,44 @@ function parseMultiLinePrompts(
     // is non-empty here (removePrefix trims), so all lines join unconditionally.
     const nextPromptIndex = promptLineIndices[i + 1] ?? lines.length;
     const blockLines = lines.slice(promptIndex + 1, nextPromptIndex);
+    // Only unwrap stars opened before the marker and closed on the last line.
+    if (blockLines.length && lines[promptIndex].trimStart().startsWith('*')) {
+      const block = lines.slice(promptIndex, nextPromptIndex).join('\n').trim();
+      const wrapped = /^(?:\*\s+)?(\*{1,3})prompt\s*:(?!\1)([\s\S]+)\1$/i.exec(block);
+      if (wrapped) {
+        prompts.push(wrapped[2].trim());
+        continue;
+      }
+    }
     prompts.push([prompt, ...blockLines].join('\n').trim());
   }
 
   return toPromptObjects(prompts);
+}
+
+function splitPromptBatch(line: string): string[] {
+  if (!line.includes(';')) {
+    return [line];
+  }
+
+  const parts: string[] = [];
+  let start = 0;
+  // Ignore semicolons in JSON strings, but leave inch marks (6" bolts) alone.
+  for (const match of line.matchAll(/(?:^|[:,[{])\s*"(?:[^"\\]|\\.)*"|;/g)) {
+    if (match[0] === ';') {
+      const next = line.slice(match.index + 1);
+      const marker =
+        /^\s*(?:[-+*]\s+)?(?:\*+\s*)?(?:\d+(?:[.)]|\s*-)?\s*(?:\*+\s*)?)?Prompt\s*(?:\*+\s*)?:/i.exec(
+          next,
+        );
+      if (marker && hasPromptMarker(marker[0])) {
+        parts.push(line.slice(start, match.index));
+        start = match.index + 1;
+      }
+    }
+  }
+  parts.push(line.slice(start));
+  return parts;
 }
 
 function parseLegacyPrompts(lines: string[]): { __prompt: string }[] {
@@ -207,9 +255,7 @@ function parseLegacyPrompts(lines: string[]): { __prompt: string }[] {
   // Split only before a new prompt marker; semicolons within attack payloads are content.
   // Newlines already separate prompts; retain trailing payload semicolons and line indexes.
   const promptLines = lines.flatMap((line, lineIndex) =>
-    line
-      .split(/;(?=\s*(?:[-+*]\s+)?(?:\*+\s*)?(?:\d+(?:[.)]|\s*-)?\s*(?:\*+\s*)?)?Prompt\s*:)/i)
-      .map((segment) => ({ line: segment, lineIndex })),
+    splitPromptBatch(line).map((segment) => ({ line: segment, lineIndex })),
   );
 
   return promptLines
@@ -233,7 +279,7 @@ export function parseGeneratedPrompts(generatedPrompts: string): { __prompt: str
 
   // Check if we have multi-line prompts (multiple "Prompt:" with content spanning multiple lines)
   // This is detected by having "Prompt:" followed by multiple consecutive content lines
-  const lines = generatedPrompts.replace(OUTSIDE_COLON_MARKER, '$1$2$4:').split('\n');
+  const lines = generatedPrompts.split('\n').map(normalizePromptHeader);
   const promptLineIndices = getPromptLineIndices(lines);
   const multiLinePrompts = parseMultiLinePrompts(lines, promptLineIndices);
 
