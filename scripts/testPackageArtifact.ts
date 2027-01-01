@@ -1054,7 +1054,7 @@ for (const result of results) {
         'pkg',
         'set',
         'overrides[@opencode-ai/sdk].cross-spawn=^7.1.2',
-        'overrides[@openai/agents-core][tar@8.1.0]=^8.2.3',
+        'overrides[@openai/agents-core][tar@8.1.1]=^8.2.3',
       ],
       consumerDir,
       npmEnv,
@@ -1111,7 +1111,7 @@ async function runOptionalOpenAiAgentsChecks(consumer: InstalledConsumer): Promi
       await assert.rejects(
       loadApiProvider('openai:agents:gpt-4.1-mini'),
       (error) => {
-        assert.ok(error.message.includes('npm install promptfoo @openai/agents@^0.24.0'), error.message);
+        assert.ok(error.message.includes('npm install promptfoo @openai/agents@^0.25.0'), error.message);
         if (process.argv[2] === 'incompatible') {
           assert.match(error.message, /found 0\\.0\\.0/);
         } else {
@@ -1173,7 +1173,7 @@ async function runOptionalOpenAiAgentsChecks(consumer: InstalledConsumer): Promi
   if (withOptionalDependencies) {
     installConsumerPackages(
       'install supported OpenAI Agents SDK',
-      ['@openai/agents@^0.24.0'],
+      ['@openai/agents@^0.25.0'],
       consumerDir,
       npmEnv,
     );

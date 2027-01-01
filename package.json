@@ -150,7 +150,7 @@
       "webpack-dev-server": "6.4.1"
     },
     "@openai/agents-core": {
-      "tar@8.1.0": "^8.2.3"
+      "tar@8.1.1": "^8.2.3"
     },
     "@opencode-ai/sdk": {
       "cross-spawn": "^8.0.0"
