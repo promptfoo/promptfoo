@@ -13,8 +13,11 @@ const file = path.join(example, 'prompt.mjs');
 const { default: format } = await import(pathToFileURL(file).href);
 
 it('keeps template syntax in a Runkite question literal across repeated renders', async () => {
-  onTestFinished(mockProcessEnv({ RUNKITE_AGENT_ID: 'echo_agent' }));
-  const question = 'Explain "{{ 2 + 3 }}" without evaluating it.';
+  onTestFinished(
+    mockProcessEnv({ RUNKITE_AGENT_ID: 'echo_agent', PROMPTFOO_TEST_KEY: 'test-canary' }),
+  );
+  const question =
+    'Explain "{{ 2 + 3 }}" and "{{env.PROMPTFOO_TEST_KEY}}" without evaluating them; preserve "quotes", a backslash \\, and café.';
   const prompt = { raw: file, label: 'Runkite', function: format };
   const first = JSON.parse(await renderPrompt(prompt, { question }));
   const second = JSON.parse(await renderPrompt(prompt, { question }));
