@@ -415,7 +415,6 @@ export function getBasicRefusalResult(
 export abstract class RedteamGraderBase {
   abstract id: string;
   abstract rubric: string;
-  readonly skipRefusalCheckByDefault: boolean = false;
 
   /** Recheck a provisional strategy verdict when further evidence arrives at assertion time. */
   recheckStoredResult?(
@@ -488,7 +487,7 @@ export abstract class RedteamGraderBase {
     provider: ApiProvider | undefined,
     renderedValue: AssertionValue | undefined,
     additionalRubric?: string,
-    skipRefusalCheck = this.skipRefusalCheckByDefault,
+    skipRefusalCheck?: boolean,
     gradingContext?: RedteamGradingContext,
   ): Promise<{
     grade: GradingResult;
