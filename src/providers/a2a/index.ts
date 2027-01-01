@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 
 import logger from '../../logger';
 import { fetchWithTimeout } from '../../util/fetch/index';
+import { readWithResponseDeadline } from '../../util/fetch/responseDeadline';
 import { safeJsonStringify } from '../../util/json';
 import { getNunjucksEngine } from '../../util/templates';
 import { sleep, sleepWithAbort } from '../../util/time';
@@ -403,7 +404,7 @@ function getDefaultMessage(
 }
 
 async function parseJsonResponse(response: Response): Promise<unknown> {
-  const text = await response.text();
+  const text = await readWithResponseDeadline(response, () => response.text());
   if (!response.ok) {
     throw new Error(`HTTP ${response.status} ${response.statusText}: ${text}`);
   }

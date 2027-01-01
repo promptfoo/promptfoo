@@ -354,7 +354,14 @@ async function evaluateWithEnv(testSuite: EvaluateTestSuite, options: InternalEv
   );
   const author = getAuthor(suiteAuthor);
   const evalRecord = testSuiteConfig.writeLatestResults
-    ? await Eval.create(unifiedConfig, constructedTestSuite.prompts, { author })
+    ? await Eval.create(unifiedConfig, constructedTestSuite.prompts, {
+        author,
+        runtimeOptions: {
+          providerSelectorMode: 'runtime-first',
+          repeat: options.repeat,
+          filterRange: options.filterRange,
+        },
+      })
     : new Eval(unifiedConfig, { author });
 
   const ret = await cache.withCacheEnabled(options.cache === false ? false : undefined, () =>

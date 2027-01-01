@@ -1,3 +1,5 @@
+import { STATUS_CODES } from 'node:http';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../../src/providers';
 import { ElevenLabsClient } from '../../../src/providers/elevenlabs/client';
@@ -130,6 +132,14 @@ describe('ElevenLabs HTTP client', () => {
     expect((await request.formData()).get('name')).toBe('Alice');
   });
 
+  it('does not replay a POST with a blank idempotency key', async () => {
+    send.mockRejectedValueOnce(new Error('offline'));
+    await expect(
+      client.post('/create', {}, { headers: { 'Idempotency-Key': ' ' } }),
+    ).rejects.toThrow('offline');
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it('retries a keyed POST with the same idempotency key and JSON payload', async () => {
     vi.useFakeTimers();
     send
@@ -189,10 +199,13 @@ describe('ElevenLabs HTTP client', () => {
     [401, ElevenLabsAuthError],
     [429, ElevenLabsRateLimitError],
     [500, ElevenLabsAPIError],
+    [503, ElevenLabsAPIError],
   ] as const)(
     'returns the typed diagnostic for HTTP %s without replaying the request',
     async (status, category) => {
-      send.mockResolvedValueOnce(new Response('diagnostic', { status }));
+      send.mockResolvedValueOnce(
+        new Response('diagnostic', { status, statusText: STATUS_CODES[status] }),
+      );
       const response = client.post('/create', {}, { allowRetriesForNonIdempotent: status === 401 });
       await expect(response).rejects.toThrow(category);
       await expect(response).rejects.toThrow('diagnostic');
