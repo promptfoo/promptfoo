@@ -224,12 +224,7 @@ interface ColumnState {
 }
 
 export type ResultsFilterType =
-  | 'metric'
-  | 'metadata'
-  | 'plugin'
-  | 'strategy'
-  | 'severity'
-  | 'policy';
+  'metric' | 'metadata' | 'plugin' | 'strategy' | 'severity' | 'policy';
 
 export type ResultsFilterOperator =
   | 'equals'
