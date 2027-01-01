@@ -3,7 +3,6 @@ import { resolveProviderEnv } from '../env';
 import { OpenAiChatCompletionProvider } from '../openai/chat';
 import { serializeProvider } from '../serialization';
 
-import type { EnvVarKey } from '../../envars';
 import type { EnvOverrides } from '../../types/env';
 import type {
   ApiProvider,
@@ -77,14 +76,8 @@ export class NvidiaProvider extends OpenAiChatCompletionProvider {
     return (
       this.config?.apiKey ||
       (this.env as EnvOverrides | undefined)?.[envar as keyof EnvOverrides] ||
-      getEnvString(envar as EnvVarKey)
+      getEnvString(envar)
     );
-  }
-
-  // OpenAI-Organization is OpenAI-specific; it must not leak onto requests
-  // sent to integrate.api.nvidia.com.
-  override getOrganization(): string | undefined {
-    return undefined;
   }
 
   // The base provider's getApiUrl() consults OPENAI_API_HOST / OPENAI_API_BASE_URL /

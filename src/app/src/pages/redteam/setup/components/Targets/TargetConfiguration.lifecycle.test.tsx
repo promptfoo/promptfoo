@@ -1,558 +1,352 @@
-import { TooltipProvider } from '@app/components/ui/tooltip';
-import { callApi } from '@app/utils/api';
-import { act, render, screen } from '@testing-library/react';
+import { ToastProvider } from '@app/contexts/ToastContext';
+import { useStore as useEvalConfig } from '@app/stores/evalConfig';
+import * as api from '@app/utils/api';
+import { renderWithProviders } from '@app/utils/testutils';
+import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { load } from 'js-yaml';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useRedTeamConfig } from '../../hooks/useRedTeamConfig';
-import { useRedTeamTargetConfigValidation } from '../../hooks/useRedTeamTargetConfigValidation';
-import TargetConfiguration from './TargetConfiguration';
+import { generateOrderedYaml } from '../../utils/yamlHelpers';
+import ProviderConfigEditor from './ProviderConfigEditor';
+import {
+  details,
+  editor,
+  importTarget,
+  next,
+  resetWizard,
+  settings,
+  targetId,
+  validation,
+  wizard,
+} from './wizardTestutils';
 
 import type { Config } from '../../types';
 
-vi.mock('@app/hooks/useTelemetry', () => ({ useTelemetry: () => ({ recordEvent: vi.fn() }) }));
-vi.mock('@app/utils/api', () => ({ callApi: vi.fn() }));
-vi.mock('../Prompts', () => ({ default: () => null }));
-vi.mock('./CommonConfigurationOptions', () => ({ default: () => null }));
-vi.mock('react-simple-code-editor', () => ({
-  default: ({ value, onValueChange }: any) => (
-    <textarea
-      data-testid="code-editor"
-      value={value}
-      onChange={(event) => onValueChange(event.target.value)}
-    />
-  ),
-}));
+beforeEach(resetWizard);
+const unsafe = {
+  id: 'openinterpreter',
+  label: 'Saved',
+  config: { sandbox_mode: 'danger-full-access' },
+};
+const safe = { ...unsafe, label: 'Imported', config: { sandbox_mode: 'read-only' } };
+const malformed = '{"sandbox_mode":"read-only",}';
+const nonObject = 'Configuration must be a JSON object';
+const invalid = 'Invalid JSON configuration';
+const button = (name: string) => screen.getByRole('button', { name });
+const tab = (name: string) => screen.getByRole('tab', { name });
+const target = () => settings().config.target;
+const docs = () => screen.getByRole('link', { name: 'View the documentation' });
 
-function TargetConfigurationHarness({ onNext = vi.fn() }: { onNext?: () => void }) {
-  const { targetConfigRevision } = useRedTeamTargetConfigValidation();
-  return (
-    <TooltipProvider>
-      <TargetConfiguration key={targetConfigRevision} onNext={onNext} onBack={vi.fn()} />
-    </TooltipProvider>
-  );
+function open(target: Config['target']) {
+  importTarget(target);
+  return wizard('config');
 }
 
-const replaceText = async (
-  user: ReturnType<typeof userEvent.setup>,
-  element: HTMLElement,
-  value: string,
-) => {
-  await user.click(element);
-  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
-    element.setSelectionRange(0, element.value.length);
-  }
-  await user.paste(value);
-};
-
-describe('TargetConfiguration lifecycle validation', () => {
-  beforeEach(() => {
-    act(() => {
-      useRedTeamConfig.setState(useRedTeamConfig.getInitialState());
-      useRedTeamTargetConfigValidation.setState(useRedTeamTargetConfigValidation.getInitialState());
-      useRedTeamTargetConfigValidation.getState().clearTargetConfigValidation();
-      useRedTeamConfig.setState({
-        config: {
-          ...useRedTeamConfig.getState().config,
-          target: {
-            id: 'openinterpreter',
-            label: 'Coding target',
-            config: { sandbox_mode: 'danger-full-access' },
-          },
-        },
-        providerType: 'openinterpreter',
-      });
-    });
-  });
-
-  it('uses an imported target after malformed JSON instead of restoring the previous target', async () => {
-    const user = userEvent.setup();
-    const onNext = vi.fn();
-    render(<TargetConfigurationHarness onNext={onNext} />);
-
-    await replaceText(user, screen.getByTestId('code-editor'), '{"sandbox_mode":"read-only",}');
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Invalid JSON configuration',
-    );
-
-    act(() => {
-      useRedTeamConfig.getState().setFullConfig({
-        ...useRedTeamConfig.getState().config,
-        target: {
-          id: 'openinterpreter',
-          label: 'Imported target',
-          config: { sandbox_mode: 'read-only' },
-        },
-      });
-    });
-
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
-    expect(screen.getByRole('button', { name: /Next/i })).toBeEnabled();
-    expect(screen.getByTestId('code-editor')).toHaveValue(
-      JSON.stringify({ sandbox_mode: 'read-only' }, null, 2),
-    );
-
-    await replaceText(user, screen.getByLabelText(/Target ID/i), 'openinterpreter:local');
-
-    expect(useRedTeamConfig.getState().config.target).toEqual({
-      id: 'openinterpreter:local',
-      label: 'Imported target',
-      config: { sandbox_mode: 'read-only' },
-    });
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
-    await user.click(screen.getByRole('button', { name: /Next/i }));
-    expect(onNext).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps Next disabled when the target editor remounts with malformed JSON', async () => {
-    const user = userEvent.setup();
-    const first = render(<TargetConfigurationHarness />);
-
-    await replaceText(user, screen.getByTestId('code-editor'), '{"sandbox_mode":"read-only",}');
-    expect(screen.getByRole('button', { name: /Next/i })).toBeDisabled();
-    first.unmount();
-
-    render(<TargetConfigurationHarness />);
-
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Invalid JSON configuration',
-    );
-    expect(screen.getByRole('button', { name: /Next/i })).toBeDisabled();
-  });
-
-  it('refreshes the raw editor when a same-type target is imported without an existing error', () => {
-    render(<TargetConfigurationHarness />);
-
-    act(() => {
-      useRedTeamConfig.getState().setFullConfig({
-        ...useRedTeamConfig.getState().config,
-        target: {
-          id: 'openinterpreter',
-          label: 'Imported target',
-          config: { sandbox_mode: 'read-only' },
-        },
-      });
-    });
-
-    expect(screen.getByTestId('code-editor')).toHaveValue(
-      JSON.stringify({ sandbox_mode: 'read-only' }, null, 2),
-    );
-    expect(useRedTeamConfig.getState().config.target.config).toEqual({
-      sandbox_mode: 'read-only',
-    });
-  });
-
-  it('keeps the target editor mounted and focused across consecutive valid JSON keystrokes', async () => {
-    const user = userEvent.setup();
-    act(() => {
-      useRedTeamConfig.setState({
-        config: {
-          ...useRedTeamConfig.getState().config,
-          target: {
-            id: 'openinterpreter',
-            label: 'Coding target',
-            config: { max_iterations: 1 },
-          },
-        },
-        providerType: 'openinterpreter',
-      });
-    });
-    const revision = useRedTeamTargetConfigValidation.getState().targetConfigRevision;
-    const clearTargetConfigValidation = vi.spyOn(
-      useRedTeamTargetConfigValidation.getState(),
-      'clearTargetConfigValidation',
-    );
-    render(<TargetConfigurationHarness />);
-    const editor = screen.getByTestId('code-editor') as HTMLTextAreaElement;
-    const caret = editor.value.indexOf('1') + 1;
-    editor.focus();
-    editor.setSelectionRange(caret, caret);
-
-    await user.keyboard('23');
-
-    expect(useRedTeamConfig.getState().config.target.config.max_iterations).toBe(123);
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigRevision).toBe(revision);
-    expect(clearTargetConfigValidation).not.toHaveBeenCalled();
-    expect(editor).toHaveFocus();
-    expect(editor.isConnected).toBe(true);
-  });
-
-  it.each([
-    ['HTTP', 'http', /^URL/i, 'https://example.test/chat'],
-    ['HTTP URL provider', 'http://api.example.test', /^URL/i, 'https://example.test/chat'],
-    ['HTTPS URL provider', 'https://api.example.test', /^URL/i, 'https://example.test/chat'],
-    ['WebSocket', 'websocket', /WebSocket URL/i, 'wss://example.test/chat'],
-    ['WSS URL provider', 'wss://socket.example.test', /WebSocket URL/i, 'wss://example.test/chat'],
-  ])(
-    'keeps the %s editor mounted and focused while correcting an imported null config',
-    async (_case, id, label, value) => {
-      const user = userEvent.setup();
-      act(() => {
-        useRedTeamConfig.getState().setFullConfig({
-          ...useRedTeamConfig.getState().config,
-          target: {
-            id,
-            label: `Imported ${id} target`,
-            config: null as unknown as Config['target']['config'],
-          },
-        });
-      });
-      const revision = useRedTeamTargetConfigValidation.getState().targetConfigRevision;
-      render(<TargetConfigurationHarness />);
-      const url = screen.getByRole('textbox', { name: label }) as HTMLInputElement;
-
-      await user.click(url);
-      if (/^(?:https?|wss?):\/\//i.test(id)) {
-        url.setSelectionRange(0, url.value.length);
+it.each([
+  [malformed, invalid],
+  ['[]', nonObject],
+])(
+  'blocks exports after leaving draft %s for Review and restores the draft for correction',
+  async (draft, error) => {
+    const callApi = api.callApi;
+    vi.spyOn(api, 'callApi').mockImplementation(async (path, options) => {
+      if (path === '/redteam/status') {
+        return Response.json({ hasRunningJob: false });
       }
-
-      await user.type(url, value.slice(0, 1), { skipClick: true });
-
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Configuration must be a JSON object',
-      );
-      expect(screen.getByRole('button', { name: /Next/i })).toBeDisabled();
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigRevision).toBe(revision);
-      expect(url).toHaveFocus();
-
-      await user.type(url, value.slice(1));
-
-      expect(useRedTeamConfig.getState().config.target.config.url).toBe(value);
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Configuration must be a JSON object',
-      );
-      expect(screen.getByRole('button', { name: /Next/i })).toBeDisabled();
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigRevision).toBe(revision);
-      expect(url).toHaveFocus();
-      expect(url.isConnected).toBe(true);
-
-      if (id.startsWith('http')) {
-        const [requestBody] = screen.getAllByTestId('code-editor');
-        await replaceText(user, requestBody, '{"message":"{{prompt}}"}');
-        expect(useRedTeamConfig.getState().config.target.config.body).toBe(
-          '{"message":"{{prompt}}"}',
-        );
-      } else {
-        const messageTemplate = screen.getByRole('textbox', { name: /Message Template/i });
-        const timeout = screen.getByRole('spinbutton', { name: /Timeout \(ms\)/i });
-        await replaceText(user, messageTemplate, 'Hello {{prompt}}');
-        await user.click(timeout);
-        await user.keyboard('25000');
-        expect(useRedTeamConfig.getState().config.target.config.messageTemplate).toBe(
-          'Hello {{prompt}}',
-        );
-        expect(useRedTeamConfig.getState().config.target.config.timeoutMs).toBe(25000);
+      if (path === '/remote-health') {
+        return Response.json({ status: 'OK' });
       }
-
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
-    },
-  );
-
-  it('keeps a restored unsafe config blocked through whitespace and Format until it is changed', async () => {
-    const user = userEvent.setup();
-    useRedTeamTargetConfigValidation.getState().setTargetConfigError('Invalid JSON configuration');
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBeNull();
-    render(<TargetConfigurationHarness />);
-
-    const editor = screen.getByTestId('code-editor');
-    const unchanged = JSON.stringify({ sandbox_mode: 'danger-full-access' }, null, 2);
-    expect(editor).toHaveValue(unchanged);
-    expect(screen.getByRole('button', { name: /Next/i })).toBeDisabled();
-
-    await replaceText(user, editor, `${unchanged}\n `);
-    await replaceText(user, editor, ` ${unchanged}\n`);
-    await user.click(screen.getByRole('button', { name: /Format/i }));
-
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Invalid JSON configuration',
-    );
-    expect(useRedTeamConfig.getState().config.target.config).toEqual({
-      sandbox_mode: 'danger-full-access',
+      return callApi(path, options);
     });
-    expect(screen.getByRole('button', { name: /Next/i })).toBeDisabled();
+    const { user, replace } = open(unsafe);
+    await replace(editor(), draft);
+    expect(next()).toBeDisabled();
+    expect(validation().targetConfigError).toBe(error);
+    expect(target()).toEqual(unsafe);
+    expect(JSON.parse(localStorage.getItem('redTeamConfig')!).state.config.target).toEqual(unsafe);
+    await user.click(tab('Review'));
+    expect(button('Run Now')).toBeDisabled();
+    expect(button('View YAML')).toBeDisabled();
+    expect(button('Save YAML')).toBeDisabled();
+    await user.click(tab('Target Config'));
+    expect(editor()).toHaveValue(draft);
+    expect(next()).toBeDisabled();
+    await replace(editor(), JSON.stringify(safe.config));
+    expect(target().config).toEqual(safe.config);
+    expect(validation().targetConfigDraft).toBeNull();
+    await user.click(next());
+    expect(details()).toBeVisible();
+    await user.click(tab('Review'));
+    await waitFor(() => expect(button('Run Now')).toBeEnabled());
+    expect(button('View YAML')).toBeEnabled();
+    expect(button('Save YAML')).toBeEnabled();
+  },
+);
 
-    await replaceText(user, editor, '{"sandbox_mode":"read-only"}');
+it('refreshes same-type imports with and without an existing malformed draft', async () => {
+  const { user, replace } = open(unsafe);
+  importTarget({ ...unsafe, config: { max_iterations: 1 } });
+  expect(JSON.parse(editor().value)).toEqual({ max_iterations: 1 });
+  await replace(editor(), malformed);
+  expect(next()).toBeDisabled();
+  importTarget(safe);
+  expect(JSON.parse(editor().value)).toEqual(safe.config);
+  await replace(targetId(), 'openinterpreter:local');
+  expect(target()).toEqual({ ...safe, id: 'openinterpreter:local' });
+  await user.click(next());
+  expect(details()).toBeVisible();
+});
 
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
-    expect(useRedTeamConfig.getState().config.target.config).toEqual({
-      sandbox_mode: 'read-only',
-    });
-    expect(screen.getByRole('button', { name: /Next/i })).toBeEnabled();
+it('preserves focus and caret through consecutive JSON edits and accepts restoring a valid draft', async () => {
+  const { user, replace } = open({ ...unsafe, config: { max_iterations: 1 } });
+  const input = editor();
+  const caret = input.value.indexOf('1') + 1;
+  input.focus();
+  input.setSelectionRange(caret, caret);
+  await user.keyboard('23');
+  expect(input).toHaveFocus();
+  expect(target().config.max_iterations).toBe(123);
+  const valid = input.value;
+  await replace(input, malformed);
+  expect(next()).toBeDisabled();
+  await replace(editor(), valid);
+  expect(next()).toBeEnabled();
+  expect(validation().targetConfigDraft).toBeNull();
+});
+
+const nullTarget = (id: string) => ({
+  id,
+  label: 'Imported',
+  config: null as unknown as Config['target']['config'],
+});
+const body = '{"message":"{{prompt}}"}';
+const request = { method: 'POST', body } as const;
+const httpId = 'https://old.test/chat';
+const wsId = 'wss://old.test/chat';
+const httpUrl = /^URL/i;
+const wsUrl = /WebSocket URL/i;
+
+it.each([
+  ['http', httpUrl, 'https://new.test/chat'],
+  [httpId, httpUrl, 'https://new.test/chat'],
+  ['websocket', wsUrl, 'wss://new.test/chat'],
+  [wsId, wsUrl, 'wss://new.test/chat'],
+] as const)(
+  'preserves focus while repairing the null config of %s, requiring a complete request',
+  async (id, name, url) => {
+    const { user, replace } = open(nullTarget(id));
+    expect(target().config).toBeNull();
+    expect(validation().targetConfigDraft).toBe('null');
+    expect(next()).toBeDisabled();
+    const input = screen.getByRole('textbox', { name });
+    await replace(input, url.slice(0, 1));
+    expect(input).toHaveFocus();
+    await user.paste(url.slice(1));
+    expect(input).toHaveFocus();
+    expect(target().config.url).toBe(url);
+    expect(validation().targetConfigError).toBe(nonObject);
+    expect(next()).toBeDisabled();
+    if (name === httpUrl) {
+      // Request Body is the endpoint's unlabelled multiline editor.
+      const requestBody = screen
+        .getAllByRole('textbox', { name: '' })
+        .find((element) => element instanceof HTMLTextAreaElement)!;
+      await replace(requestBody, body);
+      expect(target().config.body).toBe(body);
+    } else {
+      await replace(screen.getByLabelText('Message Template'), 'Hello {{prompt}}');
+      await user.type(screen.getByLabelText('Timeout (ms)'), '25000');
+      expect(target().config).toMatchObject({
+        messageTemplate: 'Hello {{prompt}}',
+        timeoutMs: 25000,
+      });
+    }
+    expect(validation().targetConfigError).toBeNull();
+    await user.click(next());
+    expect(details()).toBeVisible();
+  },
+);
+
+it('keeps a null browser configuration visible and blocked', () => {
+  open(nullTarget('browser'));
+  expect(screen.getByText('Browser Automation Configuration')).toBeVisible();
+  expect(target().config).toBeNull();
+  expect(validation().targetConfigError).toBe(nonObject);
+  expect(next()).toBeDisabled();
+});
+
+it('accepts a structured model ID edit to recover null foundation config', async () => {
+  const { replace, user } = open(nullTarget('openai:gpt-5'));
+  expect(docs()).toHaveAttribute('href', 'https://www.promptfoo.dev/docs/providers/openai');
+  expect(screen.getByRole('heading', { name: 'Prompts' })).toBeVisible();
+  expect(next()).toBeDisabled();
+  await replace(screen.getByLabelText(/Model ID/), 'openai:gpt-5-mini');
+  expect(target()).toEqual({ id: 'openai:gpt-5-mini', label: 'Imported', config: {} });
+  expect(validation().targetConfigDraft).toBeNull();
+  await user.click(next());
+  expect(details()).toBeVisible();
+});
+
+it.each([
+  ['openai:gpt-5', 'openai'],
+  ['browser', 'browser'],
+])('blocks markerless %s with a null configuration', (id, providerType) => {
+  useRedTeamConfig.setState({
+    providerType,
+    config: { ...settings().config, target: nullTarget(id) },
   });
+  expect(validation().targetConfigError).toBeNull();
+  wizard('config');
+  expect(next()).toBeDisabled();
+});
 
-  it('clears a malformed draft when undo restores the last valid target configuration', async () => {
-    const user = userEvent.setup();
-    render(<TargetConfigurationHarness />);
-    const editor = screen.getByTestId('code-editor');
-    const original = JSON.stringify({ sandbox_mode: 'danger-full-access' }, null, 2);
-
-    await replaceText(user, editor, '{"sandbox_mode":"read-only",}');
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-      'Invalid JSON configuration',
-    );
-    expect(screen.getByRole('button', { name: /Next/i })).toBeDisabled();
-
-    await replaceText(user, editor, original);
-
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBeNull();
-    expect(screen.getByRole('button', { name: /Next/i })).toBeEnabled();
-  });
-
-  it.each([
-    ['HTTP', 'http', /Use Raw HTTP Request/i],
-    ['WebSocket', 'websocket', /Custom WebSocket Endpoint Configuration/i],
-    ['browser', 'browser', /Browser Automation Configuration/i],
-  ])(
-    'renders an imported %s target with null config without unblocking it',
-    (_case, id, heading) => {
-      act(() => {
-        useRedTeamConfig.getState().setFullConfig({
-          ...useRedTeamConfig.getState().config,
-          target: {
-            id,
-            label: `${id} target`,
-            config: null as unknown as Config['target']['config'],
-          },
-        });
-      });
-
-      render(<TargetConfigurationHarness />);
-
-      expect(screen.getByText(heading)).toBeInTheDocument();
-      expect(useRedTeamConfig.getState().config.target.config).toBeNull();
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBe(
-        'Configuration must be a JSON object',
-      );
-      expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBe('null');
-      expect(screen.getByRole('button', { name: /Next/i })).toBeDisabled();
-    },
-  );
-
-  it('recovers an imported foundation target after a structured field replaces its null config', async () => {
-    const user = userEvent.setup();
-    const onNext = vi.fn();
-    act(() => {
-      useRedTeamConfig.getState().setFullConfig({
-        ...useRedTeamConfig.getState().config,
-        target: {
-          id: 'openai:gpt-5',
-          label: 'Foundation target',
-          config: null as unknown as Config['target']['config'],
-        },
-      });
-    });
-    render(<TargetConfigurationHarness onNext={onNext} />);
-    expect(screen.getByRole('button', { name: /Next/i })).toBeDisabled();
-
-    await replaceText(user, screen.getByLabelText(/Model ID/i), 'openai:gpt-5-mini');
-
-    expect(useRedTeamConfig.getState().config.target).toEqual({
-      id: 'openai:gpt-5-mini',
-      label: 'Foundation target',
-      config: {},
-    });
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigError).toBeNull();
-    expect(useRedTeamTargetConfigValidation.getState().targetConfigDraft).toBeNull();
-    const next = screen.getByRole('button', { name: /Next/i });
-    expect(next).toBeEnabled();
-    await user.click(next);
-    expect(onNext).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([
-    [
-      'HTTP URL target',
-      'https://example.test/generate',
-      { method: 'POST', body: '{"message":"{{prompt}}"}' },
-    ],
-    ['WebSocket URL target', 'wss://example.test/socket', { messageTemplate: '{{prompt}}' }],
-  ])(
-    'allows a valid imported %s whose endpoint is stored in the provider ID',
-    async (_case, id, targetConfig) => {
-      const user = userEvent.setup();
-      const onNext = vi.fn();
-      act(() => {
-        useRedTeamConfig.getState().setFullConfig({
-          ...useRedTeamConfig.getState().config,
-          target: { id, label: 'Imported URL target', config: targetConfig },
-        });
-      });
-      render(<TargetConfigurationHarness onNext={onNext} />);
-
-      expect(
-        screen.getByRole('textbox', { name: id.startsWith('wss://') ? /WebSocket URL/i : /^URL/i }),
-      ).toHaveValue(id);
-      const next = screen.getByRole('button', { name: /Next/i });
-      expect(next).toBeEnabled();
-      await user.click(next);
-      expect(onNext).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it.each([
-    [
-      'HTTP',
-      'https://old.example/chat',
-      { method: 'POST', body: '{{prompt}}' },
-      /^URL/i,
-      'https://new.example/chat',
-    ],
-    [
-      'WebSocket',
-      'wss://old.example/socket',
-      { messageTemplate: '{{prompt}}' },
-      /WebSocket URL/i,
-      'wss://new.example/socket',
-    ],
-  ])(
-    'allows an imported %s URL target to clear and replace its endpoint',
-    async (_case, id, config, label, nextUrl) => {
-      const user = userEvent.setup();
-      act(() => {
-        useRedTeamConfig.getState().setFullConfig({
-          ...useRedTeamConfig.getState().config,
-          target: { id, label: 'Imported URL target', config },
-        });
-      });
-      render(<TargetConfigurationHarness />);
-
-      const input = screen.getByRole('textbox', { name: label });
-      expect(input).toHaveValue(id);
-      await user.clear(input);
-      expect(input).toHaveValue('');
-      await user.type(input, nextUrl);
-
-      expect(useRedTeamConfig.getState().config.target.config.url).toBe(nextUrl);
-    },
-  );
-
-  it.each([
-    ['without config.url', { method: 'POST', body: '{"message":"{{prompt}}"}' }],
-    ['with an empty config.url', { url: '', method: 'POST', body: '{"message":"{{prompt}}"}' }],
-  ])('keeps an imported HTTP URL target visible and testable %s', (_case, config) => {
-    act(() => {
-      useRedTeamConfig.getState().setFullConfig({
-        ...useRedTeamConfig.getState().config,
-        target: {
-          id: 'https://example.test/generate',
-          label: 'Imported URL target',
-          config,
-        },
-      });
-    });
-    render(<TargetConfigurationHarness />);
-
-    expect(screen.getByLabelText(/^URL/i)).toHaveValue('https://example.test/generate');
-    expect(screen.getByRole('button', { name: /Test Target/i })).toBeEnabled();
+it.each([
+  ['omitted', request],
+  ['empty', { ...request, url: '' }],
+] as const)(
+  'allows Test Target and Next using the HTTP ID when config.url is %s',
+  async (_case, config) => {
+    const { user } = open({ id: httpId, label: 'Imported', config });
+    expect(screen.getByLabelText(httpUrl)).toHaveValue(httpId);
+    expect(button('Test Target')).toBeEnabled();
     expect(
-      screen.queryByText(/Please configure the target URL or request before testing/i),
+      screen.queryByText(/Please configure the target URL or request before testing/),
     ).toBeNull();
+    expect(docs()).toHaveAttribute('href', 'https://www.promptfoo.dev/docs/providers/http');
+    await user.click(next());
+    expect(details()).toBeVisible();
+  },
+);
+
+it.each([
+  [httpId, request, httpUrl, 'https://new.test/chat'],
+  [wsId, { messageTemplate: '{{prompt}}' }, wsUrl, 'wss://new.test/chat'],
+] as const)(
+  'accepts the endpoint in %s and allows clearing and replacing it',
+  async (id, config, name, url) => {
+    const { user } = open({ id, label: 'Imported', config });
+    await user.click(next());
+    expect(details()).toBeVisible();
+    await user.click(tab('Target Config'));
+    const input = screen.getByRole('textbox', { name });
+    expect(input).toHaveValue(id);
+    await user.clear(input);
+    expect(input).toHaveValue('');
+    await user.paste(url);
+    expect(target().config.url).toBe(url);
+  },
+);
+
+it('blocks target, session and both transform tests for a preserved invalid HTTP draft', async () => {
+  const { user } = open({
+    id: 'http',
+    label: 'Endpoint',
+    config: {
+      ...request,
+      url: httpId,
+      stateful: true,
+      transformRequest: 'return prompt',
+      transformResponse: 'return json',
+    },
+  });
+  expect(button('Test Target')).toBeEnabled();
+  act(() => validation().setTargetConfigError(invalid));
+  for (const name of ['Test Target', 'Test Session', 'Test']) {
+    expect(button(name)).toBeDisabled();
+  }
+  await user.click(tab('Request Transform'));
+  for (const action of screen.getAllByRole('button', { name: 'Test' })) {
+    expect(action).toBeDisabled();
+  }
+});
+
+it('advances with an A2A shorthand and no separate prompt', async () => {
+  const { user } = open({ id: 'a2a:https://agent.test/a2a', label: 'Agent', config: {} });
+  expect(screen.queryByRole('heading', { name: 'Prompts' })).toBeNull();
+  await user.click(next());
+  expect(details()).toBeVisible();
+});
+
+it('keeps an unsafe stored target blocked through whitespace and Format when only the error survived', async () => {
+  importTarget(unsafe);
+  validation().setTargetConfigError(invalid);
+  expect(validation().targetConfigDraft).toBeNull();
+  const { user, replace } = wizard('config');
+  await replace(editor(), ' ' + editor().value);
+  await user.click(button('Format'));
+  expect(next()).toBeDisabled();
+  expect(target()).toEqual(unsafe);
+  await replace(editor(), JSON.stringify(safe.config));
+  expect(next()).toBeEnabled();
+});
+
+describe('shared signature passwords', () => {
+  const signatureAuth = {
+    enabled: true,
+    certificateType: 'pfx',
+    type: 'pfx',
+    pfxPath: 'example.pfx',
+    pfxPassword: 'previous',
+    certificatePassword: 'legacy',
+  };
+  const target = { id: 'http', config: { url: 'https://example.invalid', signatureAuth } };
+  function sibling(root: string) {
+    return {
+      id: 'http',
+      config: {
+        tls: { passphrase: { $ref: `#/${root}/0/config/signatureAuth/certificatePassword` } },
+      },
+    };
+  }
+
+  beforeEach(() => {
+    useEvalConfig.setState(useEvalConfig.getInitialState());
   });
 
-  it('blocks every HTTP test action while a preserved target configuration is invalid', async () => {
-    const user = userEvent.setup();
-    act(() => {
-      useRedTeamConfig.getState().setFullConfig({
-        ...useRedTeamConfig.getState().config,
-        target: {
-          id: 'http',
-          label: 'Blocked target',
-          config: {
-            url: 'https://example.test/chat',
-            method: 'POST',
-            body: '{{prompt}}',
-            stateful: true,
-            transformRequest: 'return prompt',
-            transformResponse: 'return json',
-          },
-        },
-      });
+  it('preserves a sibling provider reference in exported YAML on a type switch', async () => {
+    const provider = sibling('targets');
+    useRedTeamConfig.getState().setFullConfig({
+      ...useRedTeamConfig.getState().config,
+      target,
+      provider,
     });
-    render(<TargetConfigurationHarness />);
-    act(() => {
-      useRedTeamTargetConfigValidation
-        .getState()
-        .setTargetConfigError('Invalid JSON configuration');
+    const { user } = wizard('config');
+    await user.click(screen.getByRole('tab', { name: /Authorization/i }));
+    await user.click(screen.getByRole('combobox', { name: 'Certificate Type' }));
+    await user.click(screen.getByRole('option', { name: 'JKS' }));
+    expect(load(generateOrderedYaml(useRedTeamConfig.getState().config))).toMatchObject({
+      targets: [{ config: { signatureAuth: { type: 'jks', certificatePassword: 'legacy' } } }],
+      redteam: { provider },
     });
-
-    expect(screen.getByRole('button', { name: /Test Target/i })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /Test Session/i })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /^Test$/i })).toBeDisabled();
-    await user.click(screen.getByRole('tab', { name: /Request Transform/i }));
-    expect(screen.getAllByRole('button', { name: /^Test$/i })).toSatisfy((buttons: HTMLElement[]) =>
-      buttons.every((button) => button.hasAttribute('disabled')),
-    );
-    expect(callApi).not.toHaveBeenCalled();
   });
 
-  it.each([
-    [
-      'enabling',
-      {
-        url: 'wss://example.test/socket',
-        messageTemplate: '{{prompt}}',
-        transformResponse: 'data.message',
-      },
-      'streamResponse',
-      'transformResponse',
-    ],
-    [
-      'disabling',
-      {
-        url: 'wss://example.test/socket',
-        messageTemplate: '{{prompt}}',
-        streamResponse: '(acc, event) => [acc, true]',
-      },
-      'transformResponse',
-      'streamResponse',
-    ],
-  ])(
-    'persists both WebSocket config updates when %s streaming',
-    async (_case, targetConfig, populatedField, clearedField) => {
+  it.each([true, false])(
+    'checks only the active eval config when clearing a password (shared = %s)',
+    async (shared) => {
       const user = userEvent.setup();
-      act(() => {
-        useRedTeamConfig.getState().setFullConfig({
-          ...useRedTeamConfig.getState().config,
-          target: { id: 'websocket', label: 'WebSocket target', config: targetConfig },
-        });
-      });
-      render(<TargetConfigurationHarness />);
-
-      await user.click(screen.getByRole('switch', { name: /Stream Response/i }));
-
-      expect(useRedTeamConfig.getState().config.target.config[populatedField]).toEqual(
-        expect.any(String),
+      const setProvider = vi.fn();
+      useRedTeamConfig.getState().updateConfig('provider', sibling('targets'));
+      useEvalConfig
+        .getState()
+        .setConfig({ providers: shared ? [target, sibling('providers')] : [target] });
+      renderWithProviders(
+        <ToastProvider>
+          <ProviderConfigEditor
+            mode="eval"
+            providerType="http"
+            provider={target}
+            setProvider={setProvider}
+          />
+        </ToastProvider>,
       );
-      expect(useRedTeamConfig.getState().config.target.config[clearedField]).toBeUndefined();
+      await user.click(screen.getByRole('tab', { name: /Authorization/i }));
+      await user.clear(screen.getByLabelText('PFX Password'));
+      expect(setProvider.mock.lastCall?.[0].config.signatureAuth).toEqual({
+        ...signatureAuth,
+        pfxPassword: undefined,
+        certificatePassword: shared ? 'legacy' : undefined,
+      });
     },
   );
-
-  it.each([
-    ['foundation', 'openai:gpt-5', 'openai'],
-    ['browser', 'browser', 'browser'],
-  ])('keeps a markerless %s target with null config blocked', (_case, id, providerType) => {
-    act(() => {
-      useRedTeamConfig.setState({
-        config: {
-          ...useRedTeamConfig.getState().config,
-          target: {
-            id,
-            label: `${id} target`,
-            config: null as unknown as Config['target']['config'],
-          },
-        },
-        providerType,
-      });
-      useRedTeamTargetConfigValidation.setState({
-        ...useRedTeamTargetConfigValidation.getState(),
-        targetConfigError: null,
-        targetConfigDraft: null,
-      });
-      window.localStorage.removeItem('redTeamTargetConfigValidation');
-    });
-
-    render(<TargetConfigurationHarness />);
-
-    expect(screen.getByRole('button', { name: /Next/i })).toBeDisabled();
-  });
 });

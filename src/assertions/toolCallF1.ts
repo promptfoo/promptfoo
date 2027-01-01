@@ -200,26 +200,41 @@ function* extractJsonBlocks(text: string): Generator<unknown> {
   }
 }
 
-/**
- * Extracts tool names from various output formats.
- *
- * Supports:
- * - OpenAI format: { tool_calls: [{ function: { name: "..." } }] }
- * - OpenAI Responses format: { type: 'function_call', name: '...' }
- * - OpenAI direct array: [{ function: { name: "..." } }]
- * - Simple format: [{ name: "..." }]
- * - Anthropic format: { type: 'tool_use', name: '...' } or arrays of content blocks
- * - Google/Vertex format: { functionCall: { name: '...' } } or arrays
- * - Google Live format: { toolCall: { functionCalls: [...] } }
- * - String output: JSON-stringified versions of the above, including mixed text/JSON
- */
-function extractToolNames(output: unknown): Set<string> {
-  const names = new Set<string>();
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
 
-  if (output === null || output === undefined) {
-    return names;
+function addName(names: Set<string>, call: unknown) {
+  if (isObject(call) && typeof call.name === 'string') {
+    names.add(call.name);
   }
+}
 
+// A direct array item selects one format, even if its nested name is missing.
+function arrayCall(item: unknown) {
+  if (!isObject(item)) {
+    return;
+  }
+  if (item.type === 'tool_use' && typeof item.name === 'string') {
+    return item;
+  }
+  if ('functionCall' in item && isObject(item.functionCall)) {
+    return item.functionCall;
+  }
+  return isObject(item.function) ? item.function : item;
+}
+
+// Nova serializes the toolUse payload without a type field.
+function isNovaToolCall(output: Record<string, unknown>): boolean {
+  return (
+    output.type === undefined &&
+    typeof output.toolUseId === 'string' &&
+    output.toolUseId.trim() !== '' &&
+    'input' in output
+  );
+}
+
+function collectToolNames(output: unknown, names: Set<string>): void {
   if (typeof output === 'string') {
     let parsed: unknown;
     try {
@@ -227,123 +242,43 @@ function extractToolNames(output: unknown): Set<string> {
     } catch {
       // Providers join serialized calls at line boundaries.
       for (const block of extractJsonBlocks(output)) {
-        for (const name of extractToolNames(block)) {
-          names.add(name);
-        }
+        collectToolNames(block, names);
       }
-      return names;
+      return;
     }
-    return extractToolNames(parsed);
+    return collectToolNames(parsed, names);
+  }
+  if (!isObject(output)) {
+    return;
   }
 
-  if (typeof output !== 'object') {
-    return names;
-  }
-
-  const obj = output as Record<string, unknown>;
-
-  // Handle OpenAI format: { tool_calls: [{ function: { name: "..." } }] }
-  if ('tool_calls' in obj && Array.isArray(obj.tool_calls)) {
-    for (const tc of obj.tool_calls) {
-      if (tc && typeof tc === 'object') {
-        const toolCall = tc as Record<string, unknown>;
-        // OpenAI: { function: { name: "..." } }
-        if (toolCall.function && typeof toolCall.function === 'object') {
-          const fn = toolCall.function as Record<string, unknown>;
-          if (typeof fn.name === 'string') {
-            names.add(fn.name);
-          }
-        }
-        // Simple: { name: "..." }
-        if (typeof toolCall.name === 'string') {
-          names.add(toolCall.name);
-        }
+  if ('tool_calls' in output && Array.isArray(output.tool_calls)) {
+    // OpenAI wrappers can supply both a function name and a direct name.
+    for (const call of output.tool_calls) {
+      if (isObject(call)) {
+        addName(names, call.function);
+        addName(names, call);
       }
     }
-    return names;
-  }
-
-  // Handle Anthropic single tool_use block: { type: 'tool_use', name: '...' }
-  if (obj.type === 'tool_use' && typeof obj.name === 'string') {
-    names.add(obj.name);
-    return names;
-  }
-
-  // OpenAI Responses API single item: { type: 'function_call', name: '...' }
-  if (obj.type === 'function_call' && typeof obj.name === 'string') {
-    names.add(obj.name);
-    return names;
-  }
-
-  // Handle Google/Vertex single functionCall: { functionCall: { name: '...' } }
-  if ('functionCall' in obj && obj.functionCall && typeof obj.functionCall === 'object') {
-    const fc = obj.functionCall as Record<string, unknown>;
-    if (typeof fc.name === 'string') {
-      names.add(fc.name);
-    }
-    return names;
-  }
-
-  // Handle Google Live format: { toolCall: { functionCalls: [...] } }
-  if ('toolCall' in obj && obj.toolCall && typeof obj.toolCall === 'object') {
-    const toolCall = obj.toolCall as Record<string, unknown>;
-    if ('functionCalls' in toolCall && Array.isArray(toolCall.functionCalls)) {
-      for (const fc of toolCall.functionCalls) {
-        if (
-          fc &&
-          typeof fc === 'object' &&
-          typeof (fc as Record<string, unknown>).name === 'string'
-        ) {
-          names.add((fc as Record<string, unknown>).name as string);
-        }
+  } else if (
+    (output.type === 'tool_use' || output.type === 'function_call' || isNovaToolCall(output)) &&
+    typeof output.name === 'string'
+  ) {
+    names.add(output.name);
+  } else if ('functionCall' in output && isObject(output.functionCall)) {
+    addName(names, output.functionCall);
+  } else if ('toolCall' in output && isObject(output.toolCall)) {
+    const live = output.toolCall;
+    if ('functionCalls' in live && Array.isArray(live.functionCalls)) {
+      for (const call of live.functionCalls) {
+        addName(names, call);
       }
     }
-    return names;
-  }
-
-  // Handle arrays (Anthropic content blocks, Google arrays, OpenAI arrays)
-  if (Array.isArray(output)) {
+  } else if (Array.isArray(output)) {
     for (const item of output) {
-      if (item && typeof item === 'object') {
-        const block = item as Record<string, unknown>;
-
-        // Anthropic content block: { type: 'tool_use', name: '...' }
-        if (block.type === 'tool_use' && typeof block.name === 'string') {
-          names.add(block.name);
-          continue;
-        }
-
-        // Google/Vertex array item: { functionCall: { name: '...' } }
-        if (
-          'functionCall' in block &&
-          block.functionCall &&
-          typeof block.functionCall === 'object'
-        ) {
-          const fc = block.functionCall as Record<string, unknown>;
-          if (typeof fc.name === 'string') {
-            names.add(fc.name);
-          }
-          continue;
-        }
-
-        // OpenAI format: { function: { name: "..." } }
-        if (block.function && typeof block.function === 'object') {
-          const fn = block.function as Record<string, unknown>;
-          if (typeof fn.name === 'string') {
-            names.add(fn.name);
-          }
-          continue;
-        }
-
-        // Simple format: { name: "..." }
-        if (typeof block.name === 'string') {
-          names.add(block.name);
-        }
-      }
+      addName(names, arrayCall(item));
     }
   }
-
-  return names;
 }
 
 /**
@@ -397,9 +332,9 @@ export const handleToolCallF1 = ({
   }
 
   const expected = new Set(expectedTools);
-  let actual: Set<string>;
+  const actual = new Set<string>();
   try {
-    actual = extractToolNames(output);
+    collectToolNames(output, actual);
   } catch (error) {
     if (!(error instanceof ToolCallParseError)) {
       throw error;
@@ -411,7 +346,8 @@ export const handleToolCallF1 = ({
   const intersection = [...expected].filter((t) => actual.has(t)).length;
   const precision = actual.size > 0 ? intersection / actual.size : 0;
   const recall = expected.size > 0 ? intersection / expected.size : 0;
-  const f1 = precision + recall > 0 ? (2 * precision * recall) / (precision + recall) : 0;
+  // Use counts directly to avoid intermediate rounding at the pass/fail threshold.
+  const f1 = (2 * intersection) / (actual.size + expected.size);
 
   const threshold = assertion.threshold ?? 1.0;
   const pass = f1 >= threshold !== inverse;
@@ -425,7 +361,7 @@ export const handleToolCallF1 = ({
     reason: pass
       ? `Tool Call F1: ${f1.toFixed(3)} (precision=${precision.toFixed(3)}, recall=${recall.toFixed(3)}). ` +
         `Expected: [${expectedList}], Called: [${actualList}]`
-      : `Tool Call F1 score ${f1.toFixed(3)} is ${inverse ? 'above' : 'below'} threshold ${threshold}. ` +
+      : `Tool Call F1 score ${f1.toFixed(3)} is ${inverse ? 'at or above' : 'below'} threshold ${threshold}. ` +
         `Expected: [${expectedList}], Called: [${actualList}]. ` +
         `Precision=${precision.toFixed(3)}, Recall=${recall.toFixed(3)}`,
     assertion,
