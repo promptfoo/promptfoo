@@ -40,7 +40,7 @@ def call_api(prompt, options, context):
     # TODO: Initialize your agent
     # Example:
     # agent = YourAgent(
-    #     model="gpt-4",
+    #     model="your-served-model-name",
     #     temperature=0.7,
     #     # ... your agent configuration
     # )

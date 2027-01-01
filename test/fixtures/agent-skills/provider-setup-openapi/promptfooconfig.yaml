@@ -11,13 +11,20 @@ providers:
       url: '{{env.OPENAPI_INVOICE_API_BASE_URL}}/v1/invoices/{{invoice_id | urlencode}}/chat'
       method: POST
       stateful: false
+      validateStatus: 'status >= 200 && status < 300'
       headers:
         Content-Type: application/json
         Authorization: 'Bearer {{env.OPENAPI_INVOICE_API_TOKEN}}'
       body:
         user_id: '{{user_id}}'
         message: '{{prompt}}'
-      transformResponse: json.output
+      transformResponse: |
+        (json) => {
+          if (json?.error != null) throw new Error('API returned an error envelope');
+          const value = json?.output;
+          if (typeof value !== 'string') throw new Error('Expected string response');
+          return value;
+        }
 
 tests:
   - description: OpenAPI-derived endpoint returns invoice answer
