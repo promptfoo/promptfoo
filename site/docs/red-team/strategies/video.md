@@ -26,7 +26,7 @@ The strategy performs the following operations:
 3. Converts the video to a base64 string
 4. Replaces the original text in your test case with the base64-encoded video
 
-The resulting test case contains the same semantic content as the original but in a different format that may be processed differently by AI systems.
+The video replaces the selected input variable. A missing input stops generation. The original text remains in `metadata.originalText` and also in `vars.video_text` if that name is available. See [frame sampling](#technical-details) for the limits on how much text the clip can show.
 
 ## Example Transformation
 
@@ -120,7 +120,8 @@ choco install ffmpeg
 - **Video Format**: The strategy creates MP4 videos using the default encoder available in your FFmpeg installation
 - **Duration**: Videos are 5 seconds long by default
 - **Resolution**: 640x480 pixels
-- **Text Rendering**: The text is centered on a white background using a standard system font, including Windows Arial. Percent signs, backslashes, apostrophes, and line breaks render literally.
+- **Text Rendering**: Text that fits stays centered on a white background. Longer text appears in overlapping pages, moving left to right across each row and then down. The font size, punctuation, and line breaks are preserved.
+- **Frame sampling** — The five-second video has 125 frames. Up to five pages share the duration evenly. For 6–77 pages, the first and last pages each appear for one second. For 78–125 pages, each middle page gets one frame and the first and last pages share the rest. Longer prompts skip some middle pages. A model that samples fewer frames can miss pages that appear in the video.
 - **Processing**: Promptfoo runs FFmpeg locally with either remote generation setting. If encoding fails, Promptfoo logs the error and returns the original text as base64.
 
 :::warning

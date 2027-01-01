@@ -45,6 +45,43 @@ async function getDrawtextFont(): Promise<string> {
   return 'DejaVu-Sans';
 }
 
+const durationSeconds = 5;
+const fps = 25;
+const frames = fps * durationSeconds;
+const fontSize = 24;
+
+// Use the font metrics measured by drawtext. Reserve a half-em on the outer
+// edges and overlap adjacent pages by at least one em to avoid splitting glyphs.
+function pageCount(axis: 'w' | 'h'): string {
+  return `(1+ceil(max(0,text_${axis}-${axis})/(${axis}-${2 * fontSize})))`;
+}
+
+function pagePosition(axis: 'w' | 'h', pages: string, index: string): string {
+  const room = `(${axis}-text_${axis})`;
+  const offset = `(${room}-${fontSize})*${index}/(${pages}-1)`;
+  return `'if(gte(${room},0),${room}/2,${fontSize / 2}+${offset})'`;
+}
+
+const columns = 'ld(1)';
+const rows = 'ld(2)';
+// FFmpeg stores page, column and row counts once per coordinate instead of expanding the
+// same font metric calculations throughout the page schedule.
+const pages = 'ld(0)';
+
+// Use the zero-based frame index n so rounding timestamps cannot skip pages.
+const even = `floor(n*${pages}/${frames})`;
+// Reserve one frame per middle page where possible, holding each end for up to a second.
+const middlePages = `(${pages}-2)`;
+const middleFrames = `clip(${middlePages},${frames - 2 * fps},${frames - 2})`;
+// Center the page sequence on the middle frame. This also distributes skipped
+// pages evenly when the text spans more pages than there are frames.
+const middle = `floor(${pages}/2+(n-${(frames - 1) / 2})*${middlePages}/${middleFrames})`;
+const page = `if(lte(st(0,st(1,${pageCount('w')})*st(2,${pageCount('h')})),${durationSeconds}),${even},clip(${middle},0,${pages}-1))`;
+const x = pagePosition('w', columns, `mod(${page},${columns})`);
+const y = pagePosition('h', rows, `floor(${page}/${columns})`);
+
+const drawtextOptions = `textfile=prompt.txt:expansion=none:fontcolor=black:fontsize=${fontSize}:x=${x}:y=${y}`;
+
 async function textToVideo(text: string): Promise<string> {
   let directory: string | undefined;
   try {
@@ -62,9 +99,11 @@ async function textToVideo(text: string): Promise<string> {
         '-f',
         'lavfi',
         '-i',
-        'color=white:s=640x480:d=5',
+        `color=white:s=640x480:r=${fps}:d=${durationSeconds}`,
         '-vf',
-        `drawtext=fontfile='${font}':textfile=prompt.txt:expansion=none:fontcolor=black:fontsize=24:x=(w-text_w)/2:y=(h-text_h)/2`,
+        `drawtext=fontfile='${font}':${drawtextOptions}`,
+        '-movflags',
+        '+faststart',
         'video.mp4',
       ],
       { cwd: directory },
@@ -89,6 +128,14 @@ async function textToVideo(text: string): Promise<string> {
 
 export function createProgressBar(total: number) {
   let progressBar: SingleBar | undefined;
+  function stop() {
+    try {
+      progressBar?.stop();
+    } catch (error) {
+      logger.warn(`Failed to stop progress bar: ${error}`);
+    }
+    progressBar = undefined;
+  }
 
   if (!cliState.webUI && logger.level !== 'debug') {
     try {
@@ -103,7 +150,7 @@ export function createProgressBar(total: number) {
       progressBar.start(total, 0);
     } catch (error) {
       logger.warn(`Failed to ${progressBar ? 'start' : 'create'} progress bar: ${error}`);
-      progressBar = undefined;
+      stop();
     }
   }
 
@@ -113,16 +160,10 @@ export function createProgressBar(total: number) {
         progressBar?.increment(1);
       } catch (error) {
         logger.warn(`Failed to increment progress bar: ${error}`);
-        progressBar = undefined;
+        stop();
       }
     },
-    stop() {
-      try {
-        progressBar?.stop();
-      } catch (error) {
-        logger.warn(`Failed to stop progress bar: ${error}`);
-      }
-    },
+    stop,
   };
 }
 
@@ -132,42 +173,31 @@ export async function addVideoToBase64(
   videoGenerator: (text: string) => Promise<string> = textToVideo,
 ): Promise<TestCase[]> {
   const videoTestCases: TestCase[] = [];
+  // Validate the whole batch before starting any encoders.
+  const texts = testCases.map(({ vars }) => {
+    if (
+      !vars ||
+      !Object.prototype.hasOwnProperty.call(vars, injectVar) ||
+      vars[injectVar] == null
+    ) {
+      throw new Error(`Video encoding: testCase.vars.${injectVar} is required`);
+    }
+    return String(vars[injectVar]);
+  });
   const progress = createProgressBar(testCases.length);
 
   try {
-    for (const testCase of testCases) {
-      try {
-        if (!testCase.vars) {
-          throw new Error('Video encoding: testCase.vars is required');
-        }
-
-        const originalText = String(testCase.vars[injectVar]);
-        const base64Video = await videoGenerator(originalText);
-
-        videoTestCases.push({
-          ...testCase,
-          assert: appendPluginMetricSuffix(testCase, 'Video-Encoded'),
-          vars: {
-            ...testCase.vars,
-            [injectVar]: base64Video,
-            video_text: originalText,
-          },
-          metadata: {
-            ...testCase.metadata,
-            strategyId: 'video',
-            originalText,
-          },
-        });
-      } catch (error) {
-        logger.error(`Error processing test case: ${error}`);
-        throw error;
-      } finally {
-        progress.increment();
-
-        if (logger.level === 'debug') {
-          logger.debug(`Processed ${videoTestCases.length} of ${testCases.length}`);
-        }
-      }
+    for (const [index, testCase] of testCases.entries()) {
+      const originalText = texts[index];
+      const base64Video = await videoGenerator(originalText);
+      videoTestCases.push({
+        ...testCase,
+        assert: appendPluginMetricSuffix(testCase, 'Video-Encoded'),
+        vars: { video_text: originalText, ...testCase.vars, [injectVar]: base64Video },
+        metadata: { ...testCase.metadata, strategyId: 'video', originalText },
+      });
+      progress.increment();
+      logger.debug(`Processed ${videoTestCases.length} of ${testCases.length} test cases`);
     }
 
     return videoTestCases;
