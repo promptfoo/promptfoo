@@ -193,3 +193,20 @@ it.each([
 
   expect(extractVariablesFromTemplates([template])).toEqual([iterable]);
 });
+
+it.each([
+  ['{% for item in data.rows %}{{ item.name }} {{ loop.index }}{% endfor %}', ['data.rows']],
+  ['{% for item in data.rows %}{{ item }}{% endfor %}{{ item }}', ['data.rows', 'item']],
+  ['{% for item in rows %}{{ item }}{% else %}{{ item }}{% endfor %}', ['rows', 'item']],
+  [
+    '{{-query-}} {%- for k, v in data["items"] -%}{{ k }}{{ v }}{% endfor %}',
+    ['query', 'data["items"]'],
+  ],
+  [
+    '{% for x in data.rows | sort %}{% for y in x.items %}{% if y and enabled %}{{ label }}{% endif %}{% endfor %}{% endfor %}',
+    ['data.rows', 'enabled', 'label'],
+  ],
+  ['{# {% for x in nope %} #}{%for x\tin\tvalues%}{{ x }}{% endfor %}', ['values']],
+] as const)('extracts only free variables in %s', (template, expected) => {
+  expect(extractVariablesFromTemplates([template])).toEqual(expected);
+});

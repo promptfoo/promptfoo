@@ -7,6 +7,8 @@ import type { NunjucksFilterMap } from '../types/index';
 type NunjucksAstNode = {
   fields?: readonly string[];
   typename?: string;
+  lineno?: number;
+  colno?: number;
   value?: unknown;
   [field: string]: unknown;
 };
@@ -138,9 +140,11 @@ function collectFromImportBindingNames(namesNode: unknown): string[] {
   return names;
 }
 
+type SymbolMatcher = (name: string, node: NunjucksAstNode) => boolean;
+
 function astNodeListReferencesVariable(
   nodes: readonly unknown[],
-  variableName: string,
+  matches: SymbolMatcher,
   parent: NunjucksParentContext,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
@@ -149,7 +153,7 @@ function astNodeListReferencesVariable(
     if (!isNunjucksAstNode(item)) {
       continue;
     }
-    if (astReferencesVariable(item, variableName, parent, scope)) {
+    if (astReferencesVariable(item, matches, parent, scope)) {
       return true;
     }
     if (item.typename === 'Set') {
@@ -168,7 +172,7 @@ function astNodeListReferencesVariable(
 function astChildReferencesVariable(
   node: NunjucksAstNode,
   field: string,
-  variableName: string,
+  matches: SymbolMatcher,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   const child = node[field];
@@ -176,12 +180,11 @@ function astChildReferencesVariable(
     return child.some(
       (item) =>
         isNunjucksAstNode(item) &&
-        astReferencesVariable(item, variableName, { field, node }, boundSymbols),
+        astReferencesVariable(item, matches, { field, node }, boundSymbols),
     );
   }
   return (
-    isNunjucksAstNode(child) &&
-    astReferencesVariable(child, variableName, { field, node }, boundSymbols)
+    isNunjucksAstNode(child) && astReferencesVariable(child, matches, { field, node }, boundSymbols)
   );
 }
 
@@ -191,14 +194,15 @@ function isForLikeNode(node: NunjucksAstNode): boolean {
 
 function forLikeNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  matches: SymbolMatcher,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   const loopScope = addBindingNames(boundSymbols, node.name);
+  loopScope.add('loop');
   return (
-    astChildReferencesVariable(node, 'arr', variableName, boundSymbols) ||
-    astChildReferencesVariable(node, 'body', variableName, loopScope) ||
-    astChildReferencesVariable(node, 'else_', variableName, boundSymbols)
+    astChildReferencesVariable(node, 'arr', matches, boundSymbols) ||
+    astChildReferencesVariable(node, 'body', matches, loopScope) ||
+    astChildReferencesVariable(node, 'else_', matches, boundSymbols)
   );
 }
 
@@ -209,7 +213,7 @@ function forLikeNodeReferencesVariable(
  */
 function analyzeSignatureArgs(
   argsNode: unknown,
-  variableName: string,
+  matches: SymbolMatcher,
   boundSymbols: ReadonlySet<string>,
 ): { paramNames: string[]; referencesVariable: boolean } {
   const paramNames: string[] = [];
@@ -235,7 +239,7 @@ function analyzeSignatureArgs(
         if (
           isNunjucksAstNode(pair) &&
           pair.typename === 'Pair' &&
-          astChildReferencesVariable(pair, 'value', variableName, defaultScope)
+          astChildReferencesVariable(pair, 'value', matches, defaultScope)
         ) {
           return { paramNames, referencesVariable: true };
         }
@@ -247,12 +251,7 @@ function analyzeSignatureArgs(
       continue;
     }
     if (
-      astReferencesVariable(
-        child,
-        variableName,
-        { field: 'children', node: argsNode },
-        defaultScope,
-      )
+      astReferencesVariable(child, matches, { field: 'children', node: argsNode }, defaultScope)
     ) {
       return { paramNames, referencesVariable: true };
     }
@@ -263,14 +262,10 @@ function analyzeSignatureArgs(
 
 function macroNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  matches: SymbolMatcher,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
-  const { paramNames, referencesVariable } = analyzeSignatureArgs(
-    node.args,
-    variableName,
-    boundSymbols,
-  );
+  const { paramNames, referencesVariable } = analyzeSignatureArgs(node.args, matches, boundSymbols);
   if (referencesVariable) {
     return true;
   }
@@ -281,15 +276,15 @@ function macroNodeReferencesVariable(
   if (macroName) {
     macroScope.add(macroName);
   }
-  return astChildReferencesVariable(node, 'body', variableName, macroScope);
+  return astChildReferencesVariable(node, 'body', matches, macroScope);
 }
 
 function isNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  matches: SymbolMatcher,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
-  if (astChildReferencesVariable(node, 'left', variableName, boundSymbols)) {
+  if (astChildReferencesVariable(node, 'left', matches, boundSymbols)) {
     return true;
   }
 
@@ -299,123 +294,121 @@ function isNodeReferencesVariable(
   }
 
   if (right.typename === 'FunCall') {
-    return astChildReferencesVariable(right, 'args', variableName, boundSymbols);
+    return astChildReferencesVariable(right, 'args', matches, boundSymbols);
   }
 
   return (
     right.typename !== 'Symbol' &&
-    astReferencesVariable(right, variableName, { field: 'right', node }, boundSymbols)
+    astReferencesVariable(right, matches, { field: 'right', node }, boundSymbols)
   );
 }
 
 function setNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  matches: SymbolMatcher,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   return (
-    astChildReferencesVariable(node, 'value', variableName, boundSymbols) ||
-    astChildReferencesVariable(node, 'body', variableName, boundSymbols)
+    astChildReferencesVariable(node, 'value', matches, boundSymbols) ||
+    astChildReferencesVariable(node, 'body', matches, boundSymbols)
   );
 }
 
 function fromImportNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  matches: SymbolMatcher,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   // `{% from template import a, b as c %}` — the template expression may
   // reference variables, but the `names` list introduces local bindings
   // (both plain and aliased) and must never be walked as references.
-  return astChildReferencesVariable(node, 'template', variableName, boundSymbols);
+  return astChildReferencesVariable(node, 'template', matches, boundSymbols);
 }
 
 function blockNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  matches: SymbolMatcher,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   // `{% block name %}...{% endblock %}` — `name` is a template-inheritance
   // label, not a variable reference. Only the body can reference variables.
-  return astChildReferencesVariable(node, 'body', variableName, boundSymbols);
+  return astChildReferencesVariable(node, 'body', matches, boundSymbols);
 }
 
 function callerNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  matches: SymbolMatcher,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
-  const { paramNames, referencesVariable } = analyzeSignatureArgs(
-    node.args,
-    variableName,
-    boundSymbols,
-  );
+  const { paramNames, referencesVariable } = analyzeSignatureArgs(node.args, matches, boundSymbols);
   if (referencesVariable) {
     return true;
   }
 
   const callerScope = addNamesToScope(boundSymbols, paramNames);
-  return astChildReferencesVariable(node, 'body', variableName, callerScope);
+  return astChildReferencesVariable(node, 'body', matches, callerScope);
 }
 
 function astFieldsReferenceVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  matches: SymbolMatcher,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
   return (node.fields ?? []).some((field) =>
-    astChildReferencesVariable(node, field, variableName, boundSymbols),
+    astChildReferencesVariable(node, field, matches, boundSymbols),
   );
 }
 
 function astReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  matches: SymbolMatcher,
   parent?: NunjucksParentContext,
   boundSymbols: ReadonlySet<string> = new Set(),
 ): boolean {
-  if (node.typename === 'Symbol' && node.value === variableName) {
-    return !boundSymbols.has(variableName) && !isNonReferenceSymbol(parent);
+  if (node.typename === 'Symbol' && typeof node.value === 'string') {
+    return (
+      !boundSymbols.has(node.value) && !isNonReferenceSymbol(parent) && matches(node.value, node)
+    );
   }
 
   if ((node.typename === 'Root' || node.typename === 'NodeList') && Array.isArray(node.children)) {
     return astNodeListReferencesVariable(
       node.children,
-      variableName,
+      matches,
       { field: 'children', node },
       boundSymbols,
     );
   }
 
   if (isForLikeNode(node)) {
-    return forLikeNodeReferencesVariable(node, variableName, boundSymbols);
+    return forLikeNodeReferencesVariable(node, matches, boundSymbols);
   }
 
   if (node.typename === 'Macro') {
-    return macroNodeReferencesVariable(node, variableName, boundSymbols);
+    return macroNodeReferencesVariable(node, matches, boundSymbols);
   }
 
   if (node.typename === 'Is') {
-    return isNodeReferencesVariable(node, variableName, boundSymbols);
+    return isNodeReferencesVariable(node, matches, boundSymbols);
   }
 
   if (node.typename === 'Set') {
-    return setNodeReferencesVariable(node, variableName, boundSymbols);
+    return setNodeReferencesVariable(node, matches, boundSymbols);
   }
 
   if (node.typename === 'FromImport') {
-    return fromImportNodeReferencesVariable(node, variableName, boundSymbols);
+    return fromImportNodeReferencesVariable(node, matches, boundSymbols);
   }
 
   if (node.typename === 'Block') {
-    return blockNodeReferencesVariable(node, variableName, boundSymbols);
+    return blockNodeReferencesVariable(node, matches, boundSymbols);
   }
 
   if (node.typename === 'Caller') {
-    return callerNodeReferencesVariable(node, variableName, boundSymbols);
+    return callerNodeReferencesVariable(node, matches, boundSymbols);
   }
 
-  return astFieldsReferenceVariable(node, variableName, boundSymbols);
+  return astFieldsReferenceVariable(node, matches, boundSymbols);
 }
 
 // Cached engines and imported macros share this view. Resolve keys from the current
@@ -520,184 +513,48 @@ export function getNunjucksEngine(
  * @returns An array of variables used in the template.
  */
 export function extractVariablesFromTemplate(template: string): string[] {
-  // Track comment regions {# #} to exclude variables inside comments
-  const commentRegions: { start: number; end: number }[] = [];
-  let commentSearchStart = 0;
-  while (true) {
-    const commentStart = template.indexOf('{#', commentSearchStart);
-    if (commentStart === -1) {
-      break;
-    }
-    const commentEnd = template.indexOf('#}', commentStart + 2);
-    if (commentEnd === -1) {
-      break;
-    }
-    commentRegions.push({ start: commentStart, end: commentEnd + 2 });
-    commentSearchStart = commentEnd + 2;
-  }
-
-  // Step 1: Find ALL for loops with their vars, iterables, and positions
-  // Use flexible whitespace matching: {%for %}, {% for %}, {%  for %}, {%- for %} etc.
-  const loops: { vars: Set<string>; iterable: string; start: number; end: number }[] = [];
-  let searchStart = 0;
-  let loopCommentCursor = 0;
-
-  while (true) {
-    // Match {%for %}, {% for %}, {%  for %} etc. by finding {% and then "for"
-    const tagStart = template.indexOf('{%', searchStart);
-    if (tagStart === -1) {
-      break;
-    }
-
-    // Skip tags inside {# #} comment regions. commentRegions are sorted by start
-    // position, so a monotonic cursor advances through them without rescanning
-    // ranges it has already passed.
-    while (
-      loopCommentCursor < commentRegions.length &&
-      commentRegions[loopCommentCursor].end <= tagStart
-    ) {
-      loopCommentCursor++;
-    }
-    const loopComment = commentRegions[loopCommentCursor];
-    if (loopComment && tagStart >= loopComment.start && tagStart < loopComment.end) {
-      searchStart = loopComment.end;
-      continue;
-    }
-
-    // Find "for" after the opening tag
-    const forIdx = template.indexOf('for', tagStart + 2);
-    if (forIdx === -1) {
-      searchStart = tagStart + 1;
-      continue;
-    }
-    // Require that "for" is the tag's opening keyword: characters between {% and for
-    // must be only whitespace (optionally starting with a whitespace-control dash)
-    const between = template.substring(tagStart + 2, forIdx);
-    if (!/^-?\s*$/.test(between)) {
-      searchStart = tagStart + 1;
-      continue;
-    }
-
-    // Expect "in" after "for"
-    const inIdx = template.indexOf(' in ', forIdx + 3);
-    if (inIdx === -1) {
-      searchStart = forIdx + 1;
-      continue;
-    }
-
-    // Extract loop variable names between "for" and "in"
-    const varsBeforeIn = template.substring(forIdx + 3, inIdx).trim();
-    const loopVars = new Set<string>();
-    if (varsBeforeIn) {
-      const parts = varsBeforeIn.split(',');
-      for (const p of parts) {
-        const t = p.trim();
-        if (t) {
-          loopVars.add(t);
-        }
-      }
-    }
-
-    // Extract iterable after "in" until "%}", ignoring an optional whitespace-control dash
-    const afterIn = inIdx + 4;
-    const endIdx = template.indexOf('%}', afterIn);
-    if (endIdx === -1) {
-      searchStart = forIdx + 1;
-      continue;
-    }
-    const iterable = template.substring(afterIn, endIdx).trim().replace(/-$/, '').trim();
-
-    // Track the position: start is the {% position, end is after %}
-    loops.push({ vars: loopVars, iterable, start: tagStart, end: endIdx + 2 });
-
-    searchStart = endIdx + 2;
-  }
-
-  // Step 2: Collect variables with their source offsets so the result stays in
-  // discovery order (first appearance in the template).
-  const candidates: { pos: number; name: string }[] = [];
-  for (const loop of loops) {
-    if (loop.iterable) {
-      candidates.push({ pos: loop.start, name: loop.iterable });
-    }
-  }
-
-  const isLoopBoundInScope = (variable: string, pos: number): boolean =>
-    loops.some((loop) => loop.vars.has(variable) && pos > loop.start);
-
-  // Step 3: Extract {{ var }} variables with scope-aware suppression
-  // Skip variables inside {# #} comment blocks
-  const doubleBraceRegex = /\{\{-?[\s]*([^{}\s|]+)[\s]*-?(?:\|[^}]+)?-?\}\}/g;
-  let match;
-  let braceCommentCursor = 0;
-  while ((match = doubleBraceRegex.exec(template)) !== null) {
-    const variable = match[1];
-    const varPos = match.index;
-
-    // Skip if this {{ var }} is inside a comment block
-    while (
-      braceCommentCursor < commentRegions.length &&
-      commentRegions[braceCommentCursor].end <= varPos
-    ) {
-      braceCommentCursor++;
-    }
-    const braceComment = commentRegions[braceCommentCursor];
-    if (braceComment && varPos >= braceComment.start && varPos < braceComment.end) {
-      continue;
-    }
-
-    // Suppress references to loop-bound variables after the loop that binds them
-    if (isLoopBoundInScope(variable, varPos)) {
-      continue;
-    }
-
-    candidates.push({ pos: varPos, name: variable });
-  }
-
-  // Step 4: Extract variables from {% %} control structures
-  // Such as {% if var %}, {% unless var %} -- NOT {% set %}
-  // Variables from {% set %} are assignments, not references
-  // Exclude conditional references that are bound in the current scope
-  // e.g., {% for item in values %}{% if item %}{{ item }}{% endif %}{% endfor %}
-  // should not add 'item' since it's a loop-bound variable
-  // Accept dotted paths like profile.active, data.items, etc.
-  const controlVarRegex = /\{%-?\s*(?:if|unless)\s+([^%]+?)\s*-?%\}/g;
-  let controlMatch;
-  let controlCommentCursor = 0;
-  while ((controlMatch = controlVarRegex.exec(template)) !== null) {
-    const variable = controlMatch[1].trim();
-    const controlPos = controlMatch.index;
-
-    // Only accept a plain identifier or dotted path (not a complex expression)
-    if (!/^[a-zA-Z_$][a-zA-Z0-9_$.]*$/.test(variable)) {
-      continue;
-    }
-
-    // Skip conditionals inside {# #} comment blocks
-    while (
-      controlCommentCursor < commentRegions.length &&
-      commentRegions[controlCommentCursor].end <= controlPos
-    ) {
-      controlCommentCursor++;
-    }
-    const controlComment = commentRegions[controlCommentCursor];
-    if (controlComment && controlPos >= controlComment.start && controlPos < controlComment.end) {
-      continue;
-    }
-
-    // Suppress references to loop-bound variables after the loop that binds them
-    if (isLoopBoundInScope(variable, controlPos)) {
-      continue;
-    }
-
-    candidates.push({ pos: controlPos, name: variable });
-  }
-
-  // Step 5: Emit candidates in discovery order
-  candidates.sort((a, b) => a.pos - b.pos);
   const variableSet = new Set<string>();
-  for (const candidate of candidates) {
-    variableSet.add(candidate.name);
+  // A loop introduces local names, including "loop" itself. Let Nunjucks
+  // delimit their scope, including nested loops and the optional else branch.
+  if (/\{%-?\s*for\s/.test(template)) {
+    const parsed = parseNunjucksTemplate(template);
+    if (parsed.ok) {
+      const lines = template.split('\n');
+      astReferencesVariable(parsed.ast, (name, node) => {
+        // The AST represents both data.rows and data["rows"] as a lookup.
+        // Keep the source spelling of static paths for dataset column names.
+        const tail = lines[node.lineno ?? 0]?.slice((node.colno ?? 0) + name.length);
+        const path = tail?.match(/^(?:\.[\p{ID_Continue}$]+|\[(?:\d+|"[^"]*"|'[^']*')\])+/u);
+        variableSet.add(name + (path?.[0] ?? ''));
+        return false;
+      });
+      return Array.from(variableSet);
+    }
+  }
+
+  // Preserve best-effort extraction for partial templates and environments
+  // where the private Nunjucks parser is unavailable.
+  const regex =
+    /\{\{[\s]*([^{}\s|]+)[\s]*(?:\|[^}]+)?\}\}|\{%[\s]*(?:if|for)[\s]+([^{}\s]+)[\s]*.*?%\}/g;
+  const commentRegex = /\{#[\s\S]*?#\}/g;
+
+  // Whitespace controls affect rendered spacing, not variable identity.
+  template = template.replace(commentRegex, '').replace(/(\{\{|\{%)-|-(\}\}|%\})/g, '$1$2');
+
+  let match;
+  while ((match = regex.exec(template)) !== null) {
+    const variable = match[1] || match[2];
+    if (variable) {
+      // Split by dot and add only the full path
+      variableSet.add(variable);
+    }
+  }
+
+  // Handle for loops separately
+  const forLoopRegex = /\{%[\s]*for[\s]+(\p{ID_Continue}+)[\s]+in[\s]+(\p{ID_Continue}+)[\s]*%\}/gu;
+  while ((match = forLoopRegex.exec(template)) !== null) {
+    variableSet.delete(match[1]); // Remove loop variable
+    variableSet.add(match[2]); // Add the iterated variable
   }
 
   return Array.from(variableSet);
@@ -750,7 +607,7 @@ export function analyzeTemplateReference(
     return { referenced: true, parsed: false };
   }
   return {
-    referenced: astReferencesVariable(parseResult.ast, variableName),
+    referenced: astReferencesVariable(parseResult.ast, (name) => name === variableName),
     parsed: true,
   };
 }
