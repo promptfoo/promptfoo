@@ -11,7 +11,7 @@ sidebar_position: 50
 
 ## Setup
 
-Create a key in the [Protoface dashboard](https://app.protoface.com/api-keys). LLM access requires a credit top-up or paid plan payment and sufficient credits for requests. Set `PROTOFACE_API_KEY` in your environment, or load it from a local file with `--env-file`.
+Create a key in the [Protoface dashboard](https://app.protoface.com/api-keys). Check that your account has LLM access and enough credit. Set `PROTOFACE_API_KEY` in your environment, or load it from a local file with `--env-file`.
 
 ```yaml
 providers:
@@ -29,7 +29,7 @@ providers:
         reasoning_effort: none
 ```
 
-`apiKeyEnvar` selects `PROTOFACE_API_KEY` rather than an inherited `OPENAI_API_KEY`. The empty organization header prevents an inherited `OPENAI_ORGANIZATION` value from being sent to Protoface.
+`apiKeyEnvar` selects only `PROTOFACE_API_KEY`. The empty organization header prevents an inherited `OPENAI_ORGANIZATION` value from being sent to Protoface.
 
 ## Reasoning and model selection
 

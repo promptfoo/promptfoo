@@ -1,6 +1,6 @@
 # provider-protoface (Protoface)
 
-Evaluate DeepSeek V4.1 Flash on support-ticket classification using Promptfoo's OpenAI-compatible provider. JSON-schema and JavaScript assertions check the response format and expected labels without calling a separate grading model.
+Evaluate DeepSeek V4.1 Flash on support-ticket classification using Promptfoo's OpenAI-compatible provider. Each `is-json` assertion uses JSON Schema's `const` to match the expected labels exactly, in either key order, without calling a grading model.
 
 ## Usage
 
@@ -9,7 +9,7 @@ npx promptfoo@latest init --example provider-protoface
 cd provider-protoface
 ```
 
-Create an API key in the [Protoface dashboard](https://app.protoface.com/api-keys). Complete a credit top-up or paid plan payment to enable LLM access, then set `PROTOFACE_API_KEY` in your environment or load it from a local file with `--env-file`.
+Create an API key in the [Protoface dashboard](https://app.protoface.com/api-keys). Check that your account has LLM access and enough credit. Set `PROTOFACE_API_KEY` in your environment or load it from a local file with `--env-file`.
 
 ```bash
 export PROTOFACE_API_KEY=your_api_key_here

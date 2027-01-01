@@ -24,32 +24,16 @@ providers:
       passthrough:
         reasoning_effort: none
 
-defaultTest:
-  assert:
-    - type: is-json
-      value:
-        type: object
-        properties:
-          type:
-            type: string
-            enum: [bug, feature]
-          priority:
-            type: string
-            enum: [high, low]
-        required: [type, priority]
-        additionalProperties: false
-    - type: javascript
-      value: |
-        const result = typeof output === 'string' ? JSON.parse(output) : output;
-        return result.type === context.vars.expected_type &&
-          result.priority === context.vars.expected_priority;
-
 tests:
   - vars:
       ticket: Checkout returns HTTP 500 for every customer, so no orders can be placed.
-      expected_type: bug
-      expected_priority: high
+    assert:
+      - type: is-json
+        value:
+          const: { type: bug, priority: high }
   - vars:
       ticket: Please add a dark theme to the account settings page.
-      expected_type: feature
-      expected_priority: low
+    assert:
+      - type: is-json
+        value:
+          const: { type: feature, priority: low }
