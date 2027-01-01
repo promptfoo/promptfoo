@@ -5,9 +5,8 @@ import Clone from 'rfdc';
 import cliState from '../cliState';
 import { importModule } from '../esm';
 import { type Assertion, type AssertionSet, isApiProvider, type TestCase } from '../types/index';
-import { localFilePath } from '../util/functions/loadFunction';
+import { localFilePath, parseAssertionFileUrl } from '../util/functions/loadFunction';
 import { loadYaml } from '../util/yamlLoad';
-import { splitAssertionReference } from '../validation/fileExtensions';
 
 const clone = Clone();
 
@@ -130,7 +129,7 @@ export async function loadFromJavaScriptFile(
 }
 
 export function resolveAssertionFileUrl(fileUrl: string, type?: string) {
-  const { filePath: script, functionName } = splitAssertionReference(localFilePath(fileUrl), type);
+  const { filePath: script, functionName } = parseAssertionFileUrl(fileUrl, type);
   return { filePath: path.resolve(cliState.basePath || '', script), functionName };
 }
 
