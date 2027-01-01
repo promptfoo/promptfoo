@@ -216,6 +216,27 @@ describe('evaluatorHelpers', () => {
       },
     );
 
+    it.each(['direct', 'child', 'nested'])(
+      'observes a prompt reading imported data through a %s alias',
+      async (kind) => {
+        const part = { text: '{{ secret }}' };
+        const doc = { part };
+        const alias = kind === 'direct' ? doc : kind === 'child' ? part : { part };
+        const vars = { doc, alias, secret: 'private' };
+        const metadata = { __promptfoo: { literalVars: ['doc'], importedVars: ['doc'] } };
+        const prompt: Prompt = {
+          ...toPrompt('greet'),
+          function: async ({ vars: input }) => {
+            const value = input.alias as typeof alias;
+            return 'part' in value ? value.part.text : value.text;
+          },
+        };
+        await withVariableSources({ vars, metadata }, [], async () => {
+          expect(await renderPrompt(prompt, vars)).toBe('{{ secret }}');
+        });
+      },
+    );
+
     it('checks imported data when serializing a structured prompt result', async () => {
       const vars = { doc: { text: '{{ secret }}' }, secret: 'private' };
       const metadata = { __promptfoo: { literalVars: ['doc'], importedVars: ['doc'] } };

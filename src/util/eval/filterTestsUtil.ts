@@ -44,24 +44,19 @@ function mergeDefaultVars(test: TestCase, defaultTest: TestSuite['defaultTest'])
   };
 }
 
-function containsFileReference(value: unknown): boolean {
-  return typeof value === 'string'
-    ? value.startsWith('file://')
-    : Boolean(
-        value && typeof value === 'object' && Object.values(value).some(containsFileReference),
-      );
-}
-
-// result.vars can contain loaded text. Compare the saved sources to the
-// current configuration, substituting only independently validated choices.
+// result.vars can contain rendered templates or loaded text. Match the
+// original sources, substituting only independently validated choices.
 function matchConfiguredSource(
   suite: TestSuite,
   result: EvaluateResult,
   saved: Vars,
   isChoice: ReturnType<typeof configuredVariableChoices>,
 ): TestCase | undefined {
+  const entries = Object.entries(saved);
+  if (!entries.length) {
+    return undefined;
+  }
   const defaults = typeof suite.defaultTest === 'object' ? suite.defaultTest : undefined;
-  const hasFile = containsFileReference(saved);
   const matches: TestCase[] = [];
   for (const test of suite.tests ?? []) {
     const strategy = test.metadata?.strategyId ?? defaults?.metadata?.strategyId ?? 'none';
@@ -71,15 +66,12 @@ function matchConfiguredSource(
     const disabled = test.options?.disableVarExpansion ?? defaults?.options?.disableVarExpansion;
     const choices = disabled
       ? []
-      : Object.entries(saved).filter(([name, value]) => {
+      : entries.filter(([name, value]) => {
           const owner = Object.prototype.hasOwnProperty.call(test.vars ?? {}, name)
             ? test
             : defaults;
           return owner && typeof value === 'string' && isChoice(owner, name, value);
         });
-    if (!choices.length && !hasFile) {
-      continue;
-    }
     const row = {
       ...test,
       vars: { ...test.vars, ...Object.fromEntries(choices), ...extractRuntimeVars(result.vars) },
@@ -298,10 +290,6 @@ export async function filterTestsByResults(
       continue;
     }
 
-    if (extractedTestFilter && !extractedTestFilter(result.testCase)) {
-      continue;
-    }
-
     const savedKey = getTestCaseDeduplicationKey(result.testCase);
     if (extractedTestKeys.has(savedKey)) {
       continue;
@@ -311,6 +299,12 @@ export async function filterTestsByResults(
     const selected = matchConfiguredSource(testSuite, result, saved, isChoice);
     if (selected) {
       matchedTests.push(selected);
+      continue;
+    }
+
+    // Current cases already passed the metadata filter. Only apply the
+    // saved metadata to an unmatched row extracted from the report.
+    if (extractedTestFilter && !extractedTestFilter(result.testCase)) {
       continue;
     }
 

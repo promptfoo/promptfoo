@@ -411,6 +411,26 @@ it('does not authorize choices when expansion is disabled or a row is external',
   }
 });
 
+it('replays a configured template and keeps unmatched source text literal', async () => {
+  const vars = { name: 'Ada', greeting: 'Hello {{ name }}' };
+  const current = { vars, description: 'current', metadata: { type: 'unit' } };
+  const failing = resultsFile(
+    [vars, { ...vars, greeting: 'Hello {{name}}' }].map((source) => ({
+      vars: { name: 'Ada', greeting: 'Hello Ada', sessionId: 'session' },
+      testCase: { vars: source, description: 'stored' },
+      success: false,
+    })),
+  );
+  const config = { ...suite, tests: [current] };
+  const [picked, foreign] = await filterTests(config, { failing });
+  expect(picked).toEqual({ ...current, vars: { ...vars, sessionId: 'session' } });
+  expect(await filterTests(config, { failing, metadata: 'type=unit' })).toEqual([picked]);
+  expect(await renderPrompt({ raw: '{{ greeting }}', label: 'greet' }, picked.vars ?? {})).toBe(
+    'Hello Ada',
+  );
+  expect(foreign.metadata?.__promptfoo?.replayedVars).toBe(true);
+});
+
 it('replays a nested file only when the saved source matches the configured row', async () => {
   const dir = createTempDir();
   onTestFinished(() => removeTempDir(dir));

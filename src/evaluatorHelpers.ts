@@ -480,9 +480,13 @@ function sourceScope(test: VariableCase, registerNames: string[] = []): SourceSc
 // A script or prompt function may use a configured template or dynamic config
 // alongside unused inputs. Once the function reads opaque data, treat its output as
 // final. Use ordinary properties so structuredClone and JSON copies still work.
-function watchInputVars(vars: Record<string, VarValue>, scope: SourceScope) {
+function watchInputVars(
+  vars: Record<string, VarValue>,
+  scope: SourceScope,
+  keys: ReadonlySet<string>,
+) {
   const restore: Array<() => void> = [];
-  for (const key of scope.registers) {
+  for (const key of keys) {
     const original = Object.getOwnPropertyDescriptor(vars, key);
     if (!original?.configurable || !original.writable) {
       scope.unusedInputs = false;
@@ -595,10 +599,20 @@ function trackTemplateWrites(vars: Record<string, VarValue>, hasOpaqueInputs: bo
   if (!scope || (hasOpaqueInputs && !scope.unusedInputs)) {
     return;
   }
-  const before = new Map(
-    Object.entries(vars).map(([key, value]) => [key, scanVariable(value)?.references]),
-  );
-  const restore = scope.unusedInputs ? watchInputVars(vars, scope) : undefined;
+  const before = new Map<string, Set<string>>();
+  const watched = new Set(scope.registers);
+  for (const [key, value] of Object.entries(vars)) {
+    const scan = scanVariable(value);
+    if (scan?.references.size) {
+      before.set(key, scan.references);
+    }
+    // An unmarked variable can share an entire imported object or one of
+    // its descendants. Reading either name consumes the same opaque data.
+    if (!scan || scan.hasNestedInput) {
+      watched.add(key);
+    }
+  }
+  const restore = scope.unusedInputs ? watchInputVars(vars, scope, watched) : undefined;
   return () => {
     restore?.();
     if (hasOpaqueInputs && !scope.unusedInputs) {
