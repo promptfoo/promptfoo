@@ -132,6 +132,28 @@ describe('trajectory:tool-sequence', () => {
     expect(await runTraceAssertion({ type, value }, calls)).toMatchObject({ pass: true, score: 1 });
   });
 
+  it.each(['gen_ai.request.tool_choice', 'gen_ai.request.tools.0', 'tools[0]'])(
+    'ignores flattened declarations under %s while keeping actual calls',
+    async (prefix) => {
+      const declaration = {
+        [`${prefix}.function.name`]: 'shell',
+        [`${prefix}.function.parameters.properties.command.type`]: 'string',
+      };
+      const actual = { 'gen_ai.tool.call.name': 'read' };
+      const calls = createTrace([
+        { name: 'chat', attributes: declaration },
+        { name: 'invoke', attributes: { ...declaration, ...actual } },
+        { name: 'invoke', attributes: { ...actual, ...declaration } },
+      ]);
+      const command = { type: 'command', max: 0 };
+      expect(
+        (await runTraceAssertion({ type: 'trajectory:step-count', value: command }, calls)).pass,
+      ).toBe(true);
+      const value = { mode: 'exact', steps: ['read', 'read'] };
+      expect((await runTraceAssertion({ type, value }, calls)).pass).toBe(true);
+    },
+  );
+
   it('ignores OTEL GenAI and tool metadata attributes when extracting tool names', async () => {
     const calls = createTrace([
       {
@@ -279,6 +301,11 @@ describe('trajectory:tool-args-match', () => {
       'langfuse.observation.input': '{"order_id":"123"}',
     },
     { 'input.metadata': 'ignored', 'input.value': '{"order_id":"123"}' },
+    { 'tools.0.function.arguments': '{}', 'mcp.arguments': '{"order_id":"123"}' },
+    {
+      'gen_ai.tool.definitions.0.function.arguments': '{}',
+      'app.tools.arguments': '{"order_id":"123"}',
+    },
   ])('prefers recorded arguments over telemetry in %j', async (attributes) => {
     const calls = createTrace([
       { name: 'invoke', attributes: { 'gen_ai.tool.name': 'search_orders', ...attributes } },
