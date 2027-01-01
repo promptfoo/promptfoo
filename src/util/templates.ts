@@ -525,8 +525,8 @@ export function extractVariablesFromTemplate(template: string): string[] {
     /\{\{[\s]*([^{}\s|]+)[\s]*(?:\|[^}]+)?\}\}|\{%[\s]*(?:if|for)[\s]+([^{}\s]+)[\s]*.*?%\}/g;
   const commentRegex = /\{#[\s\S]*?#\}/g;
 
-  // Remove comments
-  template = template.replace(commentRegex, '');
+  // Whitespace controls affect rendered spacing, not variable identity.
+  template = template.replace(commentRegex, '').replace(/(\{\{|\{%)-|-(\}\}|%\})/g, '$1$2');
 
   let match;
   while ((match = regex.exec(template)) !== null) {
@@ -538,7 +538,7 @@ export function extractVariablesFromTemplate(template: string): string[] {
   }
 
   // Handle for loops separately
-  const forLoopRegex = /\{%[\s]*for[\s]+(\w+)[\s]+in[\s]+(\w+)[\s]*%\}/g;
+  const forLoopRegex = /\{%[\s]*for[\s]+(\p{ID_Continue}+)[\s]+in[\s]+(\p{ID_Continue}+)[\s]*%\}/gu;
   while ((match = forLoopRegex.exec(template)) !== null) {
     variableSet.delete(match[1]); // Remove loop variable
     variableSet.add(match[2]); // Add the iterated variable
