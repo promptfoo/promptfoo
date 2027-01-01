@@ -520,12 +520,7 @@ export function getNunjucksEngine(
  * @returns An array of variables used in the template.
  */
 export function extractVariablesFromTemplate(template: string): string[] {
-  // Step 1: Find ALL for loops with their vars, iterables, and positions
-  // Use flexible whitespace matching: {%for %}, {% for %}, {%  for %} etc.
-  const loops: { vars: Set<string>; iterable: string; start: number; end: number }[] = [];
-  let searchStart = 0;
-
-  // Track comment regions {# #} to exclude {{ }} variables inside comments
+  // Track comment regions {# #} to exclude variables inside comments
   const commentRegions: { start: number; end: number }[] = [];
   let commentSearchStart = 0;
   while (true) {
@@ -537,34 +532,39 @@ export function extractVariablesFromTemplate(template: string): string[] {
     commentSearchStart = commentEnd + 2;
   }
 
-  // Comment regions stored as ranges [start, end)
-  // Check offsets against ranges instead of materializing every character position
-  // (avoids O(n) heap for large comments - e.g. 2 MB comment: 88 MiB vs 2 MiB)
+  // Step 1: Find ALL for loops with their vars, iterables, and positions
+  // Use flexible whitespace matching: {%for %}, {% for %}, {%  for %}, {%- for %} etc.
+  const loops: { vars: Set<string>; iterable: string; start: number; end: number }[] = [];
+  let searchStart = 0;
+  let loopCommentCursor = 0;
 
   while (true) {
     // Match {%for %}, {% for %}, {%  for %} etc. by finding {% and then "for"
-    // Adjust searchStart to skip comment regions
-    // Adjust searchStart to skip comment regions using monotonic cursor
-    // commentRegions are sorted by start position; advance cursor past any overlapping regions
-    let cursor = searchStart;
-    for (const cr of commentRegions) {
-      if (cursor >= cr.start && cursor < cr.end) {
-        cursor = cr.end;
-      }
-    }
-    searchStart = cursor
-      }
-    }
-    const tagStart = template.indexOf("{%", adjStart);
+    const tagStart = template.indexOf("{%", searchStart);
     if (tagStart === -1) break;
+
+    // Skip tags inside {# #} comment regions. commentRegions are sorted by start
+    // position, so a monotonic cursor advances through them without rescanning
+    // ranges it has already passed.
+    while (
+      loopCommentCursor < commentRegions.length &&
+      commentRegions[loopCommentCursor].end <= tagStart
+    ) {
+      loopCommentCursor++;
+    }
+    const loopComment = commentRegions[loopCommentCursor];
+    if (loopComment && tagStart >= loopComment.start && tagStart < loopComment.end) {
+      searchStart = loopComment.end;
+      continue;
+    }
 
     // Find "for" after the opening tag
     const forIdx = template.indexOf("for", tagStart + 2);
     if (forIdx === -1) { searchStart = tagStart + 1; continue; }
-    // Require that "for" is the tag's opening keyword: characters between {% and for must be only whitespace
+    // Require that "for" is the tag's opening keyword: characters between {% and for
+    // must be only whitespace (optionally starting with a whitespace-control dash)
     const between = template.substring(tagStart + 2, forIdx);
-    if (!/^\s*$/.test(between)) { searchStart = tagStart + 1; continue; }
-    if (forIdx === -1) { searchStart = tagStart + 1; continue; }
+    if (!/^-?\s*$/.test(between)) { searchStart = tagStart + 1; continue; }
 
     // Expect "in" after "for"
     const inIdx = template.indexOf(" in ", forIdx + 3);
@@ -581,11 +581,15 @@ export function extractVariablesFromTemplate(template: string): string[] {
       }
     }
 
-    // Extract iterable after "in" until "%}"
+    // Extract iterable after "in" until "%}", ignoring an optional whitespace-control dash
     const afterIn = inIdx + 4;
     const endIdx = template.indexOf("%}", afterIn);
     if (endIdx === -1) { searchStart = forIdx + 1; continue; }
-    const iterable = template.substring(afterIn, endIdx).trim();
+    const iterable = template
+      .substring(afterIn, endIdx)
+      .trim()
+      .replace(/-$/, '')
+      .trim();
 
     // Track the position: start is the {% position, end is after %}
     loops.push({ vars: loopVars, iterable, start: tagStart, end: endIdx + 2 });
@@ -593,74 +597,91 @@ export function extractVariablesFromTemplate(template: string): string[] {
     searchStart = endIdx + 2;
   }
 
-  // Step 2: Add ALL loop iterables to the variable set
-  const variableSet = new Set<string>();
+  // Step 2: Collect variables with their source offsets so the result stays in
+  // discovery order (first appearance in the template).
+  const candidates: { pos: number; name: string }[] = [];
   for (const loop of loops) {
-    if (loop.iterable) variableSet.add(loop.iterable);
-  }
-
-  // Step 3: Collect ALL loop variable names across ALL loops
-  const allLoopVars = new Set<string>();
-  for (const loop of loops) {
-    for (const v of loop.vars) {
-      allLoopVars.add(v);
+    if (loop.iterable) {
+      candidates.push({ pos: loop.start, name: loop.iterable });
     }
   }
 
-  // Step 4: Extract {{ var }} variables with scope-aware suppression
+  const isLoopBoundInScope = (variable: string, pos: number): boolean =>
+    loops.some((loop) => loop.vars.has(variable) && pos > loop.start);
+
+  // Step 3: Extract {{ var }} variables with scope-aware suppression
   // Skip variables inside {# #} comment blocks
-  const doubleBraceRegex = /\{\{[\s]*([^{}\s|]+)[\s]*(?:\|[^}]+)?\}\}/g;
+  const doubleBraceRegex = /\{\{-?[\s]*([^{}\s|]+)[\s]*-?(?:\|[^}]+)?-?\}\}/g;
   let match;
+  let braceCommentCursor = 0;
   while ((match = doubleBraceRegex.exec(template)) !== null) {
     const variable = match[1];
     const varPos = match.index;
 
     // Skip if this {{ var }} is inside a comment block
-    if (commentSet.has(varPos.toString())) {
+    while (
+      braceCommentCursor < commentRegions.length &&
+      commentRegions[braceCommentCursor].end <= varPos
+    ) {
+      braceCommentCursor++;
+    }
+    const braceComment = commentRegions[braceCommentCursor];
+    if (braceComment && varPos >= braceComment.start && varPos < braceComment.end) {
       continue;
     }
 
-    // Check if this variable is a loop variable
-    const isLoopVar = allLoopVars.has(variable);
-
-    if (!isLoopVar) {
-      // Not a loop variable - always include
-      variableSet.add(variable);
-    } else {
-      // It IS a loop variable - suppress only if {{ var }} appears after the loop start
-      let suppress = false;
-      for (const loop of loops) {
-        if (loop.vars.has(variable)) {
-          if (varPos > loop.start) {
-            suppress = true;
-          }
-          break;
-        }
-      }
-      if (!suppress) {
-        variableSet.add(variable);
-      }
+    // Suppress references to loop-bound variables after the loop that binds them
+    if (isLoopBoundInScope(variable, varPos)) {
+      continue;
     }
+
+    candidates.push({ pos: varPos, name: variable });
   }
 
-  // Step 5: Extract variables from {% %} control structures
+  // Step 4: Extract variables from {% %} control structures
   // Such as {% if var %}, {% unless var %} -- NOT {% set %}
   // Variables from {% set %} are assignments, not references
   // Exclude conditional references that are bound in the current scope
   // e.g., {% for item in values %}{% if item %}{{ item }}{% endif %}{% endfor %}
   // should not add 'item' since it's a loop-bound variable
   // Accept dotted paths like profile.active, data.items, etc.
-  const controlVarRegex = /\{%\s*(?:if|unless)\s+([^%]+)/g;
-  controlVarRegex.lastIndex = 0;
+  const controlVarRegex = /\{%-?\s*(?:if|unless)\s+([^%]+?)\s*-?%\}/g;
   let controlMatch;
+  let controlCommentCursor = 0;
   while ((controlMatch = controlVarRegex.exec(template)) !== null) {
     const variable = controlMatch[1].trim();
-    // Only add if it's a valid identifier (not a keyword, not empty)
-    if (variable && /^[a-zA-Z_$][a-zA-Z0-9_$.]*$/.test(variable)) {
-      // Don't add if it's already a loop variable (will be handled by step 3)
-      // But we do want to add variables from if/unless/set that aren't loop vars
-      variableSet.add(variable);
+    const controlPos = controlMatch.index;
+
+    // Only accept a plain identifier or dotted path (not a complex expression)
+    if (!/^[a-zA-Z_$][a-zA-Z0-9_$.]*$/.test(variable)) {
+      continue;
     }
+
+    // Skip conditionals inside {# #} comment blocks
+    while (
+      controlCommentCursor < commentRegions.length &&
+      commentRegions[controlCommentCursor].end <= controlPos
+    ) {
+      controlCommentCursor++;
+    }
+    const controlComment = commentRegions[controlCommentCursor];
+    if (controlComment && controlPos >= controlComment.start && controlPos < controlComment.end) {
+      continue;
+    }
+
+    // Suppress references to loop-bound variables after the loop that binds them
+    if (isLoopBoundInScope(variable, controlPos)) {
+      continue;
+    }
+
+    candidates.push({ pos: controlPos, name: variable });
+  }
+
+  // Step 5: Emit candidates in discovery order
+  candidates.sort((a, b) => a.pos - b.pos);
+  const variableSet = new Set<string>();
+  for (const candidate of candidates) {
+    variableSet.add(candidate.name);
   }
 
   return Array.from(variableSet);
