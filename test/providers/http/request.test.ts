@@ -54,6 +54,29 @@ describe('response handling', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it.each([undefined, null, false, 0, ''])(
+    'evicts only missing output and caches valid scalars (%j)',
+    async (answer) => {
+      reply(JSON.stringify({ answer }));
+      reply('{"answer":"Paris"}');
+      const client = provider({ ...get, transformResponse: 'json.answer' });
+      await withCacheNamespace(crypto.randomUUID(), () =>
+        withCacheEnabled(true, async () => {
+          expect(await client.callApi('q')).toMatchObject({ output: answer, cached: false });
+          expect(await client.callApi('q')).toMatchObject({
+            output: answer ?? 'Paris',
+            cached: answer != null,
+          });
+          expect(await client.callApi('q')).toMatchObject({
+            output: answer ?? 'Paris',
+            cached: true,
+          });
+        }),
+      );
+      expect(fetch).toHaveBeenCalledTimes(answer == null ? 2 : 1);
+    },
+  );
+
   it.each([
     ['{"answer":"Paris"}', { transformResponse: 'json.data.answer' }, /HTTP 200.*answer/],
     ['{}', { transformResponse: '(json) => json.data.timeout' }, /HTTP 200.*timeout/],

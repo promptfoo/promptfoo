@@ -2460,7 +2460,8 @@ export class HttpProvider implements ApiProvider {
     let failed = true;
     try {
       const result = await this.readResponse(request, response, context);
-      failed = Boolean(result.error);
+      // Match evaluation failure semantics. False, zero and the empty string are valid.
+      failed = Boolean(result.error) || result.output == null;
       return result;
     } catch (error) {
       if (response.status >= 200 && response.status < 300 && isLocalResponseFailure(error)) {
