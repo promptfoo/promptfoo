@@ -8,9 +8,8 @@ import DefCon from './defcon-2026';
 
 const liveInvite =
   /\b(?:find (?:us|the team|promptfoo)|where to find us|visit (?:us|openai booth)|meet us|join us|see you|see promptfoo test|stop by|attending black hat|our booth (?:opens|is open)|what we're demoing|wait for the conference|register now|rsvp|runs Aug|is open)\b/i;
-function normalizedDates(text: string) {
-  return text.replace(/August|Aug\./gi, 'Aug').replace(/(\d)\s*[–-]\s*(?=\d)/g, '$1-');
-}
+const normalizedDates = (text: string) =>
+  text.replace(/August|Aug\./gi, 'Aug').replace(/(\d)\s*[–-]\s*(?=\d)/g, '$1-');
 
 const sharedBooth = /with OpenAI|OpenAI presence|OpenAI crew|Promptfoo x DEF CON/i;
 

@@ -14,6 +14,7 @@ import {
   isSamplingParamsDeprecatedClaudeModel,
   isThinkingOnByDefaultClaudeModel,
   normalizeClaudeThinkingConfig,
+  parseMessages,
   resolveClaudeSamplingParams,
 } from '../../../src/providers/anthropic/util';
 import { getModelPricing } from '../../../src/providers/pricing';
@@ -50,7 +51,9 @@ describe('Anthropic utilities', () => {
       ['claude-opus-5', 5, 25, 1.1],
       ['claude-sonnet-5', 2, 10, 1.1],
       ['claude-opus-5-5', 4, 20, 1.1],
+      ['claude-opus-5-6', 4, 20, 1.1],
       ['claude-sonnet-5-5', 2, 10, 1.1],
+      ['claude-sonnet-5-6', 2, 10, 1.1],
       ['claude-fable-5', 10, 50, 1.1],
       ['claude-mythos-5', 10, 50, 1.1],
       ['claude-fable-5-1', 10, 50, 1.1],
@@ -92,7 +95,9 @@ describe('Anthropic utilities', () => {
       ['claude-fable-5-1', 0.0363], // 0.025x
       ['claude-mythos-5-1', 0.0363],
       ['claude-opus-5-5', 0.01454], // 0.05x
+      ['claude-opus-5-6', 0.01454], // 0.05x
       ['claude-sonnet-5-5', 0.00727], // 0.05x
+      ['claude-sonnet-5-6', 0.00727], // 0.05x
       ['claude-fable-5-2', 0.02904], // 0.025x
       ['claude-mythos-5-2', 0.02904],
     ] as const)(
@@ -228,8 +233,9 @@ describe('Anthropic utilities', () => {
       ).toBe(2800);
     });
 
-    it('leaves unknown models and missing token counts unpriced', () => {
-      expect(calculateAnthropicCost('unknown', { cost: 0.015 }, 100, 200)).toBeUndefined();
+    it('requires rates for unknown models and requires token counts', () => {
+      expect(calculateAnthropicCost('unknown', {}, 100, 200)).toBeUndefined();
+      expect(calculateAnthropicCost('unknown', { cost: 0.015 }, 100, 200)).toBe(4.5);
       expect(calculateAnthropicCost('claude-3-5-sonnet-20241022', { cost: 0.015 })).toBeUndefined();
     });
 
@@ -252,6 +258,7 @@ describe('Anthropic utilities', () => {
       ['claude-fable-5-2', 48, 96],
       ['claude-mythos-5-2', 48, 96],
       ['claude-opus-5-5', 24, 48],
+      ['claude-opus-5-6', 24, 48],
       ['claude-opus-5', 30, 60],
     ] as const)('bills %s at its reported speed', (model, standard, fast) => {
       const cost = (speed: string) =>
@@ -331,8 +338,10 @@ describe('Anthropic utilities', () => {
       ['claude-opus-4-8', '20260528', 'Claude Opus 4.7 and 4.8'],
       ['claude-opus-5', '20260724', 'Claude Opus 5'],
       ['claude-opus-5-5', '20260921', 'Claude Opus 5.5'],
+      ['claude-opus-5-6', '20261221', 'Claude Opus 5.6'],
       ['claude-sonnet-5', '20260630', 'Claude Sonnet 5'],
       ['claude-sonnet-5-5', '20260928', 'Claude Sonnet 5.5'],
+      ['claude-sonnet-5-6', '20261221', 'Claude Sonnet 5.6'],
       ['claude-haiku-5-5', '20261015', 'Claude Haiku 5.5'],
       ['claude-fable-5-2', undefined, 'Claude Fable 5.2 and Claude Mythos 5.2'],
       ['claude-mythos-5-2', undefined, 'Claude Fable 5.2 and Claude Mythos 5.2'],
@@ -511,7 +520,7 @@ describe('Anthropic utilities', () => {
       },
     );
 
-    it('limits explicit between_tools at xhigh effort on Sonnet 5.5 only', () => {
+    it('limits explicit between_tools at xhigh effort on Sonnet 5.5', () => {
       const thinking = { type: 'between_tools' } as const;
       expect(normalizeClaudeThinkingConfig('claude-sonnet-5-5', thinking, 'xhigh')).toBeUndefined();
       expect(normalizeClaudeThinkingConfig('claude-opus-5', thinking, 'max')).toEqual(thinking);
@@ -560,4 +569,70 @@ describe('compatible gateway aliases', () => {
       expect(send).toHaveBeenCalledOnce();
     },
   );
+});
+it.each(['data', 'DATA', 'dAtA'])('extracts image base64 from the %s URL scheme', (scheme) => {
+  const { extractedMessages } = parseMessages(
+    JSON.stringify([
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'image',
+            source: { type: 'base64', data: `${scheme}:image/png;base64,aBcD+/==` },
+          },
+        ],
+      },
+    ]),
+  );
+
+  expect(extractedMessages).toEqual([
+    {
+      role: 'user',
+      content: [
+        {
+          type: 'image',
+          source: { type: 'base64', media_type: 'image/png', data: 'aBcD+/==' },
+        },
+      ],
+    },
+  ]);
+});
+
+it('bills cache reads and writes for an unlisted model at the rates in its config', () => {
+  const rates = { inputCost: 1e-6, outputCost: 2e-6 };
+  // 100 reads at 0.1x, 800,000 five-minute writes at 1.25x, 200,000 one-hour writes at 2x.
+  expect(calculateAnthropicCost('future-model', rates, 0, 1, 100, 1_000_000, 200_000)).toBeCloseTo(
+    0.00001 + 1 + 0.4 + 0.000002,
+    12,
+  );
+  // A flat rate leaves cache tokens out, as it does for a listed model.
+  expect(
+    calculateAnthropicCost('future-model', { cost: 1e-6 }, 0, 1, 100, 1_000_000, 200_000),
+  ).toBeCloseTo(1e-6, 12);
+});
+
+it.each([
+  ['only an input rate', { inputCost: 1e-6 }, 10, 100],
+  ['only an output rate', { outputCost: 2e-6 }, 10, 100],
+  ['a NaN rate', { inputCost: Number.NaN, outputCost: 2e-6 }, 10, 100],
+  ['a negative rate', { inputCost: -1e-6, outputCost: 2e-6 }, 10, 100],
+  ['an infinite rate', { inputCost: 1e-6, outputCost: Number.POSITIVE_INFINITY }, 10, 100],
+  ['rates given as strings', { inputCost: '0.000001', outputCost: '0.000002' }, 10, 100],
+  ['a negative prompt count', { inputCost: 1e-6, outputCost: 2e-6 }, -10, 100],
+  ['a negative cache count', { inputCost: 1e-6, outputCost: 2e-6 }, 10, -100],
+  ['a cache count that is not a number', { inputCost: 1e-6, outputCost: 2e-6 }, 10, Number.NaN],
+  ['a flat rate and a negative cache count', { cost: 1e-6 }, 10, -100],
+  ['a rate that overflows the total', { inputCost: 1e300, outputCost: 1e-6 }, 10, 1e9],
+])('leaves an unlisted model unpriced with %s', (_case, config, prompt, reads) => {
+  expect(calculateAnthropicCost('future-model', config as never, prompt, 5, reads)).toBeUndefined();
+});
+
+it('keeps the last valid thinking directive out of Claude message text', () => {
+  const prompt =
+    'system: One\nTwo\nuser: Hello\nthinking: {"type":"disabled"}\nthinking: invalid\nworld';
+  expect(parseMessages(prompt)).toMatchObject({
+    system: [{ type: 'text', text: 'One\nTwo' }],
+    extractedMessages: [{ role: 'user', content: [{ type: 'text', text: 'Hello\nworld' }] }],
+    thinking: { type: 'disabled' },
+  });
 });
