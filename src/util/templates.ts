@@ -101,9 +101,20 @@ function collectBindingNames(node: unknown): string[] {
   return node.children.flatMap((child) => collectBindingNames(child));
 }
 
-function addNamesToScope(scope: Set<string>, names: readonly string[]) {
-  for (const name of names) {
-    scope.add(name);
+// Each block owns just its bindings. Sibling loops can share a large outer scope.
+class SymbolScope {
+  private readonly names = new Set<string>();
+
+  constructor(private readonly parent?: SymbolScope) {}
+
+  add(...names: string[]) {
+    for (const name of names) {
+      this.names.add(name);
+    }
+  }
+
+  has(name: string): boolean {
+    return this.names.has(name) || !!this.parent?.has(name);
   }
 }
 
@@ -136,9 +147,9 @@ function astNodeListReferencesVariable(
   nodes: readonly unknown[],
   matches: SymbolMatcher,
   parent: NunjucksParentContext,
-  boundSymbols: ReadonlySet<string>,
+  boundSymbols: SymbolScope,
 ): boolean {
-  const scope = new Set(boundSymbols);
+  const scope = new SymbolScope(boundSymbols);
   for (const item of nodes) {
     if (!isNunjucksAstNode(item)) {
       continue;
@@ -147,13 +158,13 @@ function astNodeListReferencesVariable(
       return true;
     }
     if (item.typename === 'Set') {
-      addNamesToScope(scope, collectBindingNames(item.targets));
+      scope.add(...collectBindingNames(item.targets));
     } else if (item.typename === 'Macro') {
-      addNamesToScope(scope, collectBindingNames(item.name));
+      scope.add(...collectBindingNames(item.name));
     } else if (item.typename === 'Import') {
-      addNamesToScope(scope, collectBindingNames(item.target));
+      scope.add(...collectBindingNames(item.target));
     } else if (item.typename === 'FromImport') {
-      addNamesToScope(scope, collectFromImportBindingNames(item.names));
+      scope.add(...collectFromImportBindingNames(item.names));
     }
   }
   return false;
@@ -163,7 +174,7 @@ function astChildReferencesVariable(
   node: NunjucksAstNode,
   field: string,
   matches: SymbolMatcher,
-  boundSymbols: ReadonlySet<string>,
+  boundSymbols: SymbolScope,
 ): boolean {
   const child = node[field];
   if (Array.isArray(child)) {
@@ -185,10 +196,10 @@ function isForLikeNode(node: NunjucksAstNode): boolean {
 function forLikeNodeReferencesVariable(
   node: NunjucksAstNode,
   matches: SymbolMatcher,
-  boundSymbols: ReadonlySet<string>,
+  boundSymbols: SymbolScope,
 ): boolean {
-  const loopScope = new Set(boundSymbols);
-  addNamesToScope(loopScope, collectBindingNames(node.name));
+  const loopScope = new SymbolScope(boundSymbols);
+  loopScope.add(...collectBindingNames(node.name));
   loopScope.add('loop');
   return (
     astChildReferencesVariable(node, 'arr', matches, boundSymbols) ||
@@ -205,14 +216,14 @@ function forLikeNodeReferencesVariable(
 function analyzeSignatureArgs(
   argsNode: unknown,
   matches: SymbolMatcher,
-  boundSymbols: ReadonlySet<string>,
+  boundSymbols: SymbolScope,
 ): { paramNames: string[]; referencesVariable: boolean } {
   const paramNames: string[] = [];
   if (!isNunjucksAstNode(argsNode) || !Array.isArray(argsNode.children)) {
     return { paramNames, referencesVariable: false };
   }
 
-  const defaultScope = new Set(boundSymbols);
+  const defaultScope = new SymbolScope(boundSymbols);
   for (const child of argsNode.children) {
     if (!isNunjucksAstNode(child)) {
       continue;
@@ -254,7 +265,7 @@ function analyzeSignatureArgs(
 function macroNodeReferencesVariable(
   node: NunjucksAstNode,
   matches: SymbolMatcher,
-  boundSymbols: ReadonlySet<string>,
+  boundSymbols: SymbolScope,
 ): boolean {
   const { paramNames, referencesVariable } = analyzeSignatureArgs(node.args, matches, boundSymbols);
   if (referencesVariable) {
@@ -262,8 +273,8 @@ function macroNodeReferencesVariable(
   }
 
   // Walk the body with the full macro scope (outer + param names + macro name).
-  const macroScope = new Set(boundSymbols);
-  addNamesToScope(macroScope, paramNames);
+  const macroScope = new SymbolScope(boundSymbols);
+  macroScope.add(...paramNames);
   const macroName = getSymbolName(node.name);
   if (macroName) {
     macroScope.add(macroName);
@@ -274,7 +285,7 @@ function macroNodeReferencesVariable(
 function isNodeReferencesVariable(
   node: NunjucksAstNode,
   matches: SymbolMatcher,
-  boundSymbols: ReadonlySet<string>,
+  boundSymbols: SymbolScope,
 ): boolean {
   if (astChildReferencesVariable(node, 'left', matches, boundSymbols)) {
     return true;
@@ -298,7 +309,7 @@ function isNodeReferencesVariable(
 function setNodeReferencesVariable(
   node: NunjucksAstNode,
   matches: SymbolMatcher,
-  boundSymbols: ReadonlySet<string>,
+  boundSymbols: SymbolScope,
 ): boolean {
   return (
     astChildReferencesVariable(node, 'value', matches, boundSymbols) ||
@@ -309,7 +320,7 @@ function setNodeReferencesVariable(
 function fromImportNodeReferencesVariable(
   node: NunjucksAstNode,
   matches: SymbolMatcher,
-  boundSymbols: ReadonlySet<string>,
+  boundSymbols: SymbolScope,
 ): boolean {
   // `{% from template import a, b as c %}` — the template expression may
   // reference variables, but the `names` list introduces local bindings
@@ -320,7 +331,7 @@ function fromImportNodeReferencesVariable(
 function blockNodeReferencesVariable(
   node: NunjucksAstNode,
   matches: SymbolMatcher,
-  boundSymbols: ReadonlySet<string>,
+  boundSymbols: SymbolScope,
 ): boolean {
   // `{% block name %}...{% endblock %}` — `name` is a template-inheritance
   // label, not a variable reference. Only the body can reference variables.
@@ -330,24 +341,26 @@ function blockNodeReferencesVariable(
 function callerNodeReferencesVariable(
   node: NunjucksAstNode,
   matches: SymbolMatcher,
-  boundSymbols: ReadonlySet<string>,
+  boundSymbols: SymbolScope,
 ): boolean {
   const { paramNames, referencesVariable } = analyzeSignatureArgs(node.args, matches, boundSymbols);
   if (referencesVariable) {
     return true;
   }
 
-  const callerScope = new Set(boundSymbols);
-  addNamesToScope(callerScope, paramNames);
+  const callerScope = new SymbolScope(boundSymbols);
+  callerScope.add(...paramNames);
   return astChildReferencesVariable(node, 'body', matches, callerScope);
 }
 
 function astFieldsReferenceVariable(
   node: NunjucksAstNode,
   matches: SymbolMatcher,
-  boundSymbols: ReadonlySet<string>,
+  boundSymbols: SymbolScope,
 ): boolean {
-  return (node.fields ?? []).some((field) =>
+  // Nunjucks lists the condition before the body, opposite their order in the source.
+  const fields = node.typename === 'InlineIf' ? ['body', 'cond', 'else_'] : node.fields;
+  return (fields ?? []).some((field) =>
     astChildReferencesVariable(node, field, matches, boundSymbols),
   );
 }
@@ -356,7 +369,7 @@ function astReferencesVariable(
   node: NunjucksAstNode,
   matches: SymbolMatcher,
   parent?: NunjucksParentContext,
-  boundSymbols: ReadonlySet<string> = new Set(),
+  boundSymbols = new SymbolScope(),
 ): boolean {
   if (node.typename === 'Symbol' && typeof node.value === 'string') {
     return (
@@ -500,6 +513,20 @@ export function getNunjucksEngine(
   return env;
 }
 
+// Nunjucks scans the remainder repeatedly when a raw block lacks its closing tag.
+function hasUnclosedRawBlock(template: string) {
+  let raw = 0;
+  let verbatim = 0;
+  for (const [, end, tag] of template.matchAll(/\{%-?\s*(end)?(raw|verbatim)\s*-?%\}/g)) {
+    if (tag === 'raw') {
+      raw += end ? -1 : 1;
+    } else {
+      verbatim += end ? -1 : 1;
+    }
+  }
+  return raw > 0 || verbatim > 0;
+}
+
 /**
  * Parse Nunjucks template to extract variables.
  * @param template - The Nunjucks template string.
@@ -509,7 +536,7 @@ export function extractVariablesFromTemplate(template: string): string[] {
   const variableSet = new Set<string>();
   // A loop introduces local names, including "loop" itself. Let Nunjucks
   // delimit their scope, including nested loops and the optional else branch.
-  if (/\{%-?\s*for\s/.test(template)) {
+  if (/\{%-?\s*for\s/.test(template) && !hasUnclosedRawBlock(template)) {
     const parsed = parseNunjucksTemplate(template);
     if (parsed.ok) {
       try {

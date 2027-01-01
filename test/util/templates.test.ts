@@ -200,6 +200,14 @@ it.each([
     ['rows', String.raw`data["a\"b"]`, 'data.🚀', 'key'],
   ],
   ['{% for item in data.rows %}{{ item.name }} {{ loop.index }}{% endfor %}', ['data.rows']],
+  [
+    '{{ query if enabled else 0 }}{% for x in rows %}{{ x }}{% endfor %}',
+    ['query', 'enabled', 'rows'],
+  ],
+  [
+    '{% set a = source %}{% for b in rows %}{% set c = a %}{{ c }}{% endfor %}{{ c }}',
+    ['source', 'rows', 'c'],
+  ],
   ['{% for item in data.rows %}{{ item }}{% endfor %}{{ item }}', ['data.rows', 'item']],
   ['{% for item in rows %}{{ item }}{% else %}{{ item }}{% endfor %}', ['rows', 'item']],
   [
@@ -219,4 +227,9 @@ it('keeps best-effort extraction for deeply nested lookups', () => {
   const path = 'data' + '.key'.repeat(10_000);
   const template = `{{ ${path} }}{% for x in rows %}{{ x }}{% endfor %}`;
   expect(extractVariablesFromTemplates([template])).toEqual([path, 'rows']);
+});
+
+it.each(['raw', 'verbatim'])('uses the fallback for an unclosed %s block', (tag) => {
+  const template = `{% for x in rows %}{{ x }}{% endfor %}{% ${tag} %}{{ value }}`;
+  expect(extractVariablesFromTemplates([template])).toEqual(['value', 'rows']);
 });
