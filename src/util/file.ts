@@ -6,7 +6,7 @@ import { parse as csvParse } from 'csv-parse/sync';
 import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
 import nunjucks from 'nunjucks';
 import cliState from '../cliState';
-import { getLiteralVarNames, processConfigField } from '../contracts/literalVars';
+import { processConfigField } from '../contracts/literalVars';
 import {
   getEnvBool,
   getEnvOverrides,
@@ -20,6 +20,7 @@ import { isJavascriptFile } from './fileExtensions';
 import { localFilePath, parseFileUrl, parsePromptScriptPath } from './functions/loadFunction';
 import { relativeFilePath, safeJoin, safeResolve } from './pathUtils';
 import { renderVarsInObject } from './render';
+import { getNonExpandingVarNames } from './variableOrigins';
 import { loadYaml } from './yamlLoad';
 
 import type { NunjucksFilterMap, OutputFile, TestCase, VarValue } from '../types';
@@ -43,7 +44,7 @@ export function configuredVariableChoices(basePath = cliState.basePath) {
       disabled ||
       origin?.remote ||
       origin?.replayedVars ||
-      getLiteralVarNames(test)?.includes(key)
+      getNonExpandingVarNames(test)?.includes(key)
     ) {
       return false;
     }

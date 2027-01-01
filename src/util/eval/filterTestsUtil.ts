@@ -12,6 +12,7 @@ import {
 } from '../../util/comparison';
 import { configuredVariableChoices, pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
+import { mergeVariableOrigins } from '../variableOrigins';
 
 import type { EvaluateResult, TestCase, TestSuite, Vars } from '../../types/index';
 
@@ -86,6 +87,11 @@ function matchConfiguredSource(
       options: choices.length ? { ...test.options, disableVarExpansion: true } : test.options,
     };
     if (resultIsForTestCase({ ...result, vars: saved }, mergeDefaultVars(row, defaults))) {
+      // Selected defaults become explicit overrides in the replay row. Use the
+      // original layers to retain the literal flag on an imported choice.
+      if (defaults && choices.length) {
+        mergeVariableOrigins(row, defaults, test);
+      }
       matches.push(row);
     }
   }
