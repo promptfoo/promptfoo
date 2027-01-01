@@ -1337,7 +1337,9 @@ it.each(['gpt-4o-mini', 'o3'])(
     const spans = installTracerSpy();
     reply({ ...answer(), id: 'response-1', model: 'served-model' });
     const config = {
-      ...(model === 'o3' ? { temperature: 0.1 } : { passthrough: { model: 'gpt-4o' } }),
+      ...(model === 'o3'
+        ? { apiBaseUrl: proxy, temperature: 0.1 }
+        : { passthrough: { model: 'gpt-4o' } }),
       presence_penalty: 0,
       frequency_penalty: 0.3,
     };
