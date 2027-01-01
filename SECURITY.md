@@ -168,10 +168,7 @@ Consider [CVSS v4.0](https://www.first.org/cvss/v4.0/specification-document), Pr
 
 ## Embargo and Non-Disclosure
 
-We ask reporters to keep vulnerability details confidential until:
-
-- A fix or mitigation is available, or
-- We agree on a disclosure date
+Please keep vulnerability details confidential under our [coordinated disclosure terms](https://www.promptfoo.dev/responsible-disclosure-policy/#coordinated-disclosure).
 
 See also [OpenAI's Coordinated Vulnerability Disclosure Policy](https://openai.com/policies/coordinated-vulnerability-disclosure-policy/).
 

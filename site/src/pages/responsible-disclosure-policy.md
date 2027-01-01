@@ -63,29 +63,21 @@ To speed triage, also include:
 
 ## Responsible Disclosure Guidelines
 
-When researching or disclosing vulnerabilities:
-
-- Do not exploit beyond minimal testing needed to demonstrate the issue
-- Do not disclose publicly or to third parties before resolution
-- Allow reasonable time for investigation and remediation
+Limit testing to what you need to demonstrate the issue. Allow reasonable time for investigation and remediation, and follow the [coordinated disclosure terms](#coordinated-disclosure) before sharing details.
 
 ## Coordinated Disclosure
 
-We ask that you keep details private until:
-
-- A fix is released, or
-- We agree on a disclosure date
+Please keep vulnerability details private until a fix is released or we agree on a disclosure date.
 
 See also [OpenAI's Coordinated Vulnerability Disclosure Policy](https://openai.com/policies/coordinated-vulnerability-disclosure-policy/).
 
 ## Safe Harbor
 
-If you act in good faith and follow this policy, we will not pursue legal action against you for security research that:
+If you act in good faith and follow this policy, we will not pursue legal action against you for security research that meets all of these conditions.
 
-- Avoids privacy violations and data destruction
-- Avoids service disruption
-- Is limited to what is necessary to demonstrate the vulnerability
-- Does not involve accessing data that is not your own
+- Test only Promptfoo-owned assets or systems and accounts you own or are explicitly authorized to test. Exclude third-party services, infrastructure and other users' accounts.
+- Limit testing to what you need to demonstrate the vulnerability.
+- Access only your own data. Avoid privacy violations, data destruction and service disruption.
 
 ## Out-of-Scope
 
