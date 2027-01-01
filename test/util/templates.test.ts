@@ -8,6 +8,7 @@ import {
   extractVariablesFromTemplates,
   getNunjucksEngine,
   isTemplateGlobalVariable,
+  isTemplateRendererGlobalVariable,
   templateReferencesVariable,
 } from '../../src/util/templates';
 
@@ -258,6 +259,22 @@ it('extracts from deeply nested filter chains without overflowing the stack', ()
   });
 });
 
+it('walks deep generic expression chains without overflowing the stack', () => {
+  const template = `{{ missing${'+1'.repeat(8000)} }}`;
+
+  expect(extractVariablesFromTemplate(template)).toEqual(['missing']);
+  expect(analyzeTemplateReference(template, 'missing')).toEqual({
+    referenced: true,
+    parsed: true,
+  });
+});
+
+it('collects unresolved references after many local set bindings', () => {
+  const bindings = Array.from({ length: 6000 }, (_, index) => `{% set x${index} = 1 %}`).join('');
+
+  expect(extractVariablesFromTemplate(`${bindings}{{ missing }}`)).toEqual(['missing']);
+});
+
 it('collects filter arguments without treating template globals as prompt inputs', () => {
   const template = '{{ prompt | default(env.DEFAULT_QUERY) }}';
 
@@ -267,6 +284,12 @@ it('collects filter arguments without treating template globals as prompt inputs
   expect(isTemplateGlobalVariable('range')).toBe(true);
   expect(isTemplateGlobalVariable('cycler')).toBe(true);
   expect(isTemplateGlobalVariable('joiner')).toBe(true);
+  expect(isTemplateRendererGlobalVariable('env.DEFAULT_QUERY')).toBe(true);
+  expect(isTemplateRendererGlobalVariable('range')).toBe(true);
+  expect(isTemplateRendererGlobalVariable('cycler')).toBe(true);
+  expect(isTemplateRendererGlobalVariable('joiner')).toBe(true);
+  expect(isTemplateRendererGlobalVariable('_conversation')).toBe(false);
+  expect(isTemplateRendererGlobalVariable('dict')).toBe(false);
   expect(isTemplateGlobalVariable('dict')).toBe(false);
   expect(isTemplateGlobalVariable('namespace')).toBe(false);
   expect(isTemplateGlobalVariable('lipsum')).toBe(false);

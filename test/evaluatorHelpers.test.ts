@@ -136,6 +136,12 @@ describe('rendering', () => {
     expect(await render('Result: {{ output }}', vars)).toBe('Result: 0,1,2');
   });
 
+  it('keeps an undefined conversation placeholder literal when pre-rendering', async () => {
+    expect(await render('Result: {{ output }}', { output: '{{ _conversation }}' })).toBe(
+      'Result: {{ _conversation }}',
+    );
+  });
+
   it('sends literal Nunjucks to the target when the suite disables templating', async () => {
     const target = createMockProvider();
     await evaluateSuite({

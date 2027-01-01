@@ -32,7 +32,7 @@ import { loadOptionalPackage } from './util/optionalPackage';
 import {
   extractVariablesFromTemplate,
   getNunjucksEngine,
-  isTemplateGlobalVariable,
+  isTemplateRendererGlobalVariable,
 } from './util/templates';
 import { transform } from './util/transform';
 import { loadYaml } from './util/yamlLoad';
@@ -115,7 +115,7 @@ function referencesUndefinedVariables(template: string, vars: Record<string, Var
     const rootVariableName = /^([A-Za-z_]\w*)/.exec(variableName)?.[1];
     return Boolean(
       rootVariableName &&
-        !isTemplateGlobalVariable(rootVariableName) &&
+        !isTemplateRendererGlobalVariable(rootVariableName) &&
         vars[rootVariableName] === undefined,
     );
   });

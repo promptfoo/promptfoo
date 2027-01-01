@@ -26,6 +26,11 @@ type NunjucksParentContext = {
 
 type ParseResult = { ok: true; ast: NunjucksAstNode } | { ok: false };
 
+type AstTraversalTask = {
+  node: NunjucksAstNode;
+  parent?: NunjucksParentContext;
+};
+
 function isNunjucksAstNode(value: unknown): value is NunjucksAstNode {
   return Boolean(
     value &&
@@ -119,6 +124,37 @@ function addLoopBindingNames(scope: ReadonlySet<string>, node: unknown): Set<str
   return addNamesToScope(addBindingNames(scope, node), ['loop']);
 }
 
+function addBindingNamesInPlace(scope: Set<string>, node: unknown): void {
+  for (const name of collectBindingNames(node)) {
+    scope.add(name);
+  }
+}
+
+function addNamesInPlace(scope: Set<string>, names: readonly string[]): void {
+  for (const name of names) {
+    scope.add(name);
+  }
+}
+
+function pushAstFieldTasks(stack: AstTraversalTask[], node: NunjucksAstNode): void {
+  const fields = node.fields ?? [];
+  for (let fieldIndex = fields.length - 1; fieldIndex >= 0; fieldIndex--) {
+    const field = fields[fieldIndex];
+    const parent = { field, node };
+    const value = node[field];
+    if (Array.isArray(value)) {
+      for (let childIndex = value.length - 1; childIndex >= 0; childIndex--) {
+        const child = value[childIndex];
+        if (isNunjucksAstNode(child)) {
+          stack.push({ node: child, parent });
+        }
+      }
+    } else if (isNunjucksAstNode(value)) {
+      stack.push({ node: value, parent });
+    }
+  }
+}
+
 function collectFromImportBindingNames(namesNode: unknown): string[] {
   if (!isNunjucksAstNode(namesNode) || !Array.isArray(namesNode.children)) {
     return [];
@@ -148,7 +184,7 @@ function astNodeListReferencesVariable(
   parent: NunjucksParentContext,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
-  let scope = new Set(boundSymbols);
+  const scope = new Set(boundSymbols);
   for (const item of nodes) {
     if (!isNunjucksAstNode(item)) {
       continue;
@@ -157,13 +193,13 @@ function astNodeListReferencesVariable(
       return true;
     }
     if (item.typename === 'Set') {
-      scope = addBindingNames(scope, item.targets);
+      addBindingNamesInPlace(scope, item.targets);
     } else if (item.typename === 'Macro') {
-      scope = addBindingNames(scope, item.name);
+      addBindingNamesInPlace(scope, item.name);
     } else if (item.typename === 'Import') {
-      scope = addBindingNames(scope, item.target);
+      addBindingNamesInPlace(scope, item.target);
     } else if (item.typename === 'FromImport') {
-      scope = addNamesToScope(scope, collectFromImportBindingNames(item.names));
+      addNamesInPlace(scope, collectFromImportBindingNames(item.names));
     }
   }
   return false;
@@ -362,14 +398,52 @@ function callerNodeReferencesVariable(
   return astChildReferencesVariable(node, 'body', variableName, callerScope);
 }
 
+function isAstReferenceSpecializedNode(node: NunjucksAstNode): boolean {
+  return (
+    node.typename === 'Root' ||
+    node.typename === 'NodeList' ||
+    isForLikeNode(node) ||
+    node.typename === 'Macro' ||
+    node.typename === 'Is' ||
+    node.typename === 'Set' ||
+    node.typename === 'FromImport' ||
+    node.typename === 'Block' ||
+    node.typename === 'Caller' ||
+    node.typename === 'Filter'
+  );
+}
+
 function astFieldsReferenceVariable(
   node: NunjucksAstNode,
   variableName: string,
   boundSymbols: ReadonlySet<string>,
 ): boolean {
-  return (node.fields ?? []).some((field) =>
-    astChildReferencesVariable(node, field, variableName, boundSymbols),
-  );
+  const stack: AstTraversalTask[] = [];
+  pushAstFieldTasks(stack, node);
+  while (stack.length > 0) {
+    const { node: current, parent } = stack.pop()!;
+    if (current.typename === 'Literal' || current.typename === 'TemplateData') {
+      continue;
+    }
+    if (current.typename === 'Symbol') {
+      if (
+        current.value === variableName &&
+        !boundSymbols.has(variableName) &&
+        !isNonReferenceSymbol(parent)
+      ) {
+        return true;
+      }
+      continue;
+    }
+    if (isAstReferenceSpecializedNode(current)) {
+      if (astReferencesVariable(current, variableName, parent, boundSymbols)) {
+        return true;
+      }
+      continue;
+    }
+    pushAstFieldTasks(stack, current);
+  }
+  return false;
 }
 
 function astFilterReferencesVariable(
@@ -625,20 +699,20 @@ function collectAstNodeListVariables(
     return;
   }
 
-  let scope = new Set(boundSymbols);
+  const scope = new Set(boundSymbols);
   for (const child of node.children) {
     collectAstTemplateVariables(child, scope, variables, { field: 'children', node });
     if (!isNunjucksAstNode(child)) {
       continue;
     }
     if (child.typename === 'Set') {
-      scope = addBindingNames(scope, child.targets);
+      addBindingNamesInPlace(scope, child.targets);
     } else if (child.typename === 'Macro') {
-      scope = addBindingNames(scope, child.name);
+      addBindingNamesInPlace(scope, child.name);
     } else if (child.typename === 'Import') {
-      scope = addBindingNames(scope, child.target);
+      addBindingNamesInPlace(scope, child.target);
     } else if (child.typename === 'FromImport') {
-      scope = addNamesToScope(scope, collectFromImportBindingNames(child.names));
+      addNamesInPlace(scope, collectFromImportBindingNames(child.names));
     }
   }
 }
@@ -783,6 +857,53 @@ function collectAstScopedBodyVariables(
   collectAstTemplateVariables(node.body, scope, variables, { field: 'body', node });
 }
 
+function isAstCollectionSpecializedNode(node: NunjucksAstNode): boolean {
+  return (
+    node.typename === 'Root' ||
+    node.typename === 'NodeList' ||
+    node.typename === 'LookupVal' ||
+    node.typename === 'Filter' ||
+    node.typename === 'Is' ||
+    isForLikeNode(node) ||
+    node.typename === 'Set' ||
+    node.typename === 'Macro' ||
+    node.typename === 'Caller' ||
+    node.typename === 'Block' ||
+    node.typename === 'Import' ||
+    node.typename === 'FromImport'
+  );
+}
+
+function collectAstGenericVariables(
+  node: NunjucksAstNode,
+  boundSymbols: ReadonlySet<string>,
+  variables: Set<string>,
+): void {
+  const stack: AstTraversalTask[] = [];
+  pushAstFieldTasks(stack, node);
+  while (stack.length > 0) {
+    const { node: current, parent } = stack.pop()!;
+    if (current.typename === 'Literal' || current.typename === 'TemplateData') {
+      continue;
+    }
+    if (current.typename === 'Symbol') {
+      if (
+        typeof current.value === 'string' &&
+        !boundSymbols.has(current.value) &&
+        !isNonReferenceSymbol(parent)
+      ) {
+        variables.add(current.value);
+      }
+      continue;
+    }
+    if (isAstCollectionSpecializedNode(current)) {
+      collectAstTemplateVariables(current, boundSymbols, variables, parent);
+      continue;
+    }
+    pushAstFieldTasks(stack, current);
+  }
+}
+
 function collectAstTemplateVariables(
   node: unknown,
   boundSymbols: ReadonlySet<string>,
@@ -856,9 +977,7 @@ function collectAstTemplateVariables(
     return;
   }
 
-  for (const field of node.fields ?? []) {
-    collectAstTemplateVariables(node[field], boundSymbols, variables, { field, node });
-  }
+  collectAstGenericVariables(node, boundSymbols, variables);
 }
 
 function extractVariablesFromTemplateWithRegex(template: string): string[] {
@@ -922,14 +1041,24 @@ export function extractVariablesFromTemplates(templates: string[]): string[] {
 }
 
 const TEMPLATE_GLOBAL_ROOTS = new Set(['env', '_conversation', 'range', 'cycler', 'joiner']);
+const TEMPLATE_RENDERER_GLOBAL_ROOTS = new Set(['env', 'range', 'cycler', 'joiner']);
 
 /**
  * Check whether a template variable name is rooted at a rendering global
- * rather than a user-supplied prompt variable.
+ * or promptfoo runtime variable rather than a user-supplied prompt variable.
  */
 export function isTemplateGlobalVariable(variableName: string): boolean {
   const root = /^[\p{ID_Start}_][\p{ID_Continue}]*/u.exec(variableName)?.[0];
   return root !== undefined && TEMPLATE_GLOBAL_ROOTS.has(root);
+}
+
+/**
+ * Check whether a template variable name is rooted at a global that the
+ * renderer always provides, so it is safe to evaluate during pre-rendering.
+ */
+export function isTemplateRendererGlobalVariable(variableName: string): boolean {
+  const root = /^[\p{ID_Start}_][\p{ID_Continue}]*/u.exec(variableName)?.[0];
+  return root !== undefined && TEMPLATE_RENDERER_GLOBAL_ROOTS.has(root);
 }
 
 /**
