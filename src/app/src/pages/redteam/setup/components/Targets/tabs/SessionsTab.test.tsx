@@ -1,4 +1,4 @@
-import { getCallApiMock, mockCallApiRoutes, resetCallApiMock } from '@app/tests/apiMocks';
+import { deferred, getCallApiMock, mockCallApiRoutes, resetCallApiMock } from '@app/tests/apiMocks';
 import { screen, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { renderTarget, savedConfig } from '../testutils';
@@ -158,10 +158,7 @@ it('tests a URL from the provider ID with the selected main variable', async () 
 });
 
 it('expands a parser failure, blocks another request while retrying and collapses the successful conversation', async () => {
-  let resolve!: (response: unknown) => void;
-  const promise = new Promise<unknown>((done) => {
-    resolve = done;
-  });
+  const { promise, resolve } = deferred<unknown>();
   mockCallApiRoutes([
     {
       ...route,
