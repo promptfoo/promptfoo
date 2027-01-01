@@ -203,6 +203,8 @@ function applyGradingResult(row: EvaluateResult, checkResult: GradingResult, inc
       ...checkResult,
       pass: false,
       score: 0,
+      namedScores: {},
+      namedScoreWeights: {},
       reason: incomplete,
       metadata: { ...checkResult.metadata, graderError: true },
     };
