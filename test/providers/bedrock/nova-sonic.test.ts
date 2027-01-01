@@ -8,6 +8,7 @@ import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
 import { fromSSO } from '@aws-sdk/credential-provider-sso';
 import { NodeHttp2Handler } from '@smithy/node-http-handler';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import logger from '../../../src/logger';
 import { NovaSonicProvider } from '../../../src/providers/bedrock/nova-sonic';
 import { mockProcessEnv } from '../../util/utils';
 
@@ -27,6 +28,13 @@ const pcm = {
   sampleSizeBits: 16,
   channelCount: 1,
 } as const;
+
+it('warns about the retired Sonic ID without changing the requested model', () => {
+  const warn = vi.spyOn(logger, 'warn');
+  expect(new NovaSonicProvider(sonic).modelName).toBe(sonic);
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('bedrock:amazon.nova-2-5-sonic'));
+  warn.mockRestore();
+});
 
 const marshaller = new BedrockRuntimeClient({}).config.eventStreamMarshaller;
 const connect = http2.connect;
@@ -225,7 +233,7 @@ it.each([sonic2, sonic25])(
       },
     });
     const { headers, maxConcurrentStreams } = await stream(provider);
-    expect(maxConcurrentStreams).toBe(20);
+    expect(maxConcurrentStreams).toBe(1);
     expect(headers[':path']).toBe(
       '/model/' + encodeURIComponent(model) + '/invoke-with-bidirectional-stream',
     );
@@ -703,6 +711,7 @@ it('keeps cumulative usage isolated between concurrent calls and preserves repor
   });
   const provider = new NovaSonicProvider();
   const results = await Promise.all([provider.callApi('AA=='), provider.callApi('AQ==')]);
+  expect(sessions.size).toBe(2);
   expect(results).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ output: 'Billed\n', tokenUsage: billed }),
