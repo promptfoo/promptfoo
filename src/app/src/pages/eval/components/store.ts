@@ -646,6 +646,8 @@ export const useTableStore = create<TableState>()(
         activeEvalQuery: query,
         isFetching: skipLoadingState ? get().isFetching : true,
         shouldHighlightSearchText: false,
+        // Clear stale filtered metrics to prevent auto-hide from using outdated data
+        filteredMetrics: null,
         // Clear previous metadata keys to prevent memory accumulation
         metadataKeys: [],
         metadataKeysLoading: false,
