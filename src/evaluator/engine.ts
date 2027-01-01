@@ -1267,14 +1267,17 @@ function selectGeneratedChoices(testCase: AtomicTestCase, vars: Vars, selections
   const literal = literalKeys(testCase);
   const loaded = loadedKeys(testCase);
   for (const [name, value] of Object.entries(vars)) {
-    if (Object.hasOwn(testCase.vars ?? {}, name)) {
+    const configured = Object.hasOwn(testCase.vars ?? {}, name);
+    if (configured && isDeepStrictEqual(testCase.vars?.[name], value)) {
       continue;
     }
     const choices = expandVariables({ [name]: value }, literal, loaded);
     if (choices.length === 1 && choices[0].vars[name] === value) {
       continue;
     }
-    const selected = choices.find((row) => isDeepStrictEqual(row.vars[name], selections[name]));
+    // An overwritten field already matched the saved row during filtering.
+    const expected = configured ? testCase.vars?.[name] : selections[name];
+    const selected = choices.find((row) => isDeepStrictEqual(row.vars[name], expected));
     invariant(
       selected,
       'The saved transform choice no longer matches the configured alternatives.',

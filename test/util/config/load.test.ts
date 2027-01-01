@@ -1198,6 +1198,7 @@ it('matches a saved scenario choice against its own config and the authored list
     ...basic,
     prompts: ['{{document}} {{greeting}}'],
     scenarios: [
+      { config: [], tests: [{ vars: { greeting: 'unused' } }] },
       {
         config: [{ vars: { document: first } }, { vars: { document: second } }],
         tests: [{ vars: 'vars.yaml' }],

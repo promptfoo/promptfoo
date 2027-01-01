@@ -1181,7 +1181,7 @@ async function resolveLoadedConfig(
     // selection belongs to that entry. Load shared test sources only once.
     if (cmdObj.filterFailing) {
       parsedScenarios = parsedScenarios.flatMap((scenario) =>
-        typeof scenario === 'object' && scenario.config?.length > 1
+        typeof scenario === 'object' && Array.isArray(scenario.config)
           ? scenario.config.map((data) => ({ ...scenario, config: [data] }))
           : [scenario],
       );

@@ -204,6 +204,29 @@ it.each([false, true])(
   },
 );
 
+it('selects the matching alternative when a transform replaces a configured scalar', async () => {
+  const options = {
+    transformVars: '({suffix: Array.isArray(vars.input) ? ["x", "y"] : vars.suffix})',
+  };
+  const vars = { input: 'a', suffix: 'x' };
+  const failing = path.join(dir, 'overwritten.json');
+  writeFileSync(
+    failing,
+    JSON.stringify({
+      results: { version: 2, results: [{ success: false, vars, testCase: { vars, options } }] },
+    }),
+  );
+  const suite = {
+    providers: [echo],
+    prompts: [toPrompt('{{input}}|{{suffix}}')],
+    tests: [{ vars: { input: ['a', 'b'], suffix: 'x' }, options }],
+  };
+  const tests = await filterTests(suite, { failing });
+  const record = await evaluateSuite({ ...suite, tests });
+  const { results } = await record.toEvaluateSummary();
+  expect(results.map((row) => row.response?.output)).toEqual(['a|x']);
+});
+
 it('keeps nested conversation values opaque when transformed to paths', async () => {
   const record = await evaluateSuite({
     providers: [echo],
