@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 
 import { createCache } from 'cache-manager';
+import { flushPendingScriptProviderCacheWrites } from './cache/scriptWrites';
 import { createDiskCache } from './cache/storage';
 import { getEnvBool, getEnvInt, getEnvString } from './envars';
 import logger from './logger';
@@ -136,6 +137,7 @@ function getCacheInstance() {
       });
     const clear = cacheInstance.clear.bind(cacheInstance);
     cacheInstance.clear = async () => {
+      await flushPendingScriptProviderCacheWrites();
       const result = await clear();
       cacheClearGeneration += 1;
       return result;
@@ -219,6 +221,7 @@ function getUnscopedCacheKey(cacheKey: string, namespace: string) {
 }
 
 async function clearNamespacedCache(cache: Cache, namespace: string) {
+  await flushPendingScriptProviderCacheWrites();
   const namespacePrefix = `${namespace}:`;
 
   for (const store of cache.stores) {

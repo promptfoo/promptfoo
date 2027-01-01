@@ -1,7 +1,11 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { getCache } from '../../src/cache';
 import logger from '../../src/logger';
 import { ProviderRegistry } from '../../src/providers/providerRegistry';
-import { publishScriptProviderCacheWrite } from '../../src/providers/scriptResult';
+import {
+  publishScriptProviderCacheWrite,
+  readScriptProviderCache,
+} from '../../src/providers/scriptResult';
 import { createDeferred } from '../util/utils';
 
 it.each(['resolved', 'rejected'])(
@@ -80,4 +84,32 @@ it('waits for pending script-provider cache writes from another module copy at s
     await shutdown;
   }
   expect(settled).toBe(true);
+});
+
+it('publishes a later script result after an active file snapshot and reuses it', async () => {
+  const cache = getCache();
+  const saving = createDeferred<void>();
+  const started = createDeferred<void>();
+  const set = vi.spyOn(cache, 'set').mockImplementationOnce(async (_key, value) => {
+    started.resolve();
+    await saving.promise;
+    return value;
+  });
+  try {
+    publishScriptProviderCacheWrite(cache, 'first', 'one', 'RubyProvider');
+    await started.promise;
+    publishScriptProviderCacheWrite(cache, 'next', 'two', 'PythonProvider');
+    await expect(readScriptProviderCache(cache, 'next')).resolves.toBe('two');
+    const clear = cache.clear();
+    const shutdown = new ProviderRegistry(false).shutdownForProcess();
+    await expect(readScriptProviderCache(cache, 'unrelated')).resolves.toBeUndefined();
+    expect(set).toHaveBeenCalledOnce();
+    saving.resolve();
+    await Promise.all([shutdown, clear]);
+    expect(set).toHaveBeenCalledTimes(2);
+    await expect(cache.get('next')).resolves.toBeUndefined();
+  } finally {
+    saving.resolve();
+    set.mockRestore();
+  }
 });

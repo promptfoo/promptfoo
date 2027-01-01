@@ -93,7 +93,7 @@ export class ScriptCompletionProvider implements ApiProvider {
       );
     }
 
-    return new Promise<ProviderResponse>((resolve, reject) => {
+    const result = await new Promise<ProviderResponse>((resolve, reject) => {
       const command = scriptParts.shift();
       invariant(command, 'No command found in script path');
       const scriptArgs = scriptParts.concat([
@@ -106,7 +106,7 @@ export class ScriptCompletionProvider implements ApiProvider {
         env: getProcessEnv(),
       };
 
-      const child = execFile(command, scriptArgs, options, async (error, stdout, stderr) => {
+      const child = execFile(command, scriptArgs, options, (error, stdout, stderr) => {
         if (error) {
           logger.debug(`Error running script ${this.scriptPath}: ${error.message}`);
           reject(error);
@@ -122,23 +122,17 @@ export class ScriptCompletionProvider implements ApiProvider {
           }
         }
         logger.debug(`Output from script ${this.scriptPath}: ${standardOutput}`);
-        const result = { output: standardOutput };
-        try {
-          if (cacheKey !== undefined && isCacheEnabled()) {
-            const cache = await getCache();
-            await cache.set(cacheKey, JSON.stringify(result));
-          }
-          resolve(result);
-        } catch (err) {
-          // Async execFile callbacks do not reject the outer Promise on their own;
-          // forward cache write failures so callApi observes them (#11198).
-          reject(err);
-        }
+        resolve({ output: standardOutput });
       });
       // Close stdin immediately so child processes that read stdin don't hang.
       // execFile pipes stdin by default but never writes to it, causing tools
       // like opencode to block forever waiting for input.
       child.stdin?.end();
     });
+    if (cacheKey !== undefined && isCacheEnabled()) {
+      const cache = await getCache();
+      await cache.set(cacheKey, JSON.stringify(result));
+    }
+    return result;
   }
 }
