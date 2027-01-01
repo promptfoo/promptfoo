@@ -142,22 +142,7 @@ export class ModelsLabImageProvider implements ApiProvider {
         prompt: ellipsize(prompt, 50),
       });
 
-      const response = await fetchWithCache(
-        `${MODELSLAB_BASE_URL}/images/text2img`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(requestBody),
-          signal,
-        },
-        getRequestTimeoutMs(),
-        'json',
-        true,
-      );
-
-      signal?.throwIfAborted();
-      let data = response.data as ModelsLabResponse;
-      let cached = response.cached;
+      let { data, cached } = await this.post('text2img', requestBody, signal);
 
       if (data.status === 'processing') {
         const requestId = data.request_id ?? String(data.id);
@@ -180,9 +165,9 @@ export class ModelsLabImageProvider implements ApiProvider {
         if (!data.output || data.output.length === 0) {
           return { error: 'ModelsLab returned no image URLs' };
         }
-        const imageUrl = data.output[0];
+        signal?.throwIfAborted();
         const { url: resolvedUrl, blobRef } = await this.maybeDownloadToBlob(
-          imageUrl,
+          data.output[0],
           context,
           signal,
         );
@@ -205,12 +190,28 @@ export class ModelsLabImageProvider implements ApiProvider {
     }
   }
 
+  private async post(path: string, body: Record<string, unknown>, signal?: AbortSignal) {
+    const response = await fetchWithCache<ModelsLabResponse>(
+      `${MODELSLAB_BASE_URL}/images/${path}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal,
+      },
+      getRequestTimeoutMs(),
+      'json',
+      true,
+    );
+    signal?.throwIfAborted();
+    return response;
+  }
+
   private async maybeDownloadToBlob(
     imageUrl: string,
     context?: CallApiContextParams,
     signal?: AbortSignal,
   ): Promise<{ url: string; blobRef?: BlobRef }> {
-    signal?.throwIfAborted();
     if (!isBlobStorageEnabled()) {
       return { url: imageUrl };
     }
@@ -251,27 +252,11 @@ export class ModelsLabImageProvider implements ApiProvider {
     requestId: string,
     signal?: AbortSignal,
   ): Promise<ModelsLabSuccessResponse | ModelsLabErrorResponse> {
-    const fetchUrl = `${MODELSLAB_BASE_URL}/images/fetch/${requestId}`;
-
     for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
       await sleepWithAbort(POLL_INTERVAL_MS, signal);
 
       try {
-        const pollResponse = await fetchWithCache(
-          fetchUrl,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ key: this.apiKey }),
-            signal,
-          },
-          getRequestTimeoutMs(),
-          'json',
-          true,
-        );
-
-        signal?.throwIfAborted();
-        const data = pollResponse.data as ModelsLabResponse;
+        const { data } = await this.post(`fetch/${requestId}`, { key: this.apiKey }, signal);
 
         logger.debug('[ModelsLab] Poll attempt', {
           attempt: attempt + 1,
