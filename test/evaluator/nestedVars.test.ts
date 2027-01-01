@@ -47,6 +47,47 @@ it('distinguishes authored nested files and remote data with the same path', asy
   }
 });
 
+it('keeps nested file data literal through prompt functions and strategy renders', async () => {
+  const file = path.join(dir, 'prompt-data.txt');
+  const text = '{{name}} {% if true %}tag{% endif %}';
+  writeFileSync(file, text);
+  const test = { vars: { name: 'Ada', doc: { text: 'file://' + file } } };
+  const copy: PromptFunction = async ({ vars }) => vars.doc.text;
+  const prompt = { ...toPrompt('source'), function: copy };
+  const [result] = await runEval({
+    ...options,
+    prompt,
+    test,
+    provider: {
+      ...echo,
+      callApi: async (output, ctx) => ({
+        output: [output, await renderPrompt(prompt, JSON.parse(JSON.stringify(ctx?.vars)))],
+      }),
+    },
+  });
+  expect(result.response?.output).toEqual([text, text]);
+  const [fixed] = await runEval({
+    ...options,
+    prompt: { ...toPrompt('fixed'), function: async () => 'Hello {{name}}' },
+    test,
+  });
+  expect(fixed.response?.output).toBe('Hello Ada');
+});
+
+it('rejects a tool source returned from a nested file by a prompt function', async () => {
+  const file = path.join(dir, 'prompt-tools.txt');
+  writeFileSync(file, input);
+  const [result] = await runEval({
+    ...options,
+    prompt: {
+      ...toPrompt('source'),
+      function: async ({ vars }) => ({ prompt: 'ok', config: { tools: vars.doc.text } }),
+    },
+    test: { vars: { doc: { text: 'file://' + file } } },
+  });
+  expect(result.error).toContain('Move dynamic prompt config to static config');
+});
+
 it('preserves Buffer values and isolates JavaScript beforeEach mutations', async () => {
   const hook = path.join(dir, 'buffer.cjs');
   writeFileSync(

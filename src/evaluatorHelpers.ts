@@ -283,6 +283,7 @@ const rowSources = new AsyncLocalStorage<{
   protectedKeys: Set<string>;
   inputKeys: Set<string>;
   datasetColumns?: Set<string>;
+  hasNestedFileData: boolean;
 }>();
 
 export function withVariableSources<T>(test: Row, registers: EvalRegisters = {}, run: () => T): T {
@@ -302,6 +303,7 @@ export function withVariableSources<T>(test: Row, registers: EvalRegisters = {},
   return rowSources.run(
     {
       allowed,
+      hasNestedFileData: false,
       datasetColumns: test.metadata?.__promptfoo?.remote
         ? new Set(
             Object.keys(test.vars ?? {}).filter(
@@ -691,12 +693,18 @@ export async function renderPrompt(
 
   // Resolve structured input before running variable scripts. Never re-enter the
   // root through a cycle: it also holds conversation history and registers.
+  const provenance = row ?? { hasNestedFileData: false };
   if (options?.nestedFileVarNames) {
     const cache = fileReferenceCache(vars);
+    const loadNestedFile = (filePath: string) => {
+      // Strategies can copy loaded text under a different key on later renders.
+      provenance.hasNestedFileData = true;
+      return loadTextFile(filePath);
+    };
     for (const name of options.nestedFileVarNames) {
       const value = vars[name];
       if (value && typeof value === 'object' && !skipRenderVars.includes(name)) {
-        vars[name] = (await resolveNestedFiles(value, cache, loadTextFile)) as VarValue;
+        vars[name] = (await resolveNestedFiles(value, cache, loadNestedFile)) as VarValue;
       }
     }
   }
@@ -880,7 +888,7 @@ export async function renderPrompt(
         if (result.config) {
           if (
             (options?.literalFunctionResult && Object.keys(result.config).length) ||
-            (rowSources.getStore()?.protectedKeys.size &&
+            ((row?.protectedKeys.size || (readVars && provenance.hasNestedFileData)) &&
               !sources(result.config, false).next().done)
           ) {
             throw new Error(
@@ -901,7 +909,7 @@ export async function renderPrompt(
     }
     // The function had access to the raw payload. Rendering its output again could execute
     // attacker-supplied Nunjucks tags, even inside an otherwise valid JSON prompt.
-    if (options?.literalFunctionResult) {
+    if (options?.literalFunctionResult || (readVars && provenance.hasNestedFileData)) {
       return basePrompt;
     }
   }
