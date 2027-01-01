@@ -1,5 +1,6 @@
 import { ToastProvider } from '@app/contexts/ToastContext';
 import useApiConfig from '@app/stores/apiConfig';
+import { deferred } from '@app/tests/apiMocks';
 import { renderWithProviders } from '@app/utils/testutils';
 import { act, cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -388,3 +389,145 @@ it.each([
     expect(url()).toBe('/eval/first' + expected);
   },
 );
+
+it.each(['before', 'after'])('recovers from a request that fails %s navigation', async (order) => {
+  const pending = deferred<Response>();
+  table.mockReturnValueOnce(pending.promise);
+  const fail = () => act(async () => pending.resolve(Response.json({}, { status: 404 })));
+  await visit();
+  if (order === 'before') {
+    await fail();
+    expect(screen.getByText('404 Eval not found')).toBeVisible();
+  }
+  await go('/eval/next');
+  if (order === 'after') {
+    await fail();
+  }
+  expectResults('next');
+});
+
+it('ignores hosted recents arriving after navigation to a pinned eval', async () => {
+  const constants = await import('@app/constants');
+  const local = vi.spyOn(constants, 'IS_RUNNING_LOCALLY', 'get').mockReturnValue(false);
+  const pending = deferred<Response>();
+  const fetch = vi.mocked(globalThis.fetch);
+  const original = fetch.getMockImplementation()!;
+  fetch.mockImplementation((input, options) =>
+    String(input).endsWith('/results')
+      ? pending.promise.then((r) => r.clone())
+      : original(input, options),
+  );
+  try {
+    await visit('/eval');
+    await go('/eval/next');
+    await act(async () => pending.resolve(Response.json({ data: [{ evalId: 'first' }] })));
+    expectResults('next');
+  } finally {
+    local.mockRestore();
+  }
+});
+
+it('hides the last table while recovering from a missing evaluation', async () => {
+  await visit();
+  expectResults('first');
+  table.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  await go('/eval/missing');
+  expect(screen.getByText('404 Eval not found')).toBeVisible();
+
+  const finish = deferTable();
+  await go('/eval/next');
+  expect(screen.getByText('Waiting for eval data')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Eval actions' })).not.toBeInTheDocument();
+  await act(async () => finish('Results for next'));
+  expectResults('next');
+});
+
+it('ignores a failed deletion lookup after navigating to another evaluation', async () => {
+  await visit();
+  const pending = deferred<Response>();
+  vi.mocked(globalThis.fetch).mockReturnValueOnce(pending.promise);
+  let deletion!: Promise<void>;
+  await act(async () => {
+    deletion = update({ deletedEvalIds: ['first'] });
+  });
+  await go('/eval/next');
+  await act(async () => {
+    pending.reject(new Error('offline'));
+    await deletion;
+  });
+  expect(url()).toBe('/eval/next');
+  expectResults('next');
+});
+
+it.each(['/eval/pinned', '/eval?mode=failures'])(
+  'loads the latest evaluation if %s interrupts socket initialization',
+  async (destination) => {
+    await visit('/eval');
+    const pending = deferred<Response>();
+    vi.mocked(globalThis.fetch).mockReturnValueOnce(pending.promise);
+    let initialization!: Promise<void>;
+    await act(async () => {
+      initialization = socket.handlers.get('init')!({ evalId: 'first' });
+    });
+    recents = ['latest'];
+    await go(destination);
+    if (destination === '/eval/pinned') {
+      await go('/eval');
+    }
+    await act(async () => {
+      pending.resolve(Response.json({ data: [{ evalId: 'first' }] }));
+      await initialization;
+    });
+    expectResults('latest');
+    expect(io).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(['latest', 'other'])(
+  'keeps the latest result after a socket update for %s during root load',
+  async (id) => {
+    await visit();
+    const pending = deferred<Response>();
+    table.mockReturnValueOnce(pending.promise);
+    await go('/eval');
+    recents = ['latest'];
+    await send({ evalId: id });
+    await act(async () => pending.resolve(Response.json({}, { status: 404 })));
+    expectResults('latest');
+  },
+);
+
+it('recovers when the latest local table fails during initialization', async () => {
+  await visit('/eval');
+  table.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  await init();
+  expect(screen.getByText('404 Eval not found')).toBeVisible();
+  await send({ evalId: 'first' });
+  expectResults('first');
+});
+
+it('keeps the local table when changing filter mode while recents are offline', async () => {
+  await visit('/eval');
+  await init();
+  recents = null;
+  await go('/eval?mode=failures');
+  expectResults('first');
+});
+
+it('keeps a pending latest-eval update when the filter mode changes', async () => {
+  await visit('/eval');
+  await init();
+  const pending = deferred<Response>();
+  vi.mocked(globalThis.fetch).mockReturnValueOnce(pending.promise);
+  let refresh!: Promise<void>;
+  await act(async () => {
+    refresh = update({ evalId: 'latest' });
+  });
+  await go('/eval?mode=failures');
+  await act(async () => {
+    pending.resolve(Response.json({ data: [{ evalId: 'latest' }] }));
+    await refresh;
+  });
+  expectResults('latest');
+  expect(table.mock.lastCall![1].searchParams.get('filterMode')).toBe('failures');
+});
