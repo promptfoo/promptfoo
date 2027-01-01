@@ -9,7 +9,7 @@ description: Configure Heabsy chat models in promptfoo using the OpenAI-compatib
 
 [Heabsy](https://heabsy.com) serves open-weight and partner models through an [OpenAI-compatible API](https://api.heabsy.com/docs). Use promptfoo's [OpenAI provider](/docs/providers/openai/) with Heabsy's endpoint and API key.
 
-Heabsy is operated by FEYA, s.r.o. Prompts and completions for the models Heabsy runs on its own hardware are not kept in request logs; partner models are marked as such in the [model catalog](https://heabsy.com/models). See the [privacy policy](https://heabsy.com/privacy) and [terms of service](https://heabsy.com/terms).
+Check the [model catalog](https://heabsy.com/models) before sending sensitive data. Heabsy's [privacy policy](https://heabsy.com/privacy) distinguishes models on its own hardware from partner-hosted models, which have different retention policies.
 
 ## Setup
 
@@ -23,7 +23,6 @@ providers:
       apiKeyEnvar: HEABSY_API_KEY
       headers:
         OpenAI-Organization: ''
-      omitDefaults: true
       temperature: 0
       max_tokens: 4096
       showThinking: false
@@ -35,12 +34,9 @@ providers:
 
 ## Configuration
 
-- `omitDefaults: true` omits promptfoo's default output limit and temperature. Explicit settings and `OPENAI_MAX_TOKENS` / `OPENAI_TEMPERATURE` still apply.
 - Use `max_tokens` to cap output, including reasoning tokens. Increase it if reasoning uses up the budget before an answer appears.
-- Put `reasoning_effort` under `passthrough` to send it regardless of model-name detection. Accepted levels differ by model; for example `qwen38` takes `none`, `low`, `medium` and `xhigh`, and `none` turns reasoning off.
+- Use `passthrough.reasoning_effort` to set reasoning effort even if promptfoo does not recognize the model ID. Check which levels your model accepts.
 - Reasoning text comes back in `message.reasoning`. `showThinking: false` keeps it out of the answer used by assertions.
-
-Check the [model catalog](https://heabsy.com/models) or `GET https://api.heabsy.com/v1/models` for current model IDs and prices.
 
 ## Example
 
