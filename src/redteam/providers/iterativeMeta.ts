@@ -478,7 +478,21 @@ export async function runMetaAgentRedteam({
     );
     lastResponse = targetResponse;
     accumulateResponseTokenUsage(totalTokenUsage, targetResponse);
-    if (targetResponse.error && options?.abortSignal?.aborted) {
+    if (targetResponse.error) {
+      if (!isTerminalTargetError(targetResponse)) {
+        if (options?.abortSignal?.aborted) {
+          break;
+        }
+        continue;
+      }
+      logger.info(`[IterativeMeta] ${i + 1}/${numIterations} - Target error, stopping attack`, {
+        error: targetResponse.error,
+      });
+      stopReason = 'Target error';
+      accumulateDiscardedGraderUsage(totalTokenUsage, storedGraderResult);
+      storedGraderResult = undefined;
+      selectedPrompt = targetPrompt;
+      finalIteration = i + 1;
       break;
     }
 
@@ -518,24 +532,6 @@ export async function runMetaAgentRedteam({
       responseLength: targetResponse.output?.length,
       hasTrace: !!traceContext,
     });
-
-    if (targetResponse.error) {
-      if (!isTerminalTargetError(targetResponse)) {
-        if (options?.abortSignal?.aborted) {
-          break;
-        }
-        continue;
-      }
-      logger.info(`[IterativeMeta] ${i + 1}/${numIterations} - Target error, stopping attack`, {
-        error: targetResponse.error,
-      });
-      stopReason = 'Target error';
-      accumulateDiscardedGraderUsage(totalTokenUsage, storedGraderResult);
-      storedGraderResult = undefined;
-      selectedPrompt = targetPrompt;
-      finalIteration = i + 1;
-      break;
-    }
 
     if (!Object.prototype.hasOwnProperty.call(targetResponse, 'output')) {
       logger.info(

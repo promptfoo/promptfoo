@@ -712,6 +712,27 @@ it.each(['attack', 'grading'])('sends the current trace summary only to %s', asy
   expect(judge.mock.calls[1][0].rubric).not.toContain('lookup_directory');
 });
 
+it('retains a completed provider failure when the caller cancels during that turn', async () => {
+  const controller = new AbortController();
+  target.callApi
+    .mockResolvedValueOnce({ output: 'first response' })
+    .mockImplementationOnce(async () => {
+      controller.abort(new Error('caller stopped'));
+      return { error: 'target down' };
+    });
+  const result = await run(
+    { numIterations: 3 },
+    { test: gradingTest() },
+    { abortSignal: controller.signal },
+  );
+  expect(result).toMatchObject({
+    error: 'target down',
+    prompt: 'Who?',
+    metadata: { stopReason: 'Target error', finalIteration: 2 },
+  });
+  expect(result.metadata.storedGraderResult).toBeUndefined();
+});
+
 it('retains the failed request, retry input and turn receipt on a target error', async () => {
   decide.mockImplementationOnce(() => Response.json({ result: { result: 'First?' } }));
   target.callApi
