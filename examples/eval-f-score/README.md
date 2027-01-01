@@ -7,7 +7,7 @@ npx promptfoo@latest init --example eval-f-score
 cd eval-f-score
 ```
 
-This project evaluates GPT-4.1-mini's zero-shot performance on IMDB movie review sentiment analysis using promptfoo. Each model response includes:
+This project evaluates GPT-6 Luna's zero-shot performance on IMDB movie review sentiment analysis using promptfoo. Each model response includes:
 
 - Sentiment classification
 - Confidence score (1-10)

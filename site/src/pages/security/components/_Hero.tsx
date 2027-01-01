@@ -9,7 +9,12 @@ export default function Hero(): React.ReactElement {
       <div className={styles.container}>
         <h1 className={styles.heroTitle}>Secure Your LLM Applications</h1>
         <p className={styles.heroSubtitle}>
-          Detect, mitigate, and monitor vulnerabilities in AI systems before deployment
+          Run selected adversarial tests and investigate the findings before deployment.
+        </p>
+        <p>
+          Generation services can receive test context, targets receive test inputs, and model
+          graders may receive responses and rubrics. Some plugins require hosted services; review
+          destinations and sharing settings before testing private data.
         </p>
         <div className={styles.heroButtons}>
           <Link
