@@ -6,7 +6,8 @@
  */
 
 import { composeResponseHeadersObservers } from '../util/fetch/responseHeadersObserver';
-import { isSafeCost, isSafeTokenCount } from '../util/numeric';
+import { isSafeTokenCount } from '../util/numeric';
+import { ProviderCosts } from '../util/providerCosts';
 import { parseProviderRetryAfter } from './headerParser';
 import {
   getProviderResponseHeaders,
@@ -148,34 +149,17 @@ export function createProviderRateLimitOptions(
         return result;
       }
       const tokenUsage: Partial<TokenUsage> = {};
-      let combinedCost = 0;
-      let hasCost = false;
-      let combinedIncurredCost: number | undefined;
-      let needsIncurredCost = false;
+      const costs = new ProviderCosts();
       for (const response of [...retryResults, result]) {
         accumulateRetryTokenUsage(tokenUsage, response);
-        if (isSafeCost(response.cost)) {
-          combinedCost += response.cost;
-          hasCost = true;
-        }
-        needsIncurredCost ||=
-          response.incurredCost !== undefined ||
-          (response.cached === true && (response === result || isSafeCost(response.cost)));
-        const incurredCost = response.incurredCost ?? (response.cached ? 0 : response.cost);
-        if (isSafeCost(incurredCost)) {
-          combinedIncurredCost = (combinedIncurredCost ?? 0) + incurredCost;
-        }
+        costs.add(response);
       }
-      const resultWithoutCost = { ...result };
-      delete resultWithoutCost.cost;
-      delete resultWithoutCost.incurredCost;
-      return {
-        ...resultWithoutCost,
-        tokenUsage,
-        ...(hasCost && Number.isFinite(combinedCost) && { cost: combinedCost }),
-        ...(needsIncurredCost &&
-          isSafeCost(combinedIncurredCost) && { incurredCost: combinedIncurredCost }),
-      };
+      const combined = costs.apply({ ...result, tokenUsage });
+      // Ordinary uncached providers omit the redundant incurred-cost field.
+      if (!result.cached && combined.incurredCost === combined.cost) {
+        delete combined.incurredCost;
+      }
+      return combined;
     },
   };
 }

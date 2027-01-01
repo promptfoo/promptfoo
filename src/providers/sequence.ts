@@ -1,8 +1,8 @@
 import logger from '../logger';
 import invariant from '../util/invariant';
+import { ProviderCosts } from '../util/providerCosts';
 import { getNunjucksEngine } from '../util/templates';
 import { accumulateResponseTokenUsage, createEmptyTokenUsage } from '../util/tokenUsageUtils';
-import { isSafeCost } from './shared';
 
 import type {
   ApiProvider,
@@ -11,14 +11,6 @@ import type {
   ProviderOptions,
   ProviderResponse,
 } from '../types/index';
-
-function addCost(total: number | undefined, amount: number | undefined): number | undefined {
-  if (total === undefined || !isSafeCost(amount)) {
-    return undefined;
-  }
-  const sum = total + amount;
-  return Number.isFinite(sum) ? sum : undefined;
-}
 
 interface SequenceProviderConfig {
   inputs: string[];
@@ -58,8 +50,7 @@ export class SequenceProvider implements ApiProvider {
     const responses: string[] = [];
     const accumulatedTokenUsage = createEmptyTokenUsage();
     let cached = this.sequenceInputs.length > 0;
-    let cost: number | undefined = 0;
-    let incurredCost: number | undefined = 0;
+    const costs = new ProviderCosts();
 
     // Send each input to the original provider
     for (const input of this.sequenceInputs) {
@@ -75,43 +66,18 @@ export class SequenceProvider implements ApiProvider {
       accumulateResponseTokenUsage(accumulatedTokenUsage, response);
       cached &&= response.cached === true;
 
-      if (response.error && response.metadata?.costIncomplete === true) {
-        const { knownCost } = response.metadata;
-        return {
-          ...response,
-          cached,
-          tokenUsage: accumulatedTokenUsage,
-          cost: undefined,
-          incurredCost: addCost(
-            incurredCost,
-            response.incurredCost ?? (response.cached ? 0 : undefined),
-          ),
-          metadata: {
-            ...response.metadata,
-            knownCost: addCost(cost ?? 0, isSafeCost(knownCost) ? knownCost : 0),
-          },
-        };
-      }
-
-      // A failed request without a charge should preserve earlier steps' costs.
-      const stepCost = response.cost ?? (response.error && responses.length > 0 ? 0 : undefined);
-      cost = addCost(cost, stepCost);
-      const responseIncurredCost = response.incurredCost ?? (response.cached ? 0 : stepCost);
-      incurredCost = addCost(incurredCost, responseIncurredCost);
-
+      costs.add(response);
       if (response.error) {
-        return { ...response, cached, tokenUsage: accumulatedTokenUsage, cost, incurredCost };
+        return costs.apply({ ...response, cached, tokenUsage: accumulatedTokenUsage });
       }
       responses.push(response.output);
     }
 
-    return {
+    return costs.apply({
       output: responses.join(this.separator),
       cached,
       tokenUsage: accumulatedTokenUsage,
-      cost,
-      incurredCost,
-    };
+    });
   }
 
   toString() {

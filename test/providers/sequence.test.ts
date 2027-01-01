@@ -1,25 +1,22 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SequenceProvider } from '../../src/providers/sequence';
 
-import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../src/types/index';
+import type { CallApiContextParams, ProviderResponse } from '../../src/types/index';
 
-function contextWithSteps(...responses: ProviderResponse[]): {
-  context: CallApiContextParams;
-  callApi: ReturnType<typeof vi.fn>;
-} {
+async function runSequence(...steps: ProviderResponse[]) {
+  const inputs = steps.map((_, index) => `step ${index} {{prompt}}`);
+  const provider = new SequenceProvider({ config: { inputs } });
   const callApi = vi.fn();
-  for (const response of responses) {
-    callApi.mockResolvedValueOnce(response);
+  for (const step of steps) {
+    callApi.mockResolvedValueOnce(step);
   }
-  const originalProvider = { id: () => 'mock-target', callApi } as unknown as ApiProvider;
-  return {
-    context: { originalProvider, prompt: { raw: 'p', label: 'p' }, vars: {} },
-    callApi,
+  const context = {
+    originalProvider: { id: () => 'mock-target', callApi },
+    prompt: { raw: 'hello', label: 'hello' },
+    vars: {},
   };
-}
-
-function sequence(inputs: string[]) {
-  return new SequenceProvider({ id: 'sequence', config: { inputs } });
+  const result = await provider.callApi('hello', context);
+  return { result, callApi };
 }
 
 describe('SequenceProvider', () => {
@@ -71,155 +68,117 @@ describe('SequenceProvider', () => {
     expect(result.output).toBe('Response');
   });
 
-  it('sends each input in order and joins the outputs', async () => {
-    const { context, callApi } = contextWithSteps({ output: 'one' }, { output: 'two' });
-
-    const result = await sequence(['first {{prompt}}', 'second']).callApi('hello', context);
-
-    expect(callApi).toHaveBeenNthCalledWith(1, 'first hello', context, undefined);
-    expect(callApi).toHaveBeenNthCalledWith(2, 'second', context, undefined);
-    expect(result.output).toBe('one\n---\ntwo');
-    expect(result.error).toBeUndefined();
-  });
-
-  it('reports the summed cost of every step when the sequence succeeds', async () => {
-    const { context } = contextWithSteps(
+  it('sends each input in order and joins the outputs and costs', async () => {
+    const { result, callApi } = await runSequence(
       { output: 'one', cost: 0.02 },
       { output: 'two', cost: 0.01 },
     );
 
-    const result = await sequence(['a', 'b']).callApi('p', context);
-
-    expect(result.cost).toBeCloseTo(0.03);
+    expect(callApi.mock.calls.map(([prompt]) => prompt)).toEqual(['step 0 hello', 'step 1 hello']);
+    expect(result).toMatchObject({ output: 'one\n---\ntwo', cost: 0.03, incurredCost: 0.03 });
   });
 
-  it('keeps the cost and token usage of earlier steps when a later step fails', async () => {
-    const { context, callApi } = contextWithSteps(
+  it('keeps cost and token usage when a later step fails and stops sending inputs', async () => {
+    const { result, callApi } = await runSequence(
       { output: 'one', cost: 0.02, tokenUsage: { prompt: 10, completion: 5, total: 15 } },
       { error: 'step two failed', cost: 0.01, tokenUsage: { prompt: 4, completion: 0, total: 4 } },
       { output: 'never sent' },
     );
-
-    const result = await sequence(['a', 'b', 'c']).callApi('p', context);
-
     expect(callApi).toHaveBeenCalledTimes(2);
-    expect(result.error).toBe('step two failed');
-    expect(result.cost).toBeCloseTo(0.03);
-    expect(result.tokenUsage).toMatchObject({ prompt: 14, completion: 5, total: 19 });
-  });
-
-  it('counts a cached step as cost but not as incurred cost', async () => {
-    const { context } = contextWithSteps(
-      { output: 'one', cost: 0.02, cached: true },
-      { output: 'two', cost: 0.01 },
-    );
-
-    const result = await sequence(['a', 'b']).callApi('p', context);
-
-    expect(result.cost).toBeCloseTo(0.03);
-    expect(result.incurredCost).toBeCloseTo(0.01);
-  });
-
-  it("replaces a failing step's own incurred cost with the sequence total", async () => {
-    const { context } = contextWithSteps(
-      { output: 'one', cost: 0.02, cached: true },
-      { error: 'step two failed', cost: 0.01, incurredCost: 0.01 },
-    );
-
-    const result = await sequence(['a', 'b']).callApi('p', context);
-
-    expect(result.cost).toBeCloseTo(0.03);
-    expect(result.incurredCost).toBeCloseTo(0.01);
-
-    const { context: uncachedContext } = contextWithSteps(
-      { output: 'one', cost: 0.02 },
-      { error: 'step two failed', cost: 0.01, incurredCost: 0.01 },
-    );
-
-    const uncached = await sequence(['a', 'b']).callApi('p', uncachedContext);
-
-    expect(uncached.cost).toBeCloseTo(0.03);
-    expect(uncached.incurredCost ?? uncached.cost).toBeCloseTo(0.03);
-  });
-
-  it('retains a known subtotal without claiming a total for an incompletely priced failure', async () => {
-    const { context } = contextWithSteps(
-      { output: 'one', cost: 0.02 },
-      { error: 'partial', metadata: { costIncomplete: true, knownCost: 0.01, tag: 'retained' } },
-    );
-    const result = await sequence(['a', 'b']).callApi('p', context);
-    expect(result.cost).toBeUndefined();
-    expect(result.incurredCost).toBeUndefined();
-    expect(result.metadata).toMatchObject({
-      costIncomplete: true,
-      knownCost: 0.03,
-      tag: 'retained',
+    expect(result).toMatchObject({
+      error: 'step two failed',
+      cost: 0.03,
+      incurredCost: 0.03,
+      tokenUsage: { prompt: 14, completion: 5, total: 19 },
     });
   });
-  it('preserves a cached partial failure without charging the cached step', async () => {
-    const { context } = contextWithSteps(
-      { output: 'one', cost: 0.02 },
-      { error: 'partial', cached: true, metadata: { costIncomplete: true, knownCost: 0.01 } },
+
+  it.each([true, false])('counts cached steps after a cached=%s first response', async (cached) => {
+    const first = { output: 'one', cached, cost: 0.02, tokenUsage: { total: 5, numRequests: 1 } };
+    const replay = { cached: true, cost: 0.03, tokenUsage: { total: 2, numRequests: 1 } };
+    for (const last of [{ output: 'two' }, { error: 'failed' }]) {
+      const { result } = await runSequence(first, { ...last, ...replay });
+      expect(result).toMatchObject({
+        cached,
+        cost: 0.05,
+        incurredCost: cached ? 0 : 0.02,
+        tokenUsage: { total: 7, cached: cached ? 7 : 2, numRequests: 2 },
+      });
+    }
+  });
+
+  it.each([true, false])('adds explicit charges after cached=%s', async (cached) => {
+    const { result } = await runSequence(
+      { output: 'one', cached, cost: 0.02 },
+      { error: 'failed', cost: 0.01, incurredCost: 0.01 },
     );
-    const result = await sequence(['a', 'b']).callApi('p', context);
-    expect(result.cost).toBeUndefined();
-    expect(result.incurredCost).toBeCloseTo(0.02);
-    expect(result.metadata?.knownCost).toBeCloseTo(0.03);
+    expect(result).toMatchObject({ cost: 0.03, incurredCost: cached ? 0.01 : 0.03 });
   });
-  it('does not mark a sequence as cached when only the failing step was cached', async () => {
-    const { context } = contextWithSteps(
-      { output: 'one', cost: 0.02, tokenUsage: { prompt: 10, completion: 5, total: 15 } },
-      { error: 'parser rejected the cached reply', cached: true },
+
+  it('counts the cost of a cached step without charging for it', async () => {
+    const { result } = await runSequence(
+      { output: 'one', cached: true, cost: 0.02 },
+      { output: 'two', cost: 0.01 },
     );
-
-    const result = await sequence(['a', 'b']).callApi('p', context);
-
-    expect(result.error).toBe('parser rejected the cached reply');
-    expect(result.cached).toBeFalsy();
-    expect(result.cost).toBeCloseTo(0.02);
-    expect(result.incurredCost ?? result.cost).toBeCloseTo(0.02);
+    expect(result).toMatchObject({ cached: false, cost: 0.03, incurredCost: 0.01 });
   });
 
-  it('marks the sequence as cached when every step was cached', async () => {
-    const { context } = contextWithSteps(
-      { output: 'one', cost: 0.02, cached: true },
-      { output: 'two', cost: 0.01, cached: true },
-    );
-
-    const result = await sequence(['a', 'b']).callApi('p', context);
-
-    expect(result.cached).toBe(true);
-    expect(result.cost).toBeCloseTo(0.03);
-    expect(result.incurredCost).toBe(0);
-  });
-
-  it('keeps an incurred cost that a step reports without a cost', async () => {
-    const { context } = contextWithSteps({ error: 'failed', incurredCost: 0.02 });
-
-    const result = await sequence(['a']).callApi('p', context);
-
-    expect(result.cost).toBeUndefined();
-    expect(result.incurredCost).toBeCloseTo(0.02);
-  });
-
-  it.each([-1, NaN, Infinity, Number.MAX_VALUE])(
-    'keeps unsafe totals unknown (%s)',
-    async (amount) => {
-      const { context } = contextWithSteps(
-        { output: 'first', cost: amount },
-        { output: 'second', cost: amount },
+  it.each([true, false])(
+    'keeps the known subtotal of a cached=%s partial failure',
+    async (cached) => {
+      const { result } = await runSequence(
+        { output: 'one', cost: 0.02 },
+        {
+          error: 'partial',
+          cached,
+          metadata: { costIncomplete: true, knownCost: 0.01, tag: 'kept' },
+        },
       );
-      const result = await sequence(['a', 'b']).callApi('p', context);
       expect(result.cost).toBeUndefined();
-      expect(result.incurredCost).toBeUndefined();
+      expect(result.incurredCost).toBe(cached ? 0.02 : undefined);
+      expect(result.metadata).toMatchObject({ costIncomplete: true, knownCost: 0.03, tag: 'kept' });
     },
   );
-  it('keeps totals unknown when a fresh step omits its cost', async () => {
-    const { context } = contextWithSteps({ output: 'one', cost: 0.01 }, { output: 'two' });
 
-    const result = await sequence(['a', 'b']).callApi('p', context);
+  it('does not mark the sequence as cached when only the failing step was cached', async () => {
+    const { result } = await runSequence(
+      { output: 'one', cost: 0.02 },
+      { error: 'failed', cached: true },
+    );
+    expect(result).toMatchObject({
+      error: 'failed',
+      cached: false,
+      cost: 0.02,
+      incurredCost: 0.02,
+    });
+  });
 
+  it('keeps a charge without a reported cost', async () => {
+    const { result } = await runSequence({ error: 'failed', incurredCost: 0.02 });
+    expect(result.cost).toBeUndefined();
+    expect(result.incurredCost).toBe(0.02);
+  });
+
+  it.each([-1, NaN, Infinity, Number.MAX_VALUE])('rejects unsafe totals (%s)', async (cost) => {
+    const { result } = await runSequence({ output: 'first', cost }, { output: 'second', cost });
     expect(result.cost).toBeUndefined();
     expect(result.incurredCost).toBeUndefined();
+  });
+
+  it.each([undefined, 0])('distinguishes an unpriced call from zero (%s)', async (cost) => {
+    const { result } = await runSequence({ output: 'one', cost: 0.01 }, { output: 'two', cost });
+    expect(result.cost).toBe(cost === 0 ? 0.01 : undefined);
+    expect(result.incurredCost).toBe(cost === 0 ? 0.01 : undefined);
+  });
+
+  it('keeps all known charges through an unpriced step and partial failure', async () => {
+    const { result } = await runSequence(
+      { output: 'first', cost: 0.02 },
+      { output: 'unpriced' },
+      { error: 'partial', metadata: { costIncomplete: true, knownCost: 0.01 } },
+    );
+    expect(result.cost).toBeUndefined();
+    expect(result.incurredCost).toBeUndefined();
+    expect(result.metadata?.knownCost).toBeCloseTo(0.03);
   });
 });

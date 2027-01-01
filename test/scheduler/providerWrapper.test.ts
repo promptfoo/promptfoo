@@ -417,3 +417,13 @@ it('uses a retry’s explicit incurred cost and excludes a cached terminal respo
   expect(result?.cost).toBeCloseTo(0.03);
   expect(result?.incurredCost).toBeCloseTo(0.004);
 });
+
+it('does not claim a zero incurred cost when a fresh success omits its price', () => {
+  const result = createProviderRateLimitOptions().finalizeResult?.({ output: 'recovered' }, [
+    { error: 'transient', cost: 0.01, cached: true },
+  ]);
+
+  expect(result?.cost).toBeUndefined();
+  expect(result?.incurredCost).toBeUndefined();
+  expect(result?.metadata).toMatchObject({ costIncomplete: true, knownCost: 0.01 });
+});
