@@ -278,10 +278,15 @@ it('generates cases from prompt text with and without seed variables', async () 
     [{ prompts, tests: [{ vars: { q: 'existing question' } }] }, ['First {{q}}', 'Second {{q}}']],
     [{ prompts: ['Only {{q}}'] }, ['Only {{q}}']],
   ] as const) {
-    model.callApi
-      .mockResolvedValueOnce({ output: { personas: ['Reviewer'] } })
-      .mockResolvedValueOnce({ output: { vars: results } });
+    model.callApi.mockClear();
+    model.callApi.mockResolvedValueOnce({ output: { personas: ['Reviewer'] } });
+    for (let i = 0; i < results.length; i += 3) {
+      model.callApi.mockResolvedValueOnce({ output: { vars: results.slice(i, i + 3) } });
+    }
     await generate(body).expect(200, { results });
+    // Reusing a persona should still produce five different prompts for cached providers.
+    const batches = model.callApi.mock.calls.slice(1).map(([prompt]) => prompt);
+    expect(new Set(batches).size).toBe(5);
     const prompt = model.callApi.mock.lastCall![0];
     expect(prompt.includes('existing question')).toBe('tests' in body);
     for (const input of inputs) {

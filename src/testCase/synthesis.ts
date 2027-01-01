@@ -174,6 +174,21 @@ export async function synthesize(options: SynthesizeOptions) {
   return withGenerationProgress((progressBar) => generateTestCases(options, progressBar));
 }
 
+// Generated JSON maps can list the same variables in a different order.
+// Preserve all user variables and the order of arrays inside them.
+function generatedCaseKey(vars: VarMapping): string {
+  return JSON.stringify(vars, (_key, value) => {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      return Object.fromEntries(
+        Object.keys(value)
+          .sort()
+          .map((key) => [key, value[key]]),
+      );
+    }
+    return value;
+  });
+}
+
 async function generateTestCases(
   {
     prompts,
@@ -235,21 +250,22 @@ async function generateTestCases(
 
   const batchSize = 20;
   const totalTestCases = numPersonas * numTestCasesPerPersona;
+  const casesPerPersona = numTestCasesPerPersona;
+  const accepted = new Set<string>();
 
   const generateTestCasesForPersona = async (
     currentTestCases: VarMapping[],
   ): Promise<VarMapping[]> => {
-    const remainingCount = totalTestCases - currentTestCases.length;
-    const currentBatchSize = Math.min(remainingCount, batchSize);
+    const remainingForPersona = casesPerPersona - (currentTestCases.length % casesPerPersona);
+    const currentBatchSize = Math.min(remainingForPersona, batchSize);
 
-    const persona = personas[currentTestCases.length % personas.length];
+    const personaIndex = Math.floor(currentTestCases.length / casesPerPersona) % personas.length;
+    const persona = personas[personaIndex];
     logger.debug(
-      `Generating ${currentBatchSize} test cases for persona ${
-        (currentTestCases.length % personas.length) + 1
-      } of ${personas.length}...`,
+      `Generating ${currentBatchSize} test cases for persona ${personaIndex + 1} of ${personas.length}...`,
     );
 
-    const personaPrompt = testCasesPrompt(
+    let personaPrompt = testCasesPrompt(
       prompts,
       persona,
       tests,
@@ -257,6 +273,10 @@ async function generateTestCases(
       variables,
       instructions,
     );
+    // A repeated persona and batch size would otherwise replay the cached response.
+    if (currentTestCases.length > 0) {
+      personaPrompt += `\n\n${currentTestCases.length} unique test cases have already been generated. Generate ${currentBatchSize} additional distinct cases.`;
+    }
     logger.debug(`Generated persona prompt:\n${personaPrompt}`);
 
     const personaResponse = await providerModel.callApi(personaPrompt);
@@ -280,26 +300,31 @@ async function generateTestCases(
       );
     });
     invariant(wrapper, 'Expected the test case response to contain a "vars" array of objects.');
-    const vars = wrapper.vars;
-    logger.debug(`Received ${vars.length} test cases`);
-    if (progressBar) {
-      progressBar.increment(vars.length);
+    const candidates = new Map<string, VarMapping>();
+    for (const row of wrapper.vars) {
+      const key = generatedCaseKey(row);
+      if (!accepted.has(key) && !candidates.has(key)) {
+        candidates.set(key, row);
+      }
     }
-    return vars;
+
+    const entries = [...candidates];
+    const batch =
+      entries.length > remainingForPersona ? sampleArray(entries, remainingForPersona) : entries;
+    progressBar?.increment(batch.length);
+    return batch.map(([key, row]) => {
+      accepted.add(key);
+      return row;
+    });
   };
 
-  let testCaseVars = await retryWithDeduplication(generateTestCasesForPersona, totalTestCases);
-
-  logger.debug(`Generated ${testCaseVars.length} test cases`);
-
-  if (testCaseVars.length > totalTestCases) {
-    logger.debug(
-      `Generated ${testCaseVars.length} test cases, but only ${totalTestCases} were requested. Sampling down to ${totalTestCases}...`,
-    );
-    testCaseVars = sampleArray(testCaseVars, totalTestCases);
-  }
-
-  return testCaseVars;
+  // Deduplication must happen before sampling each persona's contribution.
+  return retryWithDeduplication(
+    generateTestCasesForPersona,
+    totalTestCases,
+    undefined,
+    (rows) => rows,
+  );
 }
 
 export function prepareTestCaseGeneration(prompt: string) {
