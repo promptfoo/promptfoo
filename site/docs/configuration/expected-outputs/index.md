@@ -148,7 +148,7 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [latency](/docs/configuration/expected-outputs/deterministic/#latency)                                             | latency is at most the threshold (milliseconds)                                 |
 | [meteor](/docs/configuration/expected-outputs/deterministic/#meteor)                                               | METEOR score meets the threshold (default 0.5). Requires `natural`.             |
 | [perplexity](/docs/configuration/expected-outputs/deterministic/#perplexity)                                       | Perplexity is below a threshold                                                 |
-| [perplexity-score](/docs/configuration/expected-outputs/deterministic/#perplexity-score)                           | Normalized perplexity with extra digits near a cutoff                           |
+| [perplexity-score](/docs/configuration/expected-outputs/deterministic/#perplexity-score)                           | Normalized perplexity                                                           |
 | [cost](/docs/configuration/expected-outputs/deterministic/#cost)                                                   | Finite, non-negative cost is at or below a limit or recorded as a metric        |
 | [is-valid-function-call](/docs/configuration/expected-outputs/deterministic/#is-valid-function-call)               | Ensure that the function call matches the function's JSON schema                |
 | [is-valid-openai-function-call](/docs/configuration/expected-outputs/deterministic/#is-valid-openai-function-call) | Ensure that the function call matches the function's JSON schema                |
@@ -163,6 +163,8 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [trajectory:tool-sequence](/docs/configuration/expected-outputs/deterministic/#trajectorytool-sequence)            | Ensure traced tool usage happened in the expected order                         |
 | [trajectory:step-count](/docs/configuration/expected-outputs/deterministic/#trajectorystep-count)                  | Count normalized trajectory steps by type or name pattern                       |
 | [guardrails](/docs/configuration/expected-outputs/guardrails)                                                      | Grade the target's guardrail signal and fail on a reported missing check        |
+
+Failure reasons for `cost`, `perplexity`, and `perplexity-score` show extra digits when rounding would change the comparison with the threshold.
 
 Trace span-name and trajectory command patterns support `*` (any characters) and `?` (one character), including line breaks. Matching is case-insensitive and covers the whole name. Command counts exclude OpenTelemetry process launch metadata.
 

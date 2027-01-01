@@ -327,7 +327,7 @@ derivedMetrics:
 
 Threshold-based `cost` assertions, including `not-cost`, continue to report binary pass/fail scores.
 
-A failure reason shows the cost to two significant digits. If that rounding would print the threshold itself, or a number on the other side of it, for example a cost of 0.00203 against a threshold of 0.002, the reason adds digits until the two differ (`Cost 0.00203 is greater than threshold 0.002`). The pass/fail check always uses the unrounded cost.
+Failure reasons show two significant digits unless rounding would change the comparison. For example, a cost of `0.00203` against a limit of `0.002` displays as `0.00203`. The check uses the unrounded cost.
 
 ### Equality
 
@@ -1077,8 +1077,6 @@ assert:
 
 The provider must return a nonempty `logProbs` array. Request token log probabilities through a model/provider option that actually supports them; for a compatible OpenAI Chat model, `config.passthrough.logprobs: true` can place the option on the API request. Not every model or endpoint supports it, and Promptfoo does not automatically request log probabilities simply because the assertion is present. Missing data raises an error. Validate non-finite or otherwise invalid metadata separately.
 
-Failure reasons for `perplexity` and `perplexity-score` show the value to two decimal places. If that rounding would print the threshold itself, or a number on the other side of it, for example a perplexity of 1.503 against a threshold of 1.5, the reason adds digits until the two differ (`Perplexity 1.503 is greater than threshold 1.5`). The pass/fail check always uses the unrounded value.
-
 #### Comparing different outputs from the same LLM
 
 Compare scores only when prompt context, tokenization, and probability reporting are comparable. Different output lengths or decoding settings can affect the interpretation.
@@ -1088,6 +1086,8 @@ Compare scores only when prompt context, tokenization, and probability reporting
 Different models and tokenizers can assign incompatible token probabilities. Do not infer a quality ranking from cross-model perplexity alone.
 
 #### perplexity-score
+
+Failure reasons for `perplexity` and `perplexity-score` use two decimal places unless the comparison requires more digits. The check uses the unrounded value.
 
 `perplexity-score` reports `1 / (1 + perplexity)` and passes at or above its threshold. For valid nonpositive token log probabilities, perplexity is at least 1, so this score is greater than 0 and at most 0.5. It is a transformed token-probability measure, not a probability that the answer is correct.
 
