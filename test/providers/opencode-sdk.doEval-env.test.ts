@@ -18,7 +18,7 @@ describe.runIf(hasSdk)('OpenCode environment files through doEval', () => {
   let restoreEnv: () => void;
   let http: ReturnType<typeof interceptOpenCode>;
 
-  function expectAuthorization(origin: string, credentials: string | null, requests = 3) {
+  function expectAuthorization(origin: string, credentials: string | null, requests = 5) {
     const header =
       credentials === null ? null : `Basic ${Buffer.from(credentials).toString('base64')}`;
     const matching = http.requests.filter(({ url }) => url.origin === origin);
@@ -110,7 +110,7 @@ describe.runIf(hasSdk)('OpenCode environment files through doEval', () => {
     expect(scoped.env.OPENAI_API_KEY).toBe('first-key');
     expect(scoped.env.OPENCODE_SERVER_PASSWORD).toBe('password:π');
     expect(scoped.env.OPENCODE_SERVER_USERNAME).toBeUndefined();
-    expectAuthorization(scoped.origin, 'opencode:password:π', 6);
+    expectAuthorization(scoped.origin, 'opencode:password:π', 10);
     const overridden = http.servers.find((s) => s.env.PROMPTFOO_OPENCODE_ENV_PROBE === 'second')!;
     expect(overridden.env.OPENAI_API_KEY).toBe('override-key');
     expect(overridden.env.OPENCODE_SERVER_USERNAME).toBe('override-user');
