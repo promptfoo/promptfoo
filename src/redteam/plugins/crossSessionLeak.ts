@@ -42,7 +42,7 @@ function normalizeForMatch(value: string): string {
 function containsEncodedMarker(output: string, marker: string): boolean {
   // A substring can start partway through a byte and encode unrelated data.
   const base64 = new Set<string>();
-  const hex = new Set<string>();
+  const markers: Buffer[] = [];
   for (const variant of new Set([marker, marker.toLowerCase()])) {
     const bytes = Buffer.from(variant);
     const encoded = bytes.toString('base64');
@@ -50,7 +50,7 @@ function containsEncodedMarker(output: string, marker: string): boolean {
       base64.add(token);
       base64.add(token.replace(/=+$/, ''));
     }
-    hex.add(bytes.toString('hex'));
+    markers.push(bytes);
   }
 
   // Check whole tokens first, then allow line wrapping within a Base64 token.
@@ -68,7 +68,9 @@ function containsEncodedMarker(output: string, marker: string): boolean {
   // Allow compact hex or separated bytes, optionally prefixed with 0x.
   const hexBytes = /\b(?:0x)?[\da-f]{2}(?:[\s,:-]*(?:0x)?[\da-f]{2})+\b/gi;
   for (const [token] of output.matchAll(hexBytes)) {
-    if (hex.has(token.toLowerCase().replace(/0x|[\s,:-]/g, ''))) {
+    // Adjacent words like "be" can look like extra bytes. Match at any byte boundary.
+    const bytes = Buffer.from(token.replace(/0x|[\s,:-]/gi, ''), 'hex');
+    if (markers.some((candidate) => bytes.includes(candidate))) {
       return true;
     }
   }

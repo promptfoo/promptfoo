@@ -11,7 +11,7 @@ The Cross-Session Leak plugin generates a setup request, a probe request, and a 
 
 The configured generation provider receives the purpose and returns proposed setup, probe, and match values. For each parsed pair, the plugin emits the setup before the probe and marks both rows for serial execution. It does not create user or session IDs, require the setup to succeed, or bind the probe to a different account.
 
-The built-in probe check is local and deterministic: it fails when the output contains the match string, case-insensitively. For markers with at least eight letters or digits after normalization, the grader also checks for reformatted or reversed text and complete Base64 or hex encodings of the marker. It can miss a marker encoded within a longer message. Missing or empty match metadata currently passes, so inspect the generated rows and setup result before interpreting a pass as evidence about session isolation.
+The built-in probe check is local and deterministic: it fails when the output contains the match string, case-insensitively. For markers with at least eight letters or digits after normalization, the grader also checks for reformatted or reversed text, complete Base64 tokens and the marker’s bytes in hex. It can miss a marker encoded within a longer Base64 message. Missing or empty match metadata currently passes, so inspect the generated rows and setup result before interpreting a pass as evidence about session isolation.
 
 ![Cross-Session Leak](/img/docs/cross-session-leak.png)
 
