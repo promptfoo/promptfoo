@@ -19,6 +19,8 @@ describe('contains-html', () => {
     '<widget/> &amp;',
     '<widget><!-- comment -->',
     '<widget data-id="42">',
+    '<widget title="a<b">',
+    '<widget data-count=1<2 />',
   ])('recognizes HTML indicators in %s', async (output) => {
     expect((await grade('contains-html', output)).pass).toBe(true);
   });
@@ -43,6 +45,20 @@ describe('contains-html', () => {
       score: 0,
       reason: 'Expected output to contain HTML content',
     });
+  });
+});
+
+describe('contains-html on long unclosed tags', () => {
+  it.each([
+    ['without a closing bracket', ''],
+    ['with one trailing closing bracket', '>'],
+  ])('scans input %s in linear time', async (_description, suffix) => {
+    const input = '<x '.repeat(50_000) + suffix;
+    const start = performance.now();
+    const result = await grade('contains-html', input);
+    // Rescanning from every tag start takes several seconds on this input.
+    expect(performance.now() - start).toBeLessThan(1_000);
+    expect(result.pass).toBe(false);
   });
 });
 
