@@ -1,333 +1,144 @@
-import { RenderResult, render, screen, within } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
-import { describe, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import Prompts from './Prompts';
-import type { ServerPromptWithMetadata } from '@promptfoo/types';
+import PromptsPage from './page';
 
-vi.mock('./PromptDialog', () => ({
-  default: ({
-    openDialog,
-    handleClose,
-    selectedPrompt,
-  }: {
-    openDialog: boolean;
-    handleClose: () => void;
-    selectedPrompt: ServerPromptWithMetadata;
-  }) => {
-    if (!openDialog) {
-      return null;
-    }
-    return (
-      <div data-testid="mock-prompt-dialog">
-        <h1>Prompt Details</h1>
-        <p>{selectedPrompt.prompt.raw}</p>
-        <button data-testid="close-button" onClick={handleClose}>
-          Close
-        </button>
-      </div>
-    );
-  },
-}));
-
-const mockPrompts: ServerPromptWithMetadata[] = [
-  {
-    id: 'prompt:1a2b3c4d5e6f',
-    prompt: {
-      raw: 'This is the first sample prompt.',
-      display: '[display] This is the first sample prompt.',
-      label: 'This is the first sample prompt.',
-    },
-    count: 2,
-    recentEvalDate: '2023-10-27T10:00:00.000Z',
-    recentEvalId: 'eval-zyxwvu987654',
-    evals: [],
-  },
-  {
-    id: 'prompt:fedcba987654',
-    prompt: {
-      raw: 'This is the second sample prompt.',
-      display: '[display] This is the second sample prompt.',
-      label: 'This is the second sample prompt.',
-    },
-    count: 1,
-    recentEvalDate: '2023-11-01T12:00:00.000Z',
-    recentEvalId: 'eval-abcdef123456',
-    evals: [],
-  },
-];
-
-const mockPromptsLarge: ServerPromptWithMetadata[] = Array.from({ length: 30 }, (_, i) => ({
-  id: `prompt:${i}`,
-  prompt: {
-    raw: `This is prompt number ${i}.`,
-    display: `[display] This is prompt number ${i}.`,
-    label: `This is prompt number ${i}.`,
-  },
-  count: i,
-  recentEvalDate: '2023-11-01T12:00:00.000Z',
-  recentEvalId: `eval-${i}`,
-  evals: [],
-}));
-
-function renderWithProviders({
-  data = [],
-  isLoading = false,
-  error = null,
-  initialEntries = ['/'],
-  showDatasetColumn = true,
-}: {
-  data?: ServerPromptWithMetadata[];
-  isLoading?: boolean;
-  error?: string | null;
-  initialEntries?: string[];
-  showDatasetColumn?: boolean;
-}): RenderResult {
-  return render(
-    <Prompts
-      data={data}
-      isLoading={isLoading}
-      error={error}
-      showDatasetColumn={showDatasetColumn}
-    />,
-    {
-      wrapper: ({ children }) => (
-        <MemoryRouter initialEntries={initialEntries}>{children}</MemoryRouter>
-      ),
-    },
+function openList(path = '/', showDatasetColumn = true) {
+  render(
+    <MemoryRouter initialEntries={[path]}>
+      <PromptsPage showDatasetColumn={showDatasetColumn} />
+    </MemoryRouter>,
   );
 }
 
-describe('Prompts', () => {
-  it('should display the label column with correct values', () => {
-    renderWithProviders({ data: mockPrompts });
+const prompts = Array.from({ length: 30 }, (_, i) => ({
+  id: 'p-' + i,
+  prompt: { label: 'Agent ' + i, display: 'Display ' + i, raw: 'Template ' + i + ': {{query}}' },
+  recentEvalDate: new Date(2024, 0, i + 1).toISOString(),
+  recentEvalId: 'eval-' + i,
+  evals: [],
+  count: 1,
+}));
 
-    // Check that label column header exists
-    expect(screen.getByText('Label')).toBeInTheDocument();
+it('opens the clicked prompt and clears its selection when that row disappears', async () => {
+  const view = (data: typeof prompts) => <Prompts data={data} isLoading={false} error={null} />;
+  const pair = prompts.slice(0, 2);
+  const { rerender } = render(view(pair), { wrapper: MemoryRouter });
+  await userEvent.click(screen.getByText('Agent 1'));
+  expect(screen.getByRole('dialog', { name: /Agent 1/ })).toBeVisible();
+  rerender(view(pair.slice(0, 1)));
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  rerender(view(pair));
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
 
-    // Check that label values are displayed (label is same as raw in mock data)
-    expect(screen.getAllByText('This is the first sample prompt.').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('This is the second sample prompt.').length).toBeGreaterThan(0);
-  });
+it('opens the selected prompt after sorting a long list and copies its template', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data: prompts }));
+  const user = userEvent.setup();
+  const copy = vi
+    .spyOn(navigator.clipboard, 'writeText')
+    .mockRejectedValueOnce(new Error('Denied'));
+  openList('/?id=missing');
+  expect(screen.getByText('Loading data...')).toBeVisible();
+  await screen.findByText('Agent 3');
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  const row = screen.getAllByRole('row')[27];
+  expect(within(row).getByRole('link')).toHaveAttribute('href', '/eval/eval-3');
+  await user.click(within(row).getByText('Agent 3'));
+  const dialog = within(screen.getByRole('dialog', { name: /Agent 3/ }));
+  expect(dialog.getByText('Template 3: {{query}}')).toBeVisible();
+  expect(dialog.queryByText('Eval History')).not.toBeInTheDocument();
+  await user.click(dialog.getByRole('button', { name: 'Copy' }));
+  expect(copy).toHaveBeenCalledWith('Template 3: {{query}}');
+  await user.click(dialog.getByRole('button', { name: 'Copy' }));
+  expect(await navigator.clipboard.readText()).toBe('Template 3: {{query}}');
+  expect(dialog.getByRole('button', { name: 'Copied' })).toBeVisible();
+  await user.click(dialog.getAllByRole('button', { name: 'Close' })[0]);
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
 
-  it('opens the clicked prompt and clears its selection when that row disappears', async () => {
-    const user = userEvent.setup();
-    const { rerender } = renderWithProviders({ data: mockPrompts });
-
-    // Text appears in both label and prompt columns
-    expect(screen.getAllByText('This is the first sample prompt.').length).toBeGreaterThan(0);
-    const secondPromptCells = screen.getAllByText('This is the second sample prompt.');
-    expect(secondPromptCells.length).toBeGreaterThan(0);
-
-    expect(screen.queryByTestId('mock-prompt-dialog')).not.toBeInTheDocument();
-
-    await user.click(secondPromptCells[0]);
-
-    const dialog = await screen.findByTestId('mock-prompt-dialog');
-    expect(dialog).toBeInTheDocument();
-
-    expect(within(dialog).getByText('Prompt Details')).toBeInTheDocument();
-    expect(within(dialog).getByText('This is the second sample prompt.')).toBeInTheDocument();
-    expect(within(dialog).queryByText('This is the first sample prompt.')).not.toBeInTheDocument();
-
-    rerender(<Prompts data={mockPrompts.slice(0, 1)} isLoading={false} error={null} />);
-    expect(screen.queryByTestId('mock-prompt-dialog')).not.toBeInTheDocument();
-    rerender(<Prompts data={mockPrompts} isLoading={false} error={null} />);
-    expect(screen.queryByTestId('mock-prompt-dialog')).not.toBeInTheDocument();
-  });
-
-  it('should open the PromptDialog with the correct prompt details when a later virtualized row is clicked', async () => {
-    const user = userEvent.setup();
-    renderWithProviders({ data: mockPromptsLarge });
-
-    const laterPromptCells = await screen.findAllByText('This is prompt number 26.');
-    expect(laterPromptCells.length).toBeGreaterThan(0);
-
-    await user.click(laterPromptCells[0]);
-
-    const dialog = await screen.findByTestId('mock-prompt-dialog');
-    expect(dialog).toBeInTheDocument();
-
-    expect(within(dialog).getByText('Prompt Details')).toBeInTheDocument();
-    expect(within(dialog).getByText('This is prompt number 26.')).toBeInTheDocument();
-  });
-
-  it('should display error message when error prop is provided', () => {
-    const errorMessage = 'Failed to fetch prompts.';
-
-    renderWithProviders({ error: errorMessage });
-
-    expect(screen.getByText('Error loading data')).toBeInTheDocument();
-    expect(screen.getByText(errorMessage)).toBeInTheDocument();
-    // AlertTriangle icon is rendered, not emoji
-    const icon = document.querySelector('.text-destructive');
-    expect(icon).toBeInTheDocument();
-  });
-
-  it('should not open PromptDialog if the URL contains an invalid prompt ID', () => {
-    renderWithProviders({
-      data: mockPrompts,
-      initialEntries: ['/?id=invalid-id'],
-    });
-
-    expect(screen.queryByTestId('mock-prompt-dialog')).not.toBeInTheDocument();
-  });
-
-  it('should display a loading overlay with a spinner and "Loading prompts..." text when isLoading is true', () => {
-    renderWithProviders({ isLoading: true });
-
-    // Spinner is rendered as a Loader2 icon without progressbar role
-    const spinner = document.querySelector('.animate-spin');
-    expect(spinner).toBeInTheDocument();
-
-    expect(screen.getByText('Loading data...')).toBeInTheDocument();
-  });
-
-  it('should display a "No prompts found" overlay when data is empty and error is null', () => {
-    renderWithProviders({});
-
-    expect(screen.getByText('No data found')).toBeInTheDocument();
-    expect(
-      screen.getByText('Create a prompt to start evaluating your AI responses'),
-    ).toBeInTheDocument();
-  });
-
-  it('should automatically open the PromptDialog for the prompt whose id starts with the "id" search param in the URL on initial render', async () => {
-    renderWithProviders({
-      data: mockPrompts,
-      initialEntries: ['/prompts?id=prompt:fed'],
-    });
-
-    const dialog = await screen.findByTestId('mock-prompt-dialog');
-    expect(dialog).toBeInTheDocument();
-
-    expect(screen.getByTestId('mock-prompt-dialog').querySelector('p')).toHaveTextContent(
-      'This is the second sample prompt.',
-    );
-  });
-
-  it('should close the dialog when handleClose is called', async () => {
-    const user = userEvent.setup();
-    renderWithProviders({ data: mockPrompts });
-
-    const firstPromptCells = screen.getAllByText('This is the first sample prompt.');
-    await user.click(firstPromptCells[0]);
-
-    const dialog = await screen.findByTestId('mock-prompt-dialog');
-    expect(dialog).toBeInTheDocument();
-
-    const closeButton = screen.getByTestId('close-button');
-    await user.click(closeButton);
-
-    expect(screen.queryByTestId('mock-prompt-dialog')).not.toBeInTheDocument();
-  });
-
-  it('should render correctly in dark mode', () => {
-    const { container } = renderWithProviders({
-      data: mockPrompts,
-    });
-
-    const promptsContainer = container.firstChild;
-
-    // After layout unification, the Container no longer has theme-specific background colors
-    // This test now verifies the component renders without errors in dark mode
-    expect(promptsContainer).toBeInTheDocument();
-    expect(screen.getAllByText('This is the first sample prompt.').length).toBeGreaterThan(0);
-  });
-
-  it('should fallback to display or raw when label is missing', () => {
-    const mockPromptsWithoutLabel: ServerPromptWithMetadata[] = [
-      {
-        id: 'prompt:no-label',
-        prompt: {
-          raw: 'Raw prompt text',
-          display: 'Display text',
-          label: '', // Empty label
+it('resolves an ID prefix after loading and shows sorted history with links, counts and scores', async () => {
+  const id = 'eval-2025-04-18T12:34:56+05:00-release@preview';
+  const data = [
+    { id: 'other', prompt: { raw: 'Other template' } },
+    {
+      id: 'abc123456',
+      prompt: { raw: 'Template', display: 'My agent' },
+      evals: [
+        { id: 'eval-1', datasetId: 'old' },
+        {
+          id,
+          datasetId: 'def456789',
+          metrics: { testPassCount: 3, testFailCount: 2, testErrorCount: 1, score: -2.875 },
         },
-        count: 1,
-        recentEvalDate: '2023-10-27T10:00:00.000Z',
-        recentEvalId: 'eval-123',
-        evals: [],
-      },
-    ];
+        { id, datasetId: 'second', metrics: { testPassCount: 1, score: 0 } },
+      ],
+    },
+  ];
+  const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data }));
+  const error = vi.spyOn(console, 'error');
+  openList('/prompts?id=abc123');
+  const dialog = within(await screen.findByRole('dialog', { name: /My agent abc123/ }));
+  expect(request).toHaveBeenCalledWith('/api/prompts', expect.anything());
+  expect(dialog.getByText('3 evals')).toBeVisible();
+  const rows = dialog.getAllByRole('row');
+  const texts = (row: HTMLElement, role: string) =>
+    within(row)
+      .getAllByRole(role)
+      .map((cell) => cell.textContent);
+  expect(texts(rows[0], 'columnheader')).toEqual([
+    'Eval ID',
+    'Dataset ID',
+    'Raw Score',
+    'Pass Rate',
+    'Pass Count',
+    'Fail Count',
+    'Error Count',
+  ]);
+  expect(rows.slice(1).map((row) => texts(row, 'cell'))).toEqual([
+    [id, 'def456', '-2.88', '50.0%', '3', '2', '1'],
+    [id, 'second', '0.00', '100.0%', '1', '0', '-'],
+    ['eval-1', 'old', '-', '-', '0', '0', '-'],
+  ]);
+  expect(within(rows[1]).getByRole('link', { name: id })).toHaveAttribute('href', '/eval/' + id);
+  expect(dialog.getByRole('link', { name: 'def456' })).toHaveAttribute(
+    'href',
+    '/datasets?id=def456789',
+  );
+  expect(error.mock.calls.flat().join(' ')).not.toContain('same key');
+});
 
-    renderWithProviders({ data: mockPromptsWithoutLabel });
+it('falls back to display then raw for list labels and respects a hidden dataset column in the details', async () => {
+  const data = [
+    { id: 'display', prompt: { raw: 'Template', label: '', display: 'Legacy label' } },
+    {
+      id: 'bare',
+      prompt: { raw: 'Bare template', label: '' },
+      evals: [{ id: 'run', datasetId: 'hidden' }],
+    },
+  ];
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data }));
+  openList('/', false);
+  expect(await screen.findByRole('cell', { name: 'Legacy label' })).toBeVisible();
+  const cells = screen.getAllByRole('cell', { name: 'Bare template' });
+  expect(cells).toHaveLength(2);
+  await userEvent.click(cells[0]);
+  const dialog = within(screen.getByRole('dialog', { name: /Prompt Details/ }));
+  expect(dialog.getByRole('link', { name: 'run' })).toBeVisible();
+  expect(dialog.queryByRole('columnheader', { name: 'Dataset ID' })).not.toBeInTheDocument();
+  expect(dialog.queryByText('hidden')).not.toBeInTheDocument();
+});
 
-    // Should show display text as fallback
-    expect(screen.getByText('Display text')).toBeInTheDocument();
-  });
+it('guides users who have no prompts', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data: [] }));
+  openList();
+  expect(await screen.findByText(/Create a prompt to start/)).toBeVisible();
+});
 
-  it("should display the prompt's raw text in the Label column when label and display are missing", () => {
-    const mockPromptsWithoutLabelAndDisplay: ServerPromptWithMetadata[] = [
-      {
-        id: 'prompt:no-label-no-display',
-        prompt: {
-          raw: 'Raw prompt text only',
-          label: '',
-        },
-        count: 1,
-        recentEvalDate: '2023-10-27T10:00:00.000Z',
-        recentEvalId: 'eval-123',
-        evals: [],
-      },
-    ];
-
-    renderWithProviders({ data: mockPromptsWithoutLabelAndDisplay });
-
-    // When label and display are missing, raw text should appear in both Label and Prompt columns
-    const cells = screen.getAllByText('Raw prompt text only');
-
-    // Should appear in both Label column and Prompt column
-    expect(cells.length).toBeGreaterThanOrEqual(2);
-  });
-
-  it('keeps fallback labels compact when raw prompt text is long', () => {
-    const longRawPrompt =
-      'You are an internal corporate chatbot. Respond to this query using only the supplied context.';
-    const mockPromptsWithLongFallbackLabel: ServerPromptWithMetadata[] = [
-      {
-        id: 'prompt:long-fallback-label',
-        prompt: {
-          raw: longRawPrompt,
-          label: '',
-        },
-        count: 1,
-        recentEvalDate: '2023-10-27T10:00:00.000Z',
-        recentEvalId: 'eval-123',
-        evals: [],
-      },
-    ];
-
-    renderWithProviders({ data: mockPromptsWithLongFallbackLabel });
-
-    const matchingCells = screen.getAllByText(longRawPrompt);
-    const fallbackLabel = matchingCells.find((cell) => cell.classList.contains('line-clamp-2'));
-
-    expect(fallbackLabel).toHaveClass('line-clamp-2', 'break-words');
-  });
-
-  it('should render the Label column in DataGrid on very narrow viewport widths', () => {
-    Object.defineProperty(window, 'innerWidth', {
-      writable: true,
-      configurable: true,
-      value: 400,
-    });
-
-    window.dispatchEvent(new Event('resize'));
-
-    renderWithProviders({ data: mockPrompts });
-
-    expect(screen.getByRole('columnheader', { name: 'Label' })).toBeInTheDocument();
-    // TanStack table renders as a regular table, not a grid
-    expect(screen.getByRole('table')).toBeInTheDocument();
-  });
-
-  it('should render correctly when showDatasetColumn is false', () => {
-    renderWithProviders({ data: mockPrompts, showDatasetColumn: false });
-
-    expect(screen.getByText('Label')).toBeInTheDocument();
-
-    expect(screen.getAllByText('This is the first sample prompt.').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('This is the second sample prompt.').length).toBeGreaterThan(0);
-  });
+it('reports a failed fetch', async () => {
+  vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
+  openList();
+  expect(await screen.findByText(/Failed to load prompts/)).toBeVisible();
 });

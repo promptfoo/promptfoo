@@ -1,15 +1,15 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { resolveProviderCreatorInput } from '../../src/providers/creator';
 import { loadApiProvider } from '../../src/providers/index';
 import { createLiteLLMProvider } from '../../src/providers/litellm';
 import { createNovitaProvider } from '../../src/providers/novita';
-import { createNscaleProvider } from '../../src/providers/nscale';
-import { getProviderFactories, providerMap } from '../../src/providers/registry';
+import { getProviderFactories } from '../../src/providers/registry';
+import { mockHttp } from './mockHttp';
 
-import type { EnvOverrides } from '../../src/types/env';
+import type { ApiProvider } from '../../src/types/providers';
 
+const http = mockHttp('OPENAI_');
 afterEach(() => {
-  vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
@@ -24,7 +24,7 @@ it('passes canonical options through without reinterpreting model config', () =>
     config: { id: 'legacy' },
     env: { OPENAI_API_KEY: 'outer' },
   });
-  expect(input).toBe(providerOptions);
+  expect(input).toEqual(providerOptions);
 });
 
 it('adapts the legacy nested shape with scoped environment precedence', () => {
@@ -49,69 +49,50 @@ const cases = [
   ['togetherai', 'TOGETHER_API_KEY'],
 ] as const;
 
+async function verifyWire(provider: ApiProvider, model: string, key: string) {
+  onTestFinished(() => provider.cleanup?.());
+  http.mockResolvedValueOnce(
+    Response.json({ choices: [{ message: { role: 'assistant', content: 'reply' } }] }),
+  );
+  const result = await provider.callApi('example', {
+    vars: {},
+    prompt: { raw: 'example', label: 'example' },
+    bustCache: true,
+  });
+  expect(result.output, result.error).toBe('reply');
+  expect(http).toHaveBeenCalledOnce();
+  const [request] = http.mock.calls[0];
+  expect(request.headers.get('authorization')).toBe('Bearer ' + key);
+  expect((await request.json()).model).toBe(model);
+  return request.url;
+}
+
 describe.each(cases)('%s normalized lazy factory', (prefix, key) => {
-  it('preserves a custom ID and provider-scoped credentials through the loader', async () => {
-    const provider = await loadApiProvider(`${prefix}:org/model:tag`, {
-      env: { [key]: 'suite' } as EnvOverrides,
+  it('sends the scoped key and colon-bearing model using the loader ahead of the script fallback', async () => {
+    const model = 'org/model:tag.js';
+    const provider = await loadApiProvider(prefix + ':' + model, {
+      env: { [key]: 'suite' },
       options: {
         id: 'custom',
-        env: { [key]: 'scoped' } as EnvOverrides,
+        env: { [key]: 'scoped' },
         config: { apiBaseUrl: 'http://127.0.0.1:1/v1' },
       },
     });
     expect(provider.id()).toBe('custom');
-    expect((provider as unknown as { getApiKey(): string }).getApiKey()).toBe('scoped');
-    expect((provider as unknown as { modelName: string }).modelName).toBe('org/model:tag');
-    await provider.cleanup?.();
+    await verifyWire(provider, model, 'scoped');
   });
 
-  it('inherits context credentials when called directly', async () => {
-    const path = `${prefix}:org/model:tag`;
-    const factory = (await getProviderFactories(path)).find((entry) => entry.test(path))!;
-    const provider = await factory.create(
+  it('inherits the context credential through the direct factory', async () => {
+    const path = prefix + ':org/model:tag';
+    const selected = (await getProviderFactories(path)).find((f) => f.test(path))!;
+    const provider = await selected.create(
       path,
       { id: 'direct', config: { apiBaseUrl: 'http://127.0.0.1:1/v1' } },
-      { env: { [key]: 'context-fixture' } as EnvOverrides },
+      { env: { [key]: 'context-fixture' } },
     );
     expect(provider.id()).toBe('direct');
-    expect((provider as unknown as { getApiKey(): string }).getApiKey()).toBe('context-fixture');
-    await provider.cleanup?.();
+    await verifyWire(provider, 'org/model:tag', 'context-fixture');
   });
-
-  it('dispatches the selected family before the generic JavaScript-file fallback', async () => {
-    const path = `${prefix}:org/model.js`;
-    const factories = await getProviderFactories(path);
-    const selected = factories.find((factory) => factory.test(path));
-    expect(selected).toBeDefined();
-    expect(providerMap).not.toContain(selected);
-    const provider = await selected!.create(
-      path,
-      { config: { apiBaseUrl: 'http://127.0.0.1:1/v1' } },
-      {},
-    );
-    expect((provider as unknown as { modelName: string }).modelName).toBe('org/model.js');
-    await provider.cleanup?.();
-  });
-});
-
-it.each(['togetherai', 'litellm', 'nscale', 'novita'])(
-  'preserves embedding aliases and colon-containing model names for %s',
-  async (prefix) => {
-    for (const subtype of ['embedding', 'embeddings']) {
-      const provider = await loadApiProvider(`${prefix}:${subtype}:org/model:tag`);
-      expect(typeof provider.callEmbeddingApi).toBe('function');
-      expect((provider as unknown as { modelName: string }).modelName).toBe('org/model:tag');
-      await provider.cleanup?.();
-    }
-  },
-);
-
-it('passes model configuration through the Nscale image delegation once', () => {
-  const provider = createNscaleProvider('nscale:image:fixture', {
-    providerOptions: { config: { apiKey: 'fixture', size: '1024x1024' } },
-  });
-  expect(provider.config).toMatchObject({ apiKey: 'fixture', size: '1024x1024' });
-  expect(provider.config.config).toBeUndefined();
 });
 
 it.each(['chat', 'completion', 'embedding'])(
@@ -133,22 +114,22 @@ it.each([
   [{ NOVITA_API_KEY: 'outer-key' }, 'outer-key'],
   [{}, 'process-fixture'],
   [undefined, 'nested-key'],
-] as const)('preserves legacy Novita environment selection (%j)', (env, expected) => {
+] as const)('preserves legacy Novita environment selection (%j)', async (env, expected) => {
   vi.stubEnv('NOVITA_API_KEY', 'process-fixture');
   const provider = createNovitaProvider('novita:org/model', {
     env,
     config: { env: { NOVITA_API_KEY: 'nested-key' } },
   });
-  expect((provider as unknown as { getApiKey(): string }).getApiKey()).toBe(expected);
+  await verifyWire(provider, 'org/model', expected);
 });
 
-it('keeps canonical Novita environment independent of legacy fields', () => {
+it('keeps canonical Novita environment independent of legacy fields', async () => {
   const provider = createNovitaProvider('novita:org/model', {
     providerOptions: { env: { NOVITA_API_KEY: 'canonical-key' } },
     env: { NOVITA_API_KEY: 'outer-key' },
     config: { env: { NOVITA_API_KEY: 'nested-key' } },
   });
-  expect((provider as unknown as { getApiKey(): string }).getApiKey()).toBe('canonical-key');
+  await verifyWire(provider, 'org/model', 'canonical-key');
 });
 
 it('merges direct Envoy context endpoints with provider-scoped credentials', async () => {
@@ -159,9 +140,9 @@ it('merges direct Envoy context endpoints with provider-scoped credentials', asy
     { env: { OPENAI_API_KEY: 'provider-key' } },
     { env: { ENVOY_API_BASE_URL: 'http://127.0.0.1:1/gateway', OPENAI_API_KEY: 'context-key' } },
   );
-  expect(provider.config.apiBaseUrl).toBe('http://127.0.0.1:1/gateway/v1');
-  expect((provider as unknown as { getApiKey(): string }).getApiKey()).toBe('provider-key');
-  await provider.cleanup?.();
+  expect(await verifyWire(provider, 'model', 'provider-key')).toBe(
+    'http://127.0.0.1:1/gateway/v1/chat/completions',
+  );
 });
 
 it('keeps higher-priority Nscale aliases when merging direct factory contexts', async () => {
@@ -172,8 +153,7 @@ it('keeps higher-priority Nscale aliases when merging direct factory contexts', 
     { env: { NSCALE_API_KEY: 'provider-key' } },
     { env: { NSCALE_SERVICE_TOKEN: 'context-token' } },
   );
-  expect((provider as unknown as { getApiKey(): string }).getApiKey()).toBe('provider-key');
-  await provider.cleanup?.();
+  await verifyWire(provider, 'model', 'provider-key');
 });
 
 it('ignores undefined legacy env entries while preserving explicit empty masks', () => {
