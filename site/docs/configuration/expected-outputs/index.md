@@ -120,8 +120,8 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [icontains](/docs/configuration/expected-outputs/deterministic/#contains)                                          | output contains a string or number as text, case insensitive                    |
 | [regex](/docs/configuration/expected-outputs/deterministic/#regex)                                                 | output matches regex                                                            |
 | [starts-with](/docs/configuration/expected-outputs/deterministic/#starts-with)                                     | output starts with a string or number as text                                   |
-| [contains-any](/docs/configuration/expected-outputs/deterministic/#contains-any)                                   | output contains any complete item from the list or array variable               |
-| [contains-all](/docs/configuration/expected-outputs/deterministic/#contains-all)                                   | output contains every complete item from the list or array variable             |
+| [contains-any](/docs/configuration/expected-outputs/deterministic/#contains-any)                                   | output contains any of the listed substrings                                    |
+| [contains-all](/docs/configuration/expected-outputs/deterministic/#contains-all)                                   | output contains all list of substrings                                          |
 | [icontains-any](/docs/configuration/expected-outputs/deterministic/#contains-any)                                  | output contains any of the listed substrings, case insensitive                  |
 | [icontains-all](/docs/configuration/expected-outputs/deterministic/#contains-all)                                  | output contains all list of substrings, case insensitive                        |
 | [is-json](/docs/configuration/expected-outputs/deterministic/#is-json)                                             | output is valid json (optional JSON schema, including boolean schemas)          |
@@ -473,6 +473,8 @@ The general format is `type:value` or `type(threshold):value`. Values without a 
 | `file://path`                | External file   | `file://assertions/custom.js`               |
 | `not-type:value`             | Negated         | `not-contains:error`                        |
 | `levenshtein(N):value`       | `levenshtein`   | `levenshtein(5):expected text`              |
+
+The CSV forms of `contains-any` and `contains-all` parse comma-separated values. In YAML, [pass an array variable](/docs/configuration/test-cases#passing-arrays-to-assertions) to preserve commas and quotes in each item. Empty strings in either list are invalid.
 
 When the `__expected` field is provided, the success and failure statistics in the evaluation summary will be based on whether the expected criteria are met.
 

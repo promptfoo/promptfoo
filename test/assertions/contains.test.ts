@@ -3,8 +3,13 @@ import { runAssertion } from '../../src/assertions';
 
 import type { Assertion } from '../../src/types';
 
-function grade(type: Assertion['type'], value: Assertion['value'], output: string) {
-  return runAssertion({ assertion: { type, value }, test: {}, providerResponse: { output } });
+function grade(
+  type: Assertion['type'],
+  value: Assertion['value'],
+  output: string,
+  vars?: Record<string, string | string[]>,
+) {
+  return runAssertion({ assertion: { type, value }, test: { vars }, providerResponse: { output } });
 }
 
 describe.each(['contains', 'icontains'] as const)('%s numbers', (type) => {
@@ -40,29 +45,27 @@ it.each([
   ['not-contains-any', 'France', true],
   ['contains-any', 'I live in Lyon, France.', true],
 ] as const)('%s keeps commas inside array var items for %j', async (type, output, pass) => {
-  const result = await runAssertion({
-    assertion: { type, value: '{{ cities }}' },
-    test: { vars: { cities: ['Paris, France', 'Lyon, France'] } },
-    providerResponse: { output },
-  });
-  expect(result.pass).toBe(pass);
+  const cities = ['Paris, France', 'Lyon, France'];
+  expect((await grade(type, '{{ cities }}', output, { cities })).pass).toBe(pass);
 });
 
 it('keeps quotes inside array var items', async () => {
-  const result = await runAssertion({
-    assertion: { type: 'icontains-any', value: '{{ phrases }}' },
-    test: { vars: { phrases: ['"yes" loudly', 'no thanks'] } },
-    providerResponse: { output: 'She said "YES" loudly' },
+  const phrases = ['"yes" loudly', 'no thanks'];
+  const result = await grade('icontains-any', '{{ phrases }}', 'She said "YES" loudly', {
+    phrases,
   });
   expect(result.pass).toBe(true);
 });
 
+it('rejects an empty array variable item instead of matching every output', async () => {
+  const cities = ['', 'Paris, France'];
+  await expect(grade('contains-any', '{{ cities }}', 'London', { cities })).rejects.toThrow(
+    'empty value',
+  );
+});
+
 it('still splits a string variable into comma-separated values', async () => {
-  const result = await runAssertion({
-    assertion: { type: 'contains-any', value: '{{ cities }}' },
-    test: { vars: { cities: 'Paris,Lyon' } },
-    providerResponse: { output: 'Paris' },
-  });
+  const result = await grade('contains-any', '{{ cities }}', 'Paris', { cities: 'Paris,Lyon' });
   expect(result.pass).toBe(true);
 });
 
@@ -89,7 +92,7 @@ describe('contains lists supplied as text', () => {
   });
 
   it('distinguishes a quoted empty field from an empty list', async () => {
-    expect((await grade('contains-any', '"",', '')).pass).toBe(true);
+    await expect(grade('contains-any', '"",', '')).rejects.toThrow('empty value');
     expect((await grade('contains-any', '  , ,  ', '')).pass).toBe(false);
   });
 
