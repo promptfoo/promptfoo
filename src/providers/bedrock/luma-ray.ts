@@ -6,11 +6,9 @@
  */
 
 import logger from '../../logger';
-import { ellipsize } from '../../util/text';
 import { AwsBedrockGenericProvider, loadBedrockImageData } from './base';
-import { runBedrockVideoJob, storeBedrockVideo } from './videoJob';
+import { bedrockVideoImageFormat, generateBedrockVideo } from './videoJob';
 
-import type { BlobRef } from '../../blobs';
 import type { EnvOverrides } from '../../types/env';
 import type {
   ApiProvider,
@@ -18,7 +16,7 @@ import type {
   CallApiOptionsParams,
   ProviderResponse,
 } from '../../types/providers';
-import type { LumaRayKeyframe, LumaRayKeyframes, LumaRayVideoOptions } from './index';
+import type { LumaRayKeyframes, LumaRayVideoOptions } from './index';
 
 // =============================================================================
 // Constants
@@ -60,81 +58,32 @@ export class LumaRayVideoProvider extends AwsBedrockGenericProvider implements A
     return `[Luma Ray 2 Video Provider ${this.modelName}]`;
   }
 
-  /**
-   * Load image data from file:// path or return as-is if base64
-   */
-  private loadImageData(imagePath: string): { data?: string; error?: string } {
-    return loadBedrockImageData(imagePath);
-  }
-
-  /**
-   * Detect image format from path or data
-   */
-  private detectImageFormat(imagePath: string): 'image/jpeg' | 'image/png' {
-    const lowerPath = imagePath.toLowerCase();
-    if (lowerPath.includes('.png') || lowerPath.startsWith('ivborw')) {
-      return 'image/png';
-    }
-    return 'image/jpeg';
-  }
-
-  /**
-   * Build a keyframe from image path
-   */
-  private buildKeyframe(imagePath: string): { keyframe?: LumaRayKeyframe; error?: string } {
-    const { data, error } = this.loadImageData(imagePath);
-    if (error || !data) {
-      return { error: error || 'Failed to load image' };
-    }
-
-    return {
-      keyframe: {
-        type: 'image',
-        source: {
-          type: 'base64',
-          media_type: this.detectImageFormat(imagePath),
-          data,
-        },
-      },
-    };
-  }
-
-  /**
-   * Build keyframes from config convenience properties
-   */
   private buildKeyframes(config: LumaRayVideoOptions): {
     keyframes?: LumaRayKeyframes;
     error?: string;
   } {
-    // If keyframes are already provided, use them directly
     if (config.keyframes) {
       return { keyframes: config.keyframes };
     }
 
-    // Build from convenience properties
     const keyframes: LumaRayKeyframes = {};
-
-    if (config.startImage) {
-      const { keyframe, error } = this.buildKeyframe(config.startImage);
-      if (error) {
-        return { error: `Start image error: ${error}` };
+    for (const [frame, image, label] of [
+      ['frame0', config.startImage, 'Start'],
+      ['frame1', config.endImage, 'End'],
+    ] as const) {
+      if (!image) {
+        continue;
       }
-      keyframes.frame0 = keyframe;
-    }
-
-    if (config.endImage) {
-      const { keyframe, error } = this.buildKeyframe(config.endImage);
-      if (error) {
-        return { error: `End image error: ${error}` };
+      const { data, error } = loadBedrockImageData(image);
+      if (error || !data) {
+        return { error: `${label} image error: ${error || 'Failed to load image'}` };
       }
-      keyframes.frame1 = keyframe;
+      keyframes[frame] = {
+        type: 'image',
+        source: { type: 'base64', media_type: `image/${bedrockVideoImageFormat(image)}`, data },
+      };
     }
-
-    if (Object.keys(keyframes).length === 0) {
-      return {};
-    }
-
-    return { keyframes };
+    return Object.keys(keyframes).length ? { keyframes } : {};
   }
 
   /**
@@ -201,13 +150,6 @@ export class LumaRayVideoProvider extends AwsBedrockGenericProvider implements A
     return `${width}x${height}`;
   }
 
-  /**
-   * Get duration in seconds from duration string
-   */
-  private getDurationSeconds(duration: string): number {
-    return duration === '9s' ? 9 : 5;
-  }
-
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
@@ -262,11 +204,7 @@ export class LumaRayVideoProvider extends AwsBedrockGenericProvider implements A
       s3OutputUri,
     });
 
-    const {
-      response,
-      error: jobError,
-      invocationArn: submittedArn,
-    } = await runBedrockVideoJob(
+    return generateBedrockVideo(
       this,
       {
         label: 'Luma Ray',
@@ -274,95 +212,17 @@ export class LumaRayVideoProvider extends AwsBedrockGenericProvider implements A
         s3OutputUri,
         pollIntervalMs: config.pollIntervalMs || DEFAULT_POLL_INTERVAL_MS,
         maxPollTimeMs: config.maxPollTimeMs || DEFAULT_MAX_POLL_TIME_MS,
-      },
-      options?.abortSignal,
-    );
-    if (jobError || !response) {
-      return {
-        error: jobError || 'Polling failed',
-        ...(submittedArn && {
-          metadata: { invocationArn: submittedArn, model: this.modelName, s3OutputUri },
+        prompt,
+        startTime,
+        downloadFromS3: config.downloadFromS3,
+        describe: () => ({
+          duration: duration === '9s' ? 9 : 5,
+          dimensions: this.getVideoDimensions(aspectRatio, resolution),
+          metadata: { duration, resolution, aspectRatio, loop: config.loop },
         }),
-      };
-    }
-    const invocationArn = response.invocationArn;
-    const metadata = { invocationArn, model: this.modelName, s3OutputUri };
-
-    try {
-      // Get S3 output location
-      const outputS3Uri = response.outputDataConfig?.s3OutputDataConfig?.s3Uri;
-      if (!outputS3Uri) {
-        return { error: 'No output location in response', metadata };
-      }
-
-      metadata.s3OutputUri = outputS3Uri;
-      options?.abortSignal?.throwIfAborted();
-
-      // Download and store video (if enabled)
-      let blobRef: BlobRef | undefined;
-      const outputUrl = `${outputS3Uri}/output.mp4`;
-
-      if (config.downloadFromS3 !== false) {
-        const { blobRef: ref, error: downloadError } = await storeBedrockVideo(
-          this,
-          'Luma Ray',
-          outputS3Uri,
-          context,
-          options?.abortSignal,
-        );
-        options?.abortSignal?.throwIfAborted();
-        if (downloadError) {
-          logger.warn(`[Luma Ray] Failed to download video: ${downloadError}. Using S3 URL.`);
-        } else {
-          blobRef = ref;
-        }
-      }
-
-      const latencyMs = Date.now() - startTime;
-      const durationSeconds = this.getDurationSeconds(duration);
-      const dimensions = this.getVideoDimensions(aspectRatio, resolution);
-
-      // Format output
-      const sanitizedPrompt = prompt
-        .replace(/\r?\n|\r/g, ' ')
-        .replace(/\[/g, '(')
-        .replace(/\]/g, ')');
-      const ellipsizedPrompt = ellipsize(sanitizedPrompt, 50);
-      const videoUrl = blobRef?.uri || outputUrl;
-      const output = `[Video: ${ellipsizedPrompt}](${videoUrl})`;
-
-      return {
-        output,
-        cached: false,
-        latencyMs,
-        video: {
-          id: invocationArn,
-          blobRef,
-          url: blobRef ? undefined : outputUrl,
-          format: 'mp4',
-          size: dimensions,
-          duration: durationSeconds,
-          model: this.modelName,
-          resolution: dimensions,
-        },
-        metadata: {
-          ...metadata,
-          duration,
-          resolution,
-          aspectRatio,
-          loop: config.loop,
-          ...(blobRef && { blobHash: blobRef.hash }),
-        },
-      };
-    } catch (error) {
-      if (!options?.abortSignal?.aborted) {
-        throw error;
-      }
-      return {
-        error: error instanceof Error ? error.message : String(error),
-        latencyMs: Date.now() - startTime,
-        metadata,
-      };
-    }
+      },
+      context,
+      options,
+    );
   }
 }
