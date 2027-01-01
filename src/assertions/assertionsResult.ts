@@ -12934,7 +12934,14 @@ export class AssertionsResult {
               finalComponents as GradingResult[],
               rootPromotedSelection,
               '',
-              assertionContext(scoringResult, undefined),
+              // The returned root's retained list inherits the
+              // context from above it (none at the root), not
+              // the root's own scorer-supplied assertion:
+              // starting in that assertion missed a selection
+              // snapshotted with no context and cleared the
+              // promoted flag, counting the child beside the
+              // root.
+              childAssertionContext(scoringResult, undefined),
               (listPath) =>
                 new Set(
                   listPath === '' ? (copyEntryIndexes ?? []) : (nestedCopyEntries[listPath] ?? []),

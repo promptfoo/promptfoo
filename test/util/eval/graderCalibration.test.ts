@@ -15544,5 +15544,39 @@ describe('calculateGraderCalibration', () => {
         expect(summary!.accuracy).toBeCloseTo(1 / 2);
       }
     });
+
+    it('5115483405 uses child context when refreshing a returned promoted root', async () => {
+      // A scorer labelling a distribution-only child
+      // classifier: cat, retaining it and an incorrect
+      // sibling, reports two at 1 / 2. A subsequent scorer
+      // returning that aggregate unchanged as its verdict
+      // read three at 2 / 3: the root refresh search started
+      // in the root's cat context rather than the
+      // snapshotted child's absent context, missed the
+      // selection, and cleared the promoted flag, so the
+      // child inherited cat beside the root. The search now
+      // starts from the returned root's child context.
+      const leaf: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'leaf',
+        metadata: { classification: { cat: 0.8, dog: 0.2 } },
+      };
+      const inner = await aggregate([leaf, classifier('dog')], async (_scores, context) => ({
+        ...context!.componentResults![0],
+        assertion: { type: 'classifier', value: 'cat' },
+      }));
+      for (const input of [inner, JSON.parse(JSON.stringify(inner)) as GradingResult]) {
+        const outer = await aggregate(
+          [input],
+          async (_scores, context) => context!.componentResults![0],
+        );
+        for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(2);
+          expect(summary!.accuracy).toBeCloseTo(1 / 2);
+        }
+      }
+    });
   });
 });
