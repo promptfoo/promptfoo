@@ -228,7 +228,9 @@ describe('ElevenLabs HTTP client', () => {
     },
     {
       status: 422,
-      detail: [{ loc: ['body', 'text'], msg: 'Field required', type: 'missing' }],
+      detail: [
+        { loc: ['body', 'text'], msg: 'Field required', type: 'missing', input: 'private text' },
+      ],
       name: 'ElevenLabsAPIError',
       message: '[{"loc":["body","text"],"msg":"Field required","type":"missing"}]',
     },

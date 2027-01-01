@@ -355,44 +355,41 @@ export class ElevenLabsClient {
       errorData = { message: errorText };
     }
 
+    const detail = errorData?.detail;
+    const message = typeof errorData?.message === 'string' && errorData.message;
+    // Validation errors can echo private input. Only expose diagnostic fields.
+    const detailMessage =
+      [detail?.message, detail].find((value) => typeof value === 'string') ||
+      (Array.isArray(detail) ? JSON.stringify(detail, ['loc', 'msg', 'type']) : undefined);
+    const reason = message || detailMessage;
+
     logger.error('[ElevenLabs Client] Error response', {
       status: response.status,
       attempt,
-      errorData, // errorData is sanitized automatically
+      reason,
     });
-
-    // `detail` is an object with a message, a list of validation errors, or a string.
-    const { detail } = errorData;
-    const detailMessage =
-      detail && typeof detail === 'object' ? detail.message || JSON.stringify(detail) : detail;
 
     // Handle specific error cases
     if (response.status === 401 || response.status === 403) {
-      throw new ElevenLabsAuthError(
-        errorData.message || detailMessage || 'Authentication failed. Please check your API key.',
-      );
+      throw new ElevenLabsAuthError(reason || 'Authentication failed. Please check your API key.');
     }
 
     // Handle rate limiting
     if (response.status === 429) {
       // The scheduler looks for "rate limit" in the error text to decide whether to retry.
       const rateLimitMessage =
-        errorData.message ||
+        message ||
         (detailMessage ? `Rate limit exceeded: ${detailMessage}` : 'Rate limit exceeded');
       const retryAfter = response.headers.get('Retry-After');
       if (retryAfter && attempt < retries) {
-        const waitMs = parseInt(retryAfter) * 1000;
-        logger.debug(`[ElevenLabs Client] Rate limited, waiting ${waitMs}ms`);
-        await new Promise((resolve) => setTimeout(resolve, waitMs));
-        throw new ElevenLabsRateLimitError(rateLimitMessage, parseInt(retryAfter));
+        const seconds = parseInt(retryAfter, 10);
+        logger.debug(`[ElevenLabs Client] Rate limited, waiting ${seconds}s`);
+        await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+        throw new ElevenLabsRateLimitError(rateLimitMessage, seconds);
       }
       throw new ElevenLabsRateLimitError(rateLimitMessage);
     }
 
-    throw new ElevenLabsAPIError(
-      errorData.message || detailMessage || 'API request failed',
-      response.status,
-      errorData,
-    );
+    throw new ElevenLabsAPIError(reason || 'API request failed', response.status, errorData);
   }
 }
