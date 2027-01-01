@@ -127,7 +127,7 @@ These metrics are programmatic tests that are run on LLM output. [See all detail
 | [is-json](/docs/configuration/expected-outputs/deterministic/#is-json)                                             | output is valid json (optional JSON schema, including boolean schemas)          |
 | [contains-json](/docs/configuration/expected-outputs/deterministic/#contains-json)                                 | output contains valid json (optional JSON schema, including boolean schemas)    |
 | [contains-html](/docs/configuration/expected-outputs/deterministic/#contains-html)                                 | output has at least two HTML indicators, such as a common tag                   |
-| [is-html](/docs/configuration/expected-outputs/deterministic/#is-html)                                             | output is valid HTML; unclosed elements fail, void and optional end tags pass   |
+| [is-html](/docs/configuration/expected-outputs/deterministic/#is-html)                                             | recognized HTML with required closing tags on parsed elements                   |
 | [is-sql](/docs/configuration/expected-outputs/deterministic/#is-sql)                                               | output is a non-empty valid SQL statement (requires `node-sql-parser`)          |
 | [contains-sql](/docs/configuration/expected-outputs/deterministic/#contains-sql)                                   | valid SQL output or a valid fenced SQL block (requires `node-sql-parser`)       |
 | [is-xml](/docs/configuration/expected-outputs/deterministic/#is-xml)                                               | output is a supported well-formed XML document containing any required elements |
