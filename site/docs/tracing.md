@@ -117,6 +117,8 @@ Grading spans describe each assertion with `gen_ai.evaluation.name`,
 reason, `gen_ai.evaluation.explanation` records a sanitized, shortened version. Any model call used
 by the grader appears in a child span. See [`is-refusal`](/docs/configuration/expected-outputs/deterministic/#is-refusal) for how provider-reported refusals and output transforms affect grading.
 
+If a grader rejects an invalid threshold before making any provider request, the failed assertion has a grading span with score 0 and no provider child span.
+
 ### Example Trace Output
 
 Check `openai.api.type` to see which endpoint a shorthand provider uses. The span for `openai:gpt-6-luna` on OpenAI shows `responses`.
