@@ -2,22 +2,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import webpack from 'webpack';
 import browserInventoryPlugin from './browser-inventory';
 import type { LoadContext } from '@docusaurus/types';
 
-const directories: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(
-    directories.splice(0).map((directory) => fs.rm(directory, { recursive: true })),
-  );
-});
-
 it('records concatenated client packages while excluding treeshaken and server-only modules', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'site-inventory-'));
-  directories.push(root);
+  onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
   const files: Record<string, string> = {
     'src/main.js':
       'import { unused } from "unused"; import { value } from "used"; import "./components/NewsletterForm.js"; import "./pages/docs/api-reference.js"; console.log(value);',
@@ -49,17 +41,15 @@ it('records concatenated client packages while excluding treeshaken and server-o
     siteDir: root,
     siteConfig: { staticDirectories: ['static'] },
   } as LoadContext);
-  const configure = plugin.configureWebpack!;
-  const clientConfig = configure({}, false, {} as never, undefined);
-  expect(configure({}, true, {} as never, undefined)).toEqual({});
+  const config = (isServer: boolean): webpack.Configuration => ({
+    mode: 'production',
+    context: root,
+    entry: isServer ? 'server-only' : './src/main.js',
+    output: { path: outDir, filename: isServer ? 'server.js' : 'app.js' },
+    ...plugin.configureWebpack!({}, isServer, {} as never, undefined),
+  });
   await new Promise<void>((resolve, reject) => {
-    const compiler = webpack({
-      mode: 'production',
-      context: root,
-      entry: './src/main.js',
-      output: { path: outDir, filename: 'app.js' },
-      ...clientConfig,
-    });
+    const compiler = webpack([config(false), config(true)]);
     compiler.run((error, stats) => {
       compiler.close((closeError) => {
         if (error || closeError || stats?.hasErrors()) {
@@ -70,6 +60,7 @@ it('records concatenated client packages while excluding treeshaken and server-o
       });
     });
   });
+  expect(await fs.readFile(path.join(outDir, 'server.js'), 'utf8')).toContain('server only');
   await fs.cp(path.join(root, 'static'), outDir, { recursive: true });
   await plugin.postBuild!({ outDir } as Parameters<NonNullable<typeof plugin.postBuild>>[0]);
   const inventory = JSON.parse(
