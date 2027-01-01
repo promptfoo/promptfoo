@@ -39,7 +39,7 @@ import { getNunjucksEngine } from './templates';
 import type Eval from '../models/eval';
 import type { EvaluateResult, EvaluateTableOutput } from '../types';
 
-export { SUPPORTED_OUTPUT_FILE_FORMATS };
+export const outputFileFormatList = SUPPORTED_OUTPUT_FILE_FORMATS.join(', ');
 
 export interface OutputOptions {
   includeMedia?: boolean;
@@ -579,7 +579,7 @@ async function writeReport(
   const outputExtension = getOutputFileFormat(outputPath);
   invariant(
     outputExtension,
-    `Unsupported output file format ${path.extname(outputPath).slice(1).toLowerCase()}. Please use one of: ${SUPPORTED_OUTPUT_FILE_FORMATS.join(', ')}.`,
+    `Unsupported output file format ${path.extname(outputPath).slice(1).toLowerCase()}. Please use one of: ${outputFileFormatList}.`,
   );
 
   // Ensure the directory exists (mkdir with recursive is idempotent)

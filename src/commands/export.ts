@@ -8,7 +8,7 @@ import logger from '../logger';
 import Eval from '../models/eval';
 import telemetry from '../telemetry';
 import { getLogDirectory, getLogFiles } from '../util/logs';
-import { createOutputData, SUPPORTED_OUTPUT_FILE_FORMATS, writeOutput } from '../util/output';
+import { createOutputData, outputFileFormatList, writeOutput } from '../util/output';
 import type { Command } from 'commander';
 
 /**
@@ -107,7 +107,7 @@ export function exportCommand(program: Command) {
   exportCmd
     .command('eval <evalId>')
     .description(
-      `Export an eval record; output files support: ${SUPPORTED_OUTPUT_FILE_FORMATS.join(', ')}`,
+      `Export a saved eval to the console by default. The output file extension selects the format (${outputFileFormatList}). Use JSON for legacy imports because CSV can be empty.`,
     )
     .option('-o, --output [outputPath]', 'Output path for the exported file')
     .option('--include-media', 'Embed referenced blob media bytes for portable imports')

@@ -129,41 +129,36 @@ it('exports every row and replay setting from the latest eval, or the saved tabl
   expect(legacy.results.results[1].response.output).toBe('Salut tout le monde !');
 });
 
-it('exports saved evals as CSV with the requested output extension', async () => {
+it.each([
+  ['csv', 'state'],
+  ['html', '<!doctype html>'],
+])('exports a saved eval as %s based on the file extension', async (extension, marker) => {
   const record = await EvalFactory.create();
-  const csvFilename = path.join(dir, 'eval.csv');
+  const report = path.join(dir, `eval.${extension}`);
 
-  await run('eval', record.id, '--output', csvFilename);
+  await run('eval', record.id, '--output', report);
 
   expect(process.exitCode).toBe(0);
-  const csv = fs.readFileSync(csvFilename, 'utf8');
-  expect(csv).toContain('state');
-  expect(csv).toContain('colorado');
-  expect(csv).toContain('denver');
-  expect(csv).toContain('california');
-  expect(csv).toContain('san francisco');
+  const contents = fs.readFileSync(report, 'utf8');
+  expect(contents).toContain(marker);
+  for (const value of ['colorado', 'denver', 'california', 'san francisco']) {
+    expect(contents).toContain(value);
+  }
 });
 
-it('exports saved evals as HTML reports with the requested output extension', async () => {
-  const record = await EvalFactory.create();
-  const htmlFilename = path.join(dir, 'eval.html');
+it('explains the console default and supported formats in saved eval help', () => {
+  const program = new Command();
+  exportCommand(program);
+  const command = program.commands
+    .find((cmd) => cmd.name() === 'export')
+    ?.commands.find((cmd) => cmd.name() === 'eval');
+  const help = command?.helpInformation().replace(/\s+/g, ' ');
 
-  await run('eval', record.id, '--output', htmlFilename);
-
-  expect(process.exitCode).toBe(0);
-  const html = fs.readFileSync(htmlFilename, 'utf8');
-  expect(html).toContain('<!doctype html>');
-  expect(html).toContain('colorado');
-  expect(html).toContain('denver');
-  expect(html).toContain('san francisco');
-});
-
-it('lists the supported output formats in saved eval help', () => {
-  const command = new Command();
-  exportCommand(command);
-  const help = command.commands[0].commands[0].helpInformation();
-
-  expect(help.replace(/\s+/g, ' ')).toContain(SUPPORTED_OUTPUT_FILE_FORMATS.join(', '));
+  expect(help).toContain('console by default');
+  expect(help).toContain('file extension selects the format');
+  expect(help).toContain(SUPPORTED_OUTPUT_FILE_FORMATS.join(', '));
+  expect(help).toContain('Use JSON for legacy imports because CSV can be empty.');
+  expect(help).toContain('-o, --output');
 });
 
 function useBlobStore() {
