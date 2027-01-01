@@ -36,9 +36,10 @@ export function summarize(results) {
       const total = indices.reduce((sum, idx) => sum + pairs.get(idx)[column][i], 0);
       return total / pairs.size;
     });
-    const leader = a === b ? 'tie' : a > b ? 'A' : 'B';
+    const gap = Number((a - b).toFixed(4));
+    const leader = gap === 0 ? 'tie' : gap > 0 ? 'A' : 'B';
     lines.push(
-      `Tracking ${share * 100}% | A ${a.toFixed(4)} | B ${b.toFixed(4)} | A - B ${(a - b).toFixed(4)} | leader ${leader}`,
+      `Tracking ${share * 100}% | A ${a.toFixed(4)} | B ${b.toFixed(4)} | A - B ${gap.toFixed(4)} | leader ${leader}`,
     );
   }
 

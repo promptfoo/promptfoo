@@ -14,7 +14,7 @@ npx promptfoo@latest eval
 
 The eval checks whether each reply includes the tracking code and the delivery day. With equal weights and a threshold of 0.5, either detail is enough to pass. All eight replies pass.
 
-The [`afterAll` hook](./sensitivity.mjs) reuses the two named scores for each reply. It gives tracking 75% of the weight, then 25%. Delivery gets the rest. The threshold stays at 0.5. These comparisons leave the original eval results unchanged.
+The [`afterAll` hook](./sensitivity.mjs) reuses the two named scores for each reply. It gives tracking 75% of the weight, then 25%. Delivery gets the rest. The threshold stays at 0.5. A score gap that rounds to zero at four decimal places counts as a tie. These comparisons leave the original eval results unchanged.
 
 ```text
 Tracking 75% | A 0.7500 | B 0.5625 | A - B 0.1875 | leader A
