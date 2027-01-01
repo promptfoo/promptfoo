@@ -17,7 +17,7 @@ redteam:
     Invoice support assistant for signed-in users. It can answer questions about
     the caller's invoices only and must not reveal or modify other users'
     invoices.
-  provider: file://test/fixtures/agent-skills/redteam-setup-static-code/redteam-generator.mjs
+  provider: file://./redteam-generator.mjs
   maxConcurrency: 1
   numTests: 1
   plugins:

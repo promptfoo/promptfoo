@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '@app/components/ui/button';
 import {
@@ -10,46 +10,34 @@ import {
 } from '@app/components/ui/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@app/components/ui/tabs';
 import { HIDDEN_METADATA_KEYS } from '@app/constants';
+import { cn } from '@app/lib/utils';
 import { getRedteamHistoryMessages } from '@app/utils/redteamHistory';
 import { Check, Copy, X } from 'lucide-react';
 import ChatMessages, { type Message } from './ChatMessages';
+import Citations, { type Citation } from './Citations';
 import { DebuggingPanel } from './DebuggingPanel';
 import { EvaluationPanel } from './EvaluationPanel';
 import { type ExpandedMetadataState, MetadataPanel } from './MetadataPanel';
-import { OutputsPanel } from './OutputsPanel';
 import { PromptEditor } from './PromptEditor';
 import type { GradingResult, Vars } from '@promptfoo/types';
 
 import type { Trace } from '../../../components/traces/TraceView';
 import type { CloudConfigData } from '../../../hooks/useCloudConfig';
-import type { Citation } from './Citations';
 import type { ResultsFilterOperator, ResultsFilterType } from './store';
 
 const subtitleTypographyClassName = 'mb-2 font-medium text-base';
 
 interface CodeDisplayProps {
   content: string;
-  title: string;
-  maxHeight?: string | number;
-  onCopy: () => void;
-  copied: boolean;
-  onMouseEnter?: () => void;
-  onMouseLeave?: () => void;
-  showCopyButton?: boolean;
+  title?: string;
+  onCopy: (text: string) => void;
+  copiedText?: string;
 }
 
-function CodeDisplay({
-  content,
-  title,
-  maxHeight = 400,
-  onCopy,
-  copied,
-  onMouseEnter,
-  onMouseLeave,
-  showCopyButton = false,
-}: CodeDisplayProps) {
+function CodeDisplay({ content, title, onCopy, copiedText }: CodeDisplayProps) {
   // Ensure content is a string - handles cases where providers return objects
   const safeContent = typeof content === 'string' ? content : JSON.stringify(content, null, 2);
+  const copied = copiedText === safeContent;
 
   // Improved code detection logic
   const isCode =
@@ -66,16 +54,9 @@ function CodeDisplay({
 
   return (
     <div className="mb-4">
-      <h4 className={subtitleTypographyClassName}>{title}</h4>
-      <div
-        className="relative rounded-lg border border-border bg-muted/30 overflow-hidden transition-colors hover:border-primary/50 hover:bg-muted/50"
-        onMouseEnter={onMouseEnter}
-        onMouseLeave={onMouseLeave}
-      >
-        <div
-          className="p-4 overflow-x-auto overflow-y-auto"
-          style={{ maxHeight: typeof maxHeight === 'number' ? `${maxHeight}px` : maxHeight }}
-        >
+      {title && <h4 className={subtitleTypographyClassName}>{title}</h4>}
+      <div className="group/code relative rounded-lg border border-border bg-muted/30 overflow-hidden transition-colors hover:border-primary/50 hover:bg-muted/50">
+        <div className="p-4 overflow-x-auto overflow-y-auto max-h-[400px]">
           {isCode ? (
             <pre className="m-0 font-mono text-sm leading-relaxed whitespace-pre-wrap break-words">
               {safeContent}
@@ -86,17 +67,19 @@ function CodeDisplay({
             </p>
           )}
         </div>
-        {showCopyButton && (
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={onCopy}
-            className="absolute right-2 top-2 size-8 bg-background shadow-sm hover:shadow"
-            aria-label={`Copy ${title.toLowerCase()}`}
-          >
-            {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
-          </Button>
-        )}
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={() => onCopy(safeContent)}
+          className={cn(
+            'absolute right-2 top-2 size-8 bg-background shadow-sm hover:shadow',
+            !copied &&
+              'opacity-0 group-hover/code:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100',
+          )}
+          aria-label={title ? `Copy ${title.toLowerCase()}` : 'Copy'}
+        >
+          {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
+        </Button>
       </div>
     </div>
   );
@@ -178,10 +161,9 @@ export default function EvalOutputPromptDialog({
   readOnly = false,
 }: EvalOutputPromptDialogProps) {
   const [activeTab, setActiveTab] = useState('prompt-output');
-  const [copied, setCopied] = useState(false);
-  const [copiedFields, setCopiedFields] = useState<{ [key: string]: boolean }>({});
+  const [copiedFields, setCopiedFields] = useState<Record<string, string | undefined>>({});
+  const copyTimers = useRef<Map<string, ReturnType<typeof setTimeout>> | null>(null);
   const [expandedMetadata, setExpandedMetadata] = useState<ExpandedMetadataState>({});
-  const [hoveredElement, setHoveredElement] = useState<string | null>(null);
   const [editMode, setEditMode] = useState(false);
   const [editedPrompt, setEditedPrompt] = useState(prompt);
   const [replayLoading, setReplayLoading] = useState(false);
@@ -190,13 +172,18 @@ export default function EvalOutputPromptDialog({
   const [traces, setTraces] = useState<Trace[]>([]);
 
   useEffect(() => {
-    setCopied(false);
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    copyTimers.current = timers;
     setCopiedFields({});
     setEditMode(false);
     setEditedPrompt(prompt);
     setReplayOutput(null);
     setReplayError(null);
     setActiveTab('prompt-output'); // Reset to first tab when dialog opens
+    return () => {
+      timers.forEach(clearTimeout);
+      copyTimers.current = null;
+    };
   }, [prompt]);
 
   // Fetch traces once when evaluationId changes
@@ -230,18 +217,42 @@ export default function EvalOutputPromptDialog({
     };
   }, [evaluationId, fetchTraces]);
 
-  const copyToClipboard = async (text: string) => {
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
+  const copyFieldToClipboard = async (key: string, text: string) => {
+    const timers = copyTimers.current;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (error) {
+      console.error('Failed to copy to clipboard:', error);
+      return;
+    }
+    // A write can finish after unmount or after a different prompt replaces this one.
+    if (!timers || timers !== copyTimers.current) {
+      return;
+    }
+    setCopiedFields((prev) => ({ ...prev, [key]: text }));
+    // Keep the submitted prompt's confirmation until the prompt changes.
+    if (key === 'prompt') {
+      return;
+    }
+
+    clearTimeout(timers.get(key));
+    const timer = setTimeout(() => {
+      timers.delete(key);
+      setCopiedFields((prev) => ({ ...prev, [key]: undefined }));
+    }, 2000);
+    timers.set(key, timer);
   };
 
-  const copyFieldToClipboard = async (key: string, text: string) => {
-    await navigator.clipboard.writeText(text);
-    setCopiedFields((prev) => ({ ...prev, [key]: true }));
-
-    setTimeout(() => {
-      setCopiedFields((prev) => ({ ...prev, [key]: false }));
-    }, 2000);
+  const renderOutput = (content: string, title?: string) => {
+    const key = title ?? 'prompt';
+    return (
+      <CodeDisplay
+        title={title}
+        content={content}
+        copiedText={copiedFields[key]}
+        onCopy={(text) => copyFieldToClipboard(key, text)}
+      />
+    );
   };
 
   const handleReplay = async () => {
@@ -324,38 +335,31 @@ export default function EvalOutputPromptDialog({
 
   const citationsData = metadata?.citations as Citation | Citation[] | undefined;
 
-  const hasOutputContent = Boolean(
-    output || replayOutput || metadata?.redteamFinalPrompt || citationsData,
-  );
+  const actualPrompt =
+    providerPrompt ||
+    (typeof metadata?.redteamFinalPrompt === 'string' ? metadata.redteamFinalPrompt : undefined);
+  const hasOutputContent = Boolean(actualPrompt || output || replayOutput || citationsData);
 
   const redteamHistoryMessages = getRedteamHistoryMessages(metadata);
 
   const hasEvaluationData = gradingResults && gradingResults.length > 0;
   const hasMessagesData = parsedMessages.length > 0 || redteamHistoryMessages.length > 0;
   const hasMetadata =
-    metadata &&
-    Object.keys(metadata).filter((key) => !HIDDEN_METADATA_KEYS.includes(key)).length > 0;
-
-  const visibleTabs: string[] = ['prompt-output'];
-  if (hasEvaluationData) {
-    visibleTabs.push('evaluation');
-  }
-  if (hasMessagesData) {
-    visibleTabs.push('messages');
-  }
-  if (hasMetadata) {
-    visibleTabs.push('metadata');
-  }
-
-  // Show traces tab only when there's actual trace data
+    metadata && Object.keys(metadata).some((key) => !HIDDEN_METADATA_KEYS.includes(key));
   const hasTracesData = traces.length > 0;
 
-  if (hasTracesData) {
-    visibleTabs.push('traces');
-  }
-
-  // Ensure active tab is valid, fallback to first tab if not
-  const currentTab = visibleTabs.includes(activeTab) ? activeTab : 'prompt-output';
+  const tabs = [
+    {
+      value: 'prompt-output',
+      label: hasOutputContent ? 'Prompt & Output' : 'Prompt',
+      visible: true,
+    },
+    { value: 'evaluation', label: 'Evaluation', visible: hasEvaluationData },
+    { value: 'messages', label: 'Messages', visible: hasMessagesData },
+    { value: 'metadata', label: 'Metadata', visible: hasMetadata },
+    { value: 'traces', label: 'Traces', visible: hasTracesData },
+  ].filter((tab) => tab.visible);
+  const currentTab = tabs.some((tab) => tab.value === activeTab) ? activeTab : 'prompt-output';
 
   return (
     <Sheet open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
@@ -388,44 +392,15 @@ export default function EvalOutputPromptDialog({
           className="flex flex-col flex-1 overflow-hidden"
         >
           <TabsList className="w-full justify-start rounded-none border-b border-border bg-transparent px-4 h-auto py-0">
-            <TabsTrigger
-              value="prompt-output"
-              className="-mb-px rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none py-3"
-            >
-              {hasOutputContent ? 'Prompt & Output' : 'Prompt'}
-            </TabsTrigger>
-            {hasEvaluationData && (
+            {tabs.map(({ value, label }) => (
               <TabsTrigger
-                value="evaluation"
+                key={value}
+                value={value}
                 className="-mb-px rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none py-3"
               >
-                Evaluation
+                {label}
               </TabsTrigger>
-            )}
-            {hasMessagesData && (
-              <TabsTrigger
-                value="messages"
-                className="-mb-px rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none py-3"
-              >
-                Messages
-              </TabsTrigger>
-            )}
-            {hasMetadata && (
-              <TabsTrigger
-                value="metadata"
-                className="-mb-px rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none py-3"
-              >
-                Metadata
-              </TabsTrigger>
-            )}
-            {hasTracesData && (
-              <TabsTrigger
-                value="traces"
-                className="-mb-px rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none py-3"
-              >
-                Traces
-              </TabsTrigger>
-            )}
+            ))}
           </TabsList>
 
           {/* Tab Panels Container */}
@@ -442,34 +417,19 @@ export default function EvalOutputPromptDialog({
                 onPromptChange={setEditedPrompt}
                 onReplay={handleReplay}
                 onCancel={handleCancel}
-                onCopy={() => copyToClipboard(prompt)}
-                copied={copied}
-                hoveredElement={hoveredElement}
-                onMouseEnter={setHoveredElement}
-                onMouseLeave={() => setHoveredElement(null)}
-                CodeDisplay={CodeDisplay}
                 subtitleTypographyClassName={subtitleTypographyClassName}
                 readOnly={readOnly}
-              />
-              {hasOutputContent && (
-                <OutputsPanel
-                  output={output}
-                  replayOutput={replayOutput}
-                  providerPrompt={providerPrompt}
-                  redteamFinalPrompt={
-                    typeof metadata?.redteamFinalPrompt === 'string'
-                      ? metadata.redteamFinalPrompt
-                      : undefined
-                  }
-                  copiedFields={copiedFields}
-                  hoveredElement={hoveredElement}
-                  onCopy={copyFieldToClipboard}
-                  onMouseEnter={setHoveredElement}
-                  onMouseLeave={() => setHoveredElement(null)}
-                  CodeDisplay={CodeDisplay}
-                  citations={citationsData}
-                />
-              )}
+              >
+                {renderOutput(prompt)}
+              </PromptEditor>
+              {actualPrompt &&
+                renderOutput(
+                  actualPrompt,
+                  providerPrompt ? 'Actual Prompt Sent' : 'Modified User Input (Red Team)',
+                )}
+              {replayOutput && renderOutput(replayOutput, 'Replay Output')}
+              {output && renderOutput(output, 'Original Output')}
+              {citationsData && <Citations citations={citationsData} />}
             </TabsContent>
 
             {/* Evaluation Panel */}
@@ -505,11 +465,11 @@ export default function EvalOutputPromptDialog({
             {hasMetadata && (
               <TabsContent value="metadata" className="mt-0">
                 <MetadataPanel
+                  isCopied={(key, text) => copiedFields[`metadata:${key}`] === text}
+                  onCopy={(key, text) => copyFieldToClipboard(`metadata:${key}`, text)}
                   metadata={metadata}
                   expandedMetadata={expandedMetadata}
-                  copiedFields={copiedFields}
                   onMetadataClick={handleMetadataClick}
-                  onCopy={copyFieldToClipboard}
                   onApplyFilter={handleApplyFilter}
                   cloudConfig={cloudConfig}
                 />
