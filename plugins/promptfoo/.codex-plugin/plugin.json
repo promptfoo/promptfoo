@@ -1,7 +1,7 @@
 {
   "name": "promptfoo",
   "version": "0.128.0",
-  "description": "Agent skills for connecting to Promptfoo Enterprise, configuring targets and scan templates, writing evals, and running red team workflows.",
+  "description": "Agent skills for connecting to Promptfoo Enterprise, configuring targets and scan templates, writing evals, assessing eligibility, and running red team workflows.",
   "author": {
     "name": "Promptfoo",
     "email": "support@promptfoo.dev",
@@ -21,7 +21,7 @@
   "interface": {
     "displayName": "Promptfoo",
     "shortDescription": "Test and red team AI agents",
-    "longDescription": "Write evals and run red team scans for AI agents. Configure providers, connect to Promptfoo Enterprise, and manage team targets and scan templates.",
+    "longDescription": "Assess AI agents, write evals and run red team scans. Configure providers, connect to Promptfoo Enterprise, and manage targets and scan templates.",
     "developerName": "Promptfoo",
     "category": "Developer Tools",
     "capabilities": [
