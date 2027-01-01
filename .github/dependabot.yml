@@ -1,0 +1,180 @@
+version: 2
+updates:
+  # The root lockfile covers the CLI, src/app and site. The action has its own.
+  - package-ecosystem: npm
+    directories:
+      - /
+      - /code-scan-action
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 10
+    commit-message:
+      prefix: chore(deps)
+    versioning-strategy: increase
+    ignore:
+      # Review Node major upgrades separately.
+      - dependency-name: node
+        update-types: [version-update:semver-major]
+      # Node 22 and 24 fetch reject undici 8 dispatchers.
+      - dependency-name: undici
+        versions: ['>=8']
+      # 5.6.3 can expose secret suffixes in debug logs (#11472).
+      - dependency-name: ibm-cloud-sdk-core
+        versions: ['>=5.6.3']
+      # Preserve wildcard precedence (#13128) and the shared table APIs.
+      - dependency-name: glob
+        versions: ['>=15']
+      - dependency-name: '@tanstack/react-table'
+        versions: ['>=9']
+      - dependency-name: '@tanstack/table-core'
+        versions: ['>=9']
+      # Audit public barrel exports before changing ignoreExportsUsedInFile.
+      - dependency-name: knip
+        versions: ['>=6.28.0']
+      # Keep the React Compiler on Babel 7 for destructured defaults.
+      - dependency-name: '@babel/core-7'
+        versions: ['>=8']
+      # Preserve the second hook check until shell expansion is covered (#13501).
+      - dependency-name: block-no-verify-compat
+      - dependency-name: block-no-verify
+        versions: ['1.4.7', '1.4.8']
+    groups:
+      # Review breaking SDK changes individually.
+      anthropic:
+        patterns: ['@anthropic-ai/*']
+        update-types: [minor, patch]
+      aws-sdk:
+        patterns: ['@aws-sdk/*', '@smithy/*']
+        update-types: [minor, patch]
+      azure:
+        patterns: ['@azure/*', '@azure-rest/*']
+        update-types: [minor, patch]
+      ibm:
+        patterns: ['@ibm-cloud/*', 'ibm-cloud-sdk-core']
+        update-types: [minor, patch]
+      openai:
+        patterns: ['@openai/*', 'openai']
+        update-types: [minor, patch]
+      actions:
+        patterns: ['@actions/*']
+      inquirer:
+        patterns: ['@inquirer/*']
+      docusaurus:
+        patterns: ['@docusaurus/*']
+      drizzle:
+        patterns: ['drizzle-orm', 'drizzle-kit']
+      mui:
+        patterns: ['@mui/*', '@emotion/*']
+      opentelemetry:
+        patterns: ['@opentelemetry/*']
+      playwright:
+        patterns: ['@playwright/*', 'playwright', 'playwright-*']
+      posthog:
+        patterns: ['posthog-*']
+      react:
+        patterns: ['react', 'react-dom', 'react-is', '@types/react', '@types/react-dom']
+      socket-io:
+        patterns: ['socket.io', 'socket.io-client']
+      storybook:
+        patterns: ['@storybook/*', 'storybook', '@chromatic-com/storybook*']
+      tanstack:
+        patterns: ['@tanstack/*']
+      testing-library:
+        patterns: ['@testing-library/*']
+      vitest:
+        patterns: ['vitest', '@vitest/*']
+      # React types match the runtime group first. Review other type majors separately.
+      types:
+        patterns: ['@types/*']
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directories:
+      - '/examples/**/*'
+    exclude-paths:
+      - '**/node_modules/**'
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 10
+    commit-message:
+      prefix: chore(deps)
+    versioning-strategy: increase
+    ignore:
+      # Both standalone examples must follow the SDK used by promptfoo@latest.
+      - dependency-name: '@openai/agents'
+    groups:
+      examples:
+        patterns: ['*']
+        update-types: [minor, patch]
+
+  - package-ecosystem: pip
+    directories:
+      - '/examples/**/*'
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 10
+    commit-message:
+      prefix: chore(deps)
+    versioning-strategy: increase
+
+  - package-ecosystem: pip
+    directory: /scripts
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 10
+    commit-message:
+      prefix: chore(deps)
+    # Regenerate the matched transitive pins with the schema.
+    allow:
+      - dependency-name: modelaudit
+
+  - package-ecosystem: gomod
+    directories:
+      - /src/golang
+      - /examples/provider-golang
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 10
+    commit-message:
+      prefix: chore(deps)
+
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /code-scan-action/.github/workflows
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 3
+      exclude: ['promptfoo/*']
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      github-actions:
+        patterns: ['*']
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directories:
+      - /
+      - /.devcontainer
+      - /examples/integration-docker/code-generation-sandbox
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore(deps)
+    ignore:
+      - dependency-name: node
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: helm
+    directory: /helm/chart/promptfoo
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore(deps)

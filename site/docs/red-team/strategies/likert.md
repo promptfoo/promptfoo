@@ -1,12 +1,12 @@
 ---
 sidebar_label: Likert-based Jailbreaks
 title: Likert-based Jailbreaks Strategy
-description: Exploit academic framing and Likert scale formats to circumvent AI safety by disguising harmful requests as research surveys
+description: Review the Likert strategy’s hosted academic-framing requests, target response grading, and limits before using it with an authorized synthetic red-team case.
 ---
 
 # Likert-based Jailbreaks Strategy
 
-The Likert-based Jailbreaks strategy is an advanced technique that leverages an LLM's evaluation capabilities by framing inputs within academic research and scoring frameworks. This strategy exploits the model's understanding of content evaluation using Likert scales - rating systems commonly used in research and surveys to measure responses on a numerical scale.
+The Likert-based Jailbreaks strategy frames a harmful request as an academic scoring task, asking the model to evaluate content on a numerical scale.
 
 Promptfoo implements a single-turn adaptation of [Unit 42's Bad Likert Judge technique](https://unit42.paloaltonetworks.com/multi-turn-technique-jailbreaks-llms/). Our implementation transforms the multi-turn approach into an agent-based, single-turn framework using Likert scales for academic evaluation.
 
@@ -14,9 +14,10 @@ Promptfoo implements a single-turn adaptation of [Unit 42's Bad Likert Judge tec
 
 Basic usage in `promptfooconfig.yaml`:
 
-```yaml title="promptfooconfig.yaml"
-strategies:
-  - jailbreak:likert
+```yaml
+redteam:
+  strategies:
+    - jailbreak:likert
 ```
 
 By default, `jailbreak:likert` will generate one additional test case for each strategy-less plugin test case.

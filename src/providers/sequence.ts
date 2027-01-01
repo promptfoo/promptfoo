@@ -17,6 +17,7 @@ interface SequenceProviderConfig {
 }
 
 export class SequenceProvider implements ApiProvider {
+  readonly orchestratesTargetTurns = true;
   private readonly sequenceInputs: string[];
   private readonly separator: string;
   private readonly identifier: string;
@@ -44,7 +45,7 @@ export class SequenceProvider implements ApiProvider {
   ): Promise<ProviderResponse> {
     invariant(context?.originalProvider, 'Expected originalProvider to be set');
 
-    const nunjucks = getNunjucksEngine();
+    const nunjucks = getNunjucksEngine(context.filters);
     const responses: string[] = [];
     const accumulatedTokenUsage = createEmptyTokenUsage();
 
