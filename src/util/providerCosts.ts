@@ -1,6 +1,6 @@
 import { isSafeCost } from './numeric';
 
-import type { ProviderResponse } from '../types/providers';
+import type { ProviderResponse } from '../contracts/providers';
 
 /** Track a known subtotal without presenting a partly priced sequence or retry as complete. */
 export class ProviderCosts {
