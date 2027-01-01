@@ -122,6 +122,7 @@ providers:
 | [Sequence](./sequence.md)                               | Custom - Multi-prompt sequencing                                 | `sequence` with config.inputs array                                                                                   |
 | [Simulated User](./simulated-user.md)                   | Custom - Conversation simulator                                  | `promptfoo:simulated-user`                                                                                            |
 | [WatsonX](./watsonx.md)                                 | IBM's WatsonX                                                    | `watsonx:chat:ibm/granite-4-h-small`                                                                                  |
+| [Weflayr](./weflayr.md)                                 | OpenAI-compatible gateway with benchmark-based model routing     | `openai:chat:claude-opus-5-5` with `apiBaseUrl`                                                                       |
 | [X.AI](./xai.md)                                        | X.AI's models (text, image, video, voice)                        | `xai:grok-4.7-latest`, `xai:image:grok-imagine-image-2.0`, `xai:video:grok-imagine-video`, `xai:voice:grok-voice-3.0` |
 
 ## Provider Syntax
