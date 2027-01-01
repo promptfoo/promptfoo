@@ -5,7 +5,7 @@ import { setImmediate } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { PingRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { ListToolsRequestSchema, PingRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { context, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
 import {
   InMemorySpanExporter,
@@ -183,6 +183,22 @@ describe('MCPClient', () => {
     connection.resolve();
     await rejected;
     expect(connected).toBe(false);
+    expect(client.hasInitialized).toBe(false);
+    expect(client.getAllTools()).toEqual([]);
+  });
+
+  it('disconnects an unpublished server if a later tool page fails', async () => {
+    connect.mockImplementationOnce(async (_, server) => {
+      server.server.setRequestHandler(ListToolsRequestSchema, ({ params }) => {
+        if (params?.cursor) {
+          throw new Error('catalog unavailable');
+        }
+        return { tools: [], nextCursor: 'next' };
+      });
+    });
+    const client = createClient();
+    await expect(client.initialize()).rejects.toThrow('catalog unavailable');
+    expect(connect.mock.calls[0][1].isConnected()).toBe(false);
     expect(client.hasInitialized).toBe(false);
     expect(client.getAllTools()).toEqual([]);
   });
