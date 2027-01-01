@@ -113,24 +113,22 @@ function parseFactualityJsonResponse(
   }
 }
 
-// The option is a standalone "(A)" or "A)". A letter that ends a word, as in "(see above)" or
-// "(Wikipedia)", is not an option.
-const LEGACY_FACTUALITY_OPTION = /(?<![\p{L}\p{M}\p{N}\p{Pc}])\(?([a-eA-E])\)/u;
-// The documented single-letter reply, e.g. "A".
-const SINGLE_LETTER_FACTUALITY_OPTION = /^\s*([a-eA-E])\s*$/;
-
 function parseLegacyFactualityResponse(responseText: string): { option: string; reason: string } {
-  const answerMatch =
-    responseText.match(SINGLE_LETTER_FACTUALITY_OPTION) ??
-    responseText.match(LEGACY_FACTUALITY_OPTION);
-  if (!answerMatch) {
-    throw new Error(`Factuality checker output did not match expected format: ${responseText}`);
+  const trimmed = responseText.trim();
+  if (/^[A-E]$/i.test(trimmed)) {
+    return { option: trimmed.toUpperCase(), reason: responseText };
   }
 
-  const option = answerMatch[1].toUpperCase();
-  const reason = responseText.slice((answerMatch.index ?? 0) + answerMatch[0].length).trim();
-
-  return { option, reason: reason || responseText };
+  // Consume parenthetical prose such as "(vitamin A)" before looking for a bare "A)".
+  const tokens = /\(([A-E])\)|\([^()]*\)|(?<![\p{L}\p{M}\p{N}\p{Pc}])([A-E])\)/giu;
+  for (const match of responseText.matchAll(tokens)) {
+    const letter = match[1] ?? match[2];
+    if (letter) {
+      const reason = responseText.slice(match.index + match[0].length).trim();
+      return { option: letter.toUpperCase(), reason: reason || responseText };
+    }
+  }
+  throw new Error(`Factuality checker output did not match expected format: ${responseText}`);
 }
 
 function getDataUriPayload(data: string): string | undefined {
