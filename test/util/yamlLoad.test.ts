@@ -22,6 +22,11 @@ describe('loadYaml', () => {
     expect(() => loadYaml('prompt: "\\U00110000"')).toThrow(yaml.YAMLException);
   });
 
+  it('preserves blank lines after an escaped line break in a quoted prompt', () => {
+    const content = ['prompt: "First\\', '', '  Second"'].join('\n');
+    expect(loadYaml(content)).toEqual({ prompt: 'First\nSecond' });
+  });
+
   it('applies YAML merge keys like js-yaml v4', () => {
     const content = [
       'defaults: &defaults',

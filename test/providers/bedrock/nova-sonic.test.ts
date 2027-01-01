@@ -233,7 +233,7 @@ it.each([sonic2, sonic25])(
       },
     });
     const { headers, maxConcurrentStreams } = await stream(provider);
-    expect(maxConcurrentStreams).toBe(20);
+    expect(maxConcurrentStreams).toBe(1);
     expect(headers[':path']).toBe(
       '/model/' + encodeURIComponent(model) + '/invoke-with-bidirectional-stream',
     );
@@ -711,6 +711,7 @@ it('keeps cumulative usage isolated between concurrent calls and preserves repor
   });
   const provider = new NovaSonicProvider();
   const results = await Promise.all([provider.callApi('AA=='), provider.callApi('AQ==')]);
+  expect(sessions.size).toBe(2);
   expect(results).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ output: 'Billed\n', tokenUsage: billed }),
