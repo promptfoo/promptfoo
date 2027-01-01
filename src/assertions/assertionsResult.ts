@@ -1302,11 +1302,15 @@ function assertionValueKey(value: unknown, seen = new Set<object>()): string {
 // value can be kilobytes, so serializing it per descendant made
 // recording quadratic in memory and time for a small result. The
 // cached entry validates type, value, and rendered value, so a
-// mutated assertion recomputes. Non-string values are not cached,
-// since an object value can change in place.
-const assertionKeyCache = new WeakMap<
+// mutated assertion recomputes. Object values cache by identity
+// within one traversal phase: serializing a large schema per
+// descendant multiplied descendant count by schema size. The
+// phase cache clears at each aggregation and after a scoring
+// callback returns, so in-place mutation across those
+// boundaries recomputes.
+const assertionKeyCache = new Map<
   object,
-  { type: unknown; value: string; rendered: string | undefined; key: string }
+  { type: unknown; value: unknown; rendered: string | undefined; key: string }
 >();
 
 function effectiveAssertionKey(
@@ -1317,36 +1321,40 @@ function effectiveAssertionKey(
   if (!assertion && rendered === undefined) {
     return '';
   }
-  if (assertion && typeof assertion.value === 'string') {
+  if (assertion && typeof assertion === 'object') {
+    const assertionObject = assertion as { type?: unknown; value?: unknown };
     const cached = assertionKeyCache.get(assertion);
     if (
       cached &&
-      cached.type === assertion.type &&
-      cached.value === assertion.value &&
+      cached.type === assertionObject.type &&
+      cached.value === assertionObject.value &&
       cached.rendered === rendered
     ) {
       return cached.key;
     }
-    const key = JSON.stringify([
-      assertion.type ?? null,
-      assertionValueKey(assertion.value),
-      rendered ?? null,
-    ]);
+    let cachedValueKey: string;
+    try {
+      cachedValueKey = assertionValueKey(assertionObject.value);
+    } catch {
+      cachedValueKey = typeof assertionObject.value;
+    }
+    const key = JSON.stringify([assertionObject.type ?? null, cachedValueKey, rendered ?? null]);
     assertionKeyCache.set(assertion, {
-      type: assertion.type,
-      value: assertion.value,
+      type: assertionObject.type,
+      value: assertionObject.value,
       rendered,
       key,
     });
     return key;
   }
+  const fallback = assertion as { type?: unknown; value?: unknown } | undefined;
   let valueKey: string;
   try {
-    valueKey = assertionValueKey(assertion?.value);
+    valueKey = assertionValueKey(fallback?.value);
   } catch {
-    valueKey = typeof assertion?.value;
+    valueKey = typeof fallback?.value;
   }
-  return JSON.stringify([assertion?.type ?? null, valueKey, rendered ?? null]);
+  return JSON.stringify([fallback?.type ?? null, valueKey, rendered ?? null]);
 }
 
 // The assertion an entry is scored under, with the rendered
@@ -1434,7 +1442,8 @@ function childAssertionContext(
   node: GradingResult,
   inherited?: InheritedAssertionContext,
 ): InheritedAssertionContext | undefined {
-  return node.metadata?.promotedComponentResult === true
+  return node.metadata?.promotedComponentResult === true ||
+    node.metadata?.promotedComponentChildContext === true
     ? inherited
     : assertionContext(node, inherited);
 }
@@ -4244,6 +4253,7 @@ function refreshPromotedSelections(
   selections: Map<GradingResult, PromotedSelection[]>,
   resolveIdentity: ResolveIdentity,
   savedCopyOriginals: Map<GradingResult, GradingResult>,
+  returnedRoot?: GradingResult,
 ): void {
   if (selections.size === 0) {
     return;
@@ -4253,6 +4263,16 @@ function refreshPromotedSelections(
   // occurrence record in its own parent slot instead of the
   // last write overwriting the shared metadata.
   const refreshedOwners = new Map<GradingResult, string>();
+  // Metadata writes defer until every occurrence context is
+  // resolved: clearing a shared owner's first occurrence
+  // changed the child context its next occurrence refreshes
+  // under, missing a valid outside selection.
+  const pendingWrites: {
+    owner: GradingResult;
+    parentList: GradingResult[];
+    index: number;
+    metadata: GradingResult['metadata'];
+  }[] = [];
   const ancestors = new Set<GradingResult>();
   const stack: {
     node: GradingResult;
@@ -4277,6 +4297,27 @@ function refreshPromotedSelections(
   const survivesOutside = (selection: PromotedSelection, ownerPath: string): string | undefined => {
     if (!outsideIndex) {
       outsideIndex = new Map();
+      if (returnedRoot) {
+        // The returned root itself can be the surviving
+        // selected occurrence, with its former owner nested
+        // beneath it.
+        const rootAssertionKey = occurrenceAssertionKey(returnedRoot, undefined);
+        const resolvedRoot = resolveIdentity(returnedRoot);
+        for (const canonical of new Set([
+          canonicalWithSaved(returnedRoot, resolveIdentity, savedCopyOriginals),
+          resolvedRoot,
+          entryCanonicalSurrogate(resolvedRoot),
+          flattenedOriginal(resolvedRoot),
+          savedCopyOriginals.get(resolvedRoot),
+          canonicalWithSaved(returnedRoot, identityResolve, savedCopyOriginals),
+          canonicalWithSaved(resolvedRoot, identityResolve, savedCopyOriginals),
+        ])) {
+          if (!canonical) {
+            continue;
+          }
+          outsideIndex.set(canonical, new Map([[rootAssertionKey, ['']]]));
+        }
+      }
       const indexAncestors = new Set<GradingResult>();
       const indexStack: {
         node: GradingResult;
@@ -4336,9 +4377,22 @@ function refreshPromotedSelections(
         }
       }
     }
-    const paths = outsideIndex.get(selection.canonical)?.get(selection.assertionKey) ?? [];
+    if (
+      returnedRoot &&
+      occurrenceAssertionKey(returnedRoot, undefined) === selection.assertionKey &&
+      returnedRoot.pass === selection.canonical.pass &&
+      returnedRoot.score === selection.canonical.score &&
+      returnedRoot.reason === selection.canonical.reason
+    ) {
+      return '';
+    }
+    const paths =
+      outsideIndex.get(selection.canonical)?.get(selection.assertionKey) ??
+      outsideIndex.get(entryCanonicalSurrogate(selection.canonical))?.get(selection.assertionKey) ??
+      [];
     return paths.find(
-      (candidate) => candidate !== ownerPath && !candidate.startsWith(`${ownerPath}.`),
+      (candidate) =>
+        candidate === '' || (candidate !== ownerPath && !candidate.startsWith(`${ownerPath}.`)),
     );
   };
   // Recorded nested paths grouped by every ancestor path, so an
@@ -4487,12 +4541,19 @@ function refreshPromotedSelections(
       if (found) {
         metadata.promotedComponentResult = true;
         metadata.promotedComponentPath = found;
+        delete metadata.promotedComponentChildContext;
       } else if (survivesOutsidePath === undefined) {
         delete metadata.promotedComponentResult;
         delete metadata.promotedComponentPath;
+        // Preserve the children's assertion context
+        // independently of the alias: clearing the flag
+        // alone would let unannotated children inherit the
+        // verdict assertion they were never labelled with.
+        metadata.promotedComponentChildContext = true;
       } else {
         const ownerSegments = path.split('.').map(Number);
-        const outsideSegments = survivesOutsidePath.split('.').map(Number);
+        const outsideSegments =
+          survivesOutsidePath === '' ? [] : survivesOutsidePath.split('.').map(Number);
         let common = 0;
         while (
           common < Math.min(ownerSegments.length, outsideSegments.length) &&
@@ -4518,34 +4579,7 @@ function refreshPromotedSelections(
           externalSelectionTerminals.set(owner, new WeakRef(terminal));
         }
       }
-      const refreshedRecord = JSON.stringify([
-        metadata.promotedComponentResult ?? null,
-        metadata.promotedComponentPath ?? null,
-      ]);
-      const priorRecord = refreshedOwners.get(owner);
-      if (priorRecord !== undefined && priorRecord !== refreshedRecord) {
-        try {
-          parentList[index] = { ...owner, metadata };
-        } catch {
-          // A frozen parent list keeps the shared record.
-        }
-      } else {
-        refreshedOwners.set(owner, refreshedRecord);
-        try {
-          owner.metadata = metadata;
-        } catch {
-          // A frozen embedded aggregate is replaced in its parent
-          // list; identity registries keyed on the frozen entry do
-          // not follow the replacement, the same bound stamping a
-          // frozen entry already carries.
-          try {
-            parentList[index] = { ...owner, metadata };
-          } catch {
-            // A frozen parent list keeps the stale record, trusted
-            // as stored like the copy provenance beside it.
-          }
-        }
-      }
+      pendingWrites.push({ owner, parentList, index, metadata });
     }
     if (Array.isArray(node.componentResults)) {
       const skippedIndexes = new Set(nestedCopyEntries[path] ?? []);
@@ -4559,6 +4593,31 @@ function refreshPromotedSelections(
             index: childIndex,
             inheritedContext: childInherited,
           });
+        }
+      }
+    }
+  }
+  for (const { owner, parentList, index, metadata } of pendingWrites) {
+    const refreshedRecord = JSON.stringify([
+      metadata?.promotedComponentResult ?? null,
+      metadata?.promotedComponentPath ?? null,
+    ]);
+    const priorRecord = refreshedOwners.get(owner);
+    if (priorRecord !== undefined && priorRecord !== refreshedRecord) {
+      try {
+        parentList[index] = { ...owner, metadata };
+      } catch {
+        // A frozen parent list keeps the shared record.
+      }
+    } else {
+      refreshedOwners.set(owner, refreshedRecord);
+      try {
+        owner.metadata = metadata;
+      } catch {
+        try {
+          parentList[index] = { ...owner, metadata };
+        } catch {
+          // A frozen parent list keeps the stale record.
         }
       }
     }
@@ -11991,6 +12050,10 @@ function stampComponentProvenance(
         };
         const copyClonesByKey = new Map<GradingResult, Map<string, number>>();
         const copyKeysByParent = new Map<GradingResult, Map<GradingResult, Set<string>>>();
+        const copyCountsByParent = new Map<
+          GradingResult,
+          Map<GradingResult, Map<string, number>>
+        >();
         for (let position = 0; position < returned.length; position++) {
           const node = returned[position];
           const parent = returnedParent[position];
@@ -12031,12 +12094,26 @@ function stampComponentProvenance(
             parentKeys.set(canonicalKey, parentAssertionKeys);
           }
           parentAssertionKeys.add(assertionKey);
+          let parentCounts = copyCountsByParent.get(parent);
+          if (!parentCounts) {
+            parentCounts = new Map();
+            copyCountsByParent.set(parent, parentCounts);
+          }
+          let parentCountByAssertion = parentCounts.get(canonicalKey);
+          if (!parentCountByAssertion) {
+            parentCountByAssertion = new Map();
+            parentCounts.set(canonicalKey, parentCountByAssertion);
+          }
+          parentCountByAssertion.set(
+            assertionKey,
+            (parentCountByAssertion.get(assertionKey) ?? 0) + 1,
+          );
           if (genuineKeysOf(parent).get(canonicalKey)?.has(assertionKey)) {
             supportedCopyClone.add(node);
           }
         }
         if (copyClonesByKey.size > 0) {
-          const reservedByKey = new Map<GradingResult, Map<string, number>>();
+          const reservedByKey = new Map<GradingResult, Map<GradingResult, Map<string, number>>>();
           for (let position = 0; position < returned.length; position++) {
             const node = returned[position];
             if (
@@ -12064,19 +12141,30 @@ function stampComponentProvenance(
                 : [entryCanonicalSurrogate(issuedEntry)];
             const parent = returnedParent[position];
             const assertionKey = occurrenceAssertionKey(node, returnedInherited[position]);
+            // Cap reservations by this list's own copy
+            // demand: surplus originals in one list must not
+            // take another list's claim under global demand.
+            const demandParent = (parent ?? verdictRoot) as GradingResult;
             const canonicalKey = canonicalKeys.find(
               (key) =>
                 (parent === verdictRoot ||
                   (parent !== undefined &&
                     (copyKeysByParent.get(parent)?.get(key)?.has(assertionKey) ?? false))) &&
-                (reservedByKey.get(key)?.get(assertionKey) ?? 0) <
-                  (copyClonesByKey.get(key)?.get(assertionKey) ?? 0),
+                (reservedByKey.get(demandParent)?.get(key)?.get(assertionKey) ?? 0) <
+                  (parent === verdictRoot || parent === undefined
+                    ? (copyClonesByKey.get(key)?.get(assertionKey) ?? 0)
+                    : (copyCountsByParent.get(parent)?.get(key)?.get(assertionKey) ?? 0)),
             );
-            if (canonicalKey !== undefined) {
-              let reservedByAssertion = reservedByKey.get(canonicalKey);
+            if (canonicalKey !== undefined && parent !== undefined) {
+              let reservedByParent = reservedByKey.get(demandParent);
+              if (!reservedByParent) {
+                reservedByParent = new Map();
+                reservedByKey.set(demandParent, reservedByParent);
+              }
+              let reservedByAssertion = reservedByParent.get(canonicalKey);
               if (!reservedByAssertion) {
                 reservedByAssertion = new Map();
-                reservedByKey.set(canonicalKey, reservedByAssertion);
+                reservedByParent.set(canonicalKey, reservedByAssertion);
               }
               reservedByAssertion.set(
                 assertionKey,
@@ -12559,6 +12647,7 @@ export class AssertionsResult {
     if (this.result) {
       return this.result;
     }
+    assertionKeyCache.clear();
 
     const score = initialScore ?? normalizeWeightedScore(this.totalScore, this.totalWeight);
 
@@ -12727,6 +12816,47 @@ export class AssertionsResult {
       }
     });
 
+    if (!scoringFunction) {
+      // Rebase a valid external promoted path against
+      // flattened positions: flattening inserts emitted
+      // children of earlier siblings, shifting the selected
+      // occurrence while the recorded path still names its
+      // pre-flattening index.
+      const flattenedIndexByInput = new Map<GradingResult, number>();
+      flattenedComponentResults.forEach((entry, index) => {
+        if (!flattenedIndexByInput.has(entry)) {
+          flattenedIndexByInput.set(entry, index);
+        }
+      });
+      this.componentResults.forEach((result) => {
+        const promotedPath = result.metadata?.promotedComponentPath;
+        if (
+          result.metadata?.promotedComponentResult !== true ||
+          !Array.isArray(promotedPath) ||
+          promotedPath[0] !== -1 ||
+          promotedPath.length < 2 ||
+          !Number.isInteger(promotedPath[1])
+        ) {
+          return;
+        }
+        const terminalInput = this.componentResults[promotedPath[1]];
+        const ownerIndex = flattenedIndexByInput.get(result);
+        const terminalIndex = terminalInput ? flattenedIndexByInput.get(terminalInput) : undefined;
+        if (ownerIndex === undefined || terminalIndex === undefined) {
+          return;
+        }
+        const rebased = [-1, terminalIndex, ...promotedPath.slice(2)];
+        if (rebased.every((segment, index) => segment === promotedPath[index])) {
+          return;
+        }
+        const owner = flattenedComponentResults[ownerIndex];
+        flattenedComponentResults[ownerIndex] = {
+          ...owner,
+          metadata: { ...owner.metadata, promotedComponentPath: rebased },
+        };
+      });
+    }
+
     if (this.failedContentSafetyChecks) {
       // Filtering a reply cannot undo a committed action. Keep the measured failure
       // (including one inside an assertion set) and report the guardrail separately.
@@ -12801,6 +12931,7 @@ export class AssertionsResult {
           componentResults: flattenedComponentResults,
           tokensUsed: this.tokensUsed,
         });
+        assertionKeyCache.clear();
         const normalized = asGradingResultWithSources(scoringReturn);
         if (!normalized) {
           throw new Error('assertion scoring function must return a GradingResult');
@@ -13050,6 +13181,7 @@ export class AssertionsResult {
             promotedSelections,
             resolveIdentity,
             savedCopyOriginals,
+            scoringResult,
           );
         }
         const rootPromotedSelections = promotedSelections.get(

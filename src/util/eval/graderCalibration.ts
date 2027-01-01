@@ -93,6 +93,7 @@ interface GraderCalibrationGradingResult {
     // classification onto the root while retaining the component
     // itself in the list (see GradingResult).
     promotedComponentResult?: unknown;
+    promotedComponentChildContext?: unknown;
     promotedComponentPath?: unknown;
   } | null;
   componentResults?: GraderCalibrationGradingResult[] | null;
@@ -446,7 +447,8 @@ function childAssertionContext(
   node: GraderCalibrationGradingResult,
   inherited?: InheritedAssertionContext,
 ): InheritedAssertionContext | undefined {
-  return node.metadata?.promotedComponentResult === true
+  return node.metadata?.promotedComponentResult === true ||
+    node.metadata?.promotedComponentChildContext === true
     ? inherited
     : assertionContext(node, inherited);
 }

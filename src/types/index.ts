@@ -754,6 +754,7 @@ export interface GradingResult {
     // other result, including a selected component the final list
     // no longer holds, where the root is the surviving occurrence.
     promotedComponentResult?: true;
+    promotedComponentChildContext?: true;
     // Set by LLM-grader matchers when a transport/parse failure prevents a real
     // evaluation. Callers that support inverse semantics (e.g. `not-g-eval`)
     // must not flip such results to a pass — a grader error is not evidence

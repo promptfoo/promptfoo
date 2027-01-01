@@ -15890,5 +15890,120 @@ describe('calculateGraderCalibration', () => {
       expect(result.componentResults).toHaveLength(42);
       expect(performance.now() - started).toBeLessThan(600);
     });
+
+    it('5115953277 considers the returned root when refreshing promoted selections', async () => {
+      const leaf = classifier('cat');
+      const promoted = await aggregate(
+        [leaf, classifier('dog')],
+        async (_scores, context) => context!.componentResults![0],
+      );
+      const outer = await aggregate([promoted], async (_scores, context) => {
+        const received = context!.componentResults!;
+        const owner = received[0];
+        owner.componentResults = [owner.componentResults![1]];
+        return { ...received[1], componentResults: [owner] };
+      });
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('5115953281 preserves child assertion context after a selection is removed', async () => {
+      const unannotated: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'b',
+        metadata: { classification: { cat: 0.8, dog: 0.2 } },
+      };
+      const promoted = await aggregate(
+        [classifier('cat'), unannotated],
+        async (_scores, context) => context!.componentResults![0],
+      );
+      const outer = await aggregate([promoted, classifier('dog')], async (_scores, context) => {
+        const received = context!.componentResults!;
+        const owner = { ...received[0], componentResults: [unannotated] };
+        return {
+          pass: true,
+          score: 1,
+          reason: 'custom scoring',
+          componentResults: [owner, classifier('dog')],
+        };
+      });
+      for (const candidate of [outer, JSON.parse(JSON.stringify(outer))]) {
+        const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+        expect(summary!.scoredAssertions).toBe(2);
+        expect(summary!.accuracy).toBeCloseTo(1 / 2);
+      }
+    });
+
+    it('5115954405 caps original-support reservations by each list copy demand', async () => {
+      const leaf = classifier('cat');
+      const group = (reason: string): GradingResult => ({
+        pass: true,
+        score: 1,
+        reason,
+        componentResults: [leaf],
+      });
+      for (const serialize of [true, false]) {
+        const result = await aggregate(
+          [group('g1'), group('g2'), classifier('dog')],
+          async (_scores, context) => {
+            const received = context!.componentResults!;
+            const wrap = (children: GradingResult[]): GradingResult => ({
+              pass: true,
+              score: 1,
+              reason: 'wrap',
+              componentResults: children,
+            });
+            const out = [
+              wrap([leaf, leaf, received[1]]),
+              wrap([received[3], leaf]),
+              classifier('dog'),
+            ];
+            return {
+              pass: true,
+              score: 1,
+              reason: 'custom scoring',
+              componentResults: serialize ? JSON.parse(JSON.stringify(out)) : out,
+            };
+          },
+        );
+        for (const candidate of [result, JSON.parse(JSON.stringify(result))]) {
+          const summary = calculateGraderCalibration([{ gradingResult: candidate }]);
+          expect(summary!.scoredAssertions).toBe(4);
+          expect(summary!.accuracy).toBeCloseTo(3 / 4);
+        }
+      }
+    });
+
+    it('5115954408 caches object-valued assertion keys within each traversal phase', async () => {
+      const schema = {
+        type: 'object',
+        properties: Object.fromEntries(
+          Array.from({ length: 2000 }, (_, index) => [
+            `f${index}`,
+            { type: 'string', description: 'x'.repeat(20) },
+          ]),
+        ),
+      };
+      const leaves = Array.from({ length: 800 }, () => ({
+        pass: true,
+        score: 1,
+        reason: 'leaf',
+      }));
+      const group: GradingResult = {
+        pass: true,
+        score: 1,
+        reason: 'group',
+        assertion: { type: 'is-json', value: schema },
+        componentResults: [{ pass: true, score: 1, reason: 'inner', componentResults: leaves }],
+      };
+      const started = performance.now();
+      const result = await aggregate([group]);
+      expect(result.componentResults).toHaveLength(2);
+      expect(performance.now() - started).toBeLessThan(600);
+    });
   });
 });
