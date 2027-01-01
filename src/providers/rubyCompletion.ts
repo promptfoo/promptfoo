@@ -15,7 +15,6 @@ import {
   hasScriptResultError,
   parseCachedScriptResult,
   publishScriptProviderCacheWrite,
-  readScriptProviderCache,
   validateScriptResult,
 } from './scriptResult';
 
@@ -147,7 +146,7 @@ export class RubyProvider implements ApiProvider {
     logger.debug(`RubyProvider cache enabled: ${cacheEnabled}`);
 
     if (cacheKey !== undefined && cacheEnabled) {
-      cachedResult = await readScriptProviderCache(cache, cacheKey);
+      cachedResult = await cache.get(cacheKey);
       logger.debug(`RubyProvider cache hit: ${Boolean(cachedResult)}`);
     }
 

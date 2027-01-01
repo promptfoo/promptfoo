@@ -1,9 +1,4 @@
-import {
-  flushPendingScriptProviderCacheWrites,
-  trackScriptProviderCacheWrite,
-} from '../cache/scriptWrites';
 import logger from '../logger';
-import type { Cache } from 'cache-manager';
 
 import type { ProviderOptions } from '../types/providers';
 
@@ -137,55 +132,38 @@ export function validateScriptResult(
   }
 }
 
-export { flushPendingScriptProviderCacheWrites };
+// A CLI-loaded provider can import the separately bundled public API. Both
+// module copies must publish to the set that process shutdown drains.
+const PENDING_WRITES = Symbol.for('promptfoo.scriptProvider.pendingCacheWrites.v1');
+const processState = globalThis as typeof globalThis & {
+  [PENDING_WRITES]?: Set<Promise<unknown>>;
+};
+const pendingScriptProviderCacheWrites = (processState[PENDING_WRITES] ??= new Set());
 
-type ScriptCache = { set: (key: string, value: string) => unknown };
-type Batch = Map<ScriptCache, Map<string, { value: string; providerLabel: string }>>;
-
-let queued: Batch | undefined;
-let active: Batch | undefined;
-let tail = Promise.resolve();
-
-async function publish(batch: Batch) {
-  // KeyvFile shares a pending save even after serializing its snapshot. Group
-  // arrivals during a save into the next one, across namespaces on the same file.
-  queued = undefined;
-  active = batch;
-  await Promise.all(
-    [...batch].flatMap(([cache, entries]) =>
-      [...entries].map(async ([key, { value, providerLabel }]) => {
-        try {
-          await cache.set(key, value);
-        } catch {
-          logger.warn(`${providerLabel} failed to cache result`);
-        }
-      }),
-    ),
-  );
-  active = undefined;
+export async function flushPendingScriptProviderCacheWrites(): Promise<void> {
+  while (pendingScriptProviderCacheWrites.size > 0) {
+    await Promise.allSettled([...pendingScriptProviderCacheWrites]);
+  }
 }
 
+/**
+ * Persist a script-provider result without blocking the caller.
+ * Python and Ruby need not wait for a full cache.json rewrite. Process shutdown
+ * drains these writes, while executable providers still await publication.
+ */
 export function publishScriptProviderCacheWrite(
-  cache: ScriptCache,
-  key: string,
+  cache: { set: (key: string, value: string) => unknown },
+  cacheKey: string,
   value: string,
   providerLabel: string,
 ): void {
-  if (!queued) {
-    const batch: Batch = new Map();
-    queued = batch;
-    const done = tail.then(() => publish(batch));
-    tail = done;
-    trackScriptProviderCacheWrite(done);
-  }
-  const entries = queued.get(cache) ?? new Map();
-  entries.set(key, { value, providerLabel });
-  queued.set(cache, entries);
-}
-
-/** Replay the newest submitted value without waiting for disk or reading an older snapshot. */
-export async function readScriptProviderCache(cache: Cache, key: string) {
-  return (
-    queued?.get(cache)?.get(key)?.value ?? active?.get(cache)?.get(key)?.value ?? cache.get(key)
-  );
+  const write = Promise.resolve()
+    .then(() => cache.set(cacheKey, value))
+    .catch(() => {
+      logger.warn(`${providerLabel} failed to cache result`);
+    });
+  pendingScriptProviderCacheWrites.add(write);
+  void write.finally(() => {
+    pendingScriptProviderCacheWrites.delete(write);
+  });
 }

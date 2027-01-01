@@ -23,11 +23,40 @@ class DiskStore extends EventEmitter {
   // Keyv 5 assigns this field and prefixes keys itself. Do not forward it to Keyv 6.
   namespace?: string;
 
+  private readonly writes = new Set<Promise<unknown>>();
+  private readonly staged = new Map<string, KeyvValue<unknown>>();
+  private ready?: Promise<void>;
+
   constructor(private readonly backend: Keyv) {
     super();
   }
 
+  async flush() {
+    await Promise.allSettled(this.writes);
+  }
+
+  // KeyvFile reuses its save promise even after serializing a snapshot. Submit
+  // arrivals during a save together after the previous snapshot finishes.
+  private async update<T>(write: () => Promise<T>) {
+    this.ready ??= this.flush().then(() => {
+      this.ready = undefined;
+    });
+    const done = this.ready.then(write);
+    this.writes.add(done);
+    try {
+      return await done;
+    } finally {
+      this.writes.delete(done);
+    }
+  }
+
   async get<T>(key: string) {
+    const staged = this.staged.get(key);
+    if (staged) {
+      // Read queued entries through the normal codec so callers cannot mutate
+      // the pending value or lose serialized types such as Buffer.
+      return this.backend.decode<T>(await this.backend.encode(staged));
+    }
     const raw = await this.backend.getRaw<T>(key);
     return typeof raw === 'string' ? this.backend.decode<T>(raw) : raw;
   }
@@ -36,18 +65,28 @@ class DiskStore extends EventEmitter {
     if (!isEnvelope(value)) {
       throw new TypeError('Cache storage requires a value/expiry envelope');
     }
-    return this.backend.setRaw(key, value);
+    this.staged.set(key, value);
+    try {
+      return await this.update(() => this.backend.setRaw(key, value));
+    } finally {
+      if (this.staged.get(key) === value) {
+        this.staged.delete(key);
+      }
+    }
   }
 
   async delete(key: string) {
-    return this.backend.delete(key);
+    await this.flush();
+    return this.update(() => this.backend.delete(key));
   }
 
   async clear() {
-    await this.backend.clear();
+    await this.flush();
+    await this.update(() => this.backend.clear());
   }
 
   async disconnect() {
+    await this.flush();
     await this.backend.disconnect();
   }
 }
@@ -64,6 +103,7 @@ export function createDiskCache(filename: string, ttl: number): Cache {
   facade.ttl = ttl;
   facade.store = store;
   facade.iterator = async function* () {
+    await store.flush();
     const prefix = facade.useKeyPrefix && facade.namespace ? `${facade.namespace}:` : '';
     for await (const [key, value] of backend.iterator()) {
       if (!prefix || key.startsWith(prefix)) {

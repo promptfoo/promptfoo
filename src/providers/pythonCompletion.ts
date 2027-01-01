@@ -18,7 +18,6 @@ import {
   hasScriptResultError,
   parseCachedScriptResult,
   publishScriptProviderCacheWrite,
-  readScriptProviderCache,
   validateScriptResult,
 } from './scriptResult';
 
@@ -243,7 +242,7 @@ export class PythonProvider implements ApiProvider {
     logger.debug(`PythonProvider cache enabled: ${cacheEnabled}`);
 
     if (cacheKey !== undefined && cacheEnabled) {
-      cachedResult = await readScriptProviderCache(cache, cacheKey);
+      cachedResult = await cache.get(cacheKey);
       logger.debug(`PythonProvider cache hit: ${Boolean(cachedResult)}`);
     }
 
