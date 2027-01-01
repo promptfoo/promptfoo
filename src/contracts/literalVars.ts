@@ -1,4 +1,4 @@
-type Metadata = { __promptfoo?: { literalVars?: unknown } };
+type Metadata = { __promptfoo?: { literalVars?: unknown; literalPolicy?: boolean } };
 
 /** Generated variables and their inputVars copies must remain literal through config loading and evaluation. */
 export function getLiteralVarNames(parent: object, field = 'vars'): string[] | undefined {
@@ -29,13 +29,23 @@ export function processConfigField(
   processValue: (child: unknown) => unknown,
 ): unknown {
   const keys = getLiteralVarNames(parent, key);
-  if (!keys || !value || typeof value !== 'object' || Array.isArray(value)) {
+  // Both copies of the policy are data once generation has assigned its policy ID.
+  const generatedPolicy =
+    'pluginId' in parent && parent.pluginId === 'policy' && Object.hasOwn(parent, 'policyId');
+  if (
+    key === 'policy' &&
+    (generatedPolicy || (parent as Metadata).__promptfoo?.literalPolicy === true)
+  ) {
+    return value;
+  }
+  const literal = generatedPolicy && key === 'pluginConfig' ? ['policy'] : keys;
+  if (!literal || !value || typeof value !== 'object' || Array.isArray(value)) {
     return processValue(value);
   }
   return Object.fromEntries(
     Object.entries(value).map(([name, child]) => [
       name,
-      keys.includes(name) ? child : processValue(child),
+      literal.includes(name) ? child : processValue(child),
     ]),
   );
 }

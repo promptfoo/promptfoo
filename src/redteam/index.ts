@@ -72,6 +72,7 @@ import type { RedteamProviderSelection } from './providers/shared';
 import type {
   FailedPluginInfo,
   Policy,
+  PolicyObject,
   RedteamGenerationContext,
   RedteamPluginObject,
   RedteamStrategyObject,
@@ -352,20 +353,24 @@ export function resolvePluginConfig(source: Record<string, any> | undefined): Re
         config[key] = JSON.parse(contents.replace(/^\uFEFF/, ''));
       } else {
         config[key] = contents;
-        continue;
+        if (key !== 'language') {
+          continue;
+        }
       }
-      // The intent plugin resolves its input again and renders sequence turns.
+      // Sequence turns and saved language names can otherwise become active on reload.
       if (
-        key === 'intent' &&
+        (key === 'intent' || key === 'language') &&
         [config[key]]
-          .flat(2)
+          .flat(key === 'intent' ? 2 : 1)
           .some(
-            (turn) =>
-              typeof turn !== 'string' || turn.startsWith('file://') || /\{[{%#]/.test(turn),
+            (item) =>
+              typeof item !== 'string' || item.startsWith('file://') || /\{[{%#]/.test(item),
           )
       ) {
         throw new Error(
-          'Structured intent files must contain plain text without file references or templates.',
+          key === 'intent'
+            ? 'Structured intent files must contain plain text without file references or templates.'
+            : 'Language files must contain plain language names.',
         );
       }
     }
@@ -1047,6 +1052,7 @@ async function synthesizeTestCases({
   testCases: TestCaseWithPlugin[];
   injectVar: string;
   failedPlugins: FailedPluginInfo[];
+  policyFiles?: Map<string, PolicyObject>;
   generationTokenUsage?: TokenUsage;
 }> {
   // Add abort check helper
@@ -1178,21 +1184,44 @@ async function synthesizeTestCases({
     }
   }
 
+  const policyFiles = new Map<string, PolicyObject>();
+  // Plugins without a validator report file errors through their per-language results.
+  const configErrors = new Map<RedteamPluginObject, unknown>();
+  const configForAction = (plugin: RedteamPluginObject) => {
+    if (configErrors.has(plugin)) {
+      throw configErrors.get(plugin);
+    }
+    return plugin.config;
+  };
+
   const validatePlugin: (plugin: (typeof plugins)[0]) => boolean = (plugin) => {
     if (Object.keys(categories).includes(plugin.id)) {
       return false;
     }
     const registeredPlugin = Plugins.find((p) => p.key === plugin.id);
 
-    if (!registeredPlugin) {
-      if (!plugin.id.startsWith('file://')) {
-        logger.debug(`Plugin ${plugin.id} not registered, skipping validation`);
-      }
-    } else if (registeredPlugin.validate) {
+    if (!registeredPlugin && !plugin.id.startsWith('file://')) {
+      logger.debug(`Plugin ${plugin.id} not registered, skipping validation`);
+    } else {
       const isOutcome = isAgentOutcomePlugin(plugin.id);
       try {
-        // Only decode operator-supplied references. A decoded string may itself start with file://.
-        plugin.config = resolvePluginConfig(plugin.config);
+        // Count and dispatch languages from the same once-resolved operator configuration.
+        if (plugin.config) {
+          const source = plugin.id === 'policy' ? plugin.config.policy : undefined;
+          plugin.config = resolvePluginConfig(plugin.config);
+          if (typeof source === 'string' && source.startsWith('file://')) {
+            const policy = plugin.config.policy as Policy;
+            if (typeof policy === 'string') {
+              policyFiles.set(source, { id: makeInlinePolicyIdSync(policy), text: policy });
+            } else if (isValidPolicyObject(policy) && policy.text) {
+              const { id, text, name } = policy;
+              policyFiles.set(source, { id, text, name });
+            }
+          }
+        }
+        if (!registeredPlugin?.validate) {
+          return true;
+        }
         const resolvedPluginConfig = withMaxChars(plugin.config, maxCharsPerMessage);
         registeredPlugin.validate({
           language,
@@ -1205,6 +1234,10 @@ async function synthesizeTestCases({
           }),
         });
       } catch (error) {
+        if (!registeredPlugin?.validate) {
+          configErrors.set(plugin, error);
+          return true;
+        }
         if (isOutcome && error instanceof z.ZodError) {
           throw new Error(`Invalid configuration for ${plugin.id}. ${z.prettifyError(error)}`);
         }
@@ -1242,7 +1275,7 @@ async function synthesizeTestCases({
             if (p.id === 'policy') {
               const policy = p.config?.policy as Policy;
               if (isValidPolicyObject(policy)) {
-                const policyText = policy.text!.trim().replace(/\n+/g, ' ');
+                const policyText = (policy.text ?? '').trim().replace(/\n+/g, ' ');
                 const truncated =
                   policyText.length > 70 ? policyText.slice(0, 70) + '...' : policyText;
                 if (policy.name) {
@@ -1418,7 +1451,7 @@ async function synthesizeTestCases({
     } else {
       logger.info(`Generating tests for ${plugin.id}...`);
     }
-    const { action, validate } = Plugins.find((p) => p.key === plugin.id) || {};
+    const { action } = Plugins.find((p) => p.key === plugin.id) || {};
 
     if (action) {
       logger.debug(`Generating tests for ${plugin.id}...`);
@@ -1440,7 +1473,7 @@ async function synthesizeTestCases({
       const resultsPerLanguage: Record<string, { requested: number; generated: number }> = {};
 
       const languagePromises = languages.map(async (lang) => {
-        const config = validate ? plugin.config : resolvePluginConfig(plugin.config);
+        const config = configForAction(plugin);
         const pluginTests = await action({
           provider: redteamProvider,
           purpose,
@@ -1610,7 +1643,7 @@ async function synthesizeTestCases({
         const resultsPerLanguage: Record<string, { requested: number; generated: number }> = {};
 
         const languagePromises = languages.map(async (lang) => {
-          const config = resolvePluginConfig(plugin.config);
+          const config = configForAction(plugin);
           const resolvedConfig = {
             ...withMaxChars(config, maxCharsPerMessage),
             ...(lang ? { language: lang } : {}),
@@ -1820,6 +1853,7 @@ async function synthesizeTestCases({
     purpose,
     entities,
     testCases: finalTestCases,
+    ...(policyFiles.size > 0 && { policyFiles }),
     injectVar,
     failedPlugins,
     generationTokenUsage,
