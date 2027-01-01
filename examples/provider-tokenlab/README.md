@@ -9,7 +9,7 @@ npx promptfoo@latest init --example provider-tokenlab
 cd provider-tokenlab
 ```
 
-Set `TOKENLAB_API_KEY` through your secret manager. Only proceed if you trust the endpoint and have reviewed its data and billing policies. The eval sends four live requests to TokenLab.
+Set `TOKENLAB_API_KEY` through your secret manager. Only proceed if you trust the endpoint and have reviewed its data and billing policies. The four test cases make live requests to TokenLab and can incur charges.
 
 ```sh
 npx promptfoo@latest eval --no-cache --no-share -o results.json
