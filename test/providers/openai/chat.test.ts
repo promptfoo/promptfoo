@@ -9,6 +9,7 @@ import { CloudflareGatewayOpenAiProvider } from '../../../src/providers/cloudfla
 import { createLiteLLMProvider } from '../../../src/providers/litellm';
 import { OpenAiChatCompletionProvider } from '../../../src/providers/openai/chat';
 import { OpenRouterProvider } from '../../../src/providers/openrouter';
+import { PerplexityProvider } from '../../../src/providers/perplexity';
 import { isProviderResponseRateLimited } from '../../../src/scheduler/types';
 import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
@@ -218,6 +219,24 @@ describe('Chat requests', () => {
         max_tokens: 512,
         temperature: 0.5,
       });
+    },
+  );
+
+  it.each(['perplexity', 'cloudflare'])(
+    'leaves effort selection to the %s adapter',
+    async (name) => {
+      const config = { apiKey: 'key', accountId: 'account', gatewayId: 'gateway' };
+      const provider =
+        name === 'perplexity'
+          ? new PerplexityProvider('sonar', { config })
+          : new CloudflareGatewayOpenAiProvider('openai', 'gpt-4.1', { config });
+      reply(answer());
+      await provider.callApi('Ready?', context({ reasoning_effort: 'max' }));
+      expect(await request().json()).not.toHaveProperty('reasoning_effort');
+
+      reply(answer());
+      await provider.callApi('Ready?', context({ passthrough: { reasoning_effort: 'high' } }));
+      expect((await request().json()).reasoning_effort).toBe('high');
     },
   );
 

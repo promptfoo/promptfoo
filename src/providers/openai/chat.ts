@@ -581,8 +581,9 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       }
     } else if (!isGPT6Model && !isOpenRouter && config.reasoning_effort) {
       const known = isReasoningModel || capabilityModelName.includes('gpt-oss');
+      // Dedicated adapters can share OpenAI billing semantics without accepting its options.
       const checkEndpoint =
-        this.getGenAISystem() === 'openai' && !('reasoning_effort' in overrides);
+        this.constructor === OpenAiChatCompletionProvider && !('reasoning_effort' in overrides);
       if (known || (checkEndpoint && isCustomOpenAiEndpoint(this.getApiUrl()))) {
         overrides.reasoning_effort = prepareOpenAiReasoningEffort(
           config.reasoning_effort,
