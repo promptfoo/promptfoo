@@ -99,6 +99,7 @@ it.each([
 
 it('preserves transport errors under negation', async () => {
   onTestFinished(mockProcessEnv({ WITHPI_API_KEY: 'fixture-key' }));
-  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('ECONNREFUSED')));
-  await expect(gradePi('not-pi')).rejects.toThrow('ECONNREFUSED');
+  const abort = new DOMException('Request canceled', 'AbortError');
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(abort));
+  await expect(gradePi('not-pi')).rejects.toThrow('Request canceled');
 });
