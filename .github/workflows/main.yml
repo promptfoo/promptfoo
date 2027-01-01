@@ -112,7 +112,7 @@ jobs:
 
       - &use-ruby
         name: Use Ruby
-        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+        uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: '4.0.9'
 
@@ -610,7 +610,7 @@ jobs:
 
       # setup-python has no CPython 3.9 build for Ubuntu 26.04. uv can install it independently of the runner image.
       - name: Use Python ${{ matrix.python-version }}
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.8'
           python-version: ${{ matrix.python-version }}
@@ -877,7 +877,7 @@ jobs:
         with:
           name: coverage-${{ matrix.report }}
           path: ${{ runner.temp }}/coverage
-      - uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: ${{ runner.temp }}/coverage/coverage-final.json
           disable_search: true
@@ -1131,7 +1131,7 @@ jobs:
       - *checkout-repo-read-only
 
       - name: Use Ruby ${{ matrix.ruby-version }}
-        uses: ruby/setup-ruby@b3aaceaef7e0ee231b499e7b5f49c03fc1d32199 # v1.338.0
+        uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: ${{ matrix.ruby-version }}
 
