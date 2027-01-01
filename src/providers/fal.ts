@@ -4,7 +4,6 @@ import { getCache, isCacheEnabled } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { formatImageOutput } from './mediaOutput';
-import type { Cache } from 'cache-manager';
 
 import type { EnvOverrides } from '../types/env';
 import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../types/index';
@@ -130,10 +129,6 @@ class FalProvider<Input = Record<string, unknown>> implements ApiProvider {
       );
     }
 
-    let response: FalResult<unknown> | undefined;
-    let cache: Cache | undefined;
-    let cached = false;
-
     const input = {
       prompt,
       ...this.input,
@@ -144,28 +139,22 @@ class FalProvider<Input = Record<string, unknown>> implements ApiProvider {
       ? getFalCacheKey(this.modelName, this.apiKey, { client: this.clientConfig, input })
       : undefined;
     if (cacheKey) {
-      cache = getCache();
-      const cachedResponse = await cache.get<string>(cacheKey);
-      response = cachedResponse ? JSON.parse(cachedResponse) : undefined;
-      cached = response !== undefined;
+      const entry = await getCache().get<string>(cacheKey);
+      const output = entry && JSON.parse(entry);
+      if (output) {
+        return { cached: true, output };
+      }
     }
 
-    if (!response) {
-      response = await this.runInference(input);
-    }
-
-    if (!cached && cache && cacheKey) {
+    const output = await this.runInference(input);
+    if (cacheKey) {
       try {
-        await cache.set(cacheKey, JSON.stringify(response));
+        await getCache().set(cacheKey, JSON.stringify(output));
       } catch (err) {
         logger.error(`Failed to cache response: ${String(err)}`);
       }
     }
-
-    return {
-      cached,
-      output: response,
-    };
+    return { cached: false, output };
   }
 
   async runInference<Result = FalResult<unknown>>(input: Input): Promise<Result> {

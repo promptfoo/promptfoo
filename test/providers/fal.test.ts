@@ -300,5 +300,10 @@ it('submits new image bytes when only the second uploaded reference changes', as
     );
   expect(await paint(a)).toEqual({ cached: false, output: '![paint](job1)' });
   expect(await paint(b)).toEqual({ cached: false, output: '![paint](job2)' });
-  expect(uploaded).toEqual(['A', 'A', 'A', 'B']);
+  // Two distinct blobs on both calls used to serialize to the same pair of empty objects.
+  expect(await paint(new Blob(['C'], { type: 'image/png' }))).toEqual({
+    cached: false,
+    output: '![paint](job3)',
+  });
+  expect(uploaded).toEqual(['A', 'A', 'A', 'B', 'A', 'C']);
 });
