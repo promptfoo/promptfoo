@@ -96,6 +96,22 @@ providers:
 
 Set `MCP_SERVER_URL` to a verified HTTPS endpoint and use a token scoped to that server. Do not forward another provider's credential or place a real token in the config file.
 
+#### Example: Persistent Cross-Session Memory (Claude-Mem)
+
+For persistent cross-session recall using progressive disclosure (`search`, `timeline`, `get_observations`), add [Claude-Mem](https://github.com/thedotmack/claude-mem) to a provider's `config.mcp` in your `promptfooconfig.yaml` (local SQLite/FTS5 MCP reads over stdio require no API key):
+
+```yaml
+providers:
+  - id: anthropic:claude-sonnet-5
+    config:
+      mcp:
+        enabled: true
+        server:
+          command: npx
+          args: ['-y', 'claude-mem@17.18.1', 'mcp']
+          name: claude-mem
+```
+
 ## Connecting a Single Provider to Multiple MCP Servers
 
 Use `servers` to connect one provider to several approved MCP servers. Review the combined tool set; connecting several servers does not establish isolation between their data or permissions.
