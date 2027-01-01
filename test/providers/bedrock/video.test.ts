@@ -179,14 +179,63 @@ describe.each([
     });
   });
 
-  it('uses the completed S3 location without downloading when opted out', async () => {
+  it('returns downloaded video inline without persisting an in-memory evaluation', async () => {
     start(completed);
+    send.mockResolvedValueOnce({
+      response: { statusCode: 200, headers: {}, body: Readable.from([bytes]) },
+    });
+    const result = await new VideoProvider(model, { config }).callApi('Sunset', {
+      evaluationId: 'local',
+      evaluationPersisted: false,
+      vars: {},
+      prompt: { raw: 'Sunset', label: 'Sunset' },
+    });
+    expect(storeBlob).not.toHaveBeenCalled();
+    expect(result.output).toBe('[Video: Sunset]');
+    expect(result.video?.url).toBe('data:video/mp4;base64,' + bytes.toString('base64'));
+  });
+
+  it('uses the completed S3 location without downloading when opted out', async () => {
+    start({
+      status: 'Completed',
+      outputDataConfig: { s3OutputDataConfig: { s3Uri: 's3://video-bucket/requests/job123/' } },
+    });
     const provider = new VideoProvider(model, { config: { ...config, downloadFromS3: false } });
     const result = await provider.callApi('Sunset');
     expect(result.error).toBeUndefined();
     expect(result.video?.url).toBe(outputUrl);
     expect(result.video?.blobRef).toBeUndefined();
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes polling and download overrides from the prompt but keeps the provider destination', async () => {
+    usePollingClock();
+    const finalArn = invocationArn.replace('job123', 'completed');
+    start({ status: 'InProgress' }, { ...completed, invocationArn: finalArn });
+    const provider = new VideoProvider(model, { config: { ...config, maxPollTimeMs: 2 } });
+    const prompt = '[Dawn]\r\nSunset';
+    const result = await provider.callApi(prompt, {
+      prompt: {
+        raw: prompt,
+        label: 'scene',
+        config: {
+          s3OutputUri: 's3://untrusted/prompt',
+          pollIntervalMs: 3,
+          maxPollTimeMs: 4,
+          downloadFromS3: false,
+        },
+      },
+      vars: {},
+    });
+
+    expect(requestBody().outputDataConfig.s3OutputDataConfig.s3Uri).toBe(destination);
+    expect(result).toMatchObject({
+      output: `[Video: (Dawn) Sunset](${outputUrl})`,
+      latencyMs: 3,
+      video: { id: finalArn, url: outputUrl },
+      metadata: { invocationArn: finalArn, s3OutputUri: 's3://video-bucket/requests/job123' },
+    });
+    expect(send).toHaveBeenCalledTimes(3);
   });
 
   it('keeps the S3 link available after a denied download', async () => {
@@ -218,7 +267,7 @@ describe.each([
     start(status);
     const result = await new VideoProvider(model, { config }).callApi('Sunset');
     expect(result.error).toContain(message);
-    expect(result.metadata?.invocationArn).toBe(invocationArn);
+    expect(result.metadata).toEqual({ invocationArn, model, s3OutputUri: destination });
     expect(send).toHaveBeenCalledTimes(2);
     expect(BedrockRuntimeClient.prototype.destroy).toHaveBeenCalledOnce();
   });
@@ -264,9 +313,9 @@ describe.each([
 
       const call = provider.callApi('Sunset', undefined, { abortSignal: controller.signal });
       await pending.promise;
-      expect(send.mock.lastCall?.[1]?.abortSignal).toBe(controller.signal);
       const message = 'cancelled ' + stage;
       controller.abort(new Error(message));
+      expect(send.mock.lastCall?.[1]?.abortSignal?.aborted).toBe(true);
       await expect(call).resolves.toMatchObject({
         error: expect.stringContaining(message),
         metadata: {
@@ -335,6 +384,21 @@ describe('shared Bedrock video job', () => {
     expect(await run()).toEqual({ invocationArn, error });
     expect(send).toHaveBeenCalledTimes(2);
     expect(BedrockRuntimeClient.prototype.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('aborts an in-flight poll when the polling budget expires', async () => {
+    usePollingClock();
+    start();
+    send.mockImplementationOnce(
+      () => new Promise((resolve) => setTimeout(() => resolve(reply(completed)), 1000)),
+    );
+    const before = Date.now();
+    expect(await run()).toEqual({
+      invocationArn,
+      error: 'Video generation timed out after 0.25 seconds',
+    });
+    expect(Date.now() - before).toBe(250);
+    expect(send.mock.lastCall?.[1]?.abortSignal?.aborted).toBe(true);
   });
 
   it('caps the last sleep at the remaining polling budget', async () => {
