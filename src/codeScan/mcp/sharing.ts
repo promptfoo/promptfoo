@@ -42,11 +42,11 @@ export function isShareableContent(text: string): boolean {
   // A banner can itself be a value in a block scalar or multiline string.
   // Keep the stricter check for possible multiline credentials.
   if (withoutSeparators !== text) {
-    // Match names without consuming the following key in a nested mapping.
-    // Skip TypeScript index signatures and Zod string schema declarations.
-    for (const [, name] of text.matchAll(
-      /\b([\w-]{1,100})["']?\s*[:=](?![ \t]*(?:string\]|z\.string\(\)))/g,
-    )) {
+    // Credentials may be set through computed properties or chained schema
+    // defaults. Only ignore standalone type declarations with no value.
+    const declarations =
+      /^[ \t]*(?:export interface \w+ \{|\[\w+: string\]: unknown;|\w+\??: (?:string;|z\.string\(\),))[ \t]*$/gm;
+    for (const [name] of withoutSeparators.replace(declarations, '').matchAll(/[\w-]+/g)) {
       if (isSecretEnvVarName(name.replaceAll('-', '_'))) {
         return false;
       }

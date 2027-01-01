@@ -52,6 +52,8 @@ beforeAll(() => {
   write('src/marked.yaml', `api_key: |-\n  # ${'-'.repeat(64)}\n`);
   write('src/nested.yaml', `service:\n  api_key: &p |-\n    # ${'-'.repeat(64)}\n`);
   write('src/multiline.ts', 'const api_key = `\n' + banner + '\n`;');
+  write('src/computed.ts', "config['api_key'] = `\n" + banner + '\nvalue\n`;');
+  write('src/schema.ts', banner + "\nconst schema = { apiKey: z.string().default('example') };");
   write('src/opaque.txt', '-'.repeat(64));
   write('src/encoded.ts', `${banner}\n${'Zm9vYmFy'.repeat(8)}`);
   write('app/lib/feature.ts', 'API_KEY=process.env.SERVICE_KEY');
