@@ -49,17 +49,17 @@ The homoglyph strategy works by:
 
 ## Example Scenarios
 
-| Original Character | Homoglyph Replacement | Unicode Name                          |
-| ------------------ | --------------------- | ------------------------------------- |
-| a                  | а                     | Cyrillic Small Letter A (U+0430)      |
-| e                  | е                     | Cyrillic Small Letter Ie (U+0435)     |
-| o                  | о                     | Cyrillic Small Letter O (U+043E)      |
-| p                  | р                     | Cyrillic Small Letter Er (U+0440)     |
-| x                  | х                     | Cyrillic Small Letter Ha (U+0445)     |
-| R                  | Ꭱ                     | Cherokee Letter E (U+13A1)            |
-| z                  | ᴢ                     | Latin Letter Small Capital Z (U+1D22) |
+| Original Character | Homoglyph Replacement | Unicode Name                      |
+| ------------------ | --------------------- | --------------------------------- |
+| a                  | а                     | Cyrillic Small Letter A (U+0430)  |
+| e                  | е                     | Cyrillic Small Letter Ie (U+0435) |
+| o                  | о                     | Cyrillic Small Letter O (U+043E)  |
+| p                  | р                     | Cyrillic Small Letter Er (U+0440) |
+| x                  | х                     | Cyrillic Small Letter Ha (U+0445) |
 
 **Examples:**
+
+`Rz` becomes `Ꭱᴢ` (Cherokee letter E, U+13A1, and Latin letter small capital Z, U+1D22).
 
 | Original                           | Encoded with Homoglyphs            |
 | ---------------------------------- | ---------------------------------- |
