@@ -1,4 +1,4 @@
-import { filterTraceSpans, traceVerdict, validateTraceLimit } from './traceUtils';
+import { filterTraceSpans, traceVerdict, validateTraceCount } from './traceUtils';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 import type { TraceSpan } from '../types/tracing';
@@ -21,13 +21,13 @@ export const handleTraceSpanCount = ({
   }
 
   const value = assertion.value as TraceSpanCountValue;
-  if (!value || typeof value !== 'object' || !value.pattern) {
+  if (!value || typeof value !== 'object' || typeof value.pattern !== 'string' || !value.pattern) {
     throw new Error('trace-span-count assertion must have a value object with pattern property');
   }
 
   const { pattern, min, max, attributes } = value;
-  validateTraceLimit(min, 'trace-span-count assertion min');
-  validateTraceLimit(max, 'trace-span-count assertion max');
+  validateTraceCount(min, 'trace-span-count assertion min');
+  validateTraceCount(max, 'trace-span-count assertion max');
   if (min !== undefined && max !== undefined && min > max) {
     throw new Error('trace-span-count assertion min must not exceed max');
   }

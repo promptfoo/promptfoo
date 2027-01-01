@@ -1,4 +1,4 @@
-import { filterTraceSpans, traceVerdict, validateTraceLimit } from './traceUtils';
+import { filterTraceSpans, traceVerdict, validateTraceCount, validateTraceLimit } from './traceUtils';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 import type { TraceSpan } from '../types/tracing';
@@ -89,7 +89,7 @@ export const handleTraceErrorSpans = ({
     throw new Error('trace-error-spans assertion value must be a number or an object');
   }
 
-  validateTraceLimit(maxCount, 'trace-error-spans assertion max_count');
+  validateTraceCount(maxCount, 'trace-error-spans assertion max_count');
   validateTraceLimit(maxPercentage, 'trace-error-spans assertion max_percentage', 100);
   if (maxCount === undefined && maxPercentage === undefined) {
     maxCount = 0; // Default to no errors allowed
@@ -113,7 +113,7 @@ export const handleTraceErrorSpans = ({
   // Find error spans
   const errorSpans = matchingSpans.filter(isErrorSpan);
   const errorCount = errorSpans.length;
-  const errorPercentage = (errorCount / matchingSpans.length) * 100;
+  const errorPercentage = (errorCount * 100) / matchingSpans.length;
 
   let pass = true;
   let reason = '';

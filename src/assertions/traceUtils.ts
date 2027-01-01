@@ -24,6 +24,12 @@ export function traceVerdict<T extends { type: string }>(
   };
 }
 
+export function validateTraceCount(value: number | undefined, name: string): void {
+  if (value !== undefined && (!Number.isInteger(value) || value < 0)) {
+    throw new Error(`${name} must be a finite non-negative integer`);
+  }
+}
+
 export function validateTraceLimit(value: number | undefined, name: string, upper?: number): void {
   if (
     value !== undefined &&

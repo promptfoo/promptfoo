@@ -75,6 +75,17 @@ describe('deterministic assertions with span attribute filters', () => {
   });
 });
 
+it('includes the exact error percentage boundary before negation', async () => {
+  const spans = createTrace(
+    Array.from({ length: 100 }, (_, i) => ({ name: 'call', statusCode: i < 55 ? 2 : 1 })),
+  );
+  const value = { max_percentage: 55 };
+  for (const type of ['trace-error-spans', 'not-trace-error-spans'] as const) {
+    const result = await runTraceAssertion({ type, value }, spans);
+    expect(result.pass).toBe(type === 'trace-error-spans');
+  }
+});
+
 describe('script context', () => {
   it('passes parent IDs and timestamps to an inline Python assertion', async () => {
     const result = await runTraceAssertion(
@@ -254,6 +265,9 @@ describe('loading assertion traces', () => {
 it.each([
   ['trace-span-count', { pattern: '*', min: 2, max: 1 }, 'min must not exceed max'],
   ['trace-span-count', { pattern: '*', min: '2' }, 'finite non-negative'],
+  ['trace-span-count', { pattern: '*', min: 0.5 }, 'integer'],
+  ['trace-span-count', { pattern: {} }, 'pattern'],
+  ['trace-error-spans', { max_count: 0.5 }, 'integer'],
   ['trace-span-duration', { max: -1 }, 'finite non-negative'],
   ['trace-error-spans', { max_percentage: -1 }, 'between 0 and 100'],
   ['trace-error-spans', 'invalid', 'must be a number or an object'],
