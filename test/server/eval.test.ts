@@ -191,7 +191,9 @@ it('ignores resent chunk rows but keeps a different result that reuses an ID', a
     // Storage drops the missing evaluationId that is added next to a traceId.
     traceId: 'trace-' + testIdx,
   }));
-  await upload([first, second]);
+  // Two requests can reach the server before either reply returns.
+  await Promise.all([upload([first, second]), upload([first, second])]);
+  expect(await EvalResult.findManyByEvalId(record.id)).toHaveLength(2);
   // A retry in halves should not refresh the viewer when nothing changed.
   isolateSignalFile();
   await upload([first]);
