@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { EVAL_TABLE_MAX_PAGE_SIZE } from '../evalConstants';
+import { EVAL_TABLE_MAX_PAGE_SIZE, normalizeComparisonIds } from '../evalConstants';
 import { EvalResultsFilterMode, EvaluateOptionsSchema, TestSuiteConfigSchema } from '../index';
 import { EmailSchema, MessageResponseSchema } from './common';
 
@@ -98,10 +98,7 @@ export const EvalTableQuerySchema = z
       .union([z.string(), z.array(z.string())])
       .transform((v) => (Array.isArray(v) ? v : v ? [v] : []))
       .prefault([]),
-    comparisonEvalIds: z
-      .union([z.string(), z.array(z.string())])
-      .transform((v) => (Array.isArray(v) ? v : v ? [v] : []))
-      .prefault([]),
+    comparisonEvalIds: GetMetadataKeysQuerySchema.shape.comparisonEvalIds,
   })
   .refine((query) => query.format || query.limit <= EVAL_TABLE_MAX_PAGE_SIZE, {
     message: `limit must be less than or equal to ${EVAL_TABLE_MAX_PAGE_SIZE}`,
@@ -400,3 +397,5 @@ export const EvalSchemas = {
     Request: BulkDeleteEvalsRequestSchema,
   },
 } as const;
+
+export { normalizeComparisonIds };

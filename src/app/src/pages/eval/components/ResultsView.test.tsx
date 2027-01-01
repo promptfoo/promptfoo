@@ -8,11 +8,20 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import EvalPage from '../page';
 import FilterModeProvider from './FilterModeProvider';
 import ResultsView from './ResultsView';
 import { useResultsViewSettingsStore, useTableStore } from './store';
 import type { EvaluateTable } from '@promptfoo/types';
 
+vi.mock('socket.io-client', () => ({
+  io: () => ({
+    on() {
+      return this;
+    },
+    disconnect: vi.fn(),
+  }),
+}));
 const showToast = vi.fn();
 vi.mock('@app/hooks/useToast', () => ({ useToast: () => ({ showToast }) }));
 
@@ -249,7 +258,12 @@ const compared = () => query()?.getAll('comparisonEvalIds') ?? [];
 
 it('scopes comparison candidates to the active dataset and requests the selected evaluation', async () => {
   request.mockImplementation(async () => Response.json({ data: candidates }));
-  renderView(['earlier', 'current'], '/eval/current', 'a&b');
+  // EvalPage owns comparison navigation and fetches tables for the selected URL.
+  const router = createMemoryRouter([{ path: '/eval/:evalId', element: <EvalPage /> }], {
+    initialEntries: ['/eval/current'],
+  });
+  renderWithProviders(<RouterProvider router={router} />);
+  await screen.findByRole('button', { name: /Eval actions/ });
   await compare();
   await screen.findByText('Unnamed');
   expect(request).toHaveBeenCalledWith(
@@ -276,6 +290,7 @@ it('scopes comparison candidates to the active dataset and requests the selected
   await userEvent.click(screen.getByRole('link', { name: 'Unnamed' }));
   expect(await screen.findByText('Comparison answer')).toBeVisible();
   expect(compared()).toEqual(['newest']);
+  expect(router.state.location.search).toBe('?comparisonEvalIds=newest');
 });
 
 it.each([{ ids: ['current'] }, { ids: [] }])(
