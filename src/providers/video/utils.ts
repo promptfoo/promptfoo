@@ -8,13 +8,36 @@ import crypto from 'crypto';
 import fsPromises from 'fs/promises';
 import path from 'path';
 
+import { storeBlob } from '../../blobs';
 import logger from '../../logger';
 import { getMediaStorage, storeMedia } from '../../storage';
 import { getConfigDirectoryPath } from '../../util/config/manage';
+import { toDataUri } from '../../util/dataUrl';
 import { isSecretField, looksLikeSecret, REDACTED, sanitizeUrl } from '../../util/sanitizer';
-import { ellipsize } from '../../util/text';
+import { formatVideoLabel } from '../mediaOutput';
 
 import type { MediaMetadata, MediaStorageRef } from '../../storage/types';
+import type { CallApiContextParams } from '../../types/providers';
+
+// A non-persisted evaluation has a correlation ID but no row to own a blob.
+export async function storeGeneratedVideo(
+  buffer: Buffer,
+  context?: CallApiContextParams,
+  mimeType = 'video/mp4',
+) {
+  const mime = /^video\/[\w.+-]+$/i.test(mimeType) ? mimeType : 'video/mp4';
+  if (context?.evaluationPersisted === false) {
+    return { url: toDataUri(mime, buffer.toString('base64')) };
+  }
+  const { ref } = await storeBlob(buffer, mime, {
+    evalId: context?.evaluationId,
+    kind: 'video',
+    location: 'response.video',
+    promptIdx: context?.promptIdx,
+    testIdx: context?.testIdx,
+  });
+  return { url: ref.uri, blobRef: ref };
+}
 
 // =============================================================================
 // Constants
@@ -275,7 +298,7 @@ export interface VideoCacheMapping {
   videoKey: string;
   thumbnailKey?: string;
   spritesheetKey?: string;
-  createdAt: string;
+  createdAt?: string;
 }
 
 /**
@@ -284,12 +307,12 @@ export interface VideoCacheMapping {
  *
  * @param cacheKey - The cache key to look up
  * @param providerName - Provider name for logging (e.g., 'OpenAI Video', 'Azure Video')
- * @returns The video storage key if cached and exists, null otherwise
+ * @returns The mapping if its video exists, null otherwise
  */
 export async function checkVideoCache(
   cacheKey: string,
   providerName: string = 'Video',
-): Promise<string | null> {
+): Promise<VideoCacheMapping | null> {
   const mappingPath = getCacheMappingPath(cacheKey);
 
   try {
@@ -299,7 +322,7 @@ export async function checkVideoCache(
     if (mapping.videoKey) {
       const storage = getMediaStorage();
       if (await storage.exists(mapping.videoKey)) {
-        return mapping.videoKey;
+        return mapping;
       }
     }
   } catch (err: unknown) {
@@ -311,23 +334,6 @@ export async function checkVideoCache(
   }
 
   return null;
-}
-
-/**
- * Read the full cache mapping from filesystem.
- *
- * @param cacheKey - The cache key to look up
- * @returns The cache mapping if it exists, null otherwise
- */
-export async function readCacheMapping(cacheKey: string): Promise<VideoCacheMapping | null> {
-  const mappingPath = getCacheMappingPath(cacheKey);
-
-  try {
-    const mappingData = await fsPromises.readFile(mappingPath, 'utf8');
-    return JSON.parse(mappingData) as VideoCacheMapping;
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -360,37 +366,11 @@ export async function storeCacheMapping(
   logger.debug(`[${providerName}] Stored cache mapping at ${mappingPath}`);
 }
 
-// =============================================================================
-// Output Formatting
-// =============================================================================
+export { sanitizePromptForOutput } from '../mediaOutput';
 
-/**
- * Sanitize a prompt for use in markdown output.
- * Removes newlines and escapes brackets.
- */
-export function sanitizePromptForOutput(prompt: string): string {
-  return prompt
-    .replace(/\r?\n|\r/g, ' ')
-    .replace(/\[/g, '(')
-    .replace(/\]/g, ')');
-}
-
-/**
- * Format video output as markdown link.
- *
- * @param prompt - The original prompt
- * @param videoUrl - The video URL (typically storageRef:...)
- * @param maxLength - Maximum length for ellipsized prompt (default: 50)
- * @returns Markdown formatted output string
- */
-export function formatVideoOutput(
-  prompt: string,
-  videoUrl: string,
-  maxLength: number = 50,
-): string {
-  const sanitizedPrompt = sanitizePromptForOutput(prompt);
-  const ellipsizedPrompt = ellipsize(sanitizedPrompt, maxLength);
-  return `[Video: ${ellipsizedPrompt}](${videoUrl})`;
+export function formatVideoOutput(prompt: string, videoUrl: string, maxLength = 50): string {
+  const label = formatVideoLabel(prompt, maxLength);
+  return videoUrl.startsWith('data:') ? label : `${label}(${videoUrl})`;
 }
 
 /**

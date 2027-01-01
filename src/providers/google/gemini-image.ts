@@ -1,10 +1,12 @@
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { toDataUri } from '../../util/dataUrl';
+import { GEMINI_NANO_BANANA_MODELS } from '../constants';
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
 import { getRequestTimeoutMs, shouldBustProviderCache, withResponseCacheMetadata } from '../shared';
 import { GoogleAuthManager } from './auth';
+import { getVertexApiHostForRegion } from './shared';
 import {
   collectGroundingMetadata,
   collectThoughtSignatures,
@@ -15,6 +17,7 @@ import {
   getGoogleApiBaseUrl,
   getGoogleClient,
   getGoogleGuardrails,
+  getGoogleModalityTokenCount,
   loadCredentials,
   loadGoogleTools,
   mergeGoogleCompletionOptions,
@@ -35,6 +38,7 @@ import type {
   ProviderResponse,
 } from '../../types/index';
 import type { GoogleProviderConfig } from './types';
+import type { GeminiResponseData } from './util';
 
 interface GeminiImageOptions {
   config?: GoogleProviderConfig;
@@ -47,17 +51,26 @@ interface GeminiImageOptions {
  * Source: https://ai.google.dev/gemini-api/docs/pricing
  *
  * Models billed at a single flat per-image rate use the `default` key. Models
- * with resolution-tiered pricing key on '0.5K' (Google's `512px`), '1K', '2K',
- * and '4K'; the resolution comes from the request's `imageSize` (default 1K).
+ * with resolution-tiered pricing key on the requested `imageSize` (default 1K).
  */
 // A model and its `-preview` alias share the same resolution-tiered prices.
 // The -preview aliases were shut down by Google on June 25, 2026; entries are
 // retained so historical results and stragglers still price correctly.
-const FLASH_IMAGE_PRICING = { '0.5K': 0.045, '1K': 0.067, '2K': 0.101, '4K': 0.151 }; // Nano Banana 2
+// 747, 1120, 1680 and 2520 output tokens at $60 per million.
+const FLASH_IMAGE_PRICING = { '0.5K': 0.04482, '1K': 0.0672, '2K': 0.1008, '4K': 0.1512 };
 const PRO_IMAGE_PRICING = { '1K': 0.134, '2K': 0.134, '4K': 0.24 }; // Nano Banana Pro
 
+// https://aistudio.google.com/docs/models/gemini-nano-banana-3
+const NANO_BANANA_IMAGE_PRICING = { '1K': 0.0336, '2K': 0.0504, '4K': 0.1134 };
+const NANO_BANANA_TOKEN_RATES = {
+  input: 1.5 / 1e6,
+  textOutput: 7.5 / 1e6,
+  vertexCacheRead: 0.15 / 1e6,
+};
+
 const GEMINI_IMAGE_PRICING: Record<string, Record<string, number>> = {
-  'gemini-nano-banana-2.1': { '1K': 0.0336, '2K': 0.0504, '4K': 0.1134 },
+  'gemini-nano-banana-2.1': NANO_BANANA_IMAGE_PRICING,
+  'gemini-nano-banana-3': { ...NANO_BANANA_IMAGE_PRICING, '8K': 0.3402 },
   'gemini-2.5-flash-image': { default: 0.039 }, // Nano Banana
   'gemini-2.5-flash-preview-image-generation': { default: 0.039 }, // Deprecated alias
   'gemini-3.1-flash-lite-image': { default: 0.0336 }, // Nano Banana 2 Lite (1K only)
@@ -67,6 +80,12 @@ const GEMINI_IMAGE_PRICING: Record<string, Record<string, number>> = {
   'gemini-3-pro-image-preview': PRO_IMAGE_PRICING,
 };
 const DEFAULT_IMAGE_COST = 0.04;
+
+const VERTEX_GLOBAL_ONLY_IMAGE_MODELS = new Set([
+  ...GEMINI_NANO_BANANA_MODELS,
+  'gemini-3-pro-image',
+  'gemini-3.1-flash-lite-image',
+]);
 
 /**
  * Token rates (USD per token) billed in addition to the per-image price.
@@ -80,11 +99,8 @@ const GEMINI_IMAGE_TOKEN_RATES: Record<
   string,
   { input: number; textOutput: number; vertexCacheRead?: number }
 > = {
-  'gemini-nano-banana-2.1': {
-    input: 1.5 / 1e6,
-    textOutput: 7.5 / 1e6,
-    vertexCacheRead: 0.15 / 1e6,
-  },
+  'gemini-nano-banana-2.1': NANO_BANANA_TOKEN_RATES,
+  'gemini-nano-banana-3': NANO_BANANA_TOKEN_RATES,
   'gemini-2.5-flash-image': { input: 0.3 / 1e6, textOutput: 0 },
   'gemini-2.5-flash-preview-image-generation': { input: 0.3 / 1e6, textOutput: 0 },
   'gemini-3.1-flash-lite-image': {
@@ -105,6 +121,7 @@ const GEMINI_IMAGE_TOKEN_RATES: Record<
  */
 const MODEL_IMAGE_SIZES: Record<string, string[]> = {
   'gemini-nano-banana-2.1': ['1K', '2K', '4K'],
+  'gemini-nano-banana-3': ['1K', '2K', '4K', '8K'],
   'gemini-3.1-flash-lite-image': ['1K'],
 };
 
@@ -119,6 +136,7 @@ const MODEL_IMAGE_SIZES: Record<string, string[]> = {
  * - gemini-3.1-flash-lite-image (Nano Banana 2 Lite)
  * - gemini-3.1-flash-image (Nano Banana 2)
  * - gemini-3-pro-image (Nano Banana Pro)
+ * - gemini-nano-banana-2.1 and gemini-nano-banana-3
  *
  * The -preview aliases of the 3.x models were shut down by Google on
  * June 25, 2026; they still route here so existing configs price correctly.
@@ -171,18 +189,17 @@ export class GeminiImageProvider implements ApiProvider {
   }
 
   /**
-   * Gemini 3.x image models use the global Vertex endpoint.
+   * Gemini 3.x and gemini-nano-banana models default to the global Vertex endpoint.
    * Older models (e.g. gemini-2.5) use regional endpoints.
    */
   private usesGlobalVertexEndpoint(): boolean {
-    return this.modelName.startsWith('gemini-3') || this.modelName === 'gemini-nano-banana-2.1';
+    return (
+      this.modelName.startsWith('gemini-3') || VERTEX_GLOBAL_ONLY_IMAGE_MODELS.has(this.modelName)
+    );
   }
 
-  /**
-   * imageSize is supported across Gemini 3.x image models.
-   */
   private supportsImageSize(): boolean {
-    return this.modelName.startsWith('gemini-3') || this.modelName === 'gemini-nano-banana-2.1';
+    return this.modelName.startsWith('gemini-3') || GEMINI_NANO_BANANA_MODELS.has(this.modelName);
   }
 
   async callApi(
@@ -211,13 +228,35 @@ export class GeminiImageProvider implements ApiProvider {
     ) {
       delete config.imageAspectRatio;
     }
+    // The REST API accepts both spellings. Use one generation config for the
+    // actual request, validation, and fallback pricing.
+    if (config.passthrough?.generation_config !== undefined) {
+      const { generation_config, ...rest } = config.passthrough;
+      if (rest.generationConfig !== undefined) {
+        return {
+          error:
+            'Specify only one of passthrough.generationConfig and passthrough.generation_config',
+        };
+      }
+      config.passthrough = { ...rest, generationConfig: generation_config };
+    }
     const sizeError = this.validateImageSize(config);
     if (sizeError) {
       return { error: sizeError };
     }
 
-    if (this.modelName === 'gemini-nano-banana-2.1') {
-      const unsupported = ['temperature', 'topP', 'topK', 'seed', 'logprobs', 'responseLogprobs'];
+    if (GEMINI_NANO_BANANA_MODELS.has(this.modelName)) {
+      const unsupported = [
+        'temperature',
+        'topP',
+        'top_p',
+        'topK',
+        'top_k',
+        'seed',
+        'logprobs',
+        'responseLogprobs',
+        'response_logprobs',
+      ];
       const overridesGenerationConfig = Object.prototype.hasOwnProperty.call(
         config.passthrough ?? {},
         'generationConfig',
@@ -316,7 +355,7 @@ export class GeminiImageProvider implements ApiProvider {
     }
 
     if (isVertexMode) {
-      return this.callVertexApi(prompt, context, config);
+      return this.callVertexApi(prompt, context, config, effectiveRegion);
     }
 
     return this.callAIStudioApi(prompt, context, config);
@@ -425,15 +464,26 @@ export class GeminiImageProvider implements ApiProvider {
     prompt: string,
     context: CallApiContextParams | undefined,
     config: GoogleProviderConfig,
+    requestedRegion: string | undefined,
   ): Promise<ProviderResponse> {
-    // Gemini 3 models require the global endpoint
-    const usesGlobalVertexEndpoint = this.usesGlobalVertexEndpoint();
-    const location = usesGlobalVertexEndpoint
-      ? 'global'
-      : this.config.region ||
-        resolveProviderEnv(this.env, ['VERTEX_REGION', 'GOOGLE_CLOUD_LOCATION', 'GOOGLE_LOCATION'])
-          ?.value ||
-        'us-central1';
+    if (
+      this.config.region &&
+      this.config.region !== 'global' &&
+      VERTEX_GLOBAL_ONLY_IMAGE_MODELS.has(this.modelName)
+    ) {
+      return {
+        error: `Unsupported Vertex location "${this.config.region}" for ${this.modelName}. Use global.`,
+      };
+    }
+    let location = this.usesGlobalVertexEndpoint() ? 'global' : requestedRegion || 'us-central1';
+    if (this.modelName === 'gemini-3.1-flash-image' && requestedRegion) {
+      if (!['global', 'us', 'eu'].includes(requestedRegion)) {
+        return {
+          error: `Unsupported Vertex location "${requestedRegion}" for ${this.modelName}. Use global, us, or eu.`,
+        };
+      }
+      location = requestedRegion;
+    }
 
     try {
       const credentials = loadCredentials(this.config.credentials);
@@ -453,11 +503,7 @@ export class GeminiImageProvider implements ApiProvider {
       }
 
       const apiVersion = 'v1';
-      // Global endpoint uses a different URL format (no region prefix)
-      const baseUrl =
-        location === 'global'
-          ? 'https://aiplatform.googleapis.com'
-          : `https://${location}-aiplatform.googleapis.com`;
+      const baseUrl = `https://${getVertexApiHostForRegion(location)}`;
       const endpoint = `${baseUrl}/${apiVersion}/projects/${projectId}/locations/${location}/publishers/google/models/${this.modelName}:generateContent`;
 
       logger.debug(`Vertex AI Gemini Image API endpoint: ${endpoint}`);
@@ -479,7 +525,10 @@ export class GeminiImageProvider implements ApiProvider {
       });
       const latencyMs = Date.now() - startTime;
 
-      return this.processResponse(response.data, config, false, latencyMs);
+      // Vertex charges 10% more for US/EU Flash Image inputs, cache reads and outputs.
+      const rateMultiplier =
+        this.modelName === 'gemini-3.1-flash-image' && location !== 'global' ? 1.1 : 1;
+      return this.processResponse(response.data, config, false, latencyMs, rateMultiplier);
     } catch (err: any) {
       if (err.response?.data?.error) {
         return {
@@ -541,15 +590,7 @@ export class GeminiImageProvider implements ApiProvider {
       },
     };
 
-    // Add image-specific configuration if provided. Top-level knobs override
-    // matching fields in a pass-through generationConfig.imageConfig without
-    // dropping its other fields. imageSize is supported on Gemini 3.x models.
-    const supportsImageSize = this.supportsImageSize();
-    const imageConfig: Record<string, any> = {
-      ...(config.generationConfig?.imageConfig ?? {}),
-      ...(config.imageAspectRatio && { aspectRatio: config.imageAspectRatio }),
-      ...(config.imageSize && supportsImageSize && { imageSize: config.imageSize }),
-    };
+    const imageConfig = this.getImageConfig(config);
     if (Object.keys(imageConfig).length > 0) {
       body.generationConfig.imageConfig = imageConfig;
     }
@@ -587,6 +628,7 @@ export class GeminiImageProvider implements ApiProvider {
     config: GoogleProviderConfig,
     cached?: boolean,
     latencyMs?: number,
+    rateMultiplier = 1,
   ): ProviderResponse {
     logger.debug(`Response data: ${JSON.stringify(data).substring(0, 500)}...`);
 
@@ -649,7 +691,6 @@ export class GeminiImageProvider implements ApiProvider {
     // them natively without parsing markdown.
     const textParts: string[] = [];
     const imageParts: { mimeType: string; base64Data: string }[] = [];
-    let totalCost = 0;
 
     for (const part of candidate.content.parts) {
       // Skip interim thinking output (returned when thoughts are requested):
@@ -663,10 +704,11 @@ export class GeminiImageProvider implements ApiProvider {
         const mimeType = part.inlineData.mimeType || 'image/png';
         const base64Data = part.inlineData.data;
         imageParts.push({ mimeType, base64Data });
-        totalCost += this.getCostPerImage(config);
       }
     }
-    totalCost += this.getTokenCost(data.usageMetadata);
+    const totalCost =
+      this.getImageCost(config, imageParts.length, data.usageMetadata) +
+      this.getTokenCost(data.usageMetadata);
 
     if (imageParts.length === 0 && textParts.length === 0) {
       return {
@@ -722,11 +764,11 @@ export class GeminiImageProvider implements ApiProvider {
       {
         output,
         images,
-        ...(this.modelName === 'gemini-nano-banana-2.1' && {
+        ...(GEMINI_NANO_BANANA_MODELS.has(this.modelName) && {
           conversationOutput: mergeParts(undefined, formatCandidateContents(candidate)),
         }),
         latencyMs,
-        cost: totalCost === 0 ? undefined : totalCost,
+        cost: totalCost === 0 ? undefined : totalCost * rateMultiplier,
         tokenUsage,
         raw: data,
         ...(guardrails && { guardrails }),
@@ -740,13 +782,29 @@ export class GeminiImageProvider implements ApiProvider {
    * A raw passthrough generationConfig replaces the generated config. Otherwise,
    * top-level imageSize wins over generationConfig.imageConfig, matching the body.
    */
-  private getEffectiveImageSize(config: GoogleProviderConfig): string | undefined {
+  private getImageConfig(config: GoogleProviderConfig) {
     if (Object.prototype.hasOwnProperty.call(config.passthrough ?? {}, 'generationConfig')) {
-      return (config.passthrough?.generationConfig as GoogleProviderConfig['generationConfig'])
-        ?.imageConfig?.imageSize;
+      const generation = config.passthrough?.generationConfig as
+        | Record<string, unknown>
+        | undefined;
+      type ImageConfig = NonNullable<
+        NonNullable<GoogleProviderConfig['generationConfig']>['imageConfig']
+      >;
+      const image = (generation?.imageConfig ?? generation?.image_config) as
+        | (ImageConfig & { image_size?: string; aspect_ratio?: string })
+        | undefined;
+      return {
+        imageSize: image?.imageSize ?? image?.image_size,
+        aspectRatio: image?.aspectRatio ?? image?.aspect_ratio,
+        task: image?.task,
+      };
     }
-    const topLevel = this.supportsImageSize() ? config.imageSize : undefined;
-    return topLevel ?? config.generationConfig?.imageConfig?.imageSize;
+    return {
+      ...config.generationConfig?.imageConfig,
+      ...(config.imageAspectRatio && { aspectRatio: config.imageAspectRatio }),
+      ...(config.imageSize !== undefined &&
+        this.supportsImageSize() && { imageSize: config.imageSize }),
+    };
   }
 
   /** Normalize Google's '512px' label to its 0.5K pricing tier. */
@@ -755,10 +813,34 @@ export class GeminiImageProvider implements ApiProvider {
     return raw === '512PX' ? '0.5K' : raw;
   }
 
+  private customDimensions(size: string) {
+    if (this.modelName !== 'gemini-nano-banana-3' || !/^\d+x\d+$/.test(size)) {
+      return undefined;
+    }
+    const [width, height] = size.split('x').map(Number);
+    const area = width * height;
+    return { area, ratio: width / height, tier: area > 1024 ** 2 ? '2K' : '1K' };
+  }
+
   private validateImageSize(config: GoogleProviderConfig): string | undefined {
     const allowedSizes = MODEL_IMAGE_SIZES[this.modelName];
-    const requested = this.getEffectiveImageSize(config);
+    const { imageSize: requested, aspectRatio } = this.getImageConfig(config);
     if (!allowedSizes || requested === undefined) {
+      return undefined;
+    }
+    if (typeof requested !== 'string') {
+      return 'imageSize must be a string';
+    }
+    const dimensions = this.customDimensions(requested);
+    if (dimensions) {
+      // https://docs.cloud.google.com/gemini/platform/models/capabilities/image-generation
+      if (aspectRatio) {
+        return 'Custom imageSize dimensions cannot be combined with aspectRatio';
+      }
+      const { ratio, area } = dimensions;
+      if (area < 512 ** 2 || area > 2048 ** 2 || ratio < 1 / 8 || ratio > 8) {
+        return 'Custom imageSize must cover 512² to 2048² pixels with an aspect ratio from 1:8 to 8:1';
+      }
       return undefined;
     }
     if (!allowedSizes.includes(this.normalizeImageSize(requested))) {
@@ -767,18 +849,29 @@ export class GeminiImageProvider implements ApiProvider {
     return undefined;
   }
 
-  private getCostPerImage(config: GoogleProviderConfig): number {
+  private getImageCost(
+    config: GoogleProviderConfig,
+    count: number,
+    usageMetadata: GeminiResponseData['usageMetadata'],
+  ): number {
+    const { imageSize = '1K', task } = this.getImageConfig(config);
+    if (this.modelName === 'gemini-nano-banana-3') {
+      // Upscaling may render below the requested size. SVGs bill embedded
+      // raster layers, but the composite PNG preview is free.
+      const imageTokens = getGoogleModalityTokenCount(usageMetadata?.candidatesTokensDetails, [
+        'IMAGE',
+      ]);
+      if (imageTokens || task === 'SVG_LAYERING') {
+        return (imageTokens * 30) / 1e6;
+      }
+    }
+
     const pricing = GEMINI_IMAGE_PRICING[this.modelName];
-    if (!pricing) {
-      return DEFAULT_IMAGE_COST;
+    if (!pricing || pricing.default !== undefined) {
+      return count * (pricing?.default ?? DEFAULT_IMAGE_COST);
     }
-    // Flat-rate models (no resolution tiers).
-    if (pricing.default !== undefined) {
-      return pricing.default;
-    }
-    // Resolution-tiered models: bill by the requested imageSize (default 1K).
-    const resolution = this.normalizeImageSize(this.getEffectiveImageSize(config) ?? '1K');
-    return pricing[resolution] ?? pricing['1K'] ?? DEFAULT_IMAGE_COST;
+    const resolution = this.customDimensions(imageSize)?.tier ?? this.normalizeImageSize(imageSize);
+    return count * (pricing[resolution] ?? pricing['1K'] ?? DEFAULT_IMAGE_COST);
   }
 
   /**
@@ -787,18 +880,14 @@ export class GeminiImageProvider implements ApiProvider {
    * output tokens are covered by the per-image price and excluded here via
    * the candidatesTokensDetails modality breakdown.
    */
-  private getTokenCost(usageMetadata: any): number {
+  private getTokenCost(usageMetadata: GeminiResponseData['usageMetadata']): number {
     const rates = GEMINI_IMAGE_TOKEN_RATES[this.modelName];
     if (!rates || !usageMetadata) {
       return 0;
     }
     // Retrieved Google Search context is reported in usage, but is not billed as input.
     const promptTokens = usageMetadata.promptTokenCount ?? 0;
-    const textTokens = Array.isArray(usageMetadata.candidatesTokensDetails)
-      ? usageMetadata.candidatesTokensDetails
-          .filter((detail: any) => detail?.modality === 'TEXT')
-          .reduce((sum: number, detail: any) => sum + (detail.tokenCount ?? 0), 0)
-      : 0;
+    const textTokens = getGoogleModalityTokenCount(usageMetadata.candidatesTokensDetails, ['TEXT']);
     const thinkingTokens = usageMetadata.thoughtsTokenCount ?? 0;
     // Implicit context-cache pricing is published for Vertex image models.
     const cacheRate = determineGoogleVertexMode(this.config, this.env)

@@ -345,10 +345,10 @@ Typical impact in a CI environment:
 
 That sounds expensive, but you rarely need search for all tests. For example, a 100-test suite where 20 tests use `search-rubric` is usually a few dollars per run, even on top tier models.
 
-During development, you can enable caching:
+During development, caching is enabled by default, so rerunning an eval reuses cached results:
 
 ```bash
-promptfoo eval --cache
+promptfoo eval
 ```
 
 Promptfoo will reuse previous grading outputs so you do not pay or wait for repeated web searches while you iterate.
