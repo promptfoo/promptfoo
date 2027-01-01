@@ -25,7 +25,7 @@ The `generic-openai` adapter sets `OPENAI_BASE_URL` for the child process. Befor
 
 - Remove `apiHost` and `apiBaseUrl` from the provider config.
 - Clear `OPENAI_API_HOST` and `OPENAI_API_BASE_URL` in the shell, environment files and eval config.
-- Remove `OPENAI_BASE_URL` from provider and top-level `env` blocks and from environment files loaded by `--env-file`, `DOTENV_PATH`, or the default `.env`. A dotenv override can replace the recorder’s URL.
+- Remove `OPENAI_BASE_URL` from provider and top-level `env` blocks and all loaded environment files, including the default `.env`. A dotenv override can replace the recorder’s URL.
 
 If you need a custom upstream, configure it through OrcaReplay. Promptfoo ignores `OPENAI_API_BASE`.
 
