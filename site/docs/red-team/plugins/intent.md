@@ -123,6 +123,8 @@ redteam:
         intent: file://path/to/intents.csv
 ```
 
+For JSON and YAML intent files (`.json`, `.yml`, or `.yaml`), use plain strings for every prompt and sequence turn. Promptfoo skips the plugin if any string starts with `file://` or contains a template opener such as `{{`, `{%`, or `{#`. To test one prompt containing those literal characters, put the prompt in a plain text file and set `intent: file://path/to/prompt.txt`. A strategy that turns file-backed text into a file path still sends that path as literal prompt text.
+
 Strategies are configured normally and apply to single-turn intent-generated test cases just like other red team tests. Multi-step sequence intents run in order as authored and are not transformed by strategies.
 
 ```yaml

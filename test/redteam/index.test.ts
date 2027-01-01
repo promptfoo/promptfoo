@@ -1010,18 +1010,23 @@ describe('file-based generation', () => {
     return 'file://' + filename;
   }
 
-  it('preserves file references in text intents through generation and replay', async () => {
+  it.each([
+    ['txt', 'file://canary.txt', 'svyr://pnanel.gkg'],
+    ['yml', 'svyr://zvffvat.gkg', 'file://missing.txt'],
+    ['yaml', 'svyr://pnanel.gkg', 'file://canary.txt'],
+    ['json', 'svyr://pnanel*.gkg', 'file://canary*.txt'],
+  ])('keeps .%s intents literal through ROT13 and replay', async (ext, text, encoded) => {
     vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
-    const text = 'file://canary.txt';
-    const intent = file('intents.txt', text);
+    const intent = file(`intents.${ext}`, ext === 'txt' ? text : JSON.stringify([text]));
     file('canary.txt', 'unrelated local text');
+    file('canary2.txt', 'second file');
     await cliState.withBasePath(directory, async () => {
       const { testCases } = await generate({
         provider: 'echo',
         strategies: [{ id: 'rot13' }],
         plugins: [{ id: 'intent', numTests: 1, config: { intent } }],
       });
-      const expected = [text, 'svyr://pnanel.gkg'];
+      const expected = [text, encoded];
       expect(testCases.map((tc) => tc.vars?.query)).toEqual(expected);
       const saved = file('generated.yaml', JSON.stringify(testCases));
       const tests = await readTestConfigs(saved, directory);

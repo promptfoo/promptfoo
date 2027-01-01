@@ -20,9 +20,25 @@ const PLUGIN_ID = 'promptfoo:redteam:intent';
 
 export function loadIntents(intent: string | object) {
   // The scalar path has already been checked by resolvePluginConfig.
-  return maybeLoadFromExternalFile(intent, undefined, {
+  const loaded = maybeLoadFromExternalFile(intent, undefined, {
     skipPathRendering: typeof intent === 'string',
   });
+  if (
+    typeof intent === 'string' &&
+    intent.startsWith('file://') &&
+    /\.(?:ya?ml|json)$/.test(intent)
+  ) {
+    invariant(
+      [loaded]
+        .flat(2)
+        .every(
+          (turn) =>
+            typeof turn === 'string' && !turn.startsWith('file://') && !/\{[{%#]/.test(turn),
+        ),
+      'Structured intent files must contain plain text without file references or templates.',
+    );
+  }
+  return loaded;
 }
 
 export class IntentPlugin extends RedteamPluginBase {

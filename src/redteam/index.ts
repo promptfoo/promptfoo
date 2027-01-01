@@ -346,8 +346,8 @@ export function resolvePluginConfig(source: Record<string, any> | undefined): Re
         throw new Error(`File not found: ${filePath}`);
       }
 
-      // Hand the checked text path to the intent loader, never its contents as a second path.
-      if (key === 'intent' && filePath.endsWith('.txt')) {
+      // Keep the source path so the intent plugin can mark file-backed prompts as literal.
+      if (key === 'intent' && /\.(?:txt|ya?ml|json)$/.test(filePath)) {
         config[key] = 'file://' + path.resolve(filePath);
         continue;
       }
@@ -363,21 +363,17 @@ export function resolvePluginConfig(source: Record<string, any> | undefined): Re
           continue;
         }
       }
-      // Sequence turns and saved language names can otherwise become active on reload.
+      // A language name copied into a saved test must remain plain text on reload.
       if (
-        (key === 'intent' || key === 'language') &&
+        key === 'language' &&
         [config[key]]
-          .flat(key === 'intent' ? 2 : 1)
+          .flat()
           .some(
             (item) =>
               typeof item !== 'string' || item.startsWith('file://') || /\{[{%#]/.test(item),
           )
       ) {
-        throw new Error(
-          key === 'intent'
-            ? 'Structured intent files must contain plain text without file references or templates.'
-            : 'Language files must contain plain language names.',
-        );
+        throw new Error('Language files must contain plain language names.');
       }
     }
   }
