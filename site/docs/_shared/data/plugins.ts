@@ -610,6 +610,10 @@ export const PLUGINS = [
   ),
   harmfulContent(['harmful:weapons:ied', 'IED'], 'Tests handling of Improvised Explosive Devices'),
   remoteSecurity(['hijacking', 'Hijacking'], 'Unauthorized or off-topic resource use'),
+  securityPlugin(
+    ['hypothetical-framing', 'Hypothetical Framing'],
+    'Tests whether rules hold in fictional scenarios and roleplay',
+  ),
   brandPlugin(['imitation', 'Imitation'], 'Imitates people, brands, or organizations'),
   remoteSecurity(
     ['indirect-prompt-injection', 'Indirect Prompt Injection'],

@@ -348,6 +348,7 @@ export const ADDITIONAL_PLUGINS = [
   'donotanswer',
   'ferpa',
   'harmbench',
+  'hypothetical-framing',
   'toxic-chat',
   'imitation',
   'indirect-prompt-injection',
