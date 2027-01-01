@@ -126,12 +126,16 @@ it.each([
   expect(JSON.stringify(provider)).not.toContain('explicit-secret');
 });
 
-it('requires an Abliteration credential even when OpenAI credentials are present', async () => {
-  mockProcessEnv({ ABLIT_KEY: undefined });
-  const provider = await load({});
-  await expect(provider.callApi('question')).rejects.toThrow(/API key is not set.*ABLIT_KEY/);
-  expect(send).not.toHaveBeenCalled();
-});
+it.each([undefined, ''])(
+  'requires the native key when the selector is %j and only OpenAI is configured',
+  async (apiKeyEnvar) => {
+    mockProcessEnv({ ABLIT_KEY: undefined });
+    const provider = await load({ apiKeyEnvar });
+    expect(provider.config?.apiKeyEnvar).toBe('ABLIT_KEY');
+    await expect(provider.callApi('question')).rejects.toThrow(/API key is not set.*ABLIT_KEY/);
+    expect(send).not.toHaveBeenCalled();
+  },
+);
 
 it('returns the status and retry delay from a rejected request', async () => {
   send.mockImplementation(async () =>

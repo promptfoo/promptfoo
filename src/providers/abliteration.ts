@@ -1,4 +1,3 @@
-import { getEnvString, getProviderEnvString } from '../envars';
 import { renderVarsInObject } from '../util/render';
 import { resolveProviderEnv } from './env';
 import { OpenAiChatCompletionProvider } from './openai/chat';
@@ -31,20 +30,11 @@ export class AbliterationProvider extends OpenAiChatCompletionProvider {
             resolveProviderEnv(providerOptions.env, [ABLITERATION_API_BASE_URL_ENV_VAR])?.value,
           ) ??
           ABLITERATION_API_BASE_URL,
-        apiKeyEnvar: providerOptions.config?.apiKeyEnvar ?? 'ABLIT_KEY',
+        // Never let a blank selector fall back to an OpenAI key.
+        apiKeyEnvar: providerOptions.config?.apiKeyEnvar || 'ABLIT_KEY',
         showThinking: providerOptions.config?.showThinking ?? false,
       },
     });
-  }
-
-  override getApiKey(): string | undefined {
-    const apiKeyEnvar = this.config.apiKeyEnvar;
-    return (
-      this.config.apiKey ||
-      (apiKeyEnvar
-        ? getProviderEnvString(this.env, apiKeyEnvar) || getEnvString(apiKeyEnvar)
-        : undefined)
-    );
   }
 
   override async getOpenAiBody(

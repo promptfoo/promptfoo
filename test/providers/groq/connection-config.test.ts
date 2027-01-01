@@ -143,24 +143,33 @@ describe.each([
     expect(spans.map((span) => span.attributes['gen_ai.provider.name'])).toContain('groq');
   });
 
-  it('uses the selected process key, falling back to its scoped value at the explicit host', async () => {
-    const provider = await loadApiProvider(id, {
-      options: {
-        config: {
-          apiKeyEnvar: 'GROQ_PROXY_KEY',
-          apiHost: 'proxy.invalid',
-          apiBaseUrl: 'https://secondary.invalid/v1',
+  it.each([
+    ['GROQ_PROXY_KEY', 'scoped-key', 'scoped-key'],
+    ['GROQ_PROXY_KEY', undefined, 'host-key'],
+    ['GROQ_API_KEY', 'scoped-default', 'scoped-default'],
+  ] as const)(
+    'resolves %s with provider value %s at the explicit host',
+    async (name, value, expected) => {
+      const provider = await loadApiProvider(id, {
+        options: {
+          config: {
+            apiKeyEnvar: name === 'GROQ_PROXY_KEY' ? name : undefined,
+            apiHost: 'proxy.invalid',
+            apiBaseUrl: 'https://secondary.invalid/v1',
+          },
+          env: { [name]: value },
         },
-        env: { GROQ_PROXY_KEY: 'scoped-key' },
-      },
-    });
-    await provider.callApi('first');
-    expect(sent().url).toBe('https://proxy.invalid/v1/' + endpoint);
-    expect(sent().headers.get('authorization')).toBe('Bearer host-key');
-    mockProcessEnv({ GROQ_PROXY_KEY: undefined });
-    await provider.callApi('second');
-    expect(sent().headers.get('authorization')).toBe('Bearer scoped-key');
-  });
+      });
+      await provider.callApi('first');
+      expect(sent().url).toBe('https://proxy.invalid/v1/' + endpoint);
+      expect(sent().headers.get('authorization')).toBe('Bearer ' + expected);
+      if (value) {
+        mockProcessEnv({ [name]: undefined });
+        await provider.callApi('second');
+        expect(sent().headers.get('authorization')).toBe('Bearer ' + value);
+      }
+    },
+  );
 
   it.each([undefined, 'GROQ_MISSING_KEY'])(
     'rejects missing key %s before dispatch',
