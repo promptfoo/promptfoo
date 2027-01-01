@@ -207,11 +207,11 @@ function isStandaloneProviderSchema(path: string, value: unknown): boolean {
   if (Object.prototype.hasOwnProperty.call(value, '$id')) {
     return true;
   }
-  if (!value.$ref.startsWith('#/')) {
+  if (!/^#(?:\/|%2f)/i.test(value.$ref)) {
     return false;
   }
   try {
-    const [, key] = decodeURIComponent(value.$ref).split('/');
+    const [, key] = decodeURIComponent(value.$ref).split('/', 2);
     return Object.prototype.hasOwnProperty.call(value, key.replace(/~1/g, '/').replace(/~0/g, '~'));
   } catch {
     // Let RefParser handle malformed escapes according to its own URL rules.

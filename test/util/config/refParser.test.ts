@@ -365,14 +365,15 @@ it('resolves annotated config references while keeping local schema roots intact
   ]);
 });
 
-it('leaves local schema pointers in a target response format', async () => {
-  const schema = { $ref: '#/%24defs/id', $defs: { id: { type: 'string' } } };
+it.each(['#/%24defs/id', '#%2F%24defs/id'])('keeps %s in a target schema', async ($ref) => {
+  const schema = { $ref, $defs: { id: { type: 'string' } } };
   const config = {
     targets: [{ id: 'echo', config: { response_format: { type: 'json_schema', schema } } }],
   };
   const result = await dereferenceConfig(config as unknown as UnifiedConfig);
-  expect(result).toMatchObject(config);
-  expect(schema.$ref).toBe('#/%24defs/id');
+  expect(result).toMatchObject({
+    targets: [{ config: { response_format: { schema: { $ref } } } }],
+  });
 });
 
 it('resolves annotated encoded and external config refs under response schemas', async () => {
