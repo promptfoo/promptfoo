@@ -375,48 +375,24 @@ function extractXmlCandidates(outputString: string): XmlCandidate[] {
   return candidates;
 }
 
-function hasElementPath(value: unknown, path: string[]): boolean {
-  let current = value;
-
-  for (const key of path) {
-    if (current === null || typeof current !== 'object') {
-      return false;
-    }
-
-    if (Array.isArray(current)) {
-      const index = Number(key);
-      if (!Number.isInteger(index) || index < 0 || String(index) !== key) {
-        return false;
-      }
-
-      if (current[index] === undefined) {
-        return false;
-      }
-
-      current = current[index];
-      continue;
-    }
-
-    const record = current as Record<string, unknown>;
-    if (!Object.prototype.hasOwnProperty.call(record, key) || record[key] === undefined) {
-      return false;
-    }
-
-    current = record[key];
+function hasElementPath(value: unknown, path: string[], depth = 0): boolean {
+  if (depth === path.length) {
+    return value !== undefined;
+  }
+  if (value === null || typeof value !== 'object') {
+    return false;
   }
 
-  return true;
-}
-
-function getMissingElements(parsedXml: unknown, requiredElements: string[] | undefined): string[] {
-  if (!requiredElements || requiredElements.length === 0) {
-    return [];
+  const key = path[depth];
+  // Look up numeric keys directly so "01" and "-1" cannot match malformed child tags
+  // in lenient fragments. Only canonical indices are own properties of the array.
+  if (Array.isArray(value) && !/^[+-]?\d/.test(key)) {
+    return value.some((sibling) => hasElementPath(sibling, path, depth));
   }
-
-  return requiredElements.filter((element) => {
-    const path = element.split('.');
-    return !hasElementPath(parsedXml, path);
-  });
+  return (
+    Object.hasOwn(value, key) &&
+    hasElementPath((value as Record<string, unknown>)[key], path, depth + 1)
+  );
 }
 
 function validateXmlCandidate(xmlString: string, requiredElements?: string[]): XmlValidationResult {
@@ -431,7 +407,9 @@ function validateXmlCandidate(xmlString: string, requiredElements?: string[]): X
 
   try {
     const parsedXml = parser.parse(xmlString);
-    const missingElements = getMissingElements(parsedXml, requiredElements);
+    const missingElements = (requiredElements ?? []).filter(
+      (path) => !hasElementPath(parsedXml, path.split('.')),
+    );
 
     if (missingElements.length > 0) {
       return {

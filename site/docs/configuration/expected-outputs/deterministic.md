@@ -458,6 +458,8 @@ assert:
 
 This checks if the XML is a supported well-formed document and contains the specified elements. The elements are specified as dot-separated paths, allowing for nested element checking. Required paths match actual XML element names, including names such as `toString`; inherited JavaScript object properties do not count.
 
+For both `is-xml` and `contains-xml`, `order.item.name` matches if any `<item>` has a `<name>` child. Different siblings can satisfy different required paths. When there are several `<item>` elements, use a zero-based index such as `order.item.0.name` to select the first one. An indexed path does not match a single `<item>`.
+
 #### How it works
 
 1. The assertion validates that the entire output is one supported well-formed XML document, then parses it with fast-xml-parser.

@@ -125,6 +125,24 @@ describe('XML fragment extraction', () => {
     expect((await grade('contains-xml', 'plain text')).pass).toBe(false);
   });
 
+  it('does not treat invalid indices as child names in lenient fragments', async () => {
+    const output = '<row><01/><-1/></row><row/>';
+    expect((await grade('contains-xml', output, 'row.1')).pass).toBe(true);
+    for (const path of ['row.01', 'row.-1']) {
+      expect((await grade('not-contains-xml', output, path)).pass, path).toBe(true);
+    }
+  });
+
+  it('allows different repeated fragments to satisfy each required path', async () => {
+    const output = 'Result: <item><name/></item> then <item><price/></item>';
+    const paths = ['item.name', 'item.price'];
+    expect((await grade('contains-xml', output, paths)).pass).toBe(true);
+    expect((await grade('not-contains-xml', output, paths)).pass).toBe(false);
+    expect((await grade('not-contains-xml', output, ['item.name', 'item.0.price'])).pass).toBe(
+      true,
+    );
+  });
+
   it('applies an array of requirements across fragments', async () => {
     const paths = ['item', 'price'];
     expect((await grade('contains-xml', 'result: <item/> and <price/>', paths)).pass).toBe(true);
@@ -238,6 +256,32 @@ describe.each(['is-xml', 'contains-xml'] as const)('%s required paths', (type) =
       expect((await grade(type, xml, [missing])).pass, missing).toBe(false);
     }
     expect((await grade(type, '<root><__toString/></root>', ['root.toString'])).pass).toBe(false);
+  });
+
+  const items = '<order><item><name/></item><item><name/><price>0</price></item></order>';
+  const nested = '<order><item><tag/><tag/></item><item><tag/><tag><id/></tag></item></order>';
+  it.each([
+    ['<order><item><name/></item></order>', 'order.item.name', true],
+    ['<order><item><name/></item></order>', 'order.item.0.name', false],
+    ['<order><item/><item><name/></item></order>', 'order.item.name', true],
+    [items, 'order.item.name', true],
+    [items, 'order.item.price', true],
+    [items, 'order.item.missing', false],
+    [items, 'order.item.0.name', true],
+    [items, 'order.item.1.name', true],
+    [items, 'order.item.2.name', false],
+    [items, 'order.item.0.price', false],
+    [items, 'order.item.1.price', true],
+    [nested, 'order.item.tag.id', true],
+    [nested, 'order.item.tag.missing', false],
+    [nested, 'order.item.tag.0.id', false],
+    [nested, 'order.item.1.tag.id', true],
+  ])('checks %s for %s', async (xml, path, matches) => {
+    expect(await grade(type, xml, [path])).toMatchObject({ pass: matches, score: Number(matches) });
+    expect(await grade(`not-${type}`, xml, [path])).toMatchObject({
+      pass: !matches,
+      score: Number(!matches),
+    });
   });
 
   it.each(['__proto__', 'constructor', 'prototype'])(
