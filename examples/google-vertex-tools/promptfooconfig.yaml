@@ -31,7 +31,7 @@ defaultTest:
   options:
     # This overrides the default grading providers with Vertex AI models.
     provider:
-      embedding: 'vertex:embedding:text-embedding-005'
+      embedding: 'vertex:embedding:gemini-embedding-2'
       text:
         id: 'vertex:gemini-3.8-flash'
         config:

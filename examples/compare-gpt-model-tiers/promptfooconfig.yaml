@@ -1,13 +1,19 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: Comparing GPT-5.4, GPT-5.4 Mini, and GPT-5.4 Nano model tiers on riddles
+description: Compare Sol, Terra, and Luna on riddles
 
 prompts:
   - 'Solve this riddle: {{riddle}}'
 
 providers:
-  - openai:gpt-5.4
-  - openai:gpt-5.4-mini
-  - openai:gpt-5.4-nano
+  - id: openai:gpt-6.2-sol
+    config:
+      reasoning_effort: low
+  - id: openai:gpt-6.1-terra
+    config:
+      reasoning_effort: low
+  - id: openai:gpt-6-luna
+    config:
+      reasoning_effort: low
 
 defaultTest:
   assert:
