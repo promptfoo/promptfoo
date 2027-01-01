@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { VertexEmbeddingProvider } from '../../src/providers/google/vertex';
+import { AzureChatCompletionProvider } from '../../src/providers/azure/chat';
+import { BedrockMantleChatProvider } from '../../src/providers/bedrock/mantleChat';
+import { CloudflareAiChatCompletionProvider } from '../../src/providers/cloudflare-ai';
+import { VertexChatProvider, VertexEmbeddingProvider } from '../../src/providers/google/vertex';
 import { OllamaChatProvider } from '../../src/providers/ollama';
 import { OpenAiChatCompletionProvider } from '../../src/providers/openai/chat';
 import { getRateLimitKey } from '../../src/scheduler/rateLimitKey';
+import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import { createMockProvider } from '../factories/provider';
 
 function poolKey(config?: Record<string, unknown>, id = 'model') {
@@ -104,56 +108,76 @@ describe('getRateLimitKey', () => {
       expect(getRateLimitKey(prod)).not.toBe(getRateLimitKey(vertex('two', 'synthetic-a')));
     });
 
-    it('should differentiate Azure OpenAI deployments and resources', () => {
-      const prodDeployment = createMockProvider({ id: 'azure:gpt-4o', config: {
-        resourceName: 'my-resource',
-        deploymentName: 'gpt-4o-prod',
-      } });
-      const devDeployment = createMockProvider({ id: 'azure:gpt-4o', config: {
-        resourceName: 'my-resource',
-        deploymentName: 'gpt-4o-dev',
-      } });
-      const otherResource = createMockProvider({ id: 'azure:gpt-4o', config: {
-        resourceName: 'other-resource',
-        deploymentName: 'gpt-4o-prod',
-      } });
-
-      const prodKey = getRateLimitKey(prodDeployment);
-      const devKey = getRateLimitKey(devDeployment);
-      const otherKey = getRateLimitKey(otherResource);
-
-      expect(prodKey).not.toBe(devKey);
-      expect(prodKey).not.toBe(otherKey);
+    it('shares equivalent OpenAI routes and respects effective organization headers', () => {
+      const pool = (url: string, organization: string, headers?: Record<string, string>) =>
+        getRateLimitKey(
+          new OpenAiChatCompletionProvider('model', {
+            env: { OPENAI_API_BASE_URL: url, OPENAI_ORGANIZATION: organization },
+            config: { headers },
+          }),
+        );
+      const url = 'https://example.test/v1';
+      expect(pool(url, 'a')).toBe(pool(url + '/', 'a'));
+      expect(pool(url, 'a')).not.toBe(pool(url, 'b'));
+      expect(pool(url, 'a')).toBe(pool(url, 'b', { 'openai-organization': 'a' }));
+      const bedrock = (org: string) =>
+        getRateLimitKey(
+          new BedrockMantleChatProvider('model', { env: { OPENAI_ORGANIZATION: org } }),
+        );
+      expect(bedrock('a')).toBe(bedrock('b'));
     });
 
-    it('should differentiate Google Cloud Vertex AI projects', () => {
-      const proj1 = createMockProvider({ id: 'vertex:gemini-1.5-pro', config: {
-        projectId: 'project-corp-prod',
-        location: 'us-central1',
-      } });
-      const proj2 = createMockProvider({ id: 'vertex:gemini-1.5-pro', config: {
-        project: 'project-corp-dev',
-        location: 'us-central1',
-      } });
-
-      const key1 = getRateLimitKey(proj1);
-      const key2 = getRateLimitKey(proj2);
-
-      expect(key1).not.toBe(key2);
+    it('excludes ignored projects in Vertex Express mode and matches credential file aliases', () => {
+      const express = (project: string) =>
+        getRateLimitKey(
+          new VertexChatProvider('gemini-2.5-flash', {
+            config: { apiKey: 'example' },
+            env: { VERTEX_PROJECT_ID: project },
+          }),
+        );
+      expect(express('dev')).toBe(express('prod'));
+      const keyFilename = '/example/credentials.json';
+      const file = new VertexEmbeddingProvider('model', {
+        config: { credentials: 'file://' + keyFilename },
+      });
+      const key = new VertexEmbeddingProvider('model', { config: { keyFilename } });
+      expect(getRateLimitKey(file)).toBe(getRateLimitKey(key));
     });
 
-    it('should differentiate Cloudflare Workers AI accounts and organizations', () => {
-      const account1 = createMockProvider({ id: 'cloudflare:llama3', config: {
-        account: 'account-123',
-      } });
-      const account2 = createMockProvider({ id: 'cloudflare:llama3', config: {
-        accountId: 'account-456',
-      } });
+    it('separates real Azure deployments and resources even under one alias', () => {
+      const pool = (deployment: string, apiHost: string) =>
+        getRateLimitKey(
+          new AzureChatCompletionProvider(deployment, {
+            id: 'shared',
+            config: { apiKey: 'example' },
+            env: { AZURE_API_HOST: apiHost },
+          }),
+        );
+      expect(pool('a', 'foo.test')).not.toBe(pool('b', 'foo.test'));
+      expect(pool('a', 'foo.test')).not.toBe(pool('a', 'bar.test'));
+    });
 
-      const key1 = getRateLimitKey(account1);
-      const key2 = getRateLimitKey(account2);
+    it('uses the resolved Cloudflare Workers AI account', () => {
+      const pool = (account: string) =>
+        getRateLimitKey(
+          new CloudflareAiChatCompletionProvider('model', {
+            env: { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_KEY: 'example' },
+          }),
+        );
+      expect(pool('one')).not.toBe(pool('two'));
+    });
 
-      expect(key1).not.toBe(key2);
+    it('shares scheduler state only across equivalent Ollama servers', async () => {
+      const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+      try {
+        for (const url of ['http://foo.test/', 'http://foo.test', 'http://bar.test']) {
+          const provider = new OllamaChatProvider('model', { env: { OLLAMA_BASE_URL: url } });
+          await registry.execute(provider, async () => ({ output: 'ok' }));
+        }
+        expect(Object.keys(registry.getMetrics())).toHaveLength(2);
+      } finally {
+        registry.dispose();
+      }
     });
   });
 });

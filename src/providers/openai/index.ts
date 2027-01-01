@@ -143,13 +143,16 @@ export class OpenAiGenericProvider implements ApiProvider {
   }
 
   getRateLimitContext() {
-    const customOrg = Object.entries(this.config.headers ?? {}).find(
+    const apiUrl = this.getApiUrl();
+    const url = URL.parse(apiUrl);
+    if (url) {
+      url.pathname = url.pathname.replace(/\/+$/, '');
+      url.hash = '';
+    }
+    const organization = Object.entries(this.getOpenAiRequestHeaders()).find(
       ([name]) => name.toLowerCase() === OPENAI_ORGANIZATION_HEADER.toLowerCase(),
-    );
-    return {
-      baseUrl: this.getApiUrl(),
-      organization: customOrg ? customOrg[1] : this.getOrganization(),
-    };
+    )?.[1];
+    return { baseUrl: url?.href ?? apiUrl, organization };
   }
 
   getApiUrlDefault(): string {

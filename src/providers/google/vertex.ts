@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { createHmac } from 'crypto';
 
 import { getCache, isCacheEnabled } from '../../cache';
@@ -240,46 +241,34 @@ type VertexEmbeddingPredictResponse = {
   }>;
 };
 
-function getVertexRateLimitContext(provider: {
-  config: GoogleProviderConfig;
-  env?: EnvOverrides;
-  getApiHost(): string;
-  getRegion(): string;
-}) {
-  const { config, env } = provider;
-  const projectId =
-    config.projectId ||
-    resolveProviderEnv(env, ['VERTEX_PROJECT_ID', 'GOOGLE_PROJECT_ID', 'GOOGLE_CLOUD_PROJECT'])
-      ?.value ||
-    config.googleAuthOptions?.projectId;
-  const route = { baseUrl: provider.getApiHost(), region: provider.getRegion() };
+// Resolve only local identifiers. Scheduler lookup must never load a file or request ADC.
+function getVertexQuotaIdentity(config: GoogleProviderConfig, env?: EnvOverrides) {
+  const auth = config.googleAuthOptions;
+  const projectId = GoogleAuthManager.configuredProjectId(config, env) || auth?.projectId;
   if (projectId) {
-    return { ...route, projectId };
+    return { projectId };
   }
-
-  // Use public credential identity when ADC has not resolved its project yet.
-  // Resolving the scheduler pool must not perform filesystem or network I/O.
-  const source = config.credentials || config.googleAuthOptions?.credentials;
-  let credential: unknown = source;
-  if (typeof source === 'string') {
-    if (source.startsWith('file://')) {
-      return { ...route, credentialFile: source };
+  let credentials: unknown = config.credentials || auth?.credentials;
+  if (typeof credentials === 'string') {
+    if (credentials.startsWith('file://')) {
+      return { credentialFile: resolve(cliState.basePath || '', credentials.slice(7)) };
     }
     try {
-      credential = JSON.parse(source);
+      credentials = JSON.parse(credentials);
     } catch {
-      return route;
+      return {};
     }
   }
-  if (credential && typeof credential === 'object') {
-    if ('project_id' in credential && typeof credential.project_id === 'string') {
-      return { ...route, projectId: credential.project_id };
+  if (credentials && typeof credentials === 'object') {
+    if ('project_id' in credentials && typeof credentials.project_id === 'string') {
+      return { projectId: credentials.project_id };
     }
-    if ('client_email' in credential && typeof credential.client_email === 'string') {
-      return { ...route, credentialAccount: credential.client_email };
+    if ('client_email' in credentials && typeof credentials.client_email === 'string') {
+      return { credentialAccount: credentials.client_email };
     }
   }
-  return { ...route, credentialFile: config.googleAuthOptions?.keyFilename || config.keyFilename };
+  const file = auth?.keyFilename || auth?.keyFile || config.keyFilename;
+  return file ? { credentialFile: resolve(file) } : {};
 }
 
 function getVertexApiHost(
@@ -433,14 +422,18 @@ export class VertexChatProvider extends GoogleGenericProvider {
       : `https://${apiHost}`;
   }
 
+  getRateLimitContext() {
+    const baseUrl = this.getApiRoot(this.getApiHost());
+    if (this.modelName.includes('gemini') && this.isExpressMode()) {
+      return { baseUrl };
+    }
+    return { baseUrl, region: this.getRegion(), ...getVertexQuotaIdentity(this.config, this.env) };
+  }
+
   /**
    * Get the Vertex AI API host based on region.
    * Public for use by integrations like Adaline Gateway.
    */
-  getRateLimitContext() {
-    return getVertexRateLimitContext(this);
-  }
-
   getApiHost(): string {
     return getVertexApiHost(this.getRegion(), this.config.apiHost, this.env);
   }
@@ -1695,7 +1688,11 @@ export class VertexEmbeddingProvider implements ApiEmbeddingProvider {
   }
 
   getRateLimitContext() {
-    return getVertexRateLimitContext(this);
+    return {
+      baseUrl: this.getApiHost(),
+      region: this.getRegion(),
+      ...getVertexQuotaIdentity(this.config, this.env),
+    };
   }
 
   getApiHost(): string {

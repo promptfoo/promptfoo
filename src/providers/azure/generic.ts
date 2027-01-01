@@ -236,7 +236,7 @@ Please choose one of the following options:
   }
 
   getRateLimitContext() {
-    return { baseUrl: this.getApiBaseUrl(), deploymentName: this.deploymentName };
+    return { baseUrl: this.getTextEndpoint().root, deploymentName: this.deploymentName };
   }
 
   /** Accept both Azure resource roots and SDK endpoints ending in /openai/v1. */
