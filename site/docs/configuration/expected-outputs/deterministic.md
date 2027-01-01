@@ -1322,6 +1322,8 @@ Set `WEBHOOK_TIMEOUT` in milliseconds (default `5000`) to limit each HTTP attemp
 
 `rouge-n` compares token overlap between the output and a reference. Promptfoo reports an F1 score, combining overlap precision and recall; the assertion passes at or above its threshold. Use it to compare wording against a reference, not to verify that a summary contains every important fact.
 
+All three ROUGE assertions compare numbers as text. For the output `2024`, both `value: 2024` and `value: '2024'` score 1 with `rouge-n` and `rouge-l`. They score 0 with `rouge-s` because a single token has no pairs.
+
 ROUGE stands for **Recall-Oriented Understudy for Gisting Evaluation**. [Learn more on Wikipedia](<https://en.wikipedia.org/wiki/ROUGE_(metric)>).
 
 :::note
@@ -1368,7 +1370,7 @@ tests:
 | `the very quick brown fox`      | 0.89    | 0.89    | 0.75    |
 | `brown fox quick the`           | 1.00    | 0.50    | 0.17    |
 
-All three ROUGE assertions take a string `value` and an optional `threshold` (default: `0.75`). They compare text case-insensitively and count repeated matches. Scores are F1 scores from 0 to 1; empty or whitespace-only text scores 0. The assertion passes when its score is at least the threshold. A `not-` assertion passes below the threshold and reports `1 - score`.
+All three ROUGE assertions take a string or finite number as `value` and an optional `threshold` (default `0.75`). They compare text case-insensitively and count repeated matches. F1 scores range from 0 to 1. Empty or whitespace-only text scores 0. The assertion passes when its score is at least the threshold. A `not-` assertion passes below the threshold and reports `1 - score`.
 
 ```yaml
 assert:
@@ -1410,6 +1412,8 @@ BLEU (Bilingual Evaluation Understudy) measures n-gram precision against one or 
 
 `not-bleu` fails when the BLEU score equals or exceeds the threshold. Empty or whitespace-only references are ignored. If every reference is blank, the BLEU score is `0`.
 
+The expected `value` can be a string, a finite number, or an array of them. Numbers are compared as text.
+
 Example:
 
 ```yaml
@@ -1450,6 +1454,8 @@ tests:
 ### GLEU
 
 GLEU compares 1–4-gram overlap for a candidate sentence and reference, using the smaller of precision and recall. The score is symmetric when the two texts are swapped. Like the other overlap metrics, it measures wording rather than meaning or factual accuracy.
+
+The expected `value` can be a string, a finite number, or an array of them. Numbers are compared as text.
 
 GLEU strips trailing full stops from each whitespace-delimited token, including ASCII (`.`), ideographic (`。`), and fullwidth (`．`) forms. For example, `北京今天下雨。` and `北京今天下雨` receive a score of 1.
 
@@ -1496,6 +1502,8 @@ METEOR (Metric for Evaluation of Translation with Explicit ORdering) scores an o
 `not-meteor` fails when the METEOR score equals or exceeds the threshold.
 
 Use it for translation or other tasks where a reference answer exists and some wording variation is acceptable. METEOR measures lexical overlap, not factual accuracy or general semantic understanding.
+
+The expected `value` can be a string, a finite number, or an array of them. Numbers are compared as text.
 
 For additional context, read about the metric on [Wikipedia](https://en.wikipedia.org/wiki/METEOR).
 

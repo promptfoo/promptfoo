@@ -1,4 +1,4 @@
-import invariant from '../util/invariant';
+import { getTextReferences } from './textReferences';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
@@ -9,16 +9,9 @@ export function ngramGrader(
   calculate: (candidate: string, references: string[]) => number,
 ) {
   return ({ assertion, inverse, outputString, renderedValue }: TextParams): GradingResult => {
-    invariant(
-      typeof renderedValue === 'string' ||
-        (Array.isArray(renderedValue) && renderedValue.every((v) => typeof v === 'string')),
-      `"${kind}" assertion type must have a string or array of strings value`,
-    );
+    const references = getTextReferences(renderedValue, kind);
     const threshold = assertion.threshold ?? 0.5;
-    const score = calculate(
-      outputString,
-      Array.isArray(renderedValue) ? renderedValue : [renderedValue],
-    );
+    const score = calculate(outputString, references);
     const pass = score >= threshold !== inverse;
     return {
       pass,
