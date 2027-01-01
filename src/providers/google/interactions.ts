@@ -1,11 +1,21 @@
+import { hash } from 'node:crypto';
+
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
+import { sleepWithAbort } from '../../util/fetch/index';
+import { isSecretField, looksLikeSecret } from '../../util/sanitizer';
 import { getNunjucksEngine } from '../../util/templates';
-import { sleep } from '../../util/time';
 import { resolveProviderEnv } from '../env';
-import { getRequestTimeoutMs, parseChatPrompt, waitForPromiseWithAbort } from '../shared';
+import {
+  getRequestTimeoutMs,
+  parseChatPrompt,
+  shouldBustProviderCache,
+  waitForPromiseWithAbort,
+  withResponseCacheMetadata,
+} from '../shared';
 import { formatVideoOutput, storeGeneratedVideo } from '../video/utils';
 import { GoogleAuthManager, usesVertexExpressMode } from './auth';
+import { createInteractionCacheNamespace } from './interactionCacheScope';
 import { getLiveModelRouteError } from './liveModels';
 import { GOOGLE_MODELS, getVertexApiHostForRegion } from './shared';
 import { GEMINI_FILE_TRANSCRIPTION_MODELS } from './transcription';
@@ -28,6 +38,7 @@ import {
   UntrustedVideoRedirect,
 } from './videoDownload';
 
+import type { CacheOptions } from '../../types/cache';
 import type { EnvOverrides } from '../../types/env';
 import type {
   ApiProvider,
@@ -274,6 +285,111 @@ function hasSemanticInteractionInput(value: unknown): boolean {
     );
   }
   return value !== null && value !== undefined;
+}
+
+/** Report the aspect ratio of the video format actually sent, whichever layer supplied it. */
+function getRequestedVideoAspectRatio(responseFormat: unknown): string | undefined {
+  const formats = Array.isArray(responseFormat) ? responseFormat : [responseFormat];
+  const videoFormat = formats.find(
+    (format): format is Record<string, unknown> =>
+      Boolean(format) &&
+      typeof format === 'object' &&
+      (format as Record<string, unknown>).type === 'video',
+  );
+  return typeof videoFormat?.aspect_ratio === 'string' ? videoFormat.aspect_ratio : undefined;
+}
+
+/** URLs can carry short credentials even when their individual values look harmless. */
+function hasCredentialBearingUrl(value: string): boolean {
+  return (
+    value.includes('://') &&
+    value.split(/\s+/).some((word) => word.includes('://') && /[?#@]/.test(word))
+  );
+}
+
+/** Remote media can require authorization even without a signature. Inline bytes resemble tokens. */
+function needsInteractionAccessCheck(value: unknown, fieldName?: string): boolean {
+  if (typeof value === 'string') {
+    return (
+      fieldName === 'uri' ||
+      hasCredentialBearingUrl(value) ||
+      (fieldName !== 'data' && looksLikeSecret(value))
+    );
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => needsInteractionAccessCheck(item, fieldName));
+  }
+  if (value && typeof value === 'object') {
+    return Object.entries(value).some(
+      ([field, nestedValue]) =>
+        field.toLowerCase() === 'headers' ||
+        isSecretField(field) ||
+        needsInteractionAccessCheck(nestedValue, field),
+    );
+  }
+  return false;
+}
+
+// Property order inside JSON schemas sets the order of structured output, so it is kept.
+const ORDER_SENSITIVE_INTERACTION_FIELDS = new Set([
+  'json_schema',
+  'parameters',
+  'properties',
+  'response_schema',
+  'responseSchema',
+  'schema',
+]);
+
+function canonicalizeInteractionCacheValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeInteractionCacheValue);
+  }
+  if (!value || typeof value !== 'object') {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.entries(value)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, item]) => [
+        key,
+        ORDER_SENSITIVE_INTERACTION_FIELDS.has(key)
+          ? item
+          : canonicalizeInteractionCacheValue(item),
+      ]),
+  );
+}
+
+const interactionResponsePolicy: CacheOptions = {
+  // Never retain response headers or include malformed response bodies in errors.
+  sanitizeResponse: ({ data, statusText }) => ({ data, statusText, headers: {} }),
+};
+const uncachedInteraction = { ...interactionResponsePolicy, bust: true };
+
+function isCompletedInteraction(data: unknown): boolean {
+  return !!data && typeof data === 'object' && 'status' in data && data.status === 'completed';
+}
+
+/** Check references after serialization, including toJSON transforms. */
+function getInteractionsCacheOptions(endpoint: string, namespace: string, requestBody: string) {
+  const body = JSON.parse(requestBody);
+  if (
+    body.previous_interaction_id !== undefined ||
+    (body.store !== undefined && body.store !== false) ||
+    body.tools !== undefined ||
+    body.cached_content !== undefined ||
+    body.cachedContent !== undefined ||
+    needsInteractionAccessCheck(endpoint) ||
+    needsInteractionAccessCheck(body)
+  ) {
+    return uncachedInteraction;
+  }
+  const identity = canonicalizeInteractionCacheValue(body);
+  const digest = hash('sha256', JSON.stringify([namespace, endpoint, identity]));
+  return {
+    ...interactionResponsePolicy,
+    canCacheResponse: isCompletedInteraction,
+    cacheKey: `google:interactions:v2:${digest}`,
+  };
 }
 
 const INTERACTION_GENERATION_FIELDS = new Set([
@@ -740,6 +856,8 @@ function mergeGoogleInteractionsRequestConfig(
 }
 
 export class GoogleInteractionsProvider implements ApiProvider {
+  readonly #getInteractionCacheNamespace = createInteractionCacheNamespace();
+
   getImageInputFormat(): 'google' {
     return 'google';
   }
@@ -900,10 +1018,18 @@ export class GoogleInteractionsProvider implements ApiProvider {
       : false;
     const hasMcpTools = !toolsDisabled && config.mcp?.enabled === true;
     const isOmni12 = capabilityModel === 'gemini-omni-1.2-flash';
-    if (config.vertexai && isVideoModel && !isOmni12 && previousInteractionId) {
+    const store =
+      promptPassthrough.store ??
+      promptConfig?.store ??
+      providerPassthrough.store ??
+      this.config.store ??
+      (isOmni12 ? false : undefined);
+    // Older Vertex endpoints can persist video turns by default. Require explicit consent
+    // before replacing the preview route's historical rejection with a stateful request.
+    if (config.vertexai && isVideoModel && !isOmni12 && previousInteractionId && store !== true) {
       return {
         error:
-          'Gemini Omni on Vertex AI does not support previousInteractionId. Use the Google AI Studio route for conversational video editing.',
+          'Gemini Omni preview on Vertex AI does not support previousInteractionId without store: true.',
       };
     }
     if (isTranscriptionModel && (hasConfigTools || hasPassthroughTools || hasMcpTools)) {
@@ -1191,12 +1317,6 @@ export class GoogleInteractionsProvider implements ApiProvider {
       (promptConfig?.aspectRatio === undefined
         ? (providerPassthroughResponseFormat ?? generatedVideoResponseFormat)
         : generatedVideoResponseFormat);
-    const store =
-      promptPassthrough.store ??
-      promptConfig?.store ??
-      providerPassthrough.store ??
-      this.config.store ??
-      (isOmni12 ? false : undefined);
     const providerSafetySettings =
       providerPassthrough.safety_settings ??
       (this.config.safetySettings
@@ -1246,7 +1366,12 @@ export class GoogleInteractionsProvider implements ApiProvider {
       headers['x-promptfoo-silent'] = 'true';
     }
     // Handle redirects directly so a refused redirect cannot trigger another job submission.
-    const request = async (url: string, timeoutMs: number, payload?: string) => {
+    const request = async (
+      url: string,
+      timeoutMs: number,
+      payload?: string,
+      cacheOptions: CacheOptions = uncachedInteraction,
+    ) => {
       const response = await fetchWithCache<InteractionResponse>(
         url,
         {
@@ -1258,11 +1383,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
         },
         timeoutMs,
         'json',
-        {
-          // Keep credentials out of cache fingerprints and malformed bodies out of errors.
-          bust: true,
-          sanitizeResponse: ({ data, statusText }) => ({ data, statusText, headers: {} }),
-        },
+        cacheOptions,
       );
       if (response.status >= 300 && response.status < 400) {
         throw new Error(`Unexpected redirect (HTTP ${response.status})`);
@@ -1273,13 +1394,39 @@ export class GoogleInteractionsProvider implements ApiProvider {
     signal?.throwIfAborted();
     let response;
     try {
-      response = await request(endpoint, getRequestTimeoutMs(), JSON.stringify(body));
+      const payload = JSON.stringify(body);
+      // Polls, video jobs, and requests with custom headers must always go to the API.
+      const cacheOptions =
+        shouldBustProviderCache(context) ||
+        isVideoModel ||
+        Object.keys(config.headers ?? {}).length > 0
+          ? uncachedInteraction
+          : getInteractionsCacheOptions(
+              endpoint,
+              this.#getInteractionCacheNamespace(headers),
+              payload,
+            );
+      const timeout = getRequestTimeoutMs();
+      response = await request(endpoint, timeout, payload, cacheOptions);
+      if (
+        (response.cached || response.coalesced) &&
+        response.data?.status === 'in_progress' &&
+        !response.data.error &&
+        response.status >= 200 &&
+        response.status < 300
+      ) {
+        // Only the submitter owns the job ID. A follower needs a separate, uncached job.
+        await response.deleteFromCache?.();
+        response = await request(endpoint, timeout, payload);
+      }
     } catch (err) {
       return { error: `Gemini Interactions API error: ${String(err)}` };
     }
 
-    const { cached } = response;
-    let { data } = response;
+    const { deleteFromCache } = response;
+    const cached = response.cached || response.coalesced === true;
+    // Only the original caller should receive an interaction ID for follow-ups.
+    let data = cached ? { ...response.data, id: undefined } : response.data;
     if (data.error?.message) {
       return { error: `Gemini Interactions API error: ${data.error.message}` };
     }
@@ -1290,6 +1437,10 @@ export class GoogleInteractionsProvider implements ApiProvider {
           `Gemini Interactions API error: HTTP ${response.status} ${response.statusText}`.trim(),
         raw: data,
       };
+    }
+    // Keep only completed interactions in the cache; an in-progress one is polled below.
+    if (data.status && data.status !== 'completed') {
+      await deleteFromCache?.();
     }
 
     const pollTimeoutMs = config.timeoutMs ?? getRequestTimeoutMs();
@@ -1304,7 +1455,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
         };
       }
       if (pollCount > 0) {
-        await waitForPromiseWithAbort(sleep(Math.min(1_000, pollTimeoutMs - elapsed)), signal);
+        await sleepWithAbort(Math.min(1_000, pollTimeoutMs - elapsed), signal);
       }
       signal?.throwIfAborted();
       try {
@@ -1330,13 +1481,23 @@ export class GoogleInteractionsProvider implements ApiProvider {
     }
     signal?.throwIfAborted();
     return GoogleInteractionsProvider.readResult(data, {
+      deleteFromCache,
       config: billingConfig,
       effectiveModel,
       isTranscriptionModel,
       cached,
       region: config.vertexai ? getVertexInteractionsRegion(config, this.env) : undefined,
       videoRequest: isVideoModel
-        ? { endpoint, headers, studioKey, storageHeaders, prompt, context, signal }
+        ? {
+            endpoint,
+            headers,
+            studioKey,
+            storageHeaders,
+            prompt,
+            context,
+            signal,
+            aspectRatio: getRequestedVideoAspectRatio(videoResponseFormat),
+          }
         : undefined,
     });
   }
@@ -1388,11 +1549,13 @@ export class GoogleInteractionsProvider implements ApiProvider {
       effectiveModel: string;
       isTranscriptionModel?: boolean;
       cached: boolean;
+      deleteFromCache?: () => Promise<void>;
       region?: string;
       responseHeaders?: unknown;
       pricingTime?: number;
       fromGenerateContent?: boolean;
       videoRequest?: {
+        aspectRatio?: string;
         endpoint: string;
         headers: Record<string, string>;
         studioKey?: string;
@@ -1431,6 +1594,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
       (step) => step.type === 'model_output' && step.error?.message,
     )?.error?.message;
     if (latestOutputError) {
+      await options.deleteFromCache?.();
       return { error: `Gemini Interactions API error: ${latestOutputError}`, raw: data };
     }
 
@@ -1481,7 +1645,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
     };
     // Opaque gateway aliases retain the provider's request capabilities, but their
     // prices must come from explicit configuration rather than an assumed model mapping.
-    const skipCost = cached || (missingCounts && (isTranscriptionModel || fromGenerateContent));
+    const skipCost = missingCounts && (isTranscriptionModel || fromGenerateContent);
     const cost = skipCost
       ? undefined
       : calculateGoogleCost(
@@ -1505,6 +1669,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
 
     if (!videoRequest) {
       if (!text) {
+        await options.deleteFromCache?.();
         return {
           error: 'Gemini interaction did not return text output',
           raw: data,
@@ -1518,19 +1683,21 @@ export class GoogleInteractionsProvider implements ApiProvider {
       const signatures = latestSteps.flatMap((step) =>
         step.type === 'thought' && typeof step.signature === 'string' ? [step.signature] : [],
       );
-      return {
-        output: text,
-        cached,
-        tokenUsage,
-        cost,
-        metadata: {
-          interactionId: data.id,
-          status: data.status,
-          ...groundingMetadata,
-          ...(serviceTier && { serviceTier }),
-          ...(signatures.length > 0 && { thoughtSignatures: signatures }),
+      return withResponseCacheMetadata(
+        {
+          output: text,
+          tokenUsage,
+          cost,
+          metadata: {
+            ...(data.id && { interactionId: data.id }),
+            status: data.status,
+            ...groundingMetadata,
+            ...(serviceTier && { serviceTier }),
+            ...(signatures.length > 0 && { thoughtSignatures: signatures }),
+          },
         },
-      };
+        cached,
+      );
     }
 
     const { endpoint, headers, studioKey, storageHeaders, prompt, context, signal } = videoRequest;
@@ -1610,7 +1777,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
         url: videoUrl,
         format: video.mime_type?.split('/')[1] || 'mp4',
         model: effectiveModel,
-        aspectRatio: config.aspectRatio,
+        aspectRatio: options.videoRequest?.aspectRatio,
       },
       metadata: { interactionId: data.id, status: data.status, ...groundingMetadata },
     };
