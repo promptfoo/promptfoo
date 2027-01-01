@@ -867,7 +867,7 @@ tests:
 Multi-judge patterns multiply API costs. For 3 judges, you pay 3x the grading cost per test case.
 :::
 
-More judges reduce variance only as far as they make different mistakes. To measure how many independent judgements your panel holds, see [YORIAI](/docs/integrations/yoriai).
+To see how often your judges vote alike, [compare their votes with YORIAI](/docs/integrations/yoriai) using an exported eval.
 
 ## Reducing judge variance
 
