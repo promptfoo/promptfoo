@@ -7,6 +7,7 @@ import { ResultFailureReason } from '../../../../src/types/index';
 import { oldStyleEval } from '../../../factories/data/eval/database_records';
 import { createCompletedPrompt, createEvaluateResult } from '../../../factories/eval';
 import EvalFactory from '../../../factories/evalFactory';
+import { createGradingResult } from '../../../factories/gradingResult';
 import { clearEvalTables } from '../../../util/evalDb';
 import { mcpSession } from '../session';
 
@@ -125,6 +126,11 @@ describe('Saved evaluations over MCP', () => {
 
   it.each([3, 4])('filters v%i rows, counting the entire eval', async (version) => {
     const prompt = createCompletedPrompt('hello');
+    const judgeError = createGradingResult({
+      pass: false,
+      score: 0,
+      metadata: { graderError: true },
+    });
     const rows = [
       { success: true },
       { success: false, metadata: { starred: true } },
@@ -134,6 +140,12 @@ describe('Saved evaluations over MCP', () => {
       { success: false, failureReason: ResultFailureReason.ERROR },
       { success: true, failureReason: ResultFailureReason.ASSERT, error: 'Overridden mismatch' },
       { success: true, failureReason: ResultFailureReason.ERROR },
+      ...[false, true].map((success) => ({
+        success,
+        failureReason: ResultFailureReason.ASSERT,
+        error: 'Judge unavailable',
+        gradingResult: createGradingResult({ pass: success, componentResults: [judgeError] }),
+      })),
     ].map((row, testIdx) => createEvaluateResult({ ...row, prompt, testIdx }));
     if (version === 3) {
       await saveLegacy(rows);
@@ -144,19 +156,19 @@ describe('Saved evaluations over MCP', () => {
       }
     }
     for (const [filter, indices] of Object.entries({
-      all: [0, 1, 2, 3, 4, 5, 6, 7],
-      passes: [0, 6],
-      failures: [1, 2, 4, 5],
-      errors: [2, 3, 5, 7],
+      all: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+      passes: [0, 6, 9],
+      failures: [1, 2, 4, 5, 8],
+      errors: [2, 3, 5, 7, 8],
       highlights: [1, 3],
     })) {
       const data = await session.call(details, { id, filter });
       expect(data.evaluation.version).toBe(version);
       expect(data.summary).toEqual({
         id,
-        totalTests: 8,
-        passedTests: 4,
-        failedTests: 4,
+        totalTests: 10,
+        passedTests: 5,
+        failedTests: 5,
         providers: [],
         prompts: 0,
       });

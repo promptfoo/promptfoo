@@ -1,4 +1,5 @@
 import { ResultFailureReason as ResultFailureReasonEnum } from '../../../types/index';
+import { graderFailed } from '../../graderFailed';
 import { truncateText } from './utils';
 
 import type {
@@ -99,13 +100,13 @@ function formatFailureReason(reason: ResultFailureReason): string | undefined {
   return undefined;
 }
 
-// Assertion explanations can remain in error even after a manual pass.
-// Older rows without a specific failure reason only have the error text.
-export function hasExecutionError({ failureReason, error }: EvaluateResult): boolean {
-  return (
-    failureReason === ResultFailureReasonEnum.ERROR ||
-    (failureReason !== ResultFailureReasonEnum.ASSERT && !!error)
-  );
+export function hasExecutionError(row: EvaluateResult): boolean {
+  if (row.failureReason === ResultFailureReasonEnum.ASSERT) {
+    // Ordinary judge outages are stored as ASSERT. Manual passes can retain the old grade.
+    return !row.success && graderFailed(row.gradingResult);
+  }
+  // Older rows without a specific failure reason only have the error text.
+  return row.failureReason === ResultFailureReasonEnum.ERROR || !!row.error;
 }
 
 /**
