@@ -185,24 +185,11 @@ function handleRecoverableWatchError(error: unknown): boolean {
   return false;
 }
 
-function getCliRepeatPassRateExitCode({
-  repeatStability,
-  failedTestExitCode,
-  isCliInvocation,
-  repeat,
-}: {
-  repeatStability: Awaited<ReturnType<Eval['getRepeatStability']>>;
-  failedTestExitCode: number;
-  isCliInvocation: boolean;
-  repeat: number;
-}): number | undefined {
-  const configuredThreshold = getEnvString('PROMPTFOO_TEST_REPEAT_PASS_RATE_THRESHOLD');
-  if (
-    !isCliInvocation ||
-    (repeat <= 1 && !repeatStability) ||
-    configuredThreshold === undefined ||
-    configuredThreshold.trim() === ''
-  ) {
+function getRepeatPassRateExitCode(
+  repeatStability: Awaited<ReturnType<Eval['getRepeatStability']>>,
+): number | undefined {
+  const configuredThreshold = getEnvString('PROMPTFOO_TEST_REPEAT_PASS_RATE_THRESHOLD')?.trim();
+  if (!configuredThreshold) {
     return;
   }
 
@@ -235,7 +222,7 @@ function getCliRepeatPassRateExitCode({
       ),
     );
   }
-  return failedTestExitCode;
+  return getFailedTestExitCode();
 }
 
 /**
@@ -1385,23 +1372,15 @@ async function doEvalWithEnv(
             ),
           );
       }
-    } else {
+    } else if (isCliInvocation) {
       const passRateThreshold = getEnvFloat('PROMPTFOO_PASS_RATE_THRESHOLD', 100);
-      const failedTestExitCode = getFailedTestExitCode();
-      const repeatExitCode = getCliRepeatPassRateExitCode({
-        repeatStability,
-        failedTestExitCode,
-        isCliInvocation,
-        repeat,
-      });
+      const repeatExitCode =
+        repeat > 1 || repeatStability ? getRepeatPassRateExitCode(repeatStability) : undefined;
       const belowThreshold =
         passRate < (Number.isFinite(passRateThreshold) ? passRateThreshold : 100);
       // An eval stopped because its target is unavailable did not run every test, so it
       // fails whatever the tests before the stop did.
-      if (
-        isCliInvocation &&
-        (belowThreshold || targetErrorStatus != null || repeatExitCode !== undefined)
-      ) {
+      if (belowThreshold || targetErrorStatus != null || repeatExitCode !== undefined) {
         if (belowThreshold && getEnvFloat('PROMPTFOO_PASS_RATE_THRESHOLD') !== undefined) {
           logger.info(
             chalk.white(
@@ -1409,10 +1388,10 @@ async function doEvalWithEnv(
             ),
           );
         }
-        process.exitCode = repeatExitCode ?? failedTestExitCode;
+        process.exitCode = repeatExitCode ?? getFailedTestExitCode();
         // A run that failed its tests returns here, as it always has. A run stopped by its
         // target goes on to clean up its providers, as it did when it still exited with 0.
-        if (belowThreshold && targetErrorStatus == null) {
+        if (targetErrorStatus == null) {
           return ret;
         }
       }

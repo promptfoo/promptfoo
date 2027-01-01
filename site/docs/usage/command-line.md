@@ -153,6 +153,12 @@ By default the `eval` command will read the `promptfooconfig.yaml` configuration
 
 When `--filter-failing`, `--filter-failing-only`, or `--filter-errors-only` uses a `.json` export, `promptfoo eval` exits with code 1 if the file is missing, unreadable, or malformed.
 
+With `--repeat` or per-test `options.repeat`, set `PROMPTFOO_TEST_REPEAT_PASS_RATE_THRESHOLD` to require a minimum pass rate for each repeated test, prompt and provider combination. Both thresholds apply. For example, to require four of five attempts to pass in every group without a separate overall minimum, run
+
+```sh
+PROMPTFOO_PASS_RATE_THRESHOLD=0 PROMPTFOO_TEST_REPEAT_PASS_RATE_THRESHOLD=80 promptfoo eval --repeat 5
+```
+
 Use `--tag` for run-specific eval tags that should not change `promptfooconfig.yaml`:
 
 ```sh
@@ -184,13 +190,7 @@ Range is applied before `--repeat` expansion, so `--filter-range 0:5 --repeat 3`
 
 When resuming an eval, promptfoo reuses the range saved with the original run so test indices stay stable. A `--filter-range` flag passed on resume is ignored (with a warning) and other transient filters from the original run are not restored, so resume is most predictable when range was the only selection filter.
 
-The `eval` command will return exit code `100` when there is at least 1 test case failure or when the pass rate is below the threshold set by `PROMPTFOO_PASS_RATE_THRESHOLD`. For repeated evaluations, set `PROMPTFOO_TEST_REPEAT_PASS_RATE_THRESHOLD` to a percentage from `0` to `100` to require each test, prompt, and provider combination to meet a minimum pass rate across its repeats:
-
-```sh
-PROMPTFOO_PASS_RATE_THRESHOLD=0 PROMPTFOO_TEST_REPEAT_PASS_RATE_THRESHOLD=80 promptfoo eval --repeat 5
-```
-
-This allows intermittent failures elsewhere in the suite while failing CI when a particular repeated test is unreliable. The `eval` command returns exit code `1` for any other error. The exit code for failed tests can be overridden with environment variable `PROMPTFOO_FAILED_TEST_EXIT_CODE`.
+The `eval` command will return exit code `100` when there is at least 1 test case failure or when the pass rate is below the threshold set by `PROMPTFOO_PASS_RATE_THRESHOLD`. It will return exit code `1` for any other error. The exit code for failed tests can be overridden with environment variable `PROMPTFOO_FAILED_TEST_EXIT_CODE`.
 
 ### Pause and Resume
 

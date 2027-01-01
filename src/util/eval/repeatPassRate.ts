@@ -9,7 +9,7 @@ type RepeatStabilityGroup = NonNullable<RepeatStabilitySummary>['groups'][number
  * below `threshold` percent. Errored runs count as not passing.
  */
 export function getFailingRepeatGroups(
-  summary: RepeatStabilitySummary | undefined,
+  summary: RepeatStabilitySummary,
   threshold: number,
 ): RepeatStabilityGroup[] {
   if (!summary) {
