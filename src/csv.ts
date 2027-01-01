@@ -17,6 +17,8 @@ function getAssertionRegex(): RegExp {
     // Left-to-right alternation would accept the shorter type and swallow the metric.
     const assertionTypesRegex = [...BaseAssertionTypesSchema.options]
       .sort((a, b) => b.length - a.length)
+      // Without a second colon, "cosine(.5)" is the text to compare against.
+      .map((name) => (name.startsWith('similar:') ? name + '(?=[^:]*:)' : name))
       .join('|');
     _assertionRegex = new RegExp(
       `^(not-)?(${assertionTypesRegex})(?:\\(\\s*(${NUMBER_PATTERN})\\s*\\))?(?::([\\s\\S]*))?$`,
