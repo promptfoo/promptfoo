@@ -458,6 +458,16 @@ it('loads callable filters under the configured names and skips unmatched patter
   expect(filters).not.toHaveProperty('missing');
 });
 
+it('loads absolute filter files and patterns outside the config directory', async () => {
+  const file = write('shared/upper.cjs', 'module.exports = text => text.toUpperCase();');
+  const filters = await readFilters(
+    { literal: file, wildcard: path.join(base, 'shared', 'up*.cjs') },
+    path.join(base, 'config'),
+  );
+  expect(filters.literal('hello')).toBe('HELLO');
+  expect(filters.wildcard('hello')).toBe('HELLO');
+});
+
 it('preserves the last filter export for wildcard and literal brace patterns', async () => {
   write('filters/alpha.cjs', 'module.exports = () => "alpha";');
   write('filters/omega.cjs', 'module.exports = () => "omega";');

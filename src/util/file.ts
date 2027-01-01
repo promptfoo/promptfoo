@@ -391,7 +391,7 @@ export async function readFilters(
 ): Promise<NunjucksFilterMap> {
   const ret: NunjucksFilterMap = {};
   for (const [name, filterPath] of Object.entries(filters)) {
-    const globPath = path.join(basePath, filterPath);
+    const globPath = safeJoin(basePath, filterPath);
     const filePaths = globSync(globPath, {
       windowsPathsNoEscape: true,
     });
