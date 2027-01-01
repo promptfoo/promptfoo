@@ -62,8 +62,11 @@ export function calculateGleuScore(
     return 0;
   }
 
+  // Retain at most the four standard orders when comparing multiple references.
   const orders =
-    references.length > 1 ? new Map<number, ReturnType<typeof countNGrams>>() : undefined;
+    references.length > 1 && maxN <= 4
+      ? new Map<number, ReturnType<typeof countNGrams>>()
+      : undefined;
   let best = 0;
   for (const reference of references) {
     const referenceWords = tokenizeForGleu(reference);
