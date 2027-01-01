@@ -357,3 +357,56 @@ it('keeps prompt-written paths literal on subsequent renders', async () => {
     expect(await renderPrompt(prompt, vars)).toBe(path);
   });
 });
+
+it('keeps nested literal inputs protected when a hook removes their wrapper', async () => {
+  const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
+  const inputVars = { file, text: '{{ name }}' };
+  const payload = { inputVars, __promptfoo: { literalVars: ['file', 'text'] } };
+  vi.spyOn(esm, 'importModule').mockResolvedValue({
+    beforeEach: ({ test }: { test: { vars: { payload: typeof payload } } }) => ({
+      test: { ...test, vars: { ...test.vars, payload: { ...test.vars.payload.inputVars } } },
+    }),
+  });
+  const record = await evaluateSuite({
+    providers: [{ id: () => 'echo', callApi: async (input) => ({ output: input }) }],
+    prompts: [{ raw: '{{ payload.file }} | {{ payload.text }} | {{ trusted }}', label: 'echo' }],
+    extensions: ['file://unwrap.js:beforeEach'],
+    tests: [{ vars: { payload, name: 'Ada', trusted: file } }],
+  });
+  expect((await record.toEvaluateSummary()).results[0].response?.output).toBe(
+    file + ' | {{ name }} | Hello Ada, welcome!',
+  );
+});
+
+it.each(['vars', 'inputVars'])(
+  'does not authorize nested literal %s on a later render',
+  async (field) => {
+    const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
+    const data = { file, text: '{{ name }}' };
+    const origin = { __promptfoo: { literalVars: ['file', 'text'] } };
+    const payload =
+      field === 'vars' ? { vars: data, metadata: origin } : { inputVars: data, ...origin };
+    const vars = { payload, name: 'Ada' };
+    await withVariableSources({ vars }, [], async () => {
+      for (const [path, value] of [
+        [field + '.', payload],
+        ['', structuredClone(data)],
+      ] as const) {
+        const raw = '{{ payload.' + path + 'file }} | {{ payload.' + path + 'text }}';
+        expect(await renderPrompt({ raw, label: 'echo' }, { ...vars, payload: value })).toBe(
+          file + ' | {{ name }}',
+        );
+      }
+    });
+  },
+);
+
+it('excludes conversation contents from the sources authorized on later renders', async () => {
+  const file = 'file://test/smoke/fixtures/prompts/greeting.txt';
+  const vars = { history: { _conversation: [{ file }], summary: 'summary' } };
+  await withVariableSources({ vars }, [], async () => {
+    const prompt = { raw: '{{ history.summary }}', label: 'echo' };
+    vars.history.summary = vars.history._conversation[0].file;
+    expect(await renderPrompt(prompt, vars)).toBe(file);
+  });
+});

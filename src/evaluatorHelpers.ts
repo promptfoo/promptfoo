@@ -308,38 +308,38 @@ type SourceScope = {
 
 const variableSources = new AsyncLocalStorage<SourceScope>();
 
-// Only configured files and templates can authorize a read or substitution. Runtime data can be
-// copied to a different key or serialized by a strategy or extension.
-function* variableReferences(value: unknown): Generator<string> {
+function isReference(value: string): boolean {
+  return value.startsWith('file://') || value.startsWith('package:') || /\{[{%#]/.test(value);
+}
+
+// A generated row can be unwrapped, copied or serialized by a hook. As
+// with imported data, keep the enclosing variable literal in that case.
+// An empty set represents ordinary input without any file or template.
+function variableReferences(value: VarValue): Set<string> | undefined {
+  const references = new Set<string>();
   const pending = [value];
   const seen = new WeakSet<object>();
   while (pending.length) {
     const entry = pending.pop();
-    if (typeof entry === 'string') {
-      if (
-        entry.startsWith('file://') ||
-        entry.startsWith('package:') ||
-        entry.includes('{{') ||
-        entry.includes('{%') ||
-        entry.includes('{#')
-      ) {
-        yield entry;
-      }
-    } else if (entry && typeof entry === 'object' && !seen.has(entry)) {
+    if (typeof entry === 'string' && isReference(entry)) {
+      references.add(entry);
+    } else if (isPlainContainer(entry) && !seen.has(entry) && !isRuntimeVarTagged(entry)) {
       seen.add(entry);
-      const proto = Object.getPrototypeOf(entry);
       if (
-        !isRuntimeVarTagged(entry as VarValue) &&
-        (Array.isArray(entry) || proto === null || proto === Object.prototype)
+        ('inputVars' in entry && getLiteralVarNames(entry, 'inputVars')?.length) ||
+        ('vars' in entry &&
+          (getLiteralVarNames(entry)?.length || isExternalRow(entry as VariableCase)))
       ) {
-        for (const [key, child] of Object.entries(entry)) {
-          if (!isSettled(entry, key, child)) {
-            pending.push(child);
-          }
+        return undefined;
+      }
+      for (const [key, child] of Object.entries(entry)) {
+        if (key !== '_conversation' && !isSettled(entry, key, child)) {
+          pending.push(child);
         }
       }
     }
   }
+  return references;
 }
 
 type VariableCase = Pick<TestCase, 'vars' | 'metadata'>;
@@ -352,7 +352,7 @@ function opaqueRuntimeKeys(vars: Record<string, VarValue>): string[] {
     return (
       !isRuntimeVar(key) ||
       (value !== null && typeof value === 'object') ||
-      !variableReferences(value).next().done
+      (typeof value === 'string' && isReference(value))
     );
   });
 }
@@ -447,8 +447,10 @@ function sourceScope(test: VariableCase, registerNames: string[] = []): SourceSc
     if (registers.has(key) || isRuntimeVar(key) || isRuntimeVarTagged(value)) {
       continue;
     }
-    const refs = new Set(variableReferences(value));
-    if (refs.size) {
+    const refs = variableReferences(value);
+    if (!refs) {
+      registers.add(key);
+    } else if (refs.size) {
       references.set(key, refs);
     }
   }
@@ -469,7 +471,7 @@ function sourceScope(test: VariableCase, registerNames: string[] = []): SourceSc
         value !== null &&
         typeof value === 'object' &&
         !isRuntimeVarTagged(value) &&
-        variableReferences(value).next().done
+        variableReferences(value)?.size === 0
       );
     });
   return { references, registers, unusedInputs };
@@ -597,19 +599,28 @@ function trackTemplateWrites(vars: Record<string, VarValue>) {
 }
 
 function isRuntimeSource(key: string, value: VarValue): boolean {
-  if (isRuntimeVar(key)) {
-    return true;
-  }
   const scope = variableSources.getStore();
-  if (!scope) {
-    return false;
-  }
-  if (scope.registers.has(key)) {
+  if (isRuntimeVar(key) || scope?.registers.has(key)) {
     return true;
   }
-  for (const ref of variableReferences(value)) {
-    if (!scope.references.get(key)?.has(ref)) {
-      return true;
+  if (!isPlainContainer(value)) {
+    return (
+      !!scope &&
+      typeof value === 'string' &&
+      isReference(value) &&
+      !scope.references.get(key)?.has(value)
+    );
+  }
+  const refs = variableReferences(value);
+  if (!refs) {
+    return true;
+  }
+  if (scope) {
+    const allowed = scope.references.get(key);
+    for (const ref of refs) {
+      if (!allowed?.has(ref)) {
+        return true;
+      }
     }
   }
   return false;
@@ -958,7 +969,7 @@ export function isRuntimeVarTagged(value: VarValue): boolean {
  * nested entries should be walked. Buffers, dates and class instances are left
  * alone: only containers built from JSON/YAML test cases are rebuilt.
  */
-function isPlainContainer(value: VarValue): value is object {
+function isPlainContainer(value: unknown): value is object {
   if (Array.isArray(value)) {
     return true;
   }
