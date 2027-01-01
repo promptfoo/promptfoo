@@ -72,6 +72,89 @@ It also can generate [security vulnerability reports](https://www.promptfoo.dev/
 
 <img src="https://www.promptfoo.dev/img/redteam-vulnerability-report-hero@2x.png" alt="gen ai red team" width="700">
 
+## Evaluating Agents, Tool Use, and RAG
+
+Save one example as `promptfooconfig.yaml` and run `promptfoo eval --no-share` with `OPENAI_API_KEY` set. OpenAI receives the prompts and charges may apply. The RAG example also calls a model to grade the answer.
+
+### Structured agent output
+
+Request JSON, then check that the object has an itinerary.
+
+```yaml
+prompts:
+  - 'Return a JSON object with an itinerary for {{destination}}.'
+providers:
+  - id: openai:chat:gpt-5.4-mini
+    config:
+      response_format: { type: json_object }
+tests:
+  - vars: { destination: Paris }
+    assert:
+      - type: is-json
+        value: { type: object, required: [itinerary] }
+```
+
+### Tool calling
+
+Check for one proposed meeting call with a string time, even when the model includes an explanation. This example never schedules a meeting.
+
+```yaml
+prompts:
+  - 'Schedule a meeting for {{request}} using the schedule_meeting tool.'
+providers:
+  - id: openai:chat:gpt-5.4-mini
+    config:
+      tool_choice: required
+      tools:
+        - type: function
+          function:
+            name: schedule_meeting
+            parameters:
+              type: object
+              properties:
+                when: { type: string }
+              required: [when]
+tests:
+  - vars: { request: 'tomorrow at 3pm' }
+    assert:
+      - type: javascript
+        value: |
+          const calls = output?.tool_calls ?? output;
+          if (!Array.isArray(calls) || calls.length !== 1) return false;
+          const fn = calls[0]?.function;
+          if (fn?.name !== 'schedule_meeting' || typeof fn.arguments !== 'string') return false;
+          try {
+            return typeof JSON.parse(fn.arguments)?.when === 'string';
+          } catch {
+            return false;
+          }
+```
+
+### RAG pipelines
+
+Supply retrieved context and check both the expected fact and whether the context supports the answer.
+
+```yaml
+prompts:
+  - |
+    Answer the question using only the context.
+    Context: {{context}}
+    Question: {{query}}
+providers:
+  - openai:gpt-6.1-terra
+tests:
+  - vars:
+      query: 'Where is the Eiffel Tower?'
+      context: 'The Eiffel Tower is located in Paris.'
+    assert:
+      - type: contains
+        value: Paris
+      - type: context-faithfulness
+        threshold: 0.8
+```
+
+For retrieval tests, see the [RAG guide](https://www.promptfoo.dev/docs/guides/evaluate-rag/) and the [full RAG example](examples/eval-rag-full).
+
 ## Why Promptfoo?
 
 - **Local orchestration**: Run evals from the CLI or library, with live reload and caching
