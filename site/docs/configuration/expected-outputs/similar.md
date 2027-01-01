@@ -40,7 +40,7 @@ assert:
     threshold: 0.8
 ```
 
-With an array, `not-similar` passes only when the output is dissimilar to **every** value. Both assertions stop at the first match and include token usage for every comparison made.
+With an array, `not-similar` passes only when the output is dissimilar to **every** value. Both assertions stop at the first match and include token usage for every comparison made. If the provider returns an error for a value, the remaining values are still compared. Without a match, the assertion then fails and its reason names that error; the score of `similar` is still that of the closest value.
 
 ## Similarity Metrics
 
@@ -122,17 +122,17 @@ Pin the embedding model when comparing scores across runs or using stored vector
            config:
              apiHost: xxx.openai.azure.com
    tests:
-     assert:
-       - type: similar
-         value: Hello world
+     - assert:
+         - type: similar
+           value: Hello world
    ```
 
 2. Set `assertion.provider` on a per-assertion basis. For example:
 
    ```yaml
    tests:
-     assert:
-       - type: similar
-         value: Hello world
-         provider: huggingface:sentence-similarity:sentence-transformers/all-MiniLM-L6-v2
+     - assert:
+         - type: similar
+           value: Hello world
+           provider: huggingface:sentence-similarity:sentence-transformers/all-MiniLM-L6-v2
    ```
