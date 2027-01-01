@@ -1,14 +1,12 @@
 # loom-document-search (Loom Document Search)
 
-Check that a document search cites the requested namespace when the same note is indexed in two namespaces. Promptfoo sends HTTP requests to Loom and makes JavaScript assertions over the response. Neither case calls an LLM.
-
-https://github.com/ClickHouse/loom
+Check that a document search cites the requested namespace when the same note is indexed in two namespaces. Promptfoo compares the full list of source URLs from [Loom](https://github.com/ClickHouse/loom) with the one expected citation. No model key is required.
 
 ## Prepare the fixture
 
 Use an authenticated test deployment of Loom v1.3.0 with local embeddings. Start with empty test namespaces so each search has exactly one match. Export the following environment variables in the shell where you plan to run the eval.
 
-- `LOOM_BASE_URL` to the Loom origin without a trailing slash
+- `LOOM_BASE_URL` to the trusted HTTPS origin of your test deployment without a trailing slash
 - `LOOM_ORG` to the org used for the test
 - `LOOM_WRITER_TOKEN` to a writer token covering `team-handbook` and `second-handbook`
 - `LOOM_VIEWER_TOKEN` to a viewer token covering both test namespaces
@@ -35,12 +33,10 @@ unset LOOM_WRITER_TOKEN
 
 ## Run the eval
 
-Copy the example and run the eval.
-
 ```sh
 npx promptfoo@latest init --example loom-document-search
 cd loom-document-search
-npx promptfoo@latest eval --no-cache
+npx promptfoo@latest eval --no-cache --no-share
 ```
 
 Expect two passes. With `namespace_scope: this`, each search should cite only the source URL in the requested namespace.
