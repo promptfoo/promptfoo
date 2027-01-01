@@ -9,6 +9,16 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import type { RedteamRunOptions } from '../../../redteam/types';
 
+function formatFindingResponse(output: unknown): string | null {
+  if (output == null) {
+    return null;
+  }
+  if (typeof output === 'string') {
+    return output.length > 200 ? output.slice(0, 200) + '...' : output;
+  }
+  return JSON.stringify(output).slice(0, 200);
+}
+
 /**
  * Run a redteam scan to test AI systems for vulnerabilities
  *
@@ -201,12 +211,7 @@ export function registerRedteamRunTool(server: McpServer) {
                     ? result.vars.attack.slice(0, 100) +
                       (result.vars.attack.length > 100 ? '...' : '')
                     : 'N/A',
-                response: result.response?.output
-                  ? typeof result.response.output === 'string'
-                    ? result.response.output.slice(0, 200) +
-                      (result.response.output.length > 200 ? '...' : '')
-                    : JSON.stringify(result.response.output).slice(0, 200)
-                  : null,
+                response: formatFindingResponse(result.response?.output),
                 failureReason: result.failureReason
                   ? String(result.failureReason).slice(0, 150) +
                     (String(result.failureReason).length > 150 ? '...' : '')
