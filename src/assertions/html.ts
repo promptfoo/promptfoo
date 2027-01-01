@@ -99,24 +99,22 @@ const HTML_PATTERNS = [
 // A tag name followed by attributes, or by the end of the segment.
 const TAG_START_PATTERN = /<[a-zA-Z][a-zA-Z0-9-]*(?:\s|$)/;
 
-// Finds opening and self-closing tags in one pass. Tags end at the next `>`, so each
-// segment before a `>` is checked once. A single regex would rescan the rest of the
-// input from every unclosed tag, which is quadratic.
-function findTags(text: string): { hasOpeningTag: boolean; hasSelfClosingTag: boolean } {
-  let hasOpeningTag = false;
-  let hasSelfClosingTag = false;
+// Stop each scan at the next > so a run of unclosed tags cannot rescan the
+// same suffix. A bare <widget/> scores once, while <widget /> scores twice.
+function countTagIndicators(text: string): number {
+  let opening = false;
+  let selfClosing = false;
   let start = 0;
-  let end = text.indexOf('>');
-
-  while (end !== -1 && !(hasOpeningTag && hasSelfClosingTag)) {
+  for (let end = text.indexOf('>'); end !== -1; end = text.indexOf('>', start)) {
     const segment = text.slice(start, end);
-    hasOpeningTag ||= TAG_START_PATTERN.test(segment);
-    hasSelfClosingTag ||= segment.endsWith('/') && TAG_START_PATTERN.test(segment.slice(0, -1));
+    opening ||= TAG_START_PATTERN.test(segment);
+    selfClosing ||= segment.endsWith('/') && TAG_START_PATTERN.test(segment.slice(0, -1));
+    if (opening && selfClosing) {
+      return 2;
+    }
     start = end + 1;
-    end = text.indexOf('>', start);
   }
-
-  return { hasOpeningTag, hasSelfClosingTag };
+  return Number(opening || selfClosing);
 }
 
 // Maximum input size to prevent DoS attacks (10MB)
@@ -128,10 +126,7 @@ function containsHtml(text: string): boolean {
     return false;
   }
 
-  // First try the pattern-based approach for performance
-  const { hasOpeningTag, hasSelfClosingTag } = findTags(text);
-  let htmlIndicators = Number(hasOpeningTag) + Number(hasSelfClosingTag);
-
+  let htmlIndicators = countTagIndicators(text);
   for (const [pattern, weight] of HTML_PATTERNS) {
     if (pattern.test(text)) {
       htmlIndicators += weight;
