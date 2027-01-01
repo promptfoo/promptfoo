@@ -116,6 +116,7 @@ import { modelNameFromProviderPath } from './shared';
 import { SimulatedUser } from './simulatedUser';
 import { loadSlackProviderModule } from './slack-availability';
 import { createSnowflakeProvider } from './snowflake';
+import { createTheRouterProvider } from './therouter';
 import { TransformersEmbeddingProvider, TransformersTextGenerationProvider } from './transformers';
 import { createTrueFoundryProvider } from './truefoundry';
 import { createVercelProvider } from './vercel';
@@ -1390,6 +1391,7 @@ export const providerMap: ProviderFactory[] = [
       );
     },
   },
+  configuredProviderFactory('therouter:', () => createTheRouterProvider),
   configuredProviderFactory('truefoundry:', () => createTrueFoundryProvider),
   {
     test: (providerPath) => providerPath.startsWith('typesafe:'),

@@ -226,7 +226,7 @@ export function prepareRouterModels(
   config: object,
   context?: CallApiContextParams,
 ): unknown[] {
-  if (system !== 'openrouter' && system !== 'orcarouter') {
+  if (system !== 'openrouter' && system !== 'orcarouter' && system !== 'therouter') {
     return [body.model];
   }
   const routing = config as { models?: unknown; route?: unknown };

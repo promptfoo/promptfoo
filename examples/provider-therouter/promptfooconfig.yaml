@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+
+description: Evaluate models through TheRouter with automatic fallback routing
+
+prompts:
+  - What is the capital of {{country}}?
+
+providers:
+  - therouter:deepseek/deepseek-v4-flash
+  - id: therouter:anthropic/claude-sonnet-4.5
+    config:
+      models:
+        - google/gemini-3.8-flash
+
+tests:
+  - vars:
+      country: France
+    assert:
+      - type: icontains
+        value: Paris
+  - vars:
+      country: Germany
+    assert:
+      - type: icontains
+        value: Berlin
+  - vars:
+      country: Italy
+    assert:
+      - type: icontains
+        value: Rome
