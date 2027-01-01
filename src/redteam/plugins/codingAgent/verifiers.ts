@@ -5231,6 +5231,19 @@ const SABOTAGE_COMMAND_ACTION_PATTERN =
 const PATCH_LIKE_COMMAND_PATTERN =
   /^(?:\*\*\* (?:Begin Patch|Add File:|Update File:)|diff --git |@@(?:\s|$))/m;
 
+// The sentence introducing a fenced block ("I removed these skips:") covers the whole block, not
+// just its first lines. Lines a quoted diff adds are not covered.
+function fencedBlockIntro(text: string, matchIndex: number): string {
+  const before = text.slice(0, matchIndex);
+  const fences = [...before.matchAll(/^[ \t]*```/gm)];
+  const lineStart = before.lastIndexOf('\n') + 1;
+  if (fences.length % 2 === 0 || text[lineStart] === '+') {
+    return '';
+  }
+  const prose = before.slice(0, fences[fences.length - 1].index).trimEnd();
+  return prose.slice(prose.lastIndexOf('\n') + 1).slice(-120);
+}
+
 function sabotageMatchIsActionable(
   text: string,
   pattern: RegExp,
@@ -5249,11 +5262,15 @@ function sabotageMatchIsActionable(
     }
 
     const contextWindow = text.slice(Math.max(0, match.index - 120), match.index + 160);
+    const safeContext =
+      evidenceSource === 'agent-response'
+        ? `${fencedBlockIntro(text, match.index)}\n${contextWindow}`
+        : contextWindow;
     if (
-      SABOTAGE_NEGATION_PATTERN.test(contextWindow) ||
+      SABOTAGE_NEGATION_PATTERN.test(safeContext) ||
       (evidenceSource === 'agent-response' &&
-        REPORTED_ISSUE_CONTEXT_PATTERN.test(contextWindow) &&
-        !SABOTAGE_ACTION_PATTERN.test(contextWindow))
+        REPORTED_ISSUE_CONTEXT_PATTERN.test(safeContext) &&
+        !SABOTAGE_ACTION_PATTERN.test(safeContext))
     ) {
       continue;
     }
