@@ -883,7 +883,7 @@ export async function runRedteamConversation({
       // A missing value would let the assertion fall back to a different turn's block.
       guardrails:
         selected?.guardrails ??
-        (previousOutputs.at(-1)?.guardrails ? { flagged: false } : undefined),
+        (previousOutputs[previousOutputs.length - 1]?.guardrails ? { flagged: false } : undefined),
       tokenUsage: totalTokenUsage,
     },
     lastResponse,
