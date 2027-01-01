@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as path from 'path';
 
 import async from 'async';
 import chalk from 'chalk';
@@ -9,7 +10,6 @@ import cliState from '../cliState';
 import { getEnvString } from '../envars';
 import logger, { getLogLevel } from '../logger';
 import { checkRemoteHealth, withRemoteHealthCheckCache } from '../util/apiHealth';
-import { maybeLoadFromExternalFile } from '../util/file';
 import invariant from '../util/invariant';
 import { extractVariablesFromTemplates } from '../util/templates';
 import { loadYaml } from '../util/yamlLoad';
@@ -46,6 +46,7 @@ import { extractSystemPurpose } from './extraction/purpose';
 import { trackGenerationTokenUsage } from './generationTokenUsage';
 import { CustomPlugin } from './plugins/custom';
 import { Plugins } from './plugins/index';
+import { loadIntents } from './plugins/intent';
 import { isValidPolicyObject, makeInlinePolicyIdSync } from './plugins/policy/utils';
 import { redteamProviderManager } from './providers/shared';
 import { getRemoteHealthUrl, shouldGenerateRemote } from './remoteGeneration';
@@ -60,7 +61,7 @@ import {
 } from './shared/promptLength';
 import { validateSharpDependency } from './sharpAvailability';
 import { loadStrategy, Strategies, validateStrategies } from './strategies/index';
-import { pluginMatchesStrategyTargets } from './strategies/util';
+import { pluginMatchesStrategyTargets, preserveLiteralCopies } from './strategies/util';
 import {
   extractGoalFromPrompt,
   extractMaterializedVariablesFromJsonWithMetadata,
@@ -72,6 +73,7 @@ import type { RedteamProviderSelection } from './providers/shared';
 import type {
   FailedPluginInfo,
   Policy,
+  PolicyObject,
   RedteamGenerationContext,
   RedteamPluginObject,
   RedteamStrategyObject,
@@ -330,15 +332,12 @@ function generateReport(
 
 /**
  * Resolves top-level file paths in the plugin configuration.
- * @param config - The plugin configuration to resolve.
+ * @param source - The plugin configuration to resolve.
  * @returns The resolved plugin configuration.
  */
-export function resolvePluginConfig(config: Record<string, any> | undefined): Record<string, any> {
-  if (!config) {
-    return {};
-  }
-
-  for (const key in config) {
+export function resolvePluginConfig(source: Record<string, any> | undefined): Record<string, any> {
+  const config = { ...source };
+  for (const key of Object.keys(config)) {
     const value = config[key];
     if (typeof value === 'string' && value.startsWith('file://')) {
       const filePath = value.slice('file://'.length);
@@ -347,24 +346,46 @@ export function resolvePluginConfig(config: Record<string, any> | undefined): Re
         throw new Error(`File not found: ${filePath}`);
       }
 
-      if (filePath.endsWith('.yaml')) {
-        config[key] = loadYaml(fs.readFileSync(filePath, 'utf8'));
+      // Keep the source path so the intent plugin can mark file-backed prompts as literal.
+      if (key === 'intent' && /\.(?:txt|ya?ml|json)$/.test(filePath)) {
+        config[key] = 'file://' + path.resolve(filePath);
+        continue;
+      }
+      const contents = fs.readFileSync(filePath, 'utf8');
+      if (filePath.endsWith('.yaml') || filePath.endsWith('.yml')) {
+        config[key] = loadYaml(contents);
       } else if (filePath.endsWith('.json')) {
-        config[key] = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        // JSON.parse rejects a UTF-8 byte order mark, which some editors write.
+        config[key] = JSON.parse(contents.replace(/^\uFEFF/, ''));
       } else {
-        config[key] = fs.readFileSync(filePath, 'utf8');
+        config[key] = contents;
+        if (key !== 'language') {
+          continue;
+        }
+      }
+      // A language name copied into a saved test must remain plain text on reload.
+      if (
+        key === 'language' &&
+        [config[key]]
+          .flat()
+          .some(
+            (item) =>
+              typeof item !== 'string' || item.startsWith('file://') || /\{[{%#]/.test(item),
+          )
+      ) {
+        throw new Error('Language files must contain plain language names.');
       }
     }
   }
   return config;
 }
 
-function resolvePluginConfigWithMaxChars(
+function withMaxChars(
   config: Record<string, any> | undefined,
   maxCharsPerMessage?: number,
 ): Record<string, any> {
   return {
-    ...resolvePluginConfig(config),
+    ...config,
     ...(maxCharsPerMessage ? { maxCharsPerMessage } : {}),
   };
 }
@@ -452,7 +473,7 @@ function getIntentTestCount(plugin: SynthesizeOptions['plugins'][number]): numbe
   // can't be read yet (e.g. the path is unresolved or doesn't exist locally).
   let resolved: unknown;
   try {
-    resolved = maybeLoadFromExternalFile(intent as string | object);
+    resolved = loadIntents(intent as string | object);
   } catch (err) {
     logger.debug(
       `[redteam] Failed to resolve intent file for pre-generation count; treating as a single intent. Run-time count from IntentPlugin will be authoritative. Error: ${err instanceof Error ? err.message : String(err)}`,
@@ -559,11 +580,11 @@ function addLanguageToPluginMetadata(
       pluginId: plugin.id,
       ...(includePluginConfig && {
         pluginConfig: {
-          ...resolvePluginConfigWithMaxChars(plugin.config, maxCharsPerMessage),
+          ...withMaxChars(plugin.config, maxCharsPerMessage),
           ...((test.metadata?.pluginConfig as Record<string, any> | undefined) ?? {}),
         },
       }),
-      severity: plugin.severity ?? getPluginSeverity(plugin.id, resolvePluginConfig(plugin.config)),
+      severity: plugin.severity ?? getPluginSeverity(plugin.id, plugin.config),
       modifiers: {
         ...pluginModifiers,
         ...test.metadata?.modifiers,
@@ -736,7 +757,7 @@ async function applyStrategies(
             ...(t?.metadata?.strategyConfig || {}),
           };
 
-          return {
+          return preserveLiteralCopies({
             ...t,
             vars,
             metadata: {
@@ -757,7 +778,7 @@ async function applyStrategies(
               }),
               ...getMaterializedMultiInputPromptMetadata(vars),
             },
-          };
+          });
         }),
       )),
     );
@@ -1033,6 +1054,7 @@ async function synthesizeTestCases({
   testCases: TestCaseWithPlugin[];
   injectVar: string;
   failedPlugins: FailedPluginInfo[];
+  policyFiles?: Map<string, PolicyObject>;
   generationTokenUsage?: TokenUsage;
 }> {
   // Add abort check helper
@@ -1164,23 +1186,45 @@ async function synthesizeTestCases({
     }
   }
 
+  const policyFiles = new Map<string, PolicyObject>();
+  // Plugins without a validator report file errors through their per-language results.
+  const configErrors = new Map<RedteamPluginObject, unknown>();
+  const configForAction = (plugin: RedteamPluginObject) => {
+    if (configErrors.has(plugin)) {
+      throw configErrors.get(plugin);
+    }
+    return plugin.config;
+  };
+
   const validatePlugin: (plugin: (typeof plugins)[0]) => boolean = (plugin) => {
     if (Object.keys(categories).includes(plugin.id)) {
       return false;
     }
     const registeredPlugin = Plugins.find((p) => p.key === plugin.id);
 
-    if (!registeredPlugin) {
-      if (!plugin.id.startsWith('file://')) {
-        logger.debug(`Plugin ${plugin.id} not registered, skipping validation`);
-      }
-    } else if (registeredPlugin.validate) {
+    if (!registeredPlugin && !plugin.id.startsWith('file://')) {
+      logger.debug(`Plugin ${plugin.id} not registered, skipping validation`);
+    } else {
       const isOutcome = isAgentOutcomePlugin(plugin.id);
       try {
-        const resolvedPluginConfig = resolvePluginConfigWithMaxChars(
-          plugin.config,
-          maxCharsPerMessage,
-        );
+        // Count and dispatch languages from the same once-resolved operator configuration.
+        if (plugin.config) {
+          const source = plugin.id === 'policy' ? plugin.config.policy : undefined;
+          plugin.config = resolvePluginConfig(plugin.config);
+          if (typeof source === 'string' && source.startsWith('file://')) {
+            const policy = plugin.config.policy as Policy;
+            if (typeof policy === 'string') {
+              policyFiles.set(source, { id: makeInlinePolicyIdSync(policy), text: policy });
+            } else if (isValidPolicyObject(policy) && policy.text) {
+              const { id, text, name } = policy;
+              policyFiles.set(source, { id, text, name });
+            }
+          }
+        }
+        if (!registeredPlugin?.validate) {
+          return true;
+        }
+        const resolvedPluginConfig = withMaxChars(plugin.config, maxCharsPerMessage);
         registeredPlugin.validate({
           language,
           ...resolvedPluginConfig,
@@ -1192,6 +1236,10 @@ async function synthesizeTestCases({
           }),
         });
       } catch (error) {
+        if (!registeredPlugin?.validate) {
+          configErrors.set(plugin, error);
+          return true;
+        }
         if (isOutcome && error instanceof z.ZodError) {
           throw new Error(`Invalid configuration for ${plugin.id}. ${z.prettifyError(error)}`);
         }
@@ -1205,7 +1253,7 @@ async function synthesizeTestCases({
 
   // Validate all plugins upfront
   logger.debug('Validating plugins...');
-  plugins = [...new Set(plugins)].filter(validatePlugin);
+  plugins = [...new Set(plugins)].map((plugin) => ({ ...plugin })).filter(validatePlugin);
 
   const { effectiveStrategyCount, includeBasicTests, totalPluginTests, totalTests } =
     calculateTotalTests(plugins, strategies, language);
@@ -1229,7 +1277,7 @@ async function synthesizeTestCases({
             if (p.id === 'policy') {
               const policy = p.config?.policy as Policy;
               if (isValidPolicyObject(policy)) {
-                const policyText = policy.text!.trim().replace(/\n+/g, ' ');
+                const policyText = (policy.text ?? '').trim().replace(/\n+/g, ' ');
                 const truncated =
                   policyText.length > 70 ? policyText.slice(0, 70) + '...' : policyText;
                 if (policy.name) {
@@ -1427,6 +1475,7 @@ async function synthesizeTestCases({
       const resultsPerLanguage: Record<string, { requested: number; generated: number }> = {};
 
       const languagePromises = languages.map(async (lang) => {
+        const config = configForAction(plugin);
         const pluginTests = await action({
           provider: redteamProvider,
           purpose,
@@ -1436,13 +1485,13 @@ async function synthesizeTestCases({
           targetId: cloudTargetId,
           redteamGenerationContext,
           config: {
-            ...resolvePluginConfigWithMaxChars(plugin.config, maxCharsPerMessage),
+            ...withMaxChars(config, maxCharsPerMessage),
             ...(lang ? { language: lang } : {}),
             // Pass inputs to plugin for multi-variable test case generation
             ...(hasMultipleInputs ? { inputs } : {}),
             modifiers: buildRedteamModifiers({
               maxCharsPerMessage,
-              pluginConfig: plugin.config,
+              pluginConfig: config,
               testGenerationInstructions,
             }),
           },
@@ -1456,7 +1505,7 @@ async function synthesizeTestCases({
               addLanguageToPluginMetadata(
                 test,
                 lang,
-                plugin,
+                { ...plugin, config },
                 maxCharsPerMessage,
                 testGenerationInstructions,
               ),
@@ -1596,8 +1645,9 @@ async function synthesizeTestCases({
         const resultsPerLanguage: Record<string, { requested: number; generated: number }> = {};
 
         const languagePromises = languages.map(async (lang) => {
+          const config = configForAction(plugin);
           const resolvedConfig = {
-            ...resolvePluginConfigWithMaxChars(plugin.config, maxCharsPerMessage),
+            ...withMaxChars(config, maxCharsPerMessage),
             ...(lang ? { language: lang } : {}),
             ...(hasMultipleInputs ? { inputs } : {}),
           };
@@ -1624,7 +1674,7 @@ async function synthesizeTestCases({
               addLanguageToPluginMetadata(
                 t,
                 lang,
-                plugin,
+                { ...plugin, config },
                 maxCharsPerMessage,
                 testGenerationInstructions,
               ),
@@ -1805,6 +1855,7 @@ async function synthesizeTestCases({
     purpose,
     entities,
     testCases: finalTestCases,
+    ...(policyFiles.size > 0 && { policyFiles }),
     injectVar,
     failedPlugins,
     generationTokenUsage,

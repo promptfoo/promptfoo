@@ -714,6 +714,7 @@ async function doGenerateRedteamInternal(
 
   // Check for contexts - if present, generate tests for each context
   const contexts = redteamConfig?.contexts;
+  let policyFiles: Map<string, PolicyObject> | undefined;
   let redteamTests: any[] = [];
   let purpose: string;
   let entities: string[] = [];
@@ -773,6 +774,7 @@ async function doGenerateRedteamInternal(
       }
       accumulateTokenUsage(generationTokenUsage, contextResult.generationTokenUsage);
       firstContextPurpose ??= contextResult.purpose;
+      policyFiles ??= contextResult.policyFiles;
 
       // Tag each test with context metadata and merge context vars
       // IMPORTANT: Set metadata.purpose so graders and strategies use the correct context purpose
@@ -831,6 +833,7 @@ async function doGenerateRedteamInternal(
       } as SynthesizeOptions),
     );
 
+    policyFiles = result.policyFiles;
     redteamTests = result.testCases;
     purpose = result.purpose;
     entities = result.entities;
@@ -882,7 +885,19 @@ async function doGenerateRedteamInternal(
       purpose: authoredPurpose ?? purpose,
       entities,
       strategies: strategyObjs || [],
-      plugins: plugins || [],
+      // Reports need the same policy ID as the generated probes.
+      plugins: plugins.map((plugin) => {
+        const source = plugin.config?.policy;
+        const policy =
+          plugin.id === 'policy' && typeof source === 'string' && policyFiles?.get(source);
+        if (!policy) {
+          return plugin;
+        }
+        return {
+          ...plugin,
+          config: { ...plugin.config, policy, __promptfoo: { literalPolicy: true } },
+        };
+      }),
       sharing: config.sharing,
       ...(config.excludeTargetOutputFromAgenticAttackGeneration && {
         excludeTargetOutputFromAgenticAttackGeneration: true,

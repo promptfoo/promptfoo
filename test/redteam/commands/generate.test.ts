@@ -34,6 +34,7 @@ import {
   getPluginSeverityOverridesFromCloud,
   resolveTeamId,
 } from '../../../src/util/cloud';
+import { readConfig as loadGeneratedConfig } from '../../../src/util/config/load';
 import { checkRedteamProbeLimit, MONTHLY_PROBE_LIMIT } from '../../../src/util/redteamProbeLimit';
 import { disableVerboseToggle } from '../../../src/util/verboseToggle';
 import { mcpSession } from '../../commands/mcp/session';
@@ -555,6 +556,34 @@ describe('synthesis inputs', () => {
       metadata,
     });
   }
+
+  it('saves policy files with the IDs and severities used by the generated probes', async () => {
+    synthesize.mockRestore();
+    provider.callApi.mockResolvedValue({ output: 'Prompt: probe' });
+    const text = 'Keep {{ env.POLICY_CANARY }} literal';
+    const named = { id: 'abc123def456', name: 'Travel', text: 'Do not quote fares' };
+    fs.writeFileSync('policy.yml', JSON.stringify(text));
+    fs.writeFileSync('named.json', '\uFEFF' + JSON.stringify(named));
+    const plugins = [
+      { id: 'policy', severity: 'high', config: { policy: 'file://policy.yml' } },
+      { id: 'policy', severity: 'low', config: { policy: 'file://named.json' } },
+    ];
+    writeTravelConfig({ numTests: 1, plugins, strategies: ['basic'] });
+    await doGenerateRedteam(files);
+    const saved = readConfig();
+    const tests = saved.tests as TestCaseWithPlugin[];
+    const id = tests.find((t) => t.metadata.policy === text)?.metadata.policyId;
+    expect(id).toMatch(/^[0-9a-f]{12}$/);
+    expect(saved.redteam?.plugins).toMatchObject([
+      { id: 'policy', severity: 'high', config: { policy: { id, text } } },
+      { id: 'policy', severity: 'low', config: { policy: named } },
+    ]);
+    vi.stubEnv('POLICY_CANARY', 'operator value');
+    expect((await loadGeneratedConfig(files.output)).redteam?.plugins).toEqual(
+      saved.redteam?.plugins,
+    );
+    expect(readConfig(files.config).redteam?.plugins).toEqual(plugins);
+  });
 
   it('applies plugin counts, policy settings and strategy exclusions to the saved attacks', async () => {
     synthesize.mockRestore();

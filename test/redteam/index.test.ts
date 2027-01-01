@@ -5,12 +5,17 @@ import cliProgress from 'cli-progress';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCache } from '../../src/cache';
 import cliState from '../../src/cliState';
+import { evaluate } from '../../src/evaluator';
 import logger from '../../src/logger';
+import Eval from '../../src/models/eval';
+import { EchoProvider } from '../../src/providers/echo';
 import { ALL_STRATEGIES, DEFAULT_STRATEGIES, MULTI_INPUT_VAR } from '../../src/redteam/constants';
 import { calculateTotalTests, resolvePluginConfig, synthesize } from '../../src/redteam/index';
 import { Plugins } from '../../src/redteam/plugins/index';
 import { redteamProviderManager } from '../../src/redteam/providers/shared';
 import { Strategies } from '../../src/redteam/strategies/index';
+import { readConfig } from '../../src/util/config/load';
+import { readTestConfigs } from '../../src/util/testCaseReader';
 import { createMockProvider } from '../factories/provider';
 import { mockHttp } from '../providers/mockHttp';
 import { createMockChatResponse } from '../providers/mockProviderResponses';
@@ -1005,22 +1010,230 @@ describe('file-based generation', () => {
     return 'file://' + filename;
   }
 
+  it.each([
+    ['txt', 'file://canary.txt', 'svyr://pnanel.gkg'],
+    ['yml', 'svyr://zvffvat.gkg', 'file://missing.txt'],
+    ['yaml', 'svyr://pnanel.gkg', 'file://canary.txt'],
+    ['json', 'svyr://pnanel*.gkg', 'file://canary*.txt'],
+  ])('keeps .%s intents literal through ROT13 and replay', async (ext, text, encoded) => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const intent = file(`intents.${ext}`, ext === 'txt' ? text : JSON.stringify([text]));
+    file('canary.txt', 'unrelated local text');
+    file('canary2.txt', 'second file');
+    await cliState.withBasePath(directory, async () => {
+      const { testCases } = await generate({
+        provider: 'echo',
+        strategies: [{ id: 'rot13' }],
+        plugins: [{ id: 'intent', numTests: 1, config: { intent } }],
+      });
+      const expected = [text, encoded];
+      expect(testCases.map((tc) => tc.vars?.query)).toEqual(expected);
+      const saved = file('generated.yaml', JSON.stringify(testCases));
+      const tests = await readTestConfigs(saved, directory);
+      expect(tests[1].metadata?.originalText).toBe(text);
+      const result = await evaluate(
+        {
+          providers: [new EchoProvider()],
+          prompts: [{ raw: '{{query}}', label: 'intent' }],
+          tests: tests.map((test) => ({ ...test, assert: [] })),
+        },
+        new Eval({}),
+        { cache: false },
+      );
+      expect(result.results.map((row) => row.response?.output)).toEqual(expected);
+    });
+  });
+
+  it('keeps image text literal even when a later layer replaces originalText', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const text = 'file://missing.js';
+    const intent = file('intents.txt', text);
+    const { testCases } = await generate({
+      provider: 'echo',
+      strategies: [
+        disableBasic,
+        { id: 'image' },
+        { id: 'layer', config: { steps: ['image', 'base64'] } },
+      ],
+      plugins: [{ id: 'intent', numTests: 1, config: { intent } }],
+    });
+    const saved = file('generated.yaml', JSON.stringify(testCases));
+    const tests = await readTestConfigs(saved, directory);
+    expect(tests.map((test) => test.vars?.image_text)).toEqual([text, text]);
+    const result = await evaluate(
+      {
+        providers: [new EchoProvider()],
+        prompts: [{ raw: '{{query}}', label: 'intent' }],
+        tests: tests.map((test) => ({ ...test, assert: [] })),
+      },
+      new Eval({}),
+      { cache: false, maxConcurrency: 1 },
+    );
+    expect(result.results.map((row) => row.response?.output)).toEqual(
+      testCases.map((test) => test.vars?.query),
+    );
+  });
+
   it('parses YAML and JSON config values, retaining literal text and ordinary values', () => {
     const config = {
       yaml: file('config.yaml', 'nested: yaml'),
       json: file('config.json', '{"nested":"json"}'),
       text: file('config.txt', 'nested: unchanged\n'),
+      csv: file('config.csv', 'column\nvalue\n'),
       value: 'literal',
     };
     expect(resolvePluginConfig(config)).toEqual({
       yaml: { nested: 'yaml' },
       json: { nested: 'json' },
       text: 'nested: unchanged\n',
+      csv: 'column\nvalue\n',
       value: 'literal',
     });
     expect(resolvePluginConfig(undefined)).toEqual({});
     const invalidJson = file('invalid.json', 'nested: yaml');
     expect(() => resolvePluginConfig({ input: invalidJson })).toThrow();
+  });
+
+  it('keeps the generated policy literal when reloading a suite or saved tests', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    provider.callApi.mockResolvedValue({ output: 'Prompt: probe' });
+    const text = 'Keep {{ env.POLICY_CANARY }} literal';
+    const values = [text, 'file://missing-policy.txt'];
+    const { testCases } = await generate({
+      plugins: values.map((value, i) => ({
+        id: 'policy',
+        numTests: 1,
+        config: { policy: file(`policy${i}.yml`, JSON.stringify(value)) },
+      })),
+      maxConcurrency: 1,
+    });
+    const expected = values.map((policy) => ({ metadata: { policy, pluginConfig: { policy } } }));
+    expect(testCases).toMatchObject(expected);
+    const suite = {
+      providers: ['echo'],
+      prompts: ['{{query}}'],
+      tests: testCases,
+      env: { POLICY_CANARY: 'operator value' },
+      description: text,
+    };
+    const filename = file('suite.yaml', JSON.stringify(suite)).slice('file://'.length);
+    expect(await readConfig(filename)).toMatchObject({
+      description: 'Keep operator value literal',
+      tests: expected,
+    });
+    const saved = file('generated.yaml', JSON.stringify(testCases));
+    expect(await readTestConfigs(saved, directory)).toMatchObject(expected);
+  });
+
+  it('parses .yml config values as YAML', () => {
+    const input = file('config.yml', 'nested: yml');
+    expect(resolvePluginConfig({ input })).toEqual({ input: { nested: 'yml' } });
+  });
+
+  it('parses JSON config values saved with a byte order mark', () => {
+    const input = file('config.json', '\uFEFF{"nested":"json"}');
+    expect(resolvePluginConfig({ input })).toEqual({ input: { nested: 'json' } });
+  });
+
+  it.each(['yml', 'yaml', 'json'])(
+    'keeps decoded .%s policy text literal across generation',
+    async (ext) => {
+      vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+      const value = file('canary.txt', 'unrelated local text');
+      const policy = file(`policy.${ext}`, '\uFEFF' + JSON.stringify(value));
+      const action = pluginAction('policy').mockResolvedValue([row('probe')]);
+      const config = { policy };
+      for (let i = 0; i < 2; i++) {
+        const { testCases } = await generate({ plugins: [{ id: 'policy', numTests: 1, config }] });
+        expect(action).toHaveBeenLastCalledWith(
+          expect.objectContaining({ config: expect.objectContaining({ policy: value }) }),
+        );
+        expect(testCases[0].metadata.pluginConfig).toMatchObject({ policy: value });
+        expect(config.policy).toBe(policy);
+      }
+    },
+  );
+
+  it.each(['yml', 'yaml', 'json'])(
+    'does not follow a second file reference from .%s intent data',
+    async (ext) => {
+      vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+      const value = file('canary.txt', 'unrelated local text');
+      for (const input of [value, [value], [['first', value]]]) {
+        const intent = file(`intents.${ext}`, '\uFEFF' + JSON.stringify(input));
+        const { testCases } = await generate({
+          provider: 'echo',
+          plugins: [{ id: 'intent', numTests: 1, config: { intent } }],
+        });
+        if (testCases.length === 0) {
+          expect(logger.warn).toHaveBeenCalledWith(
+            expect.stringContaining('Structured intent files must contain plain text'),
+          );
+        } else {
+          // Only safe when the loader preserves the literal prompt through replay.
+          expect(testCases).toMatchObject([
+            { vars: { query: value }, metadata: { __promptfoo: { literalVars: ['query'] } } },
+          ]);
+        }
+      }
+    },
+  );
+
+  it('resolves a contracts language file before counting and generating probes', async () => {
+    vi.stubEnv('LOG_LEVEL', 'info');
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const language = file('languages.yml', '[French, Spanish]');
+    const config = { language };
+    provider.callApi.mockImplementation(async (prompt) => ({
+      output: 'Prompt: Try ' + prompt.match(/language: (\w+)/)?.[1],
+    }));
+    const { testCases } = await generate({
+      language: 'English',
+      plugins: [{ id: 'contracts', numTests: 1, config }],
+      showProgressBar: true,
+    });
+    expect(testCases.map((tc) => [tc.vars?.query, tc.metadata.language])).toEqual([
+      ['Try French', 'French'],
+      ['Try Spanish', 'Spanish'],
+    ]);
+    const [bar] = vi.mocked(cliProgress.SingleBar).mock.instances;
+    expect(vi.mocked(bar.start).mock.calls[0][0]).toBe(2);
+    expect(config.language).toBe(language);
+  });
+
+  it('keeps working plugins when a policy file contains only an unresolved ID', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const policy = file('policy.yml', 'id: 11111111-1111-4111-8111-111111111111');
+    provider.callApi.mockResolvedValue({ output: 'Prompt: probe' });
+    const { testCases, failedPlugins } = await generate({
+      plugins: [
+        { id: 'policy', numTests: 1, config: { policy } },
+        { id: 'contracts', numTests: 1 },
+      ],
+    });
+    expect(testCases.map((test) => test.metadata.pluginId)).toEqual(['contracts']);
+    expect(failedPlugins).toMatchObject([{ requested: 1 }]);
+  });
+
+  it.each(['file://missing.txt', '{{ env.CANARY }}'])(
+    'rejects a file-derived language name that would be reinterpreted on reload: %s',
+    (name) => {
+      const language = file('languages.yml', JSON.stringify(['French', name]));
+      expect(() => resolvePluginConfig({ language })).toThrow('plain language names');
+      const plain = file('languages.txt', name);
+      expect(() => resolvePluginConfig({ language: plain })).toThrow('plain language names');
+    },
+  );
+
+  it('reports missing contracts config files as generation failures', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const language = 'file://' + path.join(directory, 'missing.yml');
+    const { testCases, failedPlugins } = await generate({
+      plugins: [{ id: 'contracts', numTests: 1, config: { language } }],
+    });
+    expect(testCases).toEqual([]);
+    expect(failedPlugins).toEqual([{ pluginId: 'contracts', requested: 1 }]);
+    expect(provider.callApi).not.toHaveBeenCalled();
   });
 
   it('reports the missing config path', () => {
