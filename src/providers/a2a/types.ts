@@ -11,10 +11,12 @@ export const A2APartSchema = z.looseObject({
   file: z.unknown().optional(),
 });
 
+export const A2AMessagePartsSchema = z.array(A2APartSchema);
+
 export const A2AMessageSchema = z.looseObject({
   contextId: z.string().optional(),
   messageId: z.string().optional(),
-  parts: z.array(A2APartSchema).optional(),
+  parts: A2AMessagePartsSchema.optional(),
   role: z.string().optional(),
 });
 
