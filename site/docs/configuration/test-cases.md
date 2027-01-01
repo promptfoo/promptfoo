@@ -261,14 +261,9 @@ question,expectedAnswer
 
 Variables are automatically mapped from column headers.
 
-### CSV parsing options
+CSV test files read locally or from [Azure Blob Storage](#azure-blob-storage) use commas by default. For semicolon-separated files, run `PROMPTFOO_CSV_DELIMITER=';' promptfoo eval`.
 
-These environment variables apply to CSV test files read locally or from [Azure Blob Storage](#azure-blob-storage). Each row must have the same number of fields as the header, even when quote handling is relaxed.
-
-| Variable                  | Description                                                                                                                        | Default |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `PROMPTFOO_CSV_DELIMITER` | Set the field separator to match the file, for example `;` for semicolon-separated data.                                           | `,`     |
-| `PROMPTFOO_CSV_STRICT`    | Set to `true` to report quoting errors without retrying. By default, Promptfoo retries a failed parse with relaxed quote handling. | `false` |
+By default, Promptfoo retries a failed parse with relaxed quote handling. Set `PROMPTFOO_CSV_STRICT=true` to report quoting errors immediately. Each row must have the same number of fields as the header in either mode.
 
 ### Excel (XLSX/XLS) Support
 
