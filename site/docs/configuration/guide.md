@@ -144,7 +144,7 @@ The `tests` config property takes a list of paths to files or directories. For e
 prompts: file://prompts.txt
 providers: openai:gpt-6-luna
 
-# Load & runs all test cases matching these filepaths
+# Load and run all test cases matching these file paths
 tests:
   # You can supply an exact filepath
   - file://tests/tests2.yaml
@@ -244,18 +244,12 @@ The function receives `varName`, `prompt`, `otherVars`, and `provider` as argume
 
 ```js title="dynamicVarGenerator.js"
 module.exports = async function (varName, prompt, otherVars, provider) {
-  // Access other variables from the test case
-  const role = otherVars.role;
-
-  // Return the dynamic value
-  return { output: PROMPTS[role] };
-
-  // Or return an error
-  // return { error: 'Something went wrong' };
+  const role = otherVars.role ?? 'assistant';
+  return { output: `Your role is ${role}.` };
 };
 ```
 
-See the [dynamic-var example](https://github.com/promptfoo/promptfoo/tree/main/examples/config-dynamic-var) for a complete working example.
+To report a failure, return an object with an `error` string. See the [dynamic-var example](https://github.com/promptfoo/promptfoo/tree/main/examples/config-dynamic-var) for a complete working example.
 
 ### Python variables
 
@@ -269,14 +263,8 @@ tests:
 
 ```python title="load_context.py"
 def get_var(var_name, prompt, other_vars):
-    # Access other variables from the test case
-    role = other_vars.get("role")
-
-    # Return the dynamic value
-    return {"output": PROMPTS[role]}
-
-    # Or return an error
-    # return {"error": "Something went wrong"}
+    role = other_vars.get("role", "assistant")
+    return {"output": f"Your role is {role}."}
 ```
 
 ## Avoiding repetition
