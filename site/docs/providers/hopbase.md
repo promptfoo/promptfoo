@@ -1,7 +1,7 @@
 ---
 title: HopBase
 sidebar_label: HopBase
-description: Configure HopBase in Promptfoo with the OpenAI-compatible and Anthropic Messages providers to compare GPT, Claude, GLM, and other models from one base URL.
+description: Configure HopBase in Promptfoo with the OpenAI-compatible and Anthropic Messages providers to compare GPT, Claude, GLM, and other models on the same host.
 sidebar_position: 42
 ---
 

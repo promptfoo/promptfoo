@@ -4,7 +4,6 @@ description: Compare HopBase models side by side
 prompts:
   - 'Answer in one short sentence: {{question}}'
 
-# All providers and the grader use one base URL and the `HOPBASE_GPT_API_KEY` variable.
 providers:
   - id: openai:chat:gpt-6.1-sol
     label: 'GPT-6.1 Sol'
