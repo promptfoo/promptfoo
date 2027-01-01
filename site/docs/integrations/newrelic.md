@@ -13,11 +13,11 @@ description: Export Promptfoo eval traces to New Relic over OTLP. Configure an i
 
 When tracing is enabled, Promptfoo creates a root span named `promptfoo.test_case` for every test case, plus child spans for instrumented LLM provider calls made in-process. Spans carry GenAI semantic convention attributes such as `gen_ai.provider.name`, `gen_ai.operation.name`, `gen_ai.request.model`, and token usage, alongside Promptfoo attributes like `promptfoo.eval.id`, `promptfoo.provider.id`, and `promptfoo.prompt.label`.
 
-Traces are also written to Promptfoo's local trace store by default, so the built-in trace viewer keeps working while you export to New Relic.
+Promptfoo keeps a local copy by default for the built-in trace viewer. Spans can include prompts, model responses, and exception text. Before [forwarding traces](/docs/tracing/#forwarding-to-external-collectors), check that your team can send this data to New Relic.
 
 ## Setup
 
-1. Get a New Relic [license key](https://docs.newrelic.com/docs/apis/intro-apis/new-relic-api-keys/). This is an ingest key, not a user API key.
+1. Set `NEW_RELIC_LICENSE_KEY` in the Collector's environment to your New Relic [license key](https://docs.newrelic.com/docs/apis/intro-apis/new-relic-api-keys/) for data ingestion. Keep this key out of your Promptfoo config.
 
 2. Enable tracing in your `promptfooconfig.yaml`:
 
@@ -50,7 +50,7 @@ Traces are also written to Promptfoo's local trace store by default, so the buil
 
    For New Relic's EU data center, set the exporter endpoint to `https://otlp.eu01.nr-data.net:4318`.
 
-4. Start the Collector with the ingest key in its environment:
+4. Start the Collector:
 
    ```bash
    otelcol --config otelcol.yaml
