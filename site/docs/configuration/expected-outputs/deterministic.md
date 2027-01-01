@@ -1014,7 +1014,7 @@ See [Javascript assertions](/docs/configuration/expected-outputs/javascript).
 
 ### Latency
 
-The `latency` assertion fails if the LLM call takes longer than the specified threshold. Duration is specified in milliseconds. Missing, negative, or non-finite thresholds or latency measurements produce an error for both `latency` and `not-latency`.
+The `latency` assertion passes when the call takes at most the specified number of milliseconds. Both `latency` and `not-latency` require a finite, non-negative threshold and duration. Invalid values produce an error.
 
 When the provider does not supply latency, Promptfoo measures elapsed provider-call time with a monotonic clock, so wall-clock adjustments do not affect it. Provider-reported latency is used unchanged.
 
