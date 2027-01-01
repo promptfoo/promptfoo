@@ -1111,7 +1111,7 @@ async function runOptionalOpenAiAgentsChecks(consumer: InstalledConsumer): Promi
       await assert.rejects(
       loadApiProvider('openai:agents:gpt-4.1-mini'),
       (error) => {
-        assert.ok(error.message.includes('npm install promptfoo @openai/agents@^0.25.0'), error.message);
+        assert.ok(error.message.includes('npm install promptfoo @openai/agents@^0.21.0'), error.message);
         if (process.argv[2] === 'incompatible') {
           assert.match(error.message, /found 0\\.0\\.0/);
         } else {
