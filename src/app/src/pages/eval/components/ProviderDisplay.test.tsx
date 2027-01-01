@@ -3,8 +3,7 @@ import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, it } from 'vitest';
 import { filterConfigForDisplay, ProviderDisplay } from './ProviderDisplay';
-
-import type { ProviderDef } from './providerConfig';
+import { findProviderConfig, type ProviderDef } from './providerConfig';
 
 function display(name: string, providers: ProviderDef[]) {
   return <ProviderDisplay providerString={name} providersArray={providers} fallbackIndex={0} />;
@@ -15,6 +14,19 @@ function show(name: string, providers: ProviderDef[]) {
   expect(view.container.textContent).toBe(name);
   return view;
 }
+
+it('finds a saved model by its result ID across prompt columns and by its load path', () => {
+  const saved = { id: 'gpt-4o', config: { temperature: 0.7 } };
+  const providers = [{ 'portkey:gpt-4o': saved }, { id: 'other', config: { temperature: 0.2 } }];
+  expect(findProviderConfig('gpt-4o', providers, 1)).toMatchObject({
+    matchType: 'id',
+    config: saved,
+  });
+  expect(findProviderConfig('portkey:gpt-4o', providers, 2)).toMatchObject({
+    matchType: 'record-key',
+    config: saved,
+  });
+});
 
 it('filters internal fields and empty nested values without dropping falsey settings', () => {
   const internal = {

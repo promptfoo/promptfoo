@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { aroundEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { withCacheEnabled } from '../../../../src/cache';
 import cliState from '../../../../src/cliState';
+import { formatEvaluationResults } from '../../../../src/commands/mcp/lib/resultFormatter';
 import { runDbMigrations } from '../../../../src/migrate';
+import { createEvaluateResult, createEvaluateSummaryV2 } from '../../../factories/eval';
 import { mockHttp } from '../../../providers/mockHttp';
 import { clearEvalTables } from '../../../util/evalDb';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../../util/utils';
@@ -161,4 +163,52 @@ describe('running evaluations over MCP', () => {
     expect(results.pagination).toMatchObject({ limit: 100, hasMore: true });
     expect(results.results).toHaveLength(100);
   });
+
+  it('preserves assertion types and metrics in flattened assertion sets', async () => {
+    save({
+      tests: [
+        {
+          vars: { topic: 'answer' },
+          assert: [
+            {
+              type: 'assert-set',
+              metric: 'quality',
+              assert: [
+                { type: 'equals', value: 'expected', metric: 'exact_match' },
+                { type: 'regex', value: '^answer$' },
+              ],
+            },
+            { type: 'contains', value: 'answer', metric: 'coverage' },
+            {
+              type: 'assert-set',
+              metric: 'format',
+              assert: [{ type: 'starts-with', value: 'answer' }],
+            },
+          ],
+        },
+      ],
+    });
+    const { results } = await run();
+    expect(results.results[0].assertions?.componentResults).toMatchObject([
+      { index: 0, type: 'assert-set', metric: 'quality', pass: false },
+      { index: 1, type: 'equals', metric: 'exact_match', pass: false },
+      { index: 2, type: 'regex', pass: true },
+      { index: 3, type: 'contains', metric: 'coverage', pass: true },
+      { index: 4, type: 'assert-set', metric: 'format', pass: true },
+    ]);
+  });
+});
+
+it('preserves present falsy outputs and keeps absent outputs null', () => {
+  const results = [false, 0, '', null, undefined].map((output) =>
+    createEvaluateResult({ response: { output } }),
+  );
+  const formatted = formatEvaluationResults(createEvaluateSummaryV2({ results }));
+  expect(formatted.results.map(({ response }) => response.output)).toEqual([
+    'false',
+    '0',
+    '',
+    null,
+    null,
+  ]);
 });

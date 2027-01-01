@@ -26,14 +26,14 @@ afterEach(() => {
 });
 
 it.each([
-  ['chat', '/chat/completions', { message: { content: 'reply' } }],
-  ['completion', '/completions', { text: 'reply' }],
+  ['chat', '/chat/completions', { message: { content: 'reply' } }, 'https://runner.example'],
+  ['completion', '/completions', { text: 'reply' }, 'https://runner.example/'],
 ] as const)(
   'probes the configured runner and sends a traced %s request even for an absent model',
-  async (type, endpoint, choice) => {
+  async (type, endpoint, choice, base) => {
     const spans = installTracerSpy();
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-    const base = 'https://runner.example';
+    const expectedBase = 'https://runner.example';
     const route = 'docker:' + type + ':' + model;
     const options = {
       id: 'selected',
@@ -51,8 +51,8 @@ it.each([
     expect((await target.callApi('request')).output).toBe('reply');
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('docker model pull ' + model));
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([
-      base + '/engines/v1/models',
-      base + '/engines/v1' + endpoint,
+      expectedBase + '/engines/v1/models',
+      expectedBase + '/engines/v1' + endpoint,
     ]);
     const sent = fetch.mock.calls[1][1]!;
     expect(new Headers(sent.headers).get('authorization')).toBe('Bearer test-key');
@@ -138,5 +138,51 @@ it.each(['chat', 'completion', 'embedding'])(
       await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     }
     expect(fetch).toHaveBeenCalledOnce();
+  },
+);
+
+it('keeps the proxy path when the runner base has multiple trailing slashes', async () => {
+  const target = createDockerProvider('docker:embeddings:' + model, {
+    env: { DOCKER_MODEL_RUNNER_BASE_URL: 'https://runner.example/proxy//' },
+  });
+  fetch
+    .mockResolvedValueOnce(found)
+    .mockResolvedValueOnce(createMockFetchResponse({ data: [{ embedding: [0.1, 0.2] }] }));
+  expect((await callEmbeddingProvider(target, 'request')).embedding).toEqual([0.1, 0.2]);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    'https://runner.example/proxy/engines/v1/models',
+    'https://runner.example/proxy/engines/v1/embeddings',
+  ]);
+});
+
+it.each([undefined, 'runner-key'])(
+  'uses only runner credentials on a failed request (%s)',
+  async (key) => {
+    const restore = mockProcessEnv({
+      OPENAI_API_KEY: 'unrelated-key',
+      DOCKER_MODEL_RUNNER_API_KEY: key,
+    });
+    try {
+      const target = createDockerProvider('docker:chat:' + model, {
+        env: { DOCKER_MODEL_RUNNER_BASE_URL: 'https://runner.example/proxy/' },
+      });
+      fetch
+        .mockResolvedValueOnce(found)
+        .mockResolvedValueOnce(
+          createMockFetchResponse({ error: { message: 'rejected' } }, { status: 401 }),
+        );
+      expect((await target.callApi('request')).error).toBeTruthy();
+      expect(
+        fetch.mock.calls.map(([url, opts]) => [
+          url,
+          new Headers(opts?.headers).get('authorization'),
+        ]),
+      ).toEqual([
+        ['https://runner.example/proxy/engines/v1/models', null],
+        ['https://runner.example/proxy/engines/v1/chat/completions', 'Bearer ' + (key ?? 'dmr')],
+      ]);
+    } finally {
+      restore();
+    }
   },
 );

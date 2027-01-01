@@ -531,7 +531,11 @@ describe('checkCodexCliCompatibility', () => {
       await vi.advanceTimersByTimeAsync(10_000);
       probe.guardian.stdin.emit('end');
       probe.guardian.emit('SIGTERM');
-      probe.guardian.stdout.emit('error', new Error('later failure'));
+      for (const pipe of [probe.guardian.stdout, probe.guardian.stderr]) {
+        pipe.emit('error', new Error('write EPIPE'));
+        pipe.emit('error', new Error('write EPIPE'));
+      }
+      expect(probe.frames).toEqual([]);
       expect(probe.child.kill).toHaveBeenCalledTimes(1);
       probe.child.emit('exit', null, 'SIGKILL');
       probe.child.emit('close', null, 'SIGKILL');

@@ -2,6 +2,33 @@ import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
 
 describe('inline Ruby assertions', () => {
+  it.each([
+    '!output.empty?\n',
+    'return true',
+    'value = output.strip; return value == "ok"\n',
+    'value = output.strip; value == "ok"\n',
+  ])('handles a one-line body %s', async (value) => {
+    const result = await runAssertion({
+      assertion: { type: 'ruby', value },
+      test: {},
+      providerResponse: { output: 'ok' },
+    });
+    expect(result.pass).toBe(true);
+  });
+
+  it('rejects a partially numeric score', async () => {
+    const result = await runAssertion({
+      assertion: { type: 'ruby', value: '"0.8 points"' },
+      test: {},
+      providerResponse: { output: 'trail' },
+    });
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining('finite decimals'),
+    });
+  });
+
   it('reports an interpreter syntax error on the failed grade', async () => {
     const assertion = { type: 'not-ruby', value: 'output ==' } as const;
     const result = await runAssertion({
@@ -80,5 +107,20 @@ end`;
       score: 0,
       reason: `Ruby code returned true\n${value}`,
     });
+  });
+
+  it('runs the expression as written in a test with literal vars', async () => {
+    const result = await runAssertion({
+      assertion: {
+        type: 'ruby',
+        value: 'context["vars"]["secret"] == output && "{{secret}}" == "{" + "{secret}}"',
+      },
+      test: {
+        vars: { secret: 'private-marker' },
+        metadata: { __promptfoo: { literalVars: ['secret'] } },
+      },
+      providerResponse: { output: 'private-marker' },
+    });
+    expect(result).toMatchObject({ pass: true, score: 1 });
   });
 });

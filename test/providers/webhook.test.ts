@@ -13,6 +13,7 @@ afterEach(() => vi.resetAllMocks());
 it('posts the selected config and prompt and returns the cached response with latency', async () => {
   fetch.mockResolvedValue({
     ...createMockFetchResponse({ output: 'reply' }),
+    status: 201,
     cached: true,
     latencyMs: 12,
   });
@@ -46,5 +47,20 @@ it('distinguishes transport failure from a non-string webhook output', async () 
   expect(await target.callApi('hello')).toEqual({ error: 'Webhook call error: Error: offline' });
   expect(await target.callApi('hello')).toEqual({
     error: 'Webhook response error: Unexpected response format: {"output":42}',
+  });
+});
+
+it.each([400, 500])('rejects HTTP %i even with an output', async (status) => {
+  fetch.mockResolvedValue({
+    ...createMockFetchResponse({ output: 'misleading success' }),
+    status,
+    statusText: 'Request failed',
+    latencyMs: 42,
+  });
+  const target = await loadApiProvider(route);
+  expect(await target.callApi('hello')).toEqual({
+    error: `Webhook response error: HTTP ${status} Request failed`,
+    cached: false,
+    latencyMs: 42,
   });
 });

@@ -7,7 +7,7 @@ npx promptfoo@latest init --example openai-azure-comparison
 cd openai-azure-comparison
 ```
 
-This example compares OpenAI and Azure OpenAI using the same model (GPT-5-mini) to benchmark differences in speed, cost, and output between the two services.
+This example compares the speed, cost, and output of GPT-5.4 on OpenAI and Azure OpenAI. Both providers use the Responses API.
 
 See the [guide](https://www.promptfoo.dev/docs/guides/azure-vs-openai/) for more details.
 
@@ -20,12 +20,12 @@ export OPENAI_API_KEY=your-openai-key
 export AZURE_API_KEY=your-azure-key
 ```
 
-Update `promptfooconfig.yaml` with your Azure deployment name and host.
+In `promptfooconfig.yaml`, set `apiHost` to your Azure resource host and replace `gpt-5.4` after `azure:responses:` with the name of your GPT-5.4 deployment.
 
 ## Run
 
 ```sh
-npx promptfoo@latest eval
+npx promptfoo@latest eval --no-cache
 ```
 
 ## View
