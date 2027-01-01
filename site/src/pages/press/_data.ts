@@ -17,7 +17,7 @@ export interface EducationalResource {
   source: string;
   year: string;
   description: string;
-  duration: string;
+  format: string;
   link: string;
 }
 
@@ -83,7 +83,7 @@ export const DEEPSEEK_COVERAGE: Article[] = [
   },
   {
     publication: 'Hacker News',
-    title: 'Questions censored by DeepSeek (200+ comments)',
+    title: 'Questions censored by DeepSeek',
     link: 'https://news.ycombinator.com/item?id=42858552',
   },
 ];
@@ -94,7 +94,7 @@ export const FEATURED_PODCASTS: Podcast[] = [
     source: 'AI + a16z',
     date: 'December 2, 2025',
     description:
-      'Ian Webster breaks down real-world agent risk: the "lethal trifecta" (untrusted input + sensitive data + an exfiltration channel), and how automated red teaming helps catch issues before production.',
+      'Ian Webster discusses an agent-risk heuristic involving untrusted input, sensitive data, and an outbound channel, along with adversarial testing.',
     link: 'https://open.spotify.com/episode/6iZPyhhdOgXSjxKsJmiTPn',
   },
   {
@@ -109,8 +109,7 @@ export const FEATURED_PODCASTS: Podcast[] = [
     title: 'The Metis List of Top AI Researchers',
     source: 'TBPN',
     date: 'July 29, 2025',
-    description:
-      "Ian Webster joins TBPN to discuss Promptfoo's mission and what it takes to secure LLM apps and integrations, including automated red teaming to uncover data leaks and unintended behaviors.",
+    description: 'Ian Webster joins TBPN to discuss testing LLM applications and integrations.',
     link: 'https://share.transistor.fm/s/ac30bba6',
   },
   {
@@ -118,7 +117,7 @@ export const FEATURED_PODCASTS: Podcast[] = [
     source: 'AI + a16z',
     date: 'February 28, 2025',
     description:
-      "In this episode, a16z partner Joel de la Garza speaks with a trio of security experts, including Promptfoo founder Ian Webster, about the security implications of the DeepSeek reasoning model. Ian's segment focuses on vulnerabilities within DeepSeek itself, and how users can protect themselves against backdoors, jailbreaks, and censorship.",
+      'Joel de la Garza and guests, including Ian Webster, discuss cybersecurity questions raised by DeepSeek reasoning models.',
     link: 'https://a16z.com/podcast/what-deepseek-means-for-cybersecurity/',
   },
   {
@@ -126,7 +125,7 @@ export const FEATURED_PODCASTS: Podcast[] = [
     source: 'CyberBytes with Steffen Foley',
     date: 'December 5, 2024',
     description:
-      "A discussion of Ian's evolution from shipping Gen AI products as an engineer to launching a cybersecurity company, the origin of Promptfoo, and key insights on the latest AI security trends.",
+      'Ian Webster discusses his work before founding Promptfoo and the development of AI security testing.',
     link: 'https://open.spotify.com/episode/6bdzElwFgZoBHjRrYyqHoN',
   },
   {
@@ -134,7 +133,7 @@ export const FEATURED_PODCASTS: Podcast[] = [
     source: 'a16z Podcast',
     date: 'August 2, 2024',
     description:
-      'a16z General Partner Anjney Midha speaks with Promptfoo founder and CEO Ian Webster about the importance of red-teaming for AI safety and security, and how bringing those capabilities to more organizations will lead to safer, more predictable generative AI applications.',
+      'Anjney Midha and Ian Webster discuss making red-team tooling available to more organizations.',
     link: 'https://a16z.com/podcast/securing-ai-by-democratizing-red-teams/',
   },
 ];
@@ -144,36 +143,32 @@ export const EDUCATIONAL_RESOURCES: EducationalResource[] = [
     title: 'OpenAI Build Hour: Prompt Testing & Evaluation',
     source: 'OpenAI',
     year: '2024',
-    description:
-      'Featured in OpenAI\'s Build Hour series, where they highlight that "Promptfoo is really powerful because you can iterate on prompts, configure tests in YAML, and view everything locally... it\'s faster and more straightforward."',
-    duration: '60 Minutes',
+    description: 'A Build Hour session on prompt testing and evaluation with Promptfoo.',
+    format: 'Video',
     link: 'https://vimeo.com/1023317525',
   },
   {
     title: 'Anthropic Prompt Evaluations Course',
     source: 'Anthropic',
     year: '2024',
-    description:
-      'A comprehensive nine-lesson course covering everything from basic evaluations to advanced model-graded techniques. Anthropic notes that "Promptfoo offers a streamlined, out-of-the-box solution that can significantly reduce the time and effort required for comprehensive prompt testing."',
-    duration: '6 Hours',
+    description: 'Prompt evaluation course material that includes Promptfoo examples.',
+    format: 'Course',
     link: 'https://github.com/anthropics/courses/tree/master/prompt_evaluations',
   },
   {
     title: 'AWS Workshop Studio: Mastering LLM Evaluation',
     source: 'Amazon Web Services',
     year: '2025',
-    description:
-      'A comprehensive workshop designed to equip you with the knowledge and practical skills needed to effectively evaluate and improve Large Language Model (LLM) applications using Amazon Bedrock and Promptfoo. The course covers everything from basic setup to advanced evaluation techniques.',
-    duration: '3 Hours',
+    description: 'A workshop on evaluating LLM applications with Amazon Bedrock and Promptfoo.',
+    format: 'Workshop',
     link: 'https://catalog.us-east-1.prod.workshops.aws/promptfoo/en-US',
   },
   {
     title: 'Move to the Best LLM Model for Your App',
     source: 'IBM Skills Network',
     year: '2024',
-    description:
-      'A hands-on guided project that teaches developers how to master model selection using Promptfoo. Learn to adapt to new models, handle pricing changes effectively, and perform regression testing through practical scenarios.',
-    duration: '2 Hours',
+    description: 'A guided project on comparing models with Promptfoo.',
+    format: 'Guided project',
     link: 'https://cognitiveclass.ai/courses/move-to-the-best-llm-model-for-your-app',
   },
 ];
@@ -206,6 +201,6 @@ export const COMPANY_INFO = {
   founded: '2024',
   headquarters: 'San Francisco, California',
   affiliation: 'OpenAI',
-  earlySupporters: 'Insight Partners, Andreessen Horowitz, and industry leaders',
+  earlySupporters: 'Insight Partners and Andreessen Horowitz',
   contactEmail: 'inquiries@promptfoo.dev',
 };

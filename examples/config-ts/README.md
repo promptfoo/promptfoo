@@ -55,7 +55,7 @@ promptfoo view
 Demonstrates:
 
 - Type-safe configuration using the `UnifiedConfig` type
-- Simple provider configuration with GPT-5 Mini
+- Simple provider configuration with GPT-5.5
 - Basic translation examples
 
 ### 2. Dynamic Schema Generation (`promptfooconfig-with-schema.ts`)

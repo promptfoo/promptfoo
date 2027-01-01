@@ -13,12 +13,7 @@ The four model IDs below are Perplexity's current Sonar catalog. The provider fo
 
 :::note Sonar and the Agent API
 
-Perplexity now classifies Sonar Chat Completions as a legacy API. It remains supported, including by
-this provider, but Perplexity recommends the Agent API for new projects. The closest Agent API preset
-mappings are Sonar to `fast`, Sonar Pro to `low`, Sonar Reasoning Pro to `medium`, and Sonar Deep
-Research to `high`. See Perplexity's
-[migration guide](https://docs.perplexity.ai/docs/agent-api/migrate-from-sonar/overview) before moving a
-configuration because the Agent API uses a different request and response shape.
+Support for Sonar Chat Completions ended on September 27, 2026. Perplexity is gradually reformulating synchronous and streaming Sonar compatibility requests as Agent API requests; asynchronous Sonar requests are no longer supported. This adapter still uses the legacy synchronous endpoint, so model identity, filters, citations, defaults, and billing may differ from the original Sonar behavior. Prefer the [Agent API migration guide](https://docs.perplexity.ai/docs/agent-api/migrate-from-sonar/overview) for new integrations.
 
 :::
 

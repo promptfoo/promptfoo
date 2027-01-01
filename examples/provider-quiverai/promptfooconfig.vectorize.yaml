@@ -6,16 +6,16 @@ prompts:
   - '{{image_url}}'
 
 providers:
-  # Arrow 1.1 — fast and cost-efficient for most logos and icons
-  - id: quiverai:vectorize:arrow-1.1
-    label: Arrow 1.1 (vectorize)
+  # Arrow 2.5 — fast and cost-efficient for most logos and icons
+  - id: quiverai:vectorize:arrow-2.5
+    label: Arrow 2.5 (vectorize)
     config:
       auto_crop: true
       target_size: 1024
 
-  # Arrow 1.1 Max — higher fidelity for dense or detailed inputs
-  - id: quiverai:vectorize:arrow-1.1-max
-    label: Arrow 1.1 Max (vectorize)
+  # Arrow 2.5 Telos — higher fidelity for dense or detailed inputs
+  - id: quiverai:vectorize:arrow-2.5-telos
+    label: Arrow 2.5 Telos (vectorize)
     config:
       auto_crop: true
       target_size: 1024
