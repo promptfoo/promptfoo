@@ -64,7 +64,9 @@ export const handleGEval = async ({
     }
 
     const averageScore = totalScore / reasons.length;
-    const passed = averageScore >= threshold !== inverse;
+    // Bound accumulated rounding error without making zero meet a positive threshold.
+    const tolerance = averageScore * Number.EPSILON * (reasons.length - 1);
+    const passed = averageScore + tolerance >= threshold !== inverse;
 
     return {
       assertion,

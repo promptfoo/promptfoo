@@ -132,6 +132,28 @@ it.each([
   }
 });
 
+it.each([
+  ['g-eval', 3, 7, undefined, true],
+  ['g-eval', 3, 7, 0.7, true],
+  ['g-eval', 3, 6.99999999, 0.7, false],
+  ['g-eval', 3, 7.00000001, 0.7, true],
+  ['not-g-eval', 3, 7, 0.7, false],
+  ['g-eval', 28, 7, 0.7, true],
+  ['g-eval', 3, 0, Number.MIN_VALUE, false],
+] as const)(
+  '%s averages %i grades of %s at threshold %s',
+  async (type, count, raw, threshold, pass) => {
+    const value = Array.from({ length: count }, (_, i) => `criterion ${i}`);
+    const { grade, calls } = judge(...value.flatMap(() => [steps, evaluation(raw)]));
+    const average = value.reduce((sum) => sum + raw / 10, 0) / count;
+    expect(await grade({ type, value, threshold })).toMatchObject({
+      pass,
+      score: type === 'g-eval' ? average : 1 - average,
+    });
+    expect(calls).toHaveLength(2 * count);
+  },
+);
+
 it.each(['g-eval', 'not-g-eval'] as const)(
   '%s rejects an empty criteria list before grading',
   async (type) => {
