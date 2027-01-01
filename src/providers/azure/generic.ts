@@ -1,4 +1,4 @@
-import { getEnvString } from '../../envars';
+import { getEnvString, getProviderEnvString } from '../../envars';
 import logger from '../../logger';
 import { resolveProviderApiKey } from '../credentials';
 import { resolveProviderEnv } from '../env';
@@ -13,6 +13,27 @@ import type {
   ProviderResponse,
 } from '../../types/index';
 import type { AzureCompletionOptions, AzureProviderOptions, AzureResponsesOptions } from './types';
+
+export function resolveAzureEndpoint(env?: EnvOverrides) {
+  const endpoint = resolveProviderEnv(env, [
+    'AZURE_API_BASE_URL',
+    'AZURE_OPENAI_API_BASE_URL',
+    'AZURE_OPENAI_BASE_URL',
+    'AZURE_API_HOST',
+    'AZURE_OPENAI_API_HOST',
+  ]);
+  return endpoint?.name.endsWith('_HOST')
+    ? { apiHost: endpoint.value }
+    : { apiBaseUrl: endpoint?.value };
+}
+
+export function getAzureApiBaseUrl(endpoint: { apiBaseUrl?: string; apiHost?: string }) {
+  if (endpoint.apiBaseUrl) {
+    return endpoint.apiBaseUrl.replace(/\/$/, '');
+  }
+  const host = endpoint.apiHost?.replace(/^(https?:\/\/)/, '').replace(/\/$/, '');
+  return host ? `https://${host}` : undefined;
+}
 
 export class AzureGenericProvider<
   TConfig extends AzureCompletionOptions | AzureResponsesOptions = AzureCompletionOptions,
@@ -48,24 +69,9 @@ export class AzureGenericProvider<
 
     this.deploymentName = deploymentName;
 
-    if (config?.apiBaseUrl || config?.apiHost) {
-      this.apiBaseUrl = config.apiBaseUrl;
-      this.apiHost = config.apiHost;
-    } else {
-      // Keep the legacy Azure aliases within the scope that selected the endpoint.
-      const endpoint = resolveProviderEnv(env, [
-        'AZURE_API_BASE_URL',
-        'AZURE_OPENAI_API_BASE_URL',
-        'AZURE_OPENAI_BASE_URL',
-        'AZURE_API_HOST',
-        'AZURE_OPENAI_API_HOST',
-      ]);
-      if (endpoint?.name.endsWith('_HOST')) {
-        this.apiHost = endpoint.value;
-      } else {
-        this.apiBaseUrl = endpoint?.value;
-      }
-    }
+    const endpoint = config?.apiBaseUrl || config?.apiHost ? config : resolveAzureEndpoint(env);
+    this.apiBaseUrl = endpoint.apiBaseUrl;
+    this.apiHost = endpoint.apiHost;
 
     this.config = config || {};
     this.id = id ? () => id : this.id;
@@ -147,14 +153,18 @@ export class AzureGenericProvider<
   private async createTokenCredential(): Promise<TokenCredential> {
     const clientSecret =
       this.config?.azureClientSecret ||
-      (this.env?.AZURE_CLIENT_SECRET ?? getEnvString('AZURE_CLIENT_SECRET'));
+      (getProviderEnvString(this.env, 'AZURE_CLIENT_SECRET') ??
+        getEnvString('AZURE_CLIENT_SECRET'));
     const clientId =
-      this.config?.azureClientId || (this.env?.AZURE_CLIENT_ID ?? getEnvString('AZURE_CLIENT_ID'));
+      this.config?.azureClientId ||
+      (getProviderEnvString(this.env, 'AZURE_CLIENT_ID') ?? getEnvString('AZURE_CLIENT_ID'));
     const tenantId =
-      this.config?.azureTenantId || (this.env?.AZURE_TENANT_ID ?? getEnvString('AZURE_TENANT_ID'));
+      this.config?.azureTenantId ||
+      (getProviderEnvString(this.env, 'AZURE_TENANT_ID') ?? getEnvString('AZURE_TENANT_ID'));
     const authorityHost =
       this.config?.azureAuthorityHost ||
-      (this.env?.AZURE_AUTHORITY_HOST ?? getEnvString('AZURE_AUTHORITY_HOST'));
+      (getProviderEnvString(this.env, 'AZURE_AUTHORITY_HOST') ??
+        getEnvString('AZURE_AUTHORITY_HOST'));
 
     try {
       const { ClientSecretCredential, AzureCliCredential } = await import('@azure/identity');
@@ -194,7 +204,7 @@ export class AzureGenericProvider<
     const credential = await this.getAzureTokenCredential();
     const tokenScope =
       this.config?.azureTokenScope ||
-      (this.env?.AZURE_TOKEN_SCOPE ?? getEnvString('AZURE_TOKEN_SCOPE'));
+      (getProviderEnvString(this.env, 'AZURE_TOKEN_SCOPE') ?? getEnvString('AZURE_TOKEN_SCOPE'));
     const tokenResponse = await credential.getToken(
       tokenScope || 'https://cognitiveservices.azure.com/.default',
     );
@@ -225,15 +235,17 @@ Please choose one of the following options:
     }
   }
 
+  /** Accept both Azure resource roots and SDK endpoints ending in /openai/v1. */
+  protected getTextEndpoint(version?: string) {
+    const base = this.getApiBaseUrl();
+    const suffix = '/openai/v1';
+    return base?.endsWith(suffix)
+      ? { root: base.slice(0, -suffix.length), apiVersion: version || 'v1' }
+      : { root: base, apiVersion: version || undefined };
+  }
+
   getApiBaseUrl(): string | undefined {
-    if (this.apiBaseUrl) {
-      return this.apiBaseUrl.replace(/\/$/, '');
-    }
-    const host = this.apiHost?.replace(/^(https?:\/\/)/, '').replace(/\/$/, '');
-    if (!host) {
-      return undefined;
-    }
-    return `https://${host}`;
+    return getAzureApiBaseUrl(this);
   }
 
   id(): string {

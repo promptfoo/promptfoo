@@ -42,13 +42,13 @@ jobs:
       # PR #8796 landed green, then main broke on the next release-please run).
       # If we want to narrow here, first widen the App installation permissions
       # in the GitHub App settings, then re-add the `permission-*` inputs.
-      - uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         id: app-token
         with:
           app-id: ${{ vars.PROMPTFOOBOT_APP_ID }}
           private-key: ${{ secrets.PROMPTFOOBOT_APP_PRIVATE_KEY }}
 
-      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         id: release
         with:
           token: ${{ steps.app-token.outputs.token }}
@@ -71,11 +71,11 @@ jobs:
     needs: release-please
     permissions: *read-only-permissions
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: &no-persisted-credentials
           persist-credentials: false
       - &actions-setup-node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
@@ -99,7 +99,7 @@ jobs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       sha512: ${{ steps.package-artifact.outputs.sha512 }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: *no-persisted-credentials
       - *actions-setup-node
       # Node 24 ships with npm 11.6.2 which has a lockfile compatibility bug (npm/cli#8669)
@@ -121,7 +121,7 @@ jobs:
       - &upload-npm-package
         name: Upload npm package
         id: upload
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: promptfoo-npm-package
           path: ${{ steps.package-artifact.outputs.tarball }}
@@ -143,13 +143,13 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # Includes npm 11 with trusted publishing support; no tool installation here.
-          node-version: '24.22.0'
+          node-version: '24.24.0'
           registry-url: 'https://registry.npmjs.org'
       - name: Download verified npm package
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with: &npm-package-download
           artifact-ids: ${{ needs.build-npm.outputs.artifact-id || needs.build-npm-backfill.outputs.artifact-id }}
           path: ${{ runner.temp }}/promptfoo-package
@@ -201,7 +201,7 @@ jobs:
             echo "::error::TAG_NAME '$TAG_NAME' is empty or invalid"
             exit 1
           fi
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ inputs.tag_name }}
           persist-credentials: false
@@ -245,18 +245,18 @@ jobs:
     timeout-minutes: 30
     permissions: *read-only-permissions
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag_name && format('refs/tags/{0}', inputs.tag_name) || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           package-manager-cache: false
       - run: npm install -g npm@11.11.0 --registry=https://registry.npmjs.org/
       - run: npm ci --registry=https://registry.npmjs.org/
       - name: Download npm package
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with: *npm-package-download
       - name: Validate npm package
         env:
@@ -355,6 +355,8 @@ jobs:
     # npm-availability check below for the rationale.
     needs: [release-please, build, publish-npm]
     permissions: *read-only-permissions
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     env:
       # Plain release-artifact files mirrored into promptfoo/code-scan-action.
       # `dist/` (a directory) and `.release-source.json` (generated below, not
@@ -364,7 +366,7 @@ jobs:
         README.md
         CHANGELOG.md
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -399,11 +401,11 @@ jobs:
           exit 1
 
       # Install root deps first; code-scan-action imports shared source from ../../src
-      - run: npm ci --registry=https://registry.npmjs.org/
+      - run: npm ci --ignore-scripts --registry=https://registry.npmjs.org/
 
       - name: Install Code Scan Action dependencies
         working-directory: code-scan-action
-        run: npm ci --registry=https://registry.npmjs.org/
+        run: npm ci --ignore-scripts --registry=https://registry.npmjs.org/
 
       - name: Type Check Code Scan Action
         working-directory: code-scan-action
@@ -460,7 +462,8 @@ jobs:
       # publication jobs. The hidden source manifest is required by the mirror
       # repository's reproducible-build validation.
       - name: Upload release payload for attestation
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: code-scan-action-release-payload
           if-no-files-found: error
@@ -486,11 +489,13 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+    outputs:
+      artifact-id: ${{ needs.build-code-scan-action-release.outputs.artifact-id }}
     steps:
       - name: Download release payload
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: code-scan-action-release-payload
+          artifact-ids: ${{ needs.build-code-scan-action-release.outputs.artifact-id || 'missing' }}
           path: ${{ runner.temp }}/code-scan-action-attest
 
       - name: Attest build provenance for mirrored artifacts
@@ -514,15 +519,15 @@ jobs:
         CHANGELOG.md
     steps:
       - name: Download attested release payload
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: code-scan-action-release-payload
+          artifact-ids: ${{ needs.attest-code-scan-action.outputs.artifact-id || 'missing' }}
           path: ${{ runner.temp }}/code-scan-action-export
 
       # Mint the foreign-repository write token only after all dependency
       # installation, build, and payload preparation steps have completed.
       - name: Create app token for code-scan-action mirror
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         id: mirror-token
         with:
           app-id: ${{ vars.PROMPTFOOBOT_APP_ID }}
@@ -557,7 +562,7 @@ jobs:
           git -c core.hooksPath=/dev/null switch -C "$branch" origin/main
 
           # Replace only the generated release-artifact paths. The mirror repo
-          # owns every other path (.github/, renovate.json, AGENTS.md, ...);
+          # owns every other path (.github/, AGENTS.md, ...);
           # syncing the whole tree with `rsync --delete` silently deleted those
           # and broke the mirror's validate-release-pr check.
           rm -rf dist

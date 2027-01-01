@@ -4,8 +4,8 @@ prompts:
   - 'What is the weather like in {{location}}?'
 
 providers:
-  - id: openai:gpt-6-astra
-    label: gpt-6-astra
+  - id: openai:gpt-6.3-astra
+    label: gpt-6.3-astra
     config:
       reasoning:
         effort: low
