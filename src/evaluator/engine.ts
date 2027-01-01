@@ -1204,7 +1204,10 @@ async function applyInputTransform(
     const names = new Set(literalVars.length ? literalVars : imported);
     for (const [name, value] of Object.entries(vars)) {
       const original = testCase.vars?.[name];
-      if (!Object.hasOwn(testCase.vars ?? {}, name) || !isDeepStrictEqual(original, value)) {
+      if (
+        !Object.hasOwn(testCase.vars ?? {}, name) ||
+        !isDeepStrictEqual(structuredClone(original), value)
+      ) {
         // On replay the schema resolver follows $ref before variable loading, and
         // names from literalVars occur as strings in config metadata. Secret-looking
         // names are redacted there, leaving the corresponding vars key unprotected.

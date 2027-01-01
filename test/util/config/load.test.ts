@@ -18,7 +18,10 @@ import {
   resolveConfigs,
 } from '../../../src/util/config/load';
 import { filterProviders } from '../../../src/util/eval/filterProviders';
-import { sanitizeTracingConfigForPersistence } from '../../../src/util/sanitizer';
+import {
+  sanitizeConfigForOutput,
+  sanitizeTracingConfigForPersistence,
+} from '../../../src/util/sanitizer';
 import { receiveHttp } from '../../providers/http/receiver';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../utils';
 
@@ -712,6 +715,39 @@ def get_assert(output, ctx):
     });
     const { testSuite } = await resolve({ config: [config] }, {});
     expect(testSuite.defaultTest).toMatchObject(defaults);
+  });
+
+  it('replays only unchanged authored templates in an imported list', async () => {
+    file('body.txt', 'Hi {{name}}');
+    file('vars.yaml', {
+      name: 'Ada',
+      greeting: ['file://body.txt', 'Hi {{name}}', 'Welcome {{name}}'],
+    });
+    const { config } = await resolveFiles({
+      ...basic,
+      prompts: ['{{greeting}}'],
+      tests: [{ vars: 'vars.yaml' }],
+    });
+    const stripped = sanitizeConfigForOutput(config, { shouldStripTestVars: true });
+    expect(JSON.stringify(stripped.tests)).not.toContain('varsFileTemplates');
+    const [row] = JSON.parse(JSON.stringify(sanitizeConfigForOutput(config).tests));
+    const edited = structuredClone(row);
+    edited.vars.greeting = ['Changed {{name}}', 'Changed {{name}}', 'file://body.txt'];
+    const replay = await resolveFiles({
+      ...basic,
+      prompts: ['{{greeting}}'],
+      tests: [row, edited],
+    });
+    const rows = await run(replay);
+    expect(rows.map((r) => r.response?.output)).toEqual([
+      'Hi {{name}}',
+      'Hi Ada',
+      'Welcome Ada',
+      'Changed {{name}}',
+      'Changed {{name}}',
+      'file://body.txt',
+    ]);
+    expect(rows[1].testCase.metadata?.__promptfoo?.varsFileTemplates).toBeUndefined();
   });
 
   it('preserves mixed imported choices when cloning a file default', async () => {

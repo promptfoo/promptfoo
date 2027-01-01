@@ -363,6 +363,49 @@ it('interpolates only the red-team placeholder left by an authored prompt functi
   expect(result.response?.output).toBe('User: ' + query);
 });
 
+it('substitutes a structured red-team placeholder once across strategy renders', async () => {
+  const query = 'quoted " {{name}} {% if true %}untrusted{% endif %}';
+  const next = 'next $& {{name}}';
+  const message = (content: string) => [{ role: 'user', content }];
+  const prompt = { ...toPrompt('source'), function: async () => message('{{query}}') };
+  const [result] = await runEval({
+    ...options,
+    isRedteam: true,
+    testSuite: { providers: [], prompts: [], redteam: { injectVar: 'query' } },
+    test: { vars: { query, name: 'Ada' } },
+    prompt,
+    provider: {
+      ...echo,
+      callApi: async (output, ctx) => {
+        const rerender = await renderPrompt(
+          prompt,
+          { ...ctx?.vars, query: next },
+          undefined,
+          echo,
+          ['query'],
+        );
+        return { output: [JSON.parse(output), JSON.parse(rerender)] };
+      },
+    },
+  });
+  expect(result.response?.output).toEqual([message(query), message(next)]);
+});
+
+it('does not interpolate the protected input inside itself', async () => {
+  const query = 'literal {{query}}';
+  const [result] = await runEval({
+    ...options,
+    isRedteam: true,
+    testSuite: { providers: [], prompts: [], redteam: { injectVar: 'query' } },
+    test: { vars: { query } },
+    prompt: {
+      ...toPrompt('source'),
+      function: async ({ vars }) => [{ role: 'user', content: String(vars.query) }],
+    },
+  });
+  expect(JSON.parse(String(result.response?.output))).toEqual([{ role: 'user', content: query }]);
+});
+
 it('does not allow a prompt function to pass a register path to a tool loader', async () => {
   const [result] = await runEval({
     ...options,
@@ -681,6 +724,30 @@ it('keeps mixed choices on the original hook row even when a new row aliases the
     'fixture body',
     'Hi {{name}}',
   ]);
+});
+
+it('protects hook data decoded by a transform without disabling unchanged inputs', async () => {
+  const hook = path.join(dir, 'encoded.cjs');
+  writeFileSync(
+    hook,
+    `exports.beforeAll = ({suite}) => {
+      suite.tests[0].vars.payload = JSON.stringify({file: ${JSON.stringify(input)}});
+      return {suite};
+    }`,
+  );
+  const record = await evaluateSuite({
+    providers: [echo],
+    prompts: [toPrompt('{{payload.file}}|{{ordinary.file}}')],
+    extensions: ['file://' + hook + ':beforeAll'],
+    tests: [
+      {
+        vars: { payload: 'initial', ordinary: Object.assign(Object.create(null), { file: input }) },
+        options: { transformVars: '({payload: JSON.parse(vars.payload)})' },
+      },
+    ],
+  });
+  const { results } = await record.toEvaluateSummary();
+  expect(results[0].response?.output).toBe(input + '|fixture body');
 });
 
 it('does not authorize literal input fields unwrapped by a hook', async () => {
