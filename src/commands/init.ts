@@ -281,6 +281,7 @@ async function logExampleInstructions(
   const isRunnableFromRoot = await hasRootPromptfooConfig(examplePath);
 
   const requiresPeer = [
+    'config-conditional-assertions',
     'config-pdf-variables',
     'eval-sql-validation',
     'integration-vercel/ai-gateway',
