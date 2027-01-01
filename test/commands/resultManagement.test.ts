@@ -123,6 +123,62 @@ it.each([
   },
 );
 
+it.each([
+  ['prompts', [earlier, first], [first]],
+  ['datasets', [oslo, rome], [oslo]],
+] as const)(
+  'counts %s rather than evals toward the display limit',
+  async (kind, latestTwo, latestOne) => {
+    await save('eval-a', 'Rome', 1000, 'Earlier');
+    for (const [index, name] of ['eval-b', 'eval-c', 'eval-d'].entries()) {
+      await save(name, 'Oslo', 2000 + index, 'First');
+    }
+    expect((await ok('list', kind, '--ids-only', '-n', '2')).lines).toEqual(latestTwo);
+    expect((await ok('list', kind, '--ids-only', '-n', '1')).lines).toEqual(latestOne);
+    const table = (await ok('list', kind, '-n', '1')).stdout;
+    expect(table).toMatch(new RegExp(short(latestOne[0]) + '.*3.*eval-d'));
+  },
+);
+
+it('opens listed prompts and datasets outside the latest 100 evals', async () => {
+  await seed();
+  const db = await getDb();
+  await db.run(`WITH RECURSIVE runs(i) AS (
+      SELECT 1 UNION ALL SELECT i + 1 FROM runs WHERE i < 99
+    )
+    INSERT INTO evals (id, created_at, results, config, prompts)
+    SELECT 'repeat-' || i, 2000 + i, results, config, prompts FROM runs, evals WHERE id = 'eval-b'`);
+  for (const [kind, hash, limit] of [
+    ['prompt', earlier, '3'],
+    ['dataset', rome, '2'],
+  ]) {
+    expect((await ok('list', kind + 's', '--ids-only', '-n', limit)).lines).toContain(hash);
+    expect((await ok('show', kind, hash)).stdout).toContain('eval-a');
+    expect((await ok('show', short(hash))).stdout).toContain('eval-a');
+  }
+
+  await db.run("UPDATE evals SET prompts = 'malformed' WHERE id = 'eval-a'");
+  expect((await ok('show', oslo)).stdout).toContain('Dataset ' + oslo);
+});
+
+it('shows no more prompts than the limit when one eval has several', async () => {
+  await seed();
+  expect((await ok('list', 'prompts', '--ids-only', '-n', '1')).lines).toEqual([first]);
+});
+
+it('lists recent IDs without reading unrelated older metadata', async () => {
+  await seed();
+  const db = await getDb();
+  await db.run("UPDATE evals SET prompts = 'malformed' WHERE id = 'eval-a'");
+  expect((await ok('list', 'prompts', '--ids-only', '-n', '1')).lines).toEqual([first]);
+  expect((await ok('list', 'datasets', '--ids-only', '-n', '1')).lines).toEqual([oslo]);
+});
+
+it('does not silently round fractional display limits', async () => {
+  await seed();
+  await expect(run('list', 'datasets', '--ids-only', '-n', '1.5')).rejects.toThrow();
+});
+
 it('prints a full generated eval ID in all three tables', async () => {
   const evalId = 'eval-Ab12Cd-2026-07-30T11:35:27';
   await save(evalId, 'Rome', 1000, 'Earlier');

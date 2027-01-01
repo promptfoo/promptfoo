@@ -30,8 +30,15 @@ function formatMetrics(metrics: MatchedPrompt['evals'][number]['metrics']) {
   };
 }
 
+// A limited listing can reach older records when many recent runs reuse the same IDs.
+// Prefer a recent match of either kind before consulting the rest of the history.
+async function findInHistory<T>(lookup: (limit?: number) => Promise<T | undefined>) {
+  return (await lookup()) ?? lookup(Number.MAX_SAFE_INTEGER);
+}
+
 export async function handlePrompt(id: string) {
-  return showPrompt(id, await getPromptFromHash(id));
+  const prompt = await findInHistory((limit) => getPromptFromHash(id, limit));
+  return showPrompt(id, prompt);
 }
 
 function showPrompt(id: string, prompt: MatchedPrompt | undefined) {
@@ -111,7 +118,8 @@ export async function handleEval(id?: string) {
 }
 
 export async function handleDataset(id: string) {
-  return showDataset(id, await getDatasetFromHash(id));
+  const dataset = await findInHistory((limit) => getDatasetFromHash(id, limit));
+  return showDataset(id, dataset);
 }
 
 function showDataset(id: string, dataset: Awaited<ReturnType<typeof getDatasetFromHash>>) {
@@ -156,14 +164,11 @@ export async function showCommand(program: Command) {
         return handleEval(id);
       }
 
-      const prompt = await getPromptFromHash(id);
-      if (prompt) {
-        return showPrompt(id, prompt);
-      }
-
-      const dataset = await getDatasetFromHash(id);
-      if (dataset) {
-        return showDataset(id, dataset);
+      const resource = await findInHistory(
+        async (limit) => (await getPromptFromHash(id, limit)) ?? getDatasetFromHash(id, limit),
+      );
+      if (resource) {
+        return 'prompt' in resource ? showPrompt(id, resource) : showDataset(id, resource);
       }
 
       logger.error(`No resource found with ID ${id}`);

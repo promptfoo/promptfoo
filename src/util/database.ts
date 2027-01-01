@@ -237,24 +237,12 @@ export function getPrompts(limit: number = DEFAULT_QUERY_LIMIT) {
   return getPromptsWithPredicate(() => true, limit);
 }
 
-export async function getPromptFromHash(hash: string) {
-  const prompts = await getPrompts();
-  for (const prompt of prompts) {
-    if (prompt.id.startsWith(hash)) {
-      return prompt;
-    }
-  }
-  return undefined;
+export async function getPromptFromHash(hash: string, limit?: number) {
+  return (await getPrompts(limit)).find((prompt) => prompt.id.startsWith(hash));
 }
 
-export async function getDatasetFromHash(hash: string) {
-  const datasets = await getTestCases();
-  for (const dataset of datasets) {
-    if (dataset.id.startsWith(hash)) {
-      return dataset;
-    }
-  }
-  return undefined;
+export async function getDatasetFromHash(hash: string, limit?: number) {
+  return (await getTestCases(limit)).find((dataset) => dataset.id.startsWith(hash));
 }
 
 export async function hasRecentEvalWithIdPrefix(prefix: string): Promise<boolean> {
