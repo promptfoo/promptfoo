@@ -66,7 +66,7 @@ export class Telemetry {
   }
 
   initialize(): void {
-    if (this.id !== null) {
+    if (this.id !== null || this.disabled) {
       return;
     }
     this.id = getUserId();
