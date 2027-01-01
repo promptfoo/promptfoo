@@ -614,6 +614,20 @@ it('filters the effective scenario metadata after defaults and test overrides', 
   expect(await outputs(result)).toEqual(['Hello Alice']);
 });
 
+it('shares generated scenario tests across metadata-filtered configurations', async () => {
+  file('cases.cjs', 'let n = 0; module.exports = () => [{ vars: { name: String(++n) } }];');
+  const result = await run({
+    commandLineOptions: { filterMetadata: 'owner=Alice,Bob' },
+    scenarios: [
+      {
+        config: ['Alice', 'Bob', 'Carol'].map((owner) => ({ metadata: { owner } })),
+        tests: ['file://cases.cjs'],
+      },
+    ],
+  });
+  expect(await outputs(result)).toEqual(['Hello 1', 'Hello 1']);
+});
+
 it('keeps tests without metadata when the configured filter list is empty', async () => {
   const result = await run({ tests: [tests[0]], commandLineOptions: { filterMetadata: [] } });
   expect(await outputs(result)).toEqual(['Hello Alice']);

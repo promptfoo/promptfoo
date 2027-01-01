@@ -220,6 +220,26 @@ describe('documented server routes', { concurrent: false }, () => {
     expect(ajv.validate(schema, response.body), ajv.errorsText()).toBe(true);
   });
 
+  it('documents a boolean retry restriction for both save formats', async () => {
+    const body = document.paths?.['/api/eval']?.post?.requestBody;
+    const schema = body && 'content' in body && body.content['application/json']?.schema;
+    if (!schema) {
+      throw new Error('Missing saveEval request schema');
+    }
+    for (const value of [true, false, 'true']) {
+      const runtimeOptions = { unreplayableTestSelection: value };
+      const valid = typeof value === 'boolean';
+      const v3 = { data: { config: {}, results: {}, runtimeOptions } };
+      const v4 = { config: {}, results: [], runtimeOptions };
+      for (const payload of [v3, v4]) {
+        expect(ajv.validate(schema, payload)).toBe(valid);
+        if (!valid) {
+          await api.post('/api/eval').send(payload).expect(400);
+        }
+      }
+    }
+  });
+
   it('deletes only the selected evaluation', async () => {
     const keep = await Eval.create({}, [], { id: 'eval-keep' });
     const remove = await Eval.create({}, [], { id: 'eval-remove' });

@@ -1159,6 +1159,19 @@ async function resolveLoadedConfig(
     const filterMetadata =
       cmdObj.filterMetadata ??
       (type === 'Evaluation' ? commandLineOptions?.filterMetadata : undefined);
+    // Generated tests must be shared by all configurations of the same scenario.
+    for (const scenario of parsedScenarios) {
+      if (typeof scenario === 'object' && scenario.tests && typeof scenario.tests === 'string') {
+        scenario.tests = await maybeLoadFromExternalFile(scenario.tests);
+      }
+      if (typeof scenario === 'object' && scenario.tests && Array.isArray(scenario.tests)) {
+        scenario.tests = await readTestSources(
+          [{ tests: scenario.tests, basePath }],
+          runtimeEnv,
+          false,
+        );
+      }
+    }
     // Each scenario config contributes its own defaults before test overrides.
     // Keep configs with different metadata separate during selection.
     if (filterMetadata?.length) {
@@ -1171,16 +1184,6 @@ async function resolveLoadedConfig(
     const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
     const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
     for (const [scenarioIndex, scenario] of parsedScenarios.entries()) {
-      if (typeof scenario === 'object' && scenario.tests && typeof scenario.tests === 'string') {
-        scenario.tests = await maybeLoadFromExternalFile(scenario.tests);
-      }
-      if (typeof scenario === 'object' && scenario.tests && Array.isArray(scenario.tests)) {
-        scenario.tests = await readTestSources(
-          [{ tests: scenario.tests, basePath }],
-          runtimeEnv,
-          false,
-        );
-      }
       invariant(typeof scenario === 'object', 'scenario must be an object');
       const filteredTests = await filterTests(
         {
