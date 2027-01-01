@@ -1,4 +1,4 @@
-import { type EnvVarKey, getEnvString, getProviderEnvString } from '../envars';
+import { getEnvString, getProviderEnvString } from '../envars';
 import { resolveProviderEnv } from './env';
 
 interface CredentialOptions {
@@ -20,15 +20,20 @@ export function resolveProviderApiKey(
   return resolveProviderEnv(env, envars, config?.apiKeyEnvar ? envars : ambientEnvars)?.value;
 }
 
-export function resolveConfiguredApiKey(provider: {
+interface ConfiguredProvider {
   config: CredentialOptions;
   env?: Readonly<Record<string, string | undefined>>;
-}): string | undefined {
-  if (provider.config.apiKey !== undefined) {
-    return provider.config.apiKey;
-  }
-  const apiKeyEnvar = provider.config.apiKeyEnvar as EnvVarKey | undefined;
-  return apiKeyEnvar
-    ? (getProviderEnvString(provider.env, apiKeyEnvar) ?? getEnvString(apiKeyEnvar))
-    : undefined;
+}
+
+function getKey(provider: ConfiguredProvider, name = provider.config.apiKeyEnvar) {
+  return name ? (getProviderEnvString(provider.env, name) ?? getEnvString(name)) : undefined;
+}
+
+export function resolveConfiguredApiKey(provider: ConfiguredProvider): string | undefined {
+  return provider.config.apiKey ?? getKey(provider);
+}
+
+/** These providers also try their vendor key when the named variable is missing. */
+export function resolveApiKeyWithFallback(provider: ConfiguredProvider, defaultEnvar: string) {
+  return provider.config.apiKey || (getKey(provider) ?? getKey(provider, defaultEnvar));
 }
