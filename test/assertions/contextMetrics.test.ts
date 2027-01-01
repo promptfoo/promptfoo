@@ -226,9 +226,7 @@ describe.each([
       if (response.error) {
         expect(result.reason).toBe(response.error);
       }
-      if (metric !== 'context-faithfulness') {
-        expect(result.metadata?.graderError).toBe(true);
-      }
+      expect(result.metadata?.graderError).toBe(true);
     },
   );
 });

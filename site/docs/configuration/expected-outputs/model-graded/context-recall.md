@@ -1,22 +1,18 @@
 ---
 sidebar_position: 50
-description: 'Quantify retrieval quality by measuring how thoroughly LLM responses cover expected information from source materials.'
+description: 'Ask a text judge which statements from an expected answer are supported by retrieved context, then review the returned attribution labels and recall score.'
 ---
 
 # Context recall
 
-Checks if your retrieved context contains the information needed to generate a known correct answer.
-
-**Use when**: You have ground truth answers and want to verify your retrieval finds supporting evidence.
-
-**How it works**: Breaks the expected answer into statements and checks if each can be attributed to the context. Score = attributable statements / total statements.
+`context-recall` asks a judge to label statements from an expected answer as supported by the retrieved context, then divides the supported labels by all labels returned. If the judge omits statements, the score can be too high. Without explicit context, the assertion uses the rendered prompt; it does not grade the target response.
 
 **Example**:
 
 ```text
 Expected: "Python was created by Guido van Rossum in 1991"
 Context: "Python was released in 1991"
-Score: 0.5 (year ✓, creator ✗)
+Illustrative judge result: 0.5 if it returns two labels, one supported and one unsupported.
 ```
 
 ## Configuration
@@ -38,6 +34,10 @@ assert:
 ### Full example
 
 ```yaml
+prompts:
+  - 'Answer the query: {{query}}'
+providers:
+  - echo
 tests:
   - vars:
       query: 'Who created Python?'
@@ -46,6 +46,7 @@ tests:
       - type: context-recall
         value: 'Python was created by Guido van Rossum in 1991'
         threshold: 1.0
+        provider: openai:gpt-6-sol
 ```
 
 ### Dynamic context extraction
@@ -63,7 +64,9 @@ assert:
 
 ## Limitations
 
-- Binary attribution (no partial credit)
+- Each returned attribution label is binary.
+- The expected answer and context are sent to the configured judge.
+- The score depends on the judge returning all relevant statements.
 - Works best with factual statements
 - Requires known correct answers
 
