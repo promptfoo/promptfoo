@@ -99,6 +99,15 @@ function formatFailureReason(reason: ResultFailureReason): string | undefined {
   return undefined;
 }
 
+// Assertion explanations can remain in error even after a manual pass.
+// Older rows without a specific failure reason only have the error text.
+export function hasExecutionError({ failureReason, error }: EvaluateResult): boolean {
+  return (
+    failureReason === ResultFailureReasonEnum.ERROR ||
+    (failureReason !== ResultFailureReasonEnum.ASSERT && !!error)
+  );
+}
+
 /**
  * Format a single evaluation result for MCP response
  */

@@ -1,8 +1,8 @@
 import dedent from 'dedent';
 import { z } from 'zod';
-import { ResultFailureReason } from '../../../types/index';
 import { readResult } from '../../../util/database';
 import { redactAzureBlobSasTokens } from '../../../util/sanitizer';
+import { hasExecutionError } from '../lib/resultFormatter';
 import { createToolResponse } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
@@ -73,13 +73,9 @@ export function registerGetEvaluationDetailsTool(server: McpServer) {
                 case 'failures':
                   return !row.success;
                 case 'passes':
-                  return row.success && !row.error;
+                  return row.success && !hasExecutionError(row);
                 case 'errors':
-                  // Assertion failures also store the grading reason in row.error.
-                  if (row.failureReason === ResultFailureReason.ASSERT) {
-                    return false;
-                  }
-                  return row.failureReason === ResultFailureReason.ERROR || !!row.error;
+                  return hasExecutionError(row);
                 case 'highlights':
                   return row.metadata?.highlighted || row.metadata?.starred;
                 default:

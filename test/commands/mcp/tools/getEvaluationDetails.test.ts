@@ -132,6 +132,8 @@ describe('Saved evaluations over MCP', () => {
       { success: true, error: 'nonfatal', metadata: { highlighted: true } },
       { success: false, failureReason: ResultFailureReason.ASSERT, error: 'Expected Paris' },
       { success: false, failureReason: ResultFailureReason.ERROR },
+      { success: true, failureReason: ResultFailureReason.ASSERT, error: 'Overridden mismatch' },
+      { success: true, failureReason: ResultFailureReason.ERROR },
     ].map((row, testIdx) => createEvaluateResult({ ...row, prompt, testIdx }));
     if (version === 3) {
       await saveLegacy(rows);
@@ -142,18 +144,18 @@ describe('Saved evaluations over MCP', () => {
       }
     }
     for (const [filter, indices] of Object.entries({
-      all: [0, 1, 2, 3, 4, 5],
-      passes: [0],
+      all: [0, 1, 2, 3, 4, 5, 6, 7],
+      passes: [0, 6],
       failures: [1, 2, 4, 5],
-      errors: [2, 3, 5],
+      errors: [2, 3, 5, 7],
       highlights: [1, 3],
     })) {
       const data = await session.call(details, { id, filter });
       expect(data.evaluation.version).toBe(version);
       expect(data.summary).toEqual({
         id,
-        totalTests: 6,
-        passedTests: 2,
+        totalTests: 8,
+        passedTests: 4,
         failedTests: 4,
         providers: [],
         prompts: 0,
