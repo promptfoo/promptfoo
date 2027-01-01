@@ -7,7 +7,7 @@ description: Collect OpenTelemetry spans for evaluation cases, inspect trace ass
 
 Collect OpenTelemetry spans when an evaluation needs evidence about recorded tool calls, execution paths, timing, or errors. Assertions can inspect those spans, and selected red-team strategies can send a trace summary to an attacker or grader.
 
-For a runnable example that checks tool use, execution order, and latency, see [Trace-Based Agent Evals](/docs/guides/trace-based-agent-evals).
+For a runnable example that checks tool use, execution order, and latency, see [Trace-Based Agent Evals](/docs/guides/trace-based-agent-evals). In [CSV tests](/docs/configuration/test-cases/#csv-with-assertions), set an explicit limit for end-to-end latency in milliseconds, for example `latency(1000)`.
 
 Use traces to check tool calls and execution paths, give graders more context, guide red-team attacks, and explore the full timeline alongside your results.
 
@@ -266,8 +266,6 @@ tests:
 Use trajectory assertions when your spans identify tools, commands, searches, reasoning steps, or messages. Promptfoo also normalizes common command-like tool spans, including OpenAI Agents SDK `exec_command` calls with `cmd` arguments and `shell` calls with `commands` arrays, into command trajectory steps. For traced tool calls, Promptfoo recognizes both generic attributes such as `tool.name` and `tool.arguments` and framework-specific ones such as Vercel AI SDK's `ai.toolCall.name`, `ai.toolCall.args`, `ai.toolCall.arguments`, and `ai.toolCall.input`. If you only need raw span counts, durations, or error detection, use [`trace-span-count`](/docs/configuration/expected-outputs/deterministic/#trace-span-count), [`trace-span-duration`](/docs/configuration/expected-outputs/deterministic/#trace-span-duration), or [`trace-error-spans`](/docs/configuration/expected-outputs/deterministic/#trace-error-spans).
 
 To check how the host process started, match OpenTelemetry attributes such as `process.command` with `trace-span-count`. Trajectory assertions ignore these attributes when identifying agent commands and tool arguments.
-
-If you also check end-to-end latency in a CSV test, set its limit in milliseconds, for example `latency(1000)`. A bare `latency` cell has no default limit. See [CSV assertions](/docs/configuration/test-cases/#csv-with-assertions).
 
 The three raw-span assertions accept `value.attributes` to select spans by exact attributes in addition to their name pattern. For example, `attributes: { 'gen_ai.tool.name': 'search' }` limits a count, duration, or error-rate check to the search tool even when every tool emits a span named `execute_tool`. All supplied attributes must match; missing attributes are excluded. See the [attribute-filter examples](/docs/configuration/expected-outputs/deterministic/#trace-span-count) for supported values and presence checks.
 
