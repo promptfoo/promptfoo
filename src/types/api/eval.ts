@@ -291,17 +291,24 @@ export type SubmitRatingResponse = z.infer<typeof SubmitRatingResponseSchema>;
 
 // POST /api/eval (save eval to database)
 
+const SavedRuntimeOptionsSchema = z
+  .object({ unreplayableTestSelection: z.boolean().optional() })
+  .passthrough()
+  .nullish();
+
 export const SaveEvalRequestSchema = z
   .object({
     data: z
       .object({
         results: z.record(z.string(), z.unknown()),
         config: z.record(z.string(), z.unknown()),
+        runtimeOptions: SavedRuntimeOptionsSchema,
       })
       .passthrough()
       .optional(),
     // Alternative v4 format fields
     config: z.record(z.string(), z.unknown()).optional(),
+    runtimeOptions: SavedRuntimeOptionsSchema,
     prompts: z.array(z.record(z.string(), z.unknown())).optional(),
     results: z.array(z.record(z.string(), z.unknown())).optional(),
     author: z.string().nullable().optional(),

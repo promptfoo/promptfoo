@@ -22,6 +22,15 @@ afterEach(() => {
 });
 
 describe('sanitizeConfigForOutput', () => {
+  it('redacts private metadata alternatives without changing the local config', () => {
+    const filterMetadataAny = ['owner=private-selector', 'apiKey=sample'];
+    const config = { commandLineOptions: { filterMetadataAny } };
+    expect(sanitizeConfigForOutput(config).commandLineOptions?.filterMetadataAny).toBe(
+      '[REDACTED]',
+    );
+    expect(config.commandLineOptions.filterMetadataAny).toBe(filterMetadataAny);
+  });
+
   it('redacts inline Java keystores in saved HTTP providers', () => {
     const provider = (jksContent: string) => ({
       providers: [{ id: 'http', config: { tls: { jksContent, keyAlias: 'client' } } }],

@@ -60,6 +60,10 @@ it.each([
     ['--filter-pattern', 'profile|guest|settings', '--filter-first-n', '2'],
     [bob, diana],
   ],
+  [
+    ['--filter-metadata-any', 'category=auth', '--filter-metadata-any', 'priority=high'],
+    [alice, charlie, diana],
+  ],
   [metadata('category=auth'), [alice, diana]],
   [metadata('priority=hig'), [alice, charlie]],
   [metadata('tags=security'), [eve]],
@@ -92,7 +96,7 @@ it.each(['category=,auth', 'category=auth,', 'category=auth,,profile'])(
     );
     expect(exitCode).not.toBe(0);
     expect(stdout + stderr).toContain('--filter-metadata has an empty value');
-    expect(stdout + stderr).toContain(filter);
+    expect(stdout + stderr).not.toContain(filter);
   },
 );
 

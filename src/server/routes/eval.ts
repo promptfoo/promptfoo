@@ -19,6 +19,7 @@ import {
 import invariant from '../../util/invariant';
 import { loadProviderConfigsFromFile, normalizeProviderRef } from '../../util/providerRef';
 import {
+  projectReplayRestriction,
   redactAzureBlobSasTokens,
   restoreAzureBlobSasTokens,
   sanitizeObject,
@@ -821,7 +822,12 @@ evalRouter.post('/', async (req: Request, res: Response): Promise<void> => {
       logger.debug('[POST /api/eval] Saving eval results (v3) to database');
       // Double-cast needed: Zod's .passthrough() adds index signature that doesn't overlap with ResultsFile
       const payload = body.data as unknown as ResultsFile;
-      const id = await writeResultsToDatabase(payload.results as EvaluateSummaryV2, payload.config);
+      const id = await writeResultsToDatabase(
+        payload.results as EvaluateSummaryV2,
+        payload.config,
+        undefined,
+        payload.runtimeOptions,
+      );
       res.json(EvalSchemas.Save.Response.parse({ id }));
     } else {
       // v4 format: { config, prompts, results, ... }
@@ -839,6 +845,7 @@ evalRouter.post('/', async (req: Request, res: Response): Promise<void> => {
         createdAt: incEval.createdAt === undefined ? undefined : new Date(incEval.createdAt),
         results: incEval.results,
         vars: incEval.vars,
+        ...projectReplayRestriction(incEval.runtimeOptions),
       });
       if (incEval.prompts) {
         await eval_.addPrompts(incEval.prompts);

@@ -2230,6 +2230,7 @@
         "operationId": "saveEval",
         "tags": ["Eval"],
         "summary": "Save an evaluation result",
+        "description": "Set runtimeOptions.unreplayableTestSelection to true when the original test selection cannot be safely retried. Place runtimeOptions inside data for v3 or at the top level for v4. Only the retry restriction is stored.",
         "requestBody": {
           "description": "JSON request body",
           "required": true,
@@ -2242,12 +2243,22 @@
                     "type": "object",
                     "properties": {
                       "results": { "type": "object", "additionalProperties": {} },
-                      "config": { "type": "object", "additionalProperties": {} }
+                      "config": { "type": "object", "additionalProperties": {} },
+                      "runtimeOptions": {
+                        "type": ["object", "null"],
+                        "properties": { "unreplayableTestSelection": { "type": "boolean" } },
+                        "additionalProperties": {}
+                      }
                     },
                     "required": ["results", "config"],
                     "additionalProperties": {}
                   },
                   "config": { "type": "object", "additionalProperties": {} },
+                  "runtimeOptions": {
+                    "type": ["object", "null"],
+                    "properties": { "unreplayableTestSelection": { "type": "boolean" } },
+                    "additionalProperties": {}
+                  },
                   "prompts": {
                     "type": "array",
                     "items": { "type": "object", "additionalProperties": {} }

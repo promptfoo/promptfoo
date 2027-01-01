@@ -333,6 +333,13 @@ export function isSecretEnvVarName(name: string): boolean {
   );
 }
 
+/** Preserve the retry guard without trusting other uploaded runtime settings. */
+export function projectReplayRestriction(options?: EvalRuntimeOptions) {
+  return options?.unreplayableTestSelection === true
+    ? { runtimeOptions: { unreplayableTestSelection: true } }
+    : {};
+}
+
 /**
  * Sanitizes runtime options to ensure only JSON-serializable data is persisted or exported.
  * Removes non-serializable fields like AbortSignal, functions, and symbols.
@@ -883,6 +890,9 @@ export function sanitizeConfigForOutput(
     throwOnError: true,
     maxDepth: Number.POSITIVE_INFINITY,
   }) as Partial<UnifiedConfig>;
+  if (sanitized.commandLineOptions?.filterMetadataAny !== undefined) {
+    sanitized.commandLineOptions.filterMetadataAny = REDACTED;
+  }
   if (basePath !== undefined) {
     sanitized.basePath = basePath;
   }

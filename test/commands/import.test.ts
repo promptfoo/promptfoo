@@ -171,6 +171,20 @@ it('falls back to the result timestamp when generating an ID from corrupt metada
   expect(info).toHaveBeenCalledWith(expect.stringContaining(record.id));
 });
 
+it('retains only the replay restriction when reimporting a legacy evaluation', async () => {
+  const legacy = oldStyleEval();
+  expect(await importData(legacy)).toBe(0);
+  const source = (await Eval.findById(legacy.id))!;
+  source.runtimeOptions = { unreplayableTestSelection: true, maxConcurrency: 8 };
+  const exported = await createOutputData(source, null);
+  expect(exported.results.version).toBe(2);
+
+  expect(await importData(exported, '--force')).toBe(0);
+  expect((await Eval.findById(legacy.id))?.runtimeOptions).toEqual({
+    unreplayableTestSelection: true,
+  });
+});
+
 it('reads a legacy table and drops imported trace credentials before saving it', async () => {
   const legacy = oldStyleEval();
   const evalId = legacy.id;

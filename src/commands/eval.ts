@@ -15,6 +15,10 @@ import type { Command } from 'commander';
 import type { CommandLineOptions, UnifiedConfig } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
 
+function collectMetadataFilter(value: string, previous: string[] = []) {
+  return [...previous, value];
+}
+
 export function evalCommand(
   program: Command,
   defaultConfig: Partial<UnifiedConfig>,
@@ -134,9 +138,12 @@ export function evalCommand(
     .option(
       '--filter-metadata <key=value>',
       'Only run tests whose metadata matches key=value. Comma-separated values use OR, and \\, is a literal comma; repeated flags use AND, even for the same key (e.g. --filter-metadata type=unit,integration --filter-metadata env=prod)',
-      (value: string, previous: string[] | undefined) => {
-        return previous ? [...previous, value] : [value];
-      },
+      collectMetadataFilter,
+    )
+    .option(
+      '--filter-metadata-any <key=value>',
+      'Only run tests matching at least one metadata key=value pair. Can be specified multiple times for OR logic',
+      collectMetadataFilter,
     )
 
     // Output configuration

@@ -634,6 +634,8 @@ export function createServerOpenApiRegistry() {
     operationId: 'saveEval',
     tags: ['Eval'],
     summary: 'Save an evaluation result',
+    description:
+      'Set runtimeOptions.unreplayableTestSelection to true when the original test selection cannot be safely retried. Place runtimeOptions inside data for v3 or at the top level for v4. Only the retry restriction is stored.',
     request: {
       body: jsonBody(EvalSchemas.Save.Request),
     },

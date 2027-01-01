@@ -915,6 +915,30 @@ describe('watch mode', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
+  it('recovers from invalid OR metadata filters and scenarios on the next watch edit', async () => {
+    const { change } = observeWatch();
+    const config = file('config.yaml', base);
+    await run({ watch: true, config: [config] });
+    const error = vi.spyOn(logger, 'error');
+    const target = vi.spyOn(EchoProvider.prototype, 'callApi');
+    const tests = [{ metadata: { owner: 'Bob' } }];
+    const commandLineOptions = { filterMetadataAny: 'owner=Bob' };
+    file('config.yaml', {
+      ...base,
+      tests,
+      commandLineOptions: { filterMetadataAny: 'owner=private-selector,' },
+    });
+    await change(config);
+    expect(error).toHaveBeenCalledWith('--filter-metadata-any has an empty value');
+    file('config.yaml', { ...base, commandLineOptions, scenarios: [{ config: [{}], tests }] });
+    await change(config);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('top-level tests only'));
+    expect(target).not.toHaveBeenCalled();
+    file('config.yaml', { ...base, tests, commandLineOptions });
+    await change(config);
+    expect(target).toHaveBeenCalledOnce();
+  });
+
   it('recovers when a scenario rerun report is fixed between watch edits', async () => {
     const { change } = observeWatch();
     const test = { vars: { name: 'case' } };
