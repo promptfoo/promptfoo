@@ -93,6 +93,25 @@ describe('report exports', () => {
     expect(JSON.parse(await readDownload('application/json'))).toEqual(evalData);
   });
 
+  it('preserves JSON values in the downloaded response column', async () => {
+    const results = [false, 0, '', null, undefined, true, { ok: false }].map((output) => ({
+      ...evalData.results.results[0],
+      response: { output },
+    }));
+    const data = { ...evalData, results: { ...evalData.results, results } };
+    renderWithProviders(<ReportDownloadButton evalDescription="HTTP" evalData={data} />);
+    await download('CSV');
+    expect((await readCsv()).map((row) => row.Response)).toEqual([
+      'false',
+      '0',
+      '',
+      '',
+      '',
+      'true',
+      '{"ok":false}',
+    ]);
+  });
+
   it('retries a failed CSV export and downloads the case with its grading details', async () => {
     await retryDownload('CSV');
     expect(files[0]?.name).toBe('report_example-report.csv');

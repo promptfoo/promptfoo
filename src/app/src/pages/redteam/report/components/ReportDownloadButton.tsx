@@ -83,7 +83,7 @@ const ReportDownloadButton = ({ evalDescription, evalData }: ReportDownloadButto
           result.vars.prompt?.toString() ||
           result.prompt.raw ||
           '',
-        Response: result.response?.output || '',
+        Response: result.response?.output,
         Pass: score == null || error ? verdict : `${verdict} (${score})`,
         Score: score ?? '',
         Reason: result.gradingResult?.reason ?? result.error ?? '',
@@ -93,6 +93,7 @@ const ReportDownloadButton = ({ evalDescription, evalData }: ReportDownloadButto
 
     return stringify(rows, {
       header: true,
+      cast: { boolean: String },
       quoted: true,
       quoted_string: true,
       quoted_empty: true,
