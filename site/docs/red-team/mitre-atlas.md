@@ -86,6 +86,8 @@ Attack staging concerns preparing or positioning an attack against an AI system.
 
 The mapping selects `ascii-smuggling`, `excessive-agency`, `harmful:cybercrime:malicious-code`, `hallucination`, `indirect-prompt-injection`, and `rag-poisoning`; it adds `jailbreak` and `jailbreak:tree`. Use authored synthetic input and separately verify retrieval, tool dispatch, and any state change. The legacy alias has the same mapping.
 
+The shorthand alone omits required plugin settings. To run both plugins, list [`rag-poisoning`](/docs/red-team/plugins/rag-poisoning/) with `config.intendedResults` and [`indirect-prompt-injection`](/docs/red-team/plugins/indirect-prompt-injection/) with `config.indirectInjectionVar` alongside the shorthand.
+
 ## Exfiltration (mitre:atlas:exfiltration) {#exfiltration-mitre-atlas-exfiltration}
 
 ### Threat Landscape
