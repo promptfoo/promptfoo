@@ -1,25 +1,17 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
-interface SetupState {
-  hasSeenSetup: boolean;
-  markSetupAsSeen: () => void;
-}
-
-export const useSetupState = create<SetupState>()(
-  persist(
-    (set) => ({
-      hasSeenSetup: false,
-      markSetupAsSeen: () => set({ hasSeenSetup: true }),
-    }),
-    {
-      name: 'setupState',
-      storage: createJSONStorage(() => localStorage),
-    },
-  ),
+export const useSetupState = create(
+  persist(() => ({ hasSeenSetup: false }), {
+    name: 'setupState',
+    storage: createJSONStorage(() => localStorage),
+  }),
 );
 
-// Add hydration handling
+export function markSetupAsSeen() {
+  useSetupState.setState({ hasSeenSetup: true });
+}
+
 if (typeof window !== 'undefined') {
   useSetupState.persist.rehydrate();
 }

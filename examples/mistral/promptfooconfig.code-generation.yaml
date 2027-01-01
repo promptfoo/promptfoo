@@ -1,11 +1,10 @@
 # yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
-description: 'Code generation with Mistral Codestral models'
+description: 'Code generation with Mistral 5 Flash'
 
 providers:
-  - id: mistral:codestral-latest
+  - id: mistral:mistral-5-0-flash
     config:
-      temperature: 0.2
-      max_tokens: 2000
+      max_tokens: 8000
 
 prompts:
   - '{{request}}'
