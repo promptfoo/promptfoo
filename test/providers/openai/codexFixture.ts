@@ -76,7 +76,7 @@ export function createCodexCli() {
       schema: schema && JSON.parse(fs.readFileSync(schema, 'utf8')),
     };
     requests.push(request);
-    const threadId = flags(args, 'resume')[0] ?? 'thread-' + requests.length;
+    const threadId = flags(args, '--')[0] ?? 'thread-' + requests.length;
     const child = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(),
       stdout: new PassThrough(),
