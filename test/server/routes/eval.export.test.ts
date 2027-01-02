@@ -488,6 +488,18 @@ it('keeps scalar provider outputs in downloaded and saved CSV', async () => {
   }
 });
 
+it('keeps structured vars as JSON in streamed and buffered CSV', async () => {
+  const ctx = { a: [1, 'a,b'] };
+  const record = await save(
+    [first],
+    [{ testCase: { vars: { ctx, text: 'plain' } }, response: { output: 'ok' } }],
+    ['ctx', 'text'],
+  );
+  for (const csv of await bothExports(record)) {
+    expect(csv[1].slice(0, 2)).toEqual([JSON.stringify(ctx), 'plain']);
+  }
+});
+
 it('shows the error in place of a missing output in downloaded and saved CSV', async () => {
   const error = 'No output (finish reason: length)';
   const reason = 'Expected output to contain "yes"';
