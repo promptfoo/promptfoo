@@ -29,6 +29,13 @@ describe('calculateFilteredMetrics', () => {
     });
   }
 
+  it('counts a manually passed error once', async () => {
+    await add({ success: true, failureReason: ResultFailureReason.ERROR });
+    expect(await metrics()).toMatchObject([
+      { testPassCount: 1, testFailCount: 0, testErrorCount: 0 },
+    ]);
+  });
+
   it('rejects more than 50,000 matching rows while smaller filtered selections still count', async () => {
     const db = await getDb();
     await db.run(sql`

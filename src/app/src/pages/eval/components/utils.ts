@@ -5,6 +5,10 @@ import type { EvaluateTableOutput, PromptMetrics } from '@promptfoo/types';
 
 const EVAL_OUTPUT_PROMPT_HASH_PATTERN = /^#details-row-(\d+)-prompt-(\d+)$/;
 
+export function isFiniteScore(score: unknown): score is number {
+  return typeof score === 'number' && Number.isFinite(score);
+}
+
 export interface EvalOutputPromptHashTarget {
   rowIndex: number;
   promptIndex: number;

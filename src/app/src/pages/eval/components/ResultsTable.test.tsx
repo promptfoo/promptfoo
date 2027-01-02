@@ -265,6 +265,16 @@ describe('prompt summaries', () => {
     );
   });
 
+  it('includes runtime errors in filtered and total cases', () => {
+    store.setState({
+      filteredMetrics: [{ ...metrics, testPassCount: 0, testFailCount: 0, testErrorCount: 1 }],
+    });
+    renderTable(header({ testPassCount: 1, testFailCount: 0, testErrorCount: 1 }));
+    expect(screen.getByText('0.00% passing').closest('th')).toHaveTextContent(
+      '0/1 filtered, 1/2 total',
+    );
+  });
+
   it('updates pass rates per prompt, including empty and all-failing filtered sets', () => {
     store.setState({
       filteredMetrics: [

@@ -99,6 +99,15 @@ interface TestIndexRow {
   test_idx: number;
 }
 
+const metricComparisons = new Map([
+  ['eq', sql`=`],
+  ['neq', sql`!=`],
+  ['gt', sql`>`],
+  ['gte', sql`>=`],
+  ['lt', sql`<`],
+  ['lte', sql`<=`],
+]);
+
 /** Result from queries selecting distinct metadata or variable keys */
 interface MetadataKeyResult {
   key: string;
@@ -1033,80 +1042,22 @@ export default class Eval {
         let condition: SQL<unknown> | null = null;
 
         if (type === 'metric') {
-          // For backward compatibility: old filters use 'value' for metric name with 'equals' operator
-          // New filters use 'field' for metric name with comparison operators
-          const metricKey = field || value;
-          if (!metricKey) {
-            logger.warn('Invalid metric filter: missing field and value', { filter });
+          // Legacy "equals" filters keep the metric name in value.
+          const key = field || value;
+          if (!key) {
             return;
           }
-
-          // Value must be a number
-          const numericValue = typeof value === 'number' ? value : Number.parseFloat(String(value));
-
           if (operator === 'is_defined' || (operator === 'equals' && !field)) {
-            // 'is_defined': new operator that checks if metric exists
-            // 'equals' without field: old format for backward compatibility
-            condition = sql`EXISTS (
-              SELECT 1
-              FROM json_each(named_scores)
-              WHERE json_each.key = ${metricKey}
-            )`;
-          }
-          // For the numeric operators, validate that the value is a number
-          else if (Number.isFinite(numericValue)) {
-            if (operator === 'eq') {
+            condition = sql`EXISTS (SELECT 1 FROM json_each(named_scores) WHERE key = ${key})`;
+          } else {
+            const comparison = metricComparisons.get(operator);
+            const threshold = Number(value);
+            if (comparison && String(value).trim() && Number.isFinite(threshold)) {
               condition = sql`EXISTS (
-                SELECT 1
-                FROM json_each(named_scores)
-                WHERE json_each.key = ${metricKey}
-                  AND CAST(json_each.value AS REAL) = ${numericValue}
-              )`;
-            } else if (operator === 'neq') {
-              condition = sql`EXISTS (
-                SELECT 1
-                FROM json_each(named_scores)
-                WHERE json_each.key = ${metricKey}
-                  AND CAST(json_each.value AS REAL) != ${numericValue}
-              )`;
-            } else if (operator === 'gt') {
-              condition = sql`EXISTS (
-                SELECT 1
-                FROM json_each(named_scores)
-                WHERE json_each.key = ${metricKey}
-                  AND CAST(json_each.value AS REAL) > ${numericValue}
-              )`;
-            } else if (operator === 'gte') {
-              condition = sql`EXISTS (
-                SELECT 1
-                FROM json_each(named_scores)
-                WHERE json_each.key = ${metricKey}
-                  AND CAST(json_each.value AS REAL) >= ${numericValue}
-              )`;
-            } else if (operator === 'lt') {
-              condition = sql`EXISTS (
-                SELECT 1
-                FROM json_each(named_scores)
-                WHERE json_each.key = ${metricKey}
-                  AND CAST(json_each.value AS REAL) < ${numericValue}
-              )`;
-            } else if (operator === 'lte') {
-              condition = sql`EXISTS (
-                SELECT 1
-                FROM json_each(named_scores)
-                WHERE json_each.key = ${metricKey}
-                  AND CAST(json_each.value AS REAL) <= ${numericValue}
+                SELECT 1 FROM json_each(named_scores)
+                WHERE key = ${key} AND type IN ('real', 'integer') AND value ${comparison} ${threshold}
               )`;
             }
-          } else {
-            // Invalid numeric value (NaN, Infinity, etc.)
-            logger.warn('Invalid numeric value in metric filter', {
-              metricKey,
-              value,
-              numericValue,
-              operator,
-            });
-            return;
           }
         } else if (type === 'metadata' && field) {
           if (operator === 'equals') {
@@ -1334,31 +1285,11 @@ export default class Eval {
       testIndices = opts.testIndices;
       filteredCount = testIndices.length;
     } else {
-      // Use optimized query for simple cases, fall back to original for complex filters
-      const hasComplexFilters = opts.filters && opts.filters.length > 0;
-
-      let queryResult;
-      if (hasComplexFilters) {
-        // Fall back to original query for complex filters
-        logger.debug('Using original query for complex filters');
-        queryResult = await this.queryTestIndices({
-          offset: opts.offset,
-          limit: opts.limit,
-          filterMode: opts.filterMode,
-          searchQuery: opts.searchQuery,
-          filters: opts.filters,
-        });
-      } else {
-        // Use optimized query for better performance
-        logger.debug('Using optimized query for table page');
-        queryResult = await queryTestIndicesOptimized(this.id, {
-          offset: opts.offset,
-          limit: opts.limit,
-          filterMode: opts.filterMode,
-          searchQuery: opts.searchQuery,
-          filters: opts.filters,
-        });
-      }
+      // Searches and filters use the same visible fields as filtered metrics.
+      const queryResult =
+        opts.filters?.length || opts.searchQuery?.trim()
+          ? await this.queryTestIndices(opts)
+          : await queryTestIndicesOptimized(this.id, opts);
 
       testIndices = queryResult.testIndices;
       filteredCount = queryResult.filteredCount;
