@@ -595,6 +595,8 @@ tests:
       data: file://data/config.yaml
 ```
 
+Promptfoo extracts text from PDFs and base64-encodes images, video, and audio by default. Setting `PROMPTFOO_DISABLE_PDF_AS_TEXT=true` for PDFs or `PROMPTFOO_DISABLE_MULTIMEDIA_AS_BASE64=true` for media reads the files as trimmed UTF-8 text, which can corrupt binary data.
+
 ### Path Resolution
 
 `file://` paths resolve from your **config file's directory** by default. Set `basePath` to use another directory; a relative `basePath` resolves from the config file's directory. The web editor does not accept `basePath`; use inline content there or run the config with the CLI. For example:

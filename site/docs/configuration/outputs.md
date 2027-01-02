@@ -127,6 +127,8 @@ Each test case gets one row, with its prompt and provider results in separate co
 
 **Use when:** Analyzing results in Excel, Google Sheets, or data science tools.
 
+To prevent spreadsheet formulas from running, Promptfoo prefixes risky text cells with an apostrophe. It checks for `=`, `+`, `-`, or `@` after leading whitespace and preserves signed numbers such as `-42`. Set `PROMPTFOO_DISABLE_CSV_FORMULA_ESCAPING=true` only if you trust the data or process the CSV outside a spreadsheet.
+
 ### YAML Format
 
 Human-readable structured data:
