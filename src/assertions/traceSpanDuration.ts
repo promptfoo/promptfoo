@@ -36,6 +36,10 @@ export const handleTraceSpanDuration = ({
 
   const { pattern = '*', max, percentile, attributes } = value;
 
+  if (!Number.isFinite(max)) {
+    throw new Error('trace-span-duration assertion max must be a finite number');
+  }
+
   if (
     percentile !== undefined &&
     (!Number.isFinite(percentile) || percentile < 0 || percentile > 100)

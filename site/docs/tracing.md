@@ -273,6 +273,8 @@ Name patterns in these trace assertions and `trajectory:step-count` support `*` 
 
 For HTTP spans, `trace-error-spans` counts status codes of 400 or higher. It checks `http.response.status_code` first and falls back to `http.status_code`.
 
+For `trace-span-duration`, use a finite limit in milliseconds. For example, `max: 500` allows spans lasting up to 500 ms. YAML values such as `.nan` and `.inf` cause an assertion error.
+
 ### Turn marker spans {#per-llm-turn-spans}
 
 Several first-party providers expose turn marker spans to trace assertions. Some markers correspond to internal model generations; Codex SDK and app-server markers correspond to the protocol turn exposed by those APIs. The span name and convention depend on the provider:

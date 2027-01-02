@@ -77,6 +77,15 @@ describe('trace-span-duration', () => {
     await expect(runTraceAssertion({ type, value }, trace)).rejects.toThrow('max property');
   });
 
+  it.each([Number.NaN, Infinity, -Infinity])(
+    'rejects non-finite duration limits: %s',
+    async (max) => {
+      await expect(runTraceAssertion({ type, value: { max } }, trace)).rejects.toThrow(
+        'max must be a finite number',
+      );
+    },
+  );
+
   it.each([-5, 150, Number.NaN, '95'])('rejects invalid percentile %s', async (percentile) => {
     await expect(
       runTraceAssertion({ type, value: { max: 1000, percentile } }, trace),
