@@ -57,6 +57,11 @@ describe('testCaseFromCsvRow', () => {
       }),
     ).toEqual({ vars: { _expected: 'literal var' }, assert: [], options: {} });
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('Did you mean to use "__expected"'));
+    const warningCount = warn.mock.calls.length;
+    expect(testCaseFromCsvRow({ __metadata: 'still no key', city: 'Paris' }).vars).toEqual({
+      city: 'Paris',
+    });
+    expect(warn).toHaveBeenCalledTimes(warningCount);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('__metadata:category'));
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining('Invalid __config column format: "__config:threshold"'),

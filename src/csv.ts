@@ -221,11 +221,13 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
           metadata[metadataKey] = value;
         }
       }
-    } else if (key === '__metadata' && !uniqueErrorMessages.has(key)) {
-      uniqueErrorMessages.add(key);
-      logger.warn(
-        'The "__metadata" column requires a key, e.g. "__metadata:category". This column will be ignored.',
-      );
+    } else if (key === '__metadata') {
+      if (!uniqueErrorMessages.has(key)) {
+        uniqueErrorMessages.add(key);
+        logger.warn(
+          'The "__metadata" column requires a key, e.g. "__metadata:category". This column will be ignored.',
+        );
+      }
     } else if (key.startsWith('__config:')) {
       // Parse __config columns
       // Formats: __config:__expected:threshold or __config:__expected<N>:threshold
