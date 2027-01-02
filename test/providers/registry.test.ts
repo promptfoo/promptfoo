@@ -14,6 +14,7 @@ import { GoogleDecisionsProvider } from '../../src/providers/google/decisions';
 import { GeminiImageProvider } from '../../src/providers/google/gemini-image';
 import { GoogleImageProvider } from '../../src/providers/google/image';
 import { GoogleInteractionsProvider } from '../../src/providers/google/interactions';
+import { GoogleInteractionsAgentProvider } from '../../src/providers/google/interactionsAgent';
 import { GoogleLiveProvider } from '../../src/providers/google/live';
 import { VertexChatProvider, VertexEmbeddingProvider } from '../../src/providers/google/vertex';
 import { VertexLiveProvider } from '../../src/providers/google/vertexLive';
@@ -1344,6 +1345,12 @@ describe('Provider Registry', () => {
         );
       },
     );
+    it('rejects managed agents on Vertex instead of routing them as models', async () => {
+      await expect(loadApiProvider('vertex:interactions:agent:data-analyst')).rejects.toThrow(
+        'Use google:interactions:agent:data-analyst.',
+      );
+    });
+
     it('rejects a Vertex Live route without a model', async () => {
       await expect(loadApiProvider('vertex:live:', { basePath: '/test' })).rejects.toThrow(
         'Missing model name',
@@ -1385,6 +1392,8 @@ describe('Provider Registry', () => {
 
       ['google:gemini-3.5-transcribe', GoogleInteractionsProvider],
       ['palm:gemini-3.5-transcribe', GoogleInteractionsProvider],
+      ['google:interactions:agent:data-analyst', GoogleInteractionsAgentProvider],
+      ['palm:interactions:agent:data-analyst', GoogleInteractionsAgentProvider],
       ['google:interactions:gemini-3.5-transcribe', GoogleInteractionsProvider],
       ['google:interactions:gemini-transcribe-1', GoogleInteractionsProvider],
       ['vertex:gemini-transcribe-1', VertexChatProvider],

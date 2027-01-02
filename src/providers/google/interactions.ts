@@ -1,7 +1,6 @@
 import { fetchWithCache } from '../../cache';
 import logger from '../../logger';
 import { getNunjucksEngine } from '../../util/templates';
-import { sleep } from '../../util/time';
 import { resolveProviderEnv } from '../env';
 import { getRequestTimeoutMs, parseChatPrompt, waitForPromiseWithAbort } from '../shared';
 import { formatVideoOutput, storeGeneratedVideo } from '../video/utils';
@@ -37,7 +36,7 @@ import type {
 } from '../../types/index';
 import type { CompletionOptions, GoogleProviderConfig } from './types';
 
-const revisionHeader = { 'Api-Revision': '2026-05-20' };
+export const revisionHeader = { 'Api-Revision': '2026-05-20' };
 
 type InteractionContent = {
   type?: string;
@@ -55,7 +54,7 @@ type InteractionStep = {
   [key: string]: unknown;
 };
 
-type InteractionResponse = {
+export type InteractionResponse = {
   id?: string;
   status?: string;
   error?: { message?: string };
@@ -111,7 +110,7 @@ function getInteractionText(value: unknown): string[] {
   return getInteractionText(record.content ?? record.parts);
 }
 
-function parseInteractionInput(
+export function parseInteractionInput(
   prompt: string | Record<string, unknown>,
   extractSystemInstructions: boolean,
 ): ParsedInteractionInput {
@@ -260,7 +259,7 @@ function parseInteractionInput(
 
 const INTERACTION_INPUT_METADATA_FIELDS = new Set(['mime_type', 'mimeType', 'role', 'type']);
 
-function hasSemanticInteractionInput(value: unknown): boolean {
+export function hasSemanticInteractionInput(value: unknown): boolean {
   if (typeof value === 'string') {
     return value.trim().length > 0;
   }
@@ -529,7 +528,7 @@ function normalizeInteractionSafetySettings(
   }));
 }
 
-function countModalityTokens(
+export function countModalityTokens(
   details: Array<{ modality?: string; tokens?: number }> | undefined,
   modalities: string[],
 ): number {
@@ -538,7 +537,12 @@ function countModalityTokens(
     .reduce((total, detail) => total + Math.max(detail.tokens ?? 0, 0), 0);
 }
 
-function getModelOutputContent(steps: InteractionStep[]): InteractionContent[] {
+export function latestInteractionSteps(data: InteractionResponse) {
+  const steps = data.steps ?? [];
+  return steps.slice(steps.map((step) => step.type).lastIndexOf('user_input') + 1);
+}
+
+export function getModelOutputContent(steps: InteractionStep[]): InteractionContent[] {
   const latestToolStep = steps
     .map((step) => step.type?.endsWith('_call') || step.type?.endsWith('_result'))
     .lastIndexOf(true);
@@ -593,7 +597,7 @@ function getTrimmedString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function normalizeInteractionCitation(
+export function normalizeInteractionCitation(
   annotation: unknown,
   text: string | undefined,
 ): Array<{ url?: string; source?: string; content: string }> {
@@ -707,7 +711,21 @@ function getVertexInteractionsApiKey(
   return GoogleAuthManager.getApiKey(config, env, true).apiKey;
 }
 
-function mergeGoogleInteractionsRequestConfig(
+/** Prompt overrides win across both config names and their wire-format aliases. */
+export function interactionFields<T extends GoogleProviderConfig>(
+  provider: T,
+  prompt?: Partial<T>,
+) {
+  return (name: keyof T & string, wireName: string = name) =>
+    prompt?.passthrough?.[wireName] ??
+    prompt?.passthrough?.[name] ??
+    prompt?.[name] ??
+    provider.passthrough?.[wireName] ??
+    provider.passthrough?.[name] ??
+    provider[name];
+}
+
+export function mergeGoogleInteractionsRequestConfig(
   providerConfig: GoogleProviderConfig,
   promptConfig?: Partial<GoogleProviderConfig>,
 ): GoogleProviderConfig {
@@ -737,6 +755,14 @@ function mergeGoogleInteractionsRequestConfig(
     vertexai: providerConfig.vertexai,
     strictMutualExclusivity: providerConfig.strictMutualExclusivity,
   };
+}
+
+export function waitForPoll(ms: number, signal?: AbortSignal): Promise<void> {
+  let timer: NodeJS.Timeout;
+  const elapsed = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms);
+  });
+  return waitForPromiseWithAbort(elapsed, signal).finally(() => clearTimeout(timer));
 }
 
 export class GoogleInteractionsProvider implements ApiProvider {
@@ -861,13 +887,8 @@ export class GoogleInteractionsProvider implements ApiProvider {
     if (!hasSemanticInteractionInput(requestInput)) {
       return { error: 'Gemini Interactions prompt must contain at least one input item.' };
     }
-    const previousInteractionId =
-      promptPassthrough.previous_interaction_id ??
-      promptPassthrough.previousInteractionId ??
-      promptConfig?.previousInteractionId ??
-      providerPassthrough.previous_interaction_id ??
-      providerPassthrough.previousInteractionId ??
-      this.config.previousInteractionId;
+    const field = interactionFields(this.config, promptConfig);
+    const previousInteractionId = field('previousInteractionId', 'previous_interaction_id');
     const providerPassthroughResponseFormat =
       providerPassthrough.response_format ?? providerPassthrough.responseFormat;
     const promptPassthroughResponseFormat =
@@ -1191,12 +1212,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
       (promptConfig?.aspectRatio === undefined
         ? (providerPassthroughResponseFormat ?? generatedVideoResponseFormat)
         : generatedVideoResponseFormat);
-    const store =
-      promptPassthrough.store ??
-      promptConfig?.store ??
-      providerPassthrough.store ??
-      this.config.store ??
-      (isOmni12 ? false : undefined);
+    const store = field('store') ?? (isOmni12 ? false : undefined);
     const providerSafetySettings =
       providerPassthrough.safety_settings ??
       (this.config.safetySettings
@@ -1304,7 +1320,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
         };
       }
       if (pollCount > 0) {
-        await waitForPromiseWithAbort(sleep(Math.min(1_000, pollTimeoutMs - elapsed)), signal);
+        await waitForPoll(Math.min(1_000, pollTimeoutMs - elapsed), signal);
       }
       signal?.throwIfAborted();
       try {
@@ -1425,8 +1441,7 @@ export class GoogleInteractionsProvider implements ApiProvider {
       return { error: `Gemini interaction did not complete (status: ${data.status})`, raw: data };
     }
 
-    const steps = data.steps ?? [];
-    const latestSteps = steps.slice(steps.map((step) => step.type).lastIndexOf('user_input') + 1);
+    const latestSteps = latestInteractionSteps(data);
     const latestOutputError = latestSteps.find(
       (step) => step.type === 'model_output' && step.error?.message,
     )?.error?.message;
