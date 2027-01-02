@@ -368,7 +368,11 @@ At the assertion-string level, escape a literal double quote inside a quoted val
 | `__metric`                                                  | Display name in reports (does not change assertion type) | `accuracy`                                                        |
 | `__threshold`                                               | Pass threshold (applies to all asserts)                  | `0.8`                                                             |
 | `__metadata:*`                                              | Filterable metadata                                      | See below                                                         |
-| `__config:__expected:<key>` or `__config:__expectedN:<key>` | Set configuration for all or specific assertions         | `__config:__expected:threshold`, `__config:__expected2:threshold` |
+| `__config:__expected:<key>` or `__config:__expectedN:<key>` | Set the threshold for the first or a numbered assertion  | `__config:__expected:threshold`, `__config:__expected2:threshold` |
+
+`__config:__expected2:threshold` follows `__expected2` even if earlier cells are blank or the columns change order. A blank cell keeps its number. The unnumbered form, `__config:__expected:threshold`, applies to the first populated assertion unless a numbered override applies.
+
+Leading zeros are optional when a number identifies one column. If both `__expected2` and `__expected02` exist, match each spelling exactly. For compatibility, an unmatched spelling such as `__expected002` can still set the second populated assertion's threshold if it has number 2 and no exact override.
 
 Using `__metadata` without a key is not supported. Specify the metadata field like `__metadata:category`.
 If a CSV file includes a `__metadata` column without a key, Promptfoo logs a warning and ignores the column.

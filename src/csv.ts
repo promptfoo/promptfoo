@@ -40,6 +40,30 @@ function parseFiniteNumber(value: string | undefined): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
+// Keep column numbers as strings so even adjacent large numbers stay distinct.
+function assertionNumber(key: string) {
+  return key.match(/^__expected0*([1-9]\d*)$/)?.[1];
+}
+
+function thresholdTarget(name: string, columns: Map<string, Set<string>>) {
+  if (name === '__expected') {
+    return 'first';
+  }
+  const number = assertionNumber(name);
+  if (!number) {
+    return undefined;
+  }
+
+  // Padded spellings are aliases only when one column owns the number.
+  // Otherwise keep exact names separate from positional fallbacks.
+  const names = columns.get(number);
+  if (names?.size === 1) {
+    const [onlyName] = names;
+    return onlyName;
+  }
+  return names?.has(name) ? name : number;
+}
+
 export function assertionFromString(expected: string): Assertion {
   // Legacy options
   if (
@@ -149,11 +173,11 @@ const uniqueErrorMessages = new Set<string>();
 
 export function testCaseFromCsvRow(row: CsvRow): TestCase {
   const vars: Record<string, string> = {};
-  const asserts: Assertion[] = [];
+  const assertions: { name: string; assertion: Assertion }[] = [];
   const options: TestCase['options'] = {};
   const metadata: Record<string, unknown> = {};
-  // Map from assertion index (or '*' for all) to config properties
-  const assertionConfigs: Record<string | number, Record<string, unknown>> = {};
+  const columns = new Map<string, Set<string>>();
+  const thresholds = new Map<string, number>();
   let providerOutput: string | Record<string, unknown> | undefined;
   let description: string | undefined;
   let metric: string | undefined;
@@ -173,7 +197,17 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
 
   // Remove leading and trailing whitespace from keys, as leading/trailing whitespace interferes with
   // meta key parsing.
-  const sanitizedRows = Object.entries(row).map(([key, value]) => [key.trim(), value]);
+  // Index all numbered columns, including blank cells and columns to the right of a config.
+  const sanitizedRows = Object.entries(row).map(([header, value]) => {
+    const key = header.trim();
+    const number = assertionNumber(key);
+    if (number) {
+      const names = columns.get(number) ?? new Set<string>();
+      names.add(key);
+      columns.set(number, names);
+    }
+    return [key, value];
+  });
 
   for (const [key, value] of sanitizedRows) {
     // Check for single underscore usage with reserved keys
@@ -188,7 +222,7 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
     }
     if (key.startsWith('__expected')) {
       if (value.trim() !== '') {
-        asserts.push(assertionFromString(value.trim()));
+        assertions.push({ name: key, assertion: assertionFromString(value.trim()) });
       }
     } else if (key === '__prefix') {
       options.prefix = value;
@@ -233,26 +267,8 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
       if (configParts.length === 2) {
         const [expectedKey, configKey] = configParts;
 
-        // Parse the expected key to determine which assertion(s) to target
-        let targetIndex: number | undefined;
-        if (expectedKey === '__expected') {
-          // There is only one expected assertion, so we target it directly.
-          targetIndex = 0;
-        } else if (expectedKey.startsWith('__expected')) {
-          // Extract the numeric index (e.g., __expected1 -> 0, __expected2 -> 1)
-          const indexMatch = expectedKey.match(/^__expected(\d+)$/);
-          if (indexMatch) {
-            const oneBasedIndex = Number.parseInt(indexMatch[1], 10);
-            // Indices are 1-based (__expected1 -> 0). Reject 0 so it falls
-            // through to the "positive integer" error below instead of
-            // silently writing the config to assertionConfigs[-1].
-            if (oneBasedIndex >= 1) {
-              targetIndex = oneBasedIndex - 1;
-            }
-          }
-        }
-
-        if (targetIndex === undefined) {
+        const target = thresholdTarget(expectedKey, columns);
+        if (target === undefined) {
           logger.error(
             `Invalid expected key "${expectedKey}" in __config column "${key}". ` +
               `Must be __expected or __expected<N> where N is a positive integer.`,
@@ -261,17 +277,12 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
         }
 
         // Validate the config key; currently only threshold is supported
-        if (!['threshold'].includes(configKey)) {
+        if (configKey !== 'threshold') {
           logger.error(
             `Invalid config key "${configKey}" in __config column "${key}". ` +
               `Valid config keys include: threshold`,
           );
           throw new Error(`Invalid config key "${configKey}" in __config column`);
-        }
-
-        // Initialize config object for this index if it doesn't exist
-        if (!assertionConfigs[targetIndex]) {
-          assertionConfigs[targetIndex] = {};
         }
 
         const parsedValue = parseFiniteNumber(value);
@@ -282,7 +293,7 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
           throw new Error(`Invalid numeric value for ${configKey}`);
         }
 
-        assertionConfigs[targetIndex][configKey] = parsedValue;
+        thresholds.set(target, parsedValue);
       } else {
         logger.warn(
           `Invalid __config column format: "${key}". Expected format: __config:__expected:threshold or __config:__expected<N>:threshold`,
@@ -298,21 +309,22 @@ export function testCaseFromCsvRow(row: CsvRow): TestCase {
     }
   }
 
-  // Apply assertion configurations and metric to assertions
-  for (let i = 0; i < asserts.length; i++) {
-    const assert = asserts[i];
-    assert.metric = metric;
-
-    // Apply index-specific configuration (if exists) - overrides global
-    const indexConfig = assertionConfigs[i];
-    if (indexConfig) {
-      for (const [configKey, configValue] of Object.entries(indexConfig)) {
-        (assert as Record<string, unknown>)[configKey] = configValue;
-        // Include each key/value on the metadata object
-        metadata[configKey] = configValue;
-      }
+  const asserts = assertions.map(({ name, assertion }, i) => {
+    assertion.metric = metric;
+    const number = assertionNumber(name);
+    const position = String(i + 1);
+    // Never redirect a positional fallback to a different numbered column.
+    const positional = number ? number === position : !columns.has(position);
+    const override =
+      thresholds.get(name) ??
+      (positional ? thresholds.get(position) : undefined) ??
+      (i === 0 ? thresholds.get('first') : undefined);
+    if (override !== undefined) {
+      assertion.threshold = override;
+      metadata.threshold = override;
     }
-  }
+    return assertion;
+  });
 
   return {
     vars,

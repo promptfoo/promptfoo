@@ -46,6 +46,114 @@ describe.each([
 });
 
 describe('testCaseFromCsvRow', () => {
+  it('keeps numbered thresholds and metrics in assertion order across blank cells', () => {
+    const result = testCaseFromCsvRow({
+      '__config:__expected1:threshold': '99',
+      '__config:__expected2:threshold': '0',
+      '__config:__expected4:threshold': '2',
+      ' __expected1 ': ' ',
+      __expected4: 'levenshtein(0):cat',
+      __expected2: 'levenshtein(5):cats',
+      __metric: 'distance',
+      __threshold: '0.5',
+    });
+    expect(result.assert).toEqual([
+      { type: 'levenshtein', value: 'cat', threshold: 2, metric: 'distance' },
+      { type: 'levenshtein', value: 'cats', threshold: 0, metric: 'distance' },
+    ]);
+    expect(result.metadata).toEqual({ threshold: 0 });
+    expect(result.threshold).toBe(0.5);
+  });
+
+  it.each<CsvRow>([
+    { __expected1: '', __expected: 'levenshtein(0):cats' },
+    { __expected1: '', __expected2: 'levenshtein(0):cats' },
+    { __expected2: 'levenshtein(0):cats' },
+  ])('ignores the override for a blank or missing column in %j', (columns) => {
+    const result = testCaseFromCsvRow({
+      ...columns,
+      '__config:__expected1:threshold': '99',
+    });
+    expect(result.assert).toEqual([{ type: 'levenshtein', value: 'cats', threshold: 0 }]);
+    expect(result.metadata).toBeUndefined();
+  });
+
+  it('uses the unnumbered override only on the first populated assertion', () => {
+    const result = testCaseFromCsvRow({
+      __expected1: '',
+      __expected3: 'levenshtein(3):cat',
+      __expected: 'levenshtein(4):cats',
+      '__config:__expected:threshold': '2',
+    });
+    expect(result.assert?.map(({ threshold }) => threshold)).toEqual([2, 4]);
+  });
+
+  it.each([
+    ['__expected1', [3, 0]],
+    ['__expected2', [0, 3]],
+  ] as const)(
+    'keeps the positional alias for __expected only when available beside %s',
+    (key, expected) => {
+      const result = testCaseFromCsvRow({
+        __expected: 'levenshtein(3):cat',
+        [key]: 'levenshtein(3):cats',
+        '__config:__expected1:threshold': '0',
+      });
+      expect(result.assert?.map(({ threshold }) => threshold)).toEqual(expected);
+    },
+  );
+
+  it.each(['__expected2', '__expected002'])(
+    'resolves padded aliases for %s before the unnumbered override',
+    (name) => {
+      const result = testCaseFromCsvRow({
+        '__config:__expected2:threshold': '1',
+        '__config:__expected02:threshold': '0',
+        [name]: 'levenshtein:cats',
+        '__config:__expected:threshold': '99',
+      });
+      expect(result.assert).toMatchObject([{ threshold: 0 }]);
+    },
+  );
+
+  it.each([
+    ['one', '', [0]],
+    ['', 'two', [1]],
+    ['one', 'two', [0, 1]],
+  ] as const)(
+    'distinguishes exact names even with empty cells (%j, %j)',
+    (first, second, expected) => {
+      const result = testCaseFromCsvRow({
+        '__config:__expected02:threshold': '1',
+        __expected2: first,
+        __expected02: second,
+        '__config:__expected2:threshold': '0',
+      });
+      expect(result.assert?.map(({ threshold }) => threshold)).toEqual(expected);
+    },
+  );
+
+  it('applies an ambiguous alias only at its position and preserves exact matches', () => {
+    const result = testCaseFromCsvRow({
+      __expected1: 'one',
+      __expected01: 'two',
+      __expected0001: 'three',
+      '__config:__expected01:threshold': '1',
+      '__config:__expected001:threshold': '0',
+    });
+    expect(result.assert?.map(({ threshold }) => threshold)).toEqual([0, 1, undefined]);
+  });
+
+  it('keeps adjacent numbers above the safe integer range distinct', () => {
+    const result = testCaseFromCsvRow({
+      __expected9007199254740992: 'one',
+      __expected9007199254740993: 'two',
+      '__config:__expected9007199254740992:threshold': '1',
+      '__config:__expected9007199254740993:threshold': '2',
+    });
+    expect(result.assert?.map(({ threshold }) => threshold)).toEqual([1, 2]);
+  });
+
   it('reports misspelled or incomplete reserved headers', () => {
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
     onTestFinished(() => warn.mockRestore());
