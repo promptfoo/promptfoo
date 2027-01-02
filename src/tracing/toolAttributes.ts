@@ -101,8 +101,67 @@ export function getFirstStringAttribute(
   return undefined;
 }
 
+export function isLangfuseTool(attributes: Record<string, unknown> | undefined): boolean {
+  const type = attributes?.['langfuse.observation.type'];
+  return typeof type === 'string' && type.toLowerCase() === 'tool';
+}
+
 export function getToolNameFromAttributes(
   attributes: Record<string, unknown> | undefined,
+  spanName?: string,
 ): string | undefined {
-  return getFirstStringAttribute(attributes, TOOL_NAME_ATTRIBUTE_KEYS);
+  const direct = getFirstStringAttribute(attributes, TOOL_NAME_ATTRIBUTE_KEYS);
+  if (direct || !attributes || spanName === undefined || !isLangfuseTool(attributes)) {
+    return direct;
+  }
+  return getFallbackToolName(attributes, spanName) ?? (spanName.trim() || undefined);
+}
+
+// Flattened tool choices and advertised definitions can end in a valid call field.
+export const TOOL_METADATA_PATH =
+  /(^|[._-])(tool[._-]?choice|request[._-]function[._-]?call|definitions?|(?:request|available)[._-](?:tools|functions)|(?:tools|functions)(?:[._-]\d+|\[\d+\]))([._-]|\[|$)/i;
+
+export function getFallbackToolName(
+  attributes: Record<string, unknown>,
+  spanName: string,
+): string | undefined {
+  const observation = isLangfuseTool(attributes);
+  for (const [key, value] of Object.entries(attributes)) {
+    const isNameKey = observation
+      ? key !== 'code.function.name' &&
+        !/result|output|definition/i.test(key) &&
+        (/(^|[._-])(tool|(?:tool|function)(?:[._-]?call)?[._-]?name)$/i.test(key) ||
+          /(?:Tool|Function)Name$/.test(key))
+      : /tool.?name|function.?name/i.test(key) ||
+        (/(^|[._])tool($|[._])/i.test(key) && !/result|output|definition/i.test(key));
+    if (!isNameKey || typeof value !== 'string' || TOOL_METADATA_PATH.test(key)) {
+      continue;
+    }
+    const trimmed = value.trim();
+    if (!trimmed) {
+      continue;
+    }
+
+    // A trace may advertise available tools as a JSON array or object (#9523).
+    // Only scalar identifiers describe a tool invocation.
+    if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+      try {
+        JSON.parse(trimmed);
+        continue;
+      } catch {
+        // Not JSON — fall through and treat it as an ordinary string tool name.
+      }
+    }
+
+    return trimmed;
+  }
+
+  if (spanName.startsWith('mcp ')) {
+    const slashIndex = spanName.lastIndexOf('/');
+    if (slashIndex !== -1 && slashIndex < spanName.length - 1) {
+      return spanName.slice(slashIndex + 1).trim();
+    }
+  }
+
+  return undefined;
 }

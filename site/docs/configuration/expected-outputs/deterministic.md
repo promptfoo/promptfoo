@@ -803,7 +803,7 @@ tests:
 
 ### trajectory:tool-args-match {#trajectorytool-args-match}
 
-Use `trajectory:tool-args-match` to compare recorded tool arguments with an expected payload. The arguments can contain private data and may appear in grading reasons or exports.
+Use `trajectory:tool-args-match` to compare recorded tool arguments with an expected payload. The arguments can contain private data and may appear in grading reasons or exports. This includes JSON input on [Langfuse tool observations sent over OTLP](/docs/tracing/).
 
 Example:
 

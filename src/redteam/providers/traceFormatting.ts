@@ -28,7 +28,7 @@ function formatSpan(span: TraceSpan): string {
     `[${duration}] ${span.name}${span.kind && span.kind !== 'unspecified' ? ` (${span.kind})` : ''}`,
   );
 
-  const tool = getToolNameFromAttributes(span.attributes);
+  const tool = getToolNameFromAttributes(span.attributes, span.name);
   if (tool) {
     parts.push(`tool=${tool}`);
   }

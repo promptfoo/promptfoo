@@ -7,6 +7,7 @@ import {
 } from './toolAttributes';
 
 interface SpanRelevanceInput {
+  name?: string;
   attributes?: Record<string, unknown>;
   statusCode?: number;
 }
@@ -19,7 +20,7 @@ export function isRelevantSpan(span: SpanRelevanceInput): boolean {
 
   if (
     span.statusCode === 2 ||
-    getToolNameFromAttributes(span.attributes) ||
+    getToolNameFromAttributes(span.attributes, span.name) ||
     getFirstStringAttribute(span.attributes, COMMAND_ATTRIBUTE_KEYS) ||
     getFirstStringAttribute(span.attributes, SEARCH_ATTRIBUTE_KEYS)
   ) {

@@ -1,9 +1,12 @@
 import {
   COMMAND_ATTRIBUTE_KEYS,
+  getFallbackToolName,
   getFirstStringAttribute,
   getToolNameFromAttributes,
+  isLangfuseTool,
   SEARCH_ATTRIBUTE_KEYS,
   TOOL_ARGUMENT_ATTRIBUTE_KEYS,
+  TOOL_METADATA_PATH,
 } from '../tracing/toolAttributes';
 import { matchesPattern } from './traceUtils';
 
@@ -20,6 +23,7 @@ export interface TrajectoryStepMatcher {
 export interface TrajectoryStep {
   aliases: string[];
   args?: unknown;
+  hideInput?: boolean;
   name: string;
   spanName: string;
   statusCode?: number;
@@ -137,45 +141,9 @@ function getCommandExecutable(command: string): string | undefined {
 function extractToolName(span: TraceSpan): string | undefined {
   const attributes = span.attributes || {};
 
-  const directMatch = getToolNameFromAttributes(attributes);
-  if (directMatch) {
-    return directMatch;
-  }
-
-  for (const [key, value] of Object.entries(attributes)) {
-    const isNameKey =
-      /tool.?name|function.?name/i.test(key) ||
-      (/(^|[._])tool($|[._])/i.test(key) && !/result|output|definition/i.test(key));
-    if (!isNameKey || typeof value !== 'string') {
-      continue;
-    }
-    const trimmed = value.trim();
-    if (!trimmed) {
-      continue;
-    }
-
-    // A trace may advertise available tools as a JSON array or object (#9523).
-    // Only scalar identifiers describe a tool invocation.
-    if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
-      try {
-        JSON.parse(trimmed);
-        continue;
-      } catch {
-        // Not JSON — fall through and treat it as an ordinary string tool name.
-      }
-    }
-
-    return trimmed;
-  }
-
-  if (span.name.startsWith('mcp ')) {
-    const slashIndex = span.name.lastIndexOf('/');
-    if (slashIndex !== -1 && slashIndex < span.name.length - 1) {
-      return span.name.slice(slashIndex + 1).trim();
-    }
-  }
-
-  return undefined;
+  return (
+    getToolNameFromAttributes(attributes, span.name) ?? getFallbackToolName(attributes, span.name)
+  );
 }
 
 function extractToolArgs(span: TraceSpan): unknown {
@@ -188,12 +156,29 @@ function extractToolArgs(span: TraceSpan): unknown {
     }
   }
 
+  const observation = isLangfuseTool(attributes);
+  const observationInput = observation
+    ? normalizeStructuredAttribute(attributes['langfuse.observation.input'])
+    : undefined;
+
   for (const [key, rawValue] of Object.entries(attributes)) {
-    if (PROCESS_COMMAND_ATTRIBUTES.has(key) || /result|output|error|status/i.test(key)) {
+    if (
+      PROCESS_COMMAND_ATTRIBUTES.has(key) ||
+      TOOL_METADATA_PATH.test(key) ||
+      /result|output|error|status/i.test(key)
+    ) {
       continue;
     }
 
-    if (!/(^|[._])(arguments|args|input)($|[._])/i.test(key)) {
+    // Prefer explicit framework arguments over observation input, and input over metadata.
+    const isPayload =
+      observationInput === undefined
+        ? /(^|[._])(arguments|args|input)($|[._])/i.test(key)
+        : /(^|[._])(arguments|args)$/i.test(key);
+    if (
+      !isPayload ||
+      (observation && /(^|[._])(usage|metadata|tokens?|schema)($|[._])/i.test(key))
+    ) {
       continue;
     }
 
@@ -203,7 +188,7 @@ function extractToolArgs(span: TraceSpan): unknown {
     }
   }
 
-  return undefined;
+  return observationInput;
 }
 
 function extractCommand(span: TraceSpan, toolArgs: unknown): string | undefined {
@@ -219,7 +204,7 @@ function extractCommand(span: TraceSpan, toolArgs: unknown): string | undefined 
       continue;
     }
 
-    if (PROCESS_COMMAND_ATTRIBUTES.has(key)) {
+    if (PROCESS_COMMAND_ATTRIBUTES.has(key) || TOOL_METADATA_PATH.test(key)) {
       continue;
     }
 
@@ -325,6 +310,7 @@ export function extractTrajectorySteps(trace: TraceData): TrajectoryStep[] {
           ? extractCommand(span, args)
           : undefined;
       const searchQuery = extractSearchQuery(span);
+      const hideInput = isLangfuseTool(span.attributes);
 
       let type: TrajectoryStepType = 'span';
       let name = span.name;
@@ -332,7 +318,8 @@ export function extractTrajectorySteps(trace: TraceData): TrajectoryStep[] {
 
       if (command) {
         type = 'command';
-        name = command;
+        // Keep command text available for matching without copying observation input into labels.
+        name = toolName && hideInput ? toolName : command;
         aliases.add(command);
         if (toolName) {
           aliases.add(toolName);
@@ -362,6 +349,7 @@ export function extractTrajectorySteps(trace: TraceData): TrajectoryStep[] {
       return {
         aliases: [...aliases],
         ...(args === undefined ? {} : { args }),
+        ...(hideInput && { hideInput }),
         attributes: span.attributes || {},
         endTime: span.endTime,
         name,
@@ -486,8 +474,9 @@ export function buildJudgeTrajectorySummary(
     const isAction = step.type === 'command' || step.type === 'tool';
     if (
       isAction &&
-      !includeSpanText &&
-      (!includeActionText || step.type === 'tool' || step.name.length > MAX_ACTION_CHARS)
+      (step.hideInput ||
+        (!includeSpanText &&
+          (!includeActionText || step.type === 'tool' || step.name.length > MAX_ACTION_CHARS)))
     ) {
       omittedActionText = true;
     }

@@ -512,7 +512,11 @@ export class TraceStore {
         if (
           !includeInternalSpans &&
           !hasExplicitFilter &&
-          !isRelevantSpan({ attributes: rawAttributes, statusCode: spanData.statusCode })
+          !isRelevantSpan({
+            name: spanData.name,
+            attributes: rawAttributes,
+            statusCode: spanData.statusCode,
+          })
         ) {
           continue;
         }
