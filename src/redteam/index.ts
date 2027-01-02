@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import * as fs from 'fs';
 
 import async from 'async';
@@ -50,9 +51,11 @@ import { isValidPolicyObject, makeInlinePolicyIdSync } from './plugins/policy/ut
 import { redteamProviderManager } from './providers/shared';
 import { getRemoteHealthUrl, shouldGenerateRemote } from './remoteGeneration';
 import {
+  isRecord,
   remoteGenerationContextPayload,
   resolveRedteamGenerationContext,
 } from './remoteGenerationContext';
+import { parseMultiInputPrompt } from './shared/multiInput';
 import {
   getGeneratedPromptOverLimit,
   getMaxCharsPerMessageModifierValue,
@@ -61,13 +64,14 @@ import {
 import { validateSharpDependency } from './sharpAvailability';
 import { loadStrategy, Strategies, validateStrategies } from './strategies/index';
 import { pluginMatchesStrategyTargets } from './strategies/util';
+import { getInputType } from './types';
 import {
   extractGoalFromPrompt,
   extractMaterializedVariablesFromJsonWithMetadata,
   getShortPluginId,
 } from './util';
 
-import type { ApiProvider, Inputs, TestCase, TestCaseWithPlugin, TokenUsage } from '../types/index';
+import type { ApiProvider, TestCase, TestCaseWithPlugin, TokenUsage } from '../types/index';
 import type { RedteamProviderSelection } from './providers/shared';
 import type {
   FailedPluginInfo,
@@ -127,10 +131,9 @@ async function rematerializeStrategyInputVars(
   inputMaterialization: Record<string, unknown> | undefined;
   vars: TestCase['vars'];
 }> {
-  const inputs = testCase.metadata?.pluginConfig?.inputs as Inputs | undefined;
-  const inputMaterialization = testCase.metadata?.inputMaterialization as
-    | Record<string, unknown>
-    | undefined;
+  const inputs = testCase.metadata?.pluginConfig?.inputs;
+  const saved: unknown = testCase.metadata?.inputMaterialization;
+  const inputMaterialization = isRecord(saved) ? saved : undefined;
   const materializedPromptSnapshot = getMaterializedMultiInputPromptSnapshot(testCase.metadata);
   const currentInjectVar = testCase.vars?.[injectVar];
 
@@ -158,10 +161,29 @@ async function rematerializeStrategyInputVars(
   }
 
   try {
-    const parsed = JSON.parse(String(currentInjectVar));
+    const parsed = parseMultiInputPrompt(String(currentInjectVar));
+    if (!parsed) {
+      return { inputMaterialization, vars: testCase.vars };
+    }
+    // Older encoders saved the entire prompt as an opaque string. An unreadable
+    // snapshot must not prevent a valid replacement from refreshing every input.
+    const previous = promptChangedSinceMaterialization
+      ? parseMultiInputPrompt(materializedPromptSnapshot)
+      : undefined;
+    const entries = Object.entries(inputs);
+    const changed = entries.filter(
+      ([key]) =>
+        !previous ||
+        !Object.prototype.hasOwnProperty.call(testCase.vars ?? {}, key) ||
+        !isDeepStrictEqual(parsed[key], previous[key]),
+    );
+    // File placements are positional. Keep every input if any file changed.
+    const inputsToMaterialize = changed.some(([, input]) => getInputType(input) !== 'text')
+      ? inputs
+      : Object.fromEntries(changed);
     const materializedVars = await extractMaterializedVariablesFromJsonWithMetadata(
       parsed,
-      inputs,
+      inputsToMaterialize,
       {
         materializationIndex,
         pluginId: String(testCase.metadata?.pluginId || 'unknown-plugin'),
