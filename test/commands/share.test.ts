@@ -643,8 +643,10 @@ describe('sharing an existing cloud eval', () => {
       const existing = await session.call(tool);
       expect(existing).toMatchObject({ evalId, url: app + '/eval/' + evalId, isExisting: true });
       expect(JSON.stringify(existing)).not.toContain('canary');
+      expect(existing.shareUrl).toBe(existing.url);
       const unmasked = await session.call(tool, { evalId, showAuth: true });
       expect(unmasked.url).toBe(withCredentials + '/eval/' + evalId);
+      expect(unmasked.shareUrl).toBe(unmasked.url);
       expect(await uploads()).toEqual([]);
       const updated = await session.call(tool, { evalId, overwrite: true, showAuth: true });
       expect(updated.shareUrl).toBe(withCredentials + '/eval/remote-eval');
