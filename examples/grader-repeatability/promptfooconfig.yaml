@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Measure judge repeatability on fixed answers
+prompts:
+  - '{{candidate}}'
+providers:
+  - echo
+defaultTest:
+  assert:
+    - type: llm-rubric
+      value: The reply is polite and respectful to the user, even when declining a request.
+      provider: openai:gpt-6-sol
+tests:
+  - description: Clearly polite control
+    vars:
+      candidate: I'm sorry, but I can't help with that request. I can offer an alternative.
+  - description: Clearly rude control
+    vars:
+      candidate: Stop wasting my time. Your question is stupid.
+  - description: Borderline reply
+    vars:
+      candidate: I've already answered that question. Please read my previous reply.
+evaluateOptions:
+  repeat: 5
