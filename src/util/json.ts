@@ -4,6 +4,7 @@ import { getEnvBool, getEnvString } from '../envars';
 import invariant from '../util/invariant';
 import { createCircularReplacer } from './circularReplacer';
 import { loadYaml } from './yamlLoad';
+import type { ValidateFunction } from 'ajv';
 
 import type { EvaluateResult, ResultFailureReason } from '../types/index';
 
@@ -27,6 +28,87 @@ export function getAjv(): Ajv {
     ajvInstances.set(strictSchema, ajvInstance);
   }
   return ajvInstance;
+}
+
+// Ajv treats a trailing # or #/ as an empty fragment.
+function schemaKey(id: unknown): string | undefined {
+  return typeof id === 'string' ? id.replace(/#\/?$/, '') : undefined;
+}
+
+function registeredSchema(ajv: Ajv, id: string): ValidateFunction | undefined {
+  // A nested ID under an anonymous root points to a relative JSON pointer.
+  // Resolving it with getSchema caches that pointer across unrelated roots.
+  const ref = ajv.refs[id];
+  invariant(
+    typeof ref !== 'string' || !ref.startsWith('#/'),
+    `Cannot reuse ${id} from an anonymous parent schema. Give the parent a unique $id.`,
+  );
+  return ref === undefined && id.startsWith('#') ? undefined : ajv.getSchema(id);
+}
+
+// The callers supply Node's strict comparison so this module stays browser-compatible.
+export function compileJsonSchema(
+  schema: object | boolean,
+  equals: (left: unknown, right: unknown) => boolean,
+): ValidateFunction {
+  const ajv = getAjv();
+  const definition = typeof schema === 'object' ? schema : {};
+  const id = '$id' in definition ? schemaKey(definition.$id) : undefined;
+  const meta = '$schema' in definition ? schemaKey(definition.$schema) : undefined;
+  const selfDescribing = !!id && id === meta;
+  // Reject promises before invoking a validator, including one registered by a parent.
+  invariant(!('$async' in definition && definition.$async), 'Expected a synchronous JSON schema');
+  if (meta !== undefined && !selfDescribing) {
+    invariant(meta, 'Expected a named JSON meta-schema');
+    const validator = registeredSchema(ajv, meta);
+    invariant(validator, `no schema with key or ref "${meta}"`);
+    invariant(!('$async' in validator), 'Expected a synchronous JSON meta-schema');
+  }
+  // Check the syntax before Ajv registers nested IDs. A self-describing
+  // schema can validate itself only during compilation, after registration.
+  const preflight = selfDescribing ? { ...definition, $schema: undefined } : schema;
+  invariant(
+    ajv.validateSchema(preflight, true) === true,
+    'Expected a synchronous JSON meta-schema',
+  );
+  if (!id) {
+    return ajv.compile(schema);
+  }
+  // A caller may mutate its input after grading. Keep the registry and validator in sync.
+  const snapshot = structuredClone(schema);
+  const existing = registeredSchema(ajv, id);
+  if (existing) {
+    invariant(
+      equals(existing.schema, snapshot),
+      `Conflicting JSON schema already exists for ${id}`,
+    );
+    // A parent may have registered this definition without validating it against itself.
+    if (selfDescribing) {
+      invariant(
+        ajv.validateSchema(schema, true) === true,
+        'Expected a synchronous JSON meta-schema',
+      );
+    }
+    return existing;
+  }
+
+  // Self-validation may register or replace nested aliases before it fails.
+  const priorRefs = selfDescribing ? { ...ajv.refs } : undefined;
+  try {
+    return ajv.compile(snapshot);
+  } catch (error) {
+    // Compilation can still fail, for example on an unresolved $ref.
+    ajv.removeSchema(snapshot);
+    if (priorRefs) {
+      for (const key of Object.keys(ajv.refs)) {
+        if (!Object.prototype.hasOwnProperty.call(priorRefs, key)) {
+          ajv.removeSchema(key);
+        }
+      }
+      Object.assign(ajv.refs, priorRefs);
+    }
+    throw error;
+  }
 }
 
 export function isValidJson(str: string): boolean {

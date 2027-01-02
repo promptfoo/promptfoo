@@ -147,6 +147,75 @@ describe('OpenAI tools calls', () => {
     expect(await grade(tools, [invalidToolCall], provider)).toMatchObject(schemaMismatch);
   });
 
+  it.each(['#', '#/'])('treats $id "%s" as anonymous after a parameterless tool', async ($id) => {
+    const ping = { type: 'function', function: { name: 'ping' } };
+    const pingCall = { type: 'function', function: { name: 'ping', arguments: '{}' } };
+    const parameters = { ...lookup.parameters, $id };
+    const provider = openai({
+      tools: [ping, { ...lookupTool, function: { ...lookup, parameters } }],
+    });
+
+    expect(await grade(tools, [pingCall, toolCall], provider)).toMatchObject(passed);
+    expect(await grade(tools, [pingCall, invalidToolCall], provider)).toMatchObject(schemaMismatch);
+  });
+
+  it('validates repeated calls and later rows against the same named tool schema', async () => {
+    const parameters = { ...lookup.parameters, $id: 'https://example.test/lookup' };
+    const provider = openai({ tools: [{ ...lookupTool, function: { ...lookup, parameters } }] });
+
+    expect(await grade(tools, [toolCall, toolCall], provider)).toMatchObject(passed);
+    expect(await grade(tools, [toolCall], provider)).toMatchObject(passed);
+    expect(await grade(tools, [toolCall, invalidToolCall], provider)).toMatchObject(schemaMismatch);
+    expect(await grade(inverseTools, [toolCall, invalidToolCall], provider)).toMatchObject(passed);
+  });
+
+  it('rejects malformed nested and top-level schemas without reserving their ID', async () => {
+    const valid = { ...lookup.parameters, $id: 'https://example.test/invalid-lookup' };
+    const malformed = { ...valid, required: ['city', 'city'] };
+    const providerFor = (parameters: object) =>
+      openai({ tools: [{ ...lookupTool, function: { ...lookup, parameters } }] });
+    const invalidSchema = failureContaining('schema is invalid');
+
+    expect(await grade(tools, [toolCall], providerFor({ allOf: [malformed] }))).toMatchObject(
+      invalidSchema,
+    );
+    expect(await grade(tools, [toolCall], providerFor(malformed))).toMatchObject(invalidSchema);
+    expect(await grade(inverseTools, [invalidToolCall], providerFor(malformed))).toMatchObject(
+      invalidSchema,
+    );
+    expect(await grade(tools, [toolCall], providerFor(valid))).toMatchObject(passed);
+  });
+
+  it('does not reuse a nested validator from an unrelated anonymous schema', async () => {
+    const first = { $id: 'https://example.test/first', type: 'object' };
+    const second = { $id: 'https://example.test/second', type: 'object', required: ['other'] };
+    const check = (parameters: object) =>
+      grade(
+        tools,
+        [toolCall],
+        openai({ tools: [{ ...lookupTool, function: { ...lookup, parameters } }] }),
+      );
+
+    expect(await check({ allOf: [first] })).toMatchObject(passed);
+    expect(await check(first)).toMatchObject(failureContaining('anonymous parent'));
+    expect(await check({ $id: '#/allOf/0', type: 'object' })).toMatchObject(passed);
+    expect(await check({ allOf: [second] })).toMatchObject(schemaMismatch);
+    expect(await check({ $id: 'https://example.test/ref', $ref: second.$id })).toMatchObject(
+      schemaMismatch,
+    );
+  });
+
+  it('rejects a conflicting rendered $id even under negation', async () => {
+    const parameters = { ...lookup.parameters, $id: 'https://example.test/rendered-lookup' };
+    const provider = openai({ tools: [{ ...lookupTool, function: { ...lookup, parameters } }] });
+
+    expect(await grade(tools, [toolCall], provider)).toMatchObject(passed);
+    expect(await grade(inverseTools, [toolCall], provider, { city: 'London' })).toMatchObject(
+      failureContaining('Conflicting JSON schema'),
+    );
+    expect(await grade(tools, [toolCall], provider)).toMatchObject(passed);
+  });
+
   it('validates every call in a parallel batch against its own function', async () => {
     const clear = { type: 'function', function: { name: 'clear', arguments: '{}' } };
     const provider = openai({
