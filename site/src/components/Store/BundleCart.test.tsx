@@ -131,9 +131,13 @@ const soldOut = { type: 'SOLD_OUT' } as const;
 it.each([
   ['bundle', { ...bundle, state: soldOut }],
   ['sticker', { ...bundle, offers: [shirt, { ...sticker, state: soldOut }] }],
+  ['empty bundle', { ...bundle, offers: [] }],
+  ['last variant', { ...bundle, offers: [shirt, { ...sticker, variants: [sticker.variants[0]] }] }],
 ])('prevents buying the pack when the %s is sold out', async (_name, product) => {
   const { post } = renderStore({ products: [product] });
-  await userEvent.click(await screen.findByRole('button', { name: 'View Sticker Pack' }));
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'View Sticker Pack (Sold Out)' }),
+  );
   expect(button('Out of Stock')).toBeDisabled();
   expect(post).not.toHaveBeenCalled();
 });

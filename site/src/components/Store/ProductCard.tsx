@@ -4,7 +4,7 @@ import Box from '@mui/material/Box';
 import ButtonBase from '@mui/material/ButtonBase';
 import Skeleton from '@mui/material/Skeleton';
 import Typography from '@mui/material/Typography';
-import { formatPrice } from './useFourthwall';
+import { formatPrice, isInStock, isProductSoldOut } from './useFourthwall';
 
 import type { FourthwallCatalogItem } from './types';
 
@@ -21,17 +21,29 @@ export function ProductCard({ product, onClick }: ProductCardProps) {
   const primaryImage = product.images[0];
   const hoverImage = product.images[1];
   const hasHoverImage = Boolean(hoverImage);
+  const soldOut = isProductSoldOut(product);
+  const imageStyle = {
+    position: 'absolute',
+    inset: 0,
+    width: '100%',
+    height: '100%',
+    objectFit: 'cover',
+    transition: 'opacity 0.3s ease-out, filter 0.3s ease-out',
+    filter: soldOut ? 'grayscale(1)' : 'none',
+  } as const;
 
-  const lowestPrice = useMemo(
-    () =>
-      product.type === 'BUNDLE'
-        ? product.price
-        : product.variants.reduce(
-            (min, v) => (v.unitPrice.value < min.value ? v.unitPrice : min),
-            product.variants[0]?.unitPrice ?? { value: 0, currency: 'USD' },
-          ),
-    [product],
-  );
+  const lowestPrice = useMemo(() => {
+    if (product.type === 'BUNDLE') {
+      return product.price;
+    }
+    const variants = soldOut
+      ? product.variants
+      : product.variants.filter((variant) => isInStock(variant.stock));
+    return variants.reduce(
+      (min, variant) => (variant.unitPrice.value < min.value ? variant.unitPrice : min),
+      variants[0]?.unitPrice ?? { value: 0, currency: 'USD' },
+    );
+  }, [product, soldOut]);
 
   return (
     <ButtonBase
@@ -57,7 +69,7 @@ export function ProductCard({ product, onClick }: ProductCardProps) {
         '&:active': { opacity: 0.8, transform: 'scale(0.98)' },
         '&:focus-visible': { outline: '2px solid var(--ifm-color-primary)', outlineOffset: '2px' },
       }}
-      aria-label={`View ${product.name}`}
+      aria-label={`View ${product.name}${soldOut ? ' (Sold Out)' : ''}`}
     >
       <Box sx={{ width: '100%', aspectRatio: '1', position: 'relative', overflow: 'hidden' }}>
         {!primaryLoaded && (
@@ -74,13 +86,8 @@ export function ProductCard({ product, onClick }: ProductCardProps) {
           alt={product.name}
           onLoad={() => setPrimaryLoaded(true)}
           sx={{
-            position: 'absolute',
-            inset: 0,
-            width: '100%',
-            height: '100%',
-            objectFit: 'cover',
+            ...imageStyle,
             opacity: primaryLoaded && !(isHovered && hasHoverImage && hoverLoaded) ? 1 : 0,
-            transition: 'opacity 0.3s ease-out',
           }}
         />
         {/* Hover image — rendered once to preload, shown on hover */}
@@ -91,15 +98,36 @@ export function ProductCard({ product, onClick }: ProductCardProps) {
             alt={`${product.name} alternate view`}
             onLoad={() => setHoverLoaded(true)}
             sx={{
-              position: 'absolute',
-              inset: 0,
-              width: '100%',
-              height: '100%',
-              objectFit: 'cover',
+              ...imageStyle,
               opacity: isHovered && hoverLoaded ? 1 : 0,
-              transition: 'opacity 0.3s ease-out',
             }}
           />
+        )}
+        {soldOut && (
+          <Box
+            sx={{
+              position: 'absolute',
+              bottom: 0,
+              left: 0,
+              right: 0,
+              backgroundColor: 'rgba(0, 0, 0, 0.75)',
+              py: 0.75,
+              px: 1,
+              textAlign: 'center',
+            }}
+          >
+            <Typography
+              variant="caption"
+              sx={{
+                color: '#fff',
+                fontWeight: 600,
+                textTransform: 'uppercase',
+                fontSize: '0.65rem',
+              }}
+            >
+              Sold Out
+            </Typography>
+          </Box>
         )}
       </Box>
       <Box sx={{ px: 1.5, py: 1.25, textAlign: 'left' }}>
