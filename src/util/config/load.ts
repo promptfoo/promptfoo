@@ -62,7 +62,7 @@ import {
   validateTestPromptReferences,
 } from '../validateTestPromptReferences';
 import { validateTestProviderReferences } from '../validateTestProviderReferences';
-import { loadYaml } from '../yamlLoad';
+import { loadConfigYaml, loadYaml } from '../yamlLoad';
 import { DEFAULT_CONFIG_EXTENSIONS } from './extensions';
 
 const clone = Clone({ circles: true });
@@ -298,7 +298,7 @@ function readConfigFile(
       if (isYaml) {
         promptReferenceSources?.push({ path: configPath, content });
       }
-      const rawConfig = loadYaml(content) ?? {};
+      const rawConfig = loadConfigYaml(content) ?? {};
       ret = await dereferenceConfig(rawConfig as UnifiedConfig);
     } else if (isJavascriptFile(configPath)) {
       // importModule normalizes ERR_MODULE_NOT_FOUND to ENOENT for missing files

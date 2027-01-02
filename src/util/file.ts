@@ -18,9 +18,10 @@ import logger from '../logger';
 import { runPython } from '../python/pythonUtils';
 import { isJavascriptFile } from './fileExtensions';
 import { localFilePath, parseFileUrl, parsePromptScriptPath } from './functions/loadFunction';
+import { isPlainObject } from './objectUtils';
 import { relativeFilePath, safeJoin, safeResolve } from './pathUtils';
 import { renderVarsInObject } from './render';
-import { loadYaml } from './yamlLoad';
+import { loadConfigYaml } from './yamlLoad';
 
 import type { NunjucksFilterMap, OutputFile, VarValue } from '../types';
 
@@ -113,7 +114,7 @@ function parseExternalFileContents(contents: string, filePath: string) {
     return JSON.parse(contents.replace(/^\uFEFF/, ''));
   }
   if (filePath.endsWith('.yaml') || filePath.endsWith('.yml')) {
-    return loadYaml(contents);
+    return loadConfigYaml(contents);
   }
   if (filePath.endsWith('.csv')) {
     const records = csvParse<Record<string, string>>(contents, { bom: true, columns: true });
@@ -290,7 +291,7 @@ export function maybeLoadConfigFromExternalFile(
   if (Array.isArray(config)) {
     return config.map((item) => maybeLoadConfigFromExternalFile(item, context));
   }
-  if (typeof config === 'object' && config !== null) {
+  if (isPlainObject(config)) {
     const result: Record<string, any> = {};
     for (const key of Object.keys(config)) {
       // Detect assertion contexts: if we have a sibling 'type' key with 'python' or 'javascript'
