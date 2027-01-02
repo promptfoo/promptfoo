@@ -6,7 +6,7 @@ import { parse as parsePath } from 'path';
 import $RefParser from '@apidevtools/json-schema-ref-parser';
 import { parse as parseCsv } from 'csv-parse/sync';
 import dedent from 'dedent';
-import { escape as escapeGlob, globSync, hasMagic } from 'glob/raw';
+import { globSync, hasMagic } from 'glob/raw';
 import cliState from '../cliState';
 import { getLiteralVarNames, processConfigField } from '../contracts/literalVars';
 import { testCaseFromCsvRow } from '../csv';
@@ -65,6 +65,20 @@ function isRemoteTestCase(test: TestCaseWithVarsFile): boolean {
   return test.metadata?.__promptfoo?.remote === true;
 }
 
+function globFromBase(pattern: string, basePath: string): string[] {
+  let cwd = path.resolve(basePath);
+  const root = path.parse(pattern).root;
+  if (root && !path.isAbsolute(pattern)) {
+    // Resolve a native drive-relative prefix without normalizing the authored glob.
+    cwd = path.resolve(cwd, root);
+    pattern = pattern.slice(root.length);
+  }
+  // Keep relative glob components as authored, outside the literal base directory.
+  // A leading ./ preserves globstar traversal of directory links at the first level.
+  const fromBase = path.isAbsolute(pattern) ? path.resolve(cwd, pattern) : `./${pattern}`;
+  return globSync(fromBase, { cwd, absolute: true, windowsPathsNoEscape: true });
+}
+
 export async function readTestFiles(
   pathOrGlobs: string | string[],
   basePath: string = cliState.basePath || '',
@@ -75,11 +89,7 @@ export async function readTestFiles(
 
   const ret: Record<string, string | string[] | object> = {};
   for (const pathOrGlob of pathOrGlobs) {
-    const resolvedPath = path.resolve(basePath, pathOrGlob);
-
-    const paths = globSync(resolvedPath, {
-      windowsPathsNoEscape: true,
-    });
+    const paths = globFromBase(pathOrGlob, basePath);
 
     for (const p of paths) {
       const rawData = loadYaml(await fsPromises.readFile(p, 'utf-8'));
@@ -685,18 +695,13 @@ async function loadTestsFromGlobWithEnv(
     loadTestsGlob = loadTestsGlob.slice('file://'.length);
   }
   const resolvedPath = path.resolve(basePath, loadTestsGlob);
+  const globPattern = path.isAbsolute(loadTestsGlob)
+    ? path.relative(path.resolve(basePath), resolvedPath)
+    : loadTestsGlob;
 
   const testFiles: string[] = fs.existsSync(resolvedPath)
     ? [resolvedPath]
-    : globSync(
-        path.resolve(
-          escapeGlob(path.resolve(basePath), { windowsPathsNoEscape: true }),
-          path.relative(path.resolve(basePath), resolvedPath),
-        ),
-        {
-          windowsPathsNoEscape: true,
-        },
-      );
+    : globFromBase(globPattern, basePath);
 
   const script = getTestGeneratorPath(resolvedPath);
   if (script && !testFiles.some((file) => file === resolvedPath || file === script)) {
@@ -715,7 +720,7 @@ async function loadTestsFromGlobWithEnv(
   const ret: TestCase[] = [];
   if (testFiles.length < 1) {
     const message = `No test files found for path: ${resolvedPath}`;
-    if (!hasGlobMagic(path.relative(path.resolve(basePath), resolvedPath))) {
+    if (!hasGlobMagic(globPattern)) {
       throw new Error(message);
     }
     logger.warn(message);
@@ -950,7 +955,11 @@ function hasGlobMagic(reference: string): boolean {
  * watching a pattern's parent directory instead would rerun the evaluation on every
  * unrelated edit beneath it, including the run's own output file.
  */
-function resolveTestsFileReference(reference: string, basePath: string): string[] {
+function resolveTestsFileReference(
+  reference: string,
+  basePath: string,
+  resolution: 'file' | 'tests' | 'glob' | 'vars' = 'file',
+): string[] {
   reference = renderEnvOnlyInObject(reference);
   const withoutScheme = reference.replace(/^file:\/\//, '');
   if (isRemoteTestsReference(withoutScheme)) {
@@ -958,20 +967,28 @@ function resolveTestsFileReference(reference: string, basePath: string): string[
   }
 
   const resolved = path.resolve(basePath, withoutScheme);
+  if (resolution === 'vars') {
+    // Like readTestFiles, expand even singleton classes and keep matches as YAML paths.
+    const matches = globFromBase(withoutScheme, basePath);
+    return matches.length ? matches : [resolved];
+  }
+
   const workbook = resolveStandaloneWorkbook(withoutScheme, basePath);
   const script = getTestGeneratorPath(resolved);
   const candidate = getExcelWorkbookPath(resolved);
   if (candidate && (workbook || script || fs.existsSync(resolved))) {
     return [workbook ?? script ?? resolved];
   }
-  if (candidate || hasGlobMagic(withoutScheme)) {
-    const matches = globSync(
-      path.resolve(
-        escapeGlob(path.resolve(basePath), { windowsPathsNoEscape: true }),
-        path.relative(path.resolve(basePath), resolved),
-      ),
-      { windowsPathsNoEscape: true },
-    );
+  // The glob loader also expands singleton classes, which hasMagic treats as literals.
+  if (candidate || (resolution === 'glob' && !script) || hasGlobMagic(withoutScheme)) {
+    if (resolution !== 'file' && fs.existsSync(resolved)) {
+      return [resolved];
+    }
+    const pattern =
+      resolution === 'file' || path.isAbsolute(withoutScheme)
+        ? path.relative(path.resolve(basePath), resolved)
+        : withoutScheme;
+    const matches = globFromBase(pattern, basePath);
     if (matches.length > 0) {
       return matches.map((match) => getLocalTestWorkbookPath(match) ?? match);
     }
@@ -1098,7 +1115,12 @@ export function resolveTestsWatchPaths(
         source.endsWith('yaml') ||
         source.endsWith('yml') ||
         (hasGlobMagic(source) && !fs.existsSync(path.resolve(basePath, source)));
-      return resolveTestsFileReference(entry, basePath).flatMap((file) => [
+      const files = resolveTestsFileReference(
+        entry,
+        basePath,
+        useSourceDirectory ? 'glob' : 'tests',
+      );
+      return files.flatMap((file) => [
         file,
         ...collectNestedFileReferences(
           file,
@@ -1112,7 +1134,7 @@ export function resolveTestsWatchPaths(
     }
     if ('path' in entry && typeof entry.path === 'string') {
       return [
-        ...resolveTestsFileReference(entry.path, basePath),
+        ...resolveTestsFileReference(entry.path, basePath, 'tests'),
         ...collectConfigFileReferences((entry as { config?: unknown }).config, basePath),
       ];
     }
@@ -1123,7 +1145,7 @@ export function resolveTestsWatchPaths(
       if (typeof entry.vars === 'string' || Array.isArray(entry.vars)) {
         const references = Array.isArray(entry.vars) ? entry.vars : [entry.vars];
         return references.flatMap((value) =>
-          typeof value === 'string' ? resolveTestsFileReference(value, basePath) : [],
+          typeof value === 'string' ? resolveTestsFileReference(value, basePath, 'vars') : [],
         );
       }
       // A mapping: only file:// values are file references, the rest are literal vars.
