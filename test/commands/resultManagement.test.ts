@@ -438,11 +438,11 @@ it('can look past an unparseable legacy timestamp', async () => {
   expect((await ok('show', 'dataset', rome)).stdout).toContain('eval-a');
 });
 
-it('uses an ordered range seek for historical evaluation pages', async () => {
+it('uses an ordered range seek even when evaluation timestamps tie', async () => {
   const db = await getDb();
   const rows = Array.from({ length: DEFAULT_QUERY_LIMIT * 2 + 1 }, (_, index) => ({
     id: 'seek-' + String(index).padStart(3, '0'),
-    createdAt: 1000 + index,
+    createdAt: 1000,
     results: {},
     config: {},
     prompts: [],
@@ -480,8 +480,8 @@ it('uses an ordered range seek for historical evaluation pages', async () => {
       args: query.args,
     });
     const details = plan.rows.map(({ detail }) => String(detail)).join('\n');
-    expect(details).toMatch(/SEARCH .*created_at/i);
-    expect(details).not.toMatch(/MULTI-INDEX OR|USE TEMP B-TREE FOR ORDER BY/i);
+    expect(details).toMatch(/SEARCH .*\(created_at,\s*id\)/i);
+    expect(details).not.toMatch(/MULTI-INDEX OR|USE TEMP B-TREE/i);
   } finally {
     planner.close();
   }
