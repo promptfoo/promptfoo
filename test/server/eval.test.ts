@@ -175,6 +175,46 @@ it('keeps v4 trace links and answers across the initial save and two appended ch
   ]);
 });
 
+it('ignores resent chunk rows but keeps a different result that reuses an ID', async () => {
+  const record = await Eval.create({}, []);
+  const upload = (rows: object[], status = 204) =>
+    api
+      .post(endpoint(record) + '/results')
+      .send(rows)
+      .expect(status);
+  const [first, second] = [0, 1].map((testIdx) => ({
+    ...createEvaluateResult({ testIdx, response: { output: 'answer ' + testIdx } }),
+    // The route also accepts an empty ID.
+    id: ['', 'row-1'][testIdx],
+    // Omitted by some direct uploads, so storage fills in the default.
+    failureReason: undefined,
+    // Storage drops the missing evaluationId that is added next to a traceId.
+    traceId: 'trace-' + testIdx,
+  }));
+  // Two requests can reach the server before either reply returns.
+  await Promise.all([upload([first, second]), upload([first, second])]);
+  expect(await EvalResult.findManyByEvalId(record.id)).toHaveLength(2);
+  // A retry in halves should not refresh the viewer when nothing changed.
+  isolateSignalFile();
+  await upload([first]);
+  await upload([second]);
+  expect(existsSync(getDbSignalPath())).toBe(false);
+  // An explicit null is still invalid, not a match for the stored default.
+  await upload([{ ...first, failureReason: null }], 500);
+  expect(await EvalResult.findManyByEvalId(record.id)).toHaveLength(2);
+
+  await upload([
+    first,
+    { ...first, promptIdx: 1 },
+    { ...first, response: { output: 'changed' } },
+    { ...first, error: 'cut\0here' },
+    { ...first, error: 'cut' },
+    { ...first, id: undefined },
+  ]);
+  expect(await EvalResult.findManyByEvalId(record.id)).toHaveLength(7);
+  expect(readSignalEvalId()).toBe(record.id);
+});
+
 it('returns a JSON error and redacts provider credentials when the initial prompt write fails', async () => {
   const secret = 'sk-test-12345678901234567890';
   const error = vi.spyOn(logger, 'error');
