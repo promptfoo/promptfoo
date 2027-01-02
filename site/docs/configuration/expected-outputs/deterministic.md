@@ -1094,7 +1094,9 @@ tests:
         threshold: 0.3
 ```
 
-Without a threshold, either positive or inverse perplexity form reports a pass. Always set a threshold for an inverse quality gate. The inverse score form reports `1 - score`.
+Without a threshold, both positive forms pass when the provider returns log probabilities. `perplexity` returns a score of `1`, while `perplexity-score` returns the normalized score. The inverse forms, `not-perplexity` and `not-perplexity-score`, require a threshold. The inverse score form reports `1 - score`.
+
+In a compact CSV `__expected` cell, set the threshold explicitly. For example, use `not-perplexity(3)` or `not-perplexity-score(0.25)`.
 
 ### Python
 

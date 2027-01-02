@@ -8,6 +8,9 @@ export function handlePerplexity({ logProbs, assertion, inverse }: AssertionPara
   const avgLogProb = sumLogProbs / logProbs.length;
   const perplexity = Math.exp(-avgLogProb);
 
+  if (inverse && assertion.threshold === undefined) {
+    throw new Error('not-perplexity assertion must have a threshold');
+  }
   const pass =
     assertion.threshold === undefined ? true : perplexity <= assertion.threshold !== inverse;
   return {
@@ -37,6 +40,9 @@ export function handlePerplexityScore({
   const perplexity = Math.exp(-avgLogProb);
   const perplexityNorm = 1 / (1 + perplexity);
 
+  if (inverse && assertion.threshold === undefined) {
+    throw new Error('not-perplexity-score assertion must have a threshold');
+  }
   const pass =
     assertion.threshold === undefined ? true : perplexityNorm >= assertion.threshold !== inverse;
   return {
