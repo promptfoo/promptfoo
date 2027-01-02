@@ -21,6 +21,11 @@ it('preserves literal text, remote references and multiline file-shaped content'
   expect(await readPrompts(literals)).toEqual(literals.map((raw) => ({ raw, label: raw })));
 });
 
+it('treats a prompt ending in a decimal number as literal text, not a file path (#12422)', async () => {
+  const decimals = ['What is 0.20', 'The value is 3.14', 'Score: 99.9', 'x'.repeat(512) + ' 1.20'];
+  expect(await readPrompts(decimals)).toEqual(decimals.map((raw) => ({ raw, label: raw })));
+});
+
 it('preserves a literal descriptor and its persisted label-based identity', async () => {
   const descriptor = { id: 'internal', label: 'abc', raw: 'Hello', config };
   const prompts = await readPrompts([descriptor]);
@@ -61,6 +66,28 @@ describe('prompt files', () => {
   const write = (file: string, content: string) =>
     writeFileSync(path.join(directory, file), content);
   const load = (input: Parameters<typeof readPrompts>[0]) => readPrompts(input, directory, '');
+
+  it('preserves explicit file errors and strict lookup for decimal suffixes', async () => {
+    await expect(load('file://missing.txt')).rejects.toThrow(/ENOENT/);
+    await expect(load('file://v1.20')).rejects.toThrow(/no prompts/i);
+    await expect(load(path.join(directory, 'v1.20'))).rejects.toThrow(/no prompts/i);
+    await expect(load('./v1.20')).rejects.toThrow(/no prompts/i);
+    write('v1.20', 'unsupported');
+    await expect(load('v1.20')).rejects.toThrow(/no prompts/i);
+    await expect(load('missing.txt')).rejects.toThrow(/ENOENT/);
+    await cliState.withEnv({ PROMPTFOO_STRICT_FILES: 'true' }, async () => {
+      await expect(load('Summarize changes in 1.20')).rejects.toThrow(/ENOENT/);
+    });
+  });
+
+  it.runIf(process.platform !== 'win32')(
+    'keeps missing glob targets out of prompt text',
+    async () => {
+      write('draft1.md', 'Hello');
+      fs.symlinkSync('absent', path.join(directory, 'draft2.20'));
+      expect((await load('file://draft*')).map((p) => p.raw)).toEqual(['Hello']);
+    },
+  );
 
   it('reads literal prompt paths even when the filename or directory looks like a glob', async () => {
     const literal = 'draft-{1..100}';
@@ -241,6 +268,12 @@ describe('prompt files', () => {
   ])('retains the raw template when %s cannot be parsed', async (file, content) => {
     write(file, content);
     expect(await load(file)).toEqual([{ raw: content, label: file + ': ' + content }]);
+  });
+
+  it('ignores whitespace-only JSONL rows without changing the remaining prompt or label', async () => {
+    const record = '  {"message":"hello"}  ';
+    write('single.jsonl', '  \r\n' + record + '\r\n\t\r\n');
+    expect(await load('single.jsonl')).toEqual([{ raw: record, label: 'single.jsonl' }]);
   });
 
   it('removes the leading BOM from JSONL while preserving record text and ignoring empty lines', async () => {

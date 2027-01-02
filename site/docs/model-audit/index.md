@@ -91,6 +91,15 @@ docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
 
 For reproducible scans, use a release tag such as `0.3.0` in place of `latest`. To scan a directory, use `-v "$PWD/models:/models:ro"` and pass `/models` as the scan path.
 
+For additional framework support, review the [ModelAudit source](https://github.com/promptfoo/modelaudit) and build the variant you need from a trusted checkout in `./modelaudit`.
+
+```bash
+docker build -f modelaudit/Dockerfile.full -t modelaudit:full ./modelaudit
+docker build -f modelaudit/Dockerfile.tensorflow -t modelaudit:tensorflow ./modelaudit
+```
+
+Use `modelaudit:full` or `modelaudit:tensorflow` in place of `ghcr.io/promptfoo/modelaudit:latest` in the run command.
+
 ## Usage
 
 ### Basic Command Structure

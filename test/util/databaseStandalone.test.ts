@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { DEFAULT_QUERY_LIMIT } from '../../src/constants';
 import { getDb, getDbSignalPath } from '../../src/database';
 import { readSignalEvalId } from '../../src/database/signal';
 import { evalsTable } from '../../src/database/tables';
@@ -139,6 +140,26 @@ it.each([
   const other = await create({ description: 'other' });
   expect(await history()).toEqual([matching.id, other.id].sort());
   expect(await getStandaloneEvals(filter)).toMatchObject([{ evalId: matching.id }]);
+});
+
+it('reuses cached history for equivalent filters but respects smaller row limits', async () => {
+  const tags = { team: 'blue' };
+  await create({ tags });
+  await create({ tags });
+  const rows = await getStandaloneEvals({ tag: { key: 'team', value: 'blue' } });
+  expect(rows).toHaveLength(2);
+  const tag = { value: 'blue', key: 'team' };
+  expect(await getStandaloneEvals({ tag, limit: DEFAULT_QUERY_LIMIT })).toEqual(rows);
+  expect(await getStandaloneEvals({ tag, limit: 1 })).toHaveLength(1);
+});
+
+it('distinguishes an empty description from the literal string null', async () => {
+  const matching = await create({ description: 'null' });
+  await create({ description: 'other' });
+  expect(await getStandaloneEvals({ description: '' })).toHaveLength(2);
+  expect(await getStandaloneEvals({ description: 'null' })).toMatchObject([
+    { evalId: matching.id },
+  ]);
 });
 
 it('refreshes history views after creation and copy, publishing the copy ID', async () => {
