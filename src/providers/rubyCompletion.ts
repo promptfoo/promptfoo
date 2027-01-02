@@ -14,6 +14,7 @@ import {
   buildScriptArgs,
   hasScriptResultError,
   parseCachedScriptResult,
+  publishScriptProviderCacheWrite,
   validateScriptResult,
 } from './scriptResult';
 
@@ -167,7 +168,7 @@ export class RubyProvider implements ApiProvider {
     abortSignal?.throwIfAborted();
     validateScriptResult(apiType, functionName, result, 'Ruby');
     if (cacheKey !== undefined && isCacheEnabled() && !hasScriptResultError(result)) {
-      await cache.set(cacheKey, JSON.stringify(result));
+      publishScriptProviderCacheWrite(cache, cacheKey, JSON.stringify(result), 'RubyProvider');
     }
     return applyFreshCallApiMetadata(apiType, result, 'Ruby');
   }

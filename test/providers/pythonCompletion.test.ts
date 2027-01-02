@@ -9,6 +9,7 @@ import logger, { winstonLogger } from '../../src/logger';
 import { loadApiProvider } from '../../src/providers';
 import { providerRegistry } from '../../src/providers/providerRegistry';
 import { PythonProvider } from '../../src/providers/pythonCompletion';
+import { flushPendingScriptProviderCacheWrites } from '../../src/providers/scriptResult';
 import { getSysExecutable } from '../../src/python/pythonUtils';
 import { PythonWorkerPool } from '../../src/python/workerPool';
 import * as fileReference from '../../src/util/fileReference';
@@ -411,6 +412,40 @@ describe('Python provider pool ownership', () => {
       current.resolve();
       await oldCall;
     }
+  });
+});
+
+it('returns before the write settles and handles failures without logging cache data', async () => {
+  writeFileSync(script, 'def call_api(prompt, options, context): return {"output": "ok"}');
+  await withCacheEnabled(true, async () => {
+    const cache = await getCache();
+    const provider = new PythonProvider(script);
+    const warn = vi.spyOn(logger, 'warn');
+    const write = createDeferred<void>();
+    const set = vi.spyOn(cache, 'set').mockImplementationOnce(async (_key, value) => {
+      await write.promise;
+      return value;
+    });
+    try {
+      expect(await provider.callApi('slow')).toMatchObject({ output: 'ok' });
+      expect(set).toHaveBeenCalledOnce();
+    } finally {
+      write.resolve();
+      await flushPendingScriptProviderCacheWrites();
+    }
+    set.mockImplementationOnce(() => {
+      throw new Error('private cache key');
+    });
+    expect(await provider.callApi('sync')).toMatchObject({ output: 'ok' });
+    set.mockRejectedValueOnce(new Error('private cache key'));
+    expect(await provider.callApi('async')).toMatchObject({ output: 'ok' });
+    await flushPendingScriptProviderCacheWrites();
+    expect(
+      warn.mock.calls.filter(([message]) => message === 'PythonProvider failed to cache result'),
+    ).toEqual([
+      ['PythonProvider failed to cache result'],
+      ['PythonProvider failed to cache result'],
+    ]);
   });
 });
 

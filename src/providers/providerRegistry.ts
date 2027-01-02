@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import logger from '../logger';
 import { createDeferred } from '../util/deferred';
+import { flushPendingScriptProviderCacheWrites } from './scriptResult';
 
 interface CleanupProvider {
   shutdown(): Promise<void>;
@@ -300,6 +301,8 @@ export class ProviderRegistry {
     while (this.activeCalls.size || this.processReleases.size) {
       await Promise.all([...this.activeCalls, ...this.processReleases]);
     }
+    // Drained calls may have just scheduled a cache write.
+    await flushPendingScriptProviderCacheWrites();
   }
 
   private closedScopeError(): DOMException {

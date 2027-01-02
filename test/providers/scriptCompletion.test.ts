@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { createCache } from 'cache-manager';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getCache, isCacheEnabled } from '../../src/cache';
 import cliState from '../../src/cliState';
 import { winstonLogger } from '../../src/logger';
 import { loadApiProvider } from '../../src/providers';
 import { ScriptCompletionProvider } from '../../src/providers/scriptCompletion';
-import { createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
+import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 
 vi.mock('../../src/cache', async (original) => ({
   ...(await original<typeof import('../../src/cache')>()),
@@ -20,8 +21,8 @@ let script: string;
 const prompt = '你好 "$HOME" ; prompt';
 const write = (source: string) => fs.writeFileSync(file, source);
 function enableCache() {
-  const cache = new Map<string, string>();
-  vi.mocked(getCache).mockResolvedValue(cache as never);
+  const cache = createCache();
+  vi.mocked(getCache).mockReturnValue(cache);
   vi.mocked(isCacheEnabled).mockReturnValue(true);
   return cache;
 }
@@ -107,11 +108,39 @@ it('reuses identical calls and invalidates cache after either script or file arg
 });
 
 it('skips caching a command with no hashable file', async () => {
-  const cache = enableCache();
+  const set = vi.spyOn(enableCache(), 'set');
   const target = new ScriptCompletionProvider('node -e "console.log(process.pid)"');
   const first = await target.callApi(prompt);
   expect(first.output).toMatch(/^\d+$/);
-  expect(cache.size).toBe(0);
+  expect(set).not.toHaveBeenCalled();
+});
+
+it('waits for executable script cache writes and propagates failures', async () => {
+  write("console.log('ok')");
+  const provider = new ScriptCompletionProvider(script);
+  const cache = enableCache();
+  const writing = createDeferred<void>();
+  const finish = createDeferred<void>();
+  vi.spyOn(cache, 'set')
+    .mockImplementationOnce(async (_key, value) => {
+      writing.resolve();
+      await finish.promise;
+      return value;
+    })
+    .mockRejectedValueOnce(new Error('cache write failed'));
+  let settled = false;
+  const call = provider.callApi('slow').finally(() => {
+    settled = true;
+  });
+  await writing.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  try {
+    expect(settled).toBe(false);
+  } finally {
+    finish.resolve();
+  }
+  await expect(call).resolves.toMatchObject({ output: 'ok' });
+  await expect(provider.callApi('fail')).rejects.toThrow('cache write failed');
 });
 
 it.each([false, true])('preserves reused caller context (frozen: %s)', async (frozen) => {
@@ -150,12 +179,12 @@ it.each([false, true])('preserves reused caller context (frozen: %s)', async (fr
 });
 
 it('does not replay a cached result instead of a custom context projection', async () => {
-  const cache = enableCache();
+  const set = vi.spyOn(enableCache(), 'set');
   write('console.log(process.argv.at(-1))');
   const target = new ScriptCompletionProvider(script);
   for (const projection of [false, true]) {
     const context = { prompt: { raw: '', label: '' }, vars: {}, toJSON: () => projection };
     expect(await target.callApi('same prompt', context)).toEqual({ output: String(projection) });
   }
-  expect(cache.size).toBe(0);
+  expect(set).not.toHaveBeenCalled();
 });

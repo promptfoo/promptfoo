@@ -131,3 +131,39 @@ export function validateScriptResult(
     );
   }
 }
+
+// A CLI-loaded provider can import the separately bundled public API. Both
+// module copies must publish to the set that process shutdown drains.
+const PENDING_WRITES = Symbol.for('promptfoo.scriptProvider.pendingCacheWrites.v1');
+const processState = globalThis as typeof globalThis & {
+  [PENDING_WRITES]?: Set<Promise<unknown>>;
+};
+const pendingScriptProviderCacheWrites = (processState[PENDING_WRITES] ??= new Set());
+
+export async function flushPendingScriptProviderCacheWrites(): Promise<void> {
+  while (pendingScriptProviderCacheWrites.size > 0) {
+    await Promise.allSettled([...pendingScriptProviderCacheWrites]);
+  }
+}
+
+/**
+ * Persist a script-provider result without blocking the caller.
+ * Python and Ruby need not wait for a full cache.json rewrite. Process shutdown
+ * drains these writes, while executable providers still await publication.
+ */
+export function publishScriptProviderCacheWrite(
+  cache: { set: (key: string, value: string) => unknown },
+  cacheKey: string,
+  value: string,
+  providerLabel: string,
+): void {
+  const write = Promise.resolve()
+    .then(() => cache.set(cacheKey, value))
+    .catch(() => {
+      logger.warn(`${providerLabel} failed to cache result`);
+    });
+  pendingScriptProviderCacheWrites.add(write);
+  void write.finally(() => {
+    pendingScriptProviderCacheWrites.delete(write);
+  });
+}

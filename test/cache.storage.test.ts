@@ -108,6 +108,32 @@ describe('cache configuration and persistence', () => {
     },
   );
 
+  it('persists an awaited result submitted after a detached write serialized its snapshot', async () => {
+    const cache = await store();
+    const serialized = createDeferred<void>();
+    const set = KeyvFile.prototype.set;
+    vi.spyOn(KeyvFile.prototype, 'set').mockImplementationOnce(function (this: KeyvFile, ...args) {
+      const serialize = this.opts.serialize;
+      vi.spyOn(this.opts, 'serialize').mockImplementationOnce((data) => {
+        const snapshot = serialize(data);
+        serialized.resolve();
+        return snapshot;
+      });
+      return set.apply(this, args);
+    });
+
+    const first = cache.set('python:first', 'one');
+    await serialized.promise;
+    const second = cache.set('exec:second', 'two');
+    await setImmediate();
+    expect(await cache.get('exec:second')).toBe('two');
+    await Promise.all([first, second]);
+
+    const reopened = await store();
+    expect(await reopened.get('python:first')).toBe('one');
+    expect(await reopened.get('exec:second')).toBe('two');
+  });
+
   it('claims billing once across module copies until the cache is cleared', async () => {
     const key = 'billing';
     const first = await open();

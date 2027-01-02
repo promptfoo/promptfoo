@@ -2,14 +2,16 @@ import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 
+import { createCache } from 'cache-manager';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import logger, { winstonLogger } from '../../src/logger';
 import { RubyProvider } from '../../src/providers/rubyCompletion';
+import { flushPendingScriptProviderCacheWrites } from '../../src/providers/scriptResult';
 import * as ruby from '../../src/ruby/rubyUtils';
 import * as fileReference from '../../src/util/fileReference';
 import { createDeferred } from '../util/utils';
 
-const cache = vi.hoisted(() => new Map<string, string>());
+let cache: ReturnType<typeof createCache>;
 vi.mock('../../src/cache', () => ({ getCache: () => cache, isCacheEnabled: () => true }));
 
 describe('RubyProvider', () => {
@@ -17,7 +19,7 @@ describe('RubyProvider', () => {
   let provider: RubyProvider;
 
   beforeEach(async () => {
-    cache.clear();
+    cache = createCache();
     directory = await fs.mkdtemp(path.join(os.tmpdir(), 'ruby-provider-test-'));
     await fs.writeFile(path.join(directory, 'chat.rb'), '');
     provider = new RubyProvider(path.join(directory, 'chat.rb'));
@@ -28,6 +30,35 @@ describe('RubyProvider', () => {
     await fs.rm(directory, { recursive: true, force: true });
   });
 
+  it('returns before the write settles and handles failures without logging cache data', async () => {
+    vi.spyOn(ruby, 'runRuby')
+      .mockResolvedValueOnce({ output: 'ok' })
+      .mockResolvedValueOnce({ output: 'ok' })
+      .mockResolvedValueOnce({ output: 'ok' });
+    const warn = vi.spyOn(logger, 'warn');
+    const write = createDeferred<void>();
+    const set = vi.spyOn(cache, 'set').mockImplementationOnce(async (_key, value) => {
+      await write.promise;
+      return value;
+    });
+    try {
+      expect(await provider.callApi('slow')).toMatchObject({ output: 'ok' });
+      expect(set).toHaveBeenCalledOnce();
+    } finally {
+      write.resolve();
+      await flushPendingScriptProviderCacheWrites();
+    }
+    set.mockImplementationOnce(() => {
+      throw new Error('private cache key');
+    });
+    expect(await provider.callApi('sync')).toMatchObject({ output: 'ok' });
+    set.mockRejectedValueOnce(new Error('private cache key'));
+    expect(await provider.callApi('async')).toMatchObject({ output: 'ok' });
+    await flushPendingScriptProviderCacheWrites();
+    expect(
+      warn.mock.calls.filter(([message]) => message === 'RubyProvider failed to cache result'),
+    ).toEqual([['RubyProvider failed to cache result'], ['RubyProvider failed to cache result']]);
+  });
   it('invokes the selected class method with resolved config and sanitized context after caching the default function', async () => {
     const options = {
       id: 'my-chat',
@@ -81,6 +112,7 @@ describe('RubyProvider', () => {
 
   it('propagates embedding cancellation and discards a late result', async () => {
     const controller = new AbortController();
+    const set = vi.spyOn(cache, 'set');
     const reason = new Error('embedding cancelled');
     vi.spyOn(ruby, 'runRuby').mockImplementationOnce(async (_script, _method, args, options) => {
       expect(args).toEqual(['hello', { config: {} }]);
@@ -92,7 +124,7 @@ describe('RubyProvider', () => {
     await expect(
       provider.callEmbeddingApi('hello', undefined, { abortSignal: controller.signal }),
     ).rejects.toBe(reason);
-    expect(cache.size).toBe(0);
+    expect(set).not.toHaveBeenCalled();
   });
 
   it('does not start a cancelled embedding', async () => {

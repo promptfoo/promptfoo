@@ -17,6 +17,7 @@ import {
   buildScriptArgs,
   hasScriptResultError,
   parseCachedScriptResult,
+  publishScriptProviderCacheWrite,
   validateScriptResult,
 } from './scriptResult';
 
@@ -259,7 +260,7 @@ export class PythonProvider implements ApiProvider {
 
     validateScriptResult(apiType, functionName, result, 'Python');
     if (cacheKey !== undefined && isCacheEnabled() && !hasScriptResultError(result)) {
-      await cache.set(cacheKey, JSON.stringify(result));
+      publishScriptProviderCacheWrite(cache, cacheKey, JSON.stringify(result), 'PythonProvider');
     }
     return applyFreshCallApiMetadata(apiType, result, 'Python');
   }
