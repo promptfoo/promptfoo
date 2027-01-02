@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 
 import { getCache, isCacheEnabled } from '../cache';
-import { getProcessEnv } from '../envars';
+import { getScriptExecutionOptions } from '../integrations/interpreter';
 import logger from '../logger';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
@@ -102,8 +102,8 @@ export class ScriptCompletionProvider implements ApiProvider {
         safeJsonStringify(value === undefined ? {} : value) as string,
       ]);
       const options = {
-        ...(this.options?.config.basePath && { cwd: this.options.config.basePath }),
-        env: getProcessEnv(),
+        cwd: this.options?.config.basePath || undefined,
+        ...getScriptExecutionOptions(),
       };
 
       const child = execFile(command, scriptArgs, options, async (error, stdout, stderr) => {
@@ -112,8 +112,8 @@ export class ScriptCompletionProvider implements ApiProvider {
           reject(error);
           return;
         }
-        const standardOutput = stripText(Buffer.from(stdout).toString('utf8').trim());
-        const errorOutput = stripText(Buffer.from(stderr).toString('utf8').trim());
+        const standardOutput = stripText(stdout.trim());
+        const errorOutput = stripText(stderr.trim());
         if (errorOutput) {
           logger.debug(`Error output from script ${this.scriptPath}: ${errorOutput}`);
           if (!standardOutput) {

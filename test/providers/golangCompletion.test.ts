@@ -190,6 +190,17 @@ describe('GolangProvider', () => {
     }
   });
 
+  it('returns output above the 1 MiB default of execFile', async () => {
+    const size = 1.5 * 1024 * 1024;
+    const source = `process.stdout.write(JSON.stringify({ output: 'x'.repeat(${size}) }))`;
+    execute.mockImplementation(async (_file, args, options) =>
+      args[0] === 'list'
+        ? packageInfo
+        : runChild(process.execPath, ['-e', source], { ...options, encoding: 'utf8' }),
+    );
+    expect((await provider.callApi('hello')).output).toHaveLength(size);
+  });
+
   it('requires an enclosing go.mod', async () => {
     // Avoid walking into an unrelated module above the user's temporary directory.
     vi.spyOn(files, 'pathExists').mockResolvedValue(false);

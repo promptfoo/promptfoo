@@ -5,6 +5,11 @@ import cliState from '../cliState';
 import { getProcessEnv } from '../envars';
 import logger from '../logger';
 
+/** Allow large script results and diagnostics on either stream, bounded in bytes. */
+export function getScriptExecutionOptions() {
+  return { env: getProcessEnv(), maxBuffer: 100_000_000 };
+}
+
 type Command = [string, ...string[]];
 
 interface Interpreter {

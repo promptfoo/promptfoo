@@ -2,7 +2,7 @@ import { execFile } from 'child_process';
 import { stat as fsStat, readFile } from 'fs/promises';
 
 import { getCache, isCacheEnabled } from '../../cache';
-import { getProcessEnv } from '../../envars';
+import { getScriptExecutionOptions } from '../../integrations/interpreter';
 import { getFileHashes, parseScriptParts, stripText } from '../../providers/scriptCompletion';
 import invariant from '../../util/invariant';
 import { safeJsonStringify } from '../../util/json';
@@ -47,7 +47,7 @@ export const executablePromptFunction = async (
 
     const options = {
       cwd: context.config?.basePath,
-      env: getProcessEnv(),
+      ...getScriptExecutionOptions(),
       timeout: context.config?.timeout || 60000, // Default 60 second timeout
     };
 
@@ -57,8 +57,8 @@ export const executablePromptFunction = async (
         return;
       }
 
-      const standardOutput = stripText(Buffer.from(stdout).toString('utf8').trim());
-      const errorOutput = stripText(Buffer.from(stderr).toString('utf8').trim());
+      const standardOutput = stripText(stdout.trim());
+      const errorOutput = stripText(stderr.trim());
 
       if (errorOutput && !standardOutput) {
         reject(new Error(errorOutput));

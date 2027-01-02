@@ -90,6 +90,15 @@ it('returns UTF-8 stdout without ANSI escapes, only treating stderr as fatal whe
   await expect(target.callApi(prompt)).rejects.toMatchObject({ code: 2 });
 });
 
+it('returns output and tolerates logs above the 1 MiB default of execFile', async () => {
+  const size = 1.5 * 1024 * 1024;
+  const target = new ScriptCompletionProvider(script);
+  write(`process.stdout.write('x'.repeat(${size}))`);
+  expect((await target.callApi(prompt)).output).toHaveLength(size);
+  write(`process.stderr.write('x'.repeat(${size})); process.stdout.write('done')`);
+  expect(await target.callApi(prompt)).toEqual({ output: 'done' });
+});
+
 it('reuses identical calls and invalidates cache after either script or file argument changes', async () => {
   enableCache();
   const data = path.join(dir, 'input.txt');
