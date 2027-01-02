@@ -815,6 +815,16 @@ describe('remote llm-rubric grading', () => {
     });
   });
 
+  it('does not invert a remote result that cannot expose the raw binary verdict', async () => {
+    const result = await runAssertion({
+      assertion: { type: 'not-llm-rubric', value: rubric, gradingMode: 'binary' },
+      test: { provider: localProvider() },
+      providerResponse: { output: text },
+    });
+    expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('uses the remote task when the caller prefers it over an implicit provider', async () => {
     const provider = localProvider();
     const result = await matchesLlmRubric(rubric, text, { provider }, undefined, undefined, {

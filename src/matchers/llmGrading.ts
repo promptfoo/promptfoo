@@ -1,6 +1,7 @@
 import cliState from '../cliState';
 import logger from '../logger';
 import {
+  BINARY_GRADING_PROMPT,
   DEFAULT_GRADING_PROMPT,
   GEVAL_PROMPT_EVALUATE,
   GEVAL_PROMPT_STEPS,
@@ -197,6 +198,7 @@ export async function matchesLlmRubric(
     );
   }
 
+  const binary = assertion?.gradingMode === 'binary';
   // Use remote grading when no provider is explicitly configured, or when a
   // caller injected an implicit default provider but still prefers remote.
   const shouldPreferRemote =
@@ -216,6 +218,15 @@ export async function matchesLlmRubric(
     cliState.config?.redteam &&
     shouldUseRemoteGrading({ canUseCodexDefaultProvider: true })
   ) {
+    // The remote task returns a normalized result without the original grader response.
+    if (binary) {
+      return {
+        ...graderFail(
+          'Binary rubric grading requires an explicit grading provider for remote tasks',
+        ),
+        assertion,
+      };
+    }
     try {
       return {
         ...(await doRemoteGrading({
@@ -240,7 +251,8 @@ export async function matchesLlmRubric(
     return await runJsonGradingPrompt({
       assertion,
       checkName: 'llm-rubric check',
-      defaultPrompt: DEFAULT_GRADING_PROMPT,
+      binary,
+      defaultPrompt: binary ? BINARY_GRADING_PROMPT : DEFAULT_GRADING_PROMPT,
       grading,
       label: 'llm-rubric',
       providerCallContext,
