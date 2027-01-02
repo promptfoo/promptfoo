@@ -951,6 +951,8 @@ Check that the selected provider permits your test cases and review its data ret
 
 The service can receive purpose, plugin configuration, injected inputs, account email, and target context. See [How attacks are generated](#how-attacks-are-generated) for routing and opt-out semantics. A self-hosted endpoint configured with `PROMPTFOO_REMOTE_GENERATION_URL` is a separate trusted recipient. Disabling Promptfoo remote generation does not make a hosted generator or grader local.
 
+A generated case can still require remote services at runtime. For example, with `PROMPTFOO_DISABLE_REDTEAM_REMOTE_GENERATION=true`, the CLI can save a `goat` case from an available base test, but `promptfoo eval` cannot run it. See [Disabling remote generation](/docs/red-team/troubleshooting/data-handling/#disabling-remote-generation).
+
 ### Custom Providers/Targets
 
 Promptfoo is very flexible and allows you to configure almost any code or API, with dozens of [providers](/docs/providers) supported out of the box.
