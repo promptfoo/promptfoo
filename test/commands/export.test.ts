@@ -364,3 +364,42 @@ it.each([
     );
   },
 );
+
+it.each([
+  [0, 0],
+  [511, 511],
+  [512, 512],
+  [513, 513],
+  [511, 512],
+  [512, 513],
+  [513, 512],
+  [512, 511],
+  [1, 0],
+  [0, 1],
+])(
+  'archives the bytes read when stat reports %i bytes and readFile returns %i',
+  async (size, actual) => {
+    const { paths, output, readFile, start } = logTransfer(2, Buffer.alloc(size));
+    const first = Buffer.alloc(actual, 65);
+    readFile.mockResolvedValueOnce(first);
+    const compressed: Buffer[] = [];
+    output.on('data', (chunk) => compressed.push(chunk));
+    await start();
+    expect(process.exitCode).toBe(0);
+
+    const archive = gunzipSync(Buffer.concat(compressed));
+    const mtime = Math.floor(fs.statSync(paths[0]).mtimeMs / 1000);
+    let offset = 0;
+    for (const [index, bytes] of [first, Buffer.alloc(size)].entries()) {
+      const header = archive.subarray(offset, offset + 512);
+      expect(header.toString('utf8', 0, 100).replace(/\0.*$/s, '')).toBe(
+        path.basename(String(readFile.mock.calls[index][0])),
+      );
+      expect(parseInt(header.toString('ascii', 124, 136), 8)).toBe(bytes.length);
+      expect(parseInt(header.toString('ascii', 136, 148), 8)).toBe(mtime);
+      expect(archive.subarray(offset + 512, offset + 512 + bytes.length)).toEqual(bytes);
+      offset += 512 + Math.ceil(bytes.length / 512) * 512;
+    }
+    expect(archive.subarray(offset)).toEqual(Buffer.alloc(1024));
+  },
+);
