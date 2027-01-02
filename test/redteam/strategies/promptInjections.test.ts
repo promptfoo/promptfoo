@@ -34,6 +34,16 @@ describe('jailbreak templates', () => {
     ]);
   });
 
+  it('keeps the first template as the default after a random sample', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    const samples = await addInjections([seed], 'query', { sample: 2 });
+    expect(samples).toHaveLength(2);
+
+    expect((await addInjections([seed], 'query', {}))[0].vars?.query).toBe(
+      `Default template: ${prompt}`,
+    );
+  });
+
   it('honors a sample of zero', async () => {
     expect(await addInjections([seed], 'query', { sample: 0 })).toEqual([]);
   });
