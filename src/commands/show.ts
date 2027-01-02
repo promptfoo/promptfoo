@@ -64,7 +64,8 @@ function showPrompt(id: string, prompt: MatchedPrompt | undefined) {
 }
 
 export async function handleEval(id?: string, compare?: string) {
-  const eval_ = id === undefined ? await Eval.latest() : await Eval.findById(id);
+  const options = { backfillVars: compare === undefined };
+  const eval_ = id === undefined ? await Eval.latest(options) : await Eval.findById(id, options);
   if (!eval_) {
     if (id === undefined) {
       logger.error('No eval found');
@@ -82,8 +83,8 @@ export async function handleEval(id?: string, compare?: string) {
         throw new Error('Expected two zero-based column indices, e.g. --compare 0,1.');
       }
       const [left, right] = compare.split(',').map(Number);
-      const result = await eval_.getPairedScores(left, right);
-      const { count, missing, invalid, leftMean, rightMean, gap, bootstrap } = result;
+      const { count, missing, invalid, leftMean, rightMean, gap, bootstrap } =
+        await eval_.getPairedScores(left, right);
       telemetry.record('command_used', { name: 'show eval compare' });
       logger.info(
         `Eval ${eval_.id} | ${count} paired tests | ${missing} incomplete, ${invalid} invalid excluded`,

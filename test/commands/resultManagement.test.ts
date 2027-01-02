@@ -12,6 +12,7 @@ import { evalsTable } from '../../src/database/tables';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import { updateResult } from '../../src/util/database';
 import { oldStyleEval } from '../factories/data/eval/database_records';
 import {
   createCompletedPrompt,
@@ -313,6 +314,57 @@ it('pairs older exports using table positions when the flat results have no indi
   const { stdout } = await ok('show', 'eval', legacy.id, '--compare', '0,1');
   expect(stdout).toContain('2 paired tests');
   expect(stdout).toContain('Gap (0 - 1): -0.2500');
+});
+
+it('uses saved table ratings for indexed legacy results without writing back vars', async () => {
+  const legacy = oldStyleEval();
+  const { table, results } = legacy.results;
+  table.body.push(structuredClone(table.body[0]));
+  legacy.results.results = [
+    [0.75, 0.75],
+    [1, 0],
+  ]
+    .flatMap((scores, testIdx) =>
+      scores.map((score, promptIdx) => {
+        table.body[testIdx].outputs[promptIdx].score = score;
+        return { ...results[promptIdx], testIdx, promptIdx, score };
+      }),
+    )
+    .reverse();
+  const db = await getDb();
+  await db.insert(evalsTable).values(legacy);
+  const evaluation = await Eval.findById(legacy.id);
+  if (!evaluation) {
+    throw new Error('Missing legacy evaluation');
+  }
+  const edited = await evaluation.getTable();
+  for (const [score, expected] of [
+    [0, '-0.3750'],
+    [1, '0.6250'],
+  ] as const) {
+    for (const row of edited.body) {
+      const pass = score === 1;
+      Object.assign(row.outputs[0], { score, pass, gradingResult: { score, pass } });
+    }
+    await updateResult(legacy.id, undefined, edited);
+    await db.update(evalsTable).set({ vars: null });
+    const { stdout } = await ok('show', 'eval', '--compare', '0,1');
+    expect.soft(stdout).toContain('Gap (0 - 1): ' + expected);
+    expect
+      .soft(await db.select({ vars: evalsTable.vars }).from(evalsTable))
+      .toEqual([{ vars: null }]);
+  }
+});
+
+it('rejects repeated evals saved before per-result repeat IDs', async () => {
+  const legacy = oldStyleEval();
+  legacy.results.table.body.push(structuredClone(legacy.results.table.body[0]));
+  const db = await getDb();
+  await db.insert(evalsTable).values({ ...legacy, runtimeOptions: { repeat: 2 } });
+  const result = await run('show', 'eval', legacy.id, '--compare', '0,1');
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain('Repeated runs');
+  expect(result.stdout).not.toContain('95% CI');
 });
 
 it('keeps a successful manual regrade even when an old assertion message remains', async () => {

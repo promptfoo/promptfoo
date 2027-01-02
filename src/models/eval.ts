@@ -418,7 +418,7 @@ export default class Eval {
    */
   shareableUrl?: string;
 
-  static async latest() {
+  static async latest(options?: { backfillVars?: boolean }) {
     const db = await getDb();
     const db_results = await db
       .select({
@@ -432,10 +432,10 @@ export default class Eval {
       return undefined;
     }
 
-    return await Eval.findById(db_results[0].id);
+    return Eval.findById(db_results[0].id, options);
   }
 
-  static async findById(id: string) {
+  static async findById(id: string, { backfillVars = true } = {}) {
     const db = await getDb();
 
     const evalData = await db.select().from(evalsTable).where(eq(evalsTable.id, id)).all();
@@ -492,7 +492,7 @@ export default class Eval {
     }
 
     // backfill vars
-    if (!eval_.vars || eval_.vars.length === 0) {
+    if (backfillVars && (!eval_.vars || eval_.vars.length === 0)) {
       const vars = await EvalQueries.getVarsFromEval(id);
       evalInstance.setVars(vars);
       await EvalQueries.setVars(id, vars);
@@ -1517,22 +1517,43 @@ export default class Eval {
     return stats;
   }
 
-  private scoreBatches() {
-    if (!this.useOldResults()) {
-      return this.fetchResultsBatched();
+  private async *scoreBatches() {
+    // Older saved runs can predate repeatGroupId on individual results.
+    const repeat = this.runtimeOptions?.repeat ?? this.config.evaluateOptions?.repeat ?? 1;
+    if (repeat > 1) {
+      throw new Error('Repeated runs are not independent cases. Compare an eval without repeats.');
     }
+    if (!this.useOldResults()) {
+      yield* this.fetchResultsBatched();
+      return;
+    }
+
     invariant(this.oldResults, 'Old results not found');
     const { results, table } = this.oldResults;
     if (results?.length && results.every((r) => r.testIdx != null && r.promptIdx != null)) {
-      return [results];
+      // Ratings update only the table. Keep execution errors, repeats and duplicate
+      // observations from indexed results, which can arrive in completion order.
+      const rows = new Map(table.body.map((row, i) => [row.testIdx ?? i, row.outputs]));
+      for (const result of results) {
+        const cell = rows.get(result.testIdx)?.[result.promptIdx];
+        if (!cell) {
+          yield [result];
+          continue;
+        }
+        const { score, pass, gradingResult } = cell;
+        yield [
+          { ...result, score, success: pass, gradingResult: gradingResult ?? result.gradingResult },
+        ];
+      }
+      return;
     }
-    // Older exports only identify pairs by position in the table. Do not use
-    // the order of the flat results array, which may reflect completion order.
-    return table.body.map((row, i) =>
-      row.outputs.flatMap((cell, promptIdx) =>
+
+    // Older exports only identify pairs by position in the table.
+    for (const [i, row] of table.body.entries()) {
+      yield row.outputs.flatMap((cell, promptIdx) =>
         cell ? [{ ...cell, testIdx: row.testIdx ?? i, promptIdx, success: cell.pass }] : [],
-      ),
-    );
+      );
+    }
   }
 
   getPairedScores(left: number, right: number) {

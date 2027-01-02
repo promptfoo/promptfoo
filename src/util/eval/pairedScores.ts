@@ -1,14 +1,11 @@
 import { createSeededRandom } from '../seededRandom';
 
-interface SavedOutcome {
+interface ScoreRow {
   failureReason: number;
   success?: boolean;
   error?: string | null;
   response?: { error?: string };
   gradingResult?: { pass: boolean } | null;
-}
-
-interface ScoreRow extends SavedOutcome {
   promptIdx: number;
   testIdx: number;
   score: number;
@@ -21,7 +18,7 @@ const ERROR_FAILURE_REASON = 2;
 const DRAWS = 2000;
 const SEED = 42;
 
-function hasExecutionError(row: SavedOutcome) {
+function hasExecutionError(row: ScoreRow) {
   if (row.failureReason === ERROR_FAILURE_REASON || row.response?.error) {
     return true;
   }
@@ -76,11 +73,9 @@ function bootstrap(differences: number[]) {
   };
 }
 
-async function collectPairs(
-  batches: Iterable<readonly ScoreRow[]> | AsyncIterable<readonly ScoreRow[]>,
-  left: number,
-  right: number,
-) {
+type ScoreBatches = Iterable<readonly ScoreRow[]> | AsyncIterable<readonly ScoreRow[]>;
+
+async function collectPairs(batches: ScoreBatches, left: number, right: number) {
   if (left === right || ![left, right].every((i) => Number.isSafeInteger(i) && i >= 0)) {
     throw new Error('Choose two distinct, zero-based column indices, e.g. --compare 0,1.');
   }
@@ -113,11 +108,7 @@ async function collectPairs(
   return pairs;
 }
 
-export async function comparePairedScores(
-  batches: Iterable<readonly ScoreRow[]> | AsyncIterable<readonly ScoreRow[]>,
-  left: number,
-  right: number,
-) {
+export async function comparePairedScores(batches: ScoreBatches, left: number, right: number) {
   const pairs = await collectPairs(batches, left, right);
   const differences: number[] = [];
   let leftTotal = 0;
