@@ -33,6 +33,7 @@ export interface EvaluationRecord {
   readonly prompts: CompletedPrompt[];
   readonly results: EvaluationStoreResult[];
   resultPersistenceFailed: boolean;
+  evalTimedOut?: boolean;
 }
 
 export interface EvaluationStore<

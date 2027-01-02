@@ -229,3 +229,16 @@ describe('results', () => {
     expect(output).toContain('0 errors (0%)');
   });
 });
+
+it.each([
+  [true, 0, '17 passed (85.00%; 95% CI 64.0–94.8%)'],
+  [true, 18, '17 passed (85.00%)'],
+  [false, 0, '17 passed (85.00%)'],
+] as const)(
+  'formats a sampled pass rate with opt-in %s and %s cache hits',
+  (showPassRateInterval, cacheHits, expected) => {
+    expect(summary({ successes: 17, failures: 3, cacheHits, showPassRateInterval })).toContain(
+      expected,
+    );
+  },
+);

@@ -77,7 +77,7 @@ interface RepeatStabilityResult {
 
 type MutableRepeatStabilityGroup = RepeatStabilityGroup & { scored: number };
 
-function isCachedResult(result: RepeatStabilityResult): boolean {
+export function isCachedResult(result: RepeatStabilityResult): boolean {
   if (result.response?.cached === true) {
     return true;
   }
