@@ -57,7 +57,6 @@ function getRuntimeMetadata() {
 }
 
 export class Telemetry {
-  private telemetryDisabledRecorded = false;
   private id: string | null = null;
 
   constructor(initializeImmediately: boolean = true) {
@@ -67,7 +66,7 @@ export class Telemetry {
   }
 
   initialize(): void {
-    if (this.id !== null) {
+    if (this.id !== null || this.disabled) {
       return;
     }
     this.id = getUserId();
@@ -112,23 +111,12 @@ export class Telemetry {
     return getEnvBool('PROMPTFOO_DISABLE_TELEMETRY');
   }
 
-  private recordTelemetryDisabled() {
-    if (!this.telemetryDisabledRecorded) {
-      this.sendEvent('feature_used', { feature: 'telemetry disabled' });
-      this.telemetryDisabledRecorded = true;
-    }
-  }
-
   record(eventName: TelemetryEventTypes, properties: EventProperties): void {
-    this.initialize();
     if (this.disabled) {
-      this.recordTelemetryDisabled();
-    } else {
-      this.sendEvent(eventName, properties);
+      return;
     }
-  }
+    this.initialize();
 
-  private sendEvent(eventName: TelemetryEventTypes, properties: EventProperties): void {
     const ciFlag = isCI();
     const personProperties = this.getPersonProperties(ciFlag);
     const propertiesWithMetadata = {

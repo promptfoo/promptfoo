@@ -57,11 +57,11 @@ Eval results are stored locally by default and can include prompts, outputs, var
 
 ### Do you collect any PII?
 
-Telemetry and Cloud features can send identifiers or other data to Promptfoo-operated endpoints. Setting `PROMPTFOO_DISABLE_TELEMETRY` records a one-time opt-out acknowledgment. The flag does not disable target, grader, sharing, update, registry, or media requests. See the [security policy](https://github.com/promptfoo/promptfoo/blob/main/SECURITY.md) for feature-specific data flows.
+When CLI or backend analytics are enabled, telemetry events include your local Promptfoo user ID and, if configured, your email address. Cloud features can also send account identifiers to Promptfoo-operated endpoints. See the [security policy](https://github.com/promptfoo/promptfoo/blob/main/SECURITY.md) for feature-specific data flows.
 
 ### Why do I still see one request after setting `PROMPTFOO_DISABLE_TELEMETRY`?
 
-When the CLI or local server first records an event with telemetry disabled, it can send an opt-out acknowledgment to `r.promptfoo.app` once per process. Account, update, and other hosted requests have separate controls.
+The CLI and local server disable product analytics without sending an opt-out acknowledgment. Account, target, grader, sharing, update, registry, and media requests have separate controls.
 
 ### How do I disable telemetry in the Web UI?
 
@@ -133,7 +133,7 @@ export PROMPTFOO_DISABLE_SHARING=1
 export PROMPTFOO_SELF_HOSTED=1
 ```
 
-Configure only local targets and local assertions. A local target paired with a hosted grader, embedding assertion, or integration can still make external requests; the telemetry opt-out acknowledgment is another version-specific exception.
+Configure only local targets and local assertions. A local target paired with a hosted grader, embedding assertion, or integration can still make external requests.
 
 These settings are not a network firewall. For strict offline or air-gapped use, combine local/self-hosted providers with network egress controls or use Promptfoo Enterprise On-Prem.
 
