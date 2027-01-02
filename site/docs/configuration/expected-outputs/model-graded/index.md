@@ -254,6 +254,10 @@ If none of these credentials is configured, the local text grader falls back to 
 
 Pin the grader to use the same model across environments.
 
+:::note
+Some model-graded assertions can fall back to `defaultTest.provider` before using the built-in grader. For tests that also generate responses with that provider, this can make a model grade its own output. Promptfoo warns when it selects this fallback for text grading.
+:::
+
 1. Using the `--grader` CLI option:
 
    ```
