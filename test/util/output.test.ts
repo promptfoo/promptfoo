@@ -956,6 +956,27 @@ it('exports CSV and JSONL rows without enumerating unrelated config properties',
   expect(JSON.parse(read('jsonl')).response.output).toBe('blue');
 });
 
+it.each([
+  ['indented code', 'def f(x):\n    if x:\n        return 1\n    return 0'],
+  ['trailing whitespace', '  indented\t \n'],
+  ['out-of-range escape', String.raw`\u{110000}`],
+  ['JSON escapes', String.raw`{"msg":"line1\nline2"}`],
+  ['backslash commands', String.raw`\frac{\theta}{2} C:\temp\new \x41 \u0041`],
+])('writes %s to Sheets exactly as returned', async (_name, text) => {
+  const prompt = createCompletedPrompt('Template', { label: 'same', provider: 'echo' });
+  const record = new Eval({}, { prompts: [prompt] });
+  await add(record, {
+    prompt,
+    response: { output: text },
+    gradingResult: { pass: true, score: 1, reason: text },
+  });
+  await add(record, { testIdx: 1, prompt, response: { output: text }, gradingResult: null });
+  await writeOutput('https://docs.google.com/spreadsheets/d/1234567890/edit', record, null);
+  const [rows] = vi.mocked(writeCsvToGoogleSheet).mock.lastCall!;
+  expect(rows[0]['[echo] same']).toBe(`[PASS] (1.00)\n\n${text}\n\nPass Reason: ${text}`);
+  expect(rows[1]['[echo] same']).toBe(`[PASS] (1.00)\n\n${text}`);
+});
+
 it('writes distinct Sheets columns for a shared label, preserving each score and verdict', async () => {
   const destination = 'https://docs.google.com/spreadsheets/d/1234567890/edit#gid=2';
   const providers = ['echo', 'azure', 'other'];

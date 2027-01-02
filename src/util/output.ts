@@ -3,7 +3,6 @@ import * as fsPromises from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 
-import dedent from 'dedent';
 import { XMLBuilder } from 'fast-xml-parser';
 import * as yaml from 'js-yaml';
 import { collectBlobHashes } from '../blobs/blobRefs';
@@ -299,16 +298,10 @@ const outputToSimpleString = (output: EvaluateTableOutput) => {
     namedScoresText.length > 0
       ? `(${output.score?.toFixed(2)}, ${namedScoresText})`
       : `(${output.score?.toFixed(2)})`;
-  const gradingResultText = output.gradingResult
-    ? `${output.pass ? 'Pass' : 'Fail'} Reason: ${output.gradingResult.reason}`
-    : '';
-  return dedent`
-      ${passFailText} ${scoreText}
-
-      ${output.text}
-
-      ${gradingResultText}
-    `.trim();
+  const cell = `${passFailText} ${scoreText}\n\n${output.text}`;
+  return output.gradingResult
+    ? `${cell}\n\n${output.pass ? 'Pass' : 'Fail'} Reason: ${output.gradingResult.reason}`
+    : cell;
 };
 
 const outputToHtmlReportCell = (output: EvaluateTableOutput) => {
