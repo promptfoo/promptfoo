@@ -15,6 +15,7 @@ import { ExternalLink } from 'lucide-react';
 import useCloudConfig from '../../../hooks/useCloudConfig';
 import { useApplyFilterFromMetric } from './hooks';
 import { useTableStore } from './store';
+import { getOwnMetricValue } from './utils';
 
 interface CustomMetricsProps {
   lookup: Record<string, number>;
@@ -39,24 +40,19 @@ interface MetricValueProps {
 }
 
 const MetricValue = ({ metric, score, counts, metricTotals }: MetricValueProps) => {
-  if (metricTotals && metricTotals[metric]) {
-    if (metricTotals[metric] === 0) {
-      return <span data-testid={`metric-value-${metric}`}>0%</span>;
-    }
+  const total = getOwnMetricValue(metricTotals, metric);
+  if (total) {
     return (
       <span data-testid={`metric-value-${metric}`}>
-        {((score / metricTotals[metric]) * 100).toFixed(2)}% ({score?.toFixed(2) ?? '0'}/
-        {metricTotals[metric]?.toFixed(2) ?? '0'})
+        {((score / total) * 100).toFixed(2)}% ({score?.toFixed(2) ?? '0'}/{total.toFixed(2)})
       </span>
     );
-  } else if (counts && counts[metric]) {
-    if (counts[metric] === 0) {
-      return <span data-testid={`metric-value-${metric}`}>0</span>;
-    }
+  }
+  const count = getOwnMetricValue(counts, metric);
+  if (count) {
     return (
       <span data-testid={`metric-value-${metric}`}>
-        {(score / counts[metric]).toFixed(2)} ({score?.toFixed(2) ?? '0'}/
-        {counts[metric]?.toFixed(2) ?? '0'})
+        {(score / count).toFixed(2)} ({score?.toFixed(2) ?? '0'}/{count.toFixed(2)})
       </span>
     );
   }

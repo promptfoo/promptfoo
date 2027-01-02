@@ -160,3 +160,16 @@ it('shows the reusable policy with its strategy and filters by its stored id', a
   ]);
   expect(filters()[0].field).toBeUndefined();
 });
+
+it('uses only own weights and counts for metrics with prototype names', () => {
+  renderWithProviders(
+    <CustomMetrics
+      lookup={{ ['__proto__']: 0.75, constructor: 1, toString: 2 }}
+      metricTotals={{ toString: 4 }}
+      counts={{ constructor: 2 }}
+    />,
+  );
+  expect(button('Filter by metric __proto__')).toHaveTextContent('0.75');
+  expect(button('Filter by metric constructor')).toHaveTextContent('0.50 (1.00/2.00)');
+  expect(button('Filter by metric toString')).toHaveTextContent('50.00% (2.00/4.00)');
+});

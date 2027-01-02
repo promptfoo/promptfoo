@@ -25,6 +25,7 @@ import {
 import { ErrorBoundary } from 'react-error-boundary';
 import { usePassRates } from './hooks';
 import { useTableStore } from './store';
+import { getOwnMetricValue } from './utils';
 import type { EvaluateTable } from '@promptfoo/types';
 
 interface ResultsChartsProps {
@@ -434,14 +435,16 @@ function MetricChart({ table }: ChartProps) {
     // Compute each metric's normalization value once; it depends only on the key, not the prompt.
     const normalizationValueByKey = new Map(
       namedScoreKeys.map((key) => {
-        const values = table.head.prompts.map((p) => p.metrics?.namedScores[key] || 0);
+        const values = table.head.prompts.map(
+          (p) => getOwnMetricValue(p.metrics?.namedScores, key) ?? 0,
+        );
         const maxValue = Math.max(...values);
         return [key, maxValue > 0 ? maxValue : Math.max(...values.map(Math.abs))];
       }),
     );
     const datasets = table.head.prompts.map((prompt, promptIdx) => {
       const data = namedScoreKeys.map((key) => {
-        const value = prompt.metrics?.namedScores[key] || 0;
+        const value = getOwnMetricValue(prompt.metrics?.namedScores, key) ?? 0;
         const normalizationValue = normalizationValueByKey.get(key) ?? 0;
         return normalizationValue > 0 ? value / normalizationValue : 0;
       });

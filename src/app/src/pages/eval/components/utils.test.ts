@@ -150,3 +150,13 @@ it('preserves saved schema keys without changing column order or conflating vari
   expect(vars).toEqual(['变量', 'a,b']);
   expect(hashVarSchema(['a', 'b', '变量'])).not.toBe('["a,b","变量"]');
 });
+
+it('ignores inherited denominators without losing explicit zero or legacy counts', () => {
+  const metrics = {
+    namedScoresCount: { constructor: 2, ['__proto__']: 3 },
+    namedScoreWeights: { ['__proto__']: 0 },
+  };
+  expect(getNamedMetricTotal(metrics, 'constructor')).toBe(2);
+  expect(getNamedMetricTotal(metrics, '__proto__')).toBe(0);
+  expect(getNamedMetricTotal(metrics, 'toString')).toBe(0);
+});
