@@ -8,7 +8,7 @@ providers:
   - id: http
     label: search
     config:
-      # Local mock server. To evaluate live results, use https://www.searchapi.io/api/v1/search
+      # Use a placeholder key locally. Follow the README before using a live key.
       url: http://127.0.0.1:8787/api/v1/search
       method: GET
       queryParams:

@@ -1,6 +1,5 @@
 /** Offline stand-in for a JSON search API. It never logs requests or credentials. */
 import http from 'node:http';
-import { pathToFileURL } from 'node:url';
 
 const PORT = 8787;
 const thumbnail = 'data:image/png;base64,iVBORw0KGgo=';
@@ -55,15 +54,17 @@ export function createMockServer() {
     if (!/^Bearer \S+$/.test(req.headers.authorization ?? '')) {
       return send(401, { error: 'Invalid API key.' });
     }
-    const organic_results = pages[url.searchParams.get('q')];
+    const query = url.searchParams.get('q');
     send(200, {
       search_metadata: { status: 'Success' },
-      ...(organic_results ? { organic_results } : { error: "Google didn't return any results." }),
+      ...(Object.hasOwn(pages, query)
+        ? { organic_results: pages[query] }
+        : { error: "Google didn't return any results." }),
     });
   });
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (import.meta.main) {
   createMockServer().listen(PORT, '127.0.0.1', () => {
     console.log(`Mock search API listening on http://127.0.0.1:${PORT}`);
   });
