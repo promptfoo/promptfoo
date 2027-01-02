@@ -425,6 +425,22 @@ describe('sanitizeObject', () => {
       expect(sanitizeObject(nested, { maxDepth: 1 })).toBe(JSON.stringify('"[REDACTED]"'));
     });
 
+    it('skips JSON parsing for plain and indented prompts', () => {
+      const parse = vi.spyOn(JSON, 'parse');
+      for (const prompt of ['Summarize this.', '- Summarize this.', ' '.repeat(64) + 'prompt ']) {
+        expect(sanitizeObject(prompt)).toBe(prompt);
+      }
+      expect(parse).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when valid JSON cannot be reserialized', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.spyOn(JSON, 'stringify').mockImplementationOnce(() => {
+        throw new RangeError('Serialization failed');
+      });
+      expect(sanitizeObject('{"password":"fixture"}')).toBe('[REDACTED]');
+    });
+
     it('should return invalid JSON strings unchanged', () => {
       const invalidJson = '{invalid json}';
       expect(sanitizeObject(invalidJson)).toBe(invalidJson);

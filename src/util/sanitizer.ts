@@ -11,7 +11,6 @@ import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './gradingProvider
 import type { EvalRuntimeOptions, TestCaseWithVarsFile, UnifiedConfig } from '../types';
 
 const MAX_DEPTH = 4;
-const EMPTY_OPTIONS = {};
 const DUMMY_BASE = 'http://placeholder';
 const URL_REFERENCE = /^(?:[a-z][a-z0-9+.-]*:\/\/|\/[^?#]*[?#])/i;
 
@@ -1204,11 +1203,9 @@ export function restoreAzureBlobSasTokens<T>(value: T, storedValue: unknown): T 
   return restoreAzureBlobSasTokensWithResult(value, storedValue).value;
 }
 
-// Long numbers can look like secrets. Leave numeric validation to JSON.parse.
-const JSON_PARSE_PREFIXES = '"[{-0123456789';
-// A literal followed by whitespace cannot be a form key or an opaque credential.
-const JSON_LITERAL_PREFIX = /^(?:true|false|null)(?:$|[ \t\n\r])/;
-const REDACTED_JSON_STRING = JSON.stringify(REDACTED);
+// Only JSON strings and containers need sanitizing. Also parse numbers because
+// long valid numbers can otherwise look like opaque credentials.
+const JSON_PREFIX = /^(?:["[{]|-?\d)/;
 
 function sanitizeJsonString(
   str: string,
@@ -1216,47 +1213,39 @@ function sanitizeJsonString(
   maxDepth: number,
   sanitizeUrls: boolean,
 ): string {
-  if (str.length === 0) {
+  if (!str || str === 'true' || str === 'false' || str === 'null') {
     return str;
   }
-  const first = str[0];
-  if (first <= ' ') {
-    // Only JSON strings and containers can change here. Limit the extra scan to short inputs.
-    const end = str[str.length - 1];
-    const canChange =
-      end === ' ' || end === '\t' || end === '\n' || end === '\r'
-        ? str.length > 64 || str.includes('[') || str.includes('{') || str.includes('"')
-        : end === ']' || end === '}' || end === '"';
-    if (!canChange) {
-      return str;
-    }
-  } else if (first === 'a' || first === 'A') {
-    const redacted = redactAzureBlobSasToken(str);
-    return redacted === str ? sanitizeText(str) : redacted;
-  } else if (!JSON_PARSE_PREFIXES.includes(first)) {
-    return JSON_LITERAL_PREFIX.test(str) ? str : sanitizeText(str);
+  if (!JSON_PREFIX.test(str.trimStart())) {
+    return sanitizeText(str);
   }
 
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(str);
-    if (parsed && typeof parsed === 'object') {
-      return JSON.stringify(recursiveSanitize(parsed, depth, maxDepth, sanitizeUrls));
-    }
-    if (typeof parsed === 'string') {
-      // Bound string unwrapping even when object traversal has no depth limit.
-      const sanitized =
-        depth >= maxDepth || depth >= 64
-          ? REDACTED
-          : sanitizeJsonString(parsed, depth + 1, maxDepth, sanitizeUrls);
-      return sanitized === REDACTED ? REDACTED_JSON_STRING : JSON.stringify(sanitized);
-    }
+    parsed = JSON.parse(str);
   } catch {
     return sanitizeText(str);
+  }
+
+  // Let sanitization failures reach sanitizeObject instead of returning the raw JSON.
+  if (parsed && typeof parsed === 'object') {
+    return JSON.stringify(recursiveSanitize(parsed, depth, maxDepth, sanitizeUrls));
+  }
+  if (typeof parsed === 'string') {
+    // Bound string unwrapping even when object traversal has no depth limit.
+    if (depth >= maxDepth || depth >= 64) {
+      return JSON.stringify(REDACTED);
+    }
+    return JSON.stringify(sanitizeJsonString(parsed, depth + 1, maxDepth, sanitizeUrls));
   }
   return str;
 }
 
 function sanitizeText(str: string): string {
+  const redacted = redactAzureBlobSasToken(str);
+  if (redacted !== str) {
+    return redacted;
+  }
   if (looksLikeUrlEncodedFormData(str)) {
     const sanitized = sanitizeUrlEncodedString(str);
     if (sanitized !== str) {
@@ -1548,7 +1537,7 @@ export function sanitizeObject(
     maxDepth?: number;
     // Config output and provider configs can carry credentials in any URL string or map key.
     sanitizeUrls?: boolean;
-  } = EMPTY_OPTIONS,
+  } = {},
 ): any {
   const { context = 'object', throwOnError, maxDepth = MAX_DEPTH, sanitizeUrls = false } = options;
 
