@@ -21,3 +21,11 @@ describe('legacy media parameter schema composition', () => {
     expect(schema.safeParse({ type: 'document', filename: params.filename }).success).toBe(false);
   });
 });
+
+it('preserves nullable provider URLs alongside optional API access URLs', () => {
+  const data = { key: 'audio/abcdef123456.mp3', exists: true, url: null };
+  for (const links of [data, { ...data, apiUrl: '/api/media/audio/abcdef123456.mp3' }]) {
+    const info = { success: true, data: links };
+    expect(MediaSchemas.Info.Response.parse(info)).toEqual(info);
+  }
+});

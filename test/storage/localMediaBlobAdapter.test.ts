@@ -56,8 +56,13 @@ describe('local media blob adapter', () => {
     const response = await get('info/' + requestedKey).expect(200);
     const { key, url } = response.body.data;
     expect(key).toBe(expectedKey);
-    expect(url).toContain('media%20with%20spaces%20%23100%25-');
-    expect(await fs.readFile(fileURLToPath(url))).toEqual(payload);
+    expect(url).toBe('/api/media/' + expectedKey);
+    const download = await request(app).get(url).expect(200);
+    expect(download.body).toEqual(payload);
+    expect(download.headers['content-length']).toBe(String(payload.length));
+    const localUrl = (await provider.getUrl(expectedKey))!;
+    expect(localUrl).toContain('media%20with%20spaces%20%23100%25-');
+    expect(await fs.readFile(fileURLToPath(localUrl))).toEqual(payload);
   }
 
   it('serves persisted blobs through uppercase media and info routes', async () => {
@@ -180,7 +185,7 @@ describe('local media blob adapter', () => {
     const response = await get(key).expect(200);
     expect(response.headers['content-type']).toContain(mime);
     expect(response.headers['x-content-type-options']).toBe('nosniff');
-    expect(response.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+    expect(response.headers['cache-control']).toBe('private, max-age=31536000, immutable');
     expect(response.headers['content-disposition']).toBe(disposition);
   });
 
@@ -309,7 +314,7 @@ describe('local media blob adapter', () => {
       expect(response.headers['content-type']).toBe('application/octet-stream');
       expect(response.headers['content-disposition']).toBe('attachment');
       expect(response.headers['content-length']).toBe(String(payload.length));
-      expect(response.headers['cache-control']).toBe('no-store');
+      expect(response.headers['cache-control']).toBe('private, no-store');
       expect(response.body).toEqual(payload);
 
       const restarted = new LocalFileSystemProvider({ basePath: directory });
@@ -317,7 +322,7 @@ describe('local media blob adapter', () => {
       const repaired = await get(key).expect(200);
       expect(repaired.headers['content-type']).toBe('image/jpeg');
       expect(repaired.headers['content-disposition']).toBeUndefined();
-      expect(repaired.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+      expect(repaired.headers['cache-control']).toBe('private, max-age=31536000, immutable');
       expect(repaired.body).toEqual(payload);
     },
   );

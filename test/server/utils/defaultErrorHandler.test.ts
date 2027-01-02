@@ -111,6 +111,22 @@ describe.each([
     },
   );
 
+  it('preserves the JSON error response when inspecting a prototype throws', async () => {
+    const error = new Proxy(
+      { status: 400 },
+      {
+        getPrototypeOf() {
+          throw new Error(canary);
+        },
+      },
+    );
+    const app = express().set('env', 'development');
+    app.get('/', (_req, _res, next) => next(error));
+    app.use(handler);
+    await request(app).get('/').expect(400, { error: 'Bad Request' });
+    expect(messages.join()).not.toContain(canary);
+  });
+
   it('keeps a throwing accessor private while reporting a formatting failure', async () => {
     const app = express();
     app.get('/', () => {

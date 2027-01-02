@@ -38,7 +38,16 @@ export const MediaInfoResponseSchema = z.object({
   data: z.object({
     key: z.string(),
     exists: z.literal(true),
-    url: z.string().nullable(),
+    url: z
+      .string()
+      .nullable()
+      .describe('Provider URL; local file URLs are replaced with the media API URL'),
+    apiUrl: z
+      .string()
+      .optional()
+      .describe(
+        'Server-relative media path including the Express mount. Prepend only the public prefix that a reverse proxy strips.',
+      ),
   }),
 });
 
