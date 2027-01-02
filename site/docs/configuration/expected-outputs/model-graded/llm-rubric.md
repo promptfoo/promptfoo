@@ -335,6 +335,21 @@ assert:
 
 The threshold is applied to the judge's numeric score. Promptfoo does not impose a universal 0–1 range on custom rubric scores. If the judge returns an explicit verdict, both that verdict and the threshold must pass.
 
+### Strict binary grading
+
+Set `gradingMode: binary` on an `llm-rubric` or `not-llm-rubric` assertion when only a boolean verdict should count.
+
+```yaml
+assert:
+  - type: not-llm-rubric
+    gradingMode: binary
+    value: The answer addresses the original request.
+```
+
+The grader must return one JSON object with a boolean `pass` and a nonblank string `reason`. A literal `true` passes the direct assertion, and a literal `false` passes the negated assertion. Invalid verdicts, incomplete responses and provider errors fail both with `metadata.graderError`. Promptfoo rejects duplicate top-level keys when it receives the original JSON text. It cannot detect duplicates that the provider has already collapsed into an object. This mode uses the configured or default grading provider and derives a score of 0 or 1 from the verdict. The matcher ignores the returned score and the assertion threshold. Providers such as OpenAI Decisions and Gemini Decisions still apply their own threshold to produce the boolean verdict.
+
+Bedrock can also report why a generation ended outside binary grading. For example, when Titan returns `LENGTH`, a [`finish-reason` assertion](/docs/configuration/expected-outputs/deterministic#finish-reason) can match `length` even when the answer contains text.
+
 ## Pass vs. Score Semantics
 
 - PASS is determined by the LLM's boolean `pass` field unless you set a `threshold`.

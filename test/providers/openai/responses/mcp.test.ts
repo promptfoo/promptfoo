@@ -51,6 +51,74 @@ describe('Responses MCP tools', () => {
     expect(result.output).toContain('MCP Approval Required for wiki.lookup: {"repo":"repo-a"}');
   });
 
+  const completed = { ...lookup, output: 'Page 42', error: null };
+  const search = {
+    type: 'tool_search_call',
+    status: 'completed',
+    execution: 'server',
+    call_id: null,
+  };
+  const root = { agent_name: '/root' };
+  const child = { agent_name: '/root/research' };
+  const preamble = createResponseMessage('Checking the wiki.');
+  it.each([
+    { items: [preamble, completed], final: true },
+    { items: [preamble, { ...completed, output: '' }], final: true },
+    { items: [{ ...completed, status: 'completed' }], final: true },
+    { items: [preamble, { type: 'mcp_list_tools', tools: [{ name: 'lookup' }] }], final: true },
+    { items: [preamble, search], final: true },
+    { items: [preamble, { ...search, type: 'tool_search_output', tools: [] }], final: true },
+    { items: [{ ...completed, status: 'calling' }], final: false },
+    { items: [{ ...search, status: 'in_progress' }], final: false },
+    { items: [lookup], final: false },
+    { items: [{ ...lookup, agent: root, status: 'in_progress' }], final: false },
+    { items: [{ ...lookup, agent: child, status: 'calling' }], final: false },
+    { items: [{ ...lookup, agent: root }], final: false },
+    { items: [{ ...search, agent: child, status: 'incomplete' }], final: false },
+    { items: [{ ...completed, agent: root }], final: true },
+    { items: [{ ...completed, agent: child }], final: true },
+    { items: [completed, preamble], final: false },
+    { items: [preamble, { ...completed, error: 'Missing' }], final: false },
+    { items: [preamble, lookup], final: false },
+    { items: [{ ...search, execution: 'client', call_id: 'search' }], final: false },
+    ...[
+      'mcp_approval_request',
+      'computer_call',
+      'shell_call',
+      'local_shell_call',
+      'apply_patch_call',
+    ].map((type) => ({ items: [{ ...lookup, type }], final: false })),
+  ])('checks a binary verdict after $items', async ({ items, final }) => {
+    const tool = items.find((item) => 'execution' in item);
+    const execution =
+      tool && 'execution' in tool && (tool.execution === 'client' ? 'client' : 'server');
+    const multiAgent = items.some((item) => 'agent' in item);
+    const judge = responses(
+      {
+        ...(multiAgent && { passthrough: { multi_agent: { enabled: true } } }),
+        tools: execution ? [{ type: 'tool_search', execution }] : [mcp],
+      },
+      multiAgent ? 'gpt-6.2-sol' : undefined,
+    );
+    const message = {
+      ...createResponseMessage('{"pass":false,"reason":"No match"}'),
+      ...(multiAgent && { agent: root, phase: 'final_answer', status: 'completed' }),
+    };
+    for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+      reply({ status: 'completed', output: [...items, message] });
+      const result = await runAssertion({
+        assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+        test: { options: { provider: judge } },
+        providerResponse: { output: 'cat' },
+      });
+      if (final) {
+        expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason: 'No match' });
+      } else {
+        expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+      }
+    }
+  });
+
   it.each([
     {
       tools: [{ ...mcp, require_approval: 'never' as const }],

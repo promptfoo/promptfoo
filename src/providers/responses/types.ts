@@ -22,6 +22,7 @@ export interface ProcessorContext extends ResponseProcessingOptions {
 
 export interface ResponseProcessingOptions {
   multiAgent?: boolean;
+  binaryRubric?: boolean;
   suppressReasoningOutput?: boolean;
   suppressWebSearchOutput?: boolean;
   emptyLengthError?: string;
@@ -34,6 +35,7 @@ export interface ResponseOutputItem {
 }
 
 export interface ProcessedOutput {
+  incompleteAnswer?: boolean;
   result: string;
   toolCalls?: ChatCompletionMessageToolCall[];
   refusal: string;

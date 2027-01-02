@@ -613,8 +613,17 @@ abstract class OllamaGenerationProvider implements ApiProvider {
         thinking = joinText(frames.map((frame) => frame.thinking));
       }
 
-      output = applyOllamaThinking(output, thinking, this.config.showThinking);
-      const finishReason = normalizeFinishReason(finalChunk?.done_reason);
+      output = applyOllamaThinking(
+        output,
+        thinking,
+        context?.binaryRubric ? false : this.config.showThinking,
+      );
+      // A partial stream may already contain syntactically valid verdict JSON.
+      const finishReason =
+        context?.binaryRubric &&
+        (finalChunk?.done !== true || frames[frames.length - 1] !== finalChunk)
+          ? 'incomplete'
+          : normalizeFinishReason(finalChunk?.done_reason);
       const tokenUsage = finalChunk ? extractOllamaTokenUsage(finalChunk) : undefined;
 
       return withResponseCacheMetadata(

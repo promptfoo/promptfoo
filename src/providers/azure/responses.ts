@@ -68,7 +68,7 @@ function formatAzureResult(
     return result;
   }
   if (result.metadata?.responseStatus === 'completed') {
-    result.finishReason = 'stop';
+    result.finishReason ??= 'stop';
   }
   if (
     !flagged &&
@@ -430,6 +430,7 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
       cached,
       {
         multiAgent: body.multi_agent?.enabled === true,
+        binaryRubric: context?.binaryRubric,
         suppressReasoningOutput: this.isDefaultTextProvider,
       },
     );

@@ -21,6 +21,8 @@ import { loadApiProvider } from '../../../src/providers';
 import {
   AWS_BEDROCK_MODELS,
   AwsBedrockCompletionProvider,
+  type BedrockAmazonNova2GenerationOptions,
+  type BedrockModelFamily,
 } from '../../../src/providers/bedrock/index';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 
@@ -69,8 +71,10 @@ const credentials = {
   secretAccessKey: 'secret',
   sessionToken: 'session',
 };
-const provider = (config: BedrockOptions = {}, model = claude) =>
-  new AwsBedrockCompletionProvider(model, { config });
+const provider = (
+  config: BedrockOptions & { inferenceModelType?: BedrockModelFamily } = {},
+  model = claude,
+) => new AwsBedrockCompletionProvider(model, { config });
 
 function reply(payload: unknown) {
   return {
@@ -511,6 +515,279 @@ describe('Bedrock InvokeModel', () => {
     expect(result.cost).toBeCloseTo(0.00007, 8);
     expect((await client.callApi('Hi')).output).toBe('Hello');
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['meta.llama3-8b-instruct-v1:0', { generation: 'Hi', stop_reason: 'length' }],
+    [
+      'amazon.nova-pro-v1:0',
+      { output: { message: { content: [{ text: 'Hi' }] } }, stopReason: 'max_tokens' },
+    ],
+    ['mistral.mistral-large-2402-v1:0', { outputs: [{ text: 'Hi', stop_reason: 'length' }] }],
+    [gptOss, { choices: [{ message: { content: 'Hi' }, finish_reason: 'length' }] }],
+  ] as const)('reports truncated InvokeModel output for %s', async (model, payload) => {
+    expect(await invoke(model, payload)).toMatchObject({ output: 'Hi', finishReason: 'length' });
+  });
+
+  it.each([
+    ['Command', 'COMPLETE', 'stop'],
+    ['Command', 'MAX_TOKENS', 'length'],
+    ['CommandR', 'COMPLETE', 'stop'],
+    ['CommandR', 'MAX_TOKENS', 'length'],
+    ['Titan', 'LENGTH', 'length'],
+    ['Titan', 'FINISHED', 'stop'],
+    ['Titan', 'STOP_CRITERIA_MET', 'stop'],
+    ['Titan', 'CONTENT_FILTERED', 'content_filter'],
+    ['Claude', 'max_tokens', 'length'],
+    ['Claude', 'end_turn', 'stop'],
+    ['Claude', 'stop_sequence', 'stop'],
+  ] as const)(
+    'preserves %s %s for live and cached binary grading',
+    async (family, reason, finishReason) => {
+      useCache();
+      const text = '{"pass":false,"reason":"partial"}';
+      const models = {
+        Command: {
+          id: 'cohere.command-custom',
+          body: { generations: [{ text, finish_reason: reason }] },
+        },
+        CommandR: {
+          id: 'cohere.command-r-v1:0',
+          body: { text, finish_reason: reason },
+        },
+        Titan: {
+          id: opaqueArn,
+          body: { results: [{ outputText: text, completionReason: reason }] },
+        },
+        Claude: {
+          id: 'us.anthropic.claude-sonnet-4-6',
+          body: {
+            content: [{ type: 'text', text }],
+            stop_reason: reason,
+            usage: { input_tokens: 10, output_tokens: 5 },
+          },
+        },
+      };
+      const model = models[family];
+      send.mockResolvedValueOnce(reply(model.body));
+      const judge = provider(family === 'Titan' ? { inferenceModelType: 'titan' } : {}, model.id);
+      const call = vi.spyOn(judge, 'callApi');
+      for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+        const result = await runAssertion({
+          assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+          test: { options: { provider: judge } },
+          providerResponse: { output: 'robin' },
+        });
+        if (finishReason === 'stop') {
+          const pass = type === 'not-llm-rubric';
+          expect(result).toMatchObject({ pass, score: Number(pass), reason: 'partial' });
+        } else {
+          expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+        }
+      }
+      await expect(call.mock.results[1].value).resolves.toMatchObject({
+        cached: true,
+        finishReason,
+      });
+      const ordinary = await judge.callApi(call.mock.calls[0][0]);
+      expect(ordinary).toMatchObject({ cached: true, finishReason });
+      expect(send).toHaveBeenCalledOnce();
+    },
+  );
+
+  describe.each(['us.deepseek.r1-v1:0', 'qwen.qwen3-32b-v1:0'])('%s literal tags', (model) => {
+    const implicit = model.includes('deepseek') ? ['{"candidate":false}\n</think>\n'] : [];
+    it.each(['', '  <think>Considering...</think>  ', ...implicit])(
+      'preserves literal tags in the verdict after %j',
+      async (prefix) => {
+        const reason = 'Contains <think>leaked reasoning</think>.';
+        const verdict = JSON.stringify({ pass: false, reason });
+        const content = prefix + verdict;
+        useCache();
+        send.mockImplementation(async () =>
+          reply({
+            choices: [
+              {
+                ...(model.includes('deepseek') ? { text: content } : { message: { content } }),
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 10, completion_tokens: 5 },
+          }),
+        );
+        const judge = provider({}, model);
+        const call = vi.spyOn(judge, 'callApi');
+        for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+          const result = await runAssertion({
+            assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+            test: { options: { provider: judge } },
+            providerResponse: { output: 'cat' },
+          });
+          expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason });
+        }
+        await expect(call.mock.results[1].value).resolves.toMatchObject({
+          cached: true,
+          output: verdict,
+        });
+        expect(send).toHaveBeenCalledOnce();
+        expect((await judge.callApi(call.mock.calls[0][0])).output).toBe(content);
+      },
+    );
+  });
+  describe.each([
+    ['us.deepseek.r1-v1:0', 'think'],
+    ['openai.gpt-oss-20b-1:0', 'reasoning'],
+    ['qwen.qwen3-32b-v1:0', 'think'],
+    ['google.gemma-3-4b-it', 'think'],
+  ])('%s binary grading', (model, tag) => {
+    it.each(['stop', 'length'])(
+      'extracts the final answer and respects %s',
+      async (finish_reason) => {
+        const verdict = '{"pass":false,"reason":"final answer"}';
+        const content = `<${tag}>Considering...</${tag}>\n${verdict}`;
+        const choice = model.includes('deepseek') ? { text: content } : { message: { content } };
+        useCache();
+        send.mockImplementation(async () =>
+          reply({
+            choices: [{ ...choice, finish_reason }],
+            usage: { prompt_tokens: 10, completion_tokens: 5 },
+          }),
+        );
+        const judge = provider({}, model);
+        const call = vi.spyOn(judge, 'callApi');
+        for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+          const result = await runAssertion({
+            assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+            test: { options: { provider: judge } },
+            providerResponse: { output: 'robin' },
+          });
+          if (finish_reason === 'length') {
+            expect(result).toMatchObject({
+              pass: false,
+              score: 0,
+              metadata: { graderError: true },
+            });
+          } else {
+            expect(result).toMatchObject({
+              pass: type === 'not-llm-rubric',
+              reason: 'final answer',
+            });
+          }
+        }
+        await expect(call.mock.results[1].value).resolves.toMatchObject({
+          cached: true,
+          output: verdict,
+        });
+        expect(send).toHaveBeenCalledOnce();
+        expect((await judge.callApi(call.mock.calls[0][0])).output).toContain('Considering...');
+      },
+    );
+  });
+
+  it.each(['nova', 'nova2'] as const)(
+    'sends a native Nova instruction to a %s profile with a custom ID',
+    async (inferenceModelType) => {
+      const judge = provider({ inferenceModelType }, opaqueArn);
+      vi.spyOn(judge, 'id').mockReturnValue('custom-judge');
+      const text = '{"pass":true,"reason":"Bird"}';
+      send.mockResolvedValueOnce(
+        reply({
+          output: { message: { role: 'assistant', content: [{ text }] } },
+          stopReason: 'end_turn',
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        }),
+      );
+      const content = [{ text: 'Check the answer' }];
+      const rubricPrompt = JSON.stringify([{ role: 'user', content }]);
+      const result = await runAssertion({
+        assertion: { type: 'llm-rubric', gradingMode: 'binary', value: 'Names a bird' },
+        test: { options: { provider: judge, rubricPrompt } },
+        providerResponse: { output: 'robin' },
+      });
+      expect(result.pass).toBe(true);
+      expect(body().messages[0].content).toEqual([
+        ...content,
+        { text: expect.stringContaining('Return exactly one JSON object') },
+      ]);
+    },
+  );
+
+  describe.each(['Claude', 'Nova 2'])('%s binary grading', (family) => {
+    it.each([
+      ['end_turn', ''],
+      ['max_tokens', ''],
+      ['end_turn', 'Verdict: '],
+    ])(
+      'grades only the final answer with %s and prefix "%s" on fresh and cached responses',
+      async (stop_reason, prefix) => {
+        const verdict = prefix + '{"pass":false,"reason":"final answer"}';
+        const nova = family === 'Nova 2';
+        const payload = nova
+          ? {
+              output: {
+                message: {
+                  role: 'assistant',
+                  content: [
+                    { reasoningContent: { reasoningText: { text: 'Considering...' } } },
+                    { text: verdict },
+                  ],
+                },
+              },
+              stopReason: stop_reason,
+              usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+            }
+          : {
+              content: [
+                { type: 'text', text: 'Checking...' },
+                { type: 'server_tool_use', name: 'web_search', id: 'srv_1', input: {} },
+                { type: 'web_search_tool_result', tool_use_id: 'srv_1', content: [] },
+                { type: 'thinking', thinking: 'Considering...', signature: 'sig' },
+                { type: 'text', text: verdict },
+              ],
+              stop_reason,
+              usage: { input_tokens: 10, output_tokens: 5 },
+            };
+        useCache();
+        send.mockImplementation(async () => reply(payload));
+        const novaConfig: BedrockAmazonNova2GenerationOptions = {
+          reasoningConfig: { type: 'enabled', maxReasoningEffort: 'high' },
+        };
+        const judge = nova
+          ? provider(novaConfig, 'us.amazon.nova-2-lite-v1:0')
+          : provider({ showThinking: true }, 'us.anthropic.claude-sonnet-4-6');
+        const call = vi.spyOn(judge, 'callApi');
+        for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+          const result = await runAssertion({
+            assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+            test: { options: { provider: judge } },
+            providerResponse: { output: 'robin' },
+          });
+          if (stop_reason === 'max_tokens' || prefix) {
+            expect(result).toMatchObject({
+              pass: false,
+              score: 0,
+              metadata: { graderError: true },
+            });
+          } else {
+            expect(result).toMatchObject({
+              pass: type === 'not-llm-rubric',
+              reason: 'final answer',
+            });
+          }
+        }
+        await expect(call.mock.results[1].value).resolves.toMatchObject({
+          cached: true,
+          output: verdict,
+        });
+        expect(send).toHaveBeenCalledOnce();
+        const ordinary = await judge.callApi(call.mock.calls[0][0]);
+        if (!nova) {
+          expect(ordinary.output).toContain('Checking...');
+        }
+        expect(ordinary.output).toContain('Considering...');
+        expect(ordinary.output).toContain(verdict);
+      },
+    );
   });
 
   it('reports Claude classifier refusals from fresh and cached InvokeModel responses', async () => {
@@ -1045,6 +1322,12 @@ describe('Bedrock InvokeModel', () => {
       const turns = [{ role: 'system', content: 'Rules' }, ...messages];
       await invoke('mistral.devstral-2-123b', {}, {}, JSON.stringify(turns));
       expect(body()).toEqual({ messages: turns, max_tokens: 1024, temperature: 0, top_p: 1 });
+    });
+
+    it('hides JSON reasoning with an implicit opening R1 tag', async () => {
+      const text = '{"candidate":false}\n</think>\nYes';
+      const result = await invoke(r1, { choices: [{ text }], usage }, { showThinking: false });
+      expect(result.output).toBe('Yes');
     });
 
     it('opens R1 reasoning and reads the final text from the first completion', async () => {

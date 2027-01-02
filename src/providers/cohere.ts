@@ -368,7 +368,7 @@ function getV2TextContent(data: any): string | undefined {
     .join('');
 }
 
-function getV2FinishReason(raw: unknown): string | undefined {
+function getChatFinishReason(raw: unknown): string | undefined {
   if (typeof raw !== 'string') {
     return undefined;
   }
@@ -678,7 +678,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         maxTokens: config.max_tokens,
         ...getSpanTestContext(context),
       },
-      () => this.callApiInternal(prompt, config, options?.abortSignal),
+      () => this.callApiInternal(prompt, config, options?.abortSignal, context?.binaryRubric),
       (response) => extractGenAIResponse(response, true),
     );
   }
@@ -708,13 +708,14 @@ export class CohereChatCompletionProvider implements ApiProvider {
     prompt: string,
     config: CohereChatOptions,
     signal?: AbortSignal,
+    binaryRubric = false,
   ): Promise<ProviderResponse> {
     if (!this.apiKey) {
       return { error: 'Cohere API key is not set. Please provide a valid apiKey.' };
     }
 
     if (COHERE_V2_CHAT_MODELS.has(this.modelName)) {
-      return this.callV2ChatApi(prompt, config, signal);
+      return this.callV2ChatApi(prompt, config, signal, binaryRubric);
     }
 
     const defaultParams = {
@@ -770,18 +771,27 @@ export class CohereChatCompletionProvider implements ApiProvider {
         numRequests: 1,
       };
 
+      const searchQueries = this.config.showSearchQueries
+        ? data.search_queries?.map((query) => query.text)
+        : undefined;
+      const documents = this.config.showDocuments ? data.documents : undefined;
       let output = data.text;
-      if (this.config.showSearchQueries && data.search_queries) {
-        output +=
-          '\n\nSearch Queries:\n' + data.search_queries.map((query) => query.text).join('\n');
+      if (!binaryRubric && searchQueries) {
+        output += '\n\nSearch Queries:\n' + searchQueries.join('\n');
       }
-      if (this.config.showDocuments && data.documents) {
-        output += '\n\nDocuments:\n' + data.documents.map((doc) => JSON.stringify(doc)).join('\n');
+      if (!binaryRubric && documents) {
+        output += '\n\nDocuments:\n' + documents.map((doc) => JSON.stringify(doc)).join('\n');
       }
+      const finishReason = getChatFinishReason(data.finish_reason);
       return {
         cached,
         output,
         tokenUsage,
+        ...(binaryRubric &&
+          (searchQueries || documents) && {
+            metadata: { cohere: { searchQueries, documents } },
+          }),
+        ...(finishReason && { finishReason }),
       };
     } catch (error) {
       rethrowCallerAbort(error, signal);
@@ -794,6 +804,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
     prompt: string,
     config: CohereChatOptions,
     signal?: AbortSignal,
+    binaryRubric = false,
   ): Promise<ProviderResponse> {
     const defaultParams = {
       temperature: 0.3,
@@ -872,7 +883,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         completion: completionTokens,
         numRequests: 1,
       };
-      const finishReason = getV2FinishReason(data?.finish_reason);
+      const finishReason = getChatFinishReason(data?.finish_reason);
       const output = getV2Output(data);
       if (finishReason === 'error' || finishReason === 'timeout') {
         // A 200 response can contain a failed generation. Partial text is diagnostic only.
@@ -890,7 +901,9 @@ export class CohereChatCompletionProvider implements ApiProvider {
       const metadata = getV2ResponseMetadata(data);
       return {
         cached,
-        output: appendV2Documents(output, data, Boolean(params.showDocuments)),
+        output: binaryRubric
+          ? output
+          : appendV2Documents(output, data, Boolean(params.showDocuments)),
         tokenUsage,
         ...(finishReason ? { finishReason } : {}),
         ...(metadata ? { metadata } : {}),

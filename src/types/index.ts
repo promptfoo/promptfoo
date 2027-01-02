@@ -814,6 +814,9 @@ export const AssertionSchema = z.object({
   // Some assertions (similarity, llm-rubric, agent-rubric) require a grading provider
   provider: z.custom<GradingConfig['provider']>().optional(),
 
+  // Require a boolean verdict for an llm-rubric assertion.
+  gradingMode: z.literal('binary').optional(),
+
   // Override the grading rubric
   rubricPrompt: z.custom<GradingConfig['rubricPrompt']>().optional(),
 

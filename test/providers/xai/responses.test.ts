@@ -50,6 +50,20 @@ beforeEach(() => {
 });
 
 describe('xAI Responses requests', () => {
+  it('grades only the final answer without changing ordinary reasoning summaries', async () => {
+    const summary = { type: 'reasoning', summary: [{ text: 'Computed answer' }] };
+    const tool = { type: 'mcp_call', name: 'lookup', output: 'four' };
+    post.mockResolvedValueOnce(Response.json({ output: [summary, tool, message('4')], usage }));
+    const judge = provider('grok-4.7');
+    const ctx = { vars: {}, prompt: { raw: 'test', label: 'test' } };
+    const grading = { ...ctx, binaryRubric: true };
+    expect((await judge.callApi('test', grading)).output).toBe('4');
+    post.mockResolvedValueOnce(Response.json({ output: [summary, tool, message('4')], usage }));
+    expect((await judge.callApi('test', ctx)).output).toBe(
+      'Reasoning: Computed answer\nMCP Tool Result (lookup): four\n4',
+    );
+  });
+
   it('sends the scoped key to the scoped URL before ambient and regional defaults', async () => {
     mockProcessEnv({ XAI_API_BASE_URL: 'https://process.example/v1' });
     const responses = createXAIResponsesProvider('xai:responses:grok-4.7', {
@@ -528,13 +542,70 @@ describe('streamed xAI Responses', () => {
     type: 'response.completed',
     response: { id: 'resp_stream', model: 'grok-4.3', output, usage },
   });
-  function stream(events: (string | object)[], config = {}) {
+  function stream(events: (string | object)[], config = {}, binaryRubric = false) {
     const sse = events
       .map((event) => `data: ${typeof event === 'string' ? event : JSON.stringify(event)}\n`)
       .join('\n');
     post.mockResolvedValue(new Response(sse, { headers: { 'Content-Type': 'text/event-stream' } }));
-    return provider('grok-4.3', { ...config, stream: true }).callApi('hello');
+    return provider('grok-4.3', { ...config, stream: true }).callApi('hello', {
+      ...context(),
+      binaryRubric,
+    });
   }
+
+  const lookup = { type: 'function_call', name: 'lookup', call_id: 'call_1', arguments: '{}' };
+  const started = {
+    type: 'response.output_item.added',
+    item: { type: 'message', status: 'in_progress' },
+  };
+  it.each([
+    started,
+    { type: 'response.function_call_arguments.delta' },
+    { type: 'response.content_part.done', part: { type: 'refusal' } },
+    { type: 'response.output_item.added', item: lookup },
+    { type: 'response.output_item.done', item: lookup },
+    { type: 'response.output_item.done', item: { type: 'message', status: 'incomplete' } },
+    { type: 'response.output_item.done', item: { type: 'message', phase: 'commentary' } },
+    { type: 'response.output_item.done', item: { type: 'message', role: 'user' } },
+    {
+      type: 'response.output_item.done',
+      item: { type: 'message', content: [{ type: 'refusal' }] },
+    },
+    { type: 'response.refusal.delta' },
+    { type: 'response.incomplete' },
+    { type: 'response.failed' },
+  ])('requires a snapshot before grading a non-final stream with %j', async (event) => {
+    const verdict = '{"pass":false,"reason":"Needs lookup"}';
+    const events = [delta(verdict), event];
+    expect((await stream([...events, '[DONE]'], {}, true)).error).toContain(
+      'terminal response event',
+    );
+    expect((await stream([...events, '[DONE]'])).output).toBe(verdict);
+    expect((await stream([...events, completed(message(verdict))], {}, true)).output).toBe(verdict);
+  });
+
+  it('requires completion before grading streamed binary verdicts', async () => {
+    const verdict = '{"pass":false,"reason":"partial answer"}';
+    expect((await stream([delta(verdict)], {}, true)).error).toContain('terminal response event');
+    const partial = {
+      type: 'response.in_progress',
+      response: { status: 'in_progress', output: [message(verdict)] },
+    };
+    expect((await stream([partial, '[DONE]'], {}, true)).error).toContain(
+      'terminal response event',
+    );
+    expect((await stream([delta(verdict), '[DONE]'], {}, true)).output).toBe(verdict);
+    const final = {
+      type: 'response.output_item.done',
+      item: { type: 'message', status: 'completed' },
+    };
+    const text = { type: 'response.content_part.done', part: { type: 'output_text' } };
+    expect(
+      (await stream([started, summary, delta(verdict), text, final, '[DONE]'], {}, true)).output,
+    ).toBe(verdict);
+    expect((await stream([completed(message(verdict))], {}, true)).output).toBe(verdict);
+    expect((await stream([delta(verdict)])).output).toBe(verdict);
+  });
 
   it('recovers the authenticated stream after malformed data without logging it in silent mode', async () => {
     const secret = 'not-json-secret-sentinel';

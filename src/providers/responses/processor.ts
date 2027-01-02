@@ -91,6 +91,47 @@ export function getResponsesTokenUsage(data: any, cached: boolean): Partial<Toke
   return {};
 }
 
+// Only a successful hosted result separates an untagged preamble from a verdict.
+// MCP can omit status. A call without a result may still need approval.
+function hostedToolStatus(
+  item: ResponseOutputItem | undefined,
+  responseComplete: boolean,
+): 'completed' | 'pending' | undefined {
+  if (!item || item.error != null || item.status === 'failed') {
+    return;
+  }
+  switch (item.type) {
+    case 'mcp_call':
+      if (item.status == null) {
+        return responseComplete && typeof item.output === 'string' ? 'completed' : 'pending';
+      }
+      break;
+    case 'mcp_list_tools':
+      return responseComplete && Array.isArray(item.tools) ? 'completed' : undefined;
+    case 'tool_search_call':
+    case 'tool_search_output':
+      if (item.execution !== 'server') {
+        return;
+      }
+      break;
+    case 'web_search_call':
+    case 'file_search_call':
+    case 'code_interpreter_call':
+    case 'image_generation_call':
+      break;
+    default:
+      return;
+  }
+  if (item.status != null) {
+    return item.status === 'completed' ? 'completed' : 'pending';
+  }
+}
+
+function hasCompletedRootAnswer(items: ResponseOutputItem[]): boolean {
+  const answers = items.filter(isRootFinalAnswer);
+  return answers.length === 1 && (answers[0].status == null || answers[0].status === 'completed');
+}
+
 /**
  * Shared response processor for OpenAI and Azure Responses APIs.
  * Handles all response types with identical logic to ensure feature parity.
@@ -137,6 +178,9 @@ export class ResponsesProcessor {
       if (options.preserveChatDefaults && data.status === 'completed') {
         finishReason = toolCalls?.length ? 'tool_calls' : 'stop';
       }
+      if (processedOutput.incompleteAnswer) {
+        finishReason = 'incomplete';
+      }
       const cost = this.config.costCalculator(
         this.config.modelName,
         data.usage,
@@ -154,6 +198,16 @@ export class ResponsesProcessor {
         metadata: extractMetadata(data, processedOutput),
         ...(finishReason && { finishReason }),
       };
+
+      // Only the root answer is graded. Completed child calls remain in raw for tracing.
+      if (
+        options.binaryRubric &&
+        options.multiAgent &&
+        data.status === 'completed' &&
+        hasCompletedRootAnswer(data.output)
+      ) {
+        result.metadata = { ...result.metadata, completedRootAnswer: true };
+      }
 
       if (flagged) {
         const output = filtered
@@ -227,13 +281,25 @@ export class ResponsesProcessor {
 
     const chunks: string[] = [];
     const pendingToolOutputs: string[] = [];
+    let incompleteAnswer = false;
     const toolCalls: ChatCompletionMessageToolCall[] = [];
     let refusal = '';
     let isRefusal = false;
     const annotations: any[] = [];
 
-    // Process all output items
-    for (const item of output) {
+    let lastHostedTool = -1;
+    if (context.binaryRubric) {
+      for (const [index, item] of output.entries()) {
+        const status = hostedToolStatus(item, context.data.status === 'completed');
+        if (status === 'completed') {
+          lastHostedTool = index;
+        } else if (status === 'pending') {
+          incompleteAnswer = true;
+        }
+      }
+    }
+
+    for (const [index, item] of output.entries()) {
       if (!item || typeof item !== 'object') {
         logger.warn(`Skipping invalid output item: ${JSON.stringify(item)}`);
         continue;
@@ -254,6 +320,17 @@ export class ResponsesProcessor {
       }
 
       const processed = await this.processOutputItem(item, context);
+      // Keep callbacks and refusals, but never grade tool output or intermediate commentary.
+      if (
+        context.binaryRubric &&
+        !processed.isRefusal &&
+        (item.type !== 'message' ||
+          (item.role && item.role !== 'assistant') ||
+          item.phase === 'commentary' ||
+          (item.phase == null && index < lastHostedTool))
+      ) {
+        continue;
+      }
       // A turn can pause for tools before the root produces a final answer.
       if (context.multiAgent && !isRootFinalAnswer(item)) {
         if (item.type === 'function_call' && processed.content) {
@@ -262,6 +339,10 @@ export class ResponsesProcessor {
         continue;
       }
 
+      // A completed envelope can still contain an unfinished verdict.
+      if (context.binaryRubric && item.status != null && item.status !== 'completed') {
+        incompleteAnswer = true;
+      }
       if (processed.isRefusal) {
         refusal = processed.content || '';
         isRefusal = true;
@@ -276,6 +357,7 @@ export class ResponsesProcessor {
     }
 
     return {
+      incompleteAnswer,
       result: (chunks.length ? chunks : pendingToolOutputs).join('\n'),
       toolCalls,
       refusal,
@@ -460,7 +542,7 @@ export class ResponsesProcessor {
               contentItem,
               context.config.functionToolCallbacks,
             );
-        if (!context.multiAgent) {
+        if (!context.multiAgent && !context.binaryRubric) {
           content = toolOutput;
         }
       } else if (contentItem.type === 'refusal') {

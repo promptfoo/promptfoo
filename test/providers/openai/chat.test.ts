@@ -54,6 +54,27 @@ aroundEach(withoutCache);
 beforeEach(() => mockProcessEnv({ OPENAI_API_KEY: 'chat-key' }));
 
 describe('Chat requests', () => {
+  it('keeps typed binary instructions for Nova behind an OpenAI gateway', async () => {
+    const { runAssertion } = await import('../../../src/assertions/index');
+    const provider = chat({ apiBaseUrl: proxy }, 'amazon.nova-pro-v1:0');
+    const content = [{ type: 'text', text: 'Check the answer' }];
+    const rubricPrompt = JSON.stringify([{ role: 'user', content }]);
+    for (const type of ['llm-rubric', 'not-llm-rubric'] as const) {
+      reply(answer({ content: '{"pass":true,"reason":"Bird"}' }));
+      const result = await runAssertion({
+        assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+        test: { options: { provider, rubricPrompt } },
+        providerResponse: { output: 'robin' },
+      });
+      expect(result.pass).toBe(type === 'llm-rubric');
+      const body = await request().json();
+      expect(body.messages[0].content).toEqual([
+        ...content,
+        { type: 'text', text: expect.stringContaining('Return exactly one JSON object') },
+      ]);
+    }
+  });
+
   it.each(['stop', undefined])(
     'preserves prepared HTTP metadata for stream ending %s',
     (finish_reason) =>
@@ -1085,6 +1106,19 @@ describe('Chat outputs', () => {
     });
   });
 
+  it.each(['reasoning', 'reasoning_content'])(
+    'excludes %s from binary rubric verdicts without modifying the answer',
+    async (field) => {
+      const verdict = '{"pass":false,"reason":"Incorrect"}';
+      reply(answer({ [field]: 'Checking', content: verdict }));
+      const result = await chat({ showThinking: true }).callApi('Ready?', {
+        ...context({}),
+        binaryRubric: true,
+      });
+      expect(result.output).toBe(verdict);
+    },
+  );
+
   it('preserves audio and effective prompt format on a cache hit', async () =>
     withCompletedCache(async () => {
       const audio = { id: 'audio-1', expires_at: 123, data: 'SUQz', transcript: 'Hello' };
@@ -1225,6 +1259,35 @@ describe('Chat function callbacks', () => {
     expect(result.output).toBe('Weather in New York');
     expect(result.tokenUsage).toEqual(freshUsage);
   });
+
+  it.each(['stop', undefined])(
+    'keeps pending calls non-final alongside reasoning and a %s finish',
+    async (finish_reason) => {
+      const content = '{"pass":false,"reason":"needs lookup"}';
+      const call = { ...message('tools', completeArgs), content, reasoning: 'check' };
+      reply({ choices: [{ message: call, finish_reason }], usage });
+      const judge = chat(
+        finish_reason ? {} : { functionToolCallbacks: { other: async () => content } },
+      );
+      const result = await judge.callApi('Weather?', { ...context({}), binaryRubric: true });
+      expect(result).toMatchObject({ output: content, finishReason: 'tool_calls' });
+    },
+  );
+
+  it.each(['stop', undefined])(
+    'marks callback output as non-final for binary grading after %s',
+    async (finish_reason) => {
+      const output = '{"pass":false,"reason":"tool result"}';
+      const lookup = async () => output;
+      const call = message('tools', completeArgs);
+      reply({ choices: [{ message: call, finish_reason }], usage });
+      const result = await chat({ functionToolCallbacks: { lookup } }).callApi('Weather?', {
+        ...context({}),
+        binaryRubric: true,
+      });
+      expect(result).toMatchObject({ output, finishReason: 'tool_calls' });
+    },
+  );
 
   it.each([undefined, '', null])('returns unhandled calls for content %j', async (content) => {
     const tool_calls = [toolCall()];

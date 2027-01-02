@@ -165,8 +165,8 @@ function sortObject(obj: any): any {
 
 const WATSONX_SECRET_FIELD_NAMES = new Set(['apiKey', 'apiBearerToken']);
 const WATSONX_CACHE_HASH_KEY = 'promptfoo:watsonx:cache-key:v1';
-// Older responses may contain a cost from another region or an unknown tier priced as zero.
-const WATSONX_RESPONSE_CACHE_VERSION = 'v3';
+// Earlier entries lost termination reasons, so a truncated answer could look complete on replay.
+const WATSONX_RESPONSE_CACHE_VERSION = 'v4';
 
 function hashWatsonXCacheValue(value: unknown): string {
   return crypto
@@ -661,7 +661,8 @@ export class WatsonXProvider implements ApiProvider {
         const response = await waitWithAbort(client.textChat(params), signal);
         throwIfAborted(signal);
         const result = response.result;
-        const message = result?.choices?.[0]?.message;
+        const choice = result?.choices?.[0];
+        const message = choice?.message;
         if (!message) {
           throw new Error('No message returned from chat API.');
         }
@@ -673,7 +674,12 @@ export class WatsonXProvider implements ApiProvider {
           completion: result?.usage?.completion_tokens,
           total: result?.usage?.total_tokens,
         };
-        providerResponse = { output, tokenUsage: usage };
+        providerResponse = {
+          output,
+          tokenUsage: usage,
+          // WatsonX uses an explicit null for an unfinished chat response.
+          finishReason: choice.finish_reason === null ? 'incomplete' : choice.finish_reason,
+        };
       } else {
         const params = {
           input: prompt,
@@ -691,6 +697,8 @@ export class WatsonXProvider implements ApiProvider {
         const completionTokens = usage.completion ?? 0;
         providerResponse = {
           output: result.generated_text,
+          finishReason:
+            result.stop_reason?.toLowerCase() === 'eos_token' ? 'stop' : result.stop_reason,
           tokenUsage: {
             total: promptTokens + completionTokens,
             prompt: promptTokens,

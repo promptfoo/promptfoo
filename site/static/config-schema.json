@@ -1077,6 +1077,10 @@
           "type": "number"
         },
         "provider": {},
+        "gradingMode": {
+          "type": "string",
+          "const": "binary"
+        },
         "rubricPrompt": {},
         "metric": {
           "type": "string"

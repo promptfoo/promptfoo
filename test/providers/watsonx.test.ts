@@ -88,6 +88,45 @@ it('generates and prices the effective model in the same authenticated region', 
   ]);
 });
 
+it.each([
+  ['length', 'length'],
+  ['stop', 'stop'],
+  [null, 'incomplete'],
+])('preserves the first chat finish reason %s across cache hits', async (reason, finishReason) => {
+  enableCache();
+  const content = '{"pass":false,"reason":"partial"}';
+  api.chat.mockReturnValueOnce({
+    ...chat,
+    choices: [
+      { message: { content }, finish_reason: reason },
+      { message: { content: 'unused' }, finish_reason: 'stop' },
+    ],
+  });
+  const instance = provider(WatsonXChatProvider, { cost: 0 });
+  const verdict = { output: content, finishReason };
+  expect(await instance.callApi('question')).toMatchObject(verdict);
+  expect(await instance.callApi('question')).toMatchObject({ ...verdict, cached: true });
+  expect(api.chat).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['max_tokens', 'max_tokens'],
+  ['stop_sequence', 'stop_sequence'],
+  ['eos_token', 'stop'],
+  ['EOS_TOKEN', 'stop'],
+])('reports text stop reason %s on fresh and cached answers', async (reason, finishReason) => {
+  enableCache();
+  api.generation.mockReturnValueOnce({
+    ...text,
+    results: [{ ...text.results[0], stop_reason: reason }],
+  });
+  const instance = provider(WatsonXProvider, { cost: 0 });
+  const verdict = { output: 'answer', finishReason };
+  expect(await instance.callApi('question')).toMatchObject(verdict);
+  expect(await instance.callApi('question')).toMatchObject({ ...verdict, cached: true });
+  expect(api.generation).toHaveBeenCalledTimes(1);
+});
+
 it('sends the chat messages in order and returns tool calls with their token cost', async () => {
   const calls = [{ id: 'call-1', type: 'function', function: { name: 'lookup', arguments: '{}' } }];
 

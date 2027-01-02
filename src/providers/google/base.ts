@@ -36,6 +36,7 @@ import {
   geminiFormatAndSystemInstructions,
   loadGoogleTools,
   mergeGoogleCompletionOptions,
+  postExecutionAnswer,
   resolveGoogleToolConfig,
   validateFunctionCall,
 } from './util';
@@ -686,12 +687,24 @@ export abstract class GoogleGenericProvider implements ApiProvider {
    * Execute explicitly configured callbacks from native parts or parseable JSON envelopes.
    */
   protected async executeFunctionToolCallbacks(
-    output: ProviderResponse['output'],
+    response: ProviderResponse,
     config: GoogleProviderConfig,
     toolsDisabled: boolean,
-  ): Promise<ProviderResponse['output']> {
+    binaryRubric = false,
+  ): Promise<ProviderResponse> {
+    const { output } = response;
+    if (binaryRubric && !response.finishReason && Array.isArray(output)) {
+      const answer = postExecutionAnswer(output);
+      if (answer) {
+        return {
+          ...response,
+          output: answer.text,
+          metadata: { ...response.metadata, codeExecution: answer.trace },
+        };
+      }
+    }
     if (toolsDisabled) {
-      return output;
+      return response;
     }
 
     let parsedOutput = output;
@@ -699,7 +712,7 @@ export abstract class GoogleGenericProvider implements ApiProvider {
       try {
         parsedOutput = JSON.parse(output);
       } catch {
-        return output;
+        return response;
       }
     }
     const parts = Array.isArray(parsedOutput) ? parsedOutput : [parsedOutput];
@@ -717,7 +730,7 @@ export abstract class GoogleGenericProvider implements ApiProvider {
           ),
       )
     ) {
-      return output;
+      return response;
     }
     const { toolConfig } = resolveGoogleToolConfig(config);
     const streamsFunctionCallArguments =
@@ -740,14 +753,15 @@ export abstract class GoogleGenericProvider implements ApiProvider {
       ? assembleStreamedFunctionCalls(parts)
       : nativeFunctionCalls;
     if (!functionCalls?.length) {
-      return output;
+      return response;
     }
 
     const normalizedOutput = streamsFunctionCallArguments
       ? restoreStreamedFunctionCallParts(parts, functionCalls)
       : output;
+    const normalized = { ...response, output: normalizedOutput };
     if (!config.functionToolCallbacks) {
-      return normalizedOutput;
+      return normalized;
     }
 
     const preparedCalls: Array<{ functionName: string; args: string; callId?: string }> = [];
@@ -757,7 +771,7 @@ export abstract class GoogleGenericProvider implements ApiProvider {
         typeof functionName !== 'string' ||
         !Object.prototype.hasOwnProperty.call(config.functionToolCallbacks, functionName)
       ) {
-        return normalizedOutput;
+        return normalized;
       }
       try {
         const args =
@@ -766,12 +780,12 @@ export abstract class GoogleGenericProvider implements ApiProvider {
             : (functionCall.args ?? {});
         preparedCalls.push({ functionName, args: JSON.stringify(args), callId: functionCall.id });
       } catch {
-        return normalizedOutput;
+        return normalized;
       }
     }
 
     if (preparedCalls.length === 0) {
-      return normalizedOutput;
+      return normalized;
     }
 
     const results = [];
@@ -785,10 +799,16 @@ export abstract class GoogleGenericProvider implements ApiProvider {
         );
       }
     }
+    // A mapped JSON envelope can invoke a callback even without a native
+    // functionCall part. Its result is never a final model verdict.
+    const completed = {
+      ...response,
+      ...(binaryRubric && !response.finishReason && { finishReason: 'tool_calls' }),
+    };
     if (results.length === 1) {
-      return results[0] ?? '';
+      return { ...completed, output: results[0] ?? '' };
     }
-    return results
+    const combined = results
       .map((result) => {
         if (typeof result === 'string') {
           return result;
@@ -800,6 +820,7 @@ export abstract class GoogleGenericProvider implements ApiProvider {
         }
       })
       .join('\n');
+    return { ...completed, output: combined };
   }
 
   /**

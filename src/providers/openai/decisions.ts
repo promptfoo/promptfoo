@@ -571,13 +571,16 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
     const raw = answer.type === 'predicate' ? answer.probability : answer.score;
     const top = question.type === 'score' ? question.levels.length - 1 : 1;
     const { pass, score } = gradeDecisionScore(raw, top, threshold);
-    const comparison = `< threshold ${threshold}`;
+    const comparison = `${pass ? '>=' : '<'} threshold ${threshold}`;
     const reason =
       answer.type === 'predicate'
         ? `Decisions predicate probability ${raw} ${comparison}`
         : `Decisions score ${raw} on levels 0–${top} (${score} normalized) ${comparison}`;
-    // Let the matcher explain its final verdict when the provider threshold passes.
-    return { ...result, output: { pass, score, ...(!pass && { reason }) } };
+    // In scored mode the matcher can still reject a passing provider verdict.
+    return {
+      ...result,
+      output: { pass, score, ...((!pass || context.binaryRubric) && { reason }) },
+    };
   }
 
   private async ask(

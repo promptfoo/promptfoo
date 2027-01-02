@@ -1,6 +1,7 @@
 import cliState from '../cliState';
 import logger from '../logger';
 import {
+  DEFAULT_BINARY_GRADING_PROMPT,
   DEFAULT_GRADING_PROMPT,
   GEVAL_PROMPT_EVALUATE,
   GEVAL_PROMPT_STEPS,
@@ -17,6 +18,7 @@ import { accumulateTokenUsage } from '../util/tokenUsageUtils';
 import {
   callProviderWithContext,
   getAndCheckProvider,
+  getGradingProviderCallOptions,
   getRemoteGradingContext,
   shouldUseRemoteGrading,
 } from './providers';
@@ -197,6 +199,8 @@ export async function matchesLlmRubric(
     );
   }
 
+  const binary = assertion?.gradingMode === 'binary';
+
   // Use remote grading when no provider is explicitly configured, or when a
   // caller injected an implicit default provider but still prefers remote.
   const shouldPreferRemote =
@@ -210,6 +214,7 @@ export async function matchesLlmRubric(
     imageOutputs,
   );
   if (
+    !binary &&
     !grading.rubricPrompt &&
     shouldPreferRemote &&
     !cliState.config?.redteam?.provider &&
@@ -239,8 +244,9 @@ export async function matchesLlmRubric(
   try {
     return await runJsonGradingPrompt({
       assertion,
+      binary,
       checkName: 'llm-rubric check',
-      defaultPrompt: DEFAULT_GRADING_PROMPT,
+      defaultPrompt: binary ? DEFAULT_BINARY_GRADING_PROMPT : DEFAULT_GRADING_PROMPT,
       grading,
       label: 'llm-rubric',
       providerCallContext,
@@ -254,8 +260,29 @@ export async function matchesLlmRubric(
       },
     });
   } catch (error) {
+    if (binary) {
+      // A provider failure can race cancellation. Match the evaluator's abort classification.
+      const signal = getGradingProviderCallOptions()?.abortSignal;
+      const providerAborted =
+        error instanceof Error && (error.name === 'AbortError' || error.name === 'AbortException');
+      if (signal?.aborted && (error === signal.reason || providerAborted)) {
+        throw error;
+      }
+    }
     if (options?.throwOnError) {
       throw new LlmRubricProviderError((error as Error).message || 'No output');
+    }
+    if (binary) {
+      const reason = 'Could not grade the binary LLM rubric';
+      logger.debug(reason, {
+        error:
+          error instanceof Error
+            ? error.message
+            : typeof error === 'string'
+              ? error
+              : 'Unknown grading error',
+      });
+      return { ...graderFail(reason), assertion };
     }
     // Rethrow so the evaluator's "Assertion grading failed" path logs and
     // marks the row as errored. SyntaxError/TypeError/etc. from a misbehaving

@@ -65,6 +65,93 @@ async function stallStream() {
   return { pending, caller, signal: await reading.promise };
 }
 
+it.each(['tool only', 'refusal', 'incomplete', 'ambiguous', 'earlier final', 'earlier refusal'])(
+  'rejects %s binary responses even with verdict-shaped content',
+  async (kind) => {
+    const verdict = '{"pass":false,"reason":"final answer"}';
+    const message = createResponseMessage(verdict);
+    const output = [
+      ...(kind === 'earlier refusal'
+        ? [{ ...message, content: [{ type: 'refusal', refusal: 'Declined' }] }]
+        : []),
+      kind === 'earlier final' ? { ...message, phase: 'final_answer' } : message,
+      { type: 'mcp_call', status: 'completed', name: 'lookup', output: verdict },
+      { ...message, phase: 'commentary' },
+    ];
+    reply({
+      status: kind === 'incomplete' ? 'incomplete' : 'completed',
+      ...(kind === 'incomplete' && { incomplete_details: { reason: 'max_output_tokens' } }),
+      output: [
+        ...output,
+        ...(kind === 'tool only' ? [] : [message]),
+        ...(kind === 'refusal'
+          ? [{ ...message, content: [{ type: 'refusal', refusal: 'Declined' }] }]
+          : []),
+        ...(kind === 'ambiguous' ? [message] : []),
+      ],
+    });
+    const judge = new OpenAiResponsesProvider('gpt-5.5', { config: { apiKey: 'test-key' } });
+    const result = await runAssertion({
+      assertion: { type: 'not-llm-rubric', gradingMode: 'binary', value: 'Names a bird' },
+      test: { options: { provider: judge } },
+      providerResponse: { output: 'robin' },
+    });
+    expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+  },
+);
+
+it.each(['', 'Verdict: '])(
+  'grades only the final answer with prefix %j despite reasoning and hosted tools',
+  (prefix) =>
+    withCompletedCache(async () => {
+      const verdict = prefix + '{"pass":false,"reason":"final answer"}';
+      const output = [
+        { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Computed answer' }] },
+        { ...createResponseMessage('Checking'), phase: 'commentary' },
+        { type: 'web_search_call', action: { type: 'search', query: 'birds' } },
+        { type: 'mcp_call', name: 'lookup', output: 'robin' },
+        createResponseMessage('Checking the calculation.'),
+        { type: 'code_interpreter_call', status: 'completed', code: 'check()' },
+        createResponseMessage(verdict),
+      ];
+      reply({
+        status: 'completed',
+        output,
+        usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+      });
+      const judge = new OpenAiResponsesProvider('gpt-5.5', {
+        config: { apiKey: 'test-key', reasoning: { summary: 'auto' } },
+      });
+      const call = vi.spyOn(judge, 'callApi');
+      for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+        const result = await runAssertion({
+          assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+          test: { options: { provider: judge } },
+          providerResponse: { output: 'robin' },
+        });
+        if (prefix) {
+          expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+        } else {
+          expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason: 'final answer' });
+        }
+      }
+      await expect(call.mock.results[1].value).resolves.toMatchObject({
+        cached: true,
+        raw: { output },
+        output: verdict,
+      });
+
+      expect(http).toHaveBeenCalledOnce();
+      const ordinary = await judge.callApi(call.mock.calls[0][0]);
+      expect(ordinary).toMatchObject({
+        output:
+          'Reasoning: Computed answer\nChecking\nWeb Search: "birds"\nMCP Tool Result (lookup): robin\nChecking the calculation.\nCode Interpreter: check()\n' +
+          verdict,
+        raw: { output },
+      });
+    }),
+);
+
 describe('OpenAI Responses results for migrated Chat defaults', () => {
   const provider = new OpenAiResponsesProvider('gpt-5.5', {
     config: { apiKey: 'test-key' },
@@ -377,6 +464,22 @@ describe('Responses metadata', () => {
 
 describe('foreground Responses streams', () => {
   afterEach(() => vi.useRealTimers());
+
+  it('does not grade a truncated stream containing a complete JSON value', async () => {
+    const delta = '{"pass":false,"reason":"partial"}';
+    const event = { type: 'response.output_text.delta', delta };
+    http.mockResolvedValueOnce(
+      new Response('data: ' + JSON.stringify(event) + '\n\n', {
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+    const result = await responses({ stream: true }).callApi('Question', {
+      vars: {},
+      prompt: { label: 'test', raw: 'test' },
+      binaryRubric: true,
+    });
+    expect(result.error).toContain('terminal response event');
+  });
 
   it('reads a new terminal event on each call and suppresses streamed reasoning', () =>
     withCompletedCache(async () => {

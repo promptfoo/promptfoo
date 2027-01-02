@@ -3,8 +3,10 @@ import { getCache, isCacheEnabled } from '../../cache';
 import { getEnvFloat, getEnvInt, getEnvString } from '../../envars';
 import logger from '../../logger';
 import { maybeLoadToolsFromExternalFile } from '../../util/index';
+import { isValidJson } from '../../util/json';
 import { createEmptyTokenUsage } from '../../util/tokenUsageUtils';
 import {
+  binaryRubricText,
   clampMaxTokensForThinkingBudget,
   claudeSchemaError,
   formatLegacyCompletionPrompt,
@@ -1698,11 +1700,20 @@ ${prompt}
         const choice = responseJson.choices[0];
         if (choice && choice.text) {
           const fullResponse = choice.text;
-          const [thinking, finalResponse] = fullResponse.split('</think>');
-          if (!thinking || !finalResponse) {
+          // The R1 prompt supplies the opening tag. A direct JSON answer can
+          // itself quote </think>, so keep it and only split a reasoning prefix once.
+          if (
+            config.showThinking !== false ||
+            (fullResponse.trimStart().startsWith('{') && isValidJson(fullResponse))
+          ) {
             return fullResponse;
           }
-          if (config.showThinking !== false) {
+          const end = fullResponse.indexOf('</think>');
+          if (end <= 0) {
+            return fullResponse;
+          }
+          const finalResponse = fullResponse.slice(end + '</think>'.length);
+          if (!finalResponse) {
             return fullResponse;
           }
           return finalResponse.trim();
@@ -1883,12 +1894,11 @@ ${prompt}
         if (choice?.message?.content) {
           const content = choice.message.content;
 
-          // Check if response contains thinking content
-          if (content.includes('<think>') && content.includes('</think>')) {
-            if (config.showThinking === false) {
-              // Extract only the final response after thinking
-              const parts = content.split('</think>');
-              return parts.length > 1 ? parts[1].trim() : content;
+          // A literal tag inside the final answer is part of the answer.
+          if (config.showThinking === false && typeof content === 'string') {
+            const prefix = content.match(/^\s*<think>[\s\S]*?<\/think>/);
+            if (prefix) {
+              return content.slice(prefix[0].length).trim();
             }
           }
 
@@ -2553,6 +2563,11 @@ function getBillableInvokeTokens(
 }
 
 export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider implements ApiProvider {
+  get usesNativeNovaContent(): boolean {
+    const handler = getHandlerForModel(this.modelName, this.config);
+    return handler === BEDROCK_MODEL.AMAZON_NOVA || handler === BEDROCK_MODEL.AMAZON_NOVA_2;
+  }
+
   getImageInputFormat(): 'anthropic' | 'openai' {
     return getHandlerForModel(this.modelName, this.config) === BEDROCK_MODEL.CLAUDE_MESSAGES
       ? 'anthropic'
@@ -2628,7 +2643,13 @@ export class AwsBedrockCompletionProvider extends AwsBedrockGenericProvider impl
         ...(ergo
           ? getChatFinishFields(output.choices?.[0], ERGO_EMPTY_LENGTH_ERROR)
           : getInvokeFinishFields(output)),
-        output: model.output(mergedConfig, output),
+        output:
+          context?.binaryRubric && model === BEDROCK_MODEL.CLAUDE_MESSAGES
+            ? binaryRubricText(output)
+            : model.output(
+                context?.binaryRubric ? { ...mergedConfig, showThinking: false } : mergedConfig,
+                output,
+              ),
         ...(action && { guardrails: { flagged: action === 'INTERVENED' } }),
         ...(model === BEDROCK_MODEL.CLAUDE_MESSAGES && getRefusalDetails(output)),
       };

@@ -1,6 +1,7 @@
 import cliState from '../../cliState';
 import { getEnvString } from '../../envars';
 import { AnthropicMessagesProvider } from './messages';
+import type Anthropic from '@anthropic-ai/sdk';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -69,6 +70,20 @@ export class AnthropicLlmRubricProvider extends AnthropicMessagesProvider {
     });
   }
 
+  // Only the actual forced call can finish this grade. Text may imitate its JSON.
+  protected override binaryRubricOutput(message: Anthropic.Messages.Message): string {
+    const blocks = message.content.filter(
+      (block) => block.type !== 'thinking' && block.type !== 'redacted_thinking',
+    );
+    const [call] = blocks;
+    return message.stop_reason === 'tool_use' &&
+      blocks.length === 1 &&
+      call.type === 'tool_use' &&
+      call.name === 'grade_output'
+      ? JSON.stringify(call)
+      : '';
+  }
+
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
@@ -111,7 +126,13 @@ export class AnthropicLlmRubricProvider extends AnthropicMessagesProvider {
           error: `Anthropic LLM rubric grader - incomplete grade_output call\n\n${result.output}`,
         };
       }
-      return { ...result, output: input };
+      // This adapter consumes the forced grade_output call as the final verdict.
+      return {
+        ...result,
+        output: input,
+        ...(context?.binaryRubric &&
+          result.finishReason === 'tool_calls' && { finishReason: 'stop' }),
+      };
     } catch (err) {
       return {
         ...result,

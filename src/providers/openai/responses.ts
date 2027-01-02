@@ -1665,6 +1665,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
                 {
                   multiAgent,
                   preserveFailedOutput: this.usesGatewayErrorFormat(),
+                  binaryRubric: context?.binaryRubric,
                   requireTerminalEvent: this.requiresResponsesStreamTerminalEvent(),
                   classifyError: classifyOpenAiGatewayStreamError,
                 },
@@ -1731,6 +1732,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
               {
                 multiAgent,
                 preserveFailedOutput: this.usesGatewayErrorFormat(),
+                binaryRubric: context?.binaryRubric,
                 requireTerminalEvent: this.requiresResponsesStreamTerminalEvent(),
                 classifyError: classifyOpenAiGatewayStreamError,
               },
@@ -1995,6 +1997,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
 
     // Use shared processor for consistent behavior with Azure
     const result = await this.processor.processResponseOutput(data, config, cached, {
+      binaryRubric: context?.binaryRubric,
       suppressReasoningOutput: Boolean(
         body.stream || (this.preserveChatDefaults && !body.reasoning?.summary),
       ),

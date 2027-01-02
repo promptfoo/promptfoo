@@ -5,12 +5,13 @@ import { loadFromJavaScriptFile } from '../assertions/utils';
 import cliState from '../cliState';
 import { getEnvBool, getEnvInt } from '../envars';
 import logger from '../logger';
+import { BINARY_RUBRIC_INSTRUCTIONS } from '../prompts/grading';
 import { getDefaultProviders } from '../providers/defaults';
 import { getNunjucksEngineForFilePath, maybeLoadFromExternalFile } from '../util/file';
 import { isJavascriptFile } from '../util/fileExtensions';
 import { parseFileUrl } from '../util/functions/loadFunction';
 import invariant from '../util/invariant';
-import { extractJsonObjects, safeJsonStringify } from '../util/json';
+import { extractJsonObjects, parseJsonObjectWithUniqueKeys, safeJsonStringify } from '../util/json';
 import { getNunjucksEngine } from '../util/templates';
 import { loadYaml } from '../util/yamlLoad';
 import { callProviderWithContext, getAndCheckProvider } from './providers';
@@ -389,15 +390,24 @@ function appendMediaToContent(
   content: unknown,
   mediaParts: MultimodalPromptPart[],
   format: MultimodalPromptFormat,
-): MultimodalPromptPart[] {
+  binary = false,
+): unknown[] {
   if (Array.isArray(content)) {
-    const normalizedContent =
-      format === 'responses'
-        ? content.map(toResponsesContentPart)
-        : format === 'google'
-          ? content.map(toGoogleContentPart)
-          : content;
-    return [...normalizedContent, ...mediaParts] as MultimodalPromptPart[];
+    const normalizedContent = content.map((part) => {
+      if (format === 'responses') {
+        return binary && (part?.type === 'input_file' || part?.type === 'input_image')
+          ? part
+          : toResponsesContentPart(part);
+      }
+      if (format === 'google') {
+        return binary &&
+          (part?.fileData || part?.file_data || (typeof part?.text === 'string' && !part.type))
+          ? part
+          : toGoogleContentPart(part);
+      }
+      return part;
+    });
+    return [...normalizedContent, ...mediaParts];
   }
 
   if (typeof content === 'string') {
@@ -648,43 +658,53 @@ function stringifyContentPart(part: unknown): string {
   return JSON.stringify(part) ?? String(part);
 }
 
-function appendMediaToChatPrompt(
-  renderedPrompt: string,
-  mediaParts: MultimodalPromptPart[],
-  format: MultimodalPromptFormat,
-): string {
-  let parsed: ChatMessageLike[] | undefined;
-  const trimmedPrompt = renderedPrompt.trim();
-  if (trimmedPrompt.startsWith('- role:')) {
+function parseStructuredPrompt(renderedPrompt: string): unknown {
+  const trimmed = renderedPrompt.trimStart();
+  if (trimmed.startsWith('- role:')) {
     try {
-      parsed = loadYaml(renderedPrompt) as ChatMessageLike[] | undefined;
+      return loadYaml(renderedPrompt);
     } catch (err) {
       throw new Error(
         `Chat Completion prompt is not a valid YAML string: ${err}\n\n${renderedPrompt}`,
       );
     }
-  } else {
+  }
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
     try {
-      parsed = JSON.parse(renderedPrompt);
+      return JSON.parse(renderedPrompt);
     } catch {
-      // Non-JSON prompts are still valid text prompts. Wrap them below.
+      // A text prompt may start with a bracket or brace.
     }
   }
-  if (isChatMessageArray(parsed)) {
-    const messages = parsed.map((message) => ({ ...message }));
-    const userMessageIndex = messages.map((message) => message.role).lastIndexOf('user');
+  return undefined;
+}
 
-    if (userMessageIndex >= 0) {
-      const userMessage = messages[userMessageIndex];
-      messages[userMessageIndex] = {
-        ...userMessage,
-        content: appendMediaToContent(userMessage.content, mediaParts, format),
-      };
-    } else {
-      messages.push({ role: 'user', content: mediaParts });
+function lastUserMessage(messages: ChatMessageLike[]): ChatMessageLike | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user') {
+      return messages[i];
     }
+  }
+}
 
-    return JSON.stringify(messages);
+function appendMediaToChatPrompt(
+  renderedPrompt: string,
+  mediaParts: MultimodalPromptPart[],
+  format: MultimodalPromptFormat,
+  binary: boolean,
+): string {
+  const parsed = parseStructuredPrompt(renderedPrompt);
+  if (isChatMessageArray(parsed)) {
+    const user = lastUserMessage(parsed);
+    if (!user) {
+      parsed.push({ role: 'user', content: mediaParts });
+    } else if (binary && format === 'google' && user.content == null && Array.isArray(user.parts)) {
+      // Native Gemini messages use parts instead of content and untyped text blocks.
+      user.parts.push(...mediaParts.map((part) => ('text' in part ? { text: part.text } : part)));
+    } else {
+      user.content = appendMediaToContent(user.content, mediaParts, format, binary);
+    }
+    return JSON.stringify(parsed);
   }
 
   return JSON.stringify([
@@ -728,6 +748,7 @@ async function buildGradingProviderPrompt(
   images?: ImageOutput[],
   provider?: ApiProvider,
   audio?: ProviderResponse['audio'],
+  binary = false,
 ): Promise<{ prompt: string; imageCount: number; audioAttached: boolean }> {
   const { imageData } = materializeImageOutputsForGrading(images);
   const audioPart = audio && provider ? buildAudioGradingPart(audio, provider) : undefined;
@@ -749,7 +770,7 @@ async function buildGradingProviderPrompt(
   }
   return {
     prompt: mediaParts.length
-      ? appendMediaToChatPrompt(renderedPrompt, mediaParts, promptFormat)
+      ? appendMediaToChatPrompt(renderedPrompt, mediaParts, promptFormat, binary)
       : renderedPrompt,
     imageCount: imageData.length,
     audioAttached: Boolean(audioPart),
@@ -870,8 +891,187 @@ function deriveVerdictFromGrader(
   return { pass, score };
 }
 
+interface RubricOutputItem {
+  execution?: string;
+  type?: string;
+  status?: string;
+  agent?: { agent_name?: string };
+  content?: RubricOutputItem[];
+}
+
+// Client calls can be siblings of a message or blocks inside it. Only completed
+// subagent activity may accompany an independently completed root answer.
+function hasOutstandingRubricCall(item: RubricOutputItem, completedRoot: boolean): boolean {
+  const child =
+    completedRoot &&
+    typeof item?.agent?.agent_name === 'string' &&
+    item.agent.agent_name.startsWith('/root/') &&
+    (item.status == null || item.status === 'completed');
+  const blocksCall = (part: RubricOutputItem) =>
+    part?.type === 'mcp_approval_request' ||
+    ((part?.type === 'function_call' ||
+      part?.type === 'custom_tool_call' ||
+      (part?.type === 'tool_search_call' && part.execution === 'client') ||
+      part?.type === 'computer_call' ||
+      part?.type === 'shell_call' ||
+      part?.type === 'local_shell_call' ||
+      part?.type === 'apply_patch_call' ||
+      part?.type === 'tool_use') &&
+      (!child || (part.status != null && part.status !== 'completed')));
+  return (
+    blocksCall(item) ||
+    (item?.type === 'message' && Array.isArray(item.content) && item.content.some(blocksCall))
+  );
+}
+
+function parseBinaryRubricVerdict(
+  response: ProviderResponse,
+): { pass: boolean; reason: string } | undefined {
+  const finish = response.finishReason?.trim().toLowerCase();
+  const { responseStatus, status, terminalReason, completedRootAnswer } = response.metadata ?? {};
+  // A callback can return verdict-shaped text without a final assistant answer.
+  const items = response.raw?.output;
+  if (
+    response.isRefusal ||
+    response.guardrails?.flagged ||
+    response.guardrails?.flaggedInput ||
+    response.guardrails?.flaggedOutput ||
+    (finish && !['stop', 'completed', 'end_turn', 'stop_sequence'].includes(finish)) ||
+    (responseStatus && responseStatus !== 'completed') ||
+    status === 'incomplete' ||
+    (terminalReason && terminalReason !== 'completed' && terminalReason !== 'conversation_ended') ||
+    (Array.isArray(items) &&
+      items.some((item) => hasOutstandingRubricCall(item, completedRootAnswer === true)))
+  ) {
+    return undefined;
+  }
+  const output =
+    typeof response.output === 'string'
+      ? parseJsonObjectWithUniqueKeys(response.output)
+      : response.output;
+  if (!output || typeof output !== 'object' || Array.isArray(output)) {
+    return undefined;
+  }
+  const { pass, reason } = output as Record<string, unknown>;
+  if (typeof pass === 'boolean' && typeof reason === 'string' && reason.trim()) {
+    return { pass, reason };
+  }
+}
+
+function appendGoogleBinaryInstructions(content: object) {
+  // Gemini accepts a single native Part as well as an array of parts.
+  const parts = Array.isArray(content) ? content : [content];
+  // Decisions treats untyped parts in a typed chat message as attachments.
+  const instruction = parts.every((part) => part?.type)
+    ? buildTextPart(BINARY_RUBRIC_INSTRUCTIONS, 'google')
+    : { text: BINARY_RUBRIC_INSTRUCTIONS };
+  return [...parts, instruction];
+}
+
+function addBinaryRubricInstructions(prompt: string, provider: ApiProvider): string {
+  const append = (text: string) => `${text}\n\n${BINARY_RUBRIC_INSTRUCTIONS}`;
+  const parsed = parseStructuredPrompt(prompt);
+  if (isChatMessageArray(parsed)) {
+    const user = lastUserMessage(parsed);
+    const format = getMultimodalPromptFormat(provider);
+    if (format === 'google' && user?.content == null && Array.isArray(user?.parts)) {
+      user.parts = [...user.parts, { text: BINARY_RUBRIC_INSTRUCTIONS }];
+    } else if (
+      !user &&
+      format === 'google' &&
+      parsed.every((message) => Array.isArray(message.parts))
+    ) {
+      parsed.push({ role: 'user', parts: [{ text: BINARY_RUBRIC_INSTRUCTIONS }] });
+    } else if (!user) {
+      parsed.push({ role: 'user', content: BINARY_RUBRIC_INSTRUCTIONS });
+    } else if (typeof user.content === 'string') {
+      user.content = append(user.content);
+    } else if (format === 'google' && user.content && typeof user.content === 'object') {
+      user.content = appendGoogleBinaryInstructions(user.content);
+    } else if (Array.isArray(user.content)) {
+      // The same Nova model can also be served through an OpenAI gateway.
+      const nativeNova =
+        'usesNativeNovaContent' in provider
+          ? provider.usesNativeNovaContent === true
+          : /^bedrock:(?:[^:]+\.)?amazon\.nova-/i.test(provider.id());
+      const instruction = nativeNova
+        ? { text: BINARY_RUBRIC_INSTRUCTIONS }
+        : buildTextPart(BINARY_RUBRIC_INSTRUCTIONS, format);
+      user.content = [...user.content, instruction];
+    } else {
+      user.content = appendMediaToContent(
+        user.content,
+        [buildTextPart(BINARY_RUBRIC_INSTRUCTIONS, format)],
+        format,
+      );
+    }
+    return JSON.stringify(parsed);
+  }
+  if (parsed && typeof parsed === 'object') {
+    if ('message' in parsed && typeof parsed.message === 'string') {
+      return JSON.stringify({ ...parsed, message: append(parsed.message) });
+    }
+    // Leave unrecognized provider envelopes intact rather than emitting invalid JSON.
+    return prompt;
+  }
+  return append(prompt);
+}
+
+type RubricVerdict =
+  | { failure: Omit<GradingResult, 'assertion'> }
+  | {
+      verdict: Pick<GradingResult, 'pass' | 'score' | 'reason'>;
+      completionDetails?: ReturnType<typeof normalizeMatcherTokenUsage>['completionDetails'];
+    };
+
+function readRubricVerdict(
+  response: ProviderResponse,
+  label: string,
+  binary: boolean,
+  configuredThreshold?: Assertion['threshold'],
+): RubricVerdict {
+  if (binary) {
+    const parsed = parseBinaryRubricVerdict(response);
+    if (!parsed) {
+      return {
+        failure: graderFailureFromResponse(
+          'Binary rubric requires one JSON object with a boolean pass and a nonblank reason',
+          response,
+        ),
+      };
+    }
+    return { verdict: { ...parsed, score: Number(parsed.pass) } };
+  }
+
+  const { parsed, failure } = parseJsonGradingResponse(label, response);
+  if (!parsed) {
+    return { failure: failure as Omit<GradingResult, 'assertion'> };
+  }
+  const threshold =
+    typeof configuredThreshold === 'string' ? Number(configuredThreshold) : configuredThreshold;
+  const verdict = deriveVerdictFromGrader(parsed, threshold);
+  if (!verdict) {
+    return {
+      failure: graderFailureFromResponse(
+        'Grader response contained neither a pass verdict nor a finite numeric score',
+        response,
+      ),
+    };
+  }
+  return {
+    verdict: {
+      ...verdict,
+      reason:
+        parsed.reason ||
+        (verdict.pass ? 'Grading passed' : `Score ${verdict.score} below threshold ${threshold}`),
+    },
+    completionDetails: parsed.tokensUsed?.completionDetails,
+  };
+}
+
 export async function runJsonGradingPrompt({
   assertion,
+  binary = false,
   checkName,
   defaultPrompt,
   grading,
@@ -884,6 +1084,7 @@ export async function runJsonGradingPrompt({
   audio,
 }: {
   assertion?: Assertion;
+  binary?: boolean;
   checkName: string;
   defaultPrompt: string;
   grading: GradingConfig;
@@ -897,7 +1098,7 @@ export async function runJsonGradingPrompt({
   audio?: ProviderResponse['audio'];
 }): Promise<GradingResult> {
   const rubricPrompt = await loadRubricPrompt(grading.rubricPrompt, defaultPrompt);
-  const renderedPrompt = await renderLlmRubricPrompt(rubricPrompt, vars);
+  let renderedPrompt = await renderLlmRubricPrompt(rubricPrompt, vars);
 
   const defaultProviders = await getDefaultProviders();
   const defaultProvider =
@@ -908,11 +1109,14 @@ export async function runJsonGradingPrompt({
     defaultProvider,
     checkName,
   );
+  if (binary && rubricPrompt !== defaultPrompt) {
+    renderedPrompt = addBinaryRubricInstructions(renderedPrompt, finalProvider);
+  }
   const {
     prompt: providerPrompt,
     imageCount,
     audioAttached,
-  } = await buildGradingProviderPrompt(renderedPrompt, images, finalProvider, audio);
+  } = await buildGradingProviderPrompt(renderedPrompt, images, finalProvider, audio, binary);
   const resp = await callProviderWithContext(
     finalProvider,
     providerPrompt,
@@ -920,6 +1124,7 @@ export async function runJsonGradingPrompt({
     vars,
     {
       ...providerCallContext,
+      binaryRubric: binary,
       hasGradingMedia: Boolean(imageCount || audio?.data || audio?.blobRef),
     },
     providerPromptConfig,
@@ -930,25 +1135,10 @@ export async function runJsonGradingPrompt({
     }
     return graderFailureFromResponse(resp.error || 'No output', resp);
   }
-  const { parsed, failure } = parseJsonGradingResponse(label, resp);
-  if (!parsed) {
-    return failure as Omit<GradingResult, 'assertion'>;
+  const graded = readRubricVerdict(resp, label, binary, assertion?.threshold);
+  if ('failure' in graded) {
+    return graded.failure;
   }
-
-  const threshold =
-    typeof assertion?.threshold === 'string' ? Number(assertion.threshold) : assertion?.threshold;
-
-  const verdict = deriveVerdictFromGrader(parsed, threshold);
-  if (!verdict) {
-    return graderFailureFromResponse(
-      'Grader response contained neither a pass verdict nor a finite numeric score',
-      resp,
-    );
-  }
-  const { pass, score } = verdict;
-
-  const reason =
-    parsed.reason || (pass ? 'Grading passed' : `Score ${score} below threshold ${threshold}`);
 
   let responseMetadata: Record<string, unknown> = {};
   if (resp.metadata && typeof resp.metadata === 'object' && !Array.isArray(resp.metadata)) {
@@ -961,12 +1151,10 @@ export async function runJsonGradingPrompt({
 
   return {
     assertion,
-    pass,
-    score,
-    reason,
+    ...graded.verdict,
     tokensUsed: normalizeMatcherTokenUsage({
       ...resp.tokenUsage,
-      completionDetails: resp.tokenUsage?.completionDetails || parsed.tokensUsed?.completionDetails,
+      completionDetails: resp.tokenUsage?.completionDetails || graded.completionDetails,
     }),
     metadata: {
       ...trustedResponseMetadata,

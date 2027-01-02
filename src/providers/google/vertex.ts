@@ -13,6 +13,7 @@ import { normalizeFinishReason } from '../../util/finishReason';
 import { loadYaml } from '../../util/yamlLoad';
 import {
   applyClaudeRegionalPremium,
+  binaryRubricText,
   calculateAnthropicCost,
   clampMaxTokensForThinkingBudget,
   claudeSchemaError,
@@ -62,6 +63,7 @@ import {
   mergeGoogleCompletionOptions,
   mergeGoogleRequestTools,
   mergeParts,
+  nonFinalGradingReason,
   normalizeGeminiAudio,
   normalizeSafetySettings,
   parseConfigResponseSchema,
@@ -652,6 +654,8 @@ export class VertexChatProvider extends GoogleGenericProvider {
     const showThinking =
       effectiveConfig.showThinking ??
       (thinkingConsumesTokens || thinkingConfig?.type === 'between_tools');
+    // Vertex caches formatted output. A grader must not share a preamble with an ordinary call.
+    const outputMode = context?.binaryRubric ? 'binaryRubric' : `showThinking=${showThinking}`;
 
     const useCache = isCacheEnabled() && !shouldBustProviderCache(context);
     const cache = useCache ? await getCache() : undefined;
@@ -660,7 +664,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
     const hasCustomPricing = cost != null || inputCost != null || outputCost != null;
     const cacheKey = cache
       ? getVertexBodyCacheKey(
-          `vertex:claude:${this.modelName}:showThinking=${showThinking}`,
+          `vertex:claude:${this.modelName}:${outputMode}`,
           hasCustomPricing ? { body, pricing: { cost, inputCost, outputCost } } : body,
           apiHost,
         )
@@ -720,7 +724,9 @@ export class VertexChatProvider extends GoogleGenericProvider {
         };
       }
 
-      const output = outputFromMessage(data as any, showThinking);
+      const output = context?.binaryRubric
+        ? binaryRubricText(data)
+        : outputFromMessage(data as any, showThinking);
       // Says why an empty completion is empty (e.g. `length` when thinking used up max_tokens).
       const finishReason = normalizeFinishReason(data.stop_reason);
 
@@ -991,7 +997,9 @@ export class VertexChatProvider extends GoogleGenericProvider {
     const cacheKey =
       cache && (!needsConnection || connection?.scope)
         ? getVertexBodyCacheKey(
-            `vertex:${this.modelName}`,
+            context?.binaryRubric
+              ? `vertex:binary:v3:${endpoint}:${this.modelName}`
+              : `vertex:${this.modelName}`,
             connection
               ? {
                   cacheBody,
@@ -1122,6 +1130,8 @@ export class VertexChatProvider extends GoogleGenericProvider {
           };
         }
         const dataWithResponse = normalizedData as GeminiResponseData[];
+        let gradingReason: string | undefined;
+        let sawStop = false;
         let output;
         for (const datum of dataWithResponse) {
           // Check for blockReason first (before getCandidate) since blocked responses have no candidates
@@ -1172,6 +1182,10 @@ export class VertexChatProvider extends GoogleGenericProvider {
           }
 
           const candidate = getCandidate(datum);
+          if (context?.binaryRubric) {
+            gradingReason ??= nonFinalGradingReason(candidate);
+            sawStop ||= candidate.finishReason === 'STOP';
+          }
           const safetyFinishReasons = [
             'SAFETY',
             'PROHIBITED_CONTENT',
@@ -1202,7 +1216,10 @@ export class VertexChatProvider extends GoogleGenericProvider {
           } else if (candidate.finishReason && candidate.finishReason === 'MAX_TOKENS') {
             // MAX_TOKENS is treated as a successful completion with the generated output
             if (candidate.content?.parts) {
-              output = mergeParts(output, formatCandidateContents(candidate));
+              output = mergeParts(
+                output,
+                formatCandidateContents(candidate, context?.binaryRubric),
+              );
             }
             const outputTokens = datum.usageMetadata?.candidatesTokenCount || 0;
             logger.debug(`Gemini API: MAX_TOKENS reached`, {
@@ -1218,12 +1235,16 @@ export class VertexChatProvider extends GoogleGenericProvider {
               error: `Finish reason ${candidate.finishReason}: ${JSON.stringify(data)}`,
             };
           } else if (candidate.content?.parts) {
-            output = mergeParts(output, formatCandidateContents(candidate));
+            output = mergeParts(output, formatCandidateContents(candidate, context?.binaryRubric));
           } else if (candidate.finishReason !== 'STOP') {
             return {
               error: `No output found in response: ${JSON.stringify(data)}`,
             };
           }
+        }
+
+        if (context?.binaryRubric && config.streaming === true && !sawStop) {
+          gradingReason ??= 'incomplete';
         }
 
         if (output === undefined || output === '') {
@@ -1294,6 +1315,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
           cached: false,
           output,
           ...(audio && { audio }),
+          ...(gradingReason && { finishReason: gradingReason }),
           tokenUsage,
           cost,
           metadata: {
@@ -1322,18 +1344,18 @@ export class VertexChatProvider extends GoogleGenericProvider {
     }
     signal?.throwIfAborted();
     try {
-      response.output = await this.executeFunctionToolCallbacks(
-        response.output,
+      return await this.executeFunctionToolCallbacks(
+        response,
         {
           ...config,
           basePath: basePathFor('functionToolCallbacks'),
         },
         toolsDisabled,
+        context?.binaryRubric,
       );
     } catch (error) {
       return { ...response, output: undefined, error: String(error) };
     }
-    return response;
   }
 
   async callPalm2Api(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {

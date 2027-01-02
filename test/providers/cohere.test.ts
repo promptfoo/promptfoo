@@ -105,6 +105,58 @@ describe('Cohere chat', () => {
     vi.stubEnv('COHERE_API_BASE_URL', undefined);
   });
 
+  it.each(['COMPLETE', 'MAX_TOKENS', 'ERROR', 'TIMEOUT'])(
+    'handles v1 %s in binary grading',
+    async (finish_reason) => {
+      const { runAssertion } = await import('../../src/assertions/index');
+      const provider = chat({ showDocuments: true, showSearchQueries: true }, command);
+      fetch.mockImplementation(async () =>
+        Response.json({
+          ...v1,
+          documents: [{ title: 'Birds' }],
+          search_queries: [{ text: 'robin' }],
+          text: '{"pass":false,"reason":"partial"}',
+          finish_reason,
+        }),
+      );
+      for (const type of ['not-llm-rubric', 'llm-rubric'] as const) {
+        const result = await runAssertion({
+          assertion: { type, gradingMode: 'binary', value: 'Names a bird' },
+          test: { options: { provider, rubricPrompt: '{"message":"Names a bird?"}' } },
+          providerResponse: { output: 'robin' },
+        });
+        if (finish_reason === 'COMPLETE') {
+          expect(result).toMatchObject({
+            pass: type === 'not-llm-rubric',
+            reason: 'partial',
+            metadata: {
+              cohere: { documents: [{ title: 'Birds' }], searchQueries: ['robin'] },
+            },
+          });
+        } else {
+          expect(result).toMatchObject({ pass: false, score: 0, metadata: { graderError: true } });
+        }
+      }
+    },
+  );
+
+  it('keeps unrequested v1 grounding out of binary grading metadata', async () => {
+    fetch.mockResolvedValueOnce(
+      Response.json({
+        ...v1,
+        documents: [{ title: 'private' }],
+        search_queries: [{ text: 'bird' }],
+      }),
+    );
+    const result = await chat({ showSearchQueries: true }, command).callApi('Search', {
+      prompt: { raw: 'Search', label: 'rubric' },
+      vars: {},
+      binaryRubric: true,
+    });
+    expect(result.metadata?.cohere).toEqual({ searchQueries: ['bird'] });
+    expect(result.output).toBe(v1.text);
+  });
+
   const diagnostic = 'private response fixture';
   async function callWithFinishReason(raw: unknown, model = commandPlus, withText = true) {
     const content = withText ? [{ type: 'text', text: diagnostic }] : [];
@@ -581,6 +633,16 @@ describe('Cohere chat', () => {
         cohere: { citations },
       },
     });
+  });
+
+  it('keeps v2 citations separate from binary verdict text', async () => {
+    fetch.mockResolvedValueOnce(Response.json({ message: cited }));
+    const result = await chat({ showDocuments: true }).callApi('Search', {
+      prompt: { raw: 'Search', label: 'rubric' },
+      vars: {},
+      binaryRubric: true,
+    });
+    expect(result).toMatchObject({ output: 'Hello world', metadata: { cohere: { citations } } });
   });
 
   it('appends unique cited documents when the prompt enables showDocuments', async () => {

@@ -6,6 +6,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { satisfies } from 'semver';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runAssertion } from '../../../src/assertions';
 import {
   clearCache,
   disableCache,
@@ -463,6 +464,38 @@ describe('AnthropicMessagesProvider', () => {
       });
       const provider = createProvider('claude-sonnet-4-6', { config: { showThinking } });
       expect((await provider.callApi('Question')).output).toBe(expected);
+    });
+
+    it('keeps thinking out of binary rubric verdicts without changing ordinary responses', async () => {
+      enableCache();
+      const verdict = '{"pass":true,"reason":"Names a bird"}';
+      reply(
+        message([
+          { type: 'thinking', thinking: 'Checking...', signature: 'sig' },
+          { type: 'redacted_thinking', data: 'encrypted' },
+          { type: 'text', text: verdict },
+        ]),
+      );
+      const thinking = { type: 'enabled', budget_tokens: 1024 } as const;
+      const provider = createProvider('claude-sonnet-4-6', { config: { thinking } });
+      const prompt = 'Grade the answer';
+      const context = {
+        prompt: { raw: prompt, label: 'rubric' },
+        vars: {},
+        isGrading: true,
+        binaryRubric: true,
+      };
+
+      expect((await provider.callApi(prompt, context)).output).toBe(verdict);
+      expect((await body()).thinking).toEqual(thinking);
+      expect(await provider.callApi(prompt, context)).toMatchObject({
+        cached: true,
+        output: verdict,
+      });
+      expect(await provider.callApi(prompt)).toMatchObject({
+        cached: true,
+        output: `Thinking: Checking...\nSignature: sig\n\nRedacted Thinking: encrypted\n\n${verdict}`,
+      });
     });
 
     it('omits completed search blocks and joins citation fragments within a paragraph', async () => {
@@ -1534,6 +1567,76 @@ describe('AnthropicMessagesProvider', () => {
       1500,
       200,
     );
+
+    const verdict = [
+      { type: 'text', text: '{"pass":false,' },
+      { type: 'text', text: '"reason":"No sources"}' },
+    ];
+    const search = [...pausedTurn.content, finishedTurn.content[0]];
+    const progress = { type: 'text', text: 'Checking sources.' };
+    function gradeBinary(
+      provider: AnthropicMessagesProvider,
+      type: 'llm-rubric' | 'not-llm-rubric',
+    ) {
+      return runAssertion({
+        assertion: { type, gradingMode: 'binary', value: 'Cites a source' },
+        test: { options: { provider } },
+        providerResponse: { output: 'No references' },
+      });
+    }
+
+    it.each([
+      ['same response', [message([...search, ...verdict])]],
+      [
+        'pause before result',
+        [message(pausedTurn.content, 'pause_turn'), message([finishedTurn.content[0], ...verdict])],
+      ],
+      ['pause after progress', [message([...search, progress], 'pause_turn'), message(verdict)]],
+      [
+        'search after resume',
+        [message([progress], 'pause_turn'), message([...search, ...verdict])],
+      ],
+    ] as const)('grades only the final answer on fresh and cached turns (%s)', async (_, turns) => {
+      enableCache();
+      const stream = turns.length > 1;
+      const provider = createProvider('claude-sonnet-4-6', { config: { stream } });
+      replyWithTurns(stream, [...turns]);
+      const call = vi.spyOn(provider, 'callApi');
+      for (const type of ['llm-rubric', 'not-llm-rubric'] as const) {
+        const result = await gradeBinary(provider, type);
+        expect(result).toMatchObject({ pass: type === 'not-llm-rubric', reason: 'No sources' });
+      }
+      const total = turns.length * 15;
+      await expect(call.mock.results[0].value).resolves.toMatchObject({ tokenUsage: { total } });
+      await expect(call.mock.results[1].value).resolves.toMatchObject({
+        cached: true,
+        tokenUsage: { cached: total, total },
+      });
+      expect((await provider.callApi(call.mock.calls[0][0])).output).toContain(
+        'Searching for sources.',
+      );
+      expect(http).toHaveBeenCalledTimes(turns.length);
+    });
+
+    const draft = { type: 'text', text: '{"pass":false,"reason":"draft"}' };
+    it.each([
+      ['pending search', [...pausedTurn.content, draft]],
+      [
+        'unrelated result',
+        [...pausedTurn.content, { ...finishedTurn.content[0], tool_use_id: 'another' }, draft],
+      ],
+      ['client tool call', [createSearchToolUse('solar'), draft]],
+      ['missing final answer', [draft, ...search.slice(1)]],
+      ['conflicting answers', [draft, { type: 'text', text: '{"pass":true,"reason":"final"}' }]],
+      ['duplicate keys', [{ type: 'text', text: '{"pass":true,"pass":false,"reason":"draft"}' }]],
+    ] as const)('rejects a structured binary verdict with %s', async (_, content) => {
+      const provider = createProvider('claude-sonnet-4-6', {
+        config: { stream: false, output_format: statusFormat },
+      });
+      reply(message([...content]));
+      const result = await gradeBinary(provider, 'not-llm-rubric');
+      expect(result).toMatchObject({ pass: false, metadata: { graderError: true } });
+    });
 
     it.each([false, true])(
       'resumes a paused turn and reports the whole turn (stream: %s)',

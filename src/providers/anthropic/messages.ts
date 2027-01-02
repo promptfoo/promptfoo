@@ -36,6 +36,7 @@ import {
 import { AnthropicGenericProvider, hashAnthropicCacheValue } from './generic';
 import {
   ANTHROPIC_MODELS,
+  binaryRubricText,
   calculateAnthropicCost,
   clampMaxTokensForThinkingBudget,
   claudeSchemaError,
@@ -853,6 +854,10 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     return { thinking: resolved, thinkingEnabled, thinkingConsumesTokens };
   }
 
+  protected binaryRubricOutput(message: CachedAnthropicMessage): string {
+    return binaryRubricText(message);
+  }
+
   /**
    * Build the ProviderResponse for a completed Anthropic message.
    *
@@ -867,10 +872,15 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
     config: AnthropicMessageOptions,
     processedOutputFormat: { type?: string } | undefined,
     cached: boolean,
+    binaryRubric = false,
   ): ProviderResponse {
     const finishReason = normalizeFinishReason(message.stop_reason);
-    let output = outputFromMessage(message, config.showThinking ?? true);
-    const isStructuredOutput = processedOutputFormat?.type === 'json_schema';
+    // The binary validator must see the original text to reject duplicate keys
+    // and multiple verdicts before structured output parsing discards them.
+    let output = binaryRubric
+      ? this.binaryRubricOutput(message)
+      : outputFromMessage(message, config.showThinking ?? true);
+    const isStructuredOutput = !binaryRubric && processedOutputFormat?.type === 'json_schema';
     const fileReferences = message.fileReferences ?? message.content.flatMap(getFileReferences);
 
     if (isStructuredOutput && message.stop_reason !== 'pause_turn') {
@@ -1188,6 +1198,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
               config,
               processedOutputFormat,
               true,
+              context?.binaryRubric,
             );
             setResponseSpanAttributes(span, cachedMessage);
             return response;
@@ -1285,6 +1296,7 @@ export class AnthropicMessagesProvider extends AnthropicGenericProvider {
         config,
         processedOutputFormat,
         false,
+        context?.binaryRubric,
       );
       return mcpMetadata
         ? { ...response, metadata: { ...response.metadata, ...mcpMetadata } }

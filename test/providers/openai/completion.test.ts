@@ -75,6 +75,15 @@ describe('legacy Completions', () => {
     });
   });
 
+  it.each(['length', 'stop'])('reports %s for binary grading', async (finish_reason) => {
+    const text = '{"pass":false,"reason":"partial"}';
+    reply({ ...response, choices: [{ text, finish_reason }] });
+    await expect(provider().callApi('Grade')).resolves.toMatchObject({
+      output: text,
+      finishReason: finish_reason,
+    });
+  });
+
   it('requests numeric logprobs when enabled', async () => {
     reply();
     await provider().callApi('Hello', undefined, { includeLogProbs: true });

@@ -33,6 +33,7 @@ import {
   mergeGoogleCompletionOptions,
   mergeGoogleRequestTools,
   mergeParts,
+  nonFinalGradingReason,
   normalizeGeminiAudio,
   normalizeSafetySettings,
   parseConfigResponseSchema,
@@ -424,6 +425,8 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         error: `No response data found in response: ${JSON.stringify(data)}`,
       };
     }
+    let gradingReason: string | undefined;
+    let sawStop = false;
     let output: ReturnType<typeof formatCandidateContents> | undefined;
     let candidate: ReturnType<typeof getCandidate> | undefined;
     try {
@@ -433,6 +436,10 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         }
 
         const candidateForChunk = getCandidate(datum);
+        if (context?.binaryRubric) {
+          gradingReason ??= nonFinalGradingReason(candidateForChunk);
+          sawStop ||= candidateForChunk.finishReason === 'STOP';
+        }
         candidate = { ...candidate, ...candidateForChunk };
         if (
           !candidateForChunk.content?.parts &&
@@ -442,7 +449,14 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           continue;
         }
 
-        output = mergeParts(output, formatCandidateContents(candidateForChunk));
+        output = mergeParts(
+          output,
+          formatCandidateContents(candidateForChunk, context?.binaryRubric),
+        );
+      }
+
+      if (context?.binaryRubric && config.streaming === true && !sawStop) {
+        gradingReason ??= 'incomplete';
       }
 
       if (output === undefined || output === '' || candidate === undefined) {
@@ -492,6 +506,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           cost: audio && this.modelName === 'lyria-4' ? 0.1 : cost,
           raw: data,
           ...(guardrails && { guardrails }),
+          ...(gradingReason && { finishReason: gradingReason }),
           metadata: {
             ...grounding,
             ...(thoughtSignatures.length > 0 && { thoughtSignatures }),
@@ -501,18 +516,18 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         cached,
       );
       try {
-        response.output = await this.executeFunctionToolCallbacks(
-          output,
+        return await this.executeFunctionToolCallbacks(
+          response,
           {
             ...config,
             basePath: basePathFor('functionToolCallbacks'),
           },
           toolsDisabled,
+          context?.binaryRubric,
         );
       } catch (error) {
         return { ...response, output: undefined, error: String(error) };
       }
-      return response;
     } catch (err) {
       return {
         error: `API response error: ${String(err)}: ${JSON.stringify(data)}`,
