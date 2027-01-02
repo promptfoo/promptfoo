@@ -5,6 +5,7 @@ import { playwright } from '@vitest/browser-playwright';
 import { transformWithOxc } from 'vite';
 import { defineConfig } from 'vitest/config';
 import siteConfig from './docusaurus.config';
+import { routerPath } from './src/test/storeRouter';
 
 const require = createRequire(import.meta.url);
 
@@ -21,6 +22,9 @@ export default defineConfig({
   },
   resolve: {
     alias: {
+      // Use the same router for hooks and their provider without bundling the Node helper.
+      '@docusaurus/router': routerPath,
+      '@site/src/test/storeRouter': routerPath,
       '@docusaurus/ErrorBoundary': require.resolve(
         '@docusaurus/core/lib/client/exports/ErrorBoundary.js',
       ),

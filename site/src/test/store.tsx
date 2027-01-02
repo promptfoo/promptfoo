@@ -5,6 +5,7 @@ import { onTestFinished, vi } from 'vitest';
 import { CartDrawer } from '../components/Store/CartDrawer';
 import { CartProvider } from '../components/Store/CartProvider';
 import StorePage from '../pages/store';
+import { createBrowserHistory, router } from './storeRouter';
 
 import type {
   FourthwallCart,
@@ -73,15 +74,20 @@ export function mockStore({ products = [shirt], cart, replies = [] }: StoreFixtu
   return post;
 }
 
+vi.mock('@docusaurus/router', async () => (await import('./storeRouter')).router);
+
 export function renderStore(options: StoreFixture) {
+  const history = createBrowserHistory();
   const post = mockStore(options);
   const { unmount } = render(
-    <CartProvider>
-      <StorePage />
-      <CartDrawer />
-    </CartProvider>,
+    <router.Router history={history}>
+      <CartProvider>
+        <StorePage />
+        <CartDrawer />
+      </CartProvider>
+    </router.Router>,
   );
-  return { unmount, post };
+  return { unmount, post, history };
 }
 
 export function checkout() {

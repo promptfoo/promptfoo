@@ -1,5 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 
+import { useHistory } from '@docusaurus/router';
+import { storage } from './storage';
 import { useCart } from './useFourthwall';
 
 import type { FourthwallCart, FourthwallCartItem, FourthwallCatalogItem } from './types';
@@ -40,6 +42,7 @@ interface CartContextValue {
 const CartContext = createContext<CartContextValue | null>(null);
 
 export function CartProvider({ children }: { children: React.ReactNode }) {
+  const history = useHistory();
   const {
     cart,
     isLoading,
@@ -55,74 +58,43 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const [selectedProduct, setSelectedProduct] = useState<FourthwallCatalogItem | null>(null);
   const [couponCode, setCouponCode] = useState<string | null>(null);
 
-  const ingestCouponFromUrl = useCallback(() => {
-    const params = new URLSearchParams(window.location.search);
-    const urlCoupon = params.get('coupon');
-    if (urlCoupon) {
-      const code = urlCoupon.trim().toUpperCase();
-      setCouponCode(code);
-      try {
-        localStorage.setItem(COUPON_STORAGE_KEY, code);
-      } catch {
-        // Private browsing
-      }
-      // Clean the URL without triggering a navigation
-      params.delete('coupon');
-      const newUrl = params.toString()
-        ? `${window.location.pathname}?${params.toString()}`
-        : window.location.pathname;
-      window.history.replaceState(window.history.state, '', `${newUrl}${window.location.hash}`);
-      return true;
-    }
-    return false;
-  }, []);
-
-  // Read coupon from URL or localStorage on mount
   useEffect(() => {
-    if (!ingestCouponFromUrl()) {
-      // Fall back to localStorage
-      try {
-        const stored = localStorage.getItem(COUPON_STORAGE_KEY);
-        if (stored) {
-          setCouponCode(stored);
-        }
-      } catch {
-        // Private browsing
-      }
+    const stored = storage.getItem(COUPON_STORAGE_KEY);
+    if (stored) {
+      setCouponCode((current) => current ?? stored);
     }
-  }, [ingestCouponFromUrl]);
-
-  // Re-check URL on client-side navigations (Docusaurus SPA route changes)
-  useEffect(() => {
-    // Docusaurus uses pushState/replaceState for navigation
-    window.addEventListener('popstate', ingestCouponFromUrl);
-
-    // Patch pushState/replaceState to detect Docusaurus client-side navigation
-    const originalPushState = window.history.pushState;
-    const originalReplaceState = window.history.replaceState;
-    window.history.pushState = function (...args) {
-      originalPushState.apply(this, args);
-      ingestCouponFromUrl();
+    const applyCoupon = (location: typeof history.location) => {
+      const coupons = new URLSearchParams(location.search).getAll('coupon');
+      const value = coupons.find((coupon) => coupon.trim()) ?? coupons[0];
+      if (!value || history.location !== location) {
+        return;
+      }
+      const code = value.trim().toUpperCase();
+      if (code) {
+        setCouponCode(code);
+        storage.setItem(COUPON_STORAGE_KEY, code);
+      }
+      // Keep the encoded pathname, browser entry metadata and PUSH action that
+      // Docusaurus uses to reset focus. Router v4 shares this location with listeners.
+      const url = new URL(window.location.href);
+      // URLSearchParams.delete re-encodes unrelated values and bare flags.
+      const fields = url.search
+        .slice(1)
+        .split('&')
+        .filter((field) => !new URLSearchParams(`?${field}`).has('coupon'));
+      url.search = fields.length ? `?${fields.join('&')}` : '';
+      window.history.replaceState(window.history.state, '', url.href);
+      location.search = url.search;
     };
-    window.history.replaceState = function (...args) {
-      originalReplaceState.apply(this, args);
-      ingestCouponFromUrl();
-    };
 
-    return () => {
-      window.removeEventListener('popstate', ingestCouponFromUrl);
-      window.history.pushState = originalPushState;
-      window.history.replaceState = originalReplaceState;
-    };
-  }, [ingestCouponFromUrl]);
+    // Observe each transition, including destinations React batches out of the render.
+    applyCoupon(history.location);
+    return history.listen(applyCoupon);
+  }, [history]);
 
   const clearCoupon = useCallback(() => {
     setCouponCode(null);
-    try {
-      localStorage.removeItem(COUPON_STORAGE_KEY);
-    } catch {
-      // Private browsing
-    }
+    storage.removeItem(COUPON_STORAGE_KEY);
   }, []);
 
   const openCart = useCallback(() => setIsCartOpen(true), []);
