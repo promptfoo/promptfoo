@@ -4,11 +4,12 @@ description: 'Helicone AI Gateway provider comparison'
 
 providers:
   # Basic usage with different providers through Helicone AI Gateway
-  - id: helicone:openai/gpt-4o-mini
+  - id: helicone:openai/gpt-6-luna
     label: 'OpenAI via Helicone Gateway'
     config:
+      reasoning_effort: none
       temperature: 0.7
-      max_tokens: 500
+      max_completion_tokens: 500
 
   - id: helicone:anthropic/claude-sonnet-5
     label: 'Anthropic via Helicone Gateway'
@@ -17,11 +18,13 @@ providers:
       omitDefaults: true
       max_tokens: 500
 
-  - id: helicone:groq/llama-3.1-8b-instant
+  - id: helicone:groq/openai/gpt-oss-20b
     label: 'Groq via Helicone Gateway'
     config:
       temperature: 0.7
-      max_tokens: 500
+      omitDefaults: true
+      passthrough:
+        max_completion_tokens: 2048
 
 prompts:
   - |

@@ -1,7 +1,8 @@
-import { writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { runAssertions } from '../../../src/assertions/index';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
 import { doEval } from '../../../src/node/doEval';
@@ -10,7 +11,7 @@ import { filterTests } from '../../../src/util/eval/filterTests';
 import { createEvaluateResult } from '../../factories/eval';
 import { createTempDir, removeTempDir } from '../utils';
 
-import type { EvaluateResult, Vars } from '../../../src/types/index';
+import type { AtomicTestCase, EvaluateResult, Vars } from '../../../src/types/index';
 
 const { ASSERT, ERROR, NONE } = ResultFailureReason;
 const passed = { vars: { input: 'passed' } };
@@ -80,6 +81,34 @@ it('matches missing vars and an absent or explicit none strategy only once', asy
   expect(await filterTests({ ...suite, tests }, { failing })).toEqual([current]);
 });
 
+it('prefers saved IDs for ambiguous JSON names and honors explicit paths', async () => {
+  await runDbMigrations();
+  const dir = mkdtempSync('promptfoo-report-');
+  onTestFinished(() => removeTempDir(dir));
+  const file = path.join(dir, 'nightly.JsOn');
+  const lowercase = path.join(dir, 'report.json');
+  const results = [{ ...errored, success: false, failureReason: ERROR }];
+  for (const name of [file, lowercase]) {
+    writeFileSync(name, JSON.stringify({ results: { results } }));
+  }
+  const rerun = (failing: string) => filterTests(suite, { failing });
+  expect(await rerun(file)).toEqual([errored]);
+
+  for (const id of ['nightly.JSON', 'nightly/2026.JSON', './missing.JSON', file]) {
+    const record = await Eval.create({}, [], { id });
+    await record.addResult(createEvaluateResult({ ...failed, testCase: failed, success: false }));
+    expect(await rerun(id)).toEqual([failed]);
+  }
+
+  const lookup = vi.spyOn(Eval, 'findById');
+  onTestFinished(() => lookup.mockRestore());
+  const parent = `../${path.basename(process.cwd())}/${file}`;
+  for (const explicit of [lowercase, `./${file}`, parent, path.resolve(file)]) {
+    expect(await rerun(explicit)).toEqual([errored]);
+  }
+  expect(lookup).not.toHaveBeenCalled();
+});
+
 it('reads a non-JSON identifier from the DB, returning no cases for missing or unreadable records', async () => {
   await runDbMigrations();
   const id = 'prior-eval.txt';
@@ -107,10 +136,25 @@ it('selects no assertion failures when only errors are present', async () => {
   expect(await filterTests(suite, { failingOnly })).toEqual([]);
 });
 
-it('selects no cases from invalid JSON', async () => {
-  const failing = resultsFile([]);
-  writeFileSync(failing, '{');
-  expect(await filterTests(suite, { failing })).toEqual([]);
+it.each([
+  ['failing', '{'],
+  ['failingOnly', '{}'],
+  ['errorsOnly', '{"results":{"results":null}}'],
+  ['failing', '{"results":{"results":[null]}}'],
+  ['failingOnly', '{"results":{"results":[{"success":"false"}]}}'],
+  ['failing', undefined],
+] as const)('rejects unreadable or invalid exports for %s (%s)', async (flag, contents) => {
+  const dir = createTempDir();
+  onTestFinished(() => removeTempDir(dir));
+  const file = path.join(dir, 'previous.JSON');
+  if (contents !== undefined) {
+    writeFileSync(file, contents);
+  }
+  await expect(filterTests(suite, { [flag]: file })).rejects.toThrow(file);
+});
+
+it('selects no cases from a valid empty results file', async () => {
+  expect(await filterTests(suite, { failing: resultsFile([]) })).toEqual([]);
 });
 
 it('reruns current cases with their saved session, custom state or supplied history (#5770, #7071)', async () => {
@@ -204,6 +248,46 @@ it.each([
     );
   },
 );
+
+it.each([
+  { threshold: 0.9, assertionPass: true, pass: false },
+  { threshold: 0, assertionPass: false, pass: true },
+  { threshold: undefined, assertionPass: true, pass: true },
+  { threshold: undefined, assertionPass: false, pass: false },
+])(
+  'preserves grading for a generated case with threshold $threshold and assertion pass=$assertionPass',
+  async ({ threshold, assertionPass, pass }) => {
+    const testCase: AtomicTestCase = {
+      ...failed,
+      threshold,
+      assert: [
+        { type: 'javascript', value: `({ pass: ${assertionPass}, score: 0.8, reason: 'custom' })` },
+      ],
+    };
+    const failing = resultsFile([{ ...failed, testCase, success: false }]);
+    const tests = await filterTests({ ...suite, tests: [] }, { failing });
+    expect(tests).toHaveLength(1);
+    expect(tests[0].threshold).toBe(threshold);
+    const grade = (test: AtomicTestCase) =>
+      runAssertions({ test, providerResponse: { output: 'saved' } });
+    const grading = await grade(tests[0] as AtomicTestCase);
+    expect(grading).toEqual(await grade(testCase));
+    expect(grading).toMatchObject({
+      pass,
+      score: 0.8,
+      componentResults: [{ pass: assertionPass, score: 0.8 }],
+    });
+  },
+);
+
+it('prefers a current threshold to the saved threshold', async () => {
+  const current = { ...failed, threshold: 0.7 };
+  const failing = resultsFile([
+    { ...failed, success: false, testCase: { ...failed, threshold: 0.9 } },
+  ]);
+  const tests = await filterTests({ ...suite, tests: [current] }, { failing });
+  expect(tests).toEqual([current]);
+});
 
 it('rebuilds generated cases once without stale credentials or runtime state', async () => {
   const inputs = { prompt: 'generated', session_id: 'authored', profile: { name: 'alex' } };

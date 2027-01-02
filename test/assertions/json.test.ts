@@ -151,3 +151,40 @@ it('isolates strict keywords across concurrent evaluations and enforces email fo
   ]);
   await expect(grade(valid, tagged)).rejects.toThrow('unknown keyword');
 });
+
+describe('contains-json counts only JSON', () => {
+  function grade(output: string, value?: AssertionValue, inverse = false) {
+    return runAssertion({
+      assertion: { type: inverse ? 'not-contains-json' : 'contains-json', value },
+      test: {},
+      providerResponse: { output },
+    });
+  }
+
+  it.each([
+    'Dear {name}, your order has shipped.',
+    'function add(a, b) { return a + b; }',
+    'The probability is \\frac{3}{8}.',
+    'body { color: red; }',
+  ])('finds no JSON in %j', async (output) => {
+    expect(await grade(output)).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: 'Expected output to contain valid JSON',
+    });
+    expect(await grade(output, undefined, true)).toMatchObject({ pass: true, score: 1 });
+  });
+
+  it('finds the JSON after a template placeholder', async () => {
+    const output = 'Hi {name}, here it is: {"name": "Ana"}';
+    expect((await grade(output, schema)).pass).toBe(true);
+    expect((await grade(output, undefined, true)).pass).toBe(false);
+  });
+
+  it('does not read a JavaScript object literal as JSON for the schema', async () => {
+    expect(await grade("const user = { name: 'Ana' };", schema)).toMatchObject({
+      pass: false,
+      reason: 'Expected output to contain valid JSON',
+    });
+  });
+});

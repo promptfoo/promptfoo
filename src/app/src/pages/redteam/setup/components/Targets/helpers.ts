@@ -1,11 +1,14 @@
+import { isRecord } from '@app/utils/isRecord';
 import { getVertexResponsesModel, vertexResponsesModelError } from '@promptfoo/contracts';
 import {
+  GEMINI_ROBOTICS_STANDARD_MODEL,
   getAzureChatTokenRoute,
   getGoogleProviderRoute,
   getOpenAiChatTokenRoute,
   getOpenAiTokenLimitField,
   isOpenRouterEndpointConfig,
 } from '@promptfoo/providers/constants';
+import { ProviderOptionsSchema } from '@promptfoo/validators/providers';
 import { DEFAULT_OPENAI_TARGET_ID, VERTEX_RESPONSES_PREFIX } from '../constants';
 
 import type { ProviderOptions } from '../../types';
@@ -106,6 +109,37 @@ type VertexConfig = ProviderOptions['config'];
 
 export function isVertexTextTarget(id = '') {
   return id.startsWith('vertex:') && !/^vertex:(?:embeddings?|video)(?::|$)/.test(id);
+}
+
+/** Choose the endpoint field from the current ID, including in-place provider changes. */
+export function getVertexEndpointField(
+  id = '',
+  config?: VertexConfig,
+  editingHostId?: string,
+): 'host' | 'baseUrl' | 'fixed' {
+  if (!id.startsWith('vertex:')) {
+    return 'baseUrl';
+  }
+  if (/^vertex:(?:live|video)(?::|$)/.test(id)) {
+    return 'fixed';
+  }
+  const route = getVertexTokenRoute(id, config);
+  if (route === 'responses') {
+    // A Responses base URL already includes the publisher path. A bare host does not.
+    // Keep the host input mounted while the user clears and retypes its value.
+    return (config?.apiHost || editingHostId === id) && !config?.apiBaseUrl ? 'host' : 'baseUrl';
+  }
+  return route === 'interactions' || getNativeModelId(id) === GEMINI_ROBOTICS_STANDARD_MODEL
+    ? 'baseUrl'
+    : 'host';
+}
+
+/** Only an HTTPS origin can be moved to apiHost without changing its meaning. */
+export function getVertexHostFromBaseUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !/^https:\/\/[^/?#@\\\s{}]+\/?$/i.test(value)) {
+    return undefined;
+  }
+  return URL.canParse(value) ? new URL(value).host : undefined;
 }
 
 export function usesNativeGoogleTokenLimit(id = '') {
@@ -480,22 +514,11 @@ export function withLocalProviderType(
     : config;
 }
 
-const PROVIDER_OPTION_KEYS = new Set([
-  'id',
-  'label',
-  'config',
-  'prompts',
-  'transform',
-  'delay',
-  'env',
-  'inputs',
-]);
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const providerOptionKeys = new Set(Object.keys(ProviderOptionsSchema.shape));
 
 export const isProviderOptionsMap = (value: unknown): value is Record<string, unknown> =>
   isRecord(value) &&
-  Object.keys(value).some((key) => !PROVIDER_OPTION_KEYS.has(key)) &&
+  Object.keys(value).some((key) => !providerOptionKeys.has(key)) &&
   Object.values(value).every(isRecord);
 
 // Preserve editable selector strings so persistence can redact their references.

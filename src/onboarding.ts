@@ -6,6 +6,7 @@ import { AbortPromptError, ExitPromptError } from '@inquirer/core';
 import select from '@inquirer/select';
 import chalk from 'chalk';
 import dedent from 'dedent';
+import { getGeminiTargetModels } from './constants';
 import { getEnvString } from './envars';
 import logger from './logger';
 import { redteamInit } from './redteam/commands/init';
@@ -18,16 +19,6 @@ import type { EnvOverrides } from './types/env';
 import type { ProviderOptions } from './types/providers';
 
 const GEMINI_GRADER_MODEL = 'gemini-3.8-flash';
-const GEMINI_STARTER_MODELS = [
-  'gemini-4-argon',
-  'gemini-4-hydrogen',
-  GEMINI_GRADER_MODEL,
-  'gemini-3.7-flash',
-  'gemini-3.6-flash',
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-pro-preview',
-];
-
 const GEMINI_STARTERS = [
   {
     name: '[Google AI Studio] Gemini with a Gemini API key',
@@ -536,6 +527,13 @@ export async function createDummyFiles(
     const choices: { name: string; value: (string | ProviderOptions)[] }[] = [
       { name: `I'll choose later`, value: defaultProviders },
       {
+        name: '[OpenAI] GPT-6.3 Astra',
+        value:
+          action === 'agent'
+            ? [{ id: 'openai:gpt-6.3-astra', config: { tools: [weatherTool] } }]
+            : ['openai:gpt-6.3-astra'],
+      },
+      {
         name: '[OpenAI] GPT-6.2 Sol and Astra',
         value:
           action === 'agent'
@@ -569,9 +567,12 @@ export async function createDummyFiles(
           'anthropic:messages:claude-haiku-5-5',
         ],
       },
-      ...GEMINI_STARTERS.map(({ name, provider }) => ({
+      ...GEMINI_STARTERS.map(({ name, provider, prefix }) => ({
         name,
-        value: GEMINI_STARTER_MODELS.map((model) => provider(model)),
+        value: [
+          ...getGeminiTargetModels(prefix).map(({ id }) => provider(id)),
+          provider('gemini-3.1-pro-preview'),
+        ],
       })),
       {
         name: '[HuggingFace] Llama, Phi, Gemma, ...',
@@ -637,8 +638,8 @@ export async function createDummyFiles(
       {
         name: '[WatsonX] Llama, IBM Granite, ...',
         value: [
-          'watsonx:meta-llama/llama-3-2-11b-vision-instruct',
-          'watsonx:ibm/granite-3-3-8b-instruct',
+          'watsonx:chat:meta-llama/llama-3-3-70b-instruct',
+          'watsonx:chat:ibm/granite-4-h-small',
         ],
       },
     ];
