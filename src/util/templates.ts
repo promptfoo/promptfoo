@@ -90,7 +90,8 @@ function lookupSegment(node: unknown): string | undefined {
     : `[${JSON.stringify(value)}]`;
 }
 
-type ReferenceMode = 'inputs' | 'references';
+const rendererGlobals = new Set(['env', 'range', 'cycler', 'joiner']);
+type ReferenceMode = 'inputs' | 'render' | 'references';
 type VariableReference = { root: string; path: string; plainIterable?: boolean };
 
 // Consume each lookup chain once. Dynamic indexes remain separate expressions,
@@ -123,12 +124,21 @@ function expressionChildren(node: NunjucksAstNode, mode: ReferenceMode): unknown
     case 'Filter': {
       const args = childrenOf(node.args);
       const filter = getSymbolName(node.name);
-      // An unused default need not be supplied. Reference checks (notably
-      // _conversation) must still see both arguments.
-      return mode === 'inputs' && (filter === 'default' || filter === 'd') ? [args[0]] : args;
+      // Redteam injects into the operand, never a filter argument like truncate(limit).
+      // Rendering needs those dependencies except for an optional fallback.
+      if (mode === 'inputs' || (mode === 'render' && (filter === 'default' || filter === 'd'))) {
+        return [args[0]];
+      }
+      return args;
     }
-    case 'FunCall':
+    case 'FunCall': {
+      const name = getSymbolName(node.name);
+      // A bare input can shadow a global. Only a call like range(limit) uses it here.
+      if (mode === 'inputs' && name && rendererGlobals.has(name)) {
+        return [];
+      }
       return [node.name, childrenOf(node.args)];
+    }
     case 'Is': {
       const right = node.right;
       if (!isNunjucksAstNode(right) || right.typename === 'Symbol') {
@@ -352,15 +362,18 @@ export function getNunjucksEngine(
 }
 
 const commentRegex = /\{#[\s\S]*?#\}/g;
-const rendererGlobals = new Set(['env', 'range', 'cycler', 'joiner']);
 
 // Only loops need scoped binding analysis. Preserve ordinary placeholder and
 // filter extraction, including the original fallback on malformed input.
-function loopReferences(template: string) {
-  if (template.includes('{%') && /\{%-?\s*for\s/.test(template.replace(commentRegex, ''))) {
+function hasForLoop(template: string): boolean {
+  return template.includes('{%') && /\{%-?\s*for\s/.test(template.replace(commentRegex, ''));
+}
+
+function loopReferences(template: string, mode: 'inputs' | 'render') {
+  if (hasForLoop(template)) {
     const parsed = parseNunjucksTemplate(template);
     if (parsed.ok) {
-      return freeVariables(parsed.ast, 'inputs');
+      return freeVariables(parsed.ast, mode);
     }
   }
 }
@@ -369,7 +382,7 @@ export function referencesUndefinedVariables(
   template: string,
   vars: Record<string, unknown>,
 ): boolean {
-  const references = loopReferences(template);
+  const references = loopReferences(template, 'render');
   if (references) {
     // The AST already knows the exact root, including Unicode names. _conversation
     // is supplied only for some evaluations, so retain it as a dependency here.
@@ -391,7 +404,7 @@ export function referencesUndefinedVariables(
 
 /** Extract user-supplied paths from a Nunjucks template. */
 export function extractVariablesFromTemplate(template: string): string[] {
-  const references = loopReferences(template);
+  const references = loopReferences(template, 'inputs');
   if (!references) {
     return extractVariablesWithRegex(template);
   }
@@ -400,7 +413,7 @@ export function extractVariablesFromTemplate(template: string): string[] {
   const variables = new Set<string>();
   const iterables = new Set<string>();
   for (const { root, path, plainIterable } of references) {
-    if (!rendererGlobals.has(root) && root !== '_conversation') {
+    if (root !== '_conversation' && (root !== 'env' || path === root)) {
       (plainIterable ? iterables : variables).add(path);
     }
   }
@@ -449,6 +462,25 @@ export function extractVariablesFromTemplates(templates: string[]): string[] {
     variables.forEach((variable) => variableSet.add(variable));
   }
   return Array.from(variableSet);
+}
+
+/**
+ * Loop analysis also finds auxiliary dependencies such as the index in data[index].
+ * Prefer the original direct inputs when available. Generation and replay must
+ * agree on which value to keep literal, even for exports without an injectVar.
+ */
+export function extractInjectionVariables(templates: string[]): string[] {
+  const variables = extractVariablesFromTemplates(templates);
+  if (variables.length < 2 || !templates.some(hasForLoop)) {
+    return variables;
+  }
+  // Preserve direct input order even if a name first appears as an index.
+  const free = new Set(variables);
+  const direct = new Set(templates.flatMap(extractVariablesWithRegex));
+  const inputs = Array.from(direct).filter(
+    (name) => free.has(name) && !name.includes('.') && !name.includes('['),
+  );
+  return inputs.length ? inputs : variables;
 }
 
 /**

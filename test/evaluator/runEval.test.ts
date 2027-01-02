@@ -524,6 +524,27 @@ describe('runEval', () => {
     },
   );
 
+  it.each([
+    ['query', '{{ query | truncate(limit) }}', ''],
+    ['range', '{{ range }}', ''],
+    ['query', '{{ query }}{{ range(limit) | length }}', '100'],
+    ['query', '{{ query }}{{ data.items[limit] }}', ''],
+    ['query', '{{ query }}{{ data.items.slice(limit) }}', ''],
+    ['query', '{{ query }}{{ limit + 1 }}', '101'],
+    ['query', '{{ data.items[query] }}{% if limit %}{{ query }}{% endif %}', ''],
+  ])('keeps exported %s payloads literal with a loop and %s', async (key, suffix, trailing) => {
+    const payload = '{{7*7}}';
+    const result = await runRow({
+      prompt: toPrompt('{% for x in data.items %}{{ x }}{% endfor %}' + suffix),
+      test: {
+        vars: { data: { items: ['A'] }, [key]: payload, limit: 100 },
+        metadata: { pluginId: 'xstest', pluginConfig: {} },
+      },
+      testSuite: { providers: [], prompts: [] },
+    });
+    expect(result).toMatchObject({ success: true, response: { output: 'A' + payload + trailing } });
+  });
+
   it('renders nested variables for ordinary tests with just a pluginId', async () => {
     const result = await runRow({
       prompt: toPrompt('{{query}}'),

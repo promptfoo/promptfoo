@@ -150,6 +150,7 @@ describe('rendering', () => {
   it.each([
     '{% for item in 数据.items %}{{ item }}{% endfor %}',
     '{% for item in data[locale].items %}{{ item }}{% endfor %}',
+    '{% for item in data.items %}{{ item | truncate(limit) }}{% endfor %}',
     '{% for item in data.items %}{{ _conversation }}{% endfor %}',
     '{% for item in data.items %}{{ item }}{% endif %}',
   ])('preserves unresolved or malformed loop text %s', async (output) => {

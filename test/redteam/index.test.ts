@@ -990,6 +990,9 @@ describe('multi-input plugin selection', () => {
   it.each([
     ['{{ prompt | default(env.DEFAULT_QUERY) }}', 'prompt'],
     ['{{ namespace }}', 'namespace'],
+    ['{% for x in data.items %}{{ x }}{% endfor %}{{ query | truncate(limit) }}', 'query'],
+    ['{% for x in data.items %}{{ x }}{% endfor %}{{ range }}', 'range'],
+    ['{% for x in data.items %}{{ x }}{% endfor %}{{ query }}{{ data.items[limit] }}', 'query'],
     ['{% for c in query %}{{ c }}{{ loop.index }}{% endfor %}', 'query'],
     ['{% for c in query %}{{ c }}{% endfor %}{{ suffix }}', 'query'],
     ['{% for c in query %}{{ c | default(env.X) }}{{ _conversation }}{% endfor %}', 'query'],
