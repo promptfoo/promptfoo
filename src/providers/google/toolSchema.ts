@@ -55,7 +55,7 @@ function resolvePointer(ref: unknown, root: Schema) {
       return;
     }
     root = resource(node, root);
-    const key = token.replaceAll('~1', '/').replaceAll('~0', '~');
+    const key = token.replace(/~1/g, '/').replace(/~0/g, '~');
     node = Object.getOwnPropertyDescriptor(node, key)?.value;
   }
   if (node === false || (node && typeof node === 'object' && !Array.isArray(node))) {
