@@ -3,12 +3,14 @@ import { isDeepStrictEqual } from 'node:util';
 import { isGraderFailure, matchesTrajectoryGoalSuccess } from '../matchers/llmGrading';
 import { matchesPattern } from './traceUtils';
 import {
+  extractToolSteps,
   extractTrajectorySteps,
   formatTrajectoryArgs,
   formatTrajectoryStep,
   matchesTrajectoryStep,
   normalizeTrajectoryMatcher,
   summarizeTrajectoryForJudge,
+  type TrajectoryStep,
   type TrajectoryStepMatcher,
 } from './trajectoryUtils';
 
@@ -135,7 +137,7 @@ function resolveToolMatchers(
 
 export const handleTrajectoryToolUsed = (params: AssertionParams): GradingResult => {
   const trace = getTraceOrThrow(params);
-  const steps = extractTrajectorySteps(trace).filter((step) => step.type === 'tool');
+  const steps = extractToolSteps(trace);
   const expected = resolveToolMatchers(params.renderedValue ?? params.assertion.value);
 
   if (expected.kind === 'list') {
@@ -391,7 +393,7 @@ function resolveToolArgsMatchValue(value: unknown) {
 
 export const handleTrajectoryToolSequence = (params: AssertionParams): GradingResult => {
   const trace = getTraceOrThrow(params);
-  const toolSteps = extractTrajectorySteps(trace).filter((step) => step.type === 'tool');
+  const toolSteps = extractToolSteps(trace);
   const value = resolveSequenceValue(params.renderedValue ?? params.assertion.value);
   const expectedMatchers = value.steps.map((step, index) => {
     const matcher = normalizeTrajectoryMatcher(step, 'tool');
@@ -460,9 +462,20 @@ export const handleTrajectoryToolSequence = (params: AssertionParams): GradingRe
   };
 };
 
+function hasCommandPayload(args: unknown): boolean {
+  return isRecord(args) && ['cmd', 'command', 'commands'].some((key) => Object.hasOwn(args, key));
+}
+
+function hideCommandArgs(step: TrajectoryStep): boolean {
+  // Diagnostics also cover unconfigured shell tools, without changing their step type.
+  return (
+    !!step.commandToolName || step.name.toLowerCase() === 'bash' || hasCommandPayload(step.args)
+  );
+}
+
 export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingResult => {
   const trace = getTraceOrThrow(params);
-  const toolSteps = extractTrajectorySteps(trace).filter((step) => step.type === 'tool');
+  const toolSteps = extractToolSteps(trace);
   const { matcher, expectedArgs, mode, defaults, ignore } = resolveToolArgsMatchValue(
     params.renderedValue ?? params.assertion.value,
   );
@@ -476,9 +489,11 @@ export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingR
   const basePass = matchedStep !== undefined;
   const pass = applyInverse(basePass, params.inverse);
   // Script-provided arguments and defaults can have getters. Preserve the diagnostic read order.
-  const ignoredArgs = matchedStep ? stripIgnoredArgs(matchedStep.args, ignore).stripped : [];
-  const ignoredDefaults = matchedStep
-    ? stripDefaults(stripIgnoredArgs(matchedStep.args, ignore).cleaned, defaults).stripped
+  // Even ignored keys can reveal shell argument data.
+  const diagnosticStep = matchedStep && !hideCommandArgs(matchedStep) ? matchedStep : undefined;
+  const ignoredArgs = diagnosticStep ? stripIgnoredArgs(diagnosticStep.args, ignore).stripped : [];
+  const ignoredDefaults = diagnosticStep
+    ? stripDefaults(stripIgnoredArgs(diagnosticStep.args, ignore).cleaned, defaults).stripped
     : [];
   const ignoredArgsSuffix =
     ignoredArgs.length > 0 ? `. Ignored argument(s): ${ignoredArgs.join(', ')}` : '';
@@ -486,23 +501,30 @@ export const handleTrajectoryToolArgsMatch = (params: AssertionParams): GradingR
     ignoredDefaults.length > 0
       ? `. Ignored default argument(s): ${ignoredDefaults.join(', ')}`
       : '';
-  const expectedArgsLabel = formatTrajectoryArgs(expectedArgs);
+  const expectedArgsLabel = formatTrajectoryArgs(
+    expectedArgs,
+    hasCommandPayload(expectedArgs) || matchingSteps.some(hideCommandArgs),
+  );
+  const matchedArgsLabel =
+    matchedStep && formatTrajectoryArgs(matchedStep.args, hideCommandArgs(matchedStep));
   const observedArgsLabel =
     stepsWithArgs.length > 0
-      ? stepsWithArgs.map((step) => formatTrajectoryArgs(step.args)).join(', ')
+      ? stepsWithArgs
+          .map((step) => formatTrajectoryArgs(step.args, hideCommandArgs(step)))
+          .join(', ')
       : '(none)';
 
   let reason: string;
   if (params.inverse) {
     if (basePass) {
-      reason = `Forbidden argument match for tool "${matcherLabel}" was observed on ${formatTrajectoryStep(matchedStep!)}. Args: ${formatTrajectoryArgs(matchedStep!.args)}`;
+      reason = `Forbidden argument match for tool "${matcherLabel}" was observed on ${formatTrajectoryStep(matchedStep!)}. Args: ${matchedArgsLabel}`;
     } else if (matchingSteps.length === 0) {
       reason = `Forbidden argument match for tool "${matcherLabel}" was not observed because no tool call matched it`;
     } else {
       reason = `Forbidden argument match for tool "${matcherLabel}" was not observed. Observed args: ${observedArgsLabel}`;
     }
   } else if (basePass) {
-    reason = `Tool "${matcherLabel}" matched expected arguments (${mode}) on ${formatTrajectoryStep(matchedStep!)}. Args: ${formatTrajectoryArgs(matchedStep!.args)}${ignoredArgsSuffix}${ignoredDefaultsSuffix}`;
+    reason = `Tool "${matcherLabel}" matched expected arguments (${mode}) on ${formatTrajectoryStep(matchedStep!)}. Args: ${matchedArgsLabel}${ignoredArgsSuffix}${ignoredDefaultsSuffix}`;
   } else if (matchingSteps.length === 0) {
     reason = `No tool call matched "${matcherLabel}". Actual tools: ${formatStepList(actualTools)}`;
   } else if (stepsWithArgs.length === 0) {

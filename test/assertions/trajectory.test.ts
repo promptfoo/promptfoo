@@ -228,6 +228,13 @@ describe('trajectory:tool-args-match', () => {
     expect(result.reason).toContain('"order_id":"123"');
   });
 
+  it('keeps ordinary tool diagnostics while hiding structured credentials', async () => {
+    const args = { status: 'Q', apiKey: 'fixture-secret' };
+    const result = await matchOrder(args, exact);
+    expect(result).toMatchObject(verdict(false, '"status":"Q","apiKey":"[REDACTED]"'));
+    expect(result.reason).not.toContain('fixture-secret');
+  });
+
   it('distinguishes absent calls from absent arguments', async () => {
     const assertion = { type, value: order } as const;
     const other = createTrace([toolSpan('different')]);
@@ -423,6 +430,170 @@ describe('trajectory:tool-args-match', () => {
     const result = await runTraceAssertion({ type: inverse, value }, observed);
     expect(result).toMatchObject(verdict(false, 'Forbidden argument match for tool "orders"'));
     expect(result.reason).toContain('"request_id":"abc"');
+  });
+});
+
+describe('shell tool calls', () => {
+  const used = 'trajectory:tool-used';
+  const notUsed = 'not-trajectory:tool-used';
+  const sequence = 'trajectory:tool-sequence';
+  const calls = createTrace([
+    toolSpan('search_orders', '{"order_id":"123"}'),
+    toolSpan('exec_command', '{"cmd":"cat search_notes.md","workdir":"/tmp"}'),
+    toolSpan('bash', '{"command":"rm -rf build"}'),
+    toolSpan('compose_reply'),
+    { name: 'exec ls', attributes: { 'codex.command': 'ls -la' } },
+  ]);
+  const configured = { ...calls, metadata: { commandToolNames: ['bash'] } };
+
+  it.each([
+    [used, 'exec_command', true, 'Actual tools: tool:search_orders, tool:exec_command'],
+    [notUsed, 'exec_command', false, 'Forbidden tool(s) were used: exec_command'],
+    [notUsed, { name: 'exec_command' }, false, 'matched 1 time(s)'],
+    [used, { pattern: '*', min: 4, max: 4 }, true, 'tool:exec_command, tool:bash'],
+    [used, { pattern: 'search*', min: 1, max: 1 }, true, 'Matches: tool:search_orders'],
+    [notUsed, ['cat', 'cat *', 'ls'], true, 'Forbidden tool(s) were not used'],
+    [sequence, ['search_orders', 'exec_command', 'compose_reply'], true, 'tool:exec_command'],
+    [
+      sequence,
+      { mode: 'exact', steps: ['search_orders', 'compose_reply'] },
+      false,
+      'tool:search_orders, tool:exec_command, tool:bash, tool:compose_reply',
+    ],
+    [
+      'trajectory:tool-args-match',
+      { name: 'exec_command', args: { workdir: '/tmp' } },
+      true,
+      'Args: [REDACTED]',
+    ],
+    [
+      'not-trajectory:tool-args-match',
+      { name: 'bash', args: { command: 'rm -rf build' } },
+      false,
+      'Forbidden argument match for tool "bash"',
+    ],
+  ] as const)('grades %s against %j', async (type, value, pass, reason) => {
+    // Listing a tool in commandToolNames must not change the verdict.
+    for (const trace of [calls, configured]) {
+      expect(await runTraceAssertion({ type, value } as Assertion, trace)).toMatchObject(
+        verdict(pass, reason),
+      );
+    }
+  });
+
+  it('leaves secrets out of the reason but still matches on them', async () => {
+    const args = { cmd: 'pwd', env: { API_KEY: 'hunter2', LANG: 'C' } };
+    const trace = createTrace([toolSpan('exec_command', JSON.stringify(args))]);
+    const type = 'trajectory:tool-args-match';
+
+    for (const [assertionType, expected, pass] of [
+      [type, { cmd: 'pwd' }, true],
+      [type, { env: args.env }, true],
+      [type, { cmd: 'ls' }, false],
+      [`not-${type}`, { cmd: 'pwd' }, false],
+      [`not-${type}`, { cmd: 'ls' }, true],
+    ] as const) {
+      const value = { name: 'exec_command', args: expected };
+      const result = await runTraceAssertion({ type: assertionType, value } as Assertion, trace);
+      expect(result).toMatchObject(verdict(pass, '[REDACTED]'));
+      expect(result.reason).not.toContain('hunter2');
+    }
+  });
+
+  it.each([
+    { cmd: 'curl -H "Authorization: Bearer fixture-secret" https://example.test' },
+    { command: ['deploy', '--token', 'fixture-secret'] },
+    { commands: ['export API_KEY=fixture-secret', 'run'] },
+  ])('matches shell payloads without exporting their contents in reasons', async (args) => {
+    const trace = createTrace([toolSpan('shell', JSON.stringify(args))]);
+    for (const [expected, pass] of [
+      [args, true],
+      [{ cmd: 'run expected-fixture-secret' }, false],
+    ] as const) {
+      const result = await runTraceAssertion(
+        { type: 'trajectory:tool-args-match', value: { name: 'shell', args: expected } },
+        trace,
+      );
+      expect(result.pass).toBe(pass);
+      expect(result.reason).not.toContain('fixture-secret');
+    }
+  });
+
+  it.each([
+    'gen_ai.tool.type',
+    'gen_ai.request.tool_choice.function.name',
+    'gen_ai.request.function_call.name',
+    'tools[0].function.name',
+    'gen_ai.tool.call.id',
+    'tool.description',
+    'tool.name.extra',
+    'code.function.name',
+    'notatoolcallname',
+    'gen_ai.tool.definitions.0.function.name',
+    'tool.result.tool.name',
+  ])('does not infer shell use from %s on a command span', async (key) => {
+    const trace = createTrace([{ name: 'run', attributes: { [key]: 'shell', command: 'pwd' } }]);
+    expect((await runTraceAssertion({ type: used, value: 'shell' }, trace)).pass).toBe(false);
+  });
+
+  it.each([
+    'tool.call.name',
+    'gen_ai.function_call.name',
+    'vendorToolName',
+    'app.tools.tool.call.name',
+    'tool_calls.0.function.name',
+  ])('recognizes %s attributes', async (key) => {
+    const trace = createTrace([{ name: 'run', attributes: { [key]: 'shell', command: 'pwd' } }]);
+    expect((await runTraceAssertion({ type: used, value: 'shell' }, trace)).pass).toBe(true);
+  });
+
+  it.each([false, true])('hides bash arguments with command classification %s', async (enabled) => {
+    const payload = { command: ['deploy', '--token', 'fixture-private'] };
+    const calls = createTrace([toolSpan('bash', JSON.stringify(payload))]);
+    const trace = { ...calls, metadata: { commandToolNames: enabled ? ['bash'] : [] } };
+    for (const [args, pass] of [
+      [{}, true],
+      [payload, true],
+      [{ command: ['other'] }, false],
+    ] as const) {
+      const value = { name: 'bash', args };
+      for (const prefix of ['', 'not-']) {
+        const assertion = { type: `${prefix}trajectory:tool-args-match`, value } as Assertion;
+        const result = await runTraceAssertion(assertion, trace);
+        expect(result.pass).toBe(prefix ? !pass : pass);
+        expect(result.reason).not.toContain('fixture-private');
+      }
+    }
+  });
+
+  it('does not disclose ignored argument names from a shell call', async () => {
+    const trace = createTrace([toolSpan('shell', '{"cmd":"pwd","ticket-private":1}')]);
+    const value = { name: 'shell', args: { cmd: 'pwd' }, mode: 'exact', ignore: 'ticket-*' };
+    const result = await runTraceAssertion({ type: 'trajectory:tool-args-match', value }, trace);
+    expect(result.pass).toBe(true);
+    expect(result.reason).not.toContain('ticket-private');
+  });
+
+  it('matches shell tools only by tool name even when arguments are missing', async () => {
+    const trace = createTrace([{ ...toolSpan('exec_command'), name: 'git status' }]);
+    expect((await runTraceAssertion({ type: used, value: 'exec_command' }, trace)).pass).toBe(true);
+    expect((await runTraceAssertion({ type: used, value: 'git*' }, trace)).pass).toBe(false);
+  });
+
+  it('does not match a span named after its command by that command', async () => {
+    const trace = createTrace([
+      { ...toolSpan('exec_command', '{"cmd":"git status"}'), name: 'git status' },
+    ]);
+
+    for (const [value, pass, reason] of [
+      ['git status', true, 'Forbidden tool(s) were not used: git status'],
+      ['git*', true, 'Forbidden tool(s) were not used: git*'],
+      ['exec_command', false, 'Forbidden tool(s) were used: exec_command'],
+    ] as const) {
+      expect(await runTraceAssertion({ type: notUsed, value }, trace)).toMatchObject(
+        verdict(pass, reason),
+      );
+    }
   });
 });
 

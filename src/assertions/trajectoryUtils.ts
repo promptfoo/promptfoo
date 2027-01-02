@@ -5,6 +5,7 @@ import {
   SEARCH_ATTRIBUTE_KEYS,
   TOOL_ARGUMENT_ATTRIBUTE_KEYS,
 } from '../tracing/toolAttributes';
+import { REDACTED, sanitizeObject } from '../util/sanitizer';
 import { matchesPattern } from './traceUtils';
 
 import type { TraceData, TraceSpan } from '../types/tracing';
@@ -24,6 +25,7 @@ export interface TrajectoryStep {
   spanName: string;
   statusCode?: number;
   statusMessage?: string;
+  commandToolName?: string;
   type: TrajectoryStepType;
 }
 
@@ -134,6 +136,10 @@ function getCommandExecutable(command: string): string | undefined {
   return executable || undefined;
 }
 
+// Flattened tool choices and advertised definitions can end in a valid call field.
+const TOOL_METADATA_PATH =
+  /(^|[._-])(tool[._-]?choice|request[._-]function[._-]?call|definitions?|(?:request|available)[._-](?:tools|functions)|(?:tools|functions)(?:[._-]\d+|\[\d+\]))([._-]|\[|$)/i;
+
 function extractToolName(span: TraceSpan): string | undefined {
   const attributes = span.attributes || {};
 
@@ -143,10 +149,13 @@ function extractToolName(span: TraceSpan): string | undefined {
   }
 
   for (const [key, value] of Object.entries(attributes)) {
+    // A tool type, call ID or description can look like a shell tool name.
     const isNameKey =
-      /tool.?name|function.?name/i.test(key) ||
-      (/(^|[._])tool($|[._])/i.test(key) && !/result|output|definition/i.test(key));
-    if (!isNameKey || typeof value !== 'string') {
+      key !== 'code.function.name' &&
+      !/result|output|definition/i.test(key) &&
+      (/(^|[._-])(tool|(?:tool|function)(?:[._-]?call)?[._-]?name)$/i.test(key) ||
+        /(?:Tool|Function)Name$/.test(key));
+    if (!isNameKey || typeof value !== 'string' || TOOL_METADATA_PATH.test(key)) {
       continue;
     }
     const trimmed = value.trim();
@@ -189,7 +198,11 @@ function extractToolArgs(span: TraceSpan): unknown {
   }
 
   for (const [key, rawValue] of Object.entries(attributes)) {
-    if (PROCESS_COMMAND_ATTRIBUTES.has(key) || /result|output|error|status/i.test(key)) {
+    if (
+      PROCESS_COMMAND_ATTRIBUTES.has(key) ||
+      TOOL_METADATA_PATH.test(key) ||
+      /result|output|error|status/i.test(key)
+    ) {
       continue;
     }
 
@@ -219,7 +232,7 @@ function extractCommand(span: TraceSpan, toolArgs: unknown): string | undefined 
       continue;
     }
 
-    if (PROCESS_COMMAND_ATTRIBUTES.has(key)) {
+    if (PROCESS_COMMAND_ATTRIBUTES.has(key) || TOOL_METADATA_PATH.test(key)) {
       continue;
     }
 
@@ -320,10 +333,9 @@ export function extractTrajectorySteps(trace: TraceData): TrajectoryStep[] {
     .map(({ span }) => {
       const toolName = extractToolName(span);
       const args = toolName ? extractToolArgs(span) : undefined;
-      const command =
-        !toolName || commandToolNames.has(toolName.trim().toLowerCase())
-          ? extractCommand(span, args)
-          : undefined;
+      const commandToolName =
+        toolName && commandToolNames.has(toolName.trim().toLowerCase()) ? toolName : undefined;
+      const command = !toolName || commandToolName ? extractCommand(span, args) : undefined;
       const searchQuery = extractSearchQuery(span);
 
       let type: TrajectoryStepType = 'span';
@@ -370,9 +382,32 @@ export function extractTrajectorySteps(trace: TraceData): TrajectoryStep[] {
         startTime: span.startTime,
         statusCode: span.statusCode,
         statusMessage: span.statusMessage,
+        ...(commandToolName ? { commandToolName } : {}),
         type,
       };
     });
+}
+
+/**
+ * Returns every named tool call. Shell-like calls are normalized to command steps, so they
+ * are converted back here and matched by tool name instead of by the command they ran.
+ */
+export function extractToolSteps(trace: TraceData): TrajectoryStep[] {
+  return extractTrajectorySteps(trace).flatMap((step): TrajectoryStep[] => {
+    if (step.commandToolName) {
+      return [
+        {
+          ...step,
+          // The span can be named after the command, so its name is left out here.
+          aliases: [step.commandToolName],
+          name: step.commandToolName,
+          type: 'tool',
+        },
+      ];
+    }
+
+    return step.type === 'tool' ? [step] : [];
+  });
 }
 
 export function normalizeTrajectoryMatcher(
@@ -419,19 +454,26 @@ export function formatTrajectoryStep(step: TrajectoryStep): string {
   return `${step.type}:${step.name}`;
 }
 
-export function formatTrajectoryArgs(args: unknown): string {
+export function formatTrajectoryArgs(args: unknown, isCommandTool = false): string {
   if (args === undefined) {
     return '(none)';
   }
 
+  // Shell arguments can contain inline credentials even under innocuous field names.
+  if (isCommandTool) {
+    return REDACTED;
+  }
+
   try {
-    const serialized = JSON.stringify(args);
+    const serialized = JSON.stringify(
+      sanitizeObject(args, { context: 'trajectory arguments', maxDepth: Infinity }),
+    );
     if (serialized !== undefined) {
       return serialized;
     }
   } catch {}
 
-  return String(args);
+  return REDACTED;
 }
 
 function compactJudgeTrajectorySteps(steps: JudgeTrajectoryStep[]): JudgeTrajectoryStep[] {
