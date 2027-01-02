@@ -356,6 +356,55 @@ it('uses saved table ratings for indexed legacy results without writing back var
   }
 });
 
+it('honors per-test repeat overrides in a saved comparison', async () => {
+  const prompts = [createCompletedPrompt('Left'), createCompletedPrompt('Right')];
+  const evaluation = await Eval.create({}, prompts, { runtimeOptions: { repeat: 2 } });
+  for (const testIdx of [0, 1]) {
+    for (const [promptIdx, prompt] of prompts.entries()) {
+      await evaluation.addResult(
+        createEvaluateResult({
+          testIdx,
+          promptIdx,
+          prompt,
+          testCase: { options: { repeat: 1 } },
+          score: promptIdx === 0 ? 1 : testIdx,
+        }),
+      );
+    }
+  }
+  const { stdout } = await ok('show', 'eval', evaluation.id, '--compare', '0,1');
+  expect(stdout).toContain('Gap (0 - 1): 0.5000');
+  expect(stdout).toContain('95% CI [0.0000, 1.0000]');
+
+  // A result with no override still inherits the run-wide repeat count.
+  await evaluation.addResult(createEvaluateResult({ testIdx: 2 }));
+  const result = await run('show', 'eval', evaluation.id, '--compare', '0,1');
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain('Repeated runs');
+});
+
+it.each([
+  { name: 'unindexed repeats', repeated: true, columns: [] },
+  { name: 'partially indexed repeats', repeated: true, columns: [0, 1, 0] },
+  { name: 'partially indexed duplicates', repeated: false, columns: [0, 0, 0] },
+])('rejects legacy $name before using table positions', async ({ repeated, columns }) => {
+  const legacy = oldStyleEval();
+  const { table, results } = legacy.results;
+  table.body.push(structuredClone(table.body[0]));
+  // In mixed exports only the final observation lacks a prompt index.
+  legacy.results.results = [...results, ...results].map((result, i) => ({
+    ...result,
+    ...(repeated && { repeatGroupId: 'same-case' }),
+    ...(columns.length > 0 && { testIdx: Math.floor(i / 2), promptIdx: columns[i] }),
+  }));
+  const db = await getDb();
+  await db.insert(evalsTable).values(legacy);
+  const result = await run('show', 'eval', legacy.id, '--compare', '0,1');
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(repeated ? 'Repeated runs' : 'partially indexed');
+  expect(result.stdout).not.toContain('95% CI');
+});
+
 it('rejects repeated evals saved before per-result repeat IDs', async () => {
   const legacy = oldStyleEval();
   legacy.results.table.body.push(structuredClone(legacy.results.table.body[0]));

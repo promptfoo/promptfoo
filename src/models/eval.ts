@@ -1518,19 +1518,32 @@ export default class Eval {
   }
 
   private async *scoreBatches() {
-    // Older saved runs can predate repeatGroupId on individual results.
     const repeat = this.runtimeOptions?.repeat ?? this.config.evaluateOptions?.repeat ?? 1;
-    if (repeat > 1) {
-      throw new Error('Repeated runs are not independent cases. Compare an eval without repeats.');
-    }
+    const repeatError = 'Repeated runs are not independent cases. Compare an eval without repeats.';
     if (!this.useOldResults()) {
-      yield* this.fetchResultsBatched();
+      for await (const batch of this.fetchResultsBatched()) {
+        // The evaluator lets individual tests override the run-wide repeat count.
+        if (batch.some((r) => (r.testCase?.options?.repeat ?? repeat) > 1)) {
+          throw new Error(repeatError);
+        }
+        yield batch;
+      }
       return;
     }
 
     invariant(this.oldResults, 'Old results not found');
     const { results, table } = this.oldResults;
-    if (results?.length && results.every((r) => r.testIdx != null && r.promptIdx != null)) {
+    // Older exports may have repeat metadata only on the run or only on the flat results.
+    if (
+      repeat > 1 ||
+      results?.some((r) => r.repeatGroupId !== undefined || (r.repeatIndex ?? 0) > 0)
+    ) {
+      throw new Error(repeatError);
+    }
+    if (results?.some((r) => r.testIdx != null || r.promptIdx != null)) {
+      if (results.some((r) => r.testIdx == null || r.promptIdx == null)) {
+        throw new Error('Cannot pair partially indexed legacy results.');
+      }
       // Ratings update only the table. Keep execution errors, repeats and duplicate
       // observations from indexed results, which can arrive in completion order.
       const rows = new Map(table.body.map((row, i) => [row.testIdx ?? i, row.outputs]));
