@@ -762,14 +762,31 @@ describe('sanitizeSchemaForGemini local $ref', () => {
     expect(JSON.stringify(result).length).toBeLessThan(20000);
   });
 
+  it('ignores shared aliases in unsupported fields when expanding a reference', () => {
+    const alias = {
+      get metadata() {
+        throw new Error('ignored example was traversed');
+      },
+    };
+    const result = sanitizeSchemaForGemini({
+      properties: { x: { $ref: '#/$defs/X' }, y: { $ref: '#/$defs/Y' } },
+      $defs: { X: { type: 'string', examples: [alias, alias] }, Y: { type: 'number' } },
+    });
+    expect(result.properties).toEqual({ x: { type: 'STRING' }, y: { type: 'NUMBER' } });
+  });
+
   it('limits repeated copies of a large definition and keeps sibling fields', () => {
     const properties = Object.fromEntries(
       Array.from({ length: 64 }, (_, i) => [i, { $ref: '#/$defs/Large', type: 'string' }]),
     );
     const description = 'x'.repeat(64 * 1024);
-    const result = sanitizeSchemaForGemini({ properties, $defs: { Large: { description } } });
+    const result = sanitizeSchemaForGemini({
+      properties: { ...properties, next: { $ref: '#/$defs/Small' } },
+      $defs: { Large: { description }, Small: { type: 'number' } },
+    });
     expect(result.properties[0]).toEqual({ type: 'STRING', description });
     expect(result.properties[63]).toEqual({ type: 'STRING' });
+    expect(result.properties.next).toEqual({ type: 'NUMBER' });
     expect(JSON.stringify(result).length).toBeLessThan(2 ** 20);
   });
 

@@ -3,6 +3,20 @@ type SchemaObject = Record<string, any>;
 // One reference can add many nested arrays or objects to the call stack.
 const MAX_SCHEMA_DEPTH = 256;
 
+const SUPPORTED_FIELDS = new Set([
+  'type',
+  'properties',
+  'items',
+  'required',
+  'format',
+  'description',
+  'nullable',
+  'enum',
+  'maxItems',
+  'minItems',
+  'propertyOrdering',
+]);
+
 function isSchemaObject(value: unknown): value is SchemaObject {
   return value !== null && typeof value === 'object';
 }
@@ -55,61 +69,95 @@ export function sanitizeSchemaForGemini(schema: SchemaObject): SchemaObject {
   let remainingRefs = 256;
   let remainingChars = 1_048_576;
 
-  function canExpand(target: SchemaObject) {
-    if (active.has(target) || remainingRefs <= 0 || remainingChars <= 0) {
-      return false;
+  // Charge only fields copied by a reference. Gemini leaf values are scalars or
+  // lists of scalars. Never serialize the source or descend into ignored metadata.
+  function charge(key: string, value: unknown, nested: boolean) {
+    remainingChars -= key.length + 6; // Quotes, separator and container delimiters.
+    if (nested && isSchemaObject(value)) {
+      return remainingChars >= 0;
     }
-    // Count the source before copying it. A single large definition may be reused
-    // many times, and each nested reference is charged separately.
-    try {
-      remainingChars -= JSON.stringify(target).length;
-    } catch {
-      // Cyclic JS objects and other non-JSON values cannot be sent as schemas.
-      return false;
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (isSchemaObject(item)) {
+        // A nested object in a scalar field could itself be an alias graph.
+        remainingChars = -1;
+        break;
+      }
+      remainingChars -= typeof item === 'string' ? item.length + 3 : String(item).length + 1;
+      if (remainingChars < 0) {
+        break;
+      }
     }
-    remainingRefs--;
     return remainingChars >= 0;
   }
 
-  function visitProperties(value: unknown, root: SchemaObject, previous: SchemaObject = {}) {
+  function visitProperties(
+    value: unknown,
+    root: SchemaObject,
+    expanding: boolean,
+    previous: SchemaObject = {},
+  ) {
     if (!isSchemaObject(value)) {
       return value;
     }
     // A parameter name such as "__proto__" must be treated as data.
     const properties = new Map(Object.entries(previous));
-    for (const [name, property] of Object.entries(value)) {
-      properties.set(name, visit(property, root, properties.get(name)));
+    for (const name of Object.keys(value)) {
+      const property = value[name];
+      if (expanding && !charge(name, property, true)) {
+        break;
+      }
+      properties.set(name, visit(property, root, expanding, properties.get(name)));
     }
     return Object.fromEntries(properties);
   }
 
-  function visit(node: SchemaObject, root: SchemaObject, previous?: SchemaObject): SchemaObject {
+  function visit(
+    node: SchemaObject,
+    root: SchemaObject,
+    expanding: boolean,
+    previous?: SchemaObject,
+  ): SchemaObject {
     if (!isSchemaObject(node)) {
       return node;
     }
-    const result = isSchemaObject(previous) ? previous : {};
+    let result = isSchemaObject(previous) ? { ...previous } : {};
     if (active.size >= MAX_SCHEMA_DEPTH || active.has(node)) {
       return result;
     }
     root = schemaResource(node, root);
     active.add(node);
     const ref = resolveLocalSchemaRef(node.$ref, root);
-    if (ref && canExpand(ref.target)) {
-      visit(ref.target, ref.root, result);
+    if (ref && remainingRefs > 0 && !active.has(ref.target)) {
+      remainingRefs--;
+      const before = remainingChars;
+      const expanded = visit(ref.target, ref.root, true, result);
+      if (remainingChars < 0) {
+        // Discard this copy without consuming the space for smaller references.
+        remainingChars = before;
+      } else {
+        result = expanded;
+      }
     }
 
     // Apply siblings to the sanitized target after it leaves the active path. This
     // lets a sibling reuse the same definition and extend its properties and items.
-    for (const [key, value] of Object.entries(node)) {
+    for (const key of Object.keys(node)) {
+      if (!SUPPORTED_FIELDS.has(key)) {
+        continue;
+      }
+      const value = node[key];
+      if (expanding && !charge(key, value, key === 'properties' || key === 'items')) {
+        break;
+      }
       switch (key) {
         case 'type':
           result.type = geminiType(value);
           break;
         case 'properties':
-          result.properties = visitProperties(value, root, result.properties);
+          result.properties = visitProperties(value, root, expanding, result.properties);
           break;
         case 'items':
-          result.items = visit(value, root, result.items);
+          result.items = visit(value, root, expanding, result.items);
           break;
         case 'required':
           result.required =
@@ -117,20 +165,13 @@ export function sanitizeSchemaForGemini(schema: SchemaObject): SchemaObject {
               ? [...new Set([...result.required, ...value])]
               : value;
           break;
-        case 'format':
-        case 'description':
-        case 'nullable':
-        case 'enum':
-        case 'maxItems':
-        case 'minItems':
-        case 'propertyOrdering':
+        default:
           result[key] = value;
-          break;
       }
     }
     active.delete(node);
     return result;
   }
 
-  return visit(schema, schema);
+  return visit(schema, schema, false);
 }
