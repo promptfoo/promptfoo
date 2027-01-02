@@ -473,6 +473,16 @@ export function applyGpt6RequestRules(
     body.temperature = options.defaultResponsesTemperature;
   }
 
+  applyGpt6SamplingRules(body, variant, samplingEffort);
+  delete body.max_tokens;
+  delete body[api === 'chat' ? 'max_output_tokens' : 'max_completion_tokens'];
+}
+
+export function applyGpt6SamplingRules(
+  body: Record<string, unknown>,
+  variant: Gpt6Variant,
+  samplingEffort: unknown,
+): void {
   if (
     !supportsReasoningNone(variant) ||
     (samplingEffort !== UNKNOWN_PERSISTED_EFFORT && samplingEffort !== 'none')
@@ -484,6 +494,4 @@ export function applyGpt6RequestRules(
       body.include = body.include.filter((item) => item !== 'message.output_text.logprobs');
     }
   }
-  delete body.max_tokens;
-  delete body[api === 'chat' ? 'max_output_tokens' : 'max_completion_tokens'];
 }

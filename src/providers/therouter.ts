@@ -1,9 +1,21 @@
 import { type ProviderCreatorOptions, resolveProviderCreatorInput } from './creator';
 import { hasHeaderOverride } from './openai';
 import { OpenAiGatewayChatProvider } from './openai/gateway';
+import {
+  applyGpt6SamplingRules,
+  getGpt6ChatReasoningEffort,
+  getGpt6Variant,
+  isGpt6Model,
+} from './openai/gpt6';
+import { prepareOpenAiReasoningEffort } from './openai/prepare';
 import { modelNameFromProviderPath } from './shared';
 
-import type { ApiProvider, ProviderOptions } from '../types/providers';
+import type {
+  ApiProvider,
+  CallApiContextParams,
+  CallApiOptionsParams,
+  ProviderOptions,
+} from '../types/providers';
 
 const globalOrigin = 'https://api.therouter.ai';
 const apacOrigin = 'https://hk-api.therouter.ai';
@@ -34,6 +46,29 @@ export class TheRouterProvider extends OpenAiGatewayChatProvider {
       'TheRouter',
       [globalOrigin, apacOrigin],
     );
+  }
+
+  override async getOpenAiBody(
+    prompt: string,
+    context?: CallApiContextParams,
+    callApiOptions?: CallApiOptionsParams,
+  ) {
+    const result = await super.getOpenAiBody(prompt, context, callApiOptions);
+    const { body } = result;
+    // Chat handles the primary. GPT-6 fallbacks share its request, including sampling controls.
+    const variants = Array.isArray(body.models)
+      ? body.models.map(getGpt6Variant).filter((variant) => variant !== undefined)
+      : [];
+    if (variants.length && !isGpt6Model(body.model)) {
+      body.reasoning_effort =
+        getGpt6ChatReasoningEffort(this.config, context?.prompt?.config, (value) =>
+          prepareOpenAiReasoningEffort(value, context?.vars),
+        ) || undefined;
+    }
+    for (const variant of variants) {
+      applyGpt6SamplingRules(body, variant, body.reasoning_effort);
+    }
+    return result;
   }
 }
 

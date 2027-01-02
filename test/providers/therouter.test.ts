@@ -293,6 +293,62 @@ describe('TheRouter requests', () => {
     }
   });
 
+  const astra = 'openai/gpt-6.2-astra';
+  const sol = 'openai/gpt-6-sol';
+  it.each([
+    [model, astra],
+    [astra, model],
+  ])('omits default temperature for %s with fallback %s', async (primary, fallback) => {
+    await provider({ models: [fallback] }, primary).callApi('Hi');
+    const body = await request().json();
+    expect(body).toMatchObject({ model: primary, models: [fallback] });
+    expect(body).not.toHaveProperty('temperature');
+  });
+
+  it.each([
+    [model, sol],
+    [sol, model],
+  ])('applies effective GPT-6 sampling to %s with fallback %s', async (primary, fallback) => {
+    const sampling = { temperature: 0.4, top_p: 0.8, logprobs: true, top_logprobs: 2 };
+    const p = provider(
+      {
+        models: ['{{ fallback }}'],
+        reasoning_effort: '{{ effort }}',
+        passthrough: sampling,
+      },
+      primary,
+    );
+    for (const effort of ['high', 'none']) {
+      await p.callApi('Hi', { vars: { fallback, effort }, prompt: { raw: 'Hi', label: 'Hi' } });
+      const body = await request().json();
+      expect(body).toMatchObject({ model: primary, models: [fallback], reasoning_effort: effort });
+      if (effort === 'none') {
+        expect(body).toMatchObject(sampling);
+      } else {
+        for (const key of Object.keys(sampling)) {
+          expect(body).not.toHaveProperty(key);
+        }
+      }
+    }
+  });
+
+  it('resolves prompt routing and passthrough effort before checking GPT-6 fallbacks', async () => {
+    const p = provider({ models: [astra], reasoning_effort: 'high', temperature: 0.4 });
+    await p.callApi('Hi', {
+      vars: { fallback: sol, effort: 'none' },
+      prompt: {
+        raw: 'Hi',
+        label: 'Hi',
+        config: { models: ['{{ fallback }}'], passthrough: { reasoning_effort: '{{ effort }}' } },
+      },
+    });
+    expect(await request().json()).toMatchObject({
+      models: [sol],
+      reasoning_effort: 'none',
+      temperature: 0.4,
+    });
+  });
+
   it('honors a rendered DeepSeek fallback without stripping sampling from opaque aliases', async () => {
     const p = provider(
       { temperature: 0.4, models: ['{{ candidate }}'] },
