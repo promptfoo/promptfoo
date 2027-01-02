@@ -62,6 +62,11 @@ export function calculateGleuScore(
     return 0;
   }
 
+  // Retain at most the four standard orders when comparing multiple references.
+  const orders =
+    references.length > 1 && maxN <= 4
+      ? new Map<number, ReturnType<typeof countNGrams>>()
+      : undefined;
   let best = 0;
   for (const reference of references) {
     const referenceWords = tokenizeForGleu(reference);
@@ -80,7 +85,11 @@ export function calculateGleuScore(
     // Consider all n-gram orders from minN to maxN
     const last = Math.min(maxN, Math.max(candidateWords.length, referenceWords.length));
     for (let n = Math.max(minN, 1); n <= last; n++) {
-      const output = countNGrams(candidateWords, n);
+      let output = orders?.get(n);
+      if (!output) {
+        output = countNGrams(candidateWords, n);
+        orders?.set(n, output);
+      }
       const target = countNGrams(referenceWords, n);
       matchCount += countOverlap(output.counts, target.counts);
       longerTextTotal += Math.max(output.total, target.total);
