@@ -88,3 +88,20 @@ it.each([
     body: { model: 'private/model:tag' },
   });
 });
+
+it('uses the named key in preference to the default gateway key', async () => {
+  mockProcessEnv({ HELICONE_API_KEY: 'default-key', HELICONE_NAMED_KEY: 'named-key' });
+  const provider = await loadApiProvider('helicone:' + model, {
+    options: { config: { apiKeyEnvar: 'HELICONE_NAMED_KEY' } },
+  });
+  expect((await send(provider)).authorization).toBe('Bearer named-key');
+});
+
+it('rejects a missing named key before sending any default credential', async () => {
+  mockProcessEnv({ HELICONE_API_KEY: 'default-key', HELICONE_NAMED_KEY: undefined });
+  const provider = await loadApiProvider('helicone:' + model, {
+    options: { config: { apiKeyEnvar: 'HELICONE_NAMED_KEY' } },
+  });
+  await expect(provider.callApi('Hi')).rejects.toThrow('HELICONE_NAMED_KEY');
+  expect(http).not.toHaveBeenCalled();
+});
