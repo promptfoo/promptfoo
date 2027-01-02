@@ -18,6 +18,8 @@
         // Referenced by path string in src/app/vite.shared.ts browserModuleReplacements.
         "src/logger.browser.ts",
         "src/util/createHash.browser.ts",
+        // Launched by scripts/devServer.ts (`npm run dev:server`) via `tsx watch`.
+        "src/server/index.ts",
         // Cloud-consumed (pre-wired): CLI-side handler for TargetLink FS_* probe
         // events driven by promptfoo-cloud over Socket.IO (see cloud
         // server/src/services/autoDiscovery/targetSetupSocket/). Not yet attached
