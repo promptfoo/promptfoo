@@ -11,7 +11,12 @@ import {
 } from '../database/tables';
 import { getAuthor } from '../globalConfig/accounts';
 import logger from '../logger';
-import Eval, { insertEval, insertEvalDatasetAndTags, insertEvalPrompts } from '../models/eval';
+import Eval, {
+  type EvalPageCursor,
+  insertEval,
+  insertEvalDatasetAndTags,
+  insertEvalPrompts,
+} from '../models/eval';
 import { notifyEvaluationChanged, notifyEvaluationsDeleted } from '../models/evalMutation';
 import { getStripFlags } from '../models/evalResult';
 import {
@@ -142,32 +147,34 @@ export async function updateResult(
   }
 }
 
-async function getPromptsWithPredicate(
-  predicate: (datasetId: string) => boolean,
-  limit: number,
-): Promise<PromptWithMetadata[]> {
-  // TODO(ian): Make this use a proper database query
-  const evals_ = await Eval.getMany(limit);
+// Imported evals can contain non-text prompts that have no raw string hash.
+function resourcePrompts(evaluation: Eval) {
+  const prompts = evaluation.getPrompts();
+  return Array.isArray(prompts) ? prompts.filter((prompt) => typeof prompt?.raw === 'string') : [];
+}
 
+function groupPrompts(
+  evals: Eval[],
+  predicate: (datasetId: string) => boolean = () => true,
+): PromptWithMetadata[] {
   const groupedPrompts: { [hash: string]: PromptWithMetadata } = {};
 
-  for (const eval_ of evals_) {
+  for (const eval_ of evals) {
     const timestamp = eval_.createdAt;
-    const createdAt = new Date(timestamp).toISOString();
     const datasetId = sha256(JSON.stringify(eval_.config.tests || []));
     if (predicate(datasetId)) {
-      for (const prompt of eval_.getPrompts()) {
+      for (const prompt of resourcePrompts(eval_)) {
         const promptId = sha256(prompt.raw);
         const group = (groupedPrompts[promptId] ??= {
           count: 0,
           id: promptId,
           prompt,
-          recentEvalDate: new Date(createdAt),
+          recentEvalDate: new Date(timestamp),
           recentEvalId: eval_.id,
           evals: [],
         });
         if (timestamp > group.recentEvalDate.getTime()) {
-          group.recentEvalDate = new Date(createdAt);
+          group.recentEvalDate = new Date(timestamp);
         }
         group.count = group.evals.push({ id: eval_.id, datasetId, metrics: prompt.metrics });
       }
@@ -177,15 +184,14 @@ async function getPromptsWithPredicate(
   return Object.values(groupedPrompts);
 }
 
-export function getPromptsForTestCasesHash(
+export async function getPromptsForTestCasesHash(
   testCasesSha256: string,
   limit: number = DEFAULT_QUERY_LIMIT,
 ) {
-  return getPromptsWithPredicate((datasetId) => datasetId === testCasesSha256, limit);
+  return groupPrompts(await Eval.getMany(limit), (datasetId) => datasetId === testCasesSha256);
 }
 
-export async function getTestCases(limit = DEFAULT_QUERY_LIMIT): Promise<TestCasesWithMetadata[]> {
-  const evals = await Eval.getMany(limit);
+function groupTestCases(evals: Eval[], hashPrefix = ''): TestCasesWithMetadata[] {
   const groupedTestCases: Record<
     string,
     Omit<TestCasesWithMetadata, 'prompts'> & {
@@ -195,9 +201,19 @@ export async function getTestCases(limit = DEFAULT_QUERY_LIMIT): Promise<TestCas
 
   for (const evl of evals) {
     const { id: evalId, config, createdAt } = evl;
-    const date = new Date(createdAt).toISOString();
-    // Same config projection as toResultsFile, without loading result rows.
-    const { tests: testCases } = sanitizeConfigForOutput(config, getStripFlags(config.env));
+    if (!config.tests) {
+      continue;
+    }
+    // Hash the stored tests so output stripping does not change dataset identity.
+    const id = sha256(JSON.stringify(config.tests));
+    if (!id.startsWith(hashPrefix)) {
+      continue;
+    }
+    // Only project the tests. Legacy scenarios can be file paths rather than arrays.
+    const { tests: testCases } = sanitizeConfigForOutput(
+      { tests: config.tests },
+      getStripFlags(config.env),
+    );
     if (!testCases) {
       continue;
     }
@@ -206,13 +222,11 @@ export async function getTestCases(limit = DEFAULT_QUERY_LIMIT): Promise<TestCas
       continue;
     }
 
-    // Hash the stored tests so output stripping does not change dataset identity.
-    const id = sha256(JSON.stringify(config.tests || []));
     const dataset = (groupedTestCases[id] ??= {
       id,
       count: 0,
       testCases: testCases as TestCasesWithMetadata['testCases'],
-      recentEvalDate: new Date(date),
+      recentEvalDate: new Date(createdAt),
       recentEvalId: evalId,
       prompts: {},
     });
@@ -221,7 +235,7 @@ export async function getTestCases(limit = DEFAULT_QUERY_LIMIT): Promise<TestCas
       dataset.recentEvalDate = new Date(createdAt);
     }
 
-    for (const prompt of evl.getPrompts()) {
+    for (const prompt of resourcePrompts(evl)) {
       const promptId = sha256(prompt.raw);
       dataset.prompts[promptId] ??= { id: promptId, prompt, evalId };
     }
@@ -233,28 +247,47 @@ export async function getTestCases(limit = DEFAULT_QUERY_LIMIT): Promise<TestCas
   }));
 }
 
-export function getPrompts(limit: number = DEFAULT_QUERY_LIMIT) {
-  return getPromptsWithPredicate(() => true, limit);
+export async function getTestCases(limit = DEFAULT_QUERY_LIMIT): Promise<TestCasesWithMetadata[]> {
+  return groupTestCases(await Eval.getMany(limit));
 }
 
-export async function getPromptFromHash(hash: string) {
-  const prompts = await getPrompts();
-  for (const prompt of prompts) {
-    if (prompt.id.startsWith(hash)) {
-      return prompt;
-    }
+export async function getPrompts(limit: number = DEFAULT_QUERY_LIMIT) {
+  return groupPrompts(await Eval.getMany(limit));
+}
+
+async function findInEvalPages<T extends { id: string; recentEvalId: string }>(
+  hash: string,
+  group: (evals: Eval[]) => T[],
+): Promise<T | undefined> {
+  // A typo in a bare eval ID should not scan the entire history twice.
+  if (!/^[a-f0-9]{0,64}$/.test(hash)) {
+    return undefined;
   }
+  let before: EvalPageCursor | undefined;
+  do {
+    const { evals, nextCursor } = await Eval.getManyPage(DEFAULT_QUERY_LIMIT, before);
+    const match = group(evals).find((resource) => resource.id.startsWith(hash));
+    before = evals.length === DEFAULT_QUERY_LIMIT ? nextCursor : undefined;
+    if (match) {
+      // Anchor the usage summary at the newest match, so unrelated new evals
+      // cannot split its history across an arbitrary page boundary.
+      const start = evals.findIndex((ev) => ev.id === match.recentEvalId);
+      if (!before || start === 0) {
+        return match;
+      }
+      const older = await Eval.getManyPage(start, before);
+      return group(evals.slice(start).concat(older.evals)).find(({ id }) => id === match.id);
+    }
+  } while (before);
   return undefined;
 }
 
-export async function getDatasetFromHash(hash: string) {
-  const datasets = await getTestCases();
-  for (const dataset of datasets) {
-    if (dataset.id.startsWith(hash)) {
-      return dataset;
-    }
-  }
-  return undefined;
+export function getPromptFromHash(hash: string) {
+  return findInEvalPages(hash, groupPrompts);
+}
+
+export function getDatasetFromHash(hash: string) {
+  return findInEvalPages(hash, (evals) => groupTestCases(evals, hash));
 }
 
 export async function hasRecentEvalWithIdPrefix(prefix: string): Promise<boolean> {
@@ -262,7 +295,7 @@ export async function hasRecentEvalWithIdPrefix(prefix: string): Promise<boolean
   const recentEvals = await db
     .select({ id: evalsTable.id })
     .from(evalsTable)
-    .orderBy(desc(evalsTable.createdAt))
+    .orderBy(desc(evalsTable.createdAt), desc(evalsTable.id))
     .limit(DEFAULT_QUERY_LIMIT)
     .all();
   return recentEvals.some(({ id }) => id.startsWith(prefix));

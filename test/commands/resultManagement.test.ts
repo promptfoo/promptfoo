@@ -2,12 +2,16 @@ import { createHash } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 
 import confirm from '@inquirer/confirm';
+import { createClient } from '@libsql/client/node';
 import { Command } from 'commander';
+import { sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { deleteCommand } from '../../src/commands/delete';
 import { listCommand } from '../../src/commands/list';
 import { showCommand } from '../../src/commands/show';
+import { DEFAULT_QUERY_LIMIT } from '../../src/constants';
 import { getDb } from '../../src/database/index';
+import { evalsTable } from '../../src/database/tables';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
@@ -17,6 +21,7 @@ import {
   createPromptMetrics,
 } from '../factories/eval';
 import { clearEvalTables } from '../util/evalDb';
+import type { SQLiteInsertValue } from 'drizzle-orm/sqlite-core';
 
 vi.mock('@inquirer/confirm', () => ({ default: vi.fn() }));
 vi.mock('../../src/telemetry');
@@ -218,6 +223,339 @@ it.each(['prompt', 'dataset'])(
     }
   },
 );
+
+async function insertHistory(rows: SQLiteInsertValue<typeof evalsTable>[]) {
+  const db = await getDb();
+  for (let offset = 0; offset < rows.length; offset += 50) {
+    await db
+      .insert(evalsTable)
+      .values(rows.slice(offset, offset + 50))
+      .run();
+  }
+}
+
+it('keeps the usage window at the latest match when unrelated evals move it across pages', async () => {
+  await save('latest', 'Rome', 1000, 'Earlier', 'One');
+  await save('middle', 'Rome', 999, 'Earlier', 'Two');
+  await save('lastin', 'Rome', 901, 'Earlier', 'Three');
+  await save('beyond', 'Rome', 900, 'Earlier', 'Four');
+  const unrelated = (time: number) => ({
+    id: 'other-' + time,
+    createdAt: time,
+    results: {},
+    config: { tests: dataset('Oslo') },
+    prompts: [createCompletedPrompt('Other')],
+  });
+  // The oldest included use is 99 evals behind the newest one.
+  await insertHistory(Array.from({ length: 97 }, (_, i) => unrelated(902 + i)));
+  await insertHistory(Array.from({ length: 98 }, (_, i) => unrelated(1001 + i)));
+  for (const rank of [99, 100, 101]) {
+    if (rank > 99) {
+      await insertHistory([unrelated(1000 + rank)]);
+    }
+    for (const hash of [earlier, rome]) {
+      const { stdout } = await ok('show', short(hash));
+      expect.soft(stdout, String(rank)).toContain('latest');
+      expect.soft(stdout, String(rank)).toContain('middle');
+      expect.soft(stdout, String(rank)).toContain('lastin');
+      expect.soft(stdout, String(rank)).not.toContain('beyond');
+    }
+  }
+});
+
+it('finds prompts and datasets in older evaluations without changing list limits', async () => {
+  await save('eval-old', 'Rome', 1000, 'Earlier');
+  await save('anchor-tied', 'Paris', 2000, 'Tied');
+
+  // Seed two full pages of newer evaluations with the same timestamp.
+  // Using the persisted eval metadata is sufficient for the show/query path.
+  const newerPrompt = createCompletedPrompt('Newer');
+  const rows = Array.from({ length: DEFAULT_QUERY_LIMIT * 2 }, (_, index) => ({
+    id: 'newer-' + String(index).padStart(3, '0'),
+    createdAt: 2000,
+    results: {},
+    config: { tests: dataset('Oslo') },
+    prompts: [newerPrompt],
+  }));
+  await insertHistory(rows);
+
+  expect((await ok('list', 'prompts', '--ids-only')).lines).not.toContain(earlier);
+  expect((await ok('list', 'datasets', '--ids-only')).lines).not.toContain(rome);
+  for (const [kind, hash, source] of [
+    ['prompt', earlier, 'eval-o'],
+    ['dataset', rome, 'eval-o'],
+    ['prompt', id('Tied'), 'anchor'],
+    ['dataset', id(JSON.stringify(dataset('Paris'))), 'anchor'],
+  ] as const) {
+    for (const value of [hash, short(hash)]) {
+      for (const args of [
+        ['show', kind, value],
+        ['show', value],
+      ]) {
+        const result = await run(...args);
+        expect.soft(result.code, args.join(' ') + ': ' + result.stderr).toBe(0);
+        const heading = kind === 'prompt' ? 'Prompt ' : 'Dataset ';
+        expect.soft(result.lines).toContain(heading + value);
+        expect.soft(result.stdout).toContain(source);
+      }
+    }
+  }
+});
+
+it('finds resources past a legacy text timestamp cursor and into integer timestamps', async () => {
+  const db = await getDb();
+  const timestamp = '2020-01-02 03:04:05';
+  // SQLite's INTEGER-affinity column still accepts text, as produced by CURRENT_TIMESTAMP.
+  const rows = Array.from({ length: DEFAULT_QUERY_LIMIT * 2 + 1 }, (_, index) => ({
+    id: 'legacy-' + String(index).padStart(3, '0'),
+    createdAt: sql`${timestamp}`,
+    results: {},
+    config: { tests: dataset('Legacy ' + index) },
+    prompts: [createCompletedPrompt('Legacy ' + index)],
+  }));
+  await insertHistory(rows);
+  await save('integer-old', 'Rome', 1000, 'Earlier');
+
+  // Include a row written using the schema default, rather than a JS Date.
+  await db
+    .insert(evalsTable)
+    .values({
+      id: 'legacy-default',
+      results: {},
+      config: { tests: dataset('Default') },
+      prompts: [createCompletedPrompt('Default')],
+    })
+    .run();
+
+  const storageType = sql<string>`typeof(${evalsTable.createdAt})`;
+  expect(
+    await db
+      .select({ type: storageType, count: sql<number>`count(*)` })
+      .from(evalsTable)
+      .groupBy(storageType)
+      .orderBy(storageType)
+      .all(),
+  ).toEqual([
+    { type: 'integer', count: 1 },
+    { type: 'text', count: DEFAULT_QUERY_LIMIT * 2 + 2 },
+  ]);
+
+  // Inspect page IDs directly: a lookup could otherwise succeed while skipping
+  // some legacy rows, especially when its resource also exists in numeric rows.
+  const page1 = await Eval.getManyPage(DEFAULT_QUERY_LIMIT);
+  const page2 = await Eval.getManyPage(DEFAULT_QUERY_LIMIT, page1.nextCursor);
+  const page3 = await Eval.getManyPage(DEFAULT_QUERY_LIMIT, page2.nextCursor);
+  const emptyPage = await Eval.getManyPage(DEFAULT_QUERY_LIMIT, page3.nextCursor);
+  const expected = ['legacy-default', ...rows.map(({ id }) => id).reverse(), 'integer-old'];
+  expect(page1.evals.map(({ id }) => id)).toEqual(expected.slice(0, DEFAULT_QUERY_LIMIT));
+  expect(page2.evals.map(({ id }) => id)).toEqual(
+    expected.slice(DEFAULT_QUERY_LIMIT, DEFAULT_QUERY_LIMIT * 2),
+  );
+  expect(page3.evals.map(({ id }) => id)).toEqual(expected.slice(DEFAULT_QUERY_LIMIT * 2));
+  expect(page1.nextCursor?.createdAt).toBe(timestamp);
+  expect(page2.nextCursor?.createdAt).toBe(timestamp);
+  expect(page3.nextCursor?.createdAt).toBe(1000);
+  expect(emptyPage).toEqual({ evals: [], nextCursor: undefined });
+  expect((await ok('list', 'evals', '--ids-only')).lines).toEqual(
+    expected.slice(0, DEFAULT_QUERY_LIMIT),
+  );
+
+  for (const [label, city] of [
+    ['Default', 'Default'],
+    ['Legacy 200', 'Legacy 200'],
+    ['Legacy 100', 'Legacy 100'],
+    ['Legacy 0', 'Legacy 0'],
+    ['Earlier', 'Rome'],
+  ]) {
+    for (const [kind, hash] of [
+      ['prompt', id(label)],
+      ['dataset', id(JSON.stringify(dataset(city)))],
+    ]) {
+      for (const args of [
+        ['show', kind, hash],
+        ['show', short(hash)],
+      ]) {
+        const result = await run(...args);
+        expect.soft(result.code, args.join(' ') + ': ' + result.stderr).toBe(0);
+        expect
+          .soft(result.lines)
+          .toContain((kind === 'prompt' ? 'Prompt ' : 'Dataset ') + args.at(-1));
+      }
+    }
+  }
+});
+
+it('skips non-text prompt payloads when bare show searches past a recent dataset', async () => {
+  await insertHistory([
+    {
+      id: 'older',
+      createdAt: 1000,
+      results: {},
+      config: { tests: dataset('Rome') },
+      prompts: sql`json('[{"raw":{"role":"user"}},{"raw":"Earlier"}]')`,
+    },
+  ]);
+  await insertHistory(
+    Array.from({ length: DEFAULT_QUERY_LIMIT }, (_, i) => ({
+      id: 'recent-' + i,
+      createdAt: 2000,
+      results: {},
+      config: { tests: dataset('Oslo') },
+      prompts: [createCompletedPrompt('Newer')],
+    })),
+  );
+  expect((await ok('show', short(oslo))).lines).toContain('Dataset ' + short(oslo));
+  expect((await ok('show', 'prompt', earlier)).stdout).toContain('older');
+  expect((await ok('show', 'dataset', rome)).stdout).toContain(short(earlier));
+});
+
+it.each([
+  { tests: dataset('Rome'), legacyTests: [], matches: false },
+  { tests: [], legacyTests: undefined, matches: false },
+  { tests: [], legacyTests: [], matches: true },
+])(
+  'extends dataset $tests past file-based scenarios with tests $legacyTests',
+  async ({ tests, legacyTests, matches }) => {
+    const hash = id(JSON.stringify(tests));
+    const legacy = { tests: legacyTests, scenarios: 'file://scenarios.yaml' };
+    await insertHistory([
+      {
+        id: 'target',
+        createdAt: 1000,
+        results: {},
+        config: { tests },
+        prompts: [createCompletedPrompt('Earlier')],
+      },
+      ...Array.from({ length: DEFAULT_QUERY_LIMIT - 1 }, (_, i) => ({
+        id: 'other-' + i,
+        createdAt: i === 0 ? 1001 : 999,
+        results: {},
+        config: { tests: dataset('Oslo') },
+      })),
+      {
+        id: 'legacy-scenarios',
+        createdAt: 998,
+        results: {},
+        config: sql`${JSON.stringify(legacy)}`,
+        prompts: [createCompletedPrompt('Legacy')],
+      },
+    ]);
+
+    expect((await ok('list', 'datasets', '--ids-only')).lines).toContain(hash);
+    for (const args of [['dataset', hash], [short(hash)]]) {
+      const { stdout } = await ok('show', ...args);
+      expect(stdout).toContain('target');
+      expect(stdout.includes('legacy')).toBe(matches);
+    }
+  },
+);
+
+it.each(['config', 'prompts'])(
+  'keeps paging past malformed historical %s JSON without losing a recent dataset',
+  async (column) => {
+    await save('newest', 'Oslo', 3000, 'Latest');
+    await save('oldest', 'Rome', 1, 'Earlier');
+    // A whole damaged second page must still advance the cursor to the third.
+    await insertHistory(
+      Array.from({ length: 2 * DEFAULT_QUERY_LIMIT - 1 }, (_, i) => ({
+        id: 'other-' + i,
+        createdAt: 2000 - i,
+        results: {},
+        config: {},
+        ...(i >= DEFAULT_QUERY_LIMIT - 1 && { [column]: sql`'{'` }),
+      })),
+    );
+
+    expect((await ok('show', short(oslo))).stdout).toContain('newest');
+    expect((await ok('show', 'prompt', earlier)).stdout).toContain('oldest');
+    expect((await ok('show', 'dataset', rome)).stdout).toContain('oldest');
+  },
+);
+
+it('can look past an unparseable legacy timestamp', async () => {
+  await seed();
+  await insertHistory([{ id: 'broken-date', createdAt: sql`'unknown'`, results: {}, config: {} }]);
+  expect((await ok('show', 'prompt', earlier)).stdout).toContain('eval-a');
+  expect((await ok('show', 'dataset', rome)).stdout).toContain('eval-a');
+});
+
+it('uses an ordered range seek even when evaluation timestamps tie', async () => {
+  const db = await getDb();
+  const rows = Array.from({ length: DEFAULT_QUERY_LIMIT * 2 + 1 }, (_, index) => ({
+    id: 'seek-' + String(index).padStart(3, '0'),
+    createdAt: 1000,
+    results: {},
+    config: {},
+    prompts: [],
+  }));
+  await insertHistory(rows);
+
+  const firstPage = await Eval.getManyPage(DEFAULT_QUERY_LIMIT);
+  expect(firstPage.nextCursor?.id).toBe('seek-101');
+
+  // Inspect the query actually issued by the page method, not a duplicate SQL
+  // statement or a wall-clock threshold that would be flaky in CI.
+  const execute = vi.spyOn(db.$client, 'execute');
+  const secondPage = await Eval.getManyPage(DEFAULT_QUERY_LIMIT, firstPage.nextCursor);
+  expect(secondPage.evals.map(({ id }) => id)).toEqual(
+    rows
+      .slice(1, DEFAULT_QUERY_LIMIT + 1)
+      .map(({ id }) => id)
+      .reverse(),
+  );
+  const [statement, args] = execute.mock.calls[0];
+  execute.mockRestore();
+  const query = typeof statement === 'string' ? { sql: statement, args } : statement;
+  // EXPLAIN can retain a schema lock in the shared in-memory test database.
+  // Use a private connection with the real migrated table/index definitions.
+  const schema = await db.$client.execute(
+    "SELECT sql FROM sqlite_master WHERE tbl_name = 'evals' AND type IN ('table', 'index') AND sql IS NOT NULL ORDER BY type DESC",
+  );
+  const planner = createClient({ url: ':memory:' });
+  try {
+    for (const row of schema.rows) {
+      await planner.execute(String(row.sql));
+    }
+    const plan = await planner.execute({
+      sql: 'EXPLAIN QUERY PLAN ' + query.sql,
+      args: query.args,
+    });
+    const details = plan.rows.map(({ detail }) => String(detail)).join('\n');
+    expect(details).toMatch(/SEARCH .*\(created_at,\s*id\)/i);
+    expect(details).not.toMatch(/MULTI-INDEX OR|USE TEMP B-TREE/i);
+  } finally {
+    planner.close();
+  }
+});
+
+it('routes full IDs from the recent eval list consistently when timestamps tie', async () => {
+  const boundaryId = 'tie-101';
+  await save(boundaryId, 'Paris', 2000, 'Latest');
+  const rows = Array.from({ length: DEFAULT_QUERY_LIMIT * 2 + 1 }, (_, index) => ({
+    id: 'tie-' + String(DEFAULT_QUERY_LIMIT * 2 - index).padStart(3, '0'),
+    createdAt: 2000,
+    results: {},
+    config: { tests: dataset('Oslo') },
+    prompts: [createCompletedPrompt('Tied')],
+  })).filter(({ id }) => id !== boundaryId);
+  await insertHistory(rows);
+  const listed = (await ok('list', 'evals', '--ids-only')).lines;
+  expect(listed).toHaveLength(DEFAULT_QUERY_LIMIT);
+  expect(listed[0]).toBe('tie-200');
+  expect((await Eval.latest())?.id).toBe(listed[0]);
+  expect(listed.at(-1)).toBe(boundaryId);
+  expect(listed).not.toContain('tie-000');
+
+  const shown = await run('show', boundaryId);
+  expect.soft(shown.code, shown.stderr).toBe(0);
+  expect.soft(shown.stdout).toContain('Paris reply');
+  const deleted = await run('delete', boundaryId);
+  expect.soft(deleted.code, deleted.stderr).toBe(0);
+  expect.soft(await Eval.findById(boundaryId)).toBeUndefined();
+  expect(await Eval.findById('tie-000')).toBeDefined();
+  // Preserve the existing default recent-only bare-delete window.
+  expect((await run('delete', 'tie-000')).code).toBe(1);
+});
 
 it.each([
   ['show', 'missing'],

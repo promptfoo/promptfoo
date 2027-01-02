@@ -70,7 +70,7 @@ export const evalsTable = sqliteTable(
     isRedteam: integer('is_redteam', { mode: 'boolean' }).notNull().default(false),
   },
   (table) => ({
-    createdAtIdx: index('evals_created_at_idx').on(table.createdAt),
+    createdAtIdIdx: index('evals_created_at_id_idx').on(table.createdAt, table.id),
     authorIdx: index('evals_author_idx').on(table.author),
     isRedteamIdx: index('evals_is_redteam_idx').on(table.isRedteam),
   }),
