@@ -182,7 +182,11 @@ function assertionMayNeedTraceContext(assertion: AssertionOrSet): boolean {
     return assertion.assert.some(assertionMayNeedTraceContext);
   }
 
-  if (assertion.type.startsWith('promptfoo:redteam:coding-agent:')) {
+  if (
+    assertion.type.startsWith('promptfoo:redteam:coding-agent:') ||
+    // Its grader reads payment tool calls from the trace summary.
+    assertion.type === 'promptfoo:redteam:financial:unauthorized-transaction'
+  ) {
     return true;
   }
 

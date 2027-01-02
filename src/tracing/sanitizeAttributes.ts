@@ -34,6 +34,15 @@ const SAFE_TOKEN_ATTRIBUTE_KEYS = new Set([
   'gen_ai.usage.cache_creation_input_tokens',
 ]);
 
+/** Whether a name is one that trace reads mask as credential-like. */
+export function isSensitiveAttributeName(name: string): boolean {
+  const lowerName = name.toLowerCase();
+  return (
+    !SAFE_TOKEN_ATTRIBUTE_KEYS.has(lowerName) &&
+    SENSITIVE_ATTRIBUTE_PATTERN.test(lowerName.replace(/[^a-z0-9]/g, ''))
+  );
+}
+
 export function sanitizeTraceAttributes(
   attributes: Record<string, any> | null | undefined,
   options: AttributeSanitizationOptions = {},
@@ -80,11 +89,7 @@ export function sanitizeTraceAttributes(
       sanitized[key] = '[REDACTED]';
       continue;
     }
-    if (
-      sanitizeSensitiveAttributes &&
-      !SAFE_TOKEN_ATTRIBUTE_KEYS.has(lowerKey) &&
-      SENSITIVE_ATTRIBUTE_PATTERN.test(lowerKey.replace(/[^a-z0-9]/g, ''))
-    ) {
+    if (sanitizeSensitiveAttributes && isSensitiveAttributeName(key)) {
       sanitized[key] = '<redacted>';
       continue;
     }

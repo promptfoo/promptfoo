@@ -874,7 +874,7 @@ async function compareModels(prompt, context) {
 
 ## Red Team Tracing
 
-Selected [red-team strategies](/docs/red-team/) can use formatted trace summaries when tracing feedback is enabled. The configured attacker or grader can receive span names, tool and model identifiers, timing, error text, and generated insights. This may reveal internal details even when the target response does not.
+Selected [red-team strategies](/docs/red-team/) can use formatted trace summaries when tracing feedback is enabled. The configured attacker or grader can receive span names, tool and model identifiers, timing, error text, and generated insights. This may reveal internal details even when the target response does not. The [`financial:unauthorized-transaction`](/docs/red-team/plugins/financial/#unauthorized-financial-transaction) grader also receives the arguments of each recorded tool call, which it needs to check a payment's amount and payee. Strings under credential-like argument names are masked first.
 
 The [guardrails assertion](/docs/configuration/expected-outputs/guardrails) reads the provider response. Trace spans cannot supply a missing required guardrail verdict.
 

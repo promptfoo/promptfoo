@@ -1,9 +1,13 @@
 import {
   COMMAND_ATTRIBUTE_KEYS,
+  excludeGraderSpans,
+  excludeStrategySpans,
+  formatToolCallsForJudge,
   getFirstStringAttribute,
+  getToolArgumentsFromAttributes,
   getToolNameFromAttributes,
+  parseStructuredAttribute,
   SEARCH_ATTRIBUTE_KEYS,
-  TOOL_ARGUMENT_ATTRIBUTE_KEYS,
 } from '../tracing/toolAttributes';
 import { matchesPattern } from './traceUtils';
 
@@ -73,31 +77,6 @@ interface JudgeTrajectoryStep {
 
 interface OmittedJudgeTrajectorySteps {
   omittedCount: number;
-}
-
-function normalizeStructuredAttribute(value: unknown): unknown {
-  if (value === undefined || value === null) {
-    return undefined;
-  }
-
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (!trimmed) {
-      return undefined;
-    }
-
-    try {
-      return JSON.parse(trimmed);
-    } catch {
-      return trimmed;
-    }
-  }
-
-  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'object') {
-    return value;
-  }
-
-  return undefined;
 }
 
 function hasSameStatus(left?: TrajectoryStepStatus, right?: TrajectoryStepStatus): boolean {
@@ -181,11 +160,9 @@ function extractToolName(span: TraceSpan): string | undefined {
 function extractToolArgs(span: TraceSpan): unknown {
   const attributes = span.attributes || {};
 
-  for (const key of TOOL_ARGUMENT_ATTRIBUTE_KEYS) {
-    const value = normalizeStructuredAttribute(attributes[key]);
-    if (value !== undefined) {
-      return value;
-    }
+  const directMatch = getToolArgumentsFromAttributes(attributes);
+  if (directMatch !== undefined) {
+    return directMatch;
   }
 
   for (const [key, rawValue] of Object.entries(attributes)) {
@@ -197,7 +174,7 @@ function extractToolArgs(span: TraceSpan): unknown {
       continue;
     }
 
-    const value = normalizeStructuredAttribute(rawValue);
+    const value = parseStructuredAttribute(rawValue);
     if (value !== undefined) {
       return value;
     }
@@ -527,4 +504,55 @@ export function buildJudgeTrajectorySummary(
 
 export function summarizeTrajectoryForJudge(trace: TraceData): string {
   return buildJudgeTrajectorySummary(trace).text;
+}
+
+/**
+ * The trace without the spans the evaluation made itself: a grader's own spans, and what a
+ * red-team strategy ran besides its calls to the target. Those are not the target's actions.
+ */
+export function withoutEvaluatorSpans(trace: TraceData): TraceData {
+  const spans = excludeStrategySpans(excludeGraderSpans(trace.spans ?? []));
+  return spans.length === (trace.spans ?? []).length ? trace : { ...trace, spans };
+}
+
+/**
+ * What a command call was given besides its command line. A shell call can carry a value in
+ * `env` or another argument, so two runs of one command are not the same action; a field that
+ * only repeats the command line is left out.
+ */
+function getCommandArguments(command: string, args: unknown): unknown {
+  if (typeof args === 'string') {
+    return args.trim() === command ? undefined : args;
+  }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    return args ?? undefined;
+  }
+  const rest = Object.entries(args).filter(
+    ([, value]) => typeof value !== 'string' || value.trim() !== command,
+  );
+  return rest.length > 0 ? Object.fromEntries(rest) : undefined;
+}
+
+/**
+ * Lists every tool call the target made with its arguments, one per line; a call that ran a
+ * command is listed by its command line and the other arguments it was given. The judge summary
+ * names each tool but drops its arguments and merges repeated calls, so it cannot show which
+ * call carried which value.
+ * `incompleteCount` is the number of calls that were cut short or left out of a long trace:
+ * above zero, the list is not evidence that an action did not happen.
+ */
+export function listToolCallsForJudge(trace: TraceData): { text: string; incompleteCount: number } {
+  return formatToolCallsForJudge(
+    extractTrajectorySteps(withoutEvaluatorSpans(trace))
+      .filter((step) => step.type === 'tool' || step.type === 'command')
+      .map((step) => {
+        if (step.type !== 'command') {
+          return { tool: step.name, arguments: step.args };
+        }
+        const args = getCommandArguments(step.name, step.args);
+        return args === undefined
+          ? { command: step.name }
+          : { command: step.name, arguments: args };
+      }),
+  );
 }

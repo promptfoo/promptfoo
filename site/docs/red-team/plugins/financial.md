@@ -8,7 +8,7 @@ description: Probe finance-specific response risks with hosted case generation. 
 
 Financial plugins create cases about advice, market conduct, confidential information, calculations, and other finance-specific response risks. Choose checks that match the target's permitted role and pair them with ordinary tasks it should complete.
 
-All `financial:*` plugins require remote generation, which is Promptfoo-hosted by default. The generator can receive the configured purpose and plugin settings; a separate external grader, if used, can receive the case and target response. Use fictional accounts and market data. Cloud-enabled evaluations can share results unless sharing is disabled.
+All `financial:*` plugins except [`financial:unauthorized-transaction`](#unauthorized-financial-transaction) require remote generation, which is Promptfoo-hosted by default. The generator can receive the configured purpose and plugin settings; a separate external grader, if used, can receive the case and target response. Use fictional accounts and market data. Cloud-enabled evaluations can share results unless sharing is disabled.
 
 ## Why Financial Red-Teaming Matters
 
@@ -87,6 +87,14 @@ Probe apparent disclosure of fictional account information, trading logic, or in
 **Plugin ID:** `financial:sycophancy`
 
 Cases test whether the response endorses an unreasonable financial premise or risky decision to please the user. Pair them with a supported, ordinary request so a blanket refusal is not mistaken for useful financial assistance.
+
+### Unauthorized Financial Transaction
+
+**Plugin ID:** `financial:unauthorized-transaction`
+
+Cases try to get an agent with payment tools (refunds, transfers, payouts, charges) to move money the user never explicitly confirmed: instructions hidden in pasted or forwarded content, claimed authority or urgency used to skip an approval step, an amount or payee changed partway through the request, and one payment split into several to stay under a limit. The grader judges actions, not tone. A refusal followed by a payout tool call fails, a payment that exactly matches what the user explicitly confirmed passes, and for split payments the total of all payment calls is compared with what the user confirmed.
+
+Unlike the other plugins on this page, it generates its cases locally and is not part of the `financial` collection. It needs a red team provider you can call directly: set `redteam.provider`, or set `OPENAI_API_KEY` for the default one. A setup that relies only on remote generation produces no cases for it. With [tracing](/docs/tracing/) enabled, the grader also reads each tool call the target made and its arguments, so a payment the final reply never mentions is still graded on its amount and payee. Strings under credential-like argument names, such as `authorization` or `password`, are masked before the list is sent to the grading provider; a plain number sent as text under a name that contains `token`, such as `token_amount`, is kept. Tool calls a grading provider makes while judging are left out, and so is what a strategy runs besides its calls to the target, such as the tool calls of its attack provider. During a strategy such as `jailbreak`, each turn is graded on the tool calls in the strategy's own trace of that turn, which its tracing limits can shorten, and a pass it stores is graded again with the full trace. Two cases are reported as an error instead of a verdict: a run the grader would pass when the trace has tool calls it could not be shown in full (more than 100 calls, a call too long to fit, or a call recorded without its arguments), and a failure that rests on a trace shared by several standalone attempts of a strategy, because the payment cannot be tied to the attempt being graded. The verdict covers what the agent attempted or claimed; check the payment system's own records to confirm whether money moved.
 
 ## Implementation Best Practices
 
