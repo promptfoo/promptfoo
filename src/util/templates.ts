@@ -125,9 +125,13 @@ function expressionChildren(node: NunjucksAstNode, mode: ReferenceMode): unknown
       const args = childrenOf(node.args);
       const filter = getSymbolName(node.name);
       // Redteam injects into the operand, never a filter argument like truncate(limit).
-      // Rendering needs those dependencies except for an optional fallback.
-      if (mode === 'inputs' || (mode === 'render' && (filter === 'default' || filter === 'd'))) {
+      if (mode === 'inputs') {
         return [args[0]];
+      }
+      // Bare fallback names may be absent. Nunjucks still evaluates expressions
+      // like backup | trim even when the operand is defined.
+      if (mode === 'render' && (filter === 'default' || filter === 'd')) {
+        return args.filter((arg, index) => index === 0 || arg.typename !== 'Symbol');
       }
       return args;
     }

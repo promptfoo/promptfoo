@@ -151,6 +151,7 @@ describe('rendering', () => {
     '{% for item in 数据.items %}{{ item }}{% endfor %}',
     '{% for item in data[locale].items %}{{ item }}{% endfor %}',
     '{% for item in data.items %}{{ item | truncate(limit) }}{% endfor %}',
+    '{% for item in data.items %}{{ item | default(backup, flag | trim) }}{% endfor %}',
     '{% for item in data.items %}{{ _conversation }}{% endfor %}',
     '{% for item in data.items %}{{ item }}{% endif %}',
   ])('preserves unresolved or malformed loop text %s', async (output) => {
@@ -169,6 +170,13 @@ describe('rendering', () => {
   ])('renders a supplied value without an unused fallback in %s', async (output) => {
     const vars = { output, prompt: 'given', values: ['given'] };
     expect(await render('{{ output }}', vars)).toBe('given');
+  });
+
+  it.each(['default', 'd'])('checks eagerly evaluated %s fallback expressions', async (filter) => {
+    const output = `{% for x in data.items %}{{ x | ${filter}(backup | trim) }}{% endfor %}`;
+    const vars = { output, data: { items: ['A'] } };
+    expect(await render('{{ output }}', vars)).toBe(output);
+    expect(await render('{{ output }}', { ...vars, backup: 'B' })).toBe('A');
   });
 
   it('leaves skipped loop templates literal and propagates failures in active loops', async () => {
