@@ -5,7 +5,7 @@ import { isJavascriptFile } from './util/fileExtensions';
 import invariant from './util/invariant';
 import { parseCommaSeparatedValues } from './validation/parseCommaSeparatedValues';
 
-import type { Assertion, AssertionType, BaseAssertionTypes, CsvRow, TestCase } from './types/index';
+import type { Assertion, AssertionType, CsvRow, TestCase } from './types/index';
 
 const DEFAULT_SEMANTIC_SIMILARITY_THRESHOLD = 0.8;
 
@@ -17,9 +17,11 @@ function getAssertionRegex(): RegExp {
     // Left-to-right alternation would accept the shorter type and swallow the metric.
     const assertionTypesRegex = [...BaseAssertionTypesSchema.options]
       .sort((a, b) => b.length - a.length)
+      // Without a second colon, "cosine(.5)" is the text to compare against.
+      .map((name) => (name.startsWith('similar:') ? name + '(?=[^:]*:)' : name))
       .join('|');
     _assertionRegex = new RegExp(
-      `^(not-)?(${assertionTypesRegex})(?:\\((\\d+(?:\\.\\d+)?)\\))?(?::([\\s\\S]*))?$`,
+      `^(not-)?(${assertionTypesRegex})(?:\\(([^)]*)\\))?(?::([\\s\\S]*))?$`,
     );
   }
   return _assertionRegex;
@@ -76,19 +78,15 @@ export function assertionFromString(expected: string): Assertion {
     return { type: 'python', value: expected };
   }
 
-  const regexMatch = expected.match(getAssertionRegex());
+  const [, notPrefix, name, limit, text] = expected.match(getAssertionRegex()) ?? [];
+  const threshold = parseFiniteNumber(limit);
+  const invalidThreshold = limit !== undefined && threshold === undefined;
 
-  if (regexMatch) {
-    const [_, notPrefix, type, thresholdStr, value] = regexMatch as [
-      string,
-      string,
-      BaseAssertionTypes,
-      string,
-      // Note: whether value is defined depends on the type of assertion.
-      string?,
-    ];
-    const fullType: AssertionType = notPrefix ? `not-${type}` : type;
-    const threshold = parseFiniteNumber(thresholdStr);
+  // A malformed metric can still be similarity text, e.g. "similar:cosine(x):answer".
+  if (name && (!invalidThreshold || name.startsWith('similar:'))) {
+    const type = invalidThreshold ? 'similar' : name;
+    const value = invalidThreshold ? expected.slice(expected.indexOf(':') + 1) : text;
+    const fullType = notPrefix ? `not-${type}` : type;
 
     if (
       type === 'contains-all' ||
