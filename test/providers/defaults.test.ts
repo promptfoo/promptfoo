@@ -50,6 +50,7 @@ const roles = [
   'synthesizeProvider',
 ] as const;
 const embedding = 'openai:text-embedding-3-large';
+const unconfigured = 'embedding:unconfigured';
 const moderation = 'openai:omni-moderation-latest';
 const googleModel = 'gemini-3.8-flash';
 const google = 'https://generativelanguage.googleapis.com/v1beta/';
@@ -173,7 +174,7 @@ it.each([
 it('reuses an unsuccessful ADC lookup when selecting xAI text and fallback embeddings', async () => {
   const defaults = await getDefaultProviders({ XAI_API_KEY: 'text' }, { needsEmbeddings: true });
   expect(defaults.gradingProvider.id()).toMatch(/^xai:/);
-  expect(defaults.embeddingProvider.id()).toBe('openai:text-embedding-3-large');
+  expect(defaults.embeddingProvider.id()).toBe(unconfigured);
   expect(adc).toHaveBeenCalledOnce();
 });
 
@@ -242,7 +243,7 @@ it('overrides completion and embedding independently, including the rubric grade
   const embed = createMockProvider({ id: 'custom:embedding' });
   await setDefaultCompletionProviders(custom);
   const selected = await getDefaultProviders();
-  expect(selected.embeddingProvider.id()).toBe(embedding);
+  expect(selected.embeddingProvider.id()).toBe(unconfigured);
   await setDefaultEmbeddingProviders(embed);
   const both = await getDefaultProviders();
   expect(both.embeddingProvider).toBe(embed);
@@ -306,7 +307,7 @@ it('selects Codex with live search when other API credentials are missing or mas
       expect(p[role]?.id()).toBe('openai:codex-sdk');
     }
     expect(p.webSearchProvider?.config?.web_search_mode).toBe('live');
-    expect(p.embeddingProvider.id()).toBe(embedding);
+    expect(p.embeddingProvider.id()).toBe(unconfigured);
     expect(p.moderationProvider.id()).toBe(moderation);
   }
 });
@@ -460,10 +461,10 @@ it.each(['process', 'scoped'] as const)(
     }
     expect(p.webSearchProvider?.id()).toBe('xai:responses:grok-4.3');
     expect(p.webSearchProvider?.config?.store).toBe(false);
-    expect(p.embeddingProvider.id()).toBe(embedding);
+    expect(p.embeddingProvider.id()).toBe(unconfigured);
     expect(
       (await (p.embeddingProvider as ApiEmbeddingProvider).callEmbeddingApi('doc')).error,
-    ).toMatch(/API key/i);
+    ).toContain('No embedding provider is configured');
     expect(send).toHaveBeenCalledTimes(4);
   },
 );
@@ -548,17 +549,17 @@ it('uses Voyage after masking higher-priority vectors', async () => {
 });
 
 it.each([undefined, ''])(
-  'retains OpenAI embeddings for Azure with no usable vector key (Voyage %s)',
+  'reports unconfigured embeddings for Azure with no usable vector key (Voyage %s)',
   async (key) => {
     if (key === '') {
       mockProcessEnv({ VOYAGE_API_KEY: 'ambient' });
     }
     const fallback = await getDefaultProviders({ ...azure, VOYAGE_API_KEY: key });
-    expect(fallback.embeddingProvider.id()).toBe(embedding);
+    expect(fallback.embeddingProvider.id()).toBe(unconfigured);
     const response = await (fallback.embeddingProvider as ApiEmbeddingProvider).callEmbeddingApi(
       'document',
     );
-    expect(response.error).toMatch(/API key/i);
+    expect(response.error).toContain('No embedding provider is configured');
     expect(response.embedding).toBeUndefined();
     expect(adc).toHaveBeenCalledOnce();
     expect(send).not.toHaveBeenCalled();
