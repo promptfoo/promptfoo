@@ -58,7 +58,7 @@ function supportsRevision(step: RunEvalOptions): boolean {
       test.options?.transformVars !== clientSessionTransform) ||
     test.options?.storeOutputAs ||
     test.metadata?.conversationId ||
-    promptUsesConversationVariable(step.prompt) ||
+    promptUsesConversationVariable(step.prompt, step.nunjucksFilters) ||
     test.vars?._conversation ||
     provider.retainsSession ||
     stateful

@@ -1925,23 +1925,25 @@ async function filterCompletedResumeSteps(
 
 function adjustConcurrencyForSerialFeatures({
   concurrency,
+  nunjucksFilters,
   prompts,
   steps,
   tests,
 }: {
   concurrency: number;
+  nunjucksFilters: RunEvalOptions['nunjucksFilters'];
   prompts: Prompt[];
   steps: RunEvalOptions[];
   tests: AtomicTestCase[];
 }) {
   // Restored columns can lack the live function, and test prefixes/suffixes can add history.
   const usesConversationVar =
-    prompts.some(promptUsesConversationVariable) ||
+    prompts.some((prompt) => promptUsesConversationVariable(prompt, nunjucksFilters)) ||
     steps.some(({ prompt, promptIdx }) => {
       const column = prompts[promptIdx];
       return (
         (prompt.raw !== column.raw || prompt.function !== column.function) &&
-        promptUsesConversationVariable(prompt)
+        promptUsesConversationVariable(prompt, nunjucksFilters)
       );
     });
   if (concurrency <= 1) {
@@ -4152,6 +4154,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
     const concurrencySettings = adjustConcurrencyForSerialFeatures({
       concurrency,
+      nunjucksFilters: testSuite.nunjucksFilters,
       prompts,
       steps: runEvalOptions,
       tests,

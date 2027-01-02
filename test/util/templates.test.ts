@@ -79,6 +79,24 @@ describe('conversation-dependent templates', () => {
     });
     expect(templateReferencesVariable('{{ _conversation }}', '')).toBe(false);
   });
+
+  it('keeps unknown higher-order macro callees indeterminate', () => {
+    const template =
+      "{% macro h(x=_conversation) %}{{x}}{% endmacro %}{{h('warmup')}}{{ops.run(h)}}";
+    expect(analyzeTemplateReference(template, '_conversation')).toEqual({
+      referenced: true,
+      parsed: false,
+    });
+  });
+
+  it('checks keyword arguments of unknown higher-order macro callees', () => {
+    const template =
+      "{% macro h(x=_conversation) %}{{x}}{% endmacro %}{{h('warmup')}}{{ops.run(x=h)}}";
+    expect(analyzeTemplateReference(template, '_conversation')).toEqual({
+      referenced: true,
+      parsed: false,
+    });
+  });
 });
 
 describe('prompt rendering', () => {
