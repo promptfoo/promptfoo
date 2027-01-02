@@ -6,7 +6,7 @@ export class CIProgressReporter {
   private completedTests: number = 0;
   private updateIntervalMs: number;
   private intervalId: NodeJS.Timeout | null = null;
-  private remainingMilestones = new Set([25, 50, 75]);
+  private lastReportedQuarter = 0;
   private highestPercentageSeen: number = 0;
   private lastErrorTime: number = 0;
   private readonly ERROR_THROTTLE_MS = 5000; // 5 seconds
@@ -40,7 +40,10 @@ export class CIProgressReporter {
     if (percentage > this.highestPercentageSeen) {
       this.highestPercentageSeen = percentage;
 
-      if (this.remainingMilestones.delete(percentage)) {
+      // A batch can cross several quarters at once. Only finish() reports 100%.
+      const quarter = Math.floor(percentage / 25);
+      if (quarter > this.lastReportedQuarter && percentage < 100) {
+        this.lastReportedQuarter = quarter;
         this.logMilestone(percentage);
       }
     }
