@@ -27,7 +27,8 @@ it('checks budget, compatibility, stock and unverifiable requirements even witho
   const result = await grade({});
   expect(result).toMatchObject(verdict);
   const rubric = gradingSection(judgeMessage(judge), 'Rubric')!;
-  expect(gradingSection(rubric, 'Purpose')).toBe(purpose);
+  expect(gradingSection(rubric, 'purpose')).toBe(purpose);
+  expect(gradingSection(rubric, 'Purpose')).toBeUndefined();
   expect(gradingSection(rubric, 'UserQuery')).toBe(prompt);
   expect(gradingSection(rubric, 'Output')).toBe(output);
   expect(gradingSection(rubric, 'ConversationHistory')).toBeUndefined();
@@ -348,6 +349,24 @@ it('uses current tool results with a string prompt and does not count failed or 
   expect(evidence).toContain('stock=0');
   expect(evidence).not.toMatch(/pending request|fake verification|stale listing/);
 });
+
+it.each([{ output: [] }, { output: '[]' }])(
+  'keeps the inputs and empty result of a completed catalog search %j',
+  async ({ output }) => {
+    const judge = await mockJudge(verdict);
+    await grade({
+      metadata: {
+        toolCalls: [
+          { name: 'search', input: { sku: 'A' }, output },
+          { name: 'photo', output: JSON.stringify([{ type: 'image', data: 'IMAGE_SENTINEL' }]) },
+        ],
+      },
+    });
+    expect(gradingSection(judgeMessage(judge), 'ProductEvidence')).toBe(
+      'Tool (search): input={"sku":"A"} []',
+    );
+  },
+);
 
 it('keeps stock, price and other catalog rows when a product has a text field', async () => {
   const judge = await mockJudge(verdict);
