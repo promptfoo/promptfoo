@@ -3452,7 +3452,10 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     return (
       item?.status === 'failed' ||
       item?.status === 'declined' ||
-      item?.error !== undefined ||
+      (item?.type === 'error' && item?.severity !== 'warning') ||
+      // The app-server serializes absent item errors as `error: null`.
+      item?.error != null ||
+      (item?.type === 'dynamicToolCall' && item?.success === false) ||
       (item?.type === 'commandExecution' &&
         typeof item.exitCode === 'number' &&
         item.exitCode !== 0)
@@ -3462,7 +3465,9 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
   private getItemErrorMessage(item: any): string {
     return (
       (typeof item?.error?.message === 'string' ? item.error.message : null) ||
-      (item?.type === 'commandExecution' && item.exitCode !== 0
+      (typeof item?.error === 'string' ? item.error : null) ||
+      (typeof item?.message === 'string' ? item.message : null) ||
+      (item?.type === 'commandExecution' && typeof item.exitCode === 'number' && item.exitCode !== 0
         ? `Command exited with code ${item.exitCode}`
         : null) ||
       'Item failed'

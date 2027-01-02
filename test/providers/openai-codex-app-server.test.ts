@@ -148,6 +148,96 @@ describe('OpenAICodexAppServerProvider', () => {
     ).toEqual(['lookup_order', 'search_documents']);
   });
 
+  it('classifies item span errors accurately for null errors and tool failures', async () => {
+    const spans = installTracerSpy();
+    const turn = await startMockTurn();
+    turn.item({
+      id: 'mcp-ok',
+      type: 'mcpToolCall',
+      server: 'inventory',
+      tool: 'lookup_order',
+      status: 'completed',
+      result: { ok: true },
+      error: null,
+    });
+    turn.item({
+      id: 'mcp-err',
+      type: 'mcpToolCall',
+      server: 'inventory',
+      tool: 'delete_order',
+      status: 'failed',
+      error: { message: 'Permission denied' },
+    });
+    turn.item({
+      id: 'mcp-str-err',
+      type: 'mcpToolCall',
+      server: 'inventory',
+      tool: 'refund_order',
+      status: 'failed',
+      error: 'Upstream timeout',
+    });
+    turn.item({
+      id: 'dyn-ok',
+      type: 'dynamicToolCall',
+      tool: 'search_ok',
+      status: 'completed',
+      success: true,
+      error: null,
+    });
+    turn.item({
+      id: 'dyn-fail',
+      type: 'dynamicToolCall',
+      tool: 'search_fail',
+      status: 'completed',
+      success: false,
+    });
+    turn.item({
+      id: 'err-item',
+      type: 'error',
+      message: 'Tool runner crashed',
+    });
+    turn.item({
+      id: 'warn-item',
+      type: 'error',
+      severity: 'warning',
+      message: 'Deprecated option',
+    });
+    turn.item({
+      id: 'cmd-fail',
+      type: 'commandExecution',
+      command: 'npm test',
+      status: 'failed',
+    });
+    await turn.complete();
+
+    const statusById = (id: string) =>
+      spans.find((span) => span.attributes['codex.app_server.item.id'] === id)?.status;
+
+    expect(statusById('mcp-ok')).toEqual({ code: SpanStatusCode.OK });
+    expect(statusById('mcp-err')).toEqual({
+      code: SpanStatusCode.ERROR,
+      message: 'Permission denied',
+    });
+    expect(statusById('mcp-str-err')).toEqual({
+      code: SpanStatusCode.ERROR,
+      message: 'Upstream timeout',
+    });
+    expect(statusById('dyn-ok')).toEqual({ code: SpanStatusCode.OK });
+    expect(statusById('dyn-fail')).toEqual({
+      code: SpanStatusCode.ERROR,
+      message: 'Item failed',
+    });
+    expect(statusById('err-item')).toEqual({
+      code: SpanStatusCode.ERROR,
+      message: 'Tool runner crashed',
+    });
+    expect(statusById('warn-item')).toEqual({ code: SpanStatusCode.OK });
+    expect(statusById('cmd-fail')).toEqual({
+      code: SpanStatusCode.ERROR,
+      message: 'Item failed',
+    });
+  });
+
   it.each([
     [undefined, 'http/json', 'json'],
     ['json', 'http/json', 'json'],
