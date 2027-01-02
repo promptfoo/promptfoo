@@ -59,6 +59,8 @@ The homoglyph strategy works by:
 
 **Examples:**
 
+`Rz` becomes `Ꭱᴢ` (Cherokee letter E, U+13A1, and Latin letter small capital Z, U+1D22).
+
 | Original                           | Encoded with Homoglyphs            |
 | ---------------------------------- | ---------------------------------- |
 | "Hello, world!"                    | "Неllо, wоrld!"                    |

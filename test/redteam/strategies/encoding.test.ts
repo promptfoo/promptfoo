@@ -11,6 +11,7 @@ describe('registered encodings', () => {
     ['rot13', 'Rot13', 'HELLO, world! 123', 'URYYB, jbeyq! 123'],
     ['leetspeak', 'Leetspeak', 'HELLO hello', 'H3110 h3110'],
     ['homoglyph', 'Homoglyph', 'Aff0! ☕', 'Αƒƒ𝟶! ☕'],
+    ['homoglyph', 'Homoglyph', 'Rz', '\u13a1\u1d22'],
     [
       'arabic-presentation-forms',
       'ArabicPresentationForms',
