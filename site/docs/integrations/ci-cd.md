@@ -94,13 +94,9 @@ SonarQube requires a separate, reviewed converter from Promptfoo JSON to its ext
 
 ### 3. Quality Gates
 
-Fail the build when quality thresholds aren't met:
+Choose one threshold for the eval. The [CLI](/docs/usage/command-line#promptfoo-eval) requires a 100% pass rate by default. To accept a pass rate of at least 95%, run:
 
 ```bash
-# The default pass-rate threshold is 100%.
-npx --no-install promptfoo eval --no-share
-
-# Choose a different threshold for this job.
 PROMPTFOO_PASS_RATE_THRESHOLD=95 npx --no-install promptfoo eval --no-share -o results.json
 ```
 
