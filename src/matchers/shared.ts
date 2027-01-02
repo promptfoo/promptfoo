@@ -115,9 +115,17 @@ export function euclideanDistance(vecA: number[], vecB: number[]): number {
   return Math.sqrt(sumSquaredDiff);
 }
 
-export function tryParse(content: string) {
+export function tryParse(content: string): string | object {
+  // Templates can access properties of JSON objects and arrays. Keep other output
+  // verbatim so numbers retain their precision and quoted answers retain their quotes.
+  if (!/^\s*[[{]/.test(content)) {
+    return content;
+  }
   try {
-    return JSON.parse(content);
+    const parsed: unknown = JSON.parse(content);
+    if (parsed !== null && typeof parsed === 'object') {
+      return parsed;
+    }
   } catch {}
   return content;
 }

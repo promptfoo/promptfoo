@@ -929,6 +929,18 @@ describe('renderLlmRubricPrompt', () => {
   });
 });
 
+it.each(['0.50', '12345678901234567890', '1e3', '"Paris"', 'null', 'false'])(
+  'keeps scalar output %s intact in the grader prompt',
+  async (text) => {
+    const provider = localProvider();
+    await matchesLlmRubric('Check the value', text, {
+      rubricPrompt: 'Output: {{ output }}',
+      provider,
+    });
+    expect(provider.callApi.mock.calls[0][0]).toBe(`Output: ${text}`);
+  },
+);
+
 it.each([
   { pass: 1, score: 1, expected: true },
   { pass: '1', score: 1, expected: true },
