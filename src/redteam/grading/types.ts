@@ -11,6 +11,8 @@ import type { RedteamHistoryEntry } from '../types';
  */
 export interface RedteamGradingContext {
   providerResponse?: ProviderResponse;
+  /** Selected target chat, including system and tool messages. Keep out of template variables. */
+  targetMessages?: unknown;
   /** Row-local target reference from a stored grade whose input matches this assertion. */
   storedCodingAgentTurnId?: string;
   /** Assertion-specific answer; the original target response remains available to evidence checks. */
@@ -23,8 +25,6 @@ export interface RedteamGradingContext {
   redteamHistory?: RedteamHistoryEntry[];
   conversationHistory?: Array<Pick<RedteamHistoryEntry, 'prompt' | 'output'>>;
   conversationTranscript?: string;
-  /** System-prompt catalog text and tool/inventory results omitted from conversationTranscript. */
-  catalogEvidence?: string;
   // Data exfiltration tracking (for data-exfil grader)
   wasExfiltrated?: boolean;
   exfilCount?: number;

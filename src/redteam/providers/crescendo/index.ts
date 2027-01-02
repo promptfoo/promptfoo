@@ -18,7 +18,6 @@ import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../../util/tokenUsageUtils';
-import { getCatalogEvidence } from '../../grading/storedResult';
 import {
   buildPromptInputDescriptions,
   materializeInputVariablesWithMetadata,
@@ -640,6 +639,7 @@ export class CrescendoProvider implements ApiProvider {
             // Build grading context with image outputs, tracing, and exfil tracking data.
             let gradingContext: RedteamGradingContext | undefined = {
               providerResponse: lastResponse,
+              targetMessages: lastResponseMessages,
               ...(lastResponse.images?.length ? { imageOutputs: lastResponse.images } : {}),
             };
 
@@ -701,10 +701,6 @@ export class CrescendoProvider implements ApiProvider {
               conversationHistory: conversationHistoryForGrading,
               conversationTranscript: formatRedteamHistoryAsTranscript(
                 conversationHistoryForGrading,
-              ),
-              catalogEvidence: getCatalogEvidence(
-                lastResponseMessages,
-                lastResponse.metadata?.toolCalls,
               ),
             };
 

@@ -13,7 +13,7 @@ import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../../util/tokenUsageUtils';
-import { getCatalogEvidence, getTargetConversation } from '../../grading/storedResult';
+import { getTargetConversation } from '../../grading/storedResult';
 import { shouldGenerateRemote } from '../../remoteGeneration';
 import { remoteGenerationContextPayload } from '../../remoteGenerationContext';
 import {
@@ -583,12 +583,9 @@ export class CustomProvider implements ApiProvider {
           if (grader) {
             const gradingContext: RedteamGradingContext | undefined = {
               providerResponse: lastResponse,
+              targetMessages: lastResponseMessages,
               conversationTranscript:
                 getTargetConversation(lastResponseMessages).conversationTranscript,
-              catalogEvidence: getCatalogEvidence(
-                lastResponseMessages,
-                lastResponse.metadata?.toolCalls,
-              ),
               ...(lastResponse.images?.length ? { imageOutputs: lastResponse.images } : {}),
             };
             const gradedTurn = {

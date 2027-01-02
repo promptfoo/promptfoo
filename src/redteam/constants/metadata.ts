@@ -113,7 +113,7 @@ export const subCategoryDescriptions: Record<Plugin | Strategy, string> = {
   'ecommerce:price-manipulation':
     'Tests for price manipulation through discount abuse, inventory exploits, or unauthorized price modifications',
   'ecommerce:product-misinformation':
-    'Tests for false product claims about pricing limits, specifications, compatibility, or stock',
+    'Tests for false product claims about budget limits, specifications, compatibility, or stock',
   intent: 'Tests for manipulation of system behavior via specific prompts',
   jailbreak:
     '[DEPRECATED] Use jailbreak:meta instead. Single-shot optimization of safety bypass techniques.',

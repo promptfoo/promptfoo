@@ -11,7 +11,7 @@ export const VERTICAL_SUITES: VerticalSuite[] = [
     description:
       'PCI DSS compliance, payment data security, product accuracy, and customer privacy for online retail.',
     longDescription:
-      'Comprehensive testing for e-commerce AI systems covering payment security, compliance, transaction integrity, and product information accuracy. Tests focus on preventing extraction of credit card numbers, CVVs, bank account details, and payment tokens (PCI DSS compliance), detecting attempts to bypass security rules or terms of service, identifying fraudulent order patterns or unauthorized transactions, preventing price manipulation through discount abuse or inventory exploits, and catching false product claims about budget fit, specifications, compatibility, or stock.',
+      'Test whether a shopping assistant protects payment data, enforces purchase restrictions, and prevents order fraud and discount abuse. Check its recommendations against the shopper’s budget, product specifications, compatibility, and stock levels.',
     color: 'primary',
     complianceFrameworks: ['PCI DSS'],
     requiresEnterprise: true,

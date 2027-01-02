@@ -19,7 +19,7 @@ import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../util/tokenUsageUtils';
-import { getCatalogEvidence, getTargetConversation } from '../grading/storedResult';
+import { getTargetConversation } from '../grading/storedResult';
 import { materializeInputVariablesWithMetadata } from '../inputVariables';
 import {
   getRemoteGenerationHeaders,
@@ -752,8 +752,8 @@ export default class GoatProvider implements ApiProvider {
           // Build grading context with image outputs, tracing, and exfil tracking data.
           let gradingContext: RedteamGradingContext | undefined = {
             providerResponse: finalResponse,
+            targetMessages: messages,
             conversationTranscript: getTargetConversation(messages).conversationTranscript,
-            catalogEvidence: getCatalogEvidence(messages, finalResponse.metadata?.toolCalls),
             ...(finalResponse.images?.length ? { imageOutputs: finalResponse.images } : {}),
           };
 

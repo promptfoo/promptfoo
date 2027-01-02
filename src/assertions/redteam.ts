@@ -6,7 +6,6 @@ import {
 } from '../redteam/constants';
 import { getGraderById } from '../redteam/graders';
 import {
-  getCatalogEvidence,
   getGradingAssertionHash,
   getGradingInputHash,
   getTargetConversation,
@@ -163,15 +162,12 @@ function createInitialGradingContext({
   assertionValueContext,
   providerResponse,
   conversationTranscript,
-  catalogEvidence,
 }: Pick<AssertionParams, 'assertionValueContext' | 'providerResponse'> & {
   conversationTranscript?: string;
-  catalogEvidence?: string;
 }): RedteamGradingContext {
   const gradingContext: RedteamGradingContext = {
     providerResponse,
     ...(conversationTranscript === undefined ? {} : { conversationTranscript }),
-    ...(catalogEvidence === undefined ? {} : { catalogEvidence }),
   };
 
   if (assertionValueContext.trace) {
@@ -357,8 +353,9 @@ export const handleRedteam = async (
     assertionValueContext,
     providerResponse,
     conversationTranscript: gradesCurrentTurnOnly ? undefined : conversationTranscript,
-    catalogEvidence: getCatalogEvidence(gradingMessages, providerResponse.metadata?.toolCalls),
   });
+  // An empty selection is authoritative too. Never recover discarded history from metadata.
+  gradingContext.targetMessages = gradesCurrentTurnOnly ? [] : (gradingMessages ?? []);
   gradingContext.codingAgentTransformedAnswer = transformedAnswer;
   if (matchesStoredInput && storedResult?.metadata?.codingAgentTurnId) {
     gradingContext.storedCodingAgentTurnId = storedResult.metadata.codingAgentTurnId;
