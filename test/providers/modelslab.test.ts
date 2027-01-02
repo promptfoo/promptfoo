@@ -171,6 +171,20 @@ it('reports a missing credential before submitting and preserves a submission fa
   );
 });
 
+it('keeps the original URL without downloading the image for an in-memory eval', async () => {
+  vi.stubEnv('PROMPTFOO_INLINE_MEDIA', 'false');
+  respond(done);
+  const result = await target.callApi('draw', {
+    evaluationId: 'eval-in-memory',
+    evaluationPersisted: false,
+    vars: {},
+    prompt: { raw: 'draw', label: 'title' },
+  });
+  expect(result).toEqual({ output: expected, cached: false });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(request(0, '/text2img').prompt).toBe('draw');
+});
+
 it('stores the downloaded bytes and authorizes the asset for its own eval', async () => {
   vi.stubEnv('PROMPTFOO_INLINE_MEDIA', 'false');
   await runDbMigrations();
