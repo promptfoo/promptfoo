@@ -219,6 +219,21 @@ it.each([
     ['data.rows', 'enabled', 'label'],
   ],
   ['{# {% for x in nope %} #}{%for x\tin\tvalues%}{{ x }}{% endfor %}', ['values']],
+  ['{# {% raw %} #}{% for item in data.items %}{{ item }}{% endfor %}', ['data.items']],
+  ['{% set s = "{% raw %}" %}{% for item in data.items %}{{ item }}{% endfor %}', ['data.items']],
+  [
+    '{% raw %}{%- raw -%}{% endraw %}{% for item in data.items %}{{ item }}{% endfor %}',
+    ['data.items'],
+  ],
+  [
+    '{% raw %}{% verbatim %}{% endraw %}{% for item in data.items %}{{ item }}{% endfor %}',
+    ['data.items'],
+  ],
+  [
+    '{% raw %}{% raw %}{% endraw %}{% endraw %}{% for item in data.items %}{{ item }}{% endfor %}',
+    ['data.items'],
+  ],
+  ['{% raw %}{{ hidden }}{% endraw %}', []],
 ] as const)('extracts only free variables in %s', (template, expected) => {
   expect(extractVariablesFromTemplates([template])).toEqual(expected);
 });

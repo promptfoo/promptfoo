@@ -513,19 +513,88 @@ export function getNunjucksEngine(
   return env;
 }
 
-// Nunjucks scans the remainder repeatedly when a raw block lacks its closing tag.
-function hasUnclosedRawBlock(template: string) {
-  const open: string[] = [];
-  // Nunjucks only accepts undashed closing tags inside raw text.
-  const tags = /\{%-?\s*(raw|verbatim)\s*-?%\}|\{%\s*end(raw|verbatim)\s*%\}/g;
-  for (const [, start, end] of template.matchAll(tags)) {
-    if (start) {
-      open.push(start);
-    } else if (open[open.length - 1] === end) {
-      open.pop();
+// Nunjucks only matches undashed tags of the raw block's own type inside raw text.
+function findRawBlockEnd(template: string, start: number, tagName: string): number {
+  const endTagName = `end${tagName}`;
+  const tags = new RegExp(`\\{%\\s*(${tagName}|${endTagName})\\s*(?=%\\})%\\}`, 'g');
+  tags.lastIndex = start;
+  let depth = 1;
+  for (let match = tags.exec(template); match; match = tags.exec(template)) {
+    depth += match[1] === endTagName ? -1 : 1;
+    if (depth === 0) {
+      return match.index + match[0].length;
     }
   }
-  return open.length > 0;
+  return -1;
+}
+
+// Nunjucks scans the remainder repeatedly when a raw block lacks its closing tag.
+// Tags inside comments, quoted strings, and raw text are not raw block boundaries.
+function findTagEnd(template: string, start: number, close: string): number {
+  let end = start;
+  let quote = '';
+  while (end < template.length) {
+    const char = template[end];
+    if (quote) {
+      if (char === '\\') {
+        end += 2;
+        continue;
+      }
+      if (char === quote) {
+        quote = '';
+      }
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (template.startsWith(close, end)) {
+      return end;
+    }
+    end += 1;
+  }
+  return -1;
+}
+
+function hasUnclosedRawBlock(template: string): boolean {
+  let cursor = 0;
+  while (cursor < template.length) {
+    const tagStart = template.indexOf('{', cursor);
+    if (tagStart === -1) {
+      return false;
+    }
+    const delimiter = template.slice(tagStart, tagStart + 2);
+    if (delimiter === '{#') {
+      const commentEnd = template.indexOf('#}', tagStart + 2);
+      if (commentEnd === -1) {
+        return false;
+      }
+      cursor = commentEnd + 2;
+      continue;
+    }
+    if (delimiter !== '{%' && delimiter !== '{{') {
+      cursor = tagStart + 1;
+      continue;
+    }
+    const end = findTagEnd(template, tagStart + 2, delimiter === '{%' ? '%}' : '}}');
+    if (end === -1) {
+      return false;
+    }
+    if (delimiter === '{%') {
+      const tag = template
+        .slice(tagStart + 2, end)
+        .trim()
+        .replace(/^-|-$/g, '')
+        .trim();
+      if (tag === 'raw' || tag === 'verbatim') {
+        const rawEnd = findRawBlockEnd(template, end + 2, tag);
+        if (rawEnd === -1) {
+          return true;
+        }
+        cursor = rawEnd;
+        continue;
+      }
+    }
+    cursor = end + 2;
+  }
+  return false;
 }
 
 /**
@@ -537,7 +606,11 @@ export function extractVariablesFromTemplate(template: string): string[] {
   const variableSet = new Set<string>();
   // A loop introduces local names, including "loop" itself. Let Nunjucks
   // delimit their scope, including nested loops and the optional else branch.
-  if (/\{%-?\s*for\s/.test(template) && !hasUnclosedRawBlock(template)) {
+  // Raw blocks also need the AST so their literal text is not read as variables.
+  if (
+    (/\{%-?\s*for\s/.test(template) || /\{%-?\s*(?:raw|verbatim)\b/.test(template)) &&
+    !hasUnclosedRawBlock(template)
+  ) {
     // Left trim affects rendered text only. Replace the dash with a space to keep source
     // offsets without triggering Nunjucks' quadratic whitespace scan on long text.
     const parsed = parseNunjucksTemplate(template.replace(/(\{\{|\{%|\{#)-/g, '$1 '));
