@@ -106,12 +106,13 @@ function autoWrapRawIfPartialNunjucks(prompt: string): string {
   return prompt;
 }
 
-function referencesUndefinedVariables(template: string, vars: Record<string, VarValue>): boolean {
+function needsLiteralRuntimeValue(template: string, vars: Record<string, VarValue>): boolean {
+  if (/\{%/.test(template)) {
+    return true;
+  }
   return extractVariablesFromTemplate(template).some((variableName) => {
     const rootVariableName = /^([A-Za-z_]\w*)/.exec(variableName)?.[1];
-    return Boolean(
-      rootVariableName && rootVariableName !== 'env' && vars[rootVariableName] === undefined,
-    );
+    return Boolean(rootVariableName && vars[rootVariableName] === undefined);
   });
 }
 
@@ -590,7 +591,7 @@ export async function renderPrompt(
           return [key, value];
         }
 
-        if (referencesUndefinedVariables(value, vars)) {
+        if (needsLiteralRuntimeValue(value, vars)) {
           return [key, value];
         }
 

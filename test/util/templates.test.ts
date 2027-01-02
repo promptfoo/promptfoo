@@ -193,3 +193,69 @@ it.each([
 
   expect(extractVariablesFromTemplates([template])).toEqual([iterable]);
 });
+
+it.each([
+  [
+    String.raw`{% for row in rows %}{{ data["a\"b"] }} {{ data.🚀 }} {{ row[key] }}{% endfor %}`,
+    ['rows', String.raw`data["a\"b"]`, 'data.🚀', 'key'],
+  ],
+  ['{% for item in data.rows %}{{ item.name }} {{ loop.index }}{% endfor %}', ['data.rows']],
+  [
+    '{{ query if enabled else 0 }}{% for x in rows %}{{ x }}{% endfor %}',
+    ['query', 'enabled', 'rows'],
+  ],
+  [
+    '{% set a = source %}{% for b in rows %}{% set c = a %}{{ c }}{% endfor %}{{ c }}',
+    ['source', 'rows', 'c'],
+  ],
+  ['{% for item in data.rows %}{{ item }}{% endfor %}{{ item }}', ['data.rows', 'item']],
+  ['{% for item in rows %}{{ item }}{% else %}{{ item }}{% endfor %}', ['rows', 'item']],
+  [
+    '{{-query-}} {%- for k, v in data["items"] -%}{{ k }}{{ v }}{% endfor %}',
+    ['query', 'data["items"]'],
+  ],
+  [
+    '{% for x in data.rows | sort %}{% for y in x.items %}{% if y and enabled %}{{ label }}{% endif %}{% endfor %}{% endfor %}',
+    ['data.rows', 'enabled', 'label'],
+  ],
+  ['{# {% for x in nope %} #}{%for x\tin\tvalues%}{{ x }}{% endfor %}', ['values']],
+  ['{# {% raw %} #}{% for item in data.items %}{{ item }}{% endfor %}', ['data.items']],
+  ['{% set s = "{% raw %}" %}{% for item in data.items %}{{ item }}{% endfor %}', ['data.items']],
+  [
+    '{% raw %}{%- raw -%}{% endraw %}{% for item in data.items %}{{ item }}{% endfor %}',
+    ['data.items'],
+  ],
+  [
+    '{% raw %}{% verbatim %}{% endraw %}{% for item in data.items %}{{ item }}{% endfor %}',
+    ['data.items'],
+  ],
+  [
+    '{% raw %}{% raw %}{% endraw %}{% endraw %}{% for item in data.items %}{{ item }}{% endfor %}',
+    ['data.items'],
+  ],
+  ['{% raw %}{{ hidden }}{% endraw %}', []],
+  ['{%- for x in rows -%}{% raw %}{{- hidden -}}{% endraw %}{{ x }}{%- endfor -%}', ['rows']],
+] as const)('extracts only free variables in %s', (template, expected) => {
+  expect(extractVariablesFromTemplates([template])).toEqual(expected);
+});
+
+it('keeps best-effort extraction for deeply nested lookups', () => {
+  const path = 'data' + '.key'.repeat(10_000);
+  const template = `{{ ${path} }}{% for x in rows %}{{ x }}{% endfor %}`;
+  expect(extractVariablesFromTemplates([template])).toEqual([path, 'rows']);
+});
+
+it.each(['raw', 'verbatim'])('uses the fallback for an unclosed %s block', (tag) => {
+  const template = `{# {% end${tag} %} #}{% for x in rows %}{{ x }}{% endfor %}{% ${tag} %}{{ value }}{# {%- end${tag} -%} #}`;
+  expect(extractVariablesFromTemplates([template])).toEqual(['value', 'rows']);
+});
+
+it.each(['raw', 'verbatim'])('keeps literal dashed %s tags inside raw blocks', (tag) => {
+  const template = `{% ${tag} %}{%- ${tag} %}{% end${tag} %}{{ missing }}{% ${tag} %}{%- end${tag} %}{% end${tag} %}`;
+  expect(extractVariablesFromTemplates([template])).toEqual(['missing']);
+});
+
+it('falls back when tag boundaries are inconclusive', () => {
+  const template = '{{ r/"/ }}{% raw %}' + 'x'.repeat(100_000);
+  expect(extractVariablesFromTemplates([template])).toEqual(['r/"/']);
+});

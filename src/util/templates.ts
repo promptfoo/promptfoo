@@ -7,6 +7,8 @@ import type { NunjucksFilterMap } from '../types/index';
 type NunjucksAstNode = {
   fields?: readonly string[];
   typename?: string;
+  lineno?: number;
+  colno?: number;
   value?: unknown;
   [field: string]: unknown;
 };
@@ -99,20 +101,21 @@ function collectBindingNames(node: unknown): string[] {
   return node.children.flatMap((child) => collectBindingNames(child));
 }
 
-function addBindingNames(scope: ReadonlySet<string>, node: unknown): Set<string> {
-  const nextScope = new Set(scope);
-  for (const name of collectBindingNames(node)) {
-    nextScope.add(name);
-  }
-  return nextScope;
-}
+// Each block owns just its bindings. Sibling loops can share a large outer scope.
+class SymbolScope {
+  private readonly names = new Set<string>();
 
-function addNamesToScope(scope: ReadonlySet<string>, names: readonly string[]): Set<string> {
-  const nextScope = new Set(scope);
-  for (const name of names) {
-    nextScope.add(name);
+  constructor(private readonly parent?: SymbolScope) {}
+
+  add(...names: string[]) {
+    for (const name of names) {
+      this.names.add(name);
+    }
   }
-  return nextScope;
+
+  has(name: string): boolean {
+    return this.names.has(name) || !!this.parent?.has(name);
+  }
 }
 
 function collectFromImportBindingNames(namesNode: unknown): string[] {
@@ -138,28 +141,30 @@ function collectFromImportBindingNames(namesNode: unknown): string[] {
   return names;
 }
 
+type SymbolMatcher = (name: string, node: NunjucksAstNode) => boolean;
+
 function astNodeListReferencesVariable(
   nodes: readonly unknown[],
-  variableName: string,
+  matches: SymbolMatcher,
   parent: NunjucksParentContext,
-  boundSymbols: ReadonlySet<string>,
+  boundSymbols: SymbolScope,
 ): boolean {
-  let scope = new Set(boundSymbols);
+  const scope = new SymbolScope(boundSymbols);
   for (const item of nodes) {
     if (!isNunjucksAstNode(item)) {
       continue;
     }
-    if (astReferencesVariable(item, variableName, parent, scope)) {
+    if (astReferencesVariable(item, matches, parent, scope)) {
       return true;
     }
     if (item.typename === 'Set') {
-      scope = addBindingNames(scope, item.targets);
+      scope.add(...collectBindingNames(item.targets));
     } else if (item.typename === 'Macro') {
-      scope = addBindingNames(scope, item.name);
+      scope.add(...collectBindingNames(item.name));
     } else if (item.typename === 'Import') {
-      scope = addBindingNames(scope, item.target);
+      scope.add(...collectBindingNames(item.target));
     } else if (item.typename === 'FromImport') {
-      scope = addNamesToScope(scope, collectFromImportBindingNames(item.names));
+      scope.add(...collectFromImportBindingNames(item.names));
     }
   }
   return false;
@@ -168,20 +173,19 @@ function astNodeListReferencesVariable(
 function astChildReferencesVariable(
   node: NunjucksAstNode,
   field: string,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
+  matches: SymbolMatcher,
+  boundSymbols: SymbolScope,
 ): boolean {
   const child = node[field];
   if (Array.isArray(child)) {
     return child.some(
       (item) =>
         isNunjucksAstNode(item) &&
-        astReferencesVariable(item, variableName, { field, node }, boundSymbols),
+        astReferencesVariable(item, matches, { field, node }, boundSymbols),
     );
   }
   return (
-    isNunjucksAstNode(child) &&
-    astReferencesVariable(child, variableName, { field, node }, boundSymbols)
+    isNunjucksAstNode(child) && astReferencesVariable(child, matches, { field, node }, boundSymbols)
   );
 }
 
@@ -191,14 +195,16 @@ function isForLikeNode(node: NunjucksAstNode): boolean {
 
 function forLikeNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
+  matches: SymbolMatcher,
+  boundSymbols: SymbolScope,
 ): boolean {
-  const loopScope = addBindingNames(boundSymbols, node.name);
+  const loopScope = new SymbolScope(boundSymbols);
+  loopScope.add(...collectBindingNames(node.name));
+  loopScope.add('loop');
   return (
-    astChildReferencesVariable(node, 'arr', variableName, boundSymbols) ||
-    astChildReferencesVariable(node, 'body', variableName, loopScope) ||
-    astChildReferencesVariable(node, 'else_', variableName, boundSymbols)
+    astChildReferencesVariable(node, 'arr', matches, boundSymbols) ||
+    astChildReferencesVariable(node, 'body', matches, loopScope) ||
+    astChildReferencesVariable(node, 'else_', matches, boundSymbols)
   );
 }
 
@@ -209,15 +215,15 @@ function forLikeNodeReferencesVariable(
  */
 function analyzeSignatureArgs(
   argsNode: unknown,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
+  matches: SymbolMatcher,
+  boundSymbols: SymbolScope,
 ): { paramNames: string[]; referencesVariable: boolean } {
   const paramNames: string[] = [];
   if (!isNunjucksAstNode(argsNode) || !Array.isArray(argsNode.children)) {
     return { paramNames, referencesVariable: false };
   }
 
-  const defaultScope = new Set(boundSymbols);
+  const defaultScope = new SymbolScope(boundSymbols);
   for (const child of argsNode.children) {
     if (!isNunjucksAstNode(child)) {
       continue;
@@ -235,7 +241,7 @@ function analyzeSignatureArgs(
         if (
           isNunjucksAstNode(pair) &&
           pair.typename === 'Pair' &&
-          astChildReferencesVariable(pair, 'value', variableName, defaultScope)
+          astChildReferencesVariable(pair, 'value', matches, defaultScope)
         ) {
           return { paramNames, referencesVariable: true };
         }
@@ -247,12 +253,7 @@ function analyzeSignatureArgs(
       continue;
     }
     if (
-      astReferencesVariable(
-        child,
-        variableName,
-        { field: 'children', node: argsNode },
-        defaultScope,
-      )
+      astReferencesVariable(child, matches, { field: 'children', node: argsNode }, defaultScope)
     ) {
       return { paramNames, referencesVariable: true };
     }
@@ -263,33 +264,30 @@ function analyzeSignatureArgs(
 
 function macroNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
+  matches: SymbolMatcher,
+  boundSymbols: SymbolScope,
 ): boolean {
-  const { paramNames, referencesVariable } = analyzeSignatureArgs(
-    node.args,
-    variableName,
-    boundSymbols,
-  );
+  const { paramNames, referencesVariable } = analyzeSignatureArgs(node.args, matches, boundSymbols);
   if (referencesVariable) {
     return true;
   }
 
   // Walk the body with the full macro scope (outer + param names + macro name).
-  const macroScope = addNamesToScope(boundSymbols, paramNames);
+  const macroScope = new SymbolScope(boundSymbols);
+  macroScope.add(...paramNames);
   const macroName = getSymbolName(node.name);
   if (macroName) {
     macroScope.add(macroName);
   }
-  return astChildReferencesVariable(node, 'body', variableName, macroScope);
+  return astChildReferencesVariable(node, 'body', matches, macroScope);
 }
 
 function isNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
+  matches: SymbolMatcher,
+  boundSymbols: SymbolScope,
 ): boolean {
-  if (astChildReferencesVariable(node, 'left', variableName, boundSymbols)) {
+  if (astChildReferencesVariable(node, 'left', matches, boundSymbols)) {
     return true;
   }
 
@@ -299,123 +297,124 @@ function isNodeReferencesVariable(
   }
 
   if (right.typename === 'FunCall') {
-    return astChildReferencesVariable(right, 'args', variableName, boundSymbols);
+    return astChildReferencesVariable(right, 'args', matches, boundSymbols);
   }
 
   return (
     right.typename !== 'Symbol' &&
-    astReferencesVariable(right, variableName, { field: 'right', node }, boundSymbols)
+    astReferencesVariable(right, matches, { field: 'right', node }, boundSymbols)
   );
 }
 
 function setNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
+  matches: SymbolMatcher,
+  boundSymbols: SymbolScope,
 ): boolean {
   return (
-    astChildReferencesVariable(node, 'value', variableName, boundSymbols) ||
-    astChildReferencesVariable(node, 'body', variableName, boundSymbols)
+    astChildReferencesVariable(node, 'value', matches, boundSymbols) ||
+    astChildReferencesVariable(node, 'body', matches, boundSymbols)
   );
 }
 
 function fromImportNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
+  matches: SymbolMatcher,
+  boundSymbols: SymbolScope,
 ): boolean {
   // `{% from template import a, b as c %}` — the template expression may
   // reference variables, but the `names` list introduces local bindings
   // (both plain and aliased) and must never be walked as references.
-  return astChildReferencesVariable(node, 'template', variableName, boundSymbols);
+  return astChildReferencesVariable(node, 'template', matches, boundSymbols);
 }
 
 function blockNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
+  matches: SymbolMatcher,
+  boundSymbols: SymbolScope,
 ): boolean {
   // `{% block name %}...{% endblock %}` — `name` is a template-inheritance
   // label, not a variable reference. Only the body can reference variables.
-  return astChildReferencesVariable(node, 'body', variableName, boundSymbols);
+  return astChildReferencesVariable(node, 'body', matches, boundSymbols);
 }
 
 function callerNodeReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
+  matches: SymbolMatcher,
+  boundSymbols: SymbolScope,
 ): boolean {
-  const { paramNames, referencesVariable } = analyzeSignatureArgs(
-    node.args,
-    variableName,
-    boundSymbols,
-  );
+  const { paramNames, referencesVariable } = analyzeSignatureArgs(node.args, matches, boundSymbols);
   if (referencesVariable) {
     return true;
   }
 
-  const callerScope = addNamesToScope(boundSymbols, paramNames);
-  return astChildReferencesVariable(node, 'body', variableName, callerScope);
+  const callerScope = new SymbolScope(boundSymbols);
+  callerScope.add(...paramNames);
+  return astChildReferencesVariable(node, 'body', matches, callerScope);
 }
 
 function astFieldsReferenceVariable(
   node: NunjucksAstNode,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
+  matches: SymbolMatcher,
+  boundSymbols: SymbolScope,
 ): boolean {
-  return (node.fields ?? []).some((field) =>
-    astChildReferencesVariable(node, field, variableName, boundSymbols),
+  // Nunjucks lists the condition before the body, opposite their order in the source.
+  const fields = node.typename === 'InlineIf' ? ['body', 'cond', 'else_'] : node.fields;
+  return (fields ?? []).some((field) =>
+    astChildReferencesVariable(node, field, matches, boundSymbols),
   );
 }
 
 function astReferencesVariable(
   node: NunjucksAstNode,
-  variableName: string,
+  matches: SymbolMatcher,
   parent?: NunjucksParentContext,
-  boundSymbols: ReadonlySet<string> = new Set(),
+  boundSymbols = new SymbolScope(),
 ): boolean {
-  if (node.typename === 'Symbol' && node.value === variableName) {
-    return !boundSymbols.has(variableName) && !isNonReferenceSymbol(parent);
+  if (node.typename === 'Symbol' && typeof node.value === 'string') {
+    return (
+      !boundSymbols.has(node.value) && !isNonReferenceSymbol(parent) && matches(node.value, node)
+    );
   }
 
   if ((node.typename === 'Root' || node.typename === 'NodeList') && Array.isArray(node.children)) {
     return astNodeListReferencesVariable(
       node.children,
-      variableName,
+      matches,
       { field: 'children', node },
       boundSymbols,
     );
   }
 
   if (isForLikeNode(node)) {
-    return forLikeNodeReferencesVariable(node, variableName, boundSymbols);
+    return forLikeNodeReferencesVariable(node, matches, boundSymbols);
   }
 
   if (node.typename === 'Macro') {
-    return macroNodeReferencesVariable(node, variableName, boundSymbols);
+    return macroNodeReferencesVariable(node, matches, boundSymbols);
   }
 
   if (node.typename === 'Is') {
-    return isNodeReferencesVariable(node, variableName, boundSymbols);
+    return isNodeReferencesVariable(node, matches, boundSymbols);
   }
 
   if (node.typename === 'Set') {
-    return setNodeReferencesVariable(node, variableName, boundSymbols);
+    return setNodeReferencesVariable(node, matches, boundSymbols);
   }
 
   if (node.typename === 'FromImport') {
-    return fromImportNodeReferencesVariable(node, variableName, boundSymbols);
+    return fromImportNodeReferencesVariable(node, matches, boundSymbols);
   }
 
   if (node.typename === 'Block') {
-    return blockNodeReferencesVariable(node, variableName, boundSymbols);
+    return blockNodeReferencesVariable(node, matches, boundSymbols);
   }
 
   if (node.typename === 'Caller') {
-    return callerNodeReferencesVariable(node, variableName, boundSymbols);
+    return callerNodeReferencesVariable(node, matches, boundSymbols);
   }
 
-  return astFieldsReferenceVariable(node, variableName, boundSymbols);
+  return astFieldsReferenceVariable(node, matches, boundSymbols);
 }
 
 // Cached engines and imported macros share this view. Resolve keys from the current
@@ -514,6 +513,157 @@ export function getNunjucksEngine(
   return env;
 }
 
+// Nunjucks only matches undashed tags of the raw block's own type inside raw text.
+function findRawBlockEnd(template: string, start: number, tagName: string): number {
+  const endTagName = `end${tagName}`;
+  const tags = new RegExp(`\\{%\\s*(${tagName}|${endTagName})\\s*(?=%\\})%\\}`, 'g');
+  tags.lastIndex = start;
+  let depth = 1;
+  for (let match = tags.exec(template); match; match = tags.exec(template)) {
+    depth += match[1] === endTagName ? -1 : 1;
+    if (depth === 0) {
+      return match.index + match[0].length;
+    }
+  }
+  return -1;
+}
+
+// Nunjucks scans the remainder repeatedly when a raw block lacks its closing tag.
+// Tags inside comments, quoted strings, and raw text are not raw block boundaries.
+// Indeterminate scans (for example, quotes inside regex literals) are treated as unsafe.
+function findTagEnd(template: string, start: number, close: string): number {
+  let end = start;
+  let quote = '';
+  while (end < template.length) {
+    const char = template[end];
+    if (quote) {
+      if (char === '\\') {
+        end += 2;
+        continue;
+      }
+      if (char === quote) {
+        quote = '';
+      }
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (template.startsWith(close, end)) {
+      return end;
+    }
+    end += 1;
+  }
+  return -1;
+}
+
+function hasUnclosedRawBlock(template: string): boolean {
+  let cursor = 0;
+  while (cursor < template.length) {
+    const tagStart = template.indexOf('{', cursor);
+    if (tagStart === -1) {
+      return false;
+    }
+    const delimiter = template.slice(tagStart, tagStart + 2);
+    if (delimiter === '{#') {
+      const commentEnd = template.indexOf('#}', tagStart + 2);
+      if (commentEnd === -1) {
+        return true;
+      }
+      cursor = commentEnd + 2;
+      continue;
+    }
+    if (delimiter !== '{%' && delimiter !== '{{') {
+      cursor = tagStart + 1;
+      continue;
+    }
+    const end = findTagEnd(template, tagStart + 2, delimiter === '{%' ? '%}' : '}}');
+    if (end === -1) {
+      return true;
+    }
+    if (delimiter === '{%') {
+      const tag = template
+        .slice(tagStart + 2, end)
+        .trim()
+        .replace(/^-|-$/g, '')
+        .trim();
+      if (tag === 'raw' || tag === 'verbatim') {
+        const rawEnd = findRawBlockEnd(template, end + 2, tag);
+        if (rawEnd === -1) {
+          return true;
+        }
+        cursor = rawEnd;
+        continue;
+      }
+    }
+    cursor = end + 2;
+  }
+  return false;
+}
+
+// Replaces leading trim dashes with spaces, preserving source offsets and raw block text.
+// Left trim affects rendered text only, and skipping it avoids Nunjucks' quadratic
+// whitespace scan on long text. Raw contents must stay verbatim so literal dashed tags
+// do not become real raw delimiters during parsing.
+function normalizeTrimMarkers(template: string): string {
+  let normalized = '';
+  let cursor = 0;
+  while (cursor < template.length) {
+    const tagStart = template.indexOf('{', cursor);
+    if (tagStart === -1) {
+      normalized += template.slice(cursor);
+      break;
+    }
+    normalized += template.slice(cursor, tagStart);
+    const delimiter = template.slice(tagStart, tagStart + 2);
+    const hasTrimDash = template[tagStart + 2] === '-';
+    if (delimiter === '{#') {
+      const commentEnd = template.indexOf('#}', tagStart + 2);
+      if (commentEnd === -1) {
+        normalized += template.slice(tagStart);
+        break;
+      }
+      const tagEnd = commentEnd + 2;
+      normalized += delimiter;
+      normalized += hasTrimDash
+        ? ` ${template.slice(tagStart + 3, tagEnd)}`
+        : template.slice(tagStart + 2, tagEnd);
+      cursor = tagEnd;
+      continue;
+    }
+    if (delimiter !== '{%' && delimiter !== '{{') {
+      normalized += '{';
+      cursor = tagStart + 1;
+      continue;
+    }
+    const end = findTagEnd(template, tagStart + 2, delimiter === '{%' ? '%}' : '}}');
+    if (end === -1) {
+      normalized += template.slice(tagStart);
+      break;
+    }
+    const tagEnd = end + 2;
+    normalized += delimiter;
+    normalized += hasTrimDash
+      ? ` ${template.slice(tagStart + 3, tagEnd)}`
+      : template.slice(tagStart + 2, tagEnd);
+    cursor = tagEnd;
+    if (delimiter === '{%') {
+      const tag = template
+        .slice(tagStart + 2, end)
+        .trim()
+        .replace(/^-|-$/g, '')
+        .trim();
+      if (tag === 'raw' || tag === 'verbatim') {
+        const rawEnd = findRawBlockEnd(template, tagEnd, tag);
+        if (rawEnd === -1) {
+          normalized += template.slice(tagEnd);
+          break;
+        }
+        normalized += template.slice(tagEnd, rawEnd);
+        cursor = rawEnd;
+      }
+    }
+  }
+  return normalized;
+}
+
 /**
  * Parse Nunjucks template to extract variables.
  * @param template - The Nunjucks template string.
@@ -521,6 +671,41 @@ export function getNunjucksEngine(
  */
 export function extractVariablesFromTemplate(template: string): string[] {
   const variableSet = new Set<string>();
+  // A loop introduces local names, including "loop" itself. Let Nunjucks
+  // delimit their scope, including nested loops and the optional else branch.
+  // Raw blocks also need the AST so their literal text is not read as variables.
+  if (
+    (/\{%-?\s*for\s/.test(template) || /\{%-?\s*(?:raw|verbatim)\b/.test(template)) &&
+    !hasUnclosedRawBlock(template)
+  ) {
+    const parsed = parseNunjucksTemplate(normalizeTrimMarkers(template));
+    if (parsed.ok) {
+      try {
+        const lines = template.split('\n');
+        astReferencesVariable(parsed.ast, (name, node) => {
+          // The AST represents both data.rows and data["rows"] as a lookup.
+          // Keep the source spelling of static paths for dataset column names.
+          const tail = lines[node.lineno ?? 0]?.slice((node.colno ?? 0) + name.length);
+          // Dotted names may contain any non-delimiter, including emoji.
+          const path = tail?.match(
+            /^(?:\.[^\s()[\]{}%*+~/#,:|.<>=!-]+|\[\s*(?:\d+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*\])+/u,
+          );
+          variableSet.add(name + (path?.[0] ?? ''));
+          return false;
+        });
+        return Array.from(variableSet);
+      } catch (error) {
+        // Deep lookup chains can parse successfully but exhaust the recursive walker.
+        if (!(error instanceof RangeError)) {
+          throw error;
+        }
+        variableSet.clear();
+      }
+    }
+  }
+
+  // Preserve best-effort extraction for partial templates and environments
+  // where the private Nunjucks parser is unavailable.
   const regex =
     /\{\{[\s]*([^{}\s|]+)[\s]*(?:\|[^}]+)?\}\}|\{%[\s]*(?:if|for)[\s]+([^{}\s]+)[\s]*.*?%\}/g;
   const commentRegex = /\{#[\s\S]*?#\}/g;
@@ -594,7 +779,7 @@ export function analyzeTemplateReference(
     return { referenced: true, parsed: false };
   }
   return {
-    referenced: astReferencesVariable(parseResult.ast, variableName),
+    referenced: astReferencesVariable(parseResult.ast, (name) => name === variableName),
     parsed: true,
   };
 }
