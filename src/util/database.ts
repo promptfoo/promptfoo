@@ -257,6 +257,17 @@ export async function getDatasetFromHash(hash: string) {
   return undefined;
 }
 
+/** Bare CLI IDs prefer exact eval IDs of any age. Only prefix checks use the recent window. */
+export async function matchesEvalId(id: string): Promise<boolean> {
+  const db = await getDb();
+  const exact = await db
+    .select({ id: evalsTable.id })
+    .from(evalsTable)
+    .where(eq(evalsTable.id, id))
+    .get();
+  return exact !== undefined || hasRecentEvalWithIdPrefix(id);
+}
+
 export async function hasRecentEvalWithIdPrefix(prefix: string): Promise<boolean> {
   const db = await getDb();
   const recentEvals = await db
