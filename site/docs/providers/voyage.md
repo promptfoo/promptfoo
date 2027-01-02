@@ -46,3 +46,7 @@ defaultTest:
 ```
 
 `apiBaseUrl` and `VOYAGE_API_BASE_URL` change the credential recipient. The current provider falls back to ambient `VOYAGE_API_KEY` if a selected `apiKeyEnvar` is absent, and follows redirects; a custom header can also override Authorization. Verify the selected variable and destination before running, and do not use these overrides with an unrelated ambient key.
+
+Set `input_type` (`query` or `document`), `output_dimension`, and `truncation` under `config`.
+Use `truncation: false` to reject inputs that exceed the context window.
+Similarity assertions use the same options for both texts. See the [Voyage API](https://docs.voyageai.com/reference/embeddings-api) for defaults and supported dimensions.
