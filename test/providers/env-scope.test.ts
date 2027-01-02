@@ -298,7 +298,7 @@ describe('provider environment scopes', () => {
     ['anthropic:messages:claude-sonnet-4-5', 'ANTHROPIC_BASE_URL'],
     ['therouter:fixture', 'THEROUTER_API_BASE_URL', 'https://api.therouter.ai'],
     ['f5:fixture', 'F5_API_BASE_URL'],
-  ])('prefers registered endpoints to suite defaults for %s', async (route, key, fallback) => {
+  ])('prefers registered endpoints for %s', async (route, key, fallback?: string) => {
     async function destination(explicit?: string) {
       const provider = await loadApiProvider(route, {
         env: { [key]: 'https://suite.example' },
