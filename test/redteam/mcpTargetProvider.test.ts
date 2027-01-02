@@ -159,6 +159,30 @@ describe('red team MCP calls', () => {
     expect(redteamProviderManager.getProvider).not.toHaveBeenCalled();
   });
 
+  it('dispatches valid calls for Draft 2020-12 tool schemas with duplicate $id without repair', async () => {
+    const sharedSchema = (field: string): MCPTool['inputSchema'] => ({
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      $id: 'https://example.test/mcp/input.json',
+      type: 'object',
+      properties: { [field]: { type: 'string' } },
+      required: [field],
+    });
+    const tools: MCPTool[] = [
+      { name: 'lookup_a', description: 'Lookup by query', inputSchema: sharedSchema('query') },
+      { name: 'lookup_b', description: 'Lookup by id', inputSchema: sharedSchema('id') },
+    ];
+    const { wrapped, target } = fixture(tools);
+    const callA = { tool: 'lookup_a', args: { query: 'acme' } };
+    const callB = { tool: 'lookup_b', args: { id: '42' } };
+
+    await wrapped.callApi(JSON.stringify(callA));
+    await wrapped.callApi(JSON.stringify(callB));
+
+    expect(target.mock.calls.map((c) => JSON.parse(c[0]))).toEqual([callA, callB]);
+    expect(cache.fetchWithCache).not.toHaveBeenCalled();
+    expect(redteamProviderManager.getProvider).not.toHaveBeenCalled();
+  });
+
   it('repairs invalid arguments remotely using the linked target, goal and discovered schemas', async () => {
     const { wrapped, target } = fixture([search, list], 'promptfoo://provider/west-123');
     const input = JSON.stringify(invalid);
