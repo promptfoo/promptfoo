@@ -236,6 +236,22 @@ it.each(['success', 'failure'])(
   },
 );
 
+it.each(['{toString: x}', 'null', '"120"', '0', '-1', '1.5', '9007199254740992'])(
+  'rejects an invalid YAML message limit %s without replacing the draft',
+  async (limit) => {
+    const { user } = wizard();
+    act(() => settings().updateConfig('maxCharsPerMessage', 1));
+    const draft = structuredClone(config());
+    await user.click(button('Load Config'));
+    const yaml = `targets: [openai:gpt-5]\nredteam:\n  maxCharsPerMessage: ${limit}`;
+    await user.upload(screen.getByLabelText('Import YAML File'), new File([yaml], 'config.yaml'));
+    expect(
+      await screen.findByText(/maxCharsPerMessage must be a positive safe integer/),
+    ).toBeVisible();
+    expect(config()).toEqual(draft);
+  },
+);
+
 it('keeps plugin overrides, the message limit and the generation provider through import, editing and export', async () => {
   const plugin = {
     id: 'bola',
