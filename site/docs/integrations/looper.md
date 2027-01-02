@@ -39,17 +39,9 @@ flows:
   default:
     - (name Install Promptfoo) npm install -g promptfoo
 
-    - (name Evaluate Prompts) |
-      promptfoo eval --no-share \
-      -c promptfooconfig.yaml \
-      --prompts "prompts/**/*.json" \
-      -o output.json
-
-    - (name Quality gate) |
-      SUCC=$(jq -r '.results.stats.successes' output.json)
-      FAIL=$(jq -r '.results.stats.failures' output.json)
-      echo "✅ $SUCC  ❌ $FAIL"
-      test "$FAIL" -eq 0 # non‑zero exit fails the build
+    - >-
+      (name Evaluate Prompts) promptfoo eval --no-share
+      -c promptfooconfig.yaml --prompts "prompts/**/*.json" -o output.json
 
   # ---------- manually triggered flow ----------
   nightly:
@@ -73,9 +65,12 @@ If your Looper installation supports persistence, use a restricted volume or a r
 
 ## Setting quality thresholds
 
+By default, `promptfoo eval` requires a 100% pass rate. A lower threshold in a later step cannot help if Looper has already stopped. To accept a pass rate of at least 95%, replace the Evaluate Prompts step above with this one:
+
 ```yaml
-- (name Pass-rate gate) |
-  PROMPTFOO_PASS_RATE_THRESHOLD=95 promptfoo eval --no-share -c promptfooconfig.yaml -o output.json
+- >-
+  (name Evaluate Prompts) PROMPTFOO_PASS_RATE_THRESHOLD=95 promptfoo eval --no-share
+  -c promptfooconfig.yaml --prompts "prompts/**/*.json" -o output.json
 ```
 
 ## Multi‑environment evaluations
