@@ -7,6 +7,10 @@ description: 'Run a trusted local executable as a Promptfoo provider, pass its p
 
 Use the `exec:` provider to run an executable with arguments. Promptfoo launches it directly, so shell syntax such as pipes, redirection, and variable expansion is passed as literal arguments. If you need shell syntax, put it in a script and invoke the script, for example `exec:bash chain.sh`.
 
+Enclose arguments in single or double quotes to preserve spaces. Adjacent segments form one argument, so `--name="John Smith"` passes `--name=John Smith`. Empty quotes pass an empty argument. Backslashes are literal.
+
+Promptfoo skips caching for joined segments, attached option values, and provider environment overrides.
+
 :::warning
 
 Custom scripts are trusted local code. Review the executable, its inputs, permissions, logs, and stored results before running it. Disable caching when results should not be reused.

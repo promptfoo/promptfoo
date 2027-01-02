@@ -1,13 +1,15 @@
 import { execFile } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
+import path from 'path';
 
 import { getCache, isCacheEnabled } from '../cache';
-import { getProcessEnv } from '../envars';
-import logger from '../logger';
+import { getEnvOverrides, getProcessEnv } from '../envars';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
+import { isSecretField } from '../util/sanitizer';
 import { sanitizeScriptContext } from './scriptContext';
+import { shouldBustProviderCache } from './shared';
 
 import type {
   ApiProvider,
@@ -16,34 +18,66 @@ import type {
   ProviderResponse,
 } from '../types/index';
 
+/** Bump when `parseScriptParts` changes the argv it produces, so output cached for the old argv is not reused. */
+export const EXEC_CACHE_VERSION = 'argv-v2';
+
 const ANSI_ESCAPE = /\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
 
 export function stripText(text: string) {
   return text.replace(ANSI_ESCAPE, '');
 }
 
-export function parseScriptParts(scriptPath: string): string[] {
-  const scriptPartsRegex = /[^\s"']+|"([^"]*)"|'([^']*)'/g;
-  let match;
-  const scriptParts = [];
-
-  while ((match = scriptPartsRegex.exec(scriptPath)) !== null) {
-    scriptParts.push(match[1] || match[2] || match[0]);
+// Adjacent quoted and unquoted segments form one argument. Backslashes and
+// unmatched quotes are literal, so Windows paths need no extra escaping.
+export function parseScriptCommand(scriptPath: string) {
+  const parts: string[] = [];
+  let end = -1;
+  let commandEnd = 0;
+  let unsafeToHash = false;
+  for (const match of scriptPath.matchAll(/[^\s"']+|"([^"]*)"|'([^']*)'|["']/g)) {
+    const [raw, doubleQuoted, singleQuoted] = match;
+    const segment = doubleQuoted ?? singleQuoted ?? raw;
+    const joined = match.index === end;
+    if (joined) {
+      parts[parts.length - 1] += segment;
+    } else {
+      parts.push(segment);
+    }
+    unsafeToHash ||= joined || raw === '"' || raw === "'";
+    end = match.index + raw.length;
+    if (parts.length === 1) {
+      commandEnd = end;
+    }
   }
-
-  return scriptParts;
+  return { parts, commandEnd, unsafeToHash };
 }
 
-export function getFileHashes(scriptParts: string[]): string[] {
+export function parseScriptParts(scriptPath: string): string[] {
+  return parseScriptCommand(scriptPath).parts;
+}
+
+export function getFileHashes(scriptParts: string[], cwd = process.cwd()): string[] {
+  // Never probe attached credentials or newly recognized quote-delimited filenames.
+  if (
+    Object.keys(getEnvOverrides('file') ?? {}).length ||
+    scriptParts.some(
+      (part) =>
+        /=|^-[^-].|^['"]|['"]$/s.test(part) || (part.startsWith('-') && isSecretField(part)),
+    )
+  ) {
+    return [];
+  }
+  if (path.resolve(cwd) !== process.cwd() && scriptParts.some((part) => !path.isAbsolute(part))) {
+    return [];
+  }
+
   const fileHashes: string[] = [];
 
   for (const part of scriptParts) {
-    const cleanPart = part.replace(/^['"]|['"]$/g, '');
-    if (fs.existsSync(cleanPart) && fs.statSync(cleanPart).isFile()) {
-      const fileContent = fs.readFileSync(cleanPart);
+    if (fs.existsSync(part) && fs.statSync(part).isFile()) {
+      const fileContent = fs.readFileSync(part);
       const fileHash = crypto.createHash('sha256').update(fileContent).digest('hex');
       fileHashes.push(fileHash);
-      logger.debug(`File hash for ${cleanPart}: ${fileHash}`);
     }
   }
 
@@ -61,36 +95,31 @@ export class ScriptCompletionProvider implements ApiProvider {
   }
 
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
-    const scriptParts = parseScriptParts(this.scriptPath);
-    const fileHashes = getFileHashes(scriptParts);
-
-    if (fileHashes.length === 0) {
-      logger.warn(`Could not find any valid files in the command: ${this.scriptPath}`);
-    }
-
+    const { parts: scriptParts, unsafeToHash } = parseScriptCommand(this.scriptPath);
     const { value, usesCustomSerialization } = sanitizeScriptContext(
       'ScriptCompletionProvider',
       context,
       '',
     );
-    const cacheKey =
-      fileHashes.length > 0 && !usesCustomSerialization
-        ? `exec:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${JSON.stringify(this.options)}`
-        : undefined;
+    const optionsJson = safeJsonStringify(this.options ?? {}) as string;
+    const cacheable =
+      isCacheEnabled() &&
+      !unsafeToHash &&
+      !usesCustomSerialization &&
+      !shouldBustProviderCache(context) &&
+      !Object.keys(this.options?.env ?? {}).length &&
+      !Object.keys(this.options?.config ?? {}).some(isSecretField);
+    const fileHashes = cacheable ? getFileHashes(scriptParts, this.options?.config?.basePath) : [];
+    const cacheKey = fileHashes.length
+      ? `exec:${EXEC_CACHE_VERSION}:${this.scriptPath}:${fileHashes.join(':')}:${prompt}:${optionsJson}`
+      : undefined;
 
-    let cachedResult;
-    if (cacheKey !== undefined && isCacheEnabled()) {
+    if (cacheKey) {
       const cache = await getCache();
-      cachedResult = await cache.get(cacheKey);
-
+      const cachedResult = await cache.get(cacheKey);
       if (cachedResult) {
-        logger.debug(`Returning cached result for script ${this.scriptPath}: ${cachedResult}`);
         return { ...JSON.parse(cachedResult as string), cached: true };
       }
-    } else if (fileHashes.length === 0 && isCacheEnabled()) {
-      logger.warn(
-        `Could not hash any files for command ${this.scriptPath}, caching will not be used`,
-      );
     }
 
     return new Promise<ProviderResponse>((resolve, reject) => {
@@ -98,30 +127,25 @@ export class ScriptCompletionProvider implements ApiProvider {
       invariant(command, 'No command found in script path');
       const scriptArgs = scriptParts.concat([
         prompt,
-        safeJsonStringify(this.options || {}) as string,
+        optionsJson,
         safeJsonStringify(value === undefined ? {} : value) as string,
       ]);
       const options = {
-        ...(this.options?.config.basePath && { cwd: this.options.config.basePath }),
+        ...(this.options?.config?.basePath && { cwd: this.options.config.basePath }),
         env: getProcessEnv(),
       };
 
       const child = execFile(command, scriptArgs, options, async (error, stdout, stderr) => {
         if (error) {
-          logger.debug(`Error running script ${this.scriptPath}: ${error.message}`);
           reject(error);
           return;
         }
         const standardOutput = stripText(Buffer.from(stdout).toString('utf8').trim());
         const errorOutput = stripText(Buffer.from(stderr).toString('utf8').trim());
-        if (errorOutput) {
-          logger.debug(`Error output from script ${this.scriptPath}: ${errorOutput}`);
-          if (!standardOutput) {
-            reject(new Error(errorOutput));
-            return;
-          }
+        if (errorOutput && !standardOutput) {
+          reject(new Error(errorOutput));
+          return;
         }
-        logger.debug(`Output from script ${this.scriptPath}: ${standardOutput}`);
         const result = { output: standardOutput };
         if (cacheKey !== undefined && isCacheEnabled()) {
           const cache = await getCache();

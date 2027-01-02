@@ -3,6 +3,7 @@ import path from 'path';
 
 import { globSync } from 'glob/raw';
 import logger from '../logger';
+import { parseScriptCommand } from '../providers/scriptCompletion';
 import { isJavascriptFile } from '../util/fileExtensions';
 import { parsePathOrGlob, relativeFilePath } from '../util/index';
 import invariant from '../util/invariant';
@@ -114,22 +115,41 @@ async function processPrompt(
     return [prompt as Prompt];
   }
 
-  const executable = prompt.raw.startsWith('exec:');
-  if (!executable && !maybeFilePath(prompt.raw)) {
+  if (prompt.raw.startsWith('exec:')) {
+    // Resolve just the executable. Resolving the entire command rewrites URLs
+    // and path segments in arguments, even inside quotes.
+    const reference = prompt.raw.slice('exec:'.length).trimStart();
+    const script = parseScriptCommand(reference);
+    const command = script.parts[0];
+    invariant(command, 'No command found in script path');
+    const { filePath, labelPath } = parsePathOrGlob(basePath, command, labelBasePath);
+    script.parts[0] = resolveExecutablePath(command, basePath, filePath);
+    const token = reference.slice(0, script.commandEnd);
+    const label = labelPath ?? script.parts[0];
+    let display = token;
+    if (label !== command) {
+      display = token.includes(command) ? token.replace(command, () => label) : label;
+    }
+    return processExecutableFile(
+      filePath,
+      prompt,
+      undefined,
+      display + reference.slice(script.commandEnd),
+      script,
+    );
+  }
+
+  if (!maybeFilePath(prompt.raw)) {
     return processString(prompt);
   }
 
-  const reference = executable ? prompt.raw.slice('exec:'.length) : prompt.raw;
   const {
     extension,
     functionName,
     isPathPattern,
     filePath,
     labelPath = filePath,
-  } = parsePathOrGlob(basePath, reference, labelBasePath);
-  if (executable) {
-    return processExecutableFile(filePath, prompt, functionName, labelPath);
-  }
+  } = parsePathOrGlob(basePath, prompt.raw, labelBasePath);
 
   if (isPathPattern && maxRecursionDepth > 0) {
     const globbedPath = globSync(filePath.replace(/\\/g, '/'), {
@@ -178,6 +198,19 @@ async function processPrompt(
   }
 
   return processPromptFile(filePath, prompt, extension, functionName, labelPath);
+}
+
+function resolveExecutablePath(command: string, basePath: string, filePath: string): string {
+  // A rooted Windows path like \tool.exe needs the configuration's drive.
+  if (path.sep === '\\' && path.parse(command).root.length === 1) {
+    return path.resolve(basePath, command);
+  }
+  if (path.isAbsolute(command)) {
+    return command;
+  }
+  // Path normalization can turn ./tool into tool, triggering a PATH lookup.
+  const local = path.basename(command) !== command && path.basename(filePath) === filePath;
+  return local ? `.${path.sep}${filePath}` : filePath;
 }
 
 /**
