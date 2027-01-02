@@ -69,8 +69,6 @@ export const MINIMAX_CHAT_MODELS: MiniMaxModel[] = [
       longContext: { threshold: 512_000, ...tokenRates(0.6, 0.12, 2.4) },
     },
   },
-  { id: 'MiniMax-M2.7', cost: tokenRates(0.3, 0.06, 1.2) },
-  { id: 'MiniMax-M2.7-highspeed', cost: tokenRates(0.6, 0.06, 2.4) },
 ];
 
 /**
@@ -104,6 +102,13 @@ export function calculateMiniMaxCost(
     completionTokens,
     cachedTokens,
   );
+}
+
+function getReasoningEffort(config?: { passthrough?: object; reasoning_effort?: unknown }) {
+  const value = (config?.passthrough as { reasoning_effort?: unknown } | undefined)
+    ?.reasoning_effort;
+  // Only undefined falls through. An explicit null clears the inherited value.
+  return value === undefined ? config?.reasoning_effort : value;
 }
 
 class MiniMaxProvider extends OpenAiChatCompletionProvider {
@@ -162,14 +167,22 @@ class MiniMaxProvider extends OpenAiChatCompletionProvider {
       );
     }
 
-    const { body, config } = result;
-    // The base provider forwards reasoning_effort only for models it recognizes.
+    const { body } = result;
+    // Use the final model after applying prompt overrides, not the provider ID.
     if (
-      config.reasoning_effort != null &&
-      body.reasoning_effort === undefined &&
       MINIMAX_CHAT_MODELS.some((model) => model.id === body.model && model.supportsReasoningEffort)
     ) {
-      body.reasoning_effort = prepareOpenAiReasoningEffort(config.reasoning_effort, context?.vars);
+      const override = getReasoningEffort(context?.prompt?.config);
+      const effort = override === undefined ? getReasoningEffort(this.config) : override;
+      if (effort == null) {
+        delete body.reasoning_effort;
+      } else {
+        body.reasoning_effort = prepareOpenAiReasoningEffort(effort, context?.vars);
+      }
+    }
+
+    if (body.model === 'MiniMax-M3.1-Flash' || body.model === 'MiniMax-M4') {
+      delete body.service_tier;
     }
 
     applyExplicitChatParameters(result, context?.prompt?.config, true);

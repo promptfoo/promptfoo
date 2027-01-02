@@ -5,6 +5,8 @@ sidebar_position: 50
 description: Use MiniMax M4, M4 Highspeed, and M3.1 Flash in Promptfoo. Configure thinking depth, output limits, and cost estimates for the global and US endpoints.
 ---
 
+import Link from '@docusaurus/Link';
+
 # MiniMax
 
 [MiniMax](https://platform.minimax.io/) provides an OpenAI-compatible API for their language models. The MiniMax provider follows the [OpenAI provider](/docs/providers/openai/) chat configuration pattern, with the MiniMax-specific parameter differences described below.
@@ -20,7 +22,7 @@ Use `minimax:<model>`. To grade only the final answer, set `showThinking: false`
 
 ### Configuration Options
 
-- `reasoning_effort` - M4, M4 Highspeed, and M3.1 Flash accept `low`, `medium`, `high`, `xhigh`, or `max` (default). Thinking is always on. These models use fixed `temperature` and `top_p` settings.
+- `reasoning_effort` - M4, M4 Highspeed, and M3.1 Flash accept `low`, `medium`, `high`, `xhigh`, or `max` (default). Set it to `null` on a prompt to clear an inherited effort. Thinking is always on. These models use fixed `temperature` and `top_p` settings.
 - `max_completion_tokens` - Budget for reasoning and the final answer combined. A small budget can leave the answer empty. Promptfoo also accepts `max_tokens` and translates it to this field.
 - `apiBaseUrl` - Defaults to `https://api.minimax.io/v1`. For M4 or M4 Highspeed on MiniMax's US hosting endpoint, use `https://api-us.minimax.io/v1` with a pay-as-you-go key.
 - `tools` and `tool_choice` - Use these for tool calling. MiniMax rejects the deprecated `function_call` parameter.
@@ -35,11 +37,11 @@ MiniMax also hosts DeepSeek V4.1 Flash as `minimax:DeepSeek-Flash`. Promptfoo us
 
 ### MiniMax-M3 (Default)
 
-The shorthand `minimax:` selects `MiniMax-M3`. Promptfoo accounts for M3's higher rates above 512,000 input tokens and for `service_tier: priority`.
+The shorthand `minimax:` selects `MiniMax-M3`. Promptfoo accounts for M3's higher rates above 512,000 input tokens and for `service_tier: priority`. Promptfoo omits `service_tier` for M3.1 Flash and M4, including when a prompt switches to either model.
 
 ### Legacy M2.7 models {#minimax-m27}
 
-<a id="minimax-m27-highspeed" />
+<Link id="minimax-m27-highspeed" style={{ display: 'block', scrollMarginTop: 'calc(var(--ifm-navbar-height) + 0.5rem)' }} />
 
 [MiniMax ended pay-as-you-go support](https://platform.minimax.io/docs/faq/models) for `MiniMax-M2.7` and `MiniMax-M2.7-highspeed` on November 18, 2026. M Plan and Token Plan requests have redirected to `MiniMax-M3.1-Flash` since October 19. Use that ID explicitly and recheck your scores.
 
