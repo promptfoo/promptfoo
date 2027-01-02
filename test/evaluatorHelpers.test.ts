@@ -117,6 +117,15 @@ describe('rendering', () => {
     expect(JSON.parse(await render(input, { show: true }))).toEqual(['a', 'b']);
   });
 
+  it('keeps runtime values with template control flow or environment references literal', async () => {
+    const looped = '{% for x in [env.RENDER_TEST] %}{{ x }}{% endfor %}';
+    expect(await render('{{query}}', { query: looped })).toBe(looped);
+    const direct = '{{ env.RENDER_TEST }}';
+    expect(await render('{{query}}', { query: direct })).toBe(direct);
+    const definedLoop = '{% for x in items %}{{ x }}{% endfor %}';
+    expect(await render('{{query}}', { query: definedLoop, items: ['Ada'] })).toBe(definedLoop);
+  });
+
   it('inserts replacement-string dollar sequences literally through nested and repeated aliases (#11366)', async () => {
     const price = "$$ $& $` $'";
     const vars = { message: 'cost {{value}} then {{value}}', value: '{{price}}', price };
