@@ -2,6 +2,7 @@ import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { getEnvBool } from '../envars';
 import logger from '../logger';
 import { sha256 } from '../util/createHash';
+import { parseDataUrl } from '../util/dataUrl';
 import { extractBlobHashesFromValue } from './blobRefs';
 import { BLOB_MAX_SIZE, BLOB_MIN_SIZE, BLOB_SCHEME } from './constants';
 import { type BlobRef, recordBlobReference, storeBlob } from './index';
@@ -15,24 +16,6 @@ export interface BlobContext {
 }
 
 type BlobKind = 'audio' | 'image';
-
-function isDataUrl(value: string): boolean {
-  return /^data:(audio|image)\/[^;]+;base64,/.test(value);
-}
-
-function extractBase64(value: string): { buffer: Buffer; mimeType: string } | null {
-  const match = value.match(/^data:([^;]+);base64,(.+)$/);
-  if (!match) {
-    return null;
-  }
-  const mimeType = match[1];
-  try {
-    return { buffer: Buffer.from(match[2], 'base64'), mimeType };
-  } catch (error) {
-    logger.warn('[BlobExtractor] Failed to parse base64 data URL', { error });
-    return null;
-  }
-}
 
 function shouldExternalize(buffer: Buffer, minSizeBytes = BLOB_MIN_SIZE): boolean {
   const size = buffer.length;
@@ -90,16 +73,25 @@ export function normalizeAudioMimeType(format: string | undefined): string {
   return `audio/${formatLower}`;
 }
 
-function parseBinary(
-  base64OrDataUrl: string,
-  defaultMimeType: string,
-): { buffer: Buffer; mimeType: string } | null {
-  if (isDataUrl(base64OrDataUrl)) {
-    return extractBase64(base64OrDataUrl);
+// Only fields that explicitly carry raw base64 supply a fallback MIME type.
+function parseBinary(value: string, defaultMimeType?: string) {
+  let mimeType = defaultMimeType;
+  let data = value;
+  if (/^data:\s*(audio|image)\//i.test(value)) {
+    const parsed = parseDataUrl(value);
+    if (!parsed) {
+      // Never decode the URL header itself when a media URL is malformed.
+      return null;
+    }
+    mimeType = parsed.mimeType.toLowerCase();
+    data = parsed.base64Data;
+  }
+  if (!mimeType) {
+    return null;
   }
 
   try {
-    return { buffer: Buffer.from(base64OrDataUrl, 'base64'), mimeType: defaultMimeType };
+    return { buffer: Buffer.from(data, 'base64'), mimeType };
   } catch (error) {
     logger.warn('[BlobExtractor] Failed to parse base64 data', { error });
     return null;
@@ -109,20 +101,21 @@ function parseBinary(
 /** Reuse one write per media kind and decoded payload within a response. */
 type StoreOnce = (
   base64OrDataUrl: string,
-  defaultMimeType: string,
+  defaultMimeType: string | undefined,
   location: string,
-  kind: BlobKind,
+  kind?: BlobKind,
   minSizeBytes?: number,
 ) => Promise<BlobRef | null>;
 
 function createStoreOnce(blobContext: BlobContext): StoreOnce {
   const cache = new Map<string, Promise<BlobRef>>();
-  return async (base64OrDataUrl, defaultMimeType, location, kind, minSizeBytes) => {
+  return async (base64OrDataUrl, defaultMimeType, location, explicitKind, minSizeBytes) => {
     const parsed = parseBinary(base64OrDataUrl, defaultMimeType);
     if (!parsed || !shouldExternalize(parsed.buffer, minSizeBytes)) {
       return null;
     }
 
+    const kind = explicitKind ?? getKindFromMimeType(parsed.mimeType);
     const cacheKey = `${kind}:${sha256(parsed.buffer)}`;
     const existing = cache.get(cacheKey);
     if (existing) {
@@ -134,7 +127,7 @@ function createStoreOnce(blobContext: BlobContext): StoreOnce {
     }
 
     // Blob extraction is local-only. Remote synchronization happens when an eval is shared.
-    const pendingStore = storeBlob(parsed.buffer, parsed.mimeType || 'application/octet-stream', {
+    const pendingStore = storeBlob(parsed.buffer, parsed.mimeType, {
       ...blobContext,
       location,
       kind,
@@ -233,11 +226,7 @@ async function externalizeDataUrls(
   location: string,
 ): Promise<{ value: unknown; mutated: boolean }> {
   if (typeof value === 'string') {
-    if (!isDataUrl(value)) {
-      return { value, mutated: false };
-    }
-    const mimeType = value.slice(5, value.indexOf(';'));
-    const storedRef = await storeOnce(value, mimeType, location, getKindFromMimeType(mimeType));
+    const storedRef = await storeOnce(value, undefined, location);
     if (!storedRef) {
       return { value, mutated: false };
     }
@@ -363,12 +352,12 @@ export async function extractAndStoreBinaryData(
   if (response.images?.length) {
     const externalizedImages = await Promise.all(
       response.images.map(async (img, idx) => {
-        if (!img.data || typeof img.data !== 'string' || !isDataUrl(img.data)) {
+        if (typeof img.data !== 'string') {
           return img;
         }
         const stored = await storeOnce(
           img.data,
-          img.mimeType || 'image/png',
+          undefined,
           `response.images[${idx}].data`,
           'image',
         );
@@ -432,14 +421,8 @@ export async function extractAndStoreBinaryData(
   }
 
   // Output data URL (images/audio) inside string
-  if (typeof response.output === 'string' && isDataUrl(response.output)) {
-    const mimeType = response.output.slice(5, response.output.indexOf(';'));
-    const stored = await storeOnce(
-      response.output,
-      mimeType,
-      'response.output',
-      getKindFromMimeType(mimeType),
-    );
+  if (typeof response.output === 'string') {
+    const stored = await storeOnce(response.output, undefined, 'response.output');
     if (stored) {
       next.output = stored.uri;
       mutated = true;

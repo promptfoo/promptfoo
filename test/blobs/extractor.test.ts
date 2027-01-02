@@ -289,3 +289,41 @@ it('records both audio and image references when their bytes are identical', asy
     }),
   );
 });
+
+it.each([
+  'DATA:audio/wav;base64,',
+  'data:audio/wav;charset=utf-8;base64,',
+  'data:AUDIO/WAV;name=clip.wav;Base64,',
+])('stores the original audio bytes for %s', async (prefix) => {
+  const result = await extract({ audio: { data: prefix + encoded } });
+  await expectStored(
+    hashOf(result?.audio?.blobRef?.uri),
+    bytes,
+    'audio',
+    'response.audio.data',
+    'audio/wav',
+  );
+});
+
+it('links a parameterized image across outputs without treating arbitrary strings as images', async () => {
+  const data = 'DATA:IMAGE/PNG;name=test.png;BASE64,' + encoded;
+  const other = 'data:text/plain;base64,' + encoded;
+  const result = await extract({
+    output: data,
+    images: [{ data, mimeType: 'image/jpeg' }],
+    metadata: { preview: data, other, encoded },
+  });
+  const uri = result?.images?.[0].blobRef?.uri;
+  expect(result?.output).toBe(uri);
+  expect(result?.metadata).toEqual({ preview: uri, other, encoded });
+  expect(provider.store).toHaveBeenCalledOnce();
+  await expectStored(hashOf(uri), bytes, 'image', 'response.images[0].data', 'image/png');
+});
+
+it('leaves a media data URL whose payload is wrapped across lines in place', async () => {
+  const data = Buffer.alloc(2048, 0x5a);
+  const wrapped = `data:audio/wav;base64,${data.toString('base64').replace(/(.{60})/g, '$1\n')}`;
+  const result = await extract({ audio: { data: wrapped } });
+  expect(result?.audio?.blobRef).toBeUndefined();
+  expect(result?.audio?.data).toBe(wrapped);
+});
