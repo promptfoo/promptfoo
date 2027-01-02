@@ -1,66 +1,72 @@
-/**
- * Symlink-safe directory containment check.
- *
- * Resolves symlinks via realpath to prevent symlink-based directory
- * traversal attacks. For non-existent paths (e.g., when creating new
- * files), recursively validates the parent directory.
- */
-
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
 import logger from '../logger';
 
+// Lossy decoding can redirect a subsequent read or write to a different entry.
+async function realPath(file: string): Promise<string> {
+  const bytes = await fs.realpath(file, { encoding: 'buffer' });
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+}
+
 /**
- * Check if a file path is within a given directory.
- *
- * @param filePath - The file path to check (can be relative or absolute)
- * @param dir - The containing directory (absolute path)
- * @returns Promise that resolves to true if the path is within dir
+ * Resolve a path inside dir, including a suffix that does not exist yet.
+ * Return the canonical target so callers can also check its extension.
  */
-export async function isPathWithinDir(filePath: string, dir: string): Promise<boolean> {
-  // Validate dir exists first — fail fast on configuration errors
-  let realDirRaw: string;
+export async function resolvePathWithinDir(
+  filePath: string,
+  dir: string,
+): Promise<{ root: string; requested: string; resolved: string } | undefined> {
+  let root: string;
   try {
-    realDirRaw = await fs.realpath(dir);
+    root = await realPath(dir);
   } catch {
     throw new Error(`Directory does not exist or is inaccessible: ${dir}`);
   }
 
+  // Keep the caller's spelling for the write result. On POSIX a symlink
+  // followed by '..' must be traversed before interpreting that segment.
+  const requested =
+    process.platform === 'win32'
+      ? path.resolve(dir, filePath)
+      : path.isAbsolute(filePath)
+        ? filePath
+        : path.format({ dir: path.isAbsolute(dir) ? dir : root, base: filePath });
+  let ancestor = requested;
   try {
-    const absoluteTarget = path.isAbsolute(filePath) ? filePath : path.resolve(dir, filePath);
-    const realTargetRaw = await fs.realpath(absoluteTarget);
-
-    // Windows: compare case-insensitive
-    const realDir = process.platform === 'win32' ? realDirRaw.toLowerCase() : realDirRaw;
-    const realTarget = process.platform === 'win32' ? realTargetRaw.toLowerCase() : realTargetRaw;
-
-    // Equal means the dir itself
-    if (realTarget === realDir) {
-      return true;
-    }
-
-    // Containment check via relative() — avoids prefix gotchas like /foo/bar vs /foo/barista
-    const rel = path.relative(realDir, realTarget);
-    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-  } catch (error: any) {
-    // If target doesn't exist (ENOENT), validate parent directory instead.
-    // This allows writes to create new files in valid directories.
-    if (error.code === 'ENOENT') {
-      const absoluteTarget = path.isAbsolute(filePath) ? filePath : path.resolve(dir, filePath);
-      const parentDir = path.dirname(absoluteTarget);
-
-      // Stop recursion if we've reached root
-      if (parentDir === absoluteTarget) {
-        logger.warn('Path validation failed — reached filesystem root');
-        return false;
+    // Find the nearest existing entry without following its final symlink.
+    // realpath must succeed on that entry. A dangling link is never a new file.
+    while (true) {
+      // A trailing separator makes lstat follow a final symlink.
+      const parts = path.parse(ancestor);
+      ancestor = path.format(parts);
+      try {
+        await fs.lstat(ancestor);
+        break;
+      } catch (error) {
+        if (
+          (error as NodeJS.ErrnoException).code !== 'ENOENT' ||
+          !parts.base ||
+          parts.base === '..'
+        ) {
+          throw error;
+        }
+        ancestor = parts.dir;
       }
-
-      return isPathWithinDir(parentDir, dir);
     }
-
-    // Fail safely on any other error (broken symlinks, permission errors, etc.)
-    logger.warn(`Path validation failed for ${filePath}: ${error.message ?? error}`);
-    return false;
+    const resolved = path.join(await realPath(ancestor), path.relative(ancestor, requested));
+    // Compare canonical names at a directory boundary, including on case-sensitive volumes.
+    const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+    return resolved === root || resolved.startsWith(prefix)
+      ? { root, requested, resolved }
+      : undefined;
+  } catch (error) {
+    logger.warn('Path validation failed', { filePath, error });
+    return undefined;
   }
+}
+
+/** Check containment without exposing the resolved path. */
+export async function isPathWithinDir(filePath: string, dir: string): Promise<boolean> {
+  return (await resolvePathWithinDir(filePath, dir)) !== undefined;
 }
