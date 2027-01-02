@@ -42,6 +42,12 @@ describe('deterministic assertions with span attribute filters', () => {
       toolTrace,
     );
     expect(result).toMatchObject({ pass, score: pass ? 1 : 0 });
+    const negated = await runTraceAssertion(
+      { ...result.assertion!, type: `not-${type}` },
+      toolTrace,
+    );
+    expect(negated).toMatchObject({ pass: !pass, score: Number(!pass) });
+    expect(negated.reason).toContain(`not-${type} ${pass ? 'failed' : 'passed'}`);
     expect(result.reason).toContain('gen_ai.tool.name');
     expect(result.reason).not.toContain('search');
   });
@@ -58,9 +64,26 @@ describe('deterministic assertions with span attribute filters', () => {
     };
     const result = await runTraceAssertion({ type, value }, toolTrace);
     expect(result.pass).toBe(pass);
+    const negated = await runTraceAssertion(
+      { ...result.assertion!, type: `not-${type}` },
+      toolTrace,
+    );
+    expect(negated).toMatchObject({ pass: !pass, score: Number(!pass) });
+    expect(negated.reason).toContain(`not-${type} ${pass ? 'failed' : 'passed'}`);
     expect(result.reason).toContain('gen_ai.tool.name');
     expect(result.reason).not.toContain('private-tool-value');
   });
+});
+
+it('includes the exact error percentage boundary before negation', async () => {
+  const spans = createTrace(
+    Array.from({ length: 100 }, (_, i) => ({ name: 'call', statusCode: i < 55 ? 2 : 1 })),
+  );
+  const value = { max_percentage: 55 };
+  for (const type of ['trace-error-spans', 'not-trace-error-spans'] as const) {
+    const result = await runTraceAssertion({ type, value }, spans);
+    expect(result.pass).toBe(type === 'trace-error-spans');
+  }
 });
 
 describe('script context', () => {
@@ -237,6 +260,28 @@ describe('loading assertion traces', () => {
     expect((await grade(missing)).pass).toBe(true);
     expect(store.getTrace).toHaveBeenCalled();
   });
+});
+
+it.each([
+  ['trace-span-count', { pattern: '*', min: 2, max: 1 }, 'min must not exceed max'],
+  ['trace-span-count', { pattern: '*', min: '2' }, 'finite non-negative'],
+  ['trace-span-count', { pattern: '*', min: 0.5 }, 'integer'],
+  ['trace-span-count', { pattern: {} }, 'pattern'],
+  ['trace-span-duration', { max: 5, pattern: ' ' }, 'pattern'],
+  ['trace-error-spans', { pattern: false }, 'pattern'],
+  ['trace-error-spans', { max_count: 0.5 }, 'integer'],
+  ['trace-span-duration', { max: -1 }, 'finite non-negative'],
+  ['trace-error-spans', { max_percentage: -1 }, 'between 0 and 100'],
+  ['trace-error-spans', 'invalid', 'must be a number or an object'],
+] as const)('rejects invalid constraints and absent traces for %s', async (type, value, error) => {
+  for (const name of [type, `not-${type}`] as const) {
+    await expect(runTraceAssertion({ type: name, value }, { ...trace, spans: [] })).rejects.toThrow(
+      error,
+    );
+    await expect(
+      runTraceAssertion({ type: name, value: { pattern: '*', max: 1 } }),
+    ).rejects.toThrow('No trace data');
+  }
 });
 
 it.each([

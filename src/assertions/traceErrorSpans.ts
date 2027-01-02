@@ -1,4 +1,9 @@
-import { filterTraceSpans, withTraceAttributeFilterContext } from './traceUtils';
+import {
+  filterTraceSpans,
+  traceVerdict,
+  validateTraceCount,
+  validateTraceLimit,
+} from './traceUtils';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 import type { TraceSpan } from '../types/tracing';
@@ -63,13 +68,15 @@ function isErrorSpan(span: TraceSpan): boolean {
 
 export const handleTraceErrorSpans = ({
   assertion,
+  renderedValue = assertion.value,
   assertionValueContext,
+  inverse,
 }: AssertionParams): GradingResult => {
   if (!assertionValueContext.trace || !assertionValueContext.trace.spans) {
     throw new Error('No trace data available for trace-error-spans assertion');
   }
 
-  const value = assertion.value;
+  const value = renderedValue;
   let maxCount: number | undefined;
   let maxPercentage: number | undefined;
   let pattern = '*';
@@ -82,10 +89,14 @@ export const handleTraceErrorSpans = ({
     const objValue = value as TraceErrorSpansValue;
     maxCount = objValue.max_count;
     maxPercentage = objValue.max_percentage;
-    pattern = objValue.pattern || '*';
+    pattern = objValue.pattern === undefined ? '*' : objValue.pattern;
     attributes = objValue.attributes;
+  } else if (value !== undefined) {
+    throw new Error('trace-error-spans assertion value must be a number or an object');
   }
 
+  validateTraceCount(maxCount, 'trace-error-spans assertion max_count');
+  validateTraceLimit(maxPercentage, 'trace-error-spans assertion max_percentage', 100);
   if (maxCount === undefined && maxPercentage === undefined) {
     maxCount = 0; // Default to no errors allowed
   }
@@ -96,21 +107,19 @@ export const handleTraceErrorSpans = ({
   const matchingSpans = filterTraceSpans(spans, pattern, attributes);
 
   if (matchingSpans.length === 0) {
-    return {
-      pass: true,
-      score: 1,
-      reason: withTraceAttributeFilterContext(
-        `No spans found matching pattern "${pattern}"`,
-        attributes,
-      ),
+    return traceVerdict(
       assertion,
-    };
+      inverse,
+      true,
+      `No spans found matching pattern "${pattern}"`,
+      attributes,
+    );
   }
 
   // Find error spans
   const errorSpans = matchingSpans.filter(isErrorSpan);
   const errorCount = errorSpans.length;
-  const errorPercentage = (errorCount / matchingSpans.length) * 100;
+  const errorPercentage = (errorCount * 100) / matchingSpans.length;
 
   let pass = true;
   let reason = '';
@@ -148,10 +157,5 @@ export const handleTraceErrorSpans = ({
     }
   }
 
-  return {
-    pass,
-    score: pass ? 1 : 0,
-    reason: withTraceAttributeFilterContext(reason, attributes),
-    assertion,
-  };
+  return traceVerdict(assertion, inverse, pass, reason, attributes);
 };

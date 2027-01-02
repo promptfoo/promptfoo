@@ -1,4 +1,4 @@
-import { filterTraceSpans, withTraceAttributeFilterContext } from './traceUtils';
+import { filterTraceSpans, traceVerdict, validateTraceCount } from './traceUtils';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 import type { TraceSpan } from '../types/tracing';
@@ -13,18 +13,25 @@ interface TraceSpanCountValue {
 
 export const handleTraceSpanCount = ({
   assertion,
+  renderedValue = assertion.value,
   assertionValueContext,
+  inverse,
 }: AssertionParams): GradingResult => {
   if (!assertionValueContext.trace || !assertionValueContext.trace.spans) {
     throw new Error('No trace data available for trace-span-count assertion');
   }
 
-  const value = assertion.value as TraceSpanCountValue;
-  if (!value || typeof value !== 'object' || !value.pattern) {
+  const value = renderedValue as TraceSpanCountValue;
+  if (!value || typeof value !== 'object' || typeof value.pattern !== 'string' || !value.pattern) {
     throw new Error('trace-span-count assertion must have a value object with pattern property');
   }
 
   const { pattern, min, max, attributes } = value;
+  validateTraceCount(min, 'trace-span-count assertion min');
+  validateTraceCount(max, 'trace-span-count assertion max');
+  if (min !== undefined && max !== undefined && min > max) {
+    throw new Error('trace-span-count assertion min must not exceed max');
+  }
   const spans = assertionValueContext.trace.spans as TraceSpan[];
 
   // Count spans matching the pattern
@@ -58,10 +65,5 @@ export const handleTraceSpanCount = ({
     reason += `. Matched spans: ${spanNames.join(', ')}`;
   }
 
-  return {
-    pass,
-    score: pass ? 1 : 0,
-    reason: withTraceAttributeFilterContext(reason, attributes),
-    assertion,
-  };
+  return traceVerdict(assertion, inverse, pass, reason, attributes);
 };
