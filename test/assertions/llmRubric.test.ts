@@ -63,6 +63,33 @@ describe('llm-rubric assertions', () => {
     expect(inherited.callApi).toHaveBeenCalledWith('Check bird', expect.anything());
   });
 
+  it.each([
+    ['0.50', ''],
+    [String.raw`"a\u00a0b"`, ''],
+    ['"a\u00a0b"', 'line 1, column 3: U+00A0'],
+    ['[1, 2]', ''],
+  ])('preserves text that looks like JSON for character facts in %s', async (output, expected) => {
+    const provider = createMockProvider({ response: accepted });
+    await grade(
+      {
+        type: 'llm-rubric',
+        transform: '[output]',
+        rubricPrompt: '<output>{{ output[0] }}</output>{{ output[0] | characterFacts }}',
+      },
+      provider,
+      { output },
+    );
+
+    const [prompt] = provider.callApi.mock.calls[0];
+    const answer = `<output>${output}</output>`;
+    if (expected) {
+      expect(prompt).toContain(answer);
+      expect(prompt).toContain(expected);
+    } else {
+      expect(prompt).toBe(answer);
+    }
+  });
+
   it('keeps a grader’s variables and loaded media independent of subsequent input changes', async () => {
     const provider = createMockProvider({ response: accepted });
     const vars = { audio: 'clip', nested: { name: 'first' } };
