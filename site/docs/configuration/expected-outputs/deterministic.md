@@ -327,6 +327,8 @@ derivedMetrics:
 
 Threshold-based `cost` assertions, including `not-cost`, continue to report binary pass/fail scores.
 
+Failure reasons show two significant digits unless rounding would change the comparison. For example, a cost of `0.00203` against a limit of `0.002` displays as `0.00203`. The check uses the unrounded cost.
+
 ### Equality
 
 The `equals` assertion checks if the LLM output is equal to the expected value.
@@ -1084,6 +1086,8 @@ Compare scores only when prompt context, tokenization, and probability reporting
 Different models and tokenizers can assign incompatible token probabilities. Do not infer a quality ranking from cross-model perplexity alone.
 
 #### perplexity-score
+
+Failure reasons for `perplexity` and `perplexity-score` use two decimal places unless the comparison requires more digits. The check uses the unrounded value.
 
 `perplexity-score` reports `1 / (1 + perplexity)` and passes at or above its threshold. For valid nonpositive token log probabilities, perplexity is at least 1, so this score is greater than 0 and at most 0.5. It is a transformed token-probability measure, not a probability that the answer is correct.
 

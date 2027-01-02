@@ -1,3 +1,5 @@
+import { formatAgainstThreshold } from './thresholdFormat';
+
 import type { AssertionParams, GradingResult } from '../types/index';
 
 export function handlePerplexity({ logProbs, assertion, inverse }: AssertionParams): GradingResult {
@@ -8,16 +10,16 @@ export function handlePerplexity({ logProbs, assertion, inverse }: AssertionPara
   const avgLogProb = sumLogProbs / logProbs.length;
   const perplexity = Math.exp(-avgLogProb);
 
-  const pass =
-    assertion.threshold === undefined ? true : perplexity <= assertion.threshold !== inverse;
+  const { threshold } = assertion;
+  const pass = threshold === undefined || perplexity <= threshold !== inverse;
   return {
     pass,
     score: pass ? 1 : 0,
     reason: pass
       ? 'Assertion passed'
-      : `Perplexity ${perplexity.toFixed(2)} is ${
+      : `Perplexity ${formatAgainstThreshold(perplexity, threshold, 'toFixed')} is ${
           inverse ? 'less than or equal to' : 'greater than'
-        } threshold ${assertion.threshold}`,
+        } threshold ${threshold}`,
     assertion,
   };
 }
@@ -37,8 +39,8 @@ export function handlePerplexityScore({
   const perplexity = Math.exp(-avgLogProb);
   const perplexityNorm = 1 / (1 + perplexity);
 
-  const pass =
-    assertion.threshold === undefined ? true : perplexityNorm >= assertion.threshold !== inverse;
+  const { threshold } = assertion;
+  const pass = threshold === undefined || perplexityNorm >= threshold !== inverse;
   return {
     pass,
     // Invert the graded score under `not-` so a passing inverse assertion contributes a high
@@ -47,9 +49,9 @@ export function handlePerplexityScore({
     score: inverse ? 1 - perplexityNorm : perplexityNorm,
     reason: pass
       ? 'Assertion passed'
-      : `Perplexity score ${perplexityNorm.toFixed(2)} is ${
+      : `Perplexity score ${formatAgainstThreshold(perplexityNorm, threshold, 'toFixed')} is ${
           inverse ? 'greater than or equal to' : 'less than'
-        } threshold ${assertion.threshold}`,
+        } threshold ${threshold}`,
     assertion,
   };
 }
