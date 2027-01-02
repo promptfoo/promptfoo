@@ -3,14 +3,18 @@ import { runAssertion } from '../../src/assertions';
 
 vi.mock('../../src/util/packageVersion', () => ({ getPackageVersion: () => '0.0.0' }));
 
-it.each(['meteor', 'not-meteor'] as const)(
-  'returns installation instructions for %s with incompatible Natural',
-  async (type) => {
+it.each([
+  ['meteor', 'automobile'],
+  ['not-meteor', 'automobile'],
+  ['not-meteor', ''],
+] as const)(
+  'returns installation instructions for %s on %j with incompatible Natural',
+  async (type, output) => {
     const assertion = { type, value: 'car' } as const;
     const result = await runAssertion({
       assertion,
       test: {},
-      providerResponse: { output: 'automobile' },
+      providerResponse: { output },
     });
     expect(result).toMatchObject({
       pass: false,

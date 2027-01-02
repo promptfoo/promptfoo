@@ -1526,6 +1526,8 @@ METEOR evaluates text by:
    - Unigram recall (coverage of reference words)
    - Word order/fragmentation (how well the word order matches)
 
+Empty or whitespace-only output scores 0. At the default threshold, `meteor` fails and `not-meteor` passes with a score of 1.
+
 #### Basic Usage
 
 ```yaml

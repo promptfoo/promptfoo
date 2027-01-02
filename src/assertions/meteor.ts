@@ -170,7 +170,7 @@ export async function handleMeteorAssertion({
   );
 
   const references = Array.isArray(renderedValue) ? renderedValue : [renderedValue];
-  if (!outputString || references.length === 0) {
+  if (outputString == null || references.length === 0) {
     throw new Error('Invalid inputs');
   }
 
