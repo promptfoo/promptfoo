@@ -6,7 +6,7 @@ import {
 } from '../util/fetch/requestSignal';
 import { isSafeCost, isSafeTokenCount } from '../util/numeric';
 import { loadYaml } from '../util/yamlLoad';
-import { sanitizeSchemaForGemini } from './google/toolSchema';
+import { sanitizeSchemaForGoogleHttp } from './google/toolSchema';
 
 import type {
   ApiProvider,
@@ -561,12 +561,15 @@ export function openaiToolsToBedrock(tools: OpenAITool[]): BedrockTool[] {
 /**
  * Transforms OpenAI-format tools to Google/Gemini format.
  */
-export function openaiToolsToGoogle(tools: OpenAITool[]): GoogleTool[] {
-  const functionDeclarations = tools.map((tool) => ({
-    name: tool.function.name,
-    ...(tool.function.description ? { description: tool.function.description } : {}),
-    ...(tool.function.parameters
-      ? { parameters: sanitizeSchemaForGemini(tool.function.parameters) }
+export function openaiToolsToGoogle(
+  tools: OpenAITool[],
+  target: 'http' | 'native' = 'http',
+): GoogleTool[] {
+  const functionDeclarations = tools.map(({ function: { name, description, parameters } }) => ({
+    name,
+    ...(description ? { description } : {}),
+    ...(parameters
+      ? { parameters: target === 'native' ? parameters : sanitizeSchemaForGoogleHttp(parameters) }
       : {}),
   }));
   return [{ functionDeclarations }];

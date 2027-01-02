@@ -22,11 +22,12 @@ import { resolveProviderEnv } from '../env';
 import { encodePcmToWav } from '../pcm';
 import {
   clampCachedTokens,
+  isOpenAIToolArray,
+  openaiToolsToGoogle,
   type ProviderConfig,
   parseChatPrompt,
   parseToolCallArguments,
   transformToolChoice,
-  transformTools,
 } from '../shared';
 import { InvalidToolSchemaError } from '../toolSchemaError';
 import { loadCredentials } from './auth';
@@ -581,12 +582,12 @@ export async function loadGoogleTools(
         options.abortSignal,
       )
     : [];
-  const transformedTools = Array.isArray(loadedTools)
-    ? (transformTools(loadedTools, 'google') as Tool[])
-    : loadedTools
-      ? [loadedTools]
-      : [];
-  return normalizeTools(transformedTools);
+  if (isOpenAIToolArray(loadedTools)) {
+    // Let normalizeTools apply the native schema rules once, with all references intact.
+    return normalizeTools(openaiToolsToGoogle(loadedTools, 'native') as Tool[]);
+  }
+  const declarations = Array.isArray(loadedTools) ? loadedTools : loadedTools ? [loadedTools] : [];
+  return normalizeTools(declarations);
 }
 
 function getServiceTierCacheRead(

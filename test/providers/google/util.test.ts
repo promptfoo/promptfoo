@@ -609,7 +609,7 @@ describe('portable Google tool forms', () => {
     const parameters = {
       type: 'object',
       properties: { city: { $ref: '#/$defs/City' } },
-      $defs: { City: { type: 'string', enum: ['Kyoto'] } },
+      $defs: { City: { type: 'string', enum: ['Kyoto'], minLength: 1 } },
     };
     const tools = await loadGoogleTools([
       { type: 'function', function: { name: 'lookup', parameters } },

@@ -17,6 +17,21 @@ const SUPPORTED_FIELDS = new Set([
   'propertyOrdering',
 ]);
 
+// The HTTP provider sends the converted Google declaration directly. It can
+// retain constraints outside the native clients' narrower Schema type.
+const GOOGLE_HTTP_FIELDS = new Set([
+  ...SUPPORTED_FIELDS,
+  'title',
+  'minimum',
+  'maximum',
+  'minLength',
+  'maxLength',
+  'pattern',
+  'minProperties',
+  'maxProperties',
+  'anyOf',
+]);
+
 function isSchemaObject(value: unknown): value is SchemaObject {
   return value !== null && typeof value === 'object';
 }
@@ -64,6 +79,14 @@ function resolveLocalSchemaRef(ref: unknown, root: SchemaObject) {
  * @see https://ai.google.dev/api/caching#Schema
  */
 export function sanitizeSchemaForGemini(schema: SchemaObject): SchemaObject {
+  return sanitizeSchema(schema, SUPPORTED_FIELDS);
+}
+
+export function sanitizeSchemaForGoogleHttp(schema: SchemaObject): SchemaObject {
+  return sanitizeSchema(schema, GOOGLE_HTTP_FIELDS);
+}
+
+function sanitizeSchema(schema: SchemaObject, fields: ReadonlySet<string>): SchemaObject {
   const active = new Set<SchemaObject>();
   // Acyclic graphs can still expand exponentially. Share the limit across all branches.
   let remainingRefs = 256;
@@ -111,6 +134,20 @@ export function sanitizeSchemaForGemini(schema: SchemaObject): SchemaObject {
     return Object.fromEntries(properties);
   }
 
+  function visitAlternatives(value: unknown, root: SchemaObject, expanding: boolean) {
+    if (!Array.isArray(value)) {
+      return;
+    }
+    const alternatives = [];
+    for (const option of value) {
+      if (expanding && !charge('', option, true)) {
+        break;
+      }
+      alternatives.push(visit(option, root, expanding));
+    }
+    return alternatives;
+  }
+
   function visit(
     node: SchemaObject,
     root: SchemaObject,
@@ -142,11 +179,12 @@ export function sanitizeSchemaForGemini(schema: SchemaObject): SchemaObject {
     // Apply siblings to the sanitized target after it leaves the active path. This
     // lets a sibling reuse the same definition and extend its properties and items.
     for (const key of Object.keys(node)) {
-      if (!SUPPORTED_FIELDS.has(key)) {
+      if (!fields.has(key)) {
         continue;
       }
       const value = node[key];
-      if (expanding && !charge(key, value, key === 'properties' || key === 'items')) {
+      const nested = key === 'properties' || key === 'items' || key === 'anyOf';
+      if (expanding && !charge(key, value, nested)) {
         break;
       }
       switch (key) {
@@ -158,6 +196,9 @@ export function sanitizeSchemaForGemini(schema: SchemaObject): SchemaObject {
           break;
         case 'items':
           result.items = visit(value, root, expanding, result.items);
+          break;
+        case 'anyOf':
+          result.anyOf = visitAlternatives(value, root, expanding);
           break;
         case 'required':
           result.required =
