@@ -448,7 +448,10 @@ describe('OpenAICodexSDKProvider', () => {
           command('workspace', 'cat "' + local + '" "' + repo + '"'),
           command('configured', 'cat "' + home + '" ' + system),
           command('profile', 'cat ' + profile),
-          command('quoted', "/bin/bash -lc 'cat .agents/skills/quoted/SKILL.md'"),
+          command(
+            'quoted',
+            "/bin/bash -lc '/etc/codex/skills/foo/run.sh && cat .agents/skills/quoted/SKILL.md'",
+          ),
           command('current-directory', 'cat ./.agents/skills/current/SKILL.md ./' + relative),
           command('repeated', 'echo "`cat ' + relative + '`" "$(cat ' + relative + ')"'),
         ]),
@@ -470,6 +473,47 @@ describe('OpenAICodexSDKProvider', () => {
           { name: 'relative', path: relative, source: 'heuristic' },
         ],
       });
+    });
+
+    it.each([
+      ['double-quoted', 'cat "/tmp/my codex home/skills/deploy/SKILL.md"'],
+      ['single-quoted', "cat '/tmp/my codex home/skills/deploy/SKILL.md'"],
+      ['nested', `/bin/bash -lc 'cat "/tmp/my codex home/skills/deploy/SKILL.md"'`],
+    ])('reports a %s skill path when the root contains spaces', async (_style, text) => {
+      reply.mockReturnValue(answer('ok', undefined, [command('read', text)]));
+      const provider = createProvider({ cli_env: { CODEX_HOME: '/tmp/my codex home' } });
+      const result = await provider.callApi('Read skill');
+      expect(result.metadata).toEqual({
+        skillCalls: [
+          {
+            name: 'deploy',
+            path: '/tmp/my codex home/skills/deploy/SKILL.md',
+            source: 'heuristic',
+          },
+        ],
+      });
+    });
+
+    it('ignores lookalikes of a root that contains spaces', async () => {
+      reply.mockReturnValue(
+        answer('ok', undefined, [
+          command('unquoted', 'cat /tmp/my codex home/skills/outside/SKILL.md'),
+          command('nested', "/bin/bash -lc 'cat /tmp/my codex home/skills/outside/SKILL.md'"),
+          command('punctuation', 'cat "/tmp/my codex home/skills/outside/SKILL.md;"'),
+          command('suffix', 'cat "/tmp/my codex home/skills/outside/SKILL.md".bak'),
+          command('joined', `cat "/tmp/my codex home/skills/outside/SKILL.md"' backup'`),
+          command('joined-same-quote', 'cat "/tmp/my codex home/skills/outside/SKILL.md"" backup"'),
+          command('unclosed', 'cat "/tmp/my codex home/skills/outside/SKILL.md'),
+          command('prefixed', 'cat "/backup/tmp/my codex home/skills/outside/SKILL.md"'),
+          command('suffixed', 'cat "/tmp/my codex home-old/skills/outside/SKILL.md"'),
+          command('separators', 'cat "/tmp/my/ codex/ home/skills/outside/SKILL.md"'),
+          command('backslashes', "cat '/tmp/my\\ codex\\ home/skills/outside/SKILL.md'"),
+          command('glob', 'cat "/tmp/my codex home/skills/"*/SKILL.md'),
+        ]),
+      );
+      const provider = createProvider({ cli_env: { CODEX_HOME: '/tmp/my codex home' } });
+      const result = await provider.callApi('List skills');
+      expect(result.metadata).toBeUndefined();
     });
 
     it('ignores listings, globs and skills outside configured roots', async () => {

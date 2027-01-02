@@ -1,5 +1,7 @@
 import path from 'path';
 
+import { escapeRegExp } from '../../util/text';
+
 import type { SkillCallEntry } from '../../types/index';
 
 export interface CodexSkillPathCandidate {
@@ -56,33 +58,29 @@ export function extractCodexSkillPathCandidates(
 ): CodexSkillPathCandidate[] {
   const matches = new Map<string, CodexSkillPathCandidate>();
 
-  for (const rawToken of text.split(/\s+/)) {
-    const token = rawToken.replace(/^[`"'([{<]+|[`"',;:)\]}>]+$/g, '').trim();
-    if (!token) {
+  // Keep only complete, quoted paths together. Matching a whole shell command
+  // as one quoted string would miss paths nested inside bash -lc 'cat "..."'.
+  const spacedRoots = skillRootPrefixes.filter((root) => /\s/.test(root)).map(escapeRegExp);
+  // An adjacent quoted suffix is still part of the filename. Only allow
+  // another closing quote at the end of a surrounding command.
+  const words = spacedRoots.length
+    ? new RegExp(
+        String.raw`(["'])(?:${spacedRoots.join('|')})/skills/[^/\s"']+/SKILL\.md\1(?=[\s;|&)]|["']?$)|\S+`,
+        'g',
+      )
+    : /\S+/g;
+  for (const [raw] of text.replace(/\\/g, '/').matchAll(words)) {
+    const token = raw.replace(/^[`"'([{<]+|[`"',;:)\]}>]+$/g, '');
+    const skill = token.match(/^(.*)\/skills\/([A-Za-z0-9._:-]+)\/SKILL\.md$/);
+    if (!skill) {
       continue;
     }
-
-    const normalizedPath = token.replace(/\\/g, '/');
-    const repoPath = normalizedPath.replace(/^(?:\.\/)+/, '');
-    const repoMatch = repoPath.match(/^\.agents\/skills\/([^/\s]+)\/SKILL\.md$/);
-    if (repoMatch) {
-      if (isValidCodexSkillName(repoMatch[1])) {
-        matches.set(repoPath, { name: repoMatch[1], path: repoPath });
-      }
-      continue;
-    }
-
-    const matchingRoot = skillRootPrefixes.find((prefix) =>
-      normalizedPath.startsWith(`${prefix}/skills/`),
-    );
-    if (!matchingRoot) {
-      continue;
-    }
-
-    const relativeSkillPath = normalizedPath.slice(matchingRoot.length + 1);
-    const customRootMatch = relativeSkillPath.match(/^skills\/([^/\s]+)\/SKILL\.md$/);
-    if (customRootMatch && isValidCodexSkillName(customRootMatch[1])) {
-      matches.set(normalizedPath, { name: customRootMatch[1], path: normalizedPath });
+    const [, root, name] = skill;
+    if (/^(?:\.\/)*\.agents$/.test(root)) {
+      const path = token.replace(/^(?:\.\/)+/, '');
+      matches.set(path, { name, path });
+    } else if (skillRootPrefixes.includes(root)) {
+      matches.set(token, { name, path: token });
     }
   }
 
@@ -134,8 +132,4 @@ export function buildCodexSkillMetadata(
       attemptedSkillCalls: Array.from(attempted.values()),
     }),
   };
-}
-
-function isValidCodexSkillName(name: string): boolean {
-  return /^[A-Za-z0-9._:-]+$/.test(name);
 }
