@@ -624,7 +624,7 @@ contextTransform: 'JSON.stringify(output, null, 2)'
 What each metric needs:
 
 - `context-relevance` and `context-faithfulness`: a `query` variable and context.
-- `context-recall`: context, plus the fact to look for in `value`. Falls back to the prompt as context.
+- `context-recall`: context, plus the fact to look for in `value`. Only omitted context falls back to the prompt. An empty string causes a grading error.
 - `answer-relevance`: no context. Uses the `query` variable if set, otherwise the prompt.
 
 When `threshold` is omitted, `answer-relevance`, `context-recall`, `context-relevance`, and `context-faithfulness` default to `0.5`. Answer relevance uses cosine similarity and can be negative; inspect each metric's score definition before comparing them.

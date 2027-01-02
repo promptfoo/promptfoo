@@ -207,7 +207,7 @@ Similarity assertions require non-empty embedding vectors containing only finite
 | [g-eval](/docs/configuration/expected-outputs/model-graded/g-eval)                                   | Chain-of-thought evaluation based on custom criteria using the G-Eval framework  |
 | [answer-relevance](/docs/configuration/expected-outputs/model-graded)                                | estimate query relevance from judge-generated questions and embeddings           |
 | [context-faithfulness](/docs/configuration/expected-outputs/model-graded)                            | ask a judge which response statements are supported by context                   |
-| [context-recall](/docs/configuration/expected-outputs/model-graded)                                  | ask a judge which expected-answer statements are supported by context            |
+| [context-recall](/docs/configuration/expected-outputs/model-graded/context-recall)                   | check expected statements against nonempty context or, if omitted, the prompt    |
 | [context-relevance](/docs/configuration/expected-outputs/model-graded)                               | ask a judge to select relevant context units                                     |
 | [conversation-relevance](/docs/configuration/expected-outputs/model-graded)                          | ask a judge to grade growing or sliding conversation windows                     |
 | [trajectory:goal-success](/docs/configuration/expected-outputs/model-graded/#trajectorygoal-success) | Use an LLM judge to decide whether the traced agent run achieved its goal        |
