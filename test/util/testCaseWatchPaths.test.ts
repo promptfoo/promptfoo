@@ -23,6 +23,22 @@ describe('resolveTestsWatchPaths', () => {
     expect(resolve(file)).toContain(path.join(base, 'vars.csv'));
   });
 
+  it('ignores literal prompt copies in saved tests when collecting watch paths', () => {
+    const text = 'file://snapshot.txt';
+    const row = {
+      vars: { __prompt: text, context: 'file://context.txt' },
+      metadata: {
+        __promptfoo: { literalVars: ['__prompt'] },
+        __promptfooMaterializedMultiInputPrompt: text,
+        originalText: 'file://original.txt',
+      },
+    };
+    const file = path.join(base, 'saved.yaml');
+    fs.writeFileSync(file, JSON.stringify([row]));
+    const expected = [file, path.join(base, 'context.txt')];
+    expect(resolve('file://saved.yaml').sort()).toEqual(expected.sort());
+  });
+
   it('reads and watches the same workbook when its directory and filename contain a hash', async () => {
     const directory = path.join(base, 'C# fixtures');
     fs.mkdirSync(directory);

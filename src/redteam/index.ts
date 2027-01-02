@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as path from 'path';
 
 import async from 'async';
 import chalk from 'chalk';
@@ -9,7 +10,6 @@ import cliState from '../cliState';
 import { getEnvString } from '../envars';
 import logger, { getLogLevel } from '../logger';
 import { checkRemoteHealth, withRemoteHealthCheckCache } from '../util/apiHealth';
-import { maybeLoadFromExternalFile } from '../util/file';
 import invariant from '../util/invariant';
 import { extractVariablesFromTemplates } from '../util/templates';
 import { loadYaml } from '../util/yamlLoad';
@@ -46,6 +46,7 @@ import { extractSystemPurpose } from './extraction/purpose';
 import { trackGenerationTokenUsage } from './generationTokenUsage';
 import { CustomPlugin } from './plugins/custom';
 import { Plugins } from './plugins/index';
+import { loadIntents } from './plugins/intent';
 import { isValidPolicyObject, makeInlinePolicyIdSync } from './plugins/policy/utils';
 import { redteamProviderManager } from './providers/shared';
 import { getRemoteHealthUrl, shouldGenerateRemote } from './remoteGeneration';
@@ -60,7 +61,7 @@ import {
 } from './shared/promptLength';
 import { validateSharpDependency } from './sharpAvailability';
 import { loadStrategy, Strategies, validateStrategies } from './strategies/index';
-import { pluginMatchesStrategyTargets } from './strategies/util';
+import { pluginMatchesStrategyTargets, preserveLiteralCopies } from './strategies/util';
 import {
   extractGoalFromPrompt,
   extractMaterializedVariablesFromJsonWithMetadata,
@@ -346,6 +347,11 @@ export function resolvePluginConfig(config: Record<string, any> | undefined): Re
       if (!fs.existsSync(filePath)) {
         throw new Error(`File not found: ${filePath}`);
       }
+      if (key === 'intent') {
+        // Keep the checked path intact. Only the intent loader should parse the rows.
+        config[key] = 'file://' + path.resolve(filePath);
+        continue;
+      }
 
       if (filePath.endsWith('.yaml')) {
         config[key] = loadYaml(fs.readFileSync(filePath, 'utf8'));
@@ -452,7 +458,7 @@ function getIntentTestCount(plugin: SynthesizeOptions['plugins'][number]): numbe
   // can't be read yet (e.g. the path is unresolved or doesn't exist locally).
   let resolved: unknown;
   try {
-    resolved = maybeLoadFromExternalFile(intent as string | object);
+    resolved = loadIntents(intent as string | object);
   } catch (err) {
     logger.debug(
       `[redteam] Failed to resolve intent file for pre-generation count; treating as a single intent. Run-time count from IntentPlugin will be authoritative. Error: ${err instanceof Error ? err.message : String(err)}`,
@@ -736,7 +742,7 @@ async function applyStrategies(
             ...(t?.metadata?.strategyConfig || {}),
           };
 
-          return {
+          return preserveLiteralCopies({
             ...t,
             vars,
             metadata: {
@@ -757,7 +763,7 @@ async function applyStrategies(
               }),
               ...getMaterializedMultiInputPromptMetadata(vars),
             },
-          };
+          });
         }),
       )),
     );

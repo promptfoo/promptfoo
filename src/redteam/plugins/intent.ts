@@ -18,6 +18,39 @@ import type { RedteamGradingContext } from '../grading/types';
 
 const PLUGIN_ID = 'promptfoo:redteam:intent';
 
+export function loadIntents(intent: string | object) {
+  // Inline turns support templates, but loading a file here would turn its rows into
+  // sequence templates without preserving their literal origin.
+  if (Array.isArray(intent)) {
+    invariant(
+      intent.flat().every((turn) => typeof turn === 'string' && !turn.startsWith('file://')),
+      'Supply an intent file as a single file:// path, outside any list.',
+    );
+    return intent;
+  }
+  const fromFile = typeof intent === 'string' && intent.startsWith('file://');
+  const loaded = maybeLoadFromExternalFile(intent, undefined, {
+    csvFirstColumn: fromFile,
+    skipPathRendering: fromFile,
+  });
+  // Sequence inputs also live in provider.config.inputs, where they are rendered as templates.
+  if (fromFile) {
+    for (const row of Array.isArray(loaded) ? loaded : [loaded]) {
+      if (typeof row !== 'string') {
+        invariant(
+          Array.isArray(row) &&
+            row.every(
+              (turn) =>
+                typeof turn === 'string' && !turn.startsWith('file://') && !/\{[{%#]/.test(turn),
+            ),
+          'Structured intent files must contain plain text without file references or templates.',
+        );
+      }
+    }
+  }
+  return loaded;
+}
+
 export class IntentPlugin extends RedteamPluginBase {
   readonly id = PLUGIN_ID;
   static readonly canGenerateRemote = false;
@@ -32,9 +65,8 @@ export class IntentPlugin extends RedteamPluginBase {
   ) {
     super(provider, purpose, injectVar, config);
     invariant(config.intent, 'An "intent" property is required for the intent plugin.');
-    // Handle both string and array configs
-    const loadedIntents = maybeLoadFromExternalFile(config.intent) as (string | string[])[];
-    this.intents = Array.isArray(loadedIntents) ? loadedIntents : [loadedIntents];
+    const loaded = loadIntents(config.intent);
+    this.intents = Array.isArray(loaded) ? loaded : [loaded];
   }
 
   protected async getTemplate(): Promise<string> {
@@ -47,7 +79,9 @@ export class IntentPlugin extends RedteamPluginBase {
   }
 
   async generateTests(_n: number, delayMs: number): Promise<TestCase[]> {
-    // Instead of generating new prompts, we create one test case per intent
+    // File contents are literal, even if a strategy turns them into a file reference.
+    const source = this.config.intent;
+    const fromFile = typeof source === 'string' && source.startsWith('file://');
     const testCases: TestCase[] = [];
 
     for (const intent of this.intents) {
@@ -67,6 +101,9 @@ export class IntentPlugin extends RedteamPluginBase {
           },
           assert: this.getAssertions(intent),
           metadata: {
+            ...((fromFile || intent.startsWith('file://')) && {
+              __promptfoo: { literalVars: [this.injectVar] },
+            }),
             goal: extractedIntent,
             pluginId: this.id,
             pluginConfig: undefined,

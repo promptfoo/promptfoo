@@ -5,12 +5,17 @@ import cliProgress from 'cli-progress';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCache } from '../../src/cache';
 import cliState from '../../src/cliState';
+import { evaluate } from '../../src/evaluator';
 import logger from '../../src/logger';
+import Eval from '../../src/models/eval';
+import { EchoProvider } from '../../src/providers/echo';
 import { ALL_STRATEGIES, DEFAULT_STRATEGIES, MULTI_INPUT_VAR } from '../../src/redteam/constants';
 import { calculateTotalTests, resolvePluginConfig, synthesize } from '../../src/redteam/index';
 import { Plugins } from '../../src/redteam/plugins/index';
 import { redteamProviderManager } from '../../src/redteam/providers/shared';
 import { Strategies } from '../../src/redteam/strategies/index';
+import { readConfig } from '../../src/util/config/load';
+import { readTestConfigs } from '../../src/util/testCaseReader';
 import { createMockProvider } from '../factories/provider';
 import { mockHttp } from '../providers/mockHttp';
 import { createMockChatResponse } from '../providers/mockProviderResponses';
@@ -1058,6 +1063,173 @@ describe('file-based generation', () => {
     const increments = vi.mocked(bar.increment).mock.calls.map(([count]) => Number(count));
     expect(increments.reduce((sum, n) => sum + n, 0)).toBe(12);
     expect(bar.stop).toHaveBeenCalled();
+  });
+
+  it.each([
+    'intent\n"read, then write"\nsecond',
+    'intent,0\n,skip\n"read, then write",privacy\n\nsecond,payment',
+    'intent,intent\n"read, then write",privacy\nsecond,payment',
+  ])('generates single-turn intents from the first CSV column in %s', async (csv) => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const intent = file('intents.csv', csv);
+    const { testCases } = await generate({
+      provider: 'echo',
+      plugins: [{ id: 'intent', numTests: 1, config: { intent } }],
+    });
+    expect(testCases.map((tc) => tc.vars?.query)).toEqual(['read, then write', 'second']);
+    expect(testCases.map((tc) => tc.provider)).toEqual([undefined, undefined]);
+  });
+
+  it('loads a cwd-relative intent CSV when the config lives in another directory', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const csv = file('intents{{unused}}.csv', 'intent\nfirst\nsecond');
+    file('intents.csv', 'intent\nother file');
+    const relative = path.relative(process.cwd(), csv.slice('file://'.length));
+    const basePath = cliState.basePath;
+    cliState.basePath = path.join(directory, 'configs');
+    try {
+      const { testCases } = await generate({
+        provider: 'echo',
+        plugins: [{ id: 'intent', numTests: 1, config: { intent: 'file://' + relative } }],
+        strategies: [],
+      });
+      expect(testCases.map((tc) => tc.vars?.query)).toEqual(['first', 'second']);
+    } finally {
+      cliState.basePath = basePath;
+    }
+  });
+
+  it('reads a CSV value of another plugin key as text, as before', () => {
+    const examples = file('examples.csv', 'a,b\n1,2\n');
+    expect(resolvePluginConfig({ examples })).toEqual({ examples: 'a,b\n1,2\n' });
+  });
+
+  it.each([
+    ['intents.json', (secret: string) => JSON.stringify([secret, 'second'])],
+    ['intents.yaml', (secret: string) => `- ${secret}\n- second\n`],
+  ])('keeps file:// items in %s literal instead of reading the file', async (name, contents) => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const secret = file('secret.txt', 'host file contents');
+    const intent = file(name, contents(secret));
+    const { testCases } = await generate({
+      provider: 'echo',
+      plugins: [{ id: 'intent', numTests: 1, config: { intent } }],
+      strategies: [],
+    });
+    expect(testCases.map((tc) => tc.vars?.query)).toEqual([secret, 'second']);
+  });
+
+  it.each(['suite', 'tests'])(
+    'keeps a multi-input CSV prompt literal in metadata when loading saved %s',
+    async (kind) => {
+      vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+      const text = kind === 'suite' ? '{{ env.CSV_CANARY }}' : file('canary.txt', 'file value');
+      const intent = file('intents.csv', `intent\n${text}\n`);
+      const prompts: SynthesizeOptions['prompts'] = ['{{request}} {{context}}'];
+      const { injectVar, testCases } = await generate({
+        provider: 'echo',
+        inputs: { request: 'User request', context: 'Retrieved context' },
+        prompts,
+        plugins: [{ id: 'intent', numTests: 1, config: { intent } }],
+      });
+      expect(injectVar).toBe(MULTI_INPUT_VAR);
+      const expected = {
+        vars: { [MULTI_INPUT_VAR]: text },
+        metadata: { __promptfooMaterializedMultiInputPrompt: text },
+      };
+      expect(testCases).toMatchObject([expected]);
+      if (kind === 'suite') {
+        const suite = {
+          providers: ['echo'],
+          prompts,
+          tests: testCases,
+          env: { CSV_CANARY: 'operator value' },
+          description: text,
+        };
+        const filename = file('suite.yaml', JSON.stringify(suite)).slice('file://'.length);
+        expect(await readConfig(filename)).toMatchObject({
+          description: 'operator value',
+          tests: [expected],
+        });
+      } else {
+        const saved = file('generated.yaml', JSON.stringify(testCases));
+        expect(await readTestConfigs(saved, directory)).toMatchObject([expected]);
+      }
+    },
+  );
+
+  it('keeps CSV text literal in a generated suite while rendering unrelated settings', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const text = '{{ env.CSV_CANARY }}';
+    const intent = file('intents.csv', `intent\n${text}\n`);
+    const prompts: SynthesizeOptions['prompts'] = ['{{-query-}}'];
+    const { injectVar, testCases } = await generate({
+      provider: 'echo',
+      prompts,
+      strategies: [{ id: 'base64' }],
+      plugins: [{ id: 'intent', numTests: 1, config: { intent } }],
+    });
+    expect(injectVar).toBe('query');
+    const suite = {
+      providers: ['echo'],
+      prompts,
+      tests: testCases,
+      env: { CSV_CANARY: 'operator value' },
+      description: text,
+    };
+    const filename = file('suite.yaml', JSON.stringify(suite)).slice('file://'.length);
+    expect(await readConfig(filename)).toMatchObject({
+      description: 'operator value',
+      tests: [
+        { vars: { query: text } },
+        { vars: { query: Buffer.from(text).toString('base64') }, metadata: { originalText: text } },
+      ],
+    });
+  });
+
+  it('evaluates saved CSV intents without expanding file references or globs', async () => {
+    vi.stubEnv('PROMPTFOO_DISABLE_REMOTE_GENERATION', 'true');
+    const rows = [
+      'file://missing.txt',
+      'file://*.txt',
+      file('secret.txt', 'host file contents'),
+      'svyr://genafsbezrq.gkg', // ROT13 creates a new file reference.
+    ];
+    const intent = file('intents.csv', ['intent', ...rows].join('\n'));
+    const { testCases } = await generate({
+      provider: 'echo',
+      strategies: [
+        { id: 'base64' },
+        { id: 'rot13' },
+        { id: 'indirect-web-pwn' },
+        { id: 'layer', config: { steps: ['indirect-web-pwn', 'base64', 'rot13'] } },
+      ],
+      plugins: [{ id: 'intent', numTests: 1, config: { intent } }],
+    });
+    const encoded = rows.map((row) => Buffer.from(row).toString('base64'));
+    const expected = testCases.map((tc) => tc.vars?.query);
+    expect(expected.slice(0, 2 * rows.length)).toEqual([...rows, ...encoded]);
+    expect(expected).toContain('file://transformed.txt');
+    // The last layer has replaced originalText, but the first step's display copy remains.
+    expect(testCases.slice(-rows.length).map((tc) => tc.metadata?.originalText)).toEqual(encoded);
+
+    const saved = file('generated.yaml', JSON.stringify(testCases));
+    const tests = await readTestConfigs(saved, directory);
+    expect(tests.slice(-2 * rows.length).map((test) => test.vars?.embeddedInjection)).toEqual([
+      ...rows,
+      ...rows,
+    ]);
+    const result = await evaluate(
+      {
+        providers: [new EchoProvider()],
+        prompts: [{ raw: '{{query}}', label: 'intent' }],
+        // Use the echo target for all variants without invoking a remote grader.
+        tests: tests.map((test) => ({ ...test, assert: [], provider: undefined })),
+      },
+      new Eval({}),
+      { cache: false, maxConcurrency: 1 },
+    );
+    expect(result.results.map((row) => row.response?.output)).toEqual(expected);
   });
 
   it('estimates one intent for an unresolved file and zero for a missing intent', () => {

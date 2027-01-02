@@ -138,6 +138,55 @@ it('uses all rows after the CSV header, including quoted commas', async () => {
   expect(cases[0].metadata?.goal).toBe(goal);
 });
 
+it('uses the first column of a CSV with extra columns as single-turn intents', async () => {
+  const cases = await generate(
+    file('intents.csv', 'intent,category\n"read, then write",privacy\nsecond,payment'),
+  );
+  expect(cases.map((t) => t.vars?.query)).toEqual(['read, then write', 'second']);
+  expect(cases.map((t) => t.provider)).toEqual([undefined, undefined]);
+  expect(await requests()).toMatchObject([{ prompt: 'read, then write' }, { prompt: 'second' }]);
+});
+
+it('rejects file references in inline intents before loading sequence inputs', async () => {
+  const text = '{{ env.CSV_CANARY }}';
+  const csv = file('intents.csv', 'intent\n' + text);
+  const json = file('intents.json', JSON.stringify([text]));
+  for (const intent of [[csv], [json], [csv.replace('.csv', '.*')], [['first', json]]]) {
+    await expect(generate(intent)).rejects.toThrow('single file:// path');
+  }
+  expect(http).not.toHaveBeenCalled();
+});
+
+it('retains inline templates in single-turn and sequence intents', async () => {
+  const text = '{{ customer }}';
+  const inputs = ['first', text];
+  const tests = await generate([text, inputs]);
+  expect(tests.map((test) => test.vars?.query)).toEqual([text, inputs]);
+  expect(tests[0].metadata).not.toHaveProperty('__promptfoo.literalVars');
+  expect(tests[1].provider).toMatchObject({ id: 'sequence', config: { inputs } });
+});
+
+it.each(['yaml', 'yml', 'json'])('rejects active sequence inputs loaded from .%s', async (ext) => {
+  for (const row of [
+    ['hello', 'file://unrelated.txt'],
+    ['hello', '{{ env.CSV_CANARY }}'],
+    { input: 'file://unrelated.txt' },
+  ]) {
+    const source = file(`inputs.${ext}`, JSON.stringify([row]));
+    await expect(generate(source)).rejects.toThrow('Structured intent files');
+  }
+  expect(http).not.toHaveBeenCalled();
+});
+
+it('marks text loaded via a scalar glob as literal even with a mixed extension pattern', async () => {
+  const text = '{{ env.CSV_CANARY }}';
+  const source = file('inputs.csv', 'intent,tag\n' + text + ',demo');
+  const cases = await generate(source.replace('.csv', '*.{csv,json}'));
+  expect(cases).toMatchObject([
+    { vars: { query: text }, metadata: { __promptfoo: { literalVars: ['query'] } } },
+  ]);
+});
+
 it('runs nested arrays as sequences, extracting and accounting for one goal per intent', async () => {
   const first = ['request a refund', 'approve it'];
   const second = ['find an order', 'show details'];

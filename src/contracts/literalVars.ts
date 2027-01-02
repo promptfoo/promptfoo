@@ -28,6 +28,17 @@ export function processConfigField(
   value: unknown,
   processValue: (child: unknown) => unknown,
 ): unknown {
+  // Strategies also keep a copy of a literal input in metadata.originalText.
+  if (key === 'originalText' && getLiteralVarNames(parent, 'inputVars')?.length) {
+    return value;
+  }
+  // Multi-input generation snapshots the __prompt variable in metadata.
+  if (
+    key === '__promptfooMaterializedMultiInputPrompt' &&
+    getLiteralVarNames(parent, 'inputVars')?.includes('__prompt')
+  ) {
+    return value;
+  }
   const keys = getLiteralVarNames(parent, key);
   if (!keys || !value || typeof value !== 'object' || Array.isArray(value)) {
     return processValue(value);

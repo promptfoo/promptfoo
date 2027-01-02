@@ -108,12 +108,22 @@ export function getNunjucksEngineForFilePath(): nunjucks.Environment {
 }
 
 /** Decode external data consistently for literal paths and glob matches. */
-function parseExternalFileContents(contents: string, filePath: string) {
+function parseExternalFileContents(
+  contents: string,
+  filePath: string,
+  options?: ExternalFileLoadOptions,
+) {
   if (filePath.endsWith('.json')) {
     return JSON.parse(contents.replace(/^\uFEFF/, ''));
   }
   if (filePath.endsWith('.yaml') || filePath.endsWith('.yml')) {
     return loadYaml(contents);
+  }
+  if (options?.csvFirstColumn && filePath.endsWith('.csv')) {
+    // Preserve column positions even for duplicate or numeric header names.
+    return csvParse(contents, { bom: true, from: 2, skip_empty_lines: true })
+      .map(([first]) => first)
+      .filter((value) => value.trim());
   }
   if (filePath.endsWith('.csv')) {
     const records = csvParse<Record<string, string>>(contents, { bom: true, columns: true });
@@ -126,7 +136,11 @@ function parseExternalFileContents(contents: string, filePath: string) {
   return contents;
 }
 
-function readExternalGlob(basePath: string, resolvedPath: string): unknown[] {
+function readExternalGlob(
+  basePath: string,
+  resolvedPath: string,
+  options?: ExternalFileLoadOptions,
+): unknown[] {
   // Only the reference is a pattern. Even brace sets in the base directory are literal.
   const pattern = path.resolve(
     escapeGlob(basePath, { windowsPathsNoEscape: true, magicalBraces: true }),
@@ -148,7 +162,7 @@ function readExternalGlob(basePath: string, resolvedPath: string): unknown[] {
       }
       throw error;
     }
-    const parsed = parseExternalFileContents(contents, file);
+    const parsed = parseExternalFileContents(contents, file, options);
     // Empty YAML contributes no rows. JSON null is a value.
     return (file.endsWith('.yaml') || file.endsWith('.yml')) && parsed == null ? [] : parsed;
   });
@@ -157,6 +171,8 @@ function readExternalGlob(basePath: string, resolvedPath: string): unknown[] {
 interface ExternalFileLoadOptions {
   /** The caller already rendered the path; do not evaluate templates introduced by its values. */
   skipPathRendering?: boolean;
+  /** Read the first column after the header as a list of strings. */
+  csvFirstColumn?: boolean;
 }
 
 /**
@@ -228,7 +244,7 @@ export function maybeLoadFromExternalFile(
   const resolvedPath = path.resolve(basePath, pathToUse);
 
   if (!fs.existsSync(resolvedPath) && hasMagic(pathToUse, { windowsPathsNoEscape: true })) {
-    return readExternalGlob(basePath, resolvedPath);
+    return readExternalGlob(basePath, resolvedPath, options);
   }
 
   let contents: string;
@@ -241,7 +257,7 @@ export function maybeLoadFromExternalFile(
     throw new Error(`Failed to read file ${resolvedPath}: ${error}`);
   }
   try {
-    return parseExternalFileContents(contents, resolvedPath);
+    return parseExternalFileContents(contents, resolvedPath, options);
   } catch (error) {
     if (resolvedPath.endsWith('.json')) {
       throw new Error(`Failed to parse JSON file ${resolvedPath}: ${error}`);
