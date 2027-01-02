@@ -143,43 +143,42 @@ function defaultRenderDependencies(args: NunjucksAstNode[]): NunjucksAstNode[] {
   return required;
 }
 
-// Only literals can decide reachability here. A name may be a loop local,
-// and dependency discovery must never evaluate a user function or filter.
-function literalTruth(node: unknown): boolean | undefined {
-  let negated = false;
-  while (isNunjucksAstNode(node)) {
-    if (node.typename === 'Literal') {
-      return Boolean(node.value) !== negated;
-    }
-    if (node.typename === 'Not') {
-      negated = !negated;
-      node = node.target;
-    } else if (node.typename === 'Group') {
-      const children = childrenOf(node);
-      node = children.length === 1 ? children[0] : undefined;
-    } else {
+function unwrapGroup(node: unknown): NunjucksAstNode | undefined {
+  while (isNunjucksAstNode(node) && node.typename === 'Group') {
+    const children = childrenOf(node);
+    if (children.length !== 1) {
       break;
     }
+    node = children[0];
   }
-  return undefined;
+  return isNunjucksAstNode(node) ? node : undefined;
 }
 
-// Nunjucks nests a chain like a or true or b on the left. Walk it once,
-// keeping a as a dependency but stopping before b.
-function renderCondition(node: unknown) {
-  const operator = isNunjucksAstNode(node) ? node.typename : undefined;
-  const operands: unknown[] = [];
-  if (operator === 'And' || operator === 'Or') {
-    while (isNunjucksAstNode(node) && node.typename === operator) {
-      operands.push(node.right);
-      node = node.left;
-    }
+// Only literals can decide reachability here. A name may be a loop local,
+// and dependency discovery must never evaluate a user function or filter.
+function literalTruth(node: NunjucksAstNode | undefined): boolean | undefined {
+  let negated = false;
+  while (node?.typename === 'Not') {
+    negated = !negated;
+    node = unwrapGroup(node.target);
   }
-  operands.push(node);
+  return node?.typename === 'Literal' ? Boolean(node.value) !== negated : undefined;
+}
 
+// Visit a chain of the same operator left to right, regardless of parentheses.
+// In a or true or b, keep a as a dependency but stop before b.
+function renderCondition(node: unknown) {
+  const root = unwrapGroup(node);
+  const operator = root?.typename;
+  const operands = [root];
   const dependencies: unknown[] = [];
   let truth: boolean | undefined;
-  for (const operand of operands.reverse()) {
+  while (operands.length) {
+    const operand = operands.pop();
+    if ((operator === 'And' || operator === 'Or') && operand?.typename === operator) {
+      operands.push(unwrapGroup(operand.right), unwrapGroup(operand.left));
+      continue;
+    }
     truth = literalTruth(operand);
     if (truth === undefined) {
       dependencies.push(operand);

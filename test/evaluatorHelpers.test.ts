@@ -167,6 +167,9 @@ describe('rendering', () => {
     ['{{ x if true else backup }}', 'A'],
     ['{{ backup if false else x }}', 'A'],
     ['{{ false and backup }}', 'false'],
+    ['{{ (true and false) and backup }}', 'false'],
+    ['{{ x if ((true or false)) else backup }}', 'A'],
+    ['{{ x if false or (true or backup) else other }}', 'A'],
     ['{{ true or backup() }}', 'true'],
     ['{{ false or (not false) or backup }}', 'true'],
     ['{% if true or backup %}{{ x }}{% else %}{{ other }}{% endif %}', 'A'],
@@ -175,6 +178,14 @@ describe('rendering', () => {
   ])('ignores unreachable dependencies when rendering %s in a loop', async (body, expected) => {
     const output = `{% for x in values %}${body}{% endfor %}`;
     expect(await render('{{ output }}', { output, values: ['A'] })).toBe(expected);
+  });
+
+  it('requires the first operand of a grouped condition before short-circuiting', async () => {
+    const preview =
+      '{% for label in labels %}{{ label if (enabled or true) else backup }}{% endfor %}';
+    const vars = { preview, labels: ['A'] };
+    expect(await render('{{preview}}', vars)).toBe(preview);
+    expect(await render('{{preview}}', { ...vars, enabled: false })).toBe('A');
   });
 
   it.each([
