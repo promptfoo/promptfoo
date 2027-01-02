@@ -190,6 +190,19 @@ describe('rendering', () => {
     expect(await render('{{ output }}', { ...vars, enabled: false })).toBe(output);
   });
 
+  it.each([
+    ['{% if enabled %}{{ note | trim }}{% endif %}{% set enabled = true %}', 'B'],
+    [
+      '{% if x %}{% set enabled = true %}{% endif %}{% if enabled %}{{ note | trim }}{% endif %}',
+      'BB',
+    ],
+  ])('checks dependencies when a loop can reassign its flag in %s', async (body, expected) => {
+    const output = `{% for x in values %}${body}{% endfor %}`;
+    const vars = { output, values: ['A', 'B'], enabled: false };
+    expect(await render('{{ output }}', vars)).toBe(output);
+    expect(await render('{{ output }}', { ...vars, note: ' B ' })).toBe(expected);
+  });
+
   it('requires the first operand of a grouped condition before short-circuiting', async () => {
     const preview =
       '{% for label in labels %}{{ label if (enabled or true) else backup }}{% endfor %}';
@@ -243,6 +256,20 @@ describe('rendering', () => {
     expect(await render('{{ output }}', vars)).toBe(output);
     expect(await render('{{ output }}', { ...vars, other: ' B ' })).toBe('B');
     expect(await render('{{ output }}', { ...vars, backup: ' C ' })).toBe('C');
+  });
+
+  it('checks a fallback that can change between loop iterations', async () => {
+    const body = '{{ x | default((backup | d(other)) | trim, true) }}';
+    const output = `{% for x in data.values %}${body}{% set other = null %}{% endfor %}`;
+    const vars = { output, data: { values: ['', ''] }, other: ' B ' };
+    expect(await render('{{ output }}', vars)).toBe(output);
+    expect(await render('{{ output }}', { ...vars, backup: ' C ' })).toBe('CC');
+    expect(
+      await render('{{ output }}', {
+        ...vars,
+        output: `{% for x in data.values %}${body}{% endfor %}`,
+      }),
+    ).toBe('BB');
   });
 
   it.each(['fallback | default("D")', '(fallback.label | d("D"))'])(

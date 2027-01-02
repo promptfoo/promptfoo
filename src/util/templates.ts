@@ -91,7 +91,8 @@ function lookupSegment(node: unknown): string | undefined {
 }
 
 const rendererGlobals = new Set(['env', 'range', 'cycler', 'joiner']);
-type ReferenceMode = 'inputs' | 'references' | { renderVars: Record<string, unknown> };
+type RenderInputs = { vars: Record<string, unknown>; assigned?: Set<string> };
+type ReferenceMode = 'inputs' | 'references' | RenderInputs;
 type VariableReference = { root: string; path: string; plainIterable?: boolean };
 
 // Consume each lookup chain once. Dynamic indexes remain separate expressions,
@@ -120,22 +121,48 @@ function isDefaultFilter(node: NunjucksAstNode): boolean {
   return node.typename === 'Filter' && (name === 'default' || name === 'd');
 }
 
+// A later set can change an input before the next iteration. Collect targets
+// independently of lexical bindings, including assignments in conditional bodies.
+function collectSetTargets(root: NunjucksAstNode): Set<string> {
+  const assigned = new Set<string>();
+  const pending: unknown[] = [root];
+  while (pending.length) {
+    const node = pending.pop();
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        pending.push(child);
+      }
+    } else if (isNunjucksAstNode(node)) {
+      if (node.typename === 'Set') {
+        addBindingNames(assigned, node.targets);
+        pending.push(node.body); // Capture bodies are absent from Set.fields.
+      }
+      for (const field of node.fields ?? []) {
+        pending.push(node[field]);
+      }
+    }
+  }
+  return assigned;
+}
+
 // Only read literals and direct input data. Never invoke a getter or mistake
 // a top-level value for a loop local with the same name.
-function knownInput(node: unknown, vars: Record<string, unknown>, scope: Set<string>): unknown {
+function knownInput(node: unknown, { vars, assigned }: RenderInputs, scope: Set<string>): unknown {
   const input = unwrapGroup(node);
   if (input?.typename === 'Literal') {
     return input.value;
   }
   const name = getSymbolName(input);
-  return name && !scope.has(name) ? Object.getOwnPropertyDescriptor(vars, name)?.value : undefined;
+  return name && !scope.has(name) && !assigned?.has(name)
+    ? Object.getOwnPropertyDescriptor(vars, name)?.value
+    : undefined;
 }
 
 // Missing names on either side of a fallback lookup are safe. Check both sides
 // for eagerly evaluated expressions like the filter in defaults[locale | trim].
 function defaultRenderDependencies(
   args: NunjucksAstNode[],
-  vars: Record<string, unknown>,
+  inputs: RenderInputs,
   scope: Set<string>,
 ): NunjucksAstNode[] {
   // Follow wrapper filters through to a guarded operand. A default without
@@ -145,7 +172,9 @@ function defaultRenderDependencies(
     if (filter?.typename !== 'Filter') {
       return false;
     }
-    return !isDefaultFilter(filter) || knownInput(childrenOf(filter.args)[1], vars, scope) != null;
+    return (
+      !isDefaultFilter(filter) || knownInput(childrenOf(filter.args)[1], inputs, scope) != null
+    );
   }
 
   const required = [args[0]];
@@ -219,10 +248,10 @@ function renderCondition(node: unknown) {
   return { dependencies, truth: dependencies.length ? undefined : truth };
 }
 
-function renderBranches(node: NunjucksAstNode, vars: Record<string, unknown>, scope: Set<string>) {
+function renderBranches(node: NunjucksAstNode, inputs: RenderInputs, scope: Set<string>) {
   const { dependencies, truth } = renderCondition(node.cond);
   const selected =
-    truth ?? (node.typename === 'If' ? knownInput(node.cond, vars, scope) : undefined);
+    truth ?? (node.typename === 'If' ? knownInput(node.cond, inputs, scope) : undefined);
   if (typeof selected !== 'boolean') {
     return [...dependencies, node.body, node.else_];
   }
@@ -243,7 +272,7 @@ function expressionChildren(
       return renderCondition(node).dependencies;
     }
     if (node.typename === 'If' || node.typename === 'InlineIf') {
-      return renderBranches(node, mode.renderVars, scope);
+      return renderBranches(node, mode, scope);
     }
   }
 
@@ -259,7 +288,7 @@ function expressionChildren(
         return [args[0]];
       }
       return typeof mode === 'object' && isDefaultFilter(node)
-        ? defaultRenderDependencies(args, mode.renderVars, scope)
+        ? defaultRenderDependencies(args, mode, scope)
         : args;
     }
     case 'FunCall': {
@@ -504,6 +533,9 @@ function loopReferences(template: string, mode: ReferenceMode) {
   if (hasForLoop(template)) {
     const parsed = parseNunjucksTemplate(template);
     if (parsed.ok) {
+      if (typeof mode === 'object' && template.includes('set')) {
+        return freeVariables(parsed.ast, { ...mode, assigned: collectSetTargets(parsed.ast) });
+      }
       return freeVariables(parsed.ast, mode);
     }
   }
@@ -513,7 +545,7 @@ export function referencesUndefinedVariables(
   template: string,
   vars: Record<string, unknown>,
 ): boolean {
-  const references = loopReferences(template, { renderVars: vars });
+  const references = loopReferences(template, { vars });
   if (references) {
     // The AST already knows the exact root, including Unicode names. _conversation
     // is supplied only for some evaluations, so retain it as a dependency here.
