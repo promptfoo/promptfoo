@@ -17,8 +17,11 @@ function calculatePercentile(durations: number[], percentile: number): number {
   }
 
   const sorted = [...durations].sort((a, b) => a - b);
-  const index = Math.ceil((percentile / 100) * sorted.length) - 1;
-  return sorted[Math.max(0, index)];
+  // p99.9 of 1000 computes as 999.0000000000001. Check the lower rank's
+  // coverage in percentage units before advancing to the next duration.
+  const rank = Math.floor((percentile / 100) * sorted.length);
+  const coverage = (rank * 100) / sorted.length;
+  return sorted[Math.max(0, coverage >= percentile ? rank - 1 : rank)];
 }
 
 export const handleTraceSpanDuration = ({
