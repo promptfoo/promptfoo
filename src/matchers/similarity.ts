@@ -177,6 +177,10 @@ export async function matchesSimilarity(
   metric: SimilarityMetric = 'cosine',
   callContext?: CallApiContextParams,
 ): Promise<Omit<GradingResult, 'assertion'>> {
+  if (!Number.isFinite(threshold)) {
+    return graderFail('Invalid similarity threshold: expected a finite number');
+  }
+
   if (
     metric === 'cosine' &&
     cliState.config?.redteam &&

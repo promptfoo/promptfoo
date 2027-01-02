@@ -9,7 +9,7 @@ The `similar` assertion checks if an embedding of the LLM's output
 is semantically similar to the expected value,
 using a configurable similarity or distance metric with a threshold.
 
-Thresholds use the raw metric value. An exact match at the threshold passes `similar` and fails `not-similar`. For cosine similarity and dot product, the assertion score is that value, or `1 - similarity` for `not-similar`. Negative scores and scores above 1 are preserved.
+Use a finite threshold in the raw metric's units. A non-finite threshold fails both assertions with score 0 before any embedding request. An exact match at the threshold passes `similar` and fails `not-similar`. For cosine similarity and dot product, the assertion score is that value, or `1 - similarity` for `not-similar`. Negative scores and scores above 1 are preserved.
 
 Embeddings must be non-empty arrays of finite numbers with matching dimensions. Invalid embeddings or a non-finite result (`NaN` or infinity) fail the assertion with score 0, including for `not-similar`.
 
