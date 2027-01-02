@@ -328,7 +328,9 @@ it.each(['grouped', 'serial', 'concurrent'])(
     expect(calls).toContain('beforeAll');
     expect(calls).not.toContain('afterAll');
     expect(events.mock.calls.map((call) => call[0])).not.toContain('eval_ran');
-    expect(save).not.toHaveBeenCalled();
+    // One save marks the run as started, and one records that its only row is saved.
+    expect(save).toHaveBeenCalledTimes(2);
+    expect((await Eval.findById(record.id))?.hasIncompleteResults).toBe(false);
     expect(error.mock.calls.flat().join()).not.toContain('Assertion grading failed');
   },
 );

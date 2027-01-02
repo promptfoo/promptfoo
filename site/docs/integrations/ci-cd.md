@@ -84,6 +84,9 @@ npx --no-install promptfoo eval --no-share -o report.html
 # JUnit XML for native CI test-report viewers
 npx --no-install promptfoo eval --no-share -o results.junit.xml
 
+# SARIF for GitHub code scanning
+npx promptfoo@latest eval -o results.sarif
+
 # Multiple formats
 npx --no-install promptfoo eval --no-share -o results.json -o report.html -o results.junit.xml
 ```

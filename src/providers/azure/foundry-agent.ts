@@ -310,6 +310,10 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
     // The project client owns its Azure credential.
   }
 
+  protected override getFingerprintOperation() {
+    return 'foundry-agent';
+  }
+
   constructor(deploymentName: string, options: AzureAssistantProviderOptions = {}) {
     super(deploymentName, options);
     this.assistantConfig = options.config || {};
@@ -352,6 +356,10 @@ export class AzureFoundryAgentProvider extends AzureGenericProvider {
     if (this.assistantConfig.functionToolCallbacks) {
       void this.preloadFunctionCallbacks();
     }
+  }
+
+  getFingerprintConfig() {
+    return { ...super.getFingerprintConfig(), projectUrl: this.projectUrl };
   }
 
   private initializeClient(): Promise<FoundryProjectClient> {

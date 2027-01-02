@@ -510,6 +510,14 @@ abstract class OllamaGenerationProvider implements ApiProvider {
   abstract id(): string;
   protected abstract get operationName(): 'chat' | 'completion';
 
+  getFingerprintConfig() {
+    return {
+      ...this.config,
+      modelName: this.modelName,
+      apiBaseUrl: getOllamaApiUrl(this.env, this.operationName === 'chat' ? 'chat' : 'generate'),
+    };
+  }
+
   async callApi(
     prompt: string,
     context?: CallApiContextParams,

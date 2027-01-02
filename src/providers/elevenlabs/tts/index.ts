@@ -35,6 +35,7 @@ export class ElevenLabsTTSProvider
 {
   private cache: ElevenLabsCache;
   private costTracker: CostTracker;
+  private readonly authoredConfig: ElevenLabsTTSConfig;
 
   constructor(modelName: string, options: ElevenLabsProviderOptions<ElevenLabsTTSConfig> = {}) {
     const { id, env, config } = options;
@@ -72,6 +73,7 @@ export class ElevenLabsTTSProvider
       env,
     );
 
+    this.authoredConfig = { ...this.config };
     this.cache = new ElevenLabsCache({
       enabled: this.config.cache !== false,
       ttl: this.config.cacheTTL,
@@ -89,6 +91,11 @@ export class ElevenLabsTTSProvider
   }
 
   private initPromise: Promise<void> | null = null;
+
+  getFingerprintConfig() {
+    // Initialization writes generated voice and dictionary IDs into this.config.
+    return this.authoredConfig;
+  }
 
   /**
    * Initialize advanced features like voice design, remix, and pronunciation dictionaries

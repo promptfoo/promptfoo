@@ -1,5 +1,6 @@
 import { importModule } from '../../esm';
 import invariant from '../../util/invariant';
+import { promptExportNames } from '../id';
 
 import type { ApiProvider, Prompt, PromptFunctionContext, VarValue } from '../../types/index';
 
@@ -29,6 +30,16 @@ export async function processJsFile(
   labelPath: string = filePath,
 ): Promise<Prompt[]> {
   const promptFunction = await importModule(filePath, functionName);
+  const runPrompt: Prompt['function'] = (context) =>
+    promptFunction(
+      transformContext({
+        ...context,
+        config: prompt.config ?? {},
+      }),
+    );
+  if (functionName) {
+    promptExportNames.set(runPrompt, functionName);
+  }
   return [
     {
       raw: String(promptFunction),
@@ -37,13 +48,7 @@ export async function processJsFile(
         : functionName
           ? `${labelPath}:${functionName}`
           : labelPath,
-      function: (context) =>
-        promptFunction(
-          transformContext({
-            ...context,
-            config: prompt.config ?? {},
-          }),
-        ),
+      function: runPrompt,
       config: prompt.config ?? {},
     },
   ];

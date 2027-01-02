@@ -128,6 +128,11 @@ export abstract class AwsBedrockGenericProvider {
     }
   }
 
+  getFingerprintConfig() {
+    // The region can come from the environment. Never include the environment itself.
+    return { ...this.config, modelName: this.modelName, region: this.getRegion() };
+  }
+
   id(): string {
     return `bedrock:${this.modelName}`;
   }

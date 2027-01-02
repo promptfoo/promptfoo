@@ -9,15 +9,16 @@ import {
   persistRepeatMetadata,
   persistTraceMetadata,
   projectGradingResult,
+  projectIdentityMetadata,
   projectOutputMetadata,
   projectPrompt,
   projectProviderResponse,
   projectTestCase,
   redactSensitiveResultFieldsForDb,
   sanitizeForDb,
-  sanitizeForDbWithSecrets,
   sanitizeGradingResultForDb,
-  sanitizeProvider,
+  sanitizeResultInputs,
+  serializeResultForStorage,
   serializeResultProviderRefs,
   surfaceRepeatMetadata,
   surfaceTraceMetadata,
@@ -56,9 +57,10 @@ export function persistResultMetadata(
     EvaluateResult,
     'testCase' | 'metadata' | 'traceId' | 'evaluationId' | 'repeatIndex' | 'repeatGroupId'
   >,
+  source = row.metadata,
 ) {
   const pluginId = assignedPluginId(row.testCase);
-  const metadata = pluginId ? { ...row.metadata, pluginId } : row.metadata;
+  const metadata = pluginId ? { ...source, pluginId } : source;
   return persistTraceMetadata(
     persistRepeatMetadata(metadata, row.repeatIndex, row.repeatGroupId),
     row.traceId,
@@ -73,19 +75,19 @@ export default class EvalResult {
     opts?: { persist: boolean },
   ) {
     const persist = opts?.persist == null ? true : opts.persist;
+    const serialized = serializeResultForStorage(result);
     const {
       prompt,
       error,
       score,
       latencyMs,
       success,
-      provider,
       gradingResult,
       namedScores,
       cost,
       failureReason,
-      testCase,
-    } = serializeResultProviderRefs(result);
+    } = serialized;
+    const sanitized = sanitizeResultInputs(serialized);
 
     const processedResponse = persist
       ? await extractAndStoreBinaryData(result.response, {
@@ -105,10 +107,10 @@ export default class EvalResult {
     const args = {
       id: crypto.randomUUID(),
       evalId,
-      testCase: sanitizeForDbWithSecrets(testCase),
+      testCase: sanitized.testCase,
       promptIdx: result.promptIdx,
       testIdx: result.testIdx,
-      prompt: sanitizeForDbWithSecrets(prompt),
+      prompt: sanitized.prompt,
       promptId: hashPrompt(prompt),
       error: error?.toString(),
       success,
@@ -116,10 +118,10 @@ export default class EvalResult {
       response: sanitizeForDb(processedResponse || null),
       gradingResult: sanitizeForDb(gradingResult || null),
       namedScores: sanitizeForDb(namedScores),
-      provider: sanitizeProvider(provider),
+      provider: sanitized.provider,
       latencyMs,
       cost,
-      metadata: sanitizeForDb(persistResultMetadata(result)),
+      metadata: sanitizeForDb(persistResultMetadata(result, sanitized.metadata)),
       failureReason,
     };
     if (persist) {
@@ -153,7 +155,7 @@ export default class EvalResult {
           })
         : result.response;
       processedResults.push({
-        ...serializeResultProviderRefs(result),
+        ...serializeResultForStorage(result),
         response: processedResponse ?? undefined,
       });
     }
@@ -171,17 +173,18 @@ export default class EvalResult {
           repeatGroupId: _repeatGroupId,
           ...rest
         } = result;
+        const sanitized = sanitizeResultInputs(result);
         const sanitizedResult = {
           ...rest,
-          testCase: sanitizeForDbWithSecrets(result.testCase),
-          prompt: sanitizeForDbWithSecrets(result.prompt),
+          testCase: sanitized.testCase,
+          prompt: sanitized.prompt,
           ...redactSensitiveResultFieldsForDb({
             response: sanitizeForDb(result.response),
             gradingResult: sanitizeForDb(result.gradingResult),
-            metadata: sanitizeForDb(persistResultMetadata(result)),
+            metadata: sanitizeForDb(persistResultMetadata(result, sanitized.metadata)),
           }),
           namedScores: sanitizeForDb(result.namedScores),
-          provider: result.provider ? sanitizeProvider(result.provider) : result.provider,
+          provider: sanitized.provider,
         };
         const dbResult = await tx
           .insert(evalResultsTable)
@@ -533,14 +536,16 @@ export default class EvalResult {
       testIdx: this.testIdx,
       tokenUsage,
       vars: shouldStripTestVars ? {} : this.testCase.vars || {},
-      metadata: shouldStripMetadata
-        ? {}
-        : projectOutputMetadata(
-            fields.metadata,
-            shouldStripResponseOutput,
-            fields.response?.metadata,
-            this.testCase.metadata,
-          ),
+      metadata: projectIdentityMetadata(
+        this,
+        projectOutputMetadata(
+          fields.metadata,
+          shouldStripResponseOutput,
+          fields.response?.metadata,
+          this.testCase.metadata,
+        ),
+        { stripMetadata: shouldStripMetadata, stripGradingResult: shouldStripGradingResult },
+      ),
       failureReason: this.failureReason,
     };
   }

@@ -213,6 +213,16 @@ describe('Azure realtime connections', () => {
     },
   );
 
+  it('fingerprints the effective conversation setting for a row', () => {
+    const p = provider({ maintainContext: false });
+    expect(p.getFingerprintConfig({ conversationId: 0 }).maintainContext).toBe(false);
+    const promptConfig = { maintainContext: true };
+    expect(p.getFingerprintConfig({ conversationId: 0, promptConfig }).maintainContext).toBe(true);
+    expect(p.getFingerprintConfig({ conversationId: '', promptConfig }).maintainContext).toBe(
+      false,
+    );
+  });
+
   it.each([undefined, ''])(
     'closes stateless connections for conversation %j even with maintainContext',
     async (id) => {

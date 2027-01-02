@@ -192,13 +192,16 @@ type RealtimeUserContent =
       image_url: string;
     };
 
+export function usesRealtimeSession(id: unknown, maintainContext: unknown): boolean {
+  return (
+    maintainContext !== false && (typeof id === 'number' || (typeof id === 'string' && id !== ''))
+  );
+}
+
 // Mirror the evaluator's conversation boundaries, including columns with duplicate prompt IDs.
 export function realtimeConversationKey(context?: CallApiContextParams, maintainContext?: boolean) {
   const id = context?.test?.metadata?.conversationId;
-  if (
-    (context?.prompt?.config?.maintainContext ?? maintainContext) === false ||
-    !(typeof id === 'number' || (typeof id === 'string' && id !== ''))
-  ) {
+  if (!usesRealtimeSession(id, context?.prompt?.config?.maintainContext ?? maintainContext)) {
     return undefined;
   }
   const prompt = context?.prompt;
@@ -268,6 +271,30 @@ export class OpenAiRealtimeProvider extends OpenAiGenericProvider {
   config: OpenAiRealtimeOptions;
 
   private readonly turns = new AgenticRunQueue('Realtime turn cancelled');
+
+  // Requests keep the provider headers that the row does not replace.
+  protected override getRowHeaders(promptConfig?: OpenAiRealtimeOptions) {
+    return { ...this.config.headers, ...promptConfig?.headers };
+  }
+
+  protected override getFingerprintOperation() {
+    return 'realtime';
+  }
+
+  override getFingerprintConfig(context?: {
+    conversationId?: unknown;
+    promptConfig?: OpenAiRealtimeOptions;
+  }) {
+    const promptHandler = context?.promptConfig?.functionCallHandler;
+    return {
+      ...super.getFingerprintConfig(context),
+      maintainContext: usesRealtimeSession(
+        context?.conversationId,
+        context?.promptConfig?.maintainContext ?? this.config.maintainContext,
+      ),
+      ...(typeof promptHandler === 'function' && { functionCallHandler: promptHandler }),
+    };
+  }
 
   private async getRealtimeToolConfig(): Promise<Record<string, unknown>> {
     const { tools, tool_choice: choice } = this.config;

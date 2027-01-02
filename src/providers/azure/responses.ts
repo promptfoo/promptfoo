@@ -95,6 +95,10 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
   private processor: ResponsesProcessor;
   private readonly isDefaultTextProvider: boolean;
 
+  protected override getFingerprintOperation() {
+    return 'responses';
+  }
+
   constructor(
     deploymentName: string,
     options: AzureProviderOptions<AzureResponsesOptions> & { isDefaultTextProvider?: boolean } = {},

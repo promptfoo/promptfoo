@@ -8,6 +8,8 @@ export const providerDeclarations = new WeakMap<
     defaultApiKeyEnvar?: string;
     defaultHeaders: ReadonlyMap<string, string>;
     scopedApiKey?: string;
+    // The directory that the user wrote, not the one that loading adds.
+    basePath?: string;
   }
 >();
 

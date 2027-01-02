@@ -31,6 +31,10 @@ export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
     return this.evaluation.resultPersistenceFailed;
   }
 
+  get hasIncompleteResults() {
+    return this.evaluation.hasIncompleteResults;
+  }
+
   appendResult(result: EvaluateResult): Promise<void> {
     return this.evaluation.addResult(result);
   }
@@ -43,11 +47,17 @@ export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
     return this.evaluation.hasResultPersistenceFailure(result);
   }
 
-  readCompletedIndexPairs(options?: { excludeErrors?: boolean }): Promise<Set<string>> {
+  readCompletedIndexPairs({
+    excludeErrors,
+    restoreOutcomes = !excludeErrors,
+  }: {
+    excludeErrors?: boolean;
+    restoreOutcomes?: boolean;
+  } = {}): Promise<Set<string>> {
     return EvalResult.getCompletedIndexPairs(this.id, {
-      ...options,
+      excludeErrors,
       restoreOutcomesFor:
-        options?.excludeErrors || this.evaluation.useOldResults() ? undefined : this.prompts,
+        restoreOutcomes && !this.evaluation.useOldResults() ? this.prompts : undefined,
     });
   }
 
@@ -85,6 +95,10 @@ export class EvalEvaluationStore implements EvaluationStore<Eval, EvalResult> {
 
   setDurationMs(durationMs: number): void {
     this.evaluation.setDurationMs(durationMs);
+  }
+
+  setResultsIncomplete(incomplete: boolean): void {
+    this.evaluation.setResultsIncomplete(incomplete);
   }
 
   setVars(vars: string[]): void {

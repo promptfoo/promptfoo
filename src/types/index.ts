@@ -521,6 +521,8 @@ export interface EvaluateSummaryV3 {
   prompts: CompletedPrompt[];
   stats: EvaluateStats;
   repeatStability?: RepeatStabilitySummary;
+  /** Planned rows are missing, because the run stopped early or could not save them. */
+  incomplete?: boolean;
 }
 
 export interface EvaluateSummaryV2 {

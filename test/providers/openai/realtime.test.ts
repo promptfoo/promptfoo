@@ -648,6 +648,41 @@ describe('persistent turns', () => {
     expect(next.events('conversation.item.create')[0]).not.toHaveProperty('previous_item_id');
   });
 
+  it('fingerprints the effective conversation setting for a row', () => {
+    const p = provider({ maintainContext: false });
+    expect(p.getFingerprintConfig({ conversationId: 0 }).maintainContext).toBe(false);
+    const promptConfig = { maintainContext: true };
+    expect(p.getFingerprintConfig({ conversationId: 0, promptConfig }).maintainContext).toBe(true);
+    expect(p.getFingerprintConfig({ conversationId: '', promptConfig }).maintainContext).toBe(
+      false,
+    );
+  });
+
+  it('fingerprints stateless turns the same before and after the first call', async () => {
+    const p = provider();
+    const first = p.getFingerprintConfig({});
+    expect(first).toMatchObject({ maintainContext: false });
+    expect(p.getFingerprintConfig({ conversationId: 0 })).toMatchObject({ maintainContext: true });
+    await turn(p, context());
+    expect(p.getFingerprintConfig({})).toEqual(first);
+  });
+
+  it('fingerprints the handler that the current row runs', async () => {
+    const configured = async () => 'configured';
+    const current = async () => 'current';
+    const earlier = async () => 'earlier';
+    const p = provider({ functionCallHandler: configured });
+    const row = { promptConfig: { functionCallHandler: current } };
+    const first = p.getFingerprintConfig(row);
+    expect(first.functionCallHandler).toBe(current);
+    expect(p.getFingerprintConfig({}).functionCallHandler).toBe(configured);
+    await turn(p, context(undefined, { functionCallHandler: earlier }));
+    expect(p.getFingerprintConfig(row)).toEqual(first);
+    expect(p.getFingerprintConfig({}).functionCallHandler).toBe(configured);
+    await turn(p, context());
+    expect(p.config.functionCallHandler).toBe(configured);
+  });
+
   it('treats an empty conversation ID as stateless', async () => {
     const ws = await turn(provider({ maintainContext: true }), context(''));
     expect(ws.readyState).not.toBe(Socket.OPEN);

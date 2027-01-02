@@ -155,6 +155,10 @@ export class OpenClawAgentProvider implements ApiProvider {
     }
   }
 
+  getFingerprintConfig() {
+    return { ...this.openclawConfig, gateway_url: this.gatewayUrl };
+  }
+
   get retainsSession(): boolean {
     return Boolean(this.openclawConfig.session_key);
   }

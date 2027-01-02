@@ -6,6 +6,7 @@ import {
   RealtimeSessions,
   realtimeConversationKey,
   sumRealtimeUsage,
+  usesRealtimeSession,
 } from '../openai/realtime';
 import { getOpenAICacheReadInputTokens } from '../openai/util';
 import { AzureGenericProvider } from './generic';
@@ -32,6 +33,24 @@ function getAzureRealtimeBaseUrl(baseUrl: string): string {
 export class AzureRealtimeProvider extends AzureGenericProvider {
   private readonly sessions = new RealtimeSessions();
   private readonly turns = new AgenticRunQueue('Azure Realtime turn cancelled');
+
+  protected override getFingerprintOperation() {
+    return 'realtime';
+  }
+
+  override getFingerprintConfig(context?: {
+    conversationId?: unknown;
+    promptConfig?: OpenAiRealtimeOptions;
+  }) {
+    return {
+      ...super.getFingerprintConfig(),
+      maintainContext: usesRealtimeSession(
+        context?.conversationId,
+        context?.promptConfig?.maintainContext ??
+          (this.config as OpenAiRealtimeOptions).maintainContext,
+      ),
+    };
+  }
 
   override async callApi(
     prompt: string,

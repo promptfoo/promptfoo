@@ -34,6 +34,7 @@ import {
   SUPPORTED_OUTPUT_FILE_FORMATS,
 } from './outputFormats';
 import { sanitizeConfigForOutput, sanitizeRuntimeOptions } from './sanitizer';
+import { createSarifLog } from './sarif';
 import { getNunjucksEngine } from './templates';
 
 import type Eval from '../models/eval';
@@ -41,6 +42,8 @@ import type { EvaluateResult, EvaluateTableOutput } from '../types';
 
 export interface OutputOptions {
   includeMedia?: boolean;
+  /** Config file that SARIF results point to, so GitHub code scanning can show them. */
+  configPath?: string;
 }
 
 // Every output path is always finalized post-run now (JSONL included), so nothing is
@@ -586,6 +589,12 @@ async function writeReport(
 
   if (outputExtension === 'junit.xml') {
     await writeJunitXmlOutput(outputPath, evalRecord);
+  } else if (outputExtension === 'sarif') {
+    const log = await createSarifLog(evalRecord, {
+      configPath: options.configPath,
+      promptfooVersion: VERSION,
+    });
+    await fsPromises.writeFile(outputPath, `${JSON.stringify(log, null, 2)}\n`);
   } else if (outputExtension === 'csv') {
     // Use streamEvalCsv for memory-efficient CSV generation
     // This produces the same format as WebUI CSV exports
@@ -774,6 +783,7 @@ export async function writeMultipleOutputs(
   outputPaths: string[],
   evalRecord: Eval,
   shareableUrl: string | null,
+  options: OutputOptions = {},
 ) {
   // Recover once from the original streams before rewriting any JSONL destination.
   let recovery: ReturnType<typeof collectJsonlResultsAfterPersistenceFailure> | undefined;
@@ -784,9 +794,9 @@ export async function writeMultipleOutputs(
           getJsonlOutputPaths(evalRecord.config.outputPath),
           evalRecord,
         );
-        return writeReport(outputPath, evalRecord, shareableUrl, {}, await recovery);
+        return writeReport(outputPath, evalRecord, shareableUrl, options, await recovery);
       }
-      return writeOutput(outputPath, evalRecord, shareableUrl);
+      return writeOutput(outputPath, evalRecord, shareableUrl, options);
     }),
   );
   const errors = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []));

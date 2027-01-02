@@ -48,6 +48,17 @@ export class LlamaProvider implements ApiProvider {
     this.id = id ? () => id : this.id;
   }
 
+  private getApiUrl(): string {
+    return (
+      resolveProviderEnv(this.env, ['LLAMA_BASE_URL'])?.value || 'http://localhost:8080'
+    ).replace(/\/+$/, '');
+  }
+
+  // The endpoint can come from the environment, which the stored config does not contain.
+  getFingerprintConfig() {
+    return { ...this.config, modelName: this.modelName, apiBaseUrl: this.getApiUrl() };
+  }
+
   id(): string {
     return `llama:${this.modelName}`;
   }
@@ -84,10 +95,6 @@ export class LlamaProvider implements ApiProvider {
       logit_bias: this.config?.logit_bias,
     };
 
-    const url = (
-      resolveProviderEnv(this.env, ['LLAMA_BASE_URL'])?.value || 'http://localhost:8080'
-    ).replace(/\/+$/, '');
-
     let response;
     try {
       response = await fetchWithCache<
@@ -96,7 +103,7 @@ export class LlamaProvider implements ApiProvider {
           })
         | string
       >(
-        `${url}/completion`,
+        `${this.getApiUrl()}/completion`,
         {
           method: 'POST',
           headers: {

@@ -60,6 +60,10 @@ export class ScriptCompletionProvider implements ApiProvider {
     return `exec:${this.scriptPath}`;
   }
 
+  getFingerprintConfig() {
+    return this.options?.config;
+  }
+
   async callApi(prompt: string, context?: CallApiContextParams): Promise<ProviderResponse> {
     const scriptParts = parseScriptParts(this.scriptPath);
     const fileHashes = getFileHashes(scriptParts);

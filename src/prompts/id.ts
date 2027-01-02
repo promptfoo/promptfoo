@@ -30,3 +30,6 @@ export function generateIdFromPrompt(prompt: PromptForIdGeneration): string {
   }
   return sha256(typeof prompt.raw === 'object' ? JSON.stringify(prompt.raw) : prompt.raw);
 }
+
+/** The export that a prompt function runs. Exports of one file can share a source and a label. */
+export const promptExportNames = new WeakMap<Function, string>();

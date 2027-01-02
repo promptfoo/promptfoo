@@ -79,7 +79,11 @@ import {
   resolveConfiguredProviderReference,
 } from '../util/gradingProvider';
 import invariant from '../util/invariant';
-import { safeJsonStringify, summarizeEvaluateResultForLogging } from '../util/json';
+import {
+  copyRestoredVars,
+  safeJsonStringify,
+  summarizeEvaluateResultForLogging,
+} from '../util/json';
 import { accumulateNamedMetric, backfillNamedScoreWeights } from '../util/namedMetrics';
 import { filterFiniteScores } from '../util/numeric';
 import { getProviderPromptOverride, isPromptAllowed } from '../util/promptMatching';
@@ -117,7 +121,17 @@ import { compileDerivedMetricFormula } from './derivedMetricFormula';
 import { PromptSuggestionsRejectedError, ticketRevisionRetryError } from './errors';
 import { MetaTicketRevisions } from './metaTicketRevisions';
 import { getResultIndexKey } from './resultIndex';
-import { PROMPTFOO_METADATA_KEY, sanitizeResultForJsonlArtifact } from './resultProcessing';
+import {
+  captureAuthoredVars,
+  captureHookVars,
+  PROMPTFOO_METADATA_KEY,
+  rememberDispatchedVars,
+  rememberExpandedVars,
+  rememberHookedVars,
+  rememberScorerReference,
+  rememberTransformedVars,
+  sanitizeResultForJsonlArtifact,
+} from './resultProcessing';
 import {
   ABORTED_GRADING_PREFIX,
   applyGradingError,
@@ -1093,10 +1107,12 @@ async function prepareTestVariables(
   const inputTransformDefault = getDefaultTest(testSuite)?.options?.transformVars;
 
   for (const testCase of tests) {
-    testCase.vars = {
+    const mergedVars = {
       ...(getDefaultTest(testSuite)?.vars || {}),
       ...testCase?.vars,
     };
+    copyRestoredVars(testCase.vars, mergedVars);
+    testCase.vars = mergedVars;
     if (!testCase.vars) {
       continue;
     }
@@ -1119,6 +1135,7 @@ async function applyInputTransform(
     return;
   }
 
+  const authored = captureAuthoredVars(testCase.vars, inputTransform);
   const literalVars = getLiteralVarNames(testCase);
   // A transform can mutate its input, including nested objects shared with the assigned trial.
   // Keep the originals for comparison and leave the assignment intact.
@@ -1165,6 +1182,7 @@ async function applyInputTransform(
       __promptfoo: { ...testCase.metadata?.__promptfoo, literalVars: [...names] },
     };
   }
+  rememberTransformedVars(vars, authored);
   testCase.vars = vars;
 }
 
@@ -1270,10 +1288,9 @@ async function prepareTestCaseForEval(
 
   if (typeof testCase.assertScoringFunction === 'string') {
     const { filePath: resolvedPath, functionName } = parseFileUrl(testCase.assertScoringFunction);
-    testCase.assertScoringFunction = await loadFunction<ScoringFunction>({
-      filePath: resolvedPath,
-      functionName,
-    });
+    const scorer = await loadFunction<ScoringFunction>({ filePath: resolvedPath, functionName });
+    rememberScorerReference(scorer, resolvedPath, functionName);
+    testCase.assertScoringFunction = scorer;
   }
 }
 
@@ -1335,6 +1352,7 @@ function appendRunEvalOptionsForTestCase({
     getEnvBool('PROMPTFOO_DISABLE_VAR_EXPANSION') || testCase.options?.disableVarExpansion
       ? [testCase.vars]
       : generateVarCombinations(testCase.vars || {}, getLiteralVarNames(testCase));
+  rememberExpandedVars(testCase.vars, varCombinations);
 
   const globalRepeat = normalizeRepeatCount(options.repeat);
   const testRepeat = normalizeRepeatCount(testCase.options?.repeat, globalRepeat);
@@ -1593,8 +1611,9 @@ function createRunEvalTest(
         agentOutcome: { ...assigned.data, caseId },
       };
       const sent = AgentOutcomeCaseSchema.safeParse(vars?.agentOutcome);
-      if (sent.success && sent.data.caseId === assigned.data.caseId) {
+      if (vars && sent.success && sent.data.caseId === assigned.data.caseId) {
         baseTest.vars = { ...vars, agentOutcome: { ...sent.data, caseId } };
+        rememberDispatchedVars(vars, baseTest.vars);
       }
     }
   }
@@ -1993,6 +2012,8 @@ interface EvalProcessingContext {
   metaTicketRevisions?: MetaTicketRevisions;
   numComplete: number;
   options: InternalEvaluateOptions;
+  /** Every row of the plan, including the rows that a resume skips. */
+  plannedIndexKeys: string[];
   promptEvalCounts: number[];
   prompts: CompletedPrompt[];
   rowsWithMaxScoreAssertion: Set<number>;
@@ -2557,9 +2578,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       testSuite: TestSuite;
     },
   ) {
+    const varsBeforeHook = captureHookVars(evalStep.test.vars);
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
       test: evalStep.test,
     });
+    rememberHookedVars(varsBeforeHook, beforeEachOut.test.vars);
     evalStep.test = beforeEachOut.test;
     // Resolve graders after the hook: Python hooks get the test as JSON, which strips
     // provider instances down to plain objects.
@@ -3179,6 +3202,29 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     );
   }
 
+  private async savePartialEval(
+    processingContext: EvalProcessingContext,
+    prompts: CompletedPrompt[],
+  ) {
+    this.store.setVars(Array.from(processingContext.vars));
+    await this.store.appendPrompts(prompts);
+    // The last planned row can be the one that stops the run. Then only the comparison
+    // assertions, which run after all rows, can still be missing.
+    if (
+      processingContext.rowsWithSelectBestAssertion.size > 0 ||
+      processingContext.rowsWithMaxScoreAssertion.size > 0 ||
+      !(await this.hasAllPlannedRows(processingContext.plannedIndexKeys))
+    ) {
+      this.store.setResultsIncomplete(true);
+    } else if (!this.store.resultPersistenceFailed) {
+      this.store.setResultsIncomplete(false);
+    }
+    // Early exits skip finalizeEvaluation().
+    if (this.store.persisted) {
+      await this.store.save();
+    }
+  }
+
   private async saveInterruptedEval({
     ciProgressReporter,
     globalTimeout,
@@ -3199,8 +3245,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     progressBarManager?.removeLogInterceptor();
     progressBarManager?.stop();
     ciProgressReporter?.finish();
-    this.store.setVars(Array.from(processingContext.vars));
-    await this.store.appendPrompts(prompts);
+    await this.savePartialEval(processingContext, prompts);
     return this.store.evaluation;
   }
 
@@ -3225,8 +3270,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
     progressBarManager?.stop();
     ciProgressReporter?.error(`Target unavailable (HTTP ${processingContext.targetErrorStatus})`);
-    this.store.setVars(Array.from(processingContext.vars));
-    await this.store.appendPrompts(prompts);
+    await this.savePartialEval(processingContext, prompts);
     return this.store.evaluation;
   }
 
@@ -3817,6 +3861,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     globalTimeout,
     maxEvalTimeMs,
     options,
+    plannedIndexKeys,
     processedIndices,
     progressBarManager,
     prompts,
@@ -3835,6 +3880,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     globalTimeout?: NodeJS.Timeout;
     maxEvalTimeMs: number;
     options: InternalEvaluateOptions;
+    plannedIndexKeys: string[];
     processedIndices: Set<number>;
     progressBarManager: ProgressBarManager | null;
     prompts: CompletedPrompt[];
@@ -3877,9 +3923,35 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       varNames,
     });
 
+    await this.clearIncompleteAfterCompletion(plannedIndexKeys);
     if (this.store.persisted) {
       await this.store.save();
     }
+  }
+
+  /** A killed process cannot record that rows are missing, so save the marker before they run. */
+  private async markIncompleteBeforeRun() {
+    if (this.store.persisted && !this.store.hasIncompleteResults) {
+      this.store.setResultsIncomplete(true);
+      await this.store.save();
+    }
+  }
+
+  /** Clear the marker only after every row of the full plan is saved, also after a resume. */
+  private async clearIncompleteAfterCompletion(plannedIndexKeys: string[]) {
+    if (!this.store.hasIncompleteResults || this.store.resultPersistenceFailed) {
+      return;
+    }
+    if (await this.hasAllPlannedRows(plannedIndexKeys)) {
+      this.store.setResultsIncomplete(false);
+    }
+  }
+
+  private async hasAllPlannedRows(plannedIndexKeys: string[]) {
+    const saved = this.store.persisted
+      ? await this.store.readCompletedIndexPairs({ restoreOutcomes: false })
+      : new Set(this.store.results.map(getResultIndexKey));
+    return plannedIndexKeys.every((key) => saved.has(key));
   }
 
   private async addMaxDurationTimeoutResults({
@@ -4049,6 +4121,11 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       logger.info(`Starting evaluation ${this.store.id}`);
     }
 
+    // A resume can still be refused, and then it must not change the saved evaluation.
+    if (!cliState.resume) {
+      await this.markIncompleteBeforeRun();
+    }
+
     // Add abort checks at key points
     checkAbort();
 
@@ -4144,11 +4221,16 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       }
     }
     const repeatCacheContextByTestIdx = buildRepeatCacheContextByTestIdx(runEvalOptions);
+    const plannedIndexKeys = runEvalOptions.map(getResultIndexKey);
     runEvalOptions = await filterCompletedResumeSteps(
       runEvalOptions,
       this.store,
       this.retryErrorResultIds,
     );
+    // A retry replaces saved rows, but a resume runs only rows that are missing.
+    if (cliState.resume && !cliState.retryMode && runEvalOptions.length > 0) {
+      await this.markIncompleteBeforeRun();
+    }
 
     const concurrencySettings = adjustConcurrencyForSerialFeatures({
       concurrency,
@@ -4168,6 +4250,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       metaTicketRevisions: revisions.enabled ? revisions : undefined,
       numComplete: 0,
       options,
+      plannedIndexKeys,
       promptEvalCounts: createPromptEvalCounts(prompts),
       prompts,
       rowsWithMaxScoreAssertion,
@@ -4326,6 +4409,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       globalTimeout,
       maxEvalTimeMs,
       options,
+      plannedIndexKeys,
       processedIndices,
       progressBarManager,
       prompts,

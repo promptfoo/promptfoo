@@ -5,6 +5,7 @@ import { getEnvString } from '../../envars';
 import logger from '../../logger';
 import { runPython } from '../../python/pythonUtils';
 import { safeJsonStringify } from '../../util/json';
+import { promptExportNames } from '../id';
 import { type ScriptPromptInput, toScriptContext } from '../utils';
 import type { Options as PythonShellOptions } from 'python-shell';
 
@@ -65,14 +66,18 @@ export function processPythonFile(
   const label =
     prompt.label ??
     (functionName ? `${labelPath}:${functionName}` : `${labelPath}: ${fileContent}`);
+  const promptFunction: Prompt['function'] = functionName
+    ? (context) =>
+        pythonPromptFunction(filePath, functionName, { ...context, config: prompt.config })
+    : (context) => pythonPromptFunctionLegacy(filePath, { ...context, config: prompt.config });
+  if (functionName) {
+    promptExportNames.set(promptFunction, functionName);
+  }
   return [
     {
       raw: fileContent,
       label,
-      function: functionName
-        ? (context) =>
-            pythonPromptFunction(filePath, functionName, { ...context, config: prompt.config })
-        : (context) => pythonPromptFunctionLegacy(filePath, { ...context, config: prompt.config }),
+      function: promptFunction,
       config: prompt.config,
     },
   ];

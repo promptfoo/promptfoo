@@ -6,6 +6,7 @@ import Eval from '../../models/eval';
 import { deduplicateTestCases, extractRuntimeVars, filterRuntimeVars } from '../../util/comparison';
 import { pathExists } from '../../util/file';
 import { readOutput, resultIsForTestCase } from '../../util/index';
+import { restoreRuntimeVars } from '../../util/json';
 
 import type { EvaluateResult, TestCase, TestSuite } from '../../types/index';
 
@@ -175,10 +176,7 @@ export async function filterTestsByResults(
       if (runtimeVars) {
         const testWithRuntimeVars: TestCase = {
           ...test,
-          vars: {
-            ...test.vars,
-            ...runtimeVars,
-          },
+          vars: restoreRuntimeVars(test.vars, runtimeVars),
         };
         logger.debug('[filterTestsByResults] Restored runtime vars for test', {
           varKeys: Object.keys(runtimeVars),
