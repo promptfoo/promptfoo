@@ -100,7 +100,9 @@ describe('DeepSeek request selection and pricing', () => {
       expect(p.id()).toBe('deepseek:' + model);
       expectCost((await send(p, counts(1000, 0))).cost, input);
       expectCost((await send(p, counts(0, 1000))).cost, output);
-      expectCost((await send(p, counts(1000, 0, 1000))).cost, cache);
+      const hit = await send(p, counts(1000, 0, 1000));
+      expectCost(hit.cost, cache);
+      expect(hit.tokenUsage?.completionDetails?.cacheReadInputTokens).toBe(1000);
       expect(request().url).toBe(endpoint);
       const body = await request().json();
       expect(body).toMatchObject({ model, messages: [{ role: 'user', content: 'Hello' }] });
