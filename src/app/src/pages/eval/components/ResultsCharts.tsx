@@ -35,6 +35,8 @@ interface ChartProps {
   table: EvaluateTable;
 }
 
+type ScoreChartProps = ChartProps & { minScore: number; maxScore: number };
+
 type ScatterPoint = {
   x: number;
   y: number;
@@ -67,30 +69,15 @@ Chart.register(
   Colors,
 );
 
-function HistogramChart({ table }: ChartProps) {
+function HistogramChart({ table, minScore, maxScore }: ScoreChartProps) {
   const histogramCanvasRef = useRef(null);
-  const histogramChartInstance = useRef<Chart | null>(null);
 
   useEffect(() => {
-    if (!histogramCanvasRef.current) {
+    if (!histogramCanvasRef.current || !Number.isFinite(minScore)) {
       return;
-    }
-
-    if (histogramChartInstance.current) {
-      histogramChartInstance.current.destroy();
     }
 
     // Calculate bins and their counts
-    const scores = table.body
-      .flatMap((row) => row.outputs.map((output) => output?.score))
-      .filter((score) => typeof score === 'number' && !Number.isNaN(score));
-
-    if (scores.length === 0) {
-      return;
-    }
-
-    const maxScore = Math.max(...scores);
-    const minScore = Math.min(...scores);
     const range = Math.ceil(maxScore) - Math.floor(minScore); // Adjust the range to be between whole numbers
     const binSize = range === 0 ? 1 : range / 10;
     const bins = Array.from({ length: range === 0 ? 1 : 11 }, (_, i) =>
@@ -98,12 +85,14 @@ function HistogramChart({ table }: ChartProps) {
     );
 
     const datasets = table.head.prompts.map((prompt, promptIdx) => {
-      const scores = table.body
-        .map((row) => row.outputs[promptIdx]?.score)
-        .filter((score) => typeof score === 'number' && !Number.isNaN(score));
-      const counts = bins.map(
-        (bin) => scores.filter((score) => score >= bin && score < bin + binSize).length,
-      );
+      const counts = bins.map(() => 0);
+      for (const row of table.body) {
+        const score = row.outputs[promptIdx]?.score;
+        if (Number.isFinite(score)) {
+          const next = bins.findIndex((bound) => score < bound);
+          counts[next < 0 ? bins.length - 1 : next - 1]++;
+        }
+      }
       return {
         label: prompt.provider,
         data: counts,
@@ -111,7 +100,7 @@ function HistogramChart({ table }: ChartProps) {
       };
     });
 
-    histogramChartInstance.current = new Chart(histogramCanvasRef.current, {
+    const chart = new Chart(histogramCanvasRef.current, {
       type: 'bar',
       data: {
         labels: bins,
@@ -137,7 +126,7 @@ function HistogramChart({ table }: ChartProps) {
                 const labelIndex = context.dataIndex;
                 const lowerBound = bins[labelIndex];
                 const upperBound = bins[labelIndex + 1];
-                if (!upperBound) {
+                if (upperBound === undefined) {
                   return `${lowerBound} <= score`;
                 }
                 return `${lowerBound} <= score < ${upperBound}`;
@@ -161,7 +150,8 @@ function HistogramChart({ table }: ChartProps) {
         },
       },
     });
-  }, [table]);
+    return () => chart.destroy();
+  }, [table, minScore, maxScore]);
 
   return <canvas ref={histogramCanvasRef} style={{ maxHeight: '300px' }}></canvas>;
 }
@@ -169,16 +159,11 @@ function HistogramChart({ table }: ChartProps) {
 function PassRateChart({ table }: ChartProps) {
   const passRates = usePassRates();
   const passRateCanvasRef = useRef(null);
-  const passRateChartInstance = useRef<Chart | null>(null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   useEffect(() => {
     if (!passRateCanvasRef.current) {
       return;
-    }
-
-    if (passRateChartInstance.current) {
-      passRateChartInstance.current.destroy();
     }
 
     const datasets = table.head.prompts.map((prompt, promptIdx) => ({
@@ -187,7 +172,7 @@ function PassRateChart({ table }: ChartProps) {
       backgroundColor: COLOR_PALETTE[promptIdx % COLOR_PALETTE.length],
     }));
 
-    passRateChartInstance.current = new Chart(passRateCanvasRef.current, {
+    const chart = new Chart(passRateCanvasRef.current, {
       type: 'bar',
       data: {
         labels: ['Pass Rate (%)'],
@@ -213,37 +198,27 @@ function PassRateChart({ table }: ChartProps) {
         },
       },
     });
+    return () => chart.destroy();
   }, [table]);
 
   return <canvas ref={passRateCanvasRef} style={{ maxHeight: '300px' }}></canvas>;
 }
 
-function ScatterChart({ table }: ChartProps) {
+function ScatterChart({ table, minScore, maxScore }: ScoreChartProps) {
   const scatterCanvasRef = useRef(null);
-  const scatterChartInstance = useRef<Chart | null>(null);
-  const [xAxisPrompt, setXAxisPrompt] = useState(0);
-  const [yAxisPrompt, setYAxisPrompt] = useState(1);
+  const [selectedXAxisPrompt, setXAxisPrompt] = useState(0);
+  const [selectedYAxisPrompt, setYAxisPrompt] = useState(1);
   const [open, setOpen] = useState(false);
 
+  const promptCount = table.head.prompts.length;
+  const defaultYAxisPrompt = promptCount > 1 ? 1 : 0;
+  const xAxisPrompt = selectedXAxisPrompt < promptCount ? selectedXAxisPrompt : 0;
+  const yAxisPrompt = selectedYAxisPrompt < promptCount ? selectedYAxisPrompt : defaultYAxisPrompt;
+
   useEffect(() => {
-    if (!scatterCanvasRef.current) {
+    if (!scatterCanvasRef.current || !Number.isFinite(minScore)) {
       return;
     }
-
-    if (scatterChartInstance.current) {
-      scatterChartInstance.current.destroy();
-    }
-
-    const scores = table.body
-      .flatMap((row) => row.outputs.map((output) => output?.score))
-      .filter((score) => typeof score === 'number' && !Number.isNaN(score));
-
-    if (scores.length === 0) {
-      return;
-    }
-
-    const minScore = Math.min(...scores);
-    const maxScore = Math.max(...scores);
 
     const data = table.body.flatMap<ScatterPoint>((row, rowIndex) => {
       const prompt1Score = row.outputs[xAxisPrompt]?.score;
@@ -251,9 +226,9 @@ function ScatterChart({ table }: ChartProps) {
 
       if (
         typeof prompt1Score !== 'number' ||
-        Number.isNaN(prompt1Score) ||
+        !Number.isFinite(prompt1Score) ||
         typeof prompt2Score !== 'number' ||
-        Number.isNaN(prompt2Score)
+        !Number.isFinite(prompt2Score)
       ) {
         return [];
       }
@@ -277,7 +252,7 @@ function ScatterChart({ table }: ChartProps) {
       ];
     });
 
-    scatterChartInstance.current = new Chart(scatterCanvasRef.current, {
+    const chart = new Chart(scatterCanvasRef.current, {
       type: 'scatter',
       data: {
         datasets: [
@@ -364,7 +339,8 @@ function ScatterChart({ table }: ChartProps) {
         },
       },
     });
-  }, [table, xAxisPrompt, yAxisPrompt]);
+    return () => chart.destroy();
+  }, [table, minScore, maxScore, xAxisPrompt, yAxisPrompt]);
 
   return (
     <>
@@ -418,15 +394,10 @@ function ScatterChart({ table }: ChartProps) {
 
 function MetricChart({ table }: ChartProps) {
   const metricCanvasRef = useRef(null);
-  const metricChartInstance = useRef<Chart | null>(null);
 
   useEffect(() => {
     if (!metricCanvasRef.current) {
       return;
-    }
-
-    if (metricChartInstance.current) {
-      metricChartInstance.current.destroy();
     }
 
     const namedScoreKeys = Object.keys(table.head.prompts[0].metrics?.namedScores || {});
@@ -492,7 +463,8 @@ function MetricChart({ table }: ChartProps) {
         },
       },
     };
-    metricChartInstance.current = new Chart(metricCanvasRef.current, config);
+    const chart = new Chart(metricCanvasRef.current, config);
+    return () => chart.destroy();
   }, [table]);
 
   return <canvas ref={metricCanvasRef} style={{ maxHeight: '300px' }}></canvas>;
@@ -510,9 +482,20 @@ function ResultsCharts({ scores }: ResultsChartsProps) {
   // non-null.
   const { table } = useTableStore();
 
+  let minScore = Infinity;
+  let maxScore = -Infinity;
+  for (const score of scores) {
+    minScore = Math.min(minScore, score);
+    maxScore = Math.max(maxScore, score);
+  }
   const chartWidth = '33%';
 
-  const scoreSet = new Set(scores);
+  const prompts = table!.head.prompts;
+  // The metric chart normalizes scores across prompts for comparison.
+  const showMetricChart =
+    prompts.length > 1 &&
+    new Set(scores).size <= 3 &&
+    Object.keys(prompts[0].metrics?.namedScores || {}).length > 1;
 
   return (
     <ErrorBoundary fallback={null}>
@@ -522,15 +505,14 @@ function ResultsCharts({ scores }: ResultsChartsProps) {
             <PassRateChart table={table!} />
           </div>
           <div style={{ width: chartWidth }}>
-            {scoreSet.size <= 3 &&
-            Object.keys(table!.head.prompts[0].metrics?.namedScores || {}).length > 1 ? (
+            {showMetricChart ? (
               <MetricChart table={table!} />
             ) : (
-              <HistogramChart table={table!} />
+              <HistogramChart table={table!} minScore={minScore} maxScore={maxScore} />
             )}
           </div>
           <div style={{ width: chartWidth }}>
-            <ScatterChart table={table!} />
+            <ScatterChart table={table!} minScore={minScore} maxScore={maxScore} />
           </div>
         </div>
       </div>

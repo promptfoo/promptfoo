@@ -186,6 +186,7 @@ export function ResultsChartsSection({
   toggleShowCharts,
   children,
 }: ResultsChartsSectionProps) {
+  const chartsId = React.useId();
   if (isRedteamEval) {
     return <>{children(null)}</>;
   }
@@ -197,7 +198,13 @@ export function ResultsChartsSection({
       window.innerHeight >= MIN_VIEWPORT_HEIGHT_FOR_CHARTS);
 
   const toggleButton = (
-    <Button variant="ghost" size="sm" onClick={() => toggleShowCharts(shouldShowCharts)}>
+    <Button
+      variant="ghost"
+      size="sm"
+      aria-controls={chartsId}
+      aria-expanded={shouldShowCharts}
+      onClick={() => toggleShowCharts(shouldShowCharts)}
+    >
       <BarChart className="size-4 mr-2" />
       {shouldShowCharts ? 'Hide Charts' : 'Show Charts'}
     </Button>
@@ -207,6 +214,7 @@ export function ResultsChartsSection({
     <>
       {children(toggleButton)}
       <div
+        id={chartsId}
         aria-hidden={!shouldShowCharts}
         className="overflow-hidden transition-all duration-200 ease-out motion-reduce:transition-none"
         style={{
@@ -225,10 +233,7 @@ export function ResultsChartsSection({
               <AlertContent>
                 <AlertTitle>Charts are unavailable for this evaluation</AlertTitle>
                 <AlertDescription className="space-y-3">
-                  <p>
-                    We can show charts when the results include comparable prompts and chartable
-                    scores.
-                  </p>
+                  <p>Charts need at least one prompt and a meaningful set of scores.</p>
                   <ul className="list-disc pl-5 space-y-1">
                     {resultsChartsUnavailableReasons.map((reason) => (
                       <li key={reason}>{reason}</li>
@@ -736,7 +741,7 @@ export default function ResultsView({
     }
     return table.body
       .flatMap((row) => row.outputs.map((output) => output?.score))
-      .filter((score) => typeof score === 'number' && !Number.isNaN(score));
+      .filter(Number.isFinite);
   }, [table]);
 
   // Determine if charts should be rendered based on score variance
@@ -756,8 +761,8 @@ export default function ResultsView({
       reasons.push('This evaluation is still loading its chart configuration.');
     }
 
-    if (table.head.prompts.length <= 1) {
-      reasons.push('Charts require at least two prompts to compare side by side.');
+    if (table.head.prompts.length === 0) {
+      reasons.push('Charts require at least one prompt.');
     }
 
     if (resultsChartsScores.length === 0) {
@@ -838,7 +843,7 @@ export default function ResultsView({
         >
           {activeView === 'results' && (
             <ResultsChartsSection
-              key={`${currentEvalId}:${isRedteamEval ? 'redteam' : canRenderResultsCharts ? 'eligible' : 'ineligible'}`}
+              key={currentEvalId}
               canRenderResultsCharts={canRenderResultsCharts}
               isRedteamEval={isRedteamEval}
               resultsChartsScores={resultsChartsScores}

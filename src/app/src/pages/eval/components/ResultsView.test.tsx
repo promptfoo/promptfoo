@@ -521,7 +521,8 @@ it('filters results from the user rating count when ratings appear', async () =>
 });
 
 describe('chart availability', () => {
-  const show = () => userEvent.click(screen.getByRole('button', { name: 'Show Charts' }));
+  const show = () =>
+    userEvent.click(screen.getByRole('button', { name: 'Show Charts', expanded: false }));
   const unavailable = () => screen.queryByText('Charts are unavailable for this evaluation');
   beforeEach(() => {
     vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(1100);
@@ -530,8 +531,7 @@ describe('chart availability', () => {
   it.each([
     { input: table([1, 1]), reason: /same binary edge value/ },
     { input: table([0, 0]), reason: /same binary edge value/ },
-    { input: table([NaN, NaN]), reason: /at least one valid numeric score/ },
-    { input: table([0.8]), reason: /at least two prompts/ },
+    { input: table([Infinity, NaN]), reason: /at least one valid numeric score/ },
   ])('explains $reason on demand', async ({ input, reason }) => {
     useTableStore.setState({ table: input });
     renderView();
@@ -539,7 +539,7 @@ describe('chart availability', () => {
     await show();
     expect(unavailable()).toBeVisible();
     expect(screen.getByText(reason)).toBeVisible();
-    await userEvent.click(screen.getByRole('button', { name: 'Hide Charts' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Hide Charts', expanded: true }));
     expect(unavailable()).not.toBeInTheDocument();
   });
 
@@ -547,20 +547,33 @@ describe('chart availability', () => {
     vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(900);
     useTableStore.setState({ table: table([0, 1]) });
     renderView();
-    expect(screen.getByRole('button', { name: 'Show Charts' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Show Charts', expanded: false })).toBeVisible();
     expect(document.querySelector('canvas')).toBeNull();
     await show();
-    expect(screen.getByRole('button', { name: 'Hide Charts' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Hide Charts', expanded: true })).toBeVisible();
     expect(document.querySelector('canvas')).toBeInTheDocument();
   });
 
-  it('opens eligible charts when switching from an ineligible evaluation', async () => {
+  it('keeps search focused as one prompt loses chart eligibility', () => {
     useTableStore.setState({ table: table([0.8]) });
     renderView();
-    expect(screen.getByRole('button', { name: 'Show Charts' })).toBeVisible();
+    expect(document.querySelector('canvas')).toBeInTheDocument();
+    const search = screen.getByRole('searchbox');
+    search.focus();
+    act(() => useTableStore.setState({ table: table([1]) }));
+    expect(search).toHaveFocus();
+    expect(document.querySelector('canvas')).toBeNull();
+  });
+
+  it('opens eligible charts when switching from an ineligible evaluation', async () => {
+    useTableStore.setState({ table: table([0]) });
+    renderView();
+    expect(screen.getByRole('button', { name: 'Show Charts', expanded: false })).toBeVisible();
     expect(document.querySelector('canvas')).toBeNull();
     act(() => useTableStore.setState({ evalId: 'next', table: table([0, 1]) }));
-    expect(await screen.findByRole('button', { name: 'Hide Charts' })).toBeVisible();
+    expect(
+      await screen.findByRole('button', { name: 'Hide Charts', expanded: true }),
+    ).toBeVisible();
     expect(document.querySelector('canvas')).toBeInTheDocument();
   });
 
