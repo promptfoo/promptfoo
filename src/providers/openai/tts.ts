@@ -119,6 +119,7 @@ async function getCachedResponse(
     }
     return {
       ...withResponseCacheMetadata(JSON.parse(cachedResponse) as ProviderResponse, true),
+      cacheHit: true,
       cost: 0,
       latencyMs: Date.now() - startedAt,
     };
@@ -143,7 +144,9 @@ async function coalesceRequest(
   const inFlight = inFlightRequests.get(cacheKey);
   if (inFlight) {
     const result = await inFlight;
-    return result.error ? result : { ...withResponseCacheMetadata(result, true), cost: 0 };
+    return result.error
+      ? result
+      : { ...withResponseCacheMetadata(result, true), cacheHit: false, cost: 0 };
   }
 
   const pending = request();
@@ -393,6 +396,7 @@ export class OpenAiTtsProvider extends OpenAiGenericProvider {
           return result;
         }
         result.cached = false;
+        result.cacheHit = false;
         result.latencyMs = Date.now() - startedAt;
         if (cacheKey) {
           await cacheResponse(cacheKey, result);

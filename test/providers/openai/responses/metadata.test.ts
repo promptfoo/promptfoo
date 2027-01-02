@@ -385,6 +385,7 @@ describe('foreground Responses streams', () => {
       const result = await provider.callApi('Question');
       expect((await sentBody()).stream).toBe(true);
       expectPartial(result);
+      expect(result.cacheHit).toBe(false);
       expect(result.tokenUsage).toEqual(freshUsage);
       streamReply({
         status: 'completed',
@@ -393,7 +394,10 @@ describe('foreground Responses streams', () => {
           createResponseMessage('Complete answer'),
         ],
       });
-      expect((await provider.callApi('Question')).output).toBe('Complete answer');
+      const next = await provider.callApi('Question');
+      expect(next.output).toBe('Complete answer');
+      expect(next.cacheHit).toBe(false);
+      expect(http).toHaveBeenCalledTimes(2);
     }));
 
   it('times out a stalled response body after receiving headers', async () => {

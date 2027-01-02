@@ -130,7 +130,7 @@ describe.each([
 
   it('reads previously stored JSON only when caching is enabled', async () => {
     vi.spyOn(mocks.cache, 'get').mockReturnValueOnce(
-      '{"output":"stored","tokenUsage":{"total":6}}',
+      '{"output":"stored","tokenUsage":{"total":6},"cacheHit":false}',
     );
     execute.mockResolvedValue({ output: 'fresh' });
     mocks.enabled.mockReturnValue(false);

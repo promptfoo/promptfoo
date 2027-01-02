@@ -573,19 +573,27 @@ describe('runEval', () => {
 
   it.each([
     { source: 'reported', latencyMs: 5000, expected: 5000, threshold: 50, pass: false },
-    { source: 'cached', cached: true, latencyMs: 3500, expected: 3500, threshold: 50, pass: false },
+    {
+      source: 'shared live',
+      cached: true,
+      cacheHit: false,
+      latencyMs: 3500,
+      expected: 3500,
+      threshold: 50,
+      pass: false,
+    },
     { source: 'zero', latencyMs: 0, expected: 0, threshold: 0, pass: true },
     { source: 'measured', expected: 50, threshold: 49, pass: false },
   ])(
     'uses $source latency for the result and the assertion',
-    async ({ latencyMs, cached, expected, threshold, pass }) => {
+    async ({ latencyMs, cached, cacheHit, expected, threshold, pass }) => {
       vi.useFakeTimers();
       const provider = createMockProvider({
         callApi: async () => {
           await Promise.resolve();
           vi.setSystemTime(Date.now() - 5000);
           vi.advanceTimersByTime(50);
-          return { output: 'ok', latencyMs, cached };
+          return { output: 'ok', latencyMs, cached, cacheHit };
         },
       });
       const result = await runRow({
@@ -596,6 +604,24 @@ describe('runEval', () => {
       expect(result.success).toBe(pass);
       expect(result.gradingResult?.pass).toBe(pass);
       expect(result.response?.cached).toBe(cached);
+    },
+  );
+
+  it.each([50, 5000])(
+    'displays replayed latency but refuses to grade it at %i ms',
+    async (threshold) => {
+      const provider = createMockProvider({
+        callApi: async () => ({ output: 'ok', latencyMs: 3500, cached: true }),
+      });
+      const result = await runRow({ provider, test: { assert: [{ type: 'latency', threshold }] } });
+      expect(result.latencyMs).toBe(3500);
+      expect(result.response?.cached).toBe(true);
+      expect(result.success).toBe(false);
+      expect(result.failureReason).toBe(ResultFailureReason.ERROR);
+      expect(result.error).toContain(
+        'Latency assertion does not support cached results. Rerun the eval with --no-cache',
+      );
+      expect(result.gradingResult).toBeUndefined();
     },
   );
 

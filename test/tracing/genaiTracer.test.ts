@@ -2,8 +2,13 @@ import { SpanKind, SpanStatusCode } from '@opentelemetry/api';
 import { aroundEach, beforeEach, describe, expect, it } from 'vitest';
 import { withCacheEnabled } from '../../src/cache';
 import { loadApiProvider } from '../../src/providers';
-import { getTraceparent, withGenAISpan, withGenAIToolSpan } from '../../src/tracing/genaiTracer';
-import { withTracedProviderCall } from '../../src/tracing/targetTracer';
+import {
+  extractProviderResponseAttributes,
+  getTraceparent,
+  withGenAISpan,
+  withGenAIToolSpan,
+} from '../../src/tracing/genaiTracer';
+import { withTargetSpan, withTracedProviderCall } from '../../src/tracing/targetTracer';
 import { mockHttp } from '../providers/mockHttp';
 import { installTracerSpy } from '../providers/openai/tracing';
 import { createDeferred } from '../util/utils';
@@ -124,6 +129,23 @@ describe('inference spans', () => {
     expect(span.attributes['gen_ai.operation.name']).toBe('invoke_agent');
     expect(span.attributes['gen_ai.agent.name']).toBe('Support Agent');
     expect(span.attributes['gen_ai.request.model']).toBe(expected);
+  });
+
+  it('separates a live coalesced request from usage already charged to a peer', async () => {
+    const result = extractProviderResponseAttributes({
+      cached: true,
+      cacheHit: false,
+      tokenUsage: { prompt: 10, completion: 5, total: 15, cached: 15 },
+    });
+    const { attributes } = await emit({}, result);
+    expect(attributes).toMatchObject({
+      'promptfoo.cache_hit': false,
+      'promptfoo.usage.cached_response_tokens': 15,
+    });
+    expect(attributes).not.toHaveProperty('gen_ai.usage.cache_read.input_tokens');
+  });
+  it('omits unknown cache status from the provider attributes', () => {
+    expect(extractProviderResponseAttributes({}).cacheHit).toBeUndefined();
   });
 
   it.each([
@@ -438,5 +460,46 @@ describe('provider instrumentation', () => {
       expect(outputs[index].output).toBe(traceparent(span));
       expect(span.attributes['gen_ai.usage.input_tokens']).toBe(index === 0 ? 100 : 200);
     }
+  });
+});
+
+describe('response cache provenance', () => {
+  const parent = '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01';
+  it.each([
+    [{ cached: true, cacheHit: false }, false],
+    [{ cached: false, cacheHit: true }, true],
+    [{ cacheHit: true }, true],
+    [{ cacheHit: false }, false],
+    [{ cached: true, cacheHit: undefined }, true],
+    [{ cached: false }, false],
+  ] as const)('prefers replay status over billing status for %j', async (flags, expected) => {
+    expect(extractProviderResponseAttributes(flags).cacheHit).toBe(expected);
+    const result = await withTargetSpan(
+      { targetType: 'provider', providerId: 'custom', traceparent: parent },
+      async () => flags,
+    );
+    expect(result).toBe(flags);
+    expect(finished().attributes['promptfoo.cache_hit']).toBe(expected);
+  });
+  it.each([
+    [{ cached: true, cacheHit: false }, false],
+    [{ cached: false, cacheHit: true }, true],
+    [{ cacheHit: true }, true],
+    [{ cacheHit: false }, false],
+  ] as const)('agrees across the target and embedding spans for %j', async (flags, expected) => {
+    const response = { embedding: [0.1], ...flags };
+    const result = await withTracedProviderCall(
+      {
+        provider: { id: () => 'custom:embedding', callApi: async () => ({ output: 'unused' }) },
+        callContext: { prompt: { raw: 'test', label: 'test' }, vars: {}, traceparent: parent },
+        operationName: 'embeddings',
+      },
+      async () => response,
+    );
+    expect(result).toBe(response);
+    expect(spans.map((span) => span.attributes['promptfoo.cache_hit'])).toEqual([
+      expected,
+      expected,
+    ]);
   });
 });

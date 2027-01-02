@@ -73,7 +73,9 @@ describe('runAssertion', () => {
       {
         latencyMs,
         ...response
-      }: Pick<ProviderResponse, 'cost' | 'logProbs'> & { latencyMs?: number },
+      }: Pick<ProviderResponse, 'cost' | 'logProbs' | 'cached' | 'cacheHit'> & {
+        latencyMs?: number;
+      },
     ) {
       return runAssertion({
         assertion,
@@ -131,6 +133,27 @@ describe('runAssertion', () => {
     ] as const)('%s rejects a missing measurement', async (type, message) => {
       await expect(grade({ type, threshold: 1 }, 'text')).rejects.toThrow(message);
     });
+
+    it.each([
+      ['latency', 500, { cached: true }],
+      ['latency', 1500, { cached: true }],
+      ['not-latency', 500, { cached: true }],
+      ['latency', 500, { cacheHit: true }],
+      ['latency', 500, { cached: false, cacheHit: true }],
+    ] as const)('rejects replayed %s at %i ms with %j', async (type, latencyMs, flags) => {
+      await expect(measure({ type, threshold: 1000 }, { latencyMs, ...flags })).rejects.toThrow(
+        'does not support cached results. Rerun the eval with --no-cache',
+      );
+    });
+
+    it.each([{ cached: false }, { cached: true, cacheHit: false }])(
+      'grades live latency with %j',
+      async (flags) => {
+        expect(
+          await measure({ type: 'latency', threshold: 1000 }, { latencyMs: 500, ...flags }),
+        ).toMatchObject({ pass: true, score: 1 });
+      },
+    );
 
     it.each([NaN, Infinity, -Infinity, -1])('rejects invalid threshold cost %s', async (cost) => {
       for (const type of ['cost', 'not-cost'] as const) {

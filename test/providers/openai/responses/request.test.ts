@@ -951,6 +951,18 @@ describe('background recovery', () => {
     expect(requests()).toEqual([pollJob, createJob, pollReplacement]);
   });
 
+  it('does not attribute a malformed replacement to the expired cache entry', async () => {
+    const provider = background();
+    await persistQueuedJob(provider);
+    reply({}, 410);
+    reply({ status: 'queued' });
+    expect(await provider.callApi('Question')).toMatchObject({
+      error: expect.stringMatching(/missing.*ID/),
+      cacheHit: false,
+    });
+    expect(requests()).toEqual([pollJob, createJob]);
+  });
+
   it('avoids resubmitting a fresh creation when the first poll cannot find it', async () => {
     const provider = background();
     reply(queued());
