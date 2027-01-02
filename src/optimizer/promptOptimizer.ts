@@ -1,5 +1,6 @@
 import chalk from 'chalk';
 import { evaluate } from '../evaluator';
+import { promptUsesConversationVariable } from '../evaluator/runEval';
 import logger from '../logger';
 import Eval from '../models/eval';
 import { asEvaluateResult } from '../models/evalResult';
@@ -10,11 +11,27 @@ import {
   type CompletedPrompt,
   type EvaluateResult,
   type Prompt,
+  ResultFailureReason,
+  type TestCase,
   type TestSuite,
 } from '../types/index';
 import { extractFirstJsonObject, safeJsonStringify } from '../util/json';
 import { getProviderPromptOverride, isPromptAllowed } from '../util/promptMatching';
 import { sanitizeObject } from '../util/sanitizer';
+import {
+  COUNTERFACTUAL_CLAMPS_THRESHOLD,
+  extractEditablePromptLines,
+  MAX_KNOCKOUT_LINES,
+  MAX_KNOCKOUT_PROBES,
+  MAX_PROTECTION_CLAMPS,
+  mutePromptLine,
+  normalizePromptKey,
+  normalizeProtectionClampsMode,
+  type ProtectionClampsMode,
+  rankEditableLines,
+  selectCounterfactualClamps,
+  selectTfidfClamps,
+} from './protectionClamps';
 
 import type { UnifiedConfig } from '../types/index';
 import type { InternalEvaluateOptions } from '../types/internal';
@@ -39,6 +56,8 @@ interface PromptOptimizationCandidateResponse {
     prompt?: unknown;
   }>;
 }
+
+export { normalizeProtectionClampsMode, type ProtectionClampsMode } from './protectionClamps';
 
 export interface PromptOptimizationResult {
   baselineEval: Eval;
@@ -69,6 +88,7 @@ export interface PromptOptimizationRound {
 
 export interface PromptOptimizationOptions {
   promptIndex?: number;
+  protectionClamps?: boolean | ProtectionClampsMode;
   providerIndex?: number;
   validationSplit?: number;
 }
@@ -116,22 +136,35 @@ function formatScore(prompt: CompletedPrompt): string {
   return Number.isFinite(score) ? score.toFixed(4) : 'n/a';
 }
 
-function createOptimizationExamples(results: EvaluateResult[]) {
-  return results.map((result) => ({
-    score: result.score,
-    success: result.success,
-    vars: sanitizeExampleValue(result.vars, 'prompt optimizer vars'),
-    output: sanitizeExampleValue(result.response?.output, 'prompt optimizer output'),
-    error: sanitizeExampleValue(result.error, 'prompt optimizer error'),
-    gradingReason: sanitizeExampleValue(
-      result.gradingResult?.reason,
-      'prompt optimizer grading reason',
-    ),
-    namedScores: sanitizeExampleValue(result.namedScores, 'prompt optimizer named scores'),
-  }));
+function createOptimizationExamples(
+  results: EvaluateResult[],
+  clampReasons?: ReadonlyMap<EvaluateResult, string>,
+) {
+  return results.map((result) => {
+    const clampReason = clampReasons?.get(result);
+    return {
+      score: result.score,
+      success: result.success,
+      vars: sanitizeExampleValue(result.vars, 'prompt optimizer vars'),
+      output: sanitizeExampleValue(result.response?.output, 'prompt optimizer output'),
+      error: sanitizeExampleValue(result.error, 'prompt optimizer error'),
+      gradingReason: sanitizeExampleValue(
+        result.gradingResult?.reason,
+        'prompt optimizer grading reason',
+      ),
+      namedScores: sanitizeExampleValue(result.namedScores, 'prompt optimizer named scores'),
+      ...(clampReason && { mustPreserve: true, clampReason }),
+    };
+  });
 }
 
-function selectPromptFeedback(evalRecord: Eval, promptIndex: number) {
+interface PromptFeedbackSelection {
+  clampReasons?: Map<EvaluateResult, string>;
+  failures: EvaluateResult[];
+  successes: EvaluateResult[];
+}
+
+function selectPromptFeedback(evalRecord: Eval, promptIndex: number): PromptFeedbackSelection {
   const rows = evalRecord.results
     .map((row) => asEvaluateResult(row))
     .filter((row) => row.promptIdx === promptIndex);
@@ -147,6 +180,7 @@ function buildCandidateGenerationPayload(params: {
   successes: EvaluateResult[];
   candidateCount: number;
   history?: PromptOptimizationHistoryItem[];
+  clampReasons?: ReadonlyMap<EvaluateResult, string>;
 }) {
   return JSON.stringify([
     OPTIMIZE_PROMPT_SYSTEM_MESSAGE,
@@ -159,7 +193,7 @@ function buildCandidateGenerationPayload(params: {
             candidateCount: params.candidateCount,
             currentPrompt: params.prompt,
             failures: createOptimizationExamples(params.failures),
-            successes: createOptimizationExamples(params.successes),
+            successes: createOptimizationExamples(params.successes, params.clampReasons),
             searchHistory: params.history || [],
             responseFormat: {
               candidates: [
@@ -180,20 +214,24 @@ function normalizeCandidates(
   parsed: PromptOptimizationCandidateResponse,
   originalPrompt: string,
   candidateCount: number,
+  seenPrompts?: ReadonlySet<string>,
 ): PromptOptimizationCandidate[] {
   const deduped = new Set<string>();
   const candidates: PromptOptimizationCandidate[] = [];
-  const normalizedOriginalPrompt = originalPrompt.trim();
+  const normalizedOriginalPrompt = seenPrompts
+    ? normalizePromptKey(originalPrompt)
+    : originalPrompt.trim();
 
   for (const candidate of parsed.candidates || []) {
     if (typeof candidate.prompt !== 'string') {
       continue;
     }
     const prompt = candidate.prompt.trim();
-    if (!prompt || prompt === normalizedOriginalPrompt || deduped.has(prompt)) {
+    const key = seenPrompts ? normalizePromptKey(prompt) : prompt;
+    if (!prompt || key === normalizedOriginalPrompt || deduped.has(key) || seenPrompts?.has(key)) {
       continue;
     }
-    deduped.add(prompt);
+    deduped.add(key);
     candidates.push({
       prompt,
       hypothesis:
@@ -215,6 +253,8 @@ export async function generateOptimizedPromptCandidates(params: {
   successes: EvaluateResult[];
   candidateCount?: number;
   history?: PromptOptimizationHistoryItem[];
+  clampReasons?: ReadonlyMap<EvaluateResult, string>;
+  seenPrompts?: ReadonlySet<string>;
 }): Promise<PromptOptimizationCandidate[]> {
   const candidateCount = params.candidateCount ?? DEFAULT_CANDIDATE_COUNT;
   const provider = (await getDefaultProviders()).suggestionsProvider;
@@ -225,6 +265,7 @@ export async function generateOptimizedPromptCandidates(params: {
       successes: params.successes,
       candidateCount,
       history: params.history,
+      clampReasons: params.clampReasons,
     }),
   );
 
@@ -243,7 +284,7 @@ export async function generateOptimizedPromptCandidates(params: {
     );
   }
 
-  const candidates = normalizeCandidates(parsed, params.prompt, candidateCount);
+  const candidates = normalizeCandidates(parsed, params.prompt, candidateCount, params.seenPrompts);
   if (candidates.length === 0) {
     throw new Error('Optimizer provider returned no usable prompt candidates.');
   }
@@ -420,6 +461,10 @@ function validateOptimizationOptions(options: PromptOptimizationOptions): void {
     if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
       throw new Error(`${name} must be a non-negative integer.`);
     }
+  }
+
+  if (options.protectionClamps !== undefined) {
+    normalizeProtectionClampsMode(options.protectionClamps);
   }
 
   if (options.validationSplit === undefined) {
@@ -697,6 +742,262 @@ function createEvaluationOptions(config: Partial<UnifiedConfig>): InternalEvalua
   };
 }
 
+function hasFailedGraderError(result?: EvaluateResult['gradingResult'] | null): boolean {
+  if (!result || result.pass) {
+    return false;
+  }
+  if (result.metadata?.graderError === true) {
+    return true;
+  }
+  return Boolean(result.componentResults?.some((child) => hasFailedGraderError(child)));
+}
+
+function stripTestRepeat<T extends { options?: TestCase['options'] }>(test: T): T {
+  if (!test.options || test.options.repeat === undefined) {
+    return test;
+  }
+  return { ...test, options: { ...test.options, repeat: 1 } };
+}
+
+function hasComparativeAssertion(assertions: unknown): boolean {
+  if (!Array.isArray(assertions)) {
+    return false;
+  }
+  return assertions.some(
+    (item) =>
+      Boolean(item) &&
+      typeof item === 'object' &&
+      ((item as { type?: string }).type === 'select-best' ||
+        (item as { type?: string }).type === 'max-score' ||
+        hasComparativeAssertion((item as { assert?: unknown }).assert)),
+  );
+}
+
+function hasArrayVariables(vars: unknown): boolean {
+  if (!vars || typeof vars !== 'object') {
+    return false;
+  }
+  return Object.values(vars).some(Array.isArray);
+}
+
+function isSingleRowAtomicTest(test: unknown, defaultHasArrayVars: boolean): test is TestCase {
+  if (!test || typeof test !== 'object' || Array.isArray(test)) {
+    return false;
+  }
+  const tc = test as TestCase;
+  if (
+    tc.options?.storeOutputAs ||
+    tc.options?.transformVars ||
+    (tc.options?.repeat !== undefined && tc.options.repeat > 1)
+  ) {
+    return false;
+  }
+  if (tc.options?.disableVarExpansion === true) {
+    return true;
+  }
+  return !defaultHasArrayVars && !hasArrayVariables(tc.vars);
+}
+
+function canReplayKnockoutProbes(
+  config: Partial<UnifiedConfig>,
+  searchTestSuite: TestSuite,
+  currentPromptSource: Prompt,
+  allPromptRows: EvaluateResult[],
+  probes: EvaluateResult[],
+): searchTestSuite is TestSuite & { tests: TestCase[] } {
+  const evalOpts = config.evaluateOptions;
+  const tests = searchTestSuite.tests;
+  if (
+    searchTestSuite.scenarios?.length ||
+    searchTestSuite.extensions?.length ||
+    !Array.isArray(tests) ||
+    (evalOpts?.repeat !== undefined && evalOpts.repeat > 1) ||
+    Boolean(evalOpts?.filterRange) ||
+    promptUsesConversationVariable(currentPromptSource) ||
+    searchTestSuite.providers.some(
+      (p) => p.id() === 'browser-provider' && p.config?.persistSession === true,
+    )
+  ) {
+    return false;
+  }
+  const defaultObj =
+    searchTestSuite.defaultTest && typeof searchTestSuite.defaultTest === 'object'
+      ? searchTestSuite.defaultTest
+      : undefined;
+  const defaultHasArrayVars = hasArrayVariables(defaultObj?.vars);
+  if (
+    defaultObj?.options?.storeOutputAs ||
+    defaultObj?.options?.transformVars ||
+    (defaultObj?.options?.repeat !== undefined && defaultObj.options.repeat > 1) ||
+    defaultObj?.metadata?.conversationId
+  ) {
+    return false;
+  }
+  const distinctTests = new Set(allPromptRows.map((row) => row.testIdx));
+  if (
+    distinctTests.size !== tests.length ||
+    !tests.every((t) => isSingleRowAtomicTest(t, defaultHasArrayVars))
+  ) {
+    return false;
+  }
+  const defaultComparative = hasComparativeAssertion(defaultObj?.assert);
+  return probes.every((probe) => {
+    const source = tests[probe.testIdx] as TestCase | undefined;
+    if (!source || source.metadata?.conversationId || hasComparativeAssertion(source.assert)) {
+      return false;
+    }
+    if (defaultComparative && source.options?.disableDefaultAsserts !== true) {
+      return false;
+    }
+    return !source.vars || typeof source.vars !== 'object' || !('_conversation' in source.vars);
+  });
+}
+
+async function evaluateKnockoutClamps(params: {
+  config: Partial<UnifiedConfig>;
+  currentPromptSource: Prompt;
+  optimizationConfig: Partial<UnifiedConfig>;
+  probedLines: ReturnType<typeof rankEditableLines>;
+  ranked: Array<{ reason: string; row: EvaluateResult }>;
+  routingPrompt: Prompt;
+  searchTestSuite: TestSuite & { tests: TestCase[] };
+}): Promise<Array<{ reason: string; row: EvaluateResult }>> {
+  const fallback = params.ranked.slice(0, MAX_PROTECTION_CLAMPS);
+  const probes = params.ranked.map((item) => item.row);
+  const candidateSuite = createCandidateTestSuite(
+    {
+      ...params.searchTestSuite,
+      defaultTest:
+        params.searchTestSuite.defaultTest && typeof params.searchTestSuite.defaultTest === 'object'
+          ? stripTestRepeat(params.searchTestSuite.defaultTest)
+          : params.searchTestSuite.defaultTest,
+      tests: probes.map((p) => stripTestRepeat(params.searchTestSuite.tests[p.testIdx])),
+    },
+    params.routingPrompt,
+    params.currentPromptSource,
+    params.probedLines.map((line) => ({
+      prompt: mutePromptLine(params.currentPromptSource.raw, line.lineIndex),
+    })),
+  );
+  const probeSuite: TestSuite = { ...candidateSuite, prompts: candidateSuite.prompts.slice(1) };
+
+  try {
+    const probeEval = await evaluate(
+      cloneOptimizationTestSuite(probeSuite),
+      new Eval(params.optimizationConfig, { persisted: false }),
+      { ...createEvaluationOptions(params.config), repeat: 1 },
+    );
+    if (probeEval.prompts.length !== params.probedLines.length) {
+      return fallback;
+    }
+    const probeRows = probeEval.results.map((row) => asEvaluateResult(row));
+    const flippedMatrix: boolean[][] = [];
+    for (let g = 0; g < params.probedLines.length; g += 1) {
+      const rowFlips: boolean[] = [];
+      for (let k = 0; k < probes.length; k += 1) {
+        const matches = probeRows.filter((r) => r.promptIdx === g && r.testIdx === k);
+        if (matches.length !== 1) {
+          return fallback;
+        }
+        const ko = matches[0];
+        rowFlips.push(
+          !ko.success &&
+            ko.failureReason !== ResultFailureReason.ERROR &&
+            !hasFailedGraderError(ko.gradingResult),
+        );
+      }
+      flippedMatrix.push(rowFlips);
+    }
+    return selectCounterfactualClamps({
+      probedLines: params.probedLines,
+      probes,
+      flippedMatrix,
+      maxCount: MAX_PROTECTION_CLAMPS,
+    });
+  } catch (error) {
+    logger.debug(
+      `Skipping knockout protection probes due to evaluation error: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return fallback;
+  }
+}
+
+async function selectProtectedPromptFeedback(params: {
+  config: Partial<UnifiedConfig>;
+  optimizationConfig: Partial<UnifiedConfig>;
+  searchTestSuite: TestSuite;
+  routingPrompt: Prompt;
+  currentPromptSource: Prompt;
+  evalRecord: Eval;
+  promptIndex: number;
+  mode: ProtectionClampsMode;
+}): Promise<PromptFeedbackSelection> {
+  if (params.mode === 'off') {
+    return selectPromptFeedback(params.evalRecord, params.promptIndex);
+  }
+
+  const rows = params.evalRecord.results
+    .map((row) => asEvaluateResult(row))
+    .filter((row) => row.promptIdx === params.promptIndex);
+  const failures = rows.filter((row) => !row.success).slice(0, MAX_FAILURE_EXAMPLES);
+  const failedTestIndices = new Set<number>();
+  const firstPassByTest = new Map<number, EvaluateResult>();
+  let passCount = 0;
+
+  for (const row of rows) {
+    if (row.success) {
+      passCount += 1;
+      if (!firstPassByTest.has(row.testIdx)) {
+        firstPassByTest.set(row.testIdx, row);
+      }
+    } else {
+      failedTestIndices.add(row.testIdx);
+    }
+  }
+
+  const consistentSuccesses = Array.from(firstPassByTest.entries())
+    .filter(([testIdx]) => !failedTestIndices.has(testIdx))
+    .map(([, row]) => row);
+  if (consistentSuccesses.length === 0) {
+    return { failures, successes: [] };
+  }
+
+  const passRate = passCount / rows.length;
+  const editableLines = extractEditablePromptLines(params.currentPromptSource.raw);
+  const probedLines = rankEditableLines(editableLines, failures, MAX_KNOCKOUT_LINES);
+  const ranked = selectTfidfClamps(failures, consistentSuccesses, MAX_KNOCKOUT_PROBES);
+  const probes = ranked.map((item) => item.row);
+  const shouldProbe =
+    (params.mode === 'always' || passRate >= COUNTERFACTUAL_CLAMPS_THRESHOLD) &&
+    failures.length > 0 &&
+    probedLines.length >= 2 &&
+    canReplayKnockoutProbes(
+      params.config,
+      params.searchTestSuite,
+      params.currentPromptSource,
+      rows,
+      probes,
+    );
+
+  const selected = shouldProbe
+    ? await evaluateKnockoutClamps({
+        config: params.config,
+        optimizationConfig: params.optimizationConfig,
+        searchTestSuite: params.searchTestSuite as TestSuite & { tests: TestCase[] },
+        routingPrompt: params.routingPrompt,
+        currentPromptSource: params.currentPromptSource,
+        probedLines,
+        ranked,
+      })
+    : ranked.slice(0, MAX_PROTECTION_CLAMPS);
+
+  return {
+    failures,
+    successes: selected.map((item) => item.row),
+    clampReasons: new Map(selected.map((item) => [item.row, item.reason])),
+  };
+}
+
 function assertOptimizationEvalHasResults(evalRecord: Eval | undefined, scope: string): void {
   if (evalRecord?.results.length === 0) {
     throw new Error(
@@ -756,13 +1057,22 @@ export async function optimizePromptTestSuite(
     throw new Error('Prompt optimization currently supports string prompts only.');
   }
 
-  let feedback = selectPromptFeedback(baselineEval, baselinePromptIndex);
+  const protectionMode = normalizeProtectionClampsMode(options.protectionClamps);
+  const seenPrompts =
+    protectionMode === 'off' ? undefined : new Set([normalizePromptKey(baselineSourcePrompt.raw)]);
+
+  let activeEval = baselineEval;
+  let activePromptIndex = baselinePromptIndex;
+  let baseFeedback = selectPromptFeedback(activeEval, activePromptIndex);
+  let feedback = baseFeedback;
+  let feedbackDirty = protectionMode !== 'off';
+
   let currentPrompt = baselinePrompt;
   let currentValidationPrompt = baselineValidationPrompt;
   let currentPromptSource = baselineSourcePrompt;
   const history: PromptOptimizationHistoryItem[] = [
     {
-      failures: createOptimizationExamples(feedback.failures),
+      failures: createOptimizationExamples(baseFeedback.failures),
       prompt: baselineSourcePrompt.raw,
       score: scoreOf(baselinePrompt),
     },
@@ -777,9 +1087,23 @@ export async function optimizePromptTestSuite(
   );
 
   for (let round = 1; round <= DEFAULT_ROUNDS; round += 1) {
+    if (feedbackDirty) {
+      feedback = await selectProtectedPromptFeedback({
+        config,
+        optimizationConfig,
+        searchTestSuite,
+        routingPrompt: baselineSourcePrompt,
+        currentPromptSource,
+        evalRecord: activeEval,
+        promptIndex: activePromptIndex,
+        mode: protectionMode,
+      });
+      feedbackDirty = false;
+    }
     const candidates = await generateRoundCandidatesOrStop(round, {
       prompt: currentPromptSource.raw,
       ...feedback,
+      seenPrompts,
       history,
     });
     // Later rounds frequently fail to produce *new* candidates as the prompt
@@ -788,6 +1112,9 @@ export async function optimizePromptTestSuite(
     // prompt found so far (a first-round failure rethrows inside the helper).
     if (candidates === null) {
       break;
+    }
+    for (const candidate of candidates) {
+      seenPrompts?.add(normalizePromptKey(candidate.prompt));
     }
     allCandidates = [...allCandidates, ...candidates];
 
@@ -847,12 +1174,15 @@ export async function optimizePromptTestSuite(
         raw: roundBestPrompt.raw,
         label: roundBestPrompt.label,
       };
-      const chosenPromptIndex = findPromptIndex(candidateEval.prompts, roundBestPrompt);
-      feedback = selectPromptFeedback(candidateEval, chosenPromptIndex);
+      activeEval = candidateEval;
+      activePromptIndex = findPromptIndex(candidateEval.prompts, roundBestPrompt);
+      baseFeedback = selectPromptFeedback(activeEval, activePromptIndex);
+      feedback = baseFeedback;
+      feedbackDirty = protectionMode !== 'off';
     }
 
     history.push({
-      failures: createOptimizationExamples(feedback.failures),
+      failures: createOptimizationExamples(baseFeedback.failures),
       prompt: currentPromptSource.raw,
       score: scoreOf(currentPrompt),
     });

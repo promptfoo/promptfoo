@@ -1,7 +1,11 @@
 import chalk from 'chalk';
 import { Command, InvalidArgumentError } from 'commander';
 import logger from '../logger';
-import { optimizePromptTestSuite } from '../optimizer/promptOptimizer';
+import {
+  normalizeProtectionClampsMode,
+  optimizePromptTestSuite,
+  type ProtectionClampsMode,
+} from '../optimizer/promptOptimizer';
 import telemetry from '../telemetry';
 import { type UnifiedConfig } from '../types/index';
 import { resolveConfigs } from '../util/config/load';
@@ -12,6 +16,7 @@ interface OptimizeOptions {
   config?: string;
   envPath?: string | string[];
   promptIndex?: number;
+  protectionClamps?: boolean | ProtectionClampsMode;
   providerIndex?: number;
   validationSplit?: number;
   defaultConfig: Partial<UnifiedConfig>;
@@ -44,17 +49,21 @@ export async function doOptimize(options: OptimizeOptions): Promise<void> {
     setupEnv(resolved.commandLineOptions.envPath);
   }
 
+  const protectionClamps = normalizeProtectionClampsMode(options.protectionClamps);
+
   telemetry.record('command_used', {
     name: 'optimize - started',
     numPrompts: resolved.testSuite.prompts.length,
     numTests: resolved.testSuite.tests?.length || 0,
     promptIndex: options.promptIndex ?? 0,
+    protectionClamps,
     providerIndex: options.providerIndex ?? 0,
     validationSplit: options.validationSplit ?? 0,
   });
 
   const result = await optimizePromptTestSuite(resolved.config, resolved.testSuite, {
     promptIndex: options.promptIndex ?? 0,
+    protectionClamps: options.protectionClamps,
     providerIndex: options.providerIndex ?? 0,
     validationSplit: options.validationSplit,
   });
@@ -98,6 +107,7 @@ export async function doOptimize(options: OptimizeOptions): Promise<void> {
     numCandidates: result.candidates.length,
     numPrompts: resolved.testSuite.prompts.length,
     promptIndex: options.promptIndex ?? 0,
+    protectionClamps,
     providerIndex: options.providerIndex ?? 0,
     searchTestCount: result.searchTestCount,
     numTests: resolved.testSuite.tests?.length || 0,
@@ -132,6 +142,14 @@ function parseProviderIndex(value: string): number {
   return parseSelectionIndex(value, '--provider-index');
 }
 
+function parseProtectionClamps(value: string): ProtectionClampsMode {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'off' || normalized === 'auto' || normalized === 'always') {
+    return normalized;
+  }
+  throw new InvalidArgumentError('--protection-clamps must be one of: off, auto, always');
+}
+
 export function optimizeCommand(
   program: Command,
   defaultConfig: Partial<UnifiedConfig>,
@@ -153,12 +171,18 @@ export function optimizeCommand(
       'Hold out this fraction of tests for validation scoring (0 < n <= 0.5)',
       parseValidationSplit,
     )
+    .option(
+      '--protection-clamps [mode]',
+      'Protect fragile passing tests from regressions (off, auto, or always)',
+      parseProtectionClamps,
+    )
     .option('--env-file, --env-path <path>', 'Path to .env file')
     .action(
       async (opts: {
         config?: string;
         envPath?: string | string[];
         promptIndex?: number;
+        protectionClamps?: boolean | ProtectionClampsMode;
         providerIndex?: number;
         validationSplit?: number;
       }) => {

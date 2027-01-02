@@ -79,6 +79,17 @@ With `0.2`, promptfoo searches on roughly 80% of the configured tests and judges
 Validation splitting requires explicit `tests`. If your config uses `scenarios`, expand them into explicit test cases before passing `--validation-split`.
 :::
 
+## Prevent regressions with protection clamps
+
+When a prompt already passes most of your test suite, fixing the remaining failures often regresses previously passing boundary cases. Pass `--protection-clamps` (equivalent to `--protection-clamps auto`) to enable two-stage regression clamping and cross-round duplicate candidate filtering:
+
+```sh
+promptfoo optimize --validation-split 0.2 --protection-clamps
+```
+
+- **Below `85%` search pass rate:** Selects passing examples closest to the observed failures using zero-token local TF-IDF similarity so early rewrites spend no extra provider calls on probing.
+- **At or above `85%` search pass rate:** Runs a bounded line-knockout sweep (up to 3 non-template lines across up to 6 passing probe tests) and uses bitwise minimum set cover to pin the exact passing cases that flip to failing when a targeted instruction is muted. Pass `--protection-clamps always` to attempt counterfactual probing at any pass rate on eligible explicit `tests` suites.
+
 ## Practical guidance
 
 Prompt optimization is only as good as the eval it searches against. Before optimizing:

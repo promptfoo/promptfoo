@@ -138,7 +138,7 @@ Return a JSON object with a "candidates" array. Each candidate must include:
 - "hypothesis": a concise explanation of why the change should help
 - "prompt": the full rewritten prompt
 
-Preserve the original prompt's intent and required behavior. Use the failed examples, successful examples, and search history with scores to identify changes that are worth testing next.
+Preserve the original prompt's intent and required behavior. Use the failed examples, successful examples, and search history with scores to identify changes that are worth testing next. When a successful example includes "mustPreserve": true, preserve the behavior that made it pass while addressing failures, using "clampReason" as supporting context rather than wording to copy.
 
 Do not return markdown fences or commentary outside the JSON object.`,
 };

@@ -430,3 +430,262 @@ it('samples ordered examples from the selected prompt', async () => {
   expect(failures.map(output)).toEqual(indices.slice(0, 6).map((index) => 'miss ' + index));
   expect(successes.map(output)).toEqual(indices.slice(0, 3).map((index) => 'better ' + index));
 });
+
+it('uses zero-probe TF-IDF clamps below 85% and skips duplicate candidates across rounds', async () => {
+  const provider = echo();
+  suggestions.callApi
+    .mockResolvedValueOnce(candidates('attempt one\r\n{{ticket}}'))
+    .mockResolvedValueOnce(candidates('  attempt one\n{{ticket}}  ', 'better {{ticket}}'))
+    .mockResolvedValue(candidates('better {{ticket}}'));
+
+  const result = await optimizePromptTestSuite(
+    {},
+    suite({
+      providers: [provider],
+      prompts: [{ raw: 'Rule 1: Answer tickets.\nRule 2: Stay concise.\n{{ticket}}', label: 'A' }],
+      defaultTest: undefined,
+      tests: [
+        {
+          vars: { ticket: 'pricing tier quote' },
+          assert: [{ type: 'contains', value: 'pricing' }],
+        },
+        { vars: { ticket: 'csv export crash' }, assert: [{ type: 'contains', value: 'csv' }] },
+        {
+          vars: { ticket: 'cancel subscription' },
+          assert: [{ type: 'contains', value: 'cancel' }],
+        },
+        {
+          vars: { ticket: 'duplicate invoice refund' },
+          assert: [{ type: 'contains', value: 'invoice' }],
+        },
+        {
+          vars: { ticket: 'invoice chargeback dispute' },
+          assert: [{ type: 'contains', value: 'better' }],
+        },
+        {
+          vars: { ticket: 'bank invoice escalation' },
+          assert: [{ type: 'contains', value: 'better' }],
+        },
+      ],
+    }),
+    { protectionClamps: 'auto' },
+  );
+
+  // Baseline (6) + Round 1 ((seed + 1 candidate) * 6 = 12) + Round 2 ((seed + 1 deduped candidate) * 6 = 12) = 30 calls (0 probes, 0 round-3 calls)
+  expect(provider.callApi).toHaveBeenCalledTimes(30);
+  expect(result.rounds[1].candidates.map((c) => c.prompt)).toEqual(['better {{ticket}}']);
+  expect(result.bestPrompt.raw).toBe('better {{ticket}}');
+  const firstMessages = JSON.parse(suggestions.callApi.mock.calls[0][0]);
+  expect(firstMessages[0].content).toContain('"mustPreserve": true');
+  const firstPayload = evidence(0);
+  expect(firstPayload.successes[0].mustPreserve).toBe(true);
+  expect(firstPayload.successes[0].vars).toContain('invoice');
+});
+
+it('replays defaultTest assertions across multi-round routing without running unused final knockouts or misclassifying errors', async () => {
+  const other = echo(['unused']);
+  const selected = echo(['A']);
+  const seedRaw = [
+    'Rule 1: Include token SHARED_GUARD on every response.',
+    'Rule 2: Include token ALPHA for security alerts.',
+    'Rule 3: Include token BETA for billing refunds.',
+    'Payload: {{item}}',
+  ].join('\n');
+  const round1Prompt = `${seedRaw}\nRule 4: Include PARTIAL_FIX.`;
+  const round2Prompt = `${round1Prompt}\nRule 5: Include FINAL_FIX.`;
+  suggestions.callApi
+    .mockResolvedValueOnce(candidates(round1Prompt))
+    .mockResolvedValueOnce(candidates(round2Prompt))
+    .mockResolvedValueOnce(candidates(round2Prompt));
+
+  const tests = [
+    ...Array.from({ length: 4 }, (_, i) => ({
+      vars: { item: `sec-${i}` },
+      prompts: ['A'],
+      assert: [{ type: 'contains' as const, value: 'ALPHA' }],
+    })),
+    ...Array.from({ length: 4 }, (_, i) => ({
+      vars: { item: `bill-${i}` },
+      prompts: ['A'],
+      assert: [{ type: 'contains' as const, value: 'BETA' }],
+    })),
+    {
+      vars: { item: 'billing partial' },
+      prompts: ['A'],
+      assert: [{ type: 'contains' as const, value: 'PARTIAL_FIX' }],
+    },
+    {
+      vars: { item: 'billing final' },
+      prompts: ['A'],
+      assert: [{ type: 'contains' as const, value: 'FINAL_FIX' }],
+    },
+  ];
+
+  // Force one transient provider error during Round 1 knockout probing (non-rate-limit message to avoid backoff sleep)
+  let callCount = 0;
+  const origCallApi = EchoProvider.prototype.callApi.bind(selected);
+  vi.spyOn(selected, 'callApi').mockImplementation(async (...args) => {
+    callCount += 1;
+    // Baseline uses 10 calls; call 11 is inside Round 1 knockout probing
+    if (callCount === 11) {
+      return { error: 'upstream fault' };
+    }
+    return origCallApi(...args);
+  });
+
+  // 8/10 = 80% on Round 1 (< 85%, so use 'always' to exercise Round 1 + Round 2 knockout routing & inherited defaultTest.assert)
+  const result = await optimizePromptTestSuite(
+    {},
+    suite({
+      providers: [other, selected],
+      prompts: [
+        { raw: 'unused', label: 'unused' },
+        { raw: seedRaw, label: 'A' },
+      ],
+      defaultTest: { assert: [{ type: 'contains', value: 'SHARED_GUARD' }] },
+      tests,
+    }),
+    { promptIndex: 1, providerIndex: 1, protectionClamps: 'always' },
+  );
+
+  expect(other.callApi).not.toHaveBeenCalled();
+  expect(result.bestPrompt.raw).toBe(round2Prompt);
+  expect(result.bestPrompt.metrics?.score).toBe(10);
+
+  // Round 1 & Round 2 payloads both find real PASS -> FAIL flips (including inherited defaultTest SHARED_GUARD on L1)
+  expect(
+    evidence(0).successes.some((s: { clampReason?: string }) =>
+      s.clampReason?.includes('Flipped PASS -> FAIL'),
+    ),
+  ).toBe(true);
+  expect(
+    evidence(1).successes.some((s: { clampReason?: string }) =>
+      s.clampReason?.includes('Flipped PASS -> FAIL'),
+    ),
+  ).toBe(true);
+  // Once Round 2 achieves 10/10 (0 failures), Round 3 runs 0 knockout probes before stopping on duplicate candidate
+  expect(callCount).toBe(10 + 18 + 20 + 18 + 20);
+});
+
+it('skips knockouts on implicit _conversation prompts and ignores graderError assertion failures', async () => {
+  const convoProvider = echo();
+  const convoSeed = [
+    'Rule 1: Answer with ALPHA on turn replies.',
+    'Rule 2: Keep replies polite and direct.',
+    'History: {{ _conversation | dump }} | Turn: {{turn}}',
+  ].join('\n');
+  suggestions.callApi.mockResolvedValue(candidates(convoSeed));
+
+  await expect(
+    optimizePromptTestSuite(
+      {},
+      suite({
+        providers: [convoProvider],
+        prompts: [{ raw: convoSeed, label: 'A' }],
+        defaultTest: undefined,
+        tests: [
+          { vars: { turn: 't1' }, assert: [{ type: 'contains', value: 'ALPHA' }] },
+          { vars: { turn: 't2' }, assert: [{ type: 'contains', value: 'MISSING' }] },
+        ],
+      }),
+      { protectionClamps: 'always' },
+    ),
+  ).rejects.toThrow(/no usable/);
+  // Baseline ran 2 calls and skipped knockout probing completely because prompt references _conversation
+  expect(convoProvider.callApi).toHaveBeenCalledTimes(2);
+
+  // Verify graderError failures during knockout probing are excluded from PASS -> FAIL flip evidence
+  const rubricProvider = echo();
+  let graderCalls = 0;
+  const rubricSeed = [
+    'Rule 1: Keep token SAFE_A in every answer.',
+    'Rule 2: Keep token SAFE_B in every answer.',
+    'Input: {{x}}',
+  ].join('\n');
+  suggestions.callApi.mockResolvedValueOnce(candidates(`${rubricSeed}\nRule 3: Add FIX_C.`));
+
+  await optimizePromptTestSuite(
+    {},
+    suite({
+      providers: [rubricProvider],
+      prompts: [{ raw: rubricSeed, label: 'A' }],
+      defaultTest: undefined,
+      tests: [
+        {
+          vars: { x: 'case-1' },
+          assert: [
+            {
+              type: 'javascript',
+              value: () => {
+                graderCalls += 1;
+                // Baseline call 1 passes; knockout probe calls 2..3 fail only due to graderError
+                if (graderCalls === 2 || graderCalls === 3) {
+                  return {
+                    pass: false,
+                    score: 0,
+                    reason: 'Rubric transport error',
+                    metadata: { graderError: true },
+                  };
+                }
+                return { pass: true, score: 1, reason: 'ok' };
+              },
+            },
+          ],
+        },
+        { vars: { x: 'case-2' }, assert: [{ type: 'contains', value: 'FIX_C' }] },
+      ],
+    }),
+    { protectionClamps: 'always' },
+  );
+
+  // Confirm both knockout probes ran (graderCalls >= 3), yet metadata.graderError was excluded from Flipped PASS -> FAIL
+  expect(graderCalls).toBeGreaterThanOrEqual(3);
+  expect(evidence(1).successes[0].clampReason).toBe('Nearest passing guard (TF-IDF)');
+
+  // Skip knockouts when unselected array-var expansion cancels out an excluded test or when select-best is used
+  const shiftProvider = echo();
+  const multiLineSeed = 'Rule 1: Emit ALPHA.\nRule 2: Emit BETA.\nItem: {{item}}';
+  suggestions.callApi.mockResolvedValue(candidates(multiLineSeed));
+
+  await expect(
+    optimizePromptTestSuite(
+      {},
+      suite({
+        providers: [shiftProvider],
+        prompts: [{ raw: multiLineSeed, label: 'A' }],
+        defaultTest: undefined,
+        tests: [
+          { vars: { item: ['exp-1', 'exp-2'] }, assert: [{ type: 'contains', value: 'MISS' }] },
+          { vars: { item: 'ok' }, assert: [{ type: 'contains', value: 'ALPHA' }] },
+          { vars: { item: 'fail' }, assert: [{ type: 'contains', value: 'MISS' }] },
+          {
+            vars: { item: 'excluded' },
+            prompts: ['other'],
+            assert: [{ type: 'contains', value: 'ALPHA' }],
+          },
+        ],
+      }),
+      { protectionClamps: 'always' },
+    ),
+  ).rejects.toThrow(/no usable/);
+  // Baseline evaluated 4 rows (2 expanded + 1 ok + 1 fail + 0 excluded) and ran 0 knockout probes
+  expect(shiftProvider.callApi).toHaveBeenCalledTimes(4);
+
+  const selectBestProvider = echo();
+  await expect(
+    optimizePromptTestSuite(
+      {},
+      suite({
+        providers: [selectBestProvider],
+        prompts: [{ raw: multiLineSeed, label: 'A' }],
+        defaultTest: { assert: [{ type: 'select-best', value: 'pick clearest' }] },
+        tests: [
+          { vars: { item: 'ok' }, assert: [{ type: 'contains', value: 'ALPHA' }] },
+          { vars: { item: 'fail' }, assert: [{ type: 'contains', value: 'MISS' }] },
+        ],
+      }),
+      { protectionClamps: 'always' },
+    ),
+  ).rejects.toThrow(/no usable/);
+  expect(selectBestProvider.callApi).toHaveBeenCalledTimes(2);
+});
