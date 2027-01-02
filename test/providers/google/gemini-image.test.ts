@@ -622,6 +622,29 @@ describe('instructions and tools', () => {
     });
   });
 
+  it('resolves inherited provider tools from the provider basePath when a prompt only overrides basePath', async () => {
+    const root = createTempDir();
+    onTestFinished(() => removeTempDir(root));
+    const providerDir = path.join(root, 'provider');
+    const promptDir = path.join(root, 'prompt');
+    fs.mkdirSync(providerDir);
+    fs.mkdirSync(promptDir);
+    fs.writeFileSync(path.join(providerDir, 'tools.json'), JSON.stringify([{ googleSearch: {} }]));
+    fs.writeFileSync(path.join(promptDir, 'tools.json'), JSON.stringify([{ codeExecution: {} }]));
+    const provider = new GeminiImageProvider(banana, {
+      config: {
+        basePath: providerDir,
+        tools: 'file://tools.json' as unknown as GoogleProviderConfig['tools'],
+      },
+    });
+    const raw = JSON.stringify([{ role: 'assistant', content: 'Hello' }]);
+    await provider.callApi(raw, {
+      prompt: { raw, label: 'Draw', config: { basePath: promptDir } },
+      vars: {},
+    });
+    expect((await body()).tools).toEqual([{ googleSearch: {} }]);
+  });
+
   it.each([true, false])(
     'preserves the canonical declaration regardless of order (canonical first: %s)',
     async (canonicalFirst) => {

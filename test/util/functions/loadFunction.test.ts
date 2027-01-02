@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,8 +7,10 @@ import * as esm from '../../../src/esm';
 import { runPython } from '../../../src/python/pythonUtils';
 import {
   functionCache,
+  loadCallbackFromFileUrl,
   loadFunction,
   parseFileUrl,
+  parsePromptScriptPath,
 } from '../../../src/util/functions/loadFunction';
 import { setupTempFiles } from '../tempFiles';
 
@@ -91,6 +94,40 @@ describe('loadFunction', () => {
   });
 });
 
+describe.skipIf(process.platform === 'win32')('loadCallbackFromFileUrl', () => {
+  const files = setupTempFiles();
+  const filename = 'callbacks.cjs:backup:live.cjs';
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('loads a complete callback filename containing colons with an explicit base path', async () => {
+    files.write(filename, "module.exports = () => 'explicit';");
+    const callback = await loadCallbackFromFileUrl(`file://${filename}`, {
+      basePath: files.directory,
+    });
+    expect(callback()).toBe('explicit');
+  });
+
+  it('disambiguates a callback filename using cliState.basePath', async () => {
+    files.write(filename, "module.exports = () => 'state';");
+    await cliState.withBasePath(files.directory, async () => {
+      const callback = await loadCallbackFromFileUrl(`file://${filename}`);
+      expect(callback()).toBe('state');
+    });
+  });
+
+  it('disambiguates a callback filename using the process cwd fallback', async () => {
+    files.write(filename, "module.exports = () => 'cwd';");
+    vi.spyOn(process, 'cwd').mockReturnValue(files.directory);
+    await cliState.withBasePath(undefined, async () => {
+      const callback = await loadCallbackFromFileUrl(`file://${filename}`);
+      expect(callback()).toBe('cwd');
+    });
+  });
+});
+
 describe('parseFileUrl', () => {
   it.each([
     ['/absolute.js', undefined],
@@ -126,4 +163,236 @@ describe('parseFileUrl', () => {
   it('requires a file URL', () => {
     expect(() => parseFileUrl('/path/to/file.js')).toThrow('URL must start with file://');
   });
+});
+
+it.each(['file://./path/to/file.PY:function_name', 'file://C:/path/to/file.Py:function_name'])(
+  'should parse mixed-case Python file URLs with function names: %s',
+  (fileUrl) => {
+    expect(parseFileUrl(fileUrl)).toEqual({
+      filePath: fileUrl.slice('file://'.length, -':function_name'.length),
+      functionName: 'function_name',
+    });
+  },
+);
+
+it.each([
+  ['file://./path/to/file.PY:评分', '评分'],
+  ['file://./path/to/file.PY:检查.评分', '检查.评分'],
+  ['file://./path/to/file.PY:Class.py', 'Class.py'],
+])('should preserve compatible Python selectors: %s', (fileUrl, functionName) => {
+  expect(parseFileUrl(fileUrl)).toEqual({
+    filePath: './path/to/file.PY',
+    functionName,
+  });
+});
+
+it('should preserve a Python path with a colon after a .py directory component', () => {
+  expect(parseFileUrl('file://dir.py:segment/script.PY')).toEqual({
+    filePath: 'dir.py:segment/script.PY',
+  });
+});
+
+it.each([
+  'file://note.txt?handler=script.PY:fn',
+  'file://note.txt?handler=script.PY',
+  'file://note.txt#handler.PY',
+  'file://dir.PY:segment/readme.txt',
+  'file://script.PY:fn:extra',
+])('should not parse invalid Python function references: %s', (fileUrl) => {
+  expect(parseFileUrl(fileUrl)).toEqual({
+    filePath: fileUrl.slice('file://'.length),
+  });
+});
+
+it('should preserve non-executable Ruby-looking paths', () => {
+  expect(parseFileUrl('file://fixtures.rb:old/readme.txt')).toEqual({
+    filePath: 'fixtures.rb:old/readme.txt',
+  });
+  expect(parseFileUrl('file://config.rb:backup.json')).toEqual({
+    filePath: 'config.rb:backup.json',
+  });
+});
+
+it('should preserve a Ruby operator method selector without treating data paths as selectors', () => {
+  expect(parsePromptScriptPath('grader.rb:Validator./')).toEqual({
+    filePath: 'grader.rb',
+    functionName: 'Validator./',
+  });
+  expect(parsePromptScriptPath('fixtures.rb:old/readme.txt')).toEqual({
+    filePath: 'fixtures.rb:old/readme.txt',
+  });
+});
+
+it('should preserve a JavaScript selector whose export ends in .py', () => {
+  expect(parseFileUrl('file://script.js:Class.py')).toEqual({
+    filePath: 'script.js',
+    functionName: 'Class.py',
+  });
+});
+it.each([
+  ['file://grader.cjs:check:detail', 'grader.cjs', 'check:detail'],
+  ['file://C:/graders/grader.cjs:check:detail', 'C:/graders/grader.cjs', 'check:detail'],
+  [
+    'file://path:with:colons/grader.cjs:check:detail',
+    'path:with:colons/grader.cjs',
+    'check:detail',
+  ],
+  ['file://grader.cjs:ns:a:b', 'grader.cjs', 'ns:a:b'],
+  ['file://grader.cjs:other.js', 'grader.cjs', 'other.js'],
+  ['file://grader.cjs:score.js', 'grader.cjs', 'score.js'],
+  ['file://grader.cjs:validators/score', 'grader.cjs', 'validators/score'],
+  ['file://grader.cjs:check.py:detail', 'grader.cjs', 'check.py:detail'],
+  ['file://grader.cjs:check.rb:detail', 'grader.cjs', 'check.rb:detail'],
+  ['file://grader.cjs:copy.cjs:grade', 'grader.cjs:copy.cjs', 'grade'],
+  ['file://grader.cjs:copy.cjs:check:detail', 'grader.cjs:copy.cjs', 'check:detail'],
+])('should preserve JavaScript file and export boundaries: %s', (fileUrl, filePath, fn) => {
+  expect(parseFileUrl(fileUrl)).toEqual({ filePath, functionName: fn });
+});
+
+it('should use the existing JavaScript file to disambiguate an export-looking filename', () => {
+  const existsSpy = vi
+    .spyOn(fs, 'existsSync')
+    .mockImplementation((filePath) => path.basename(String(filePath)) === 'grader.cjs');
+  try {
+    expect(parseFileUrl('file://grader.cjs:check.js:detail', { basePath: '/configs' })).toEqual({
+      filePath: 'grader.cjs',
+      functionName: 'check.js:detail',
+    });
+  } finally {
+    existsSpy.mockRestore();
+  }
+});
+
+it('should prefer an existing Python filename containing a JavaScript marker', () => {
+  const existsSpy = vi
+    .spyOn(fs, 'existsSync')
+    .mockImplementation((filePath) => path.basename(String(filePath)) === 'config.cjs:backup.py');
+  try {
+    expect(
+      parseFileUrl('file://config.cjs:backup.py:get_config', { basePath: '/configs' }),
+    ).toEqual({
+      filePath: 'config.cjs:backup.py',
+      functionName: 'get_config',
+    });
+  } finally {
+    existsSpy.mockRestore();
+  }
+});
+
+it('should preserve a complete existing data-file path before the JavaScript fallback', () => {
+  const existsSpy = vi
+    .spyOn(fs, 'existsSync')
+    .mockImplementation(
+      (filePath) => path.basename(String(filePath)) === 'config.cjs:backup:settings.json',
+    );
+  try {
+    expect(
+      parseFileUrl('file://config.cjs:backup:settings.json', { basePath: '/configs' }),
+    ).toEqual({ filePath: 'config.cjs:backup:settings.json' });
+  } finally {
+    existsSpy.mockRestore();
+  }
+});
+
+it('should prefer a complete existing data file over an existing JavaScript prefix', () => {
+  const existsSpy = vi
+    .spyOn(fs, 'existsSync')
+    .mockImplementation((filePath) =>
+      ['config.cjs', 'config.cjs:backup:settings.json'].includes(path.basename(String(filePath))),
+    );
+  try {
+    expect(
+      parseFileUrl('file://config.cjs:backup:settings.json', { basePath: '/configs' }),
+    ).toEqual({ filePath: 'config.cjs:backup:settings.json' });
+  } finally {
+    existsSpy.mockRestore();
+  }
+});
+
+it('should prefer a complete existing JavaScript file over a missing fallback', () => {
+  const existsSpy = vi
+    .spyOn(fs, 'existsSync')
+    .mockImplementation(
+      (filePath) => path.basename(String(filePath)) === 'config.cjs:backup:settings.cjs',
+    );
+  try {
+    expect(parseFileUrl('file://config.cjs:backup:settings.cjs', { basePath: '/configs' })).toEqual(
+      { filePath: 'config.cjs:backup:settings.cjs' },
+    );
+  } finally {
+    existsSpy.mockRestore();
+  }
+});
+
+describe('parsePromptScriptPath globs', () => {
+  const files = setupTempFiles();
+
+  it('should preserve Python glob matches with a question mark before the selector', () => {
+    files.write('prompt1.py', '');
+    expect(parsePromptScriptPath('prompt?.py:create_prompt', files.directory)).toEqual({
+      filePath: 'prompt?.py',
+      functionName: 'create_prompt',
+    });
+  });
+});
+
+it('should apply file-aware parsing when the base path is empty', () => {
+  const existsSpy = vi
+    .spyOn(fs, 'existsSync')
+    .mockImplementation((filePath) => path.basename(String(filePath)) === 'config.cjs:backup.py');
+  try {
+    expect(parseFileUrl('file://config.cjs:backup.py:get_config', { basePath: '' })).toEqual({
+      filePath: 'config.cjs:backup.py',
+      functionName: 'get_config',
+    });
+  } finally {
+    existsSpy.mockRestore();
+  }
+});
+
+it('should preserve an existing literal Python prompt filename containing #', () => {
+  const existsSpy = vi
+    .spyOn(fs, 'existsSync')
+    .mockImplementation((filePath) => path.basename(String(filePath)) === 'prompt#1.py');
+  try {
+    expect(parsePromptScriptPath('prompt#1.py:create_prompt', '/configs')).toEqual({
+      filePath: 'prompt#1.py',
+      functionName: 'create_prompt',
+    });
+    expect(parseFileUrl('file://prompt#1.py:create_prompt', { basePath: '/configs' })).toEqual({
+      filePath: 'prompt#1.py',
+      functionName: 'create_prompt',
+    });
+  } finally {
+    existsSpy.mockRestore();
+  }
+});
+
+it('should prefer an existing Go script before a JavaScript fallback selector', () => {
+  const existsSpy = vi
+    .spyOn(fs, 'existsSync')
+    .mockImplementation((filePath) => path.basename(String(filePath)) === 'provider.cjs:backup.go');
+  try {
+    expect(parsePromptScriptPath('provider.cjs:backup.go:CallApi', '/configs')).toEqual({
+      filePath: 'provider.cjs:backup.go',
+      functionName: 'CallApi',
+    });
+  } finally {
+    existsSpy.mockRestore();
+  }
+});
+
+it('should prefer an existing complete Ruby file over a missing fallback selector', () => {
+  const existsSpy = vi
+    .spyOn(fs, 'existsSync')
+    .mockImplementation(
+      (filePath) => path.basename(String(filePath)) === 'provider.rb:backup:actual.rb',
+    );
+  try {
+    expect(parsePromptScriptPath('provider.rb:backup:actual.rb', '/configs')).toEqual({
+      filePath: 'provider.rb:backup:actual.rb',
+    });
+  } finally {
+    existsSpy.mockRestore();
+  }
 });

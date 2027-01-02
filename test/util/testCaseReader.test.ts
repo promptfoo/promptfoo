@@ -338,6 +338,31 @@ describe('structured test files', () => {
     ]);
   });
 
+  it.each([
+    ['yaml', 'file://grader#1.py'],
+    ['yaml', 'file://grader#1.py:get_assert'],
+    ['json', 'file://grader#1.py'],
+    ['json', 'file://grader#1.py:get_assert'],
+  ] as const)('preserves existing # Python graders in %s test files for %s', async (ext, value) => {
+    write('grader#1.py', 'def get_assert(output, context):\n    return output\n');
+    const assertions = [{ type: 'python', value }];
+    write(
+      `graders.${ext}`,
+      ext === 'yaml'
+        ? [
+            '- vars: { q: hello }',
+            '  assert:',
+            '    - type: python',
+            `      value: ${value}`,
+            '',
+          ].join('\n')
+        : JSON.stringify([{ vars: { q: 'hello' }, assert: assertions }]),
+    );
+
+    const [row] = await readTests([`graders.${ext}`], base);
+    expect(row.assert).toEqual(assertions);
+  });
+
   it('resolves a reference to data with a literal $ref field in listed JSON', async () => {
     const fields = { $ref: { type: 'string' } };
     const rows = [{ vars: { fields } }, { vars: { copy: { $ref: '#/0/vars/fields' } } }];
@@ -594,6 +619,18 @@ def custom(config):
       { vars: { n: 1 } },
       { vars: { n: 2 } },
       { vars: { n: 0 } },
+    ]);
+  });
+
+  it('loads a mixed-case Python test generator', async () => {
+    write(
+      'generator.PY',
+      `def rows():
+    return [{"vars": {"n": 3}}]
+`,
+    );
+    await expect(readTests(['file://generator.PY:rows'], base)).resolves.toEqual([
+      { vars: { n: 3 } },
     ]);
   });
 

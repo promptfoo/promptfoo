@@ -130,4 +130,24 @@ describe('RubyProvider', () => {
     await chat.initialize();
     expect(chat.config.rubyExecutable).toBe('custom-ruby');
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'uses an existing complete Ruby filename containing colons',
+    async () => {
+      const filename = 'provider.rb:backup:actual.rb';
+      await fs.writeFile(path.join(directory, filename), '');
+      const runRuby = vi.spyOn(ruby, 'runRuby').mockResolvedValueOnce({ output: 'ok' });
+      const colonProvider = new RubyProvider(`file://${filename}`, {
+        config: { basePath: directory },
+      });
+
+      expect(await colonProvider.callApi('hello')).toEqual({ output: 'ok', cached: false });
+      expect(runRuby).toHaveBeenCalledWith(
+        path.join(directory, filename),
+        'call_api',
+        expect.any(Array),
+        { rubyExecutable: undefined },
+      );
+    },
+  );
 });

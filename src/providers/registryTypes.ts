@@ -8,7 +8,7 @@ import type { ApiProvider, ProviderOptions } from '../types/providers';
  * own `test` matched and should not be called otherwise.
  */
 export interface ProviderFactory {
-  test: (providerPath: string) => boolean;
+  test: (providerPath: string, providerOptions?: ProviderOptions) => boolean;
   create: (
     providerPath: string,
     providerOptions: ProviderOptions,

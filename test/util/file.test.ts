@@ -251,6 +251,17 @@ describe('maybeLoadFromExternalFile', () => {
     expect(maybeLoadFromExternalFile('file://data:test.json')).toEqual({ id: 1 });
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'prefers an existing literal JSON file over a JavaScript prefix',
+    () => {
+      write('config.cjs', 'module.exports = { source: "javascript" };');
+      write('config.cjs:backup:settings.json', '{"source":"json"}');
+      expect(maybeLoadFromExternalFile('file://config.cjs:backup:settings.json')).toEqual({
+        source: 'json',
+      });
+    },
+  );
+
   it('propagates assertion context through lists, preserving bare scripts and loading assertion data', () => {
     write('expected.txt', 'blue');
     expect(
@@ -493,6 +504,29 @@ describe('parsePathOrGlob', () => {
       filePath: go,
     });
   });
+
+  it('keeps literal Python filenames with selector-like punctuation', () => {
+    const python = write('prompt#1.py', '');
+    expect(parsePathOrGlob(base, 'file://prompt#1.py:create_prompt')).toEqual({
+      extension: '.py',
+      functionName: 'create_prompt',
+      isPathPattern: false,
+      filePath: python,
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps literal Go filenames with selector-like punctuation',
+    () => {
+      const go = write('provider.cjs:backup.go', '');
+      expect(parsePathOrGlob(base, 'file://provider.cjs:backup.go:CallApi')).toEqual({
+        extension: '.go',
+        functionName: 'CallApi',
+        isPathPattern: false,
+        filePath: go,
+      });
+    },
+  );
 
   it('preserves a relative base and empty extension for a literal path', () => {
     expect(parsePathOrGlob('relative/base', 'file://./nested/file')).toEqual({

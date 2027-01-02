@@ -22,7 +22,7 @@ import telemetry from '../telemetry';
 import { isApiProvider } from '../types/providers';
 import { parseAzureBlobUri, readAzureBlobText, sanitizeAzureBlobUriForError } from './azureBlob';
 import { maybeLoadConfigFromExternalFile } from './file';
-import { isJavascriptFile } from './fileExtensions';
+import { isJavascriptFile, isPythonFile } from './fileExtensions';
 import { renderEnvOnlyInObject } from './render';
 import { getExcelWorkbookPath, parseXlsxFile } from './xlsx';
 import { loadYaml } from './yamlLoad';
@@ -202,7 +202,7 @@ function getAzureBlobTestFileExtension(varsPath: string): AzureBlobTestFileExten
 
 function getTestGeneratorPath(reference: string): string | undefined {
   const file = stripFunctionSuffix(reference);
-  return isJavascriptFile(file) || file.endsWith('.py') ? file : undefined;
+  return isJavascriptFile(file) || isPythonFile(file) ? file : undefined;
 }
 
 function getLocalTestWorkbookPath(reference: string): string | undefined {
@@ -242,7 +242,7 @@ async function readLocalStandaloneTestsFile(
     });
     return csvRowsToTestCases(await parseXlsxFile(resolvedVarsPath));
   }
-  if (fileExtension === 'py') {
+  if (isPythonFile(pathWithoutFunction)) {
     telemetry.record('feature_used', {
       feature: 'python tests file',
     });
@@ -1021,7 +1021,7 @@ function collectNestedFileReferences(
         return row;
       }
       const script = stripFunctionSuffix(renderEnvOnlyInObject(id).slice('file://'.length));
-      if (!script.endsWith('.py') && !isJavascriptFile(script)) {
+      if (!isPythonFile(script) && !isJavascriptFile(script)) {
         return row;
       }
       const resolvedId = resolveVarsFileReferences(id, varsBasePath);

@@ -421,4 +421,33 @@ describe('evaluator metrics and scoring', () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it('loads a named Python scoring function whose filename contains #', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'custom-'));
+    try {
+      const scorer = path.join(directory, 'score#1.py');
+      await writeFile(
+        scorer,
+        'def weighted(named_scores, context=None):\n    accuracy = named_scores.get("accuracy", 0)\n    relevance = named_scores.get("relevance", 0)\n    return {"pass": accuracy == 1, "score": (4 * accuracy + relevance) / 5, "reason": "weighted"}\n',
+      );
+      const record = await evaluateSuite({
+        providers: [createMockProvider()],
+        prompts: [toPrompt('prompt')],
+        tests: [
+          {
+            assertScoringFunction: `file://${scorer}:weighted`,
+            assert: [
+              { type: 'equals', value: 'Test output', metric: 'accuracy' },
+              { type: 'contains', value: 'absent', metric: 'relevance' },
+            ],
+          },
+        ],
+      });
+      const { stats, results } = await record.toEvaluateSummary();
+      expect(stats).toMatchObject({ successes: 1, failures: 0 });
+      expect(results).toMatchObject([{ success: true, score: 0.8 }]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 });

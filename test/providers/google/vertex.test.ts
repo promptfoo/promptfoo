@@ -873,6 +873,36 @@ describe('Vertex Gemini', () => {
     expect((await sentBody()).tools).toEqual(tools);
   });
 
+  it('resolves inherited provider tools from the provider basePath when a prompt only overrides basePath', async () => {
+    const providerDir = configDir({ 'tools.json': JSON.stringify([{ googleSearch: {} }]) });
+    const promptDir = configDir({ 'tools.json': JSON.stringify([{ codeExecution: {} }]) });
+    provider = new VertexChatProvider('gemini-pro', {
+      config: { basePath: providerDir, tools: 'file://tools.json' as any },
+    });
+    await provider.callApi('hi', {
+      prompt: { raw: 'hi', label: 'test', config: { basePath: promptDir } },
+      vars: {},
+    });
+    expect((await sentBody()).tools).toEqual([{ googleSearch: {} }]);
+  });
+
+  it('resolves prompt tools from the prompt basePath when the prompt supplies tools', async () => {
+    const providerDir = configDir({ 'tools.json': JSON.stringify([{ googleSearch: {} }]) });
+    const promptDir = configDir({ 'tools.json': JSON.stringify([{ codeExecution: {} }]) });
+    provider = new VertexChatProvider('gemini-pro', {
+      config: { basePath: providerDir },
+    });
+    await provider.callApi('hi', {
+      prompt: {
+        raw: 'hi',
+        label: 'test',
+        config: { basePath: promptDir, tools: 'file://tools.json' as any },
+      },
+      vars: {},
+    });
+    expect((await sentBody()).tools).toEqual([{ codeExecution: {} }]);
+  });
+
   it('should not reuse cached responses across effective API hosts', async () => {
     const publicProvider = new VertexChatProvider('gemini-pro', {
       config: { region: 'global' },

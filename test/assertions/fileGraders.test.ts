@@ -55,3 +55,22 @@ it('reads a canonical data file URL with colons in its path', async () => {
 
   expect(result).toMatchObject({ pass: true, score: 1 });
 });
+
+it('runs an existing Python grader whose filename contains #', async () => {
+  const directory = createTempDir();
+  onTestFinished(() => removeTempDir(directory));
+  writeFileSync(
+    path.join(directory, 'grader#1.py'),
+    'def get_assert(output, context):\n    return {"pass": True, "score": 1, "reason": output}\n',
+  );
+
+  const result = await cliState.withBasePath(directory, () =>
+    runAssertion({
+      assertion: { type: 'python', value: 'file://grader#1.py:get_assert' },
+      providerResponse: { output: 'hello' },
+      test: {},
+    }),
+  );
+
+  expect(result).toMatchObject({ pass: true, score: 1, reason: 'hello' });
+}, 15000);

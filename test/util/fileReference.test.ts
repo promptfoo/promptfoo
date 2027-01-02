@@ -64,6 +64,30 @@ describe('config file references', () => {
     });
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'prefers an existing literal data file over a JavaScript prefix',
+    async () => {
+      files.write('value.cjs', 'module.exports = { source: "javascript" };');
+      files.write('value.cjs:backup:settings.json', '{"source":"json"}');
+      await expect(
+        loadFileReference('file://value.cjs:backup:settings.json', files.directory),
+      ).resolves.toEqual({ source: 'json' });
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'loads a complete JavaScript module whose filename contains colons',
+    async () => {
+      files.write(
+        'value.cjs:backup:settings.cjs',
+        'module.exports = { source: "complete-script" };',
+      );
+      await expect(
+        loadFileReference('file://value.cjs:backup:settings.cjs', files.directory),
+      ).resolves.toEqual({ source: 'complete-script' });
+    },
+  );
+
   it.each([
     ['', 'get_config'],
     [':custom', 'custom'],
@@ -77,6 +101,20 @@ describe('config file references', () => {
     expect(runPython).toHaveBeenCalledWith(path.join(files.directory, 'settings.py'), name, [], {
       abortSignal: undefined,
     });
+  });
+
+  it('calls the Python config function for an existing filename containing #', async () => {
+    files.write('settings#1.py', 'def get_config():\n    return {"limit": 4}\n');
+    vi.mocked(runPython).mockResolvedValue({ limit: 4 });
+    await expect(
+      loadFileReference('file://settings#1.py:get_config', files.directory),
+    ).resolves.toEqual({ limit: 4 });
+    expect(runPython).toHaveBeenCalledWith(
+      path.join(files.directory, 'settings#1.py'),
+      'get_config',
+      [],
+      { abortSignal: undefined },
+    );
   });
 
   it('passes cancellation through nested Python references and skips later files', async () => {
