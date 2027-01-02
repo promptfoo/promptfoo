@@ -11,7 +11,7 @@ import logger, { getLogLevel } from '../logger';
 import { checkRemoteHealth, withRemoteHealthCheckCache } from '../util/apiHealth';
 import { maybeLoadFromExternalFile } from '../util/file';
 import invariant from '../util/invariant';
-import { extractVariablesFromTemplates, isTemplateGlobalVariable } from '../util/templates';
+import { extractVariablesFromTemplates } from '../util/templates';
 import { loadYaml } from '../util/yamlLoad';
 import { RedteamConfigSchema } from '../validators/redteam';
 import {
@@ -1143,9 +1143,7 @@ async function synthesizeTestCases({
 
   // Determine injectVar if not explicitly set (only applies to single-input mode)
   if (typeof injectVar !== 'string') {
-    const parsedVars = extractVariablesFromTemplates(prompts).filter(
-      (variable) => !isTemplateGlobalVariable(variable),
-    );
+    const parsedVars = extractVariablesFromTemplates(prompts);
     if (parsedVars.length > 1) {
       logger.warn(
         `\nMultiple variables found in prompts: ${parsedVars.join(', ')}. Using the last one "${parsedVars[parsedVars.length - 1]}". Override this selection with --injectVar`,

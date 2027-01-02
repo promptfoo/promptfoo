@@ -142,6 +142,41 @@ describe('rendering', () => {
     );
   });
 
+  it('pre-renders a filtered Unicode iterable with loop metadata', async () => {
+    const output = '{% for x in 数据["items"] | reverse %}{{ loop.index }}{{ x }}{% endfor %}';
+    expect(await render('{{ output }}', { output, 数据: { items: ['a', 'b'] } })).toBe('1b2a');
+  });
+
+  it.each([
+    '{% for item in 数据.items %}{{ item }}{% endfor %}',
+    '{% for item in data[locale].items %}{{ item }}{% endfor %}',
+    '{% for item in data.items %}{{ _conversation }}{% endfor %}',
+    '{% for item in data.items %}{{ item }}{% endif %}',
+  ])('preserves unresolved or malformed loop text %s', async (output) => {
+    expect(await render('{{ output }}', { output, data: { items: ['a'] } })).toBe(output);
+  });
+
+  it('preserves an unresolved call chain during variable pre-rendering', async () => {
+    const output = `{{ make()${'.x()'.repeat(3000)} }}`;
+    expect(await render('{{ output }}', { output })).toBe(output);
+  });
+
+  it.each([
+    '{{ prompt | default(backup) }}',
+    '{% for x in values %}{{ x | default(backup) }}{% endfor %}',
+    '{% for x in values %}{{ x | d(backup) }}{% endfor %}',
+  ])('renders a supplied value without an unused fallback in %s', async (output) => {
+    const vars = { output, prompt: 'given', values: ['given'] };
+    expect(await render('{{ output }}', vars)).toBe('given');
+  });
+
+  it('leaves skipped loop templates literal and propagates failures in active loops', async () => {
+    const output = '{% for item in data.items %}{{ item | unknownFilter }}{% endfor %}';
+    const vars = { output, data: { items: ['a'] } };
+    expect(await render('{{ output }}', vars, ['output'])).toBe(output);
+    await expect(render('{{ output }}', vars)).rejects.toThrow(/unknownFilter/);
+  });
+
   it('sends literal Nunjucks to the target when the suite disables templating', async () => {
     const target = createMockProvider();
     await evaluateSuite({

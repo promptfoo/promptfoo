@@ -29,11 +29,7 @@ import { renderVarsInObject, setLoadedFileMimeTypes } from './util/index';
 import invariant from './util/invariant';
 import { filterFiniteScores } from './util/numeric';
 import { loadOptionalPackage } from './util/optionalPackage';
-import {
-  extractVariablesFromTemplate,
-  getNunjucksEngine,
-  isTemplateRendererGlobalVariable,
-} from './util/templates';
+import { getNunjucksEngine, referencesUndefinedVariables } from './util/templates';
 import { transform } from './util/transform';
 import { loadYaml } from './util/yamlLoad';
 
@@ -108,17 +104,6 @@ function autoWrapRawIfPartialNunjucks(prompt: string): string {
     return `{% raw %}${prompt}{% endraw %}`;
   }
   return prompt;
-}
-
-function referencesUndefinedVariables(template: string, vars: Record<string, VarValue>): boolean {
-  return extractVariablesFromTemplate(template).some((variableName) => {
-    const rootVariableName = /^([A-Za-z_]\w*)/.exec(variableName)?.[1];
-    return Boolean(
-      rootVariableName &&
-        !isTemplateRendererGlobalVariable(rootVariableName) &&
-        vars[rootVariableName] === undefined,
-    );
-  });
 }
 
 /**

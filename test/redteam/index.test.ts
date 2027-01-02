@@ -987,31 +987,19 @@ describe('multi-input plugin selection', () => {
     expect(logs()).not.toContain('Skipping');
   });
 
-  it('ignores template globals when inferring single-input inject variable', async () => {
+  it.each([
+    ['{{ prompt | default(env.DEFAULT_QUERY) }}', 'prompt'],
+    ['{{ namespace }}', 'namespace'],
+    ['{% for c in query %}{{ c }}{{ loop.index }}{% endfor %}', 'query'],
+    ['{% for c in query %}{{ c }}{% endfor %}{{ suffix }}', 'query'],
+    ['{% for c in query %}{{ c | default(env.X) }}{{ _conversation }}{% endfor %}', 'query'],
+  ])('infers a single injection variable from %s', async (prompt, expected) => {
     pluginAction('contracts').mockResolvedValue([row('test')]);
     const { injectVar } = await generate({
-      prompts: ['{{ prompt | default(env.DEFAULT_QUERY) }}'],
+      prompts: [prompt],
       plugins: [{ id: 'contracts', numTests: 1 }],
     });
-    expect(injectVar).toBe('prompt');
-  });
-
-  it('keeps non-Nunjucks names as single-input inject variables', async () => {
-    pluginAction('contracts').mockResolvedValue([row('test')]);
-    const { injectVar } = await generate({
-      prompts: ['{{ namespace }}'],
-      plugins: [{ id: 'contracts', numTests: 1 }],
-    });
-    expect(injectVar).toBe('namespace');
-  });
-
-  it('infers the iterable instead of the implicit loop object', async () => {
-    pluginAction('contracts').mockResolvedValue([row('test')]);
-    const { injectVar } = await generate({
-      prompts: ['{% for c in query %}{{ c }}{{ loop.index }}{% endfor %}'],
-      plugins: [{ id: 'contracts', numTests: 1 }],
-    });
-    expect(injectVar).toBe('query');
+    expect(injectVar).toBe(expected);
   });
 });
 

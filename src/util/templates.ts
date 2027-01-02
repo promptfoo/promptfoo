@@ -19,17 +19,7 @@ type NunjucksWithParser = typeof nunjucks & {
   parser?: NunjucksParser;
 };
 
-type NunjucksParentContext = {
-  field: string;
-  node: NunjucksAstNode;
-};
-
 type ParseResult = { ok: true; ast: NunjucksAstNode } | { ok: false };
-
-type AstTraversalTask = {
-  node: NunjucksAstNode;
-  parent?: NunjucksParentContext;
-};
 
 function isNunjucksAstNode(value: unknown): value is NunjucksAstNode {
   return Boolean(
@@ -64,182 +54,91 @@ function parseNunjucksTemplate(template: string): ParseResult {
   }
 }
 
-function isNonReferenceSymbol(parent?: NunjucksParentContext): boolean {
-  if (!parent) {
-    return false;
-  }
-
-  return (
-    (parent.node.typename === 'Pair' && parent.field === 'key') ||
-    (parent.node.typename === 'Filter' && parent.field === 'name') ||
-    (parent.node.typename === 'Is' && parent.field === 'right') ||
-    (parent.node.typename === 'Set' && parent.field === 'targets') ||
-    (isForLikeNode(parent.node) && parent.field === 'name') ||
-    (parent.node.typename === 'Macro' && parent.field === 'name') ||
-    (parent.node.typename === 'Import' && parent.field === 'target') ||
-    (parent.node.typename === 'FromImport' && parent.field === 'names')
-  );
-}
-
 function getSymbolName(node: unknown): string | undefined {
   return isNunjucksAstNode(node) && node.typename === 'Symbol' && typeof node.value === 'string'
     ? node.value
     : undefined;
 }
 
-function collectBindingNames(node: unknown): string[] {
-  if (Array.isArray(node)) {
-    return node.flatMap((item) => collectBindingNames(item));
-  }
-
-  const symbolName = getSymbolName(node);
-  if (symbolName) {
-    return [symbolName];
-  }
-
-  if (!isNunjucksAstNode(node) || !Array.isArray(node.children)) {
-    return [];
-  }
-
-  return node.children.flatMap((child) => collectBindingNames(child));
+function childrenOf(node: unknown): NunjucksAstNode[] {
+  return isNunjucksAstNode(node) && Array.isArray(node.children)
+    ? node.children.filter(isNunjucksAstNode)
+    : [];
 }
 
-function addBindingNames(scope: ReadonlySet<string>, node: unknown): Set<string> {
-  const nextScope = new Set(scope);
-  for (const name of collectBindingNames(node)) {
-    nextScope.add(name);
-  }
-  return nextScope;
-}
-
-function addNamesToScope(scope: ReadonlySet<string>, names: readonly string[]): Set<string> {
-  const nextScope = new Set(scope);
-  for (const name of names) {
-    nextScope.add(name);
-  }
-  return nextScope;
-}
-
-function addLoopBindingNames(scope: ReadonlySet<string>, node: unknown): Set<string> {
-  return addNamesToScope(addBindingNames(scope, node), ['loop']);
-}
-
-function addBindingNamesInPlace(scope: Set<string>, node: unknown): void {
-  for (const name of collectBindingNames(node)) {
-    scope.add(name);
+function addBindingNames(scope: Set<string>, node: unknown): void {
+  const names = isNunjucksAstNode(node) && node.typename === 'Array' ? childrenOf(node) : node;
+  for (const binding of Array.isArray(names) ? names : [names]) {
+    const name = getSymbolName(binding);
+    if (name) {
+      scope.add(name);
+    }
   }
 }
 
-function addNamesInPlace(scope: Set<string>, names: readonly string[]): void {
-  for (const name of names) {
-    scope.add(name);
+function lookupSegment(node: unknown): string | undefined {
+  const name = getSymbolName(node);
+  if (name) {
+    return `[${name}]`;
   }
+  if (!isNunjucksAstNode(node) || node.typename !== 'Literal') {
+    return undefined;
+  }
+  const { value } = node;
+  return typeof value === 'string' && /^[\p{ID_Start}_]\p{ID_Continue}*$/u.test(value)
+    ? `.${value}`
+    : `[${JSON.stringify(value)}]`;
 }
 
-function pushAstFieldTasks(stack: AstTraversalTask[], node: NunjucksAstNode): void {
-  const fields = node.fields ?? [];
-  for (let fieldIndex = fields.length - 1; fieldIndex >= 0; fieldIndex--) {
-    const field = fields[fieldIndex];
-    const parent = { field, node };
-    const value = node[field];
-    if (Array.isArray(value)) {
-      for (let childIndex = value.length - 1; childIndex >= 0; childIndex--) {
-        const child = value[childIndex];
-        if (isNunjucksAstNode(child)) {
-          stack.push({ node: child, parent });
-        }
+type ReferenceMode = 'inputs' | 'references';
+type VariableReference = { root: string; path: string; plainIterable?: boolean };
+
+// Consume each lookup chain once. Dynamic indexes remain separate expressions,
+// even when the object being indexed is local to a loop.
+function lookupReference(node: NunjucksAstNode, pending: unknown[]): VariableReference | undefined {
+  const segments: (string | undefined)[] = [];
+  let target: unknown = node;
+  while (isNunjucksAstNode(target) && target.typename === 'LookupVal') {
+    segments.push(lookupSegment(target.val));
+    pending.push(target.val);
+    target = target.target;
+  }
+  const root = getSymbolName(target);
+  if (root) {
+    const path = segments.includes(undefined) ? root : root + segments.reverse().join('');
+    return { root, path };
+  }
+  if (target !== node) {
+    pending.push(target);
+  }
+  return undefined;
+}
+
+function expressionChildren(node: NunjucksAstNode, mode: ReferenceMode): unknown[] {
+  switch (node.typename) {
+    case 'Block':
+      return [node.body];
+    case 'Pair':
+      return [node.value];
+    case 'Filter': {
+      const args = childrenOf(node.args);
+      const filter = getSymbolName(node.name);
+      // An unused default need not be supplied. Reference checks (notably
+      // _conversation) must still see both arguments.
+      return mode === 'inputs' && (filter === 'default' || filter === 'd') ? [args[0]] : args;
+    }
+    case 'FunCall':
+      return [node.name, childrenOf(node.args)];
+    case 'Is': {
+      const right = node.right;
+      if (!isNunjucksAstNode(right) || right.typename === 'Symbol') {
+        return [node.left];
       }
-    } else if (isNunjucksAstNode(value)) {
-      stack.push({ node: value, parent });
+      return [node.left, right.typename === 'FunCall' ? childrenOf(right.args) : right];
     }
+    default:
+      return (node.fields ?? []).map((field) => node[field]);
   }
-}
-
-function collectFromImportBindingNames(namesNode: unknown): string[] {
-  if (!isNunjucksAstNode(namesNode) || !Array.isArray(namesNode.children)) {
-    return [];
-  }
-
-  const names: string[] = [];
-  for (const child of namesNode.children) {
-    const plainImportName = getSymbolName(child);
-    if (plainImportName) {
-      names.push(plainImportName);
-      continue;
-    }
-
-    if (isNunjucksAstNode(child) && child.typename === 'Pair') {
-      const aliasName = getSymbolName(child.value);
-      if (aliasName) {
-        names.push(aliasName);
-      }
-    }
-  }
-  return names;
-}
-
-function astNodeListReferencesVariable(
-  nodes: readonly unknown[],
-  variableName: string,
-  parent: NunjucksParentContext,
-  boundSymbols: ReadonlySet<string>,
-): boolean {
-  const scope = new Set(boundSymbols);
-  for (const item of nodes) {
-    if (!isNunjucksAstNode(item)) {
-      continue;
-    }
-    if (astReferencesVariable(item, variableName, parent, scope)) {
-      return true;
-    }
-    if (item.typename === 'Set') {
-      addBindingNamesInPlace(scope, item.targets);
-    } else if (item.typename === 'Macro') {
-      addBindingNamesInPlace(scope, item.name);
-    } else if (item.typename === 'Import') {
-      addBindingNamesInPlace(scope, item.target);
-    } else if (item.typename === 'FromImport') {
-      addNamesInPlace(scope, collectFromImportBindingNames(item.names));
-    }
-  }
-  return false;
-}
-
-function astChildReferencesVariable(
-  node: NunjucksAstNode,
-  field: string,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
-): boolean {
-  const child = node[field];
-  if (Array.isArray(child)) {
-    return child.some(
-      (item) =>
-        isNunjucksAstNode(item) &&
-        astReferencesVariable(item, variableName, { field, node }, boundSymbols),
-    );
-  }
-  return (
-    isNunjucksAstNode(child) &&
-    astReferencesVariable(child, variableName, { field, node }, boundSymbols)
-  );
-}
-
-function isForLikeNode(node: NunjucksAstNode): boolean {
-  return node.typename === 'For' || node.typename === 'AsyncEach' || node.typename === 'AsyncAll';
-}
-
-function forLikeNodeReferencesVariable(
-  node: NunjucksAstNode,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
-): boolean {
-  const loopScope = addLoopBindingNames(boundSymbols, node.name);
-  return (
-    astChildReferencesVariable(node, 'arr', variableName, boundSymbols) ||
-    astChildReferencesVariable(node, 'body', variableName, loopScope) ||
-    astChildReferencesVariable(node, 'else_', variableName, boundSymbols)
-  );
 }
 
 /**
@@ -247,292 +146,113 @@ function forLikeNodeReferencesVariable(
  * earlier keyword defaults are visible to later defaults, but the current
  * keyword is not bound until its own default value has been evaluated.
  */
-function analyzeSignatureArgs(
+function* analyzeSignatureArgs(
   argsNode: unknown,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
-): { paramNames: string[]; referencesVariable: boolean } {
-  const paramNames: string[] = [];
-  if (!isNunjucksAstNode(argsNode) || !Array.isArray(argsNode.children)) {
-    return { paramNames, referencesVariable: false };
+  mode: ReferenceMode,
+  scope: Set<string>,
+): Generator<VariableReference> {
+  for (const param of childrenOf(argsNode)) {
+    if (param.typename === 'KeywordArgs') {
+      for (const pair of childrenOf(param)) {
+        yield* freeVariables(pair.value, mode, scope);
+        addBindingNames(scope, pair.key);
+      }
+    } else if (getSymbolName(param)) {
+      addBindingNames(scope, param);
+    } else {
+      yield* freeVariables(param, mode, scope);
+    }
   }
+}
 
-  const defaultScope = new Set(boundSymbols);
-  for (const child of argsNode.children) {
-    if (!isNunjucksAstNode(child)) {
+/**
+ * Share lexical scope rules between reference checks and loop input discovery.
+ * Recurse only for scoped statements. Nunjucks builds arbitrarily deep expressions
+ * from flat input like make().x().x(), so keep all expression children on one stack.
+ */
+function* freeVariables(
+  root: unknown,
+  mode: ReferenceMode,
+  scope = new Set<string>(),
+): Generator<VariableReference> {
+  const visit = (node: unknown, local = scope) => freeVariables(node, mode, local);
+  const pending = [root];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i--) {
+        pending.push(node[i]);
+      }
       continue;
     }
-    const positionalParamName = getSymbolName(child);
-    if (positionalParamName) {
-      paramNames.push(positionalParamName);
-      defaultScope.add(positionalParamName);
+    if (!isNunjucksAstNode(node)) {
       continue;
     }
-    if (child.typename === 'KeywordArgs' && Array.isArray(child.children)) {
-      for (const pair of child.children) {
-        const keywordParamName =
-          isNunjucksAstNode(pair) && pair.typename === 'Pair' ? getSymbolName(pair.key) : undefined;
-        if (
-          isNunjucksAstNode(pair) &&
-          pair.typename === 'Pair' &&
-          astChildReferencesVariable(pair, 'value', variableName, defaultScope)
-        ) {
-          return { paramNames, referencesVariable: true };
+
+    switch (node.typename) {
+      case 'Symbol':
+      case 'LookupVal': {
+        const variable = lookupReference(node, pending);
+        if (variable && !scope.has(variable.root)) {
+          yield variable;
         }
-        if (keywordParamName) {
-          paramNames.push(keywordParamName);
-          defaultScope.add(keywordParamName);
+        break;
+      }
+      case 'For':
+      case 'AsyncEach':
+      case 'AsyncAll': {
+        const iterable = getSymbolName(node.arr);
+        if (!iterable) {
+          yield* visit(node.arr);
+        } else if (!scope.has(iterable)) {
+          yield { root: iterable, path: iterable, plainIterable: true };
+        }
+        const bodyScope = new Set(scope);
+        bodyScope.add('loop');
+        addBindingNames(bodyScope, node.name);
+        yield* visit(childrenOf(node.body), bodyScope);
+        yield* visit(node.else_);
+        break;
+      }
+      case 'Macro':
+      case 'Caller': {
+        const local = new Set(scope);
+        yield* analyzeSignatureArgs(node.args, mode, local);
+        if (node.typename === 'Macro') {
+          addBindingNames(local, node.name);
+          addBindingNames(scope, node.name);
+        }
+        yield* visit(childrenOf(node.body), local);
+        break;
+      }
+      case 'Import':
+        yield* visit(node.template);
+        addBindingNames(scope, node.target);
+        break;
+      case 'FromImport':
+        yield* visit(node.template);
+        addBindingNames(
+          scope,
+          childrenOf(node.names).map((name) => (name.typename === 'Pair' ? name.value : name)),
+        );
+        break;
+      case 'Set':
+        yield* visit(node.value);
+        yield* visit(node.body);
+        addBindingNames(scope, node.targets);
+        break;
+      case 'NodeList':
+        // A declaration is visible to later siblings, but not outside this block.
+        yield* visit(node.children, new Set(scope));
+        break;
+      default: {
+        const children = expressionChildren(node, mode);
+        for (let i = children.length - 1; i >= 0; i--) {
+          pending.push(children[i]);
         }
       }
-      continue;
-    }
-    if (
-      astReferencesVariable(
-        child,
-        variableName,
-        { field: 'children', node: argsNode },
-        defaultScope,
-      )
-    ) {
-      return { paramNames, referencesVariable: true };
     }
   }
-
-  return { paramNames, referencesVariable: false };
-}
-
-function macroNodeReferencesVariable(
-  node: NunjucksAstNode,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
-): boolean {
-  const { paramNames, referencesVariable } = analyzeSignatureArgs(
-    node.args,
-    variableName,
-    boundSymbols,
-  );
-  if (referencesVariable) {
-    return true;
-  }
-
-  // Walk the body with the full macro scope (outer + param names + macro name).
-  const macroScope = addNamesToScope(boundSymbols, paramNames);
-  const macroName = getSymbolName(node.name);
-  if (macroName) {
-    macroScope.add(macroName);
-  }
-  return astChildReferencesVariable(node, 'body', variableName, macroScope);
-}
-
-function isNodeReferencesVariable(
-  node: NunjucksAstNode,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
-): boolean {
-  if (astChildReferencesVariable(node, 'left', variableName, boundSymbols)) {
-    return true;
-  }
-
-  const right = node.right;
-  if (!isNunjucksAstNode(right)) {
-    return false;
-  }
-
-  if (right.typename === 'FunCall') {
-    return astChildReferencesVariable(right, 'args', variableName, boundSymbols);
-  }
-
-  return (
-    right.typename !== 'Symbol' &&
-    astReferencesVariable(right, variableName, { field: 'right', node }, boundSymbols)
-  );
-}
-
-function setNodeReferencesVariable(
-  node: NunjucksAstNode,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
-): boolean {
-  return (
-    astChildReferencesVariable(node, 'value', variableName, boundSymbols) ||
-    astChildReferencesVariable(node, 'body', variableName, boundSymbols)
-  );
-}
-
-function fromImportNodeReferencesVariable(
-  node: NunjucksAstNode,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
-): boolean {
-  // `{% from template import a, b as c %}` — the template expression may
-  // reference variables, but the `names` list introduces local bindings
-  // (both plain and aliased) and must never be walked as references.
-  return astChildReferencesVariable(node, 'template', variableName, boundSymbols);
-}
-
-function blockNodeReferencesVariable(
-  node: NunjucksAstNode,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
-): boolean {
-  // `{% block name %}...{% endblock %}` — `name` is a template-inheritance
-  // label, not a variable reference. Only the body can reference variables.
-  return astChildReferencesVariable(node, 'body', variableName, boundSymbols);
-}
-
-function callerNodeReferencesVariable(
-  node: NunjucksAstNode,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
-): boolean {
-  const { paramNames, referencesVariable } = analyzeSignatureArgs(
-    node.args,
-    variableName,
-    boundSymbols,
-  );
-  if (referencesVariable) {
-    return true;
-  }
-
-  const callerScope = addNamesToScope(boundSymbols, paramNames);
-  return astChildReferencesVariable(node, 'body', variableName, callerScope);
-}
-
-function isAstReferenceSpecializedNode(node: NunjucksAstNode): boolean {
-  return (
-    node.typename === 'Root' ||
-    node.typename === 'NodeList' ||
-    isForLikeNode(node) ||
-    node.typename === 'Macro' ||
-    node.typename === 'Is' ||
-    node.typename === 'Set' ||
-    node.typename === 'FromImport' ||
-    node.typename === 'Block' ||
-    node.typename === 'Caller' ||
-    node.typename === 'Filter'
-  );
-}
-
-function astFieldsReferenceVariable(
-  node: NunjucksAstNode,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
-): boolean {
-  const stack: AstTraversalTask[] = [];
-  pushAstFieldTasks(stack, node);
-  while (stack.length > 0) {
-    const { node: current, parent } = stack.pop()!;
-    if (current.typename === 'Literal' || current.typename === 'TemplateData') {
-      continue;
-    }
-    if (current.typename === 'Symbol') {
-      if (
-        current.value === variableName &&
-        !boundSymbols.has(variableName) &&
-        !isNonReferenceSymbol(parent)
-      ) {
-        return true;
-      }
-      continue;
-    }
-    if (isAstReferenceSpecializedNode(current)) {
-      if (astReferencesVariable(current, variableName, parent, boundSymbols)) {
-        return true;
-      }
-      continue;
-    }
-    pushAstFieldTasks(stack, current);
-  }
-  return false;
-}
-
-function astFilterReferencesVariable(
-  node: NunjucksAstNode,
-  variableName: string,
-  boundSymbols: ReadonlySet<string>,
-): boolean {
-  let current: unknown = node;
-  let parent: NunjucksParentContext | undefined;
-  while (isNunjucksAstNode(current) && current.typename === 'Filter') {
-    const argsNode = current.args;
-    if (
-      !isNunjucksAstNode(argsNode) ||
-      !Array.isArray(argsNode.children) ||
-      argsNode.children.length === 0
-    ) {
-      return false;
-    }
-    parent = { field: 'children', node: argsNode };
-    for (let index = 1; index < argsNode.children.length; index++) {
-      const arg = argsNode.children[index];
-      if (
-        isNunjucksAstNode(arg) &&
-        astReferencesVariable(arg, variableName, parent, boundSymbols)
-      ) {
-        return true;
-      }
-    }
-    current = argsNode.children[0];
-  }
-  return (
-    parent !== undefined &&
-    isNunjucksAstNode(current) &&
-    astReferencesVariable(current, variableName, parent, boundSymbols)
-  );
-}
-
-function astReferencesVariable(
-  node: NunjucksAstNode,
-  variableName: string,
-  parent?: NunjucksParentContext,
-  boundSymbols: ReadonlySet<string> = new Set(),
-): boolean {
-  if (node.typename === 'Symbol' && node.value === variableName) {
-    return !boundSymbols.has(variableName) && !isNonReferenceSymbol(parent);
-  }
-
-  if ((node.typename === 'Root' || node.typename === 'NodeList') && Array.isArray(node.children)) {
-    return astNodeListReferencesVariable(
-      node.children,
-      variableName,
-      { field: 'children', node },
-      boundSymbols,
-    );
-  }
-
-  if (isForLikeNode(node)) {
-    return forLikeNodeReferencesVariable(node, variableName, boundSymbols);
-  }
-
-  if (node.typename === 'Macro') {
-    return macroNodeReferencesVariable(node, variableName, boundSymbols);
-  }
-
-  if (node.typename === 'Is') {
-    return isNodeReferencesVariable(node, variableName, boundSymbols);
-  }
-
-  if (node.typename === 'Set') {
-    return setNodeReferencesVariable(node, variableName, boundSymbols);
-  }
-
-  if (node.typename === 'FromImport') {
-    return fromImportNodeReferencesVariable(node, variableName, boundSymbols);
-  }
-
-  if (node.typename === 'Block') {
-    return blockNodeReferencesVariable(node, variableName, boundSymbols);
-  }
-
-  if (node.typename === 'Caller') {
-    return callerNodeReferencesVariable(node, variableName, boundSymbols);
-  }
-
-  if (node.typename === 'Filter') {
-    return astFilterReferencesVariable(node, variableName, boundSymbols);
-  }
-
-  return astFieldsReferenceVariable(node, variableName, boundSymbols);
 }
 
 // Cached engines and imported macros share this view. Resolve keys from the current
@@ -631,360 +351,69 @@ export function getNunjucksEngine(
   return env;
 }
 
-function getAstLookupSegment(val: NunjucksAstNode): string | undefined {
-  if (val.typename === 'Literal') {
-    const value = val.value;
-    if (typeof value === 'string') {
-      return /^[\p{ID_Start}_][\p{ID_Continue}]*$/u.test(value)
-        ? `.${value}`
-        : `[${JSON.stringify(value)}]`;
-    }
-    if (typeof value === 'number' || typeof value === 'boolean') {
-      return `[${String(value)}]`;
-    }
-  }
-  if (val.typename === 'Symbol' && typeof val.value === 'string') {
-    return `[${val.value}]`;
-  }
-  return undefined;
-}
+const commentRegex = /\{#[\s\S]*?#\}/g;
+const rendererGlobals = new Set(['env', 'range', 'cycler', 'joiner']);
 
-function collectAstSignatureVariables(
-  argsNode: unknown,
-  boundSymbols: ReadonlySet<string>,
-  variables: Set<string>,
-): Set<string> {
-  const scope = new Set(boundSymbols);
-  if (!isNunjucksAstNode(argsNode) || !Array.isArray(argsNode.children)) {
-    return scope;
-  }
-
-  for (const child of argsNode.children) {
-    const plainName = getSymbolName(child);
-    if (plainName) {
-      scope.add(plainName);
-      continue;
-    }
-    if (
-      isNunjucksAstNode(child) &&
-      child.typename === 'KeywordArgs' &&
-      Array.isArray(child.children)
-    ) {
-      for (const pair of child.children) {
-        if (!isNunjucksAstNode(pair) || pair.typename !== 'Pair') {
-          continue;
-        }
-        collectAstTemplateVariables(pair.value, scope, variables, { field: 'value', node: pair });
-        const keywordName = getSymbolName(pair.key);
-        if (keywordName) {
-          scope.add(keywordName);
-        }
-      }
-      continue;
-    }
-    collectAstTemplateVariables(child, scope, variables, {
-      field: 'children',
-      node: argsNode,
-    });
-  }
-  return scope;
-}
-
-function collectAstNodeListVariables(
-  node: NunjucksAstNode,
-  boundSymbols: ReadonlySet<string>,
-  variables: Set<string>,
-): void {
-  if (!Array.isArray(node.children)) {
-    return;
-  }
-
-  const scope = new Set(boundSymbols);
-  for (const child of node.children) {
-    collectAstTemplateVariables(child, scope, variables, { field: 'children', node });
-    if (!isNunjucksAstNode(child)) {
-      continue;
-    }
-    if (child.typename === 'Set') {
-      addBindingNamesInPlace(scope, child.targets);
-    } else if (child.typename === 'Macro') {
-      addBindingNamesInPlace(scope, child.name);
-    } else if (child.typename === 'Import') {
-      addBindingNamesInPlace(scope, child.target);
-    } else if (child.typename === 'FromImport') {
-      addNamesInPlace(scope, collectFromImportBindingNames(child.names));
+// Only loops need scoped binding analysis. Preserve ordinary placeholder and
+// filter extraction, including the original fallback on malformed input.
+function loopReferences(template: string) {
+  if (template.includes('{%') && /\{%-?\s*for\s/.test(template.replace(commentRegex, ''))) {
+    const parsed = parseNunjucksTemplate(template);
+    if (parsed.ok) {
+      return freeVariables(parsed.ast, 'inputs');
     }
   }
 }
 
-function collectAstLookupVariables(
-  node: NunjucksAstNode,
-  boundSymbols: ReadonlySet<string>,
-  variables: Set<string>,
-): void {
-  const segments: string[] = [];
-  const dependencies = new Set<string>();
-  let current: unknown = node;
-  let pathable = true;
-
-  while (isNunjucksAstNode(current) && current.typename === 'LookupVal') {
-    const val = current.val;
-    const segment = isNunjucksAstNode(val) ? getAstLookupSegment(val) : undefined;
-    if (segment) {
-      segments.push(segment);
-      if (
-        isNunjucksAstNode(val) &&
-        val.typename === 'Symbol' &&
-        typeof val.value === 'string' &&
-        !boundSymbols.has(val.value)
-      ) {
-        dependencies.add(val.value);
-      }
-    } else {
-      pathable = false;
-      if (isNunjucksAstNode(val)) {
-        collectAstTemplateVariables(val, boundSymbols, dependencies, {
-          field: 'val',
-          node: current,
-        });
+export function referencesUndefinedVariables(
+  template: string,
+  vars: Record<string, unknown>,
+): boolean {
+  const references = loopReferences(template);
+  if (references) {
+    // The AST already knows the exact root, including Unicode names. _conversation
+    // is supplied only for some evaluations, so retain it as a dependency here.
+    for (const { root } of references) {
+      if (!rendererGlobals.has(root) && vars[root] === undefined) {
+        return true;
       }
     }
-    current = current.target;
+    return false;
   }
 
-  let basePath: string | undefined;
-  if (
-    isNunjucksAstNode(current) &&
-    current.typename === 'Symbol' &&
-    typeof current.value === 'string'
-  ) {
-    if (boundSymbols.has(current.value)) {
-      pathable = false;
-    } else {
-      basePath = current.value;
-    }
-  } else {
-    pathable = false;
-    if (isNunjucksAstNode(current)) {
-      collectAstTemplateVariables(current, boundSymbols, dependencies);
-    }
-  }
-
-  if (pathable && basePath) {
-    variables.add(`${basePath}${segments.reverse().join('')}`);
-  } else if (basePath) {
-    variables.add(basePath);
-  }
-  for (const dependency of dependencies) {
-    variables.add(dependency);
-  }
-}
-
-function collectAstIsVariables(
-  node: NunjucksAstNode,
-  boundSymbols: ReadonlySet<string>,
-  variables: Set<string>,
-): void {
-  collectAstTemplateVariables(node.left, boundSymbols, variables, { field: 'left', node });
-  const right = node.right;
-  if (isNunjucksAstNode(right) && right.typename === 'FunCall') {
-    collectAstTemplateVariables(right.args, boundSymbols, variables, {
-      field: 'args',
-      node: right,
-    });
-  } else if (isNunjucksAstNode(right) && right.typename !== 'Symbol') {
-    collectAstTemplateVariables(right, boundSymbols, variables, { field: 'right', node });
-  }
-}
-
-function collectAstForVariables(
-  node: NunjucksAstNode,
-  boundSymbols: ReadonlySet<string>,
-  variables: Set<string>,
-): void {
-  collectAstTemplateVariables(node.arr, boundSymbols, variables, { field: 'arr', node });
-  const loopScope = addLoopBindingNames(boundSymbols, node.name);
-  collectAstTemplateVariables(node.body, loopScope, variables, { field: 'body', node });
-  collectAstTemplateVariables(node.else_, boundSymbols, variables, { field: 'else_', node });
-}
-
-function collectAstFilterVariables(
-  node: NunjucksAstNode,
-  boundSymbols: ReadonlySet<string>,
-  variables: Set<string>,
-): void {
-  const filterFrames: { argsNode: NunjucksAstNode; children: readonly unknown[] }[] = [];
-  let current: unknown = node;
-  while (isNunjucksAstNode(current) && current.typename === 'Filter') {
-    const argsNode = current.args;
-    if (
-      !isNunjucksAstNode(argsNode) ||
-      !Array.isArray(argsNode.children) ||
-      argsNode.children.length === 0
-    ) {
-      return;
-    }
-    filterFrames.push({ argsNode, children: argsNode.children });
-    current = argsNode.children[0];
-  }
-
-  const innermostArgs = filterFrames[filterFrames.length - 1].argsNode;
-  collectAstTemplateVariables(current, boundSymbols, variables, {
-    field: 'children',
-    node: innermostArgs,
+  return extractVariablesWithRegex(template).some((variableName) => {
+    const rootVariableName = /^[\p{ID_Start}_]\p{ID_Continue}*/u.exec(variableName)?.[0];
+    return Boolean(
+      rootVariableName && rootVariableName !== 'env' && vars[rootVariableName] === undefined,
+    );
   });
-  for (let index = filterFrames.length - 1; index >= 0; index--) {
-    const { argsNode, children } = filterFrames[index];
-    for (let childIndex = 1; childIndex < children.length; childIndex++) {
-      collectAstTemplateVariables(children[childIndex], boundSymbols, variables, {
-        field: 'children',
-        node: argsNode,
-      });
-    }
-  }
 }
 
-function collectAstScopedBodyVariables(
-  node: NunjucksAstNode,
-  boundSymbols: ReadonlySet<string>,
-  variables: Set<string>,
-  extraBinding?: string,
-): void {
-  const scope = collectAstSignatureVariables(node.args, boundSymbols, variables);
-  if (extraBinding) {
-    scope.add(extraBinding);
+/** Extract user-supplied paths from a Nunjucks template. */
+export function extractVariablesFromTemplate(template: string): string[] {
+  const references = loopReferences(template);
+  if (!references) {
+    return extractVariablesWithRegex(template);
   }
-  collectAstTemplateVariables(node.body, scope, variables, { field: 'body', node });
+
+  // Bare iterables historically come last. Redteam uses that order for injectVar.
+  const variables = new Set<string>();
+  const iterables = new Set<string>();
+  for (const { root, path, plainIterable } of references) {
+    if (!rendererGlobals.has(root) && root !== '_conversation') {
+      (plainIterable ? iterables : variables).add(path);
+    }
+  }
+  for (const iterable of iterables) {
+    variables.add(iterable);
+  }
+  return Array.from(variables);
 }
 
-function isAstCollectionSpecializedNode(node: NunjucksAstNode): boolean {
-  return (
-    node.typename === 'Root' ||
-    node.typename === 'NodeList' ||
-    node.typename === 'LookupVal' ||
-    node.typename === 'Filter' ||
-    node.typename === 'Is' ||
-    isForLikeNode(node) ||
-    node.typename === 'Set' ||
-    node.typename === 'Macro' ||
-    node.typename === 'Caller' ||
-    node.typename === 'Block' ||
-    node.typename === 'Import' ||
-    node.typename === 'FromImport'
-  );
-}
-
-function collectAstGenericVariables(
-  node: NunjucksAstNode,
-  boundSymbols: ReadonlySet<string>,
-  variables: Set<string>,
-): void {
-  const stack: AstTraversalTask[] = [];
-  pushAstFieldTasks(stack, node);
-  while (stack.length > 0) {
-    const { node: current, parent } = stack.pop()!;
-    if (current.typename === 'Literal' || current.typename === 'TemplateData') {
-      continue;
-    }
-    if (current.typename === 'Symbol') {
-      if (
-        typeof current.value === 'string' &&
-        !boundSymbols.has(current.value) &&
-        !isNonReferenceSymbol(parent)
-      ) {
-        variables.add(current.value);
-      }
-      continue;
-    }
-    if (isAstCollectionSpecializedNode(current)) {
-      collectAstTemplateVariables(current, boundSymbols, variables, parent);
-      continue;
-    }
-    pushAstFieldTasks(stack, current);
-  }
-}
-
-function collectAstTemplateVariables(
-  node: unknown,
-  boundSymbols: ReadonlySet<string>,
-  variables: Set<string>,
-  parent?: NunjucksParentContext,
-): void {
-  if (Array.isArray(node)) {
-    for (const item of node) {
-      collectAstTemplateVariables(item, boundSymbols, variables, parent);
-    }
-    return;
-  }
-  if (!isNunjucksAstNode(node)) {
-    return;
-  }
-  if (node.typename === 'Literal' || node.typename === 'TemplateData') {
-    return;
-  }
-  if (node.typename === 'Symbol') {
-    if (
-      typeof node.value === 'string' &&
-      !boundSymbols.has(node.value) &&
-      !isNonReferenceSymbol(parent)
-    ) {
-      variables.add(node.value);
-    }
-    return;
-  }
-  if (node.typename === 'Root' || node.typename === 'NodeList') {
-    collectAstNodeListVariables(node, boundSymbols, variables);
-    return;
-  }
-  if (node.typename === 'LookupVal') {
-    collectAstLookupVariables(node, boundSymbols, variables);
-    return;
-  }
-  if (node.typename === 'Filter') {
-    collectAstFilterVariables(node, boundSymbols, variables);
-    return;
-  }
-  if (node.typename === 'Is') {
-    collectAstIsVariables(node, boundSymbols, variables);
-    return;
-  }
-  if (isForLikeNode(node)) {
-    collectAstForVariables(node, boundSymbols, variables);
-    return;
-  }
-  if (node.typename === 'Set') {
-    collectAstTemplateVariables(node.value, boundSymbols, variables, { field: 'value', node });
-    collectAstTemplateVariables(node.body, boundSymbols, variables, { field: 'body', node });
-    return;
-  }
-  if (node.typename === 'Macro') {
-    collectAstScopedBodyVariables(node, boundSymbols, variables, getSymbolName(node.name));
-    return;
-  }
-  if (node.typename === 'Caller') {
-    collectAstScopedBodyVariables(node, boundSymbols, variables);
-    return;
-  }
-  if (node.typename === 'Block') {
-    collectAstTemplateVariables(node.body, boundSymbols, variables, { field: 'body', node });
-    return;
-  }
-  if (node.typename === 'Import' || node.typename === 'FromImport') {
-    collectAstTemplateVariables(node.template, boundSymbols, variables, {
-      field: 'template',
-      node,
-    });
-    return;
-  }
-
-  collectAstGenericVariables(node, boundSymbols, variables);
-}
-
-function extractVariablesFromTemplateWithRegex(template: string): string[] {
+function extractVariablesWithRegex(template: string): string[] {
   const variableSet = new Set<string>();
   const regex =
     /\{\{[\s]*([^{}\s|]+)[\s]*(?:\|[^}]+)?\}\}|\{%[\s]*(?:if|for)[\s]+([^{}\s]+)[\s]*.*?%\}/g;
-  const commentRegex = /\{#[\s\S]*?#\}/g;
 
   // Whitespace controls affect rendered spacing, not variable identity.
   template = template.replace(commentRegex, '').replace(/(\{\{|\{%)-|-(\}\}|%\})/g, '$1$2');
@@ -993,37 +422,19 @@ function extractVariablesFromTemplateWithRegex(template: string): string[] {
   while ((match = regex.exec(template)) !== null) {
     const variable = match[1] || match[2];
     if (variable) {
+      // Split by dot and add only the full path
       variableSet.add(variable);
     }
   }
 
-  const forLoopRegex =
-    /\{%[\s]*for[\s]+(\p{ID_Continue}+)[\s]+in[\s]+([\p{ID_Start}_][\p{ID_Continue}]*(?:(?:\.[\p{ID_Start}_][\p{ID_Continue}]*)|(?:\[[^\]]*\]))*)[\s]*%\}/gu;
+  // Handle for loops separately
+  const forLoopRegex = /\{%[\s]*for[\s]+(\p{ID_Continue}+)[\s]+in[\s]+(\p{ID_Continue}+)[\s]*%\}/gu;
   while ((match = forLoopRegex.exec(template)) !== null) {
-    variableSet.delete(match[1]);
-    variableSet.add(match[2]);
+    variableSet.delete(match[1]); // Remove loop variable
+    variableSet.add(match[2]); // Add the iterated variable
   }
 
   return Array.from(variableSet);
-}
-
-/**
- * Parse Nunjucks template to extract variables.
- * @param template - The Nunjucks template string.
- * @returns An array of variables used in the template.
- */
-export function extractVariablesFromTemplate(template: string): string[] {
-  const parseResult = parseNunjucksTemplate(template);
-  if (!parseResult.ok) {
-    return extractVariablesFromTemplateWithRegex(template);
-  }
-
-  const variables = new Set<string>();
-  collectAstTemplateVariables(parseResult.ast, new Set(), variables, {
-    field: 'children',
-    node: parseResult.ast,
-  });
-  return Array.from(variables);
 }
 
 /**
@@ -1038,27 +449,6 @@ export function extractVariablesFromTemplates(templates: string[]): string[] {
     variables.forEach((variable) => variableSet.add(variable));
   }
   return Array.from(variableSet);
-}
-
-const TEMPLATE_GLOBAL_ROOTS = new Set(['env', '_conversation', 'range', 'cycler', 'joiner']);
-const TEMPLATE_RENDERER_GLOBAL_ROOTS = new Set(['env', 'range', 'cycler', 'joiner']);
-
-/**
- * Check whether a template variable name is rooted at a rendering global
- * or promptfoo runtime variable rather than a user-supplied prompt variable.
- */
-export function isTemplateGlobalVariable(variableName: string): boolean {
-  const root = /^[\p{ID_Start}_][\p{ID_Continue}]*/u.exec(variableName)?.[0];
-  return root !== undefined && TEMPLATE_GLOBAL_ROOTS.has(root);
-}
-
-/**
- * Check whether a template variable name is rooted at a global that the
- * renderer always provides, so it is safe to evaluate during pre-rendering.
- */
-export function isTemplateRendererGlobalVariable(variableName: string): boolean {
-  const root = /^[\p{ID_Start}_][\p{ID_Continue}]*/u.exec(variableName)?.[0];
-  return root !== undefined && TEMPLATE_RENDERER_GLOBAL_ROOTS.has(root);
 }
 
 /**
@@ -1093,10 +483,12 @@ export function analyzeTemplateReference(
   if (!parseResult.ok) {
     return { referenced: true, parsed: false };
   }
-  return {
-    referenced: astReferencesVariable(parseResult.ast, variableName),
-    parsed: true,
-  };
+  for (const { root } of freeVariables(parseResult.ast, 'references')) {
+    if (root === variableName) {
+      return { referenced: true, parsed: true };
+    }
+  }
+  return { referenced: false, parsed: true };
 }
 
 /**
