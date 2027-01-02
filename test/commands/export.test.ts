@@ -388,7 +388,7 @@ it.each([
     expect(process.exitCode).toBe(0);
 
     const archive = gunzipSync(Buffer.concat(compressed));
-    const mtime = Math.floor(fs.statSync(paths[0]).mtimeMs / 1000);
+    const mtime = Math.floor(fs.statSync(paths[0]).mtime.getTime() / 1000);
     let offset = 0;
     for (const [index, bytes] of [first, Buffer.alloc(size)].entries()) {
       const header = archive.subarray(offset, offset + 512);
