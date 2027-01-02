@@ -52,6 +52,8 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           env:
+            - name: PROMPTFOO_CSRF_ALLOWED_HOSTS
+              value: {{ .Values.domainName | quote }}
             - name: PROMPTFOO_REMOTE_API_BASE_URL
               value: http://localhost:3000 
             - name: PROMPTFOO_REMOTE_APP_BASE_URL

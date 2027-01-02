@@ -35,7 +35,7 @@ import {
 } from '../util/database';
 import { redactAzureBlobSasTokens } from '../util/sanitizer';
 import { BrowserBehavior, BrowserBehaviorNames, openBrowser } from '../util/server';
-import { csrfProtection } from './middleware/csrfProtection';
+import { csrfProtection, isAllowedRequestHost } from './middleware/csrfProtection';
 import { blobsRouter } from './routes/blobs';
 import { configsRouter } from './routes/configs';
 import { evalRouter } from './routes/eval';
@@ -382,6 +382,8 @@ export async function startServer(
 
   const httpServer = http.createServer(app);
   const io = new SocketIOServer(httpServer, {
+    // Engine.IO handles handshakes before Express middleware sees them.
+    allowRequest: (request, done) => done(null, isAllowedRequestHost(request.headers)),
     cors: {
       origin: '*',
     },

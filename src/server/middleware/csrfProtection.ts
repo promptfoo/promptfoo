@@ -1,4 +1,3 @@
-import { getEnvString } from '../../envars';
 import logger from '../../logger';
 import type { NextFunction, Request, Response } from 'express';
 
@@ -19,7 +18,8 @@ function isLocalHost(hostname: string): boolean {
 }
 
 function getAllowedOrigins(): Set<string> {
-  const envOrigins = getEnvString('PROMPTFOO_CSRF_ALLOWED_ORIGINS', '');
+  // Only the operator can configure server trust. Suite and provider env can outlive a request.
+  const envOrigins = process.env.PROMPTFOO_CSRF_ALLOWED_ORIGINS;
   if (!envOrigins) {
     return new Set();
   }
@@ -50,16 +50,63 @@ function isAllowedCrossSite(origin: string, host: string): boolean {
   return getAllowedOrigins().has(origin);
 }
 
-export function csrfProtection(req: Request, res: Response, next: NextFunction): void {
-  if (SAFE_METHODS.has(req.method)) {
-    return next();
+/** A rebinding page can have matching Host and Origin and still reach loopback. */
+export function isAllowedRequestHost({ host = '', origin }: Request['headers']): boolean {
+  const hostname = stripPort(host).toLowerCase();
+  if (!hostname) {
+    return false;
+  }
+  if (isLocalHost(hostname) || (origin && isAllowedCrossSite(origin, host))) {
+    return true;
   }
 
+  const hosts = (process.env.PROMPTFOO_CSRF_ALLOWED_HOSTS ?? '').split(',');
+  if (hosts.some((entry) => stripPort(entry.trim().toLowerCase()) === hostname)) {
+    return true;
+  }
+
+  // Reuse existing deployments' trusted UI hostnames on same-origin reads.
+  for (const allowed of getAllowedOrigins()) {
+    try {
+      if (new URL(allowed).hostname === hostname) {
+        return true;
+      }
+    } catch {
+      // Ignore malformed configured origins.
+    }
+  }
+  return false;
+}
+
+export function csrfProtection(req: Request, res: Response, next: NextFunction): void {
   const secFetchSite = req.headers['sec-fetch-site'] as string | undefined;
   const origin = req.headers['origin'] as string | undefined;
   // Only trust the Host header — X-Forwarded-Host is attacker-controllable
   // unless a trusted reverse proxy strips/overwrites it.
   const host = req.headers.host || '';
+  const safe = SAFE_METHODS.has(req.method);
+  // Only exempt health probes. Browser GETs can omit all three headers.
+  if (
+    safe &&
+    req.path === '/health' &&
+    secFetchSite === undefined &&
+    origin === undefined &&
+    req.headers.referer === undefined
+  ) {
+    return next();
+  }
+  if (!isAllowedRequestHost(req.headers)) {
+    logger.warn('[CSRF] Blocked request with unexpected Host header', {
+      method: req.method,
+      path: req.path,
+      host,
+    });
+    res.status(403).json({ error: 'Requests must use a local or allowlisted host' });
+    return;
+  }
+  if (safe) {
+    return next();
+  }
 
   // Path 1: Browser sent Sec-Fetch-Site (forbidden header, can't be spoofed by JS)
   if (secFetchSite) {

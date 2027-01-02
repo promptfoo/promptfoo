@@ -85,6 +85,10 @@ docker run -d \
 
 Access the UI at `http://localhost:3000`.
 
+:::note
+Before upgrading a remote deployment, set `PROMPTFOO_CSRF_ALLOWED_HOSTS` on the server to the comma-separated hostnames used by browsers and SDKs. For example, add `-e PROMPTFOO_CSRF_ALLOWED_HOSTS=promptfoo.example.com` to the Docker command when your authenticated proxy forwards that host. The server checks HTTP requests and Socket.IO handshakes to prevent DNS rebinding. Health probes to `/health` without browser headers still work. If the UI uses a different origin, set `PROMPTFOO_CSRF_ALLOWED_ORIGINS` to the trusted UI origin as well.
+:::
+
 ## Method 2: Using Docker Compose
 
 For managing multi-container setups or defining configurations declaratively, use Docker Compose.
@@ -188,6 +192,8 @@ Keep `replicaCount: 1` (the default) as the self-hosted server uses a local SQLi
 ### Configuration
 
 The chart creates a PVC named `promptfoo` requesting 1Gi with the explicitly named `default` StorageClass. Verify that class exists in your cluster. Keep the service internal and restrict cluster access with network policy or an authenticated proxy.
+
+The chart sets `PROMPTFOO_CSRF_ALLOWED_HOSTS` to the ingress hostname in `domainName`. If you reuse values from an older release, set both `livenessProbe.httpGet.path` and `readinessProbe.httpGet.path` to `/health` so probes using the pod IP still succeed.
 
 Customize the installation using a `values.yaml` file or `--set` flags.
 The chart pins the image by digest. Setting `image.tag` replaces the entire pin for both the server and the Helm test. Use `<tag>@sha256:<digest>` to pin another image.
