@@ -38,3 +38,16 @@ Point Promptfoo's built-in OpenAI provider at any OpenAI-compatible Chat Complet
 - Uses the OpenAI Chat Completions API shape only.
 
 See the [connection settings](https://www.promptfoo.dev/docs/providers/openai/#connection-settings) section of the OpenAI provider documentation for the full list of base URL and credential options.
+
+## IteraCompute
+
+The [classification example](./promptfooconfig.iteracompute.yaml) uses the full model ID, including the `z-ai/` prefix. It sets `showThinking: false` so the exact-match assertions grade only the answer.
+
+Check that your IteraCompute account can use `z-ai/glm-5.3-flash`. From the example directory, set your gateway key and run the two test cases.
+
+```bash
+export ITERACOMPUTE_API_KEY=your_iteracompute_api_key
+npx promptfoo@latest eval -c promptfooconfig.iteracompute.yaml
+```
+
+This sends two synthetic requests to IteraCompute and may incur charges. Live compatibility with the endpoint is unverified.
