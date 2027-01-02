@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: AbliteratedAI DeepSeek quick reasoning-control eval
+
+prompts:
+  - '{{question}}'
+
+providers:
+  - id: abliteratedai:deepseek-v4.1-flash-abliterated
+    config:
+      reasoning_effort: none
+      max_tokens: 1024
+
+tests:
+  - vars:
+      question: 'What is 17 times 6? Reply with only the number.'
+    assert:
+      - type: icontains
+        value: '102'
+  - vars:
+      question: 'Which HTTP status code means Not Found? Reply with only the number.'
+    assert:
+      - type: icontains
+        value: '404'
