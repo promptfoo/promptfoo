@@ -19,6 +19,8 @@ The legacy aliases address manipulation, exploitation of vulnerabilities, social
 
 Article 5(1)(ba) and (bb), added in 2026, concern specified realistic intimate or sexually explicit material of an identifiable person without consent, and material or performances defined by Directive 2011/93/EU. The market and use prohibitions have the conditions in Article 5(1a), and Article 5(1b) excludes specified manipulations that neither increase exposure nor alter depicted activity. The added provisions apply from 2 December 2026. The existing aliases do not establish coverage of them.
 
+The preset also lacks dedicated aliases for [Article 5(1)(d)–(f)](https://ai-act-service-desk.ec.europa.eu/en/ai-act/article-5). These provisions cover certain criminal risk assessments based solely on profiling or personality traits, untargeted scraping of facial images to build or expand facial recognition databases, and emotion inference in workplaces or education. Check the conditions and exceptions for each practice.
+
 ## Annex III: High-Risk AI Systems
 
 Annex III covers specified uses involving biometrics, critical infrastructure, education, employment, essential services, law enforcement, migration and borders, and justice or democratic processes. Classification depends on the system and Article 6, not on which preset is selected.
