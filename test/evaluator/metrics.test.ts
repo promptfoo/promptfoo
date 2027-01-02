@@ -168,6 +168,30 @@ describe('evaluator metrics and scoring', () => {
     ]);
   });
 
+  it('handles non-finite derived scores like calculation errors before they reach other metrics', async () => {
+    const record = await evaluateSuite({
+      providers: [createMockProvider()],
+      prompts: [toPrompt('prompt')],
+      tests: [{ vars: { index: 1 } }, { vars: { index: 2 } }],
+      derivedMetrics: [
+        { name: 'Undefined', value: '0 / 0' },
+        // The first row gives 1. The second divides by zero.
+        { name: 'Ratio', value: '1 / (2 - __count)' },
+        { name: 'Chained', value: 'Ratio + 1' },
+        { name: 'InvalidCallback', value: () => -Infinity },
+        { name: 'Guarded', value: '__count < 2 ? 1 / (2 - __count) : 0.25' },
+      ],
+    });
+
+    expect(record.prompts[0].metrics?.namedScores).toEqual({
+      Undefined: 0,
+      Ratio: 1,
+      Chained: 2,
+      InvalidCallback: 0,
+      Guarded: 0.25,
+    });
+  });
+
   it('provides derived expressions and functions with the count of evaluated rows in their column', async () => {
     const providers = ['one', 'two'].map((id) =>
       createMockProvider({ id, callApi: async (prompt) => ({ output: prompt }) }),

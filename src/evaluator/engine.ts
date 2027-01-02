@@ -399,8 +399,12 @@ function updateDerivedMetrics(
   for (const metric of derivedMetrics) {
     metrics.namedScores[metric.name] ??= 0;
     try {
-      metrics.namedScores[metric.name] = metric.value(evalContext, evalStep);
-      evalContext[metric.name] = metrics.namedScores[metric.name];
+      const score = metric.value(evalContext, evalStep);
+      if (!Number.isFinite(score)) {
+        throw new Error('Expected a finite score');
+      }
+      metrics.namedScores[metric.name] = score;
+      evalContext[metric.name] = score;
     } catch (error) {
       logger.debug(
         `Could not evaluate derived metric '${metric.name}': ${(error as Error).message}`,
