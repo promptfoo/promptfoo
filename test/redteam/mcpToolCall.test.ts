@@ -148,6 +148,83 @@ describe('mcpToolCall schema validation', () => {
     expect(validate(legacy, { pair: ['x', 'bad'] })).toBe(false);
   });
 
+  it('fails closed when omitted $schema mixes tuple items with post-Draft-07 keywords', () => {
+    const rootUnevaluated: McpToolDefinition = {
+      name: 'mixed_root_unevaluated',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pair: {
+            type: 'array',
+            items: [{ type: 'string' }, { type: 'number' }],
+          },
+        },
+        unevaluatedProperties: false,
+      },
+    };
+
+    const nestedAllOf: McpToolDefinition = {
+      name: 'mixed_allof_unevaluated',
+      inputSchema: {
+        type: 'object',
+        allOf: [
+          {
+            properties: {
+              pair: {
+                type: 'array',
+                items: [{ type: 'string' }, { type: 'number' }],
+              },
+            },
+          },
+        ],
+        unevaluatedProperties: false,
+      },
+    };
+
+    const withDependentRequired: McpToolDefinition = {
+      name: 'mixed_dependent_required',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          a: { type: 'string' },
+          b: { type: 'string' },
+          pair: {
+            type: 'array',
+            items: [{ type: 'string' }, { type: 'number' }],
+          },
+        },
+        dependentRequired: { a: ['b'] },
+      },
+    };
+
+    expect(validate(rootUnevaluated, { pair: ['x', 1] })).toBe(false);
+    expect(validate(rootUnevaluated, { pair: ['x', 1], extra: true })).toBe(false);
+    expect(validate(nestedAllOf, { pair: ['x', 1] })).toBe(false);
+    expect(validate(nestedAllOf, { pair: ['x', 1], extra: true })).toBe(false);
+    expect(validate(withDependentRequired, { a: 'yes', b: 'ok', pair: ['x', 1] })).toBe(false);
+    expect(validate(withDependentRequired, { a: 'yes', pair: ['x', 1] })).toBe(false);
+  });
+
+  it('does not confuse user property names with post-Draft-07 keywords during fallback', () => {
+    const tool: McpToolDefinition = {
+      name: 'property_named_like_keyword',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          unevaluatedProperties: { type: 'boolean' },
+          pair: {
+            type: 'array',
+            items: [{ type: 'string' }, { type: 'number' }],
+          },
+        },
+        required: ['pair'],
+      },
+    };
+
+    expect(validate(tool, { unevaluatedProperties: true, pair: ['x', 1] })).toBe(true);
+    expect(validate(tool, { unevaluatedProperties: true, pair: ['x', 'bad'] })).toBe(false);
+  });
+
   it('isolates $id across cloned schemas and distinct tools sharing the same $id', () => {
     const sharedId = 'https://example.test/schemas/tool-input.json';
     const firstSchema = {
