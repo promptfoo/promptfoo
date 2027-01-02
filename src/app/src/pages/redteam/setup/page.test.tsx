@@ -236,7 +236,23 @@ it.each(['success', 'failure'])(
   },
 );
 
-it('keeps plugin overrides and the generation provider through import, editing and export', async () => {
+it.each(['{toString: x}', 'null', '"120"', '0', '-1', '1.5', '9007199254740992'])(
+  'rejects an invalid YAML message limit %s without replacing the draft',
+  async (limit) => {
+    const { user } = wizard();
+    act(() => settings().updateConfig('maxCharsPerMessage', 1));
+    const draft = structuredClone(config());
+    await user.click(button('Load Config'));
+    const yaml = `targets: [openai:gpt-5]\nredteam:\n  maxCharsPerMessage: ${limit}`;
+    await user.upload(screen.getByLabelText('Import YAML File'), new File([yaml], 'config.yaml'));
+    expect(
+      await screen.findByText(/maxCharsPerMessage must be a positive safe integer/),
+    ).toBeVisible();
+    expect(config()).toEqual(draft);
+  },
+);
+
+it('keeps plugin overrides, the message limit and the generation provider through import, editing and export', async () => {
   const plugin = {
     id: 'bola',
     numTests: 17,
@@ -246,7 +262,14 @@ it('keeps plugin overrides and the generation provider through import, editing a
   const provider = { id: 'openai:chat:qwen3', config: { apiBaseUrl: 'http://127.0.0.1:9090/v1' } };
   const user = await upload(
     { id: 'openai:gpt-5', label: 'Service' },
-    { plugins: [plugin], provider, purpose: 'Test purpose', numTests: 5, maxConcurrency: 10 },
+    {
+      plugins: [plugin],
+      provider,
+      purpose: 'Test purpose',
+      numTests: 5,
+      maxCharsPerMessage: 120,
+      maxConcurrency: 10,
+    },
   );
   expect(config()).toMatchObject({
     plugins: [plugin],
@@ -266,6 +289,7 @@ it('keeps plugin overrides and the generation provider through import, editing a
     redteam: {
       provider,
       numTests: 5,
+      maxCharsPerMessage: 120,
       plugins: [{ ...plugin, config: { targetSystems: ['edited'] } }],
       strategies: [{ id: 'basic' }],
     },

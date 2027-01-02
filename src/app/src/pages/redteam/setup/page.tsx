@@ -405,6 +405,14 @@ export default function RedTeamSetupPage() {
       // biome-ignore lint/suspicious/noExplicitAny: FIXME
       const yamlConfig = loadYaml(content) as any;
 
+      const maxCharsPerMessage = yamlConfig?.redteam?.maxCharsPerMessage;
+      if (
+        maxCharsPerMessage !== undefined &&
+        (!Number.isSafeInteger(maxCharsPerMessage) || maxCharsPerMessage < 1)
+      ) {
+        throw new Error('redteam.maxCharsPerMessage must be a positive safe integer');
+      }
+
       const strategies = yamlConfig?.redteam?.strategies || [];
       let target = yamlConfig.targets?.[0] || yamlConfig.providers?.[0] || DEFAULT_HTTP_TARGET;
 
@@ -438,6 +446,7 @@ export default function RedTeamSetupPage() {
           yamlConfig.redteam?.excludeTargetOutputFromAgenticAttackGeneration,
         entities: yamlConfig.redteam?.entities || [],
         numTests: yamlConfig.redteam?.numTests || REDTEAM_DEFAULTS.NUM_TESTS,
+        maxCharsPerMessage,
         maxConcurrency: yamlConfig.redteam?.maxConcurrency || REDTEAM_DEFAULTS.MAX_CONCURRENCY,
         applicationDefinition,
         testGenerationInstructions: yamlConfig.redteam?.testGenerationInstructions || '',
