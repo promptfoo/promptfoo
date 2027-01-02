@@ -605,6 +605,10 @@ describe('portable Google tool forms', () => {
     ]);
   });
 
+  it('retains the native client fallback for null parameters', () => {
+    expect(sanitizeSchemaForGemini({ type: 'null' })).toEqual({ type: 'STRING' });
+  });
+
   it('converts OpenAI function arrays without losing local references', async () => {
     const parameters = {
       type: 'object',

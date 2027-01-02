@@ -59,6 +59,21 @@ it('preserves numeric bounds in Google tool requests', async () => {
   });
 });
 
+it('preserves null-only Google parameters and alternatives over HTTP', async () => {
+  const parameters = await googleParameters({
+    type: 'object',
+    properties: {
+      empty: { type: 'null' },
+      choice: { anyOf: [{ type: 'integer' }, { $ref: '#/$defs/Empty' }] },
+    },
+    $defs: { Empty: { type: 'null' } },
+  });
+  expect(parameters.properties).toEqual({
+    empty: { type: 'NULL' },
+    choice: { anyOf: [{ type: 'INTEGER' }, { type: 'NULL' }] },
+  });
+});
+
 it('keeps Google constraints on nested references and their siblings', async () => {
   expect(
     await googleParameters({

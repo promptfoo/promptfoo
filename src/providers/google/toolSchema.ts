@@ -36,11 +36,6 @@ function isSchemaObject(value: unknown): value is SchemaObject {
   return value !== null && typeof value === 'object';
 }
 
-function geminiType(value: unknown) {
-  const type = typeof value === 'string' ? value.toUpperCase() : value;
-  return type === 'NULL' ? 'STRING' : type;
-}
-
 function schemaResource(node: SchemaObject, root: SchemaObject) {
   return typeof node.$id === 'string' && node.$id ? node : root;
 }
@@ -79,18 +74,25 @@ function resolveLocalSchemaRef(ref: unknown, root: SchemaObject) {
  * @see https://ai.google.dev/api/caching#Schema
  */
 export function sanitizeSchemaForGemini(schema: SchemaObject): SchemaObject {
-  return sanitizeSchema(schema, SUPPORTED_FIELDS);
+  return sanitizeSchema(schema, 'native');
 }
 
 export function sanitizeSchemaForGoogleHttp(schema: SchemaObject): SchemaObject {
-  return sanitizeSchema(schema, GOOGLE_HTTP_FIELDS);
+  return sanitizeSchema(schema, 'http');
 }
 
-function sanitizeSchema(schema: SchemaObject, fields: ReadonlySet<string>): SchemaObject {
+function sanitizeSchema(schema: SchemaObject, target: 'native' | 'http'): SchemaObject {
+  const fields = target === 'http' ? GOOGLE_HTTP_FIELDS : SUPPORTED_FIELDS;
   const active = new Set<SchemaObject>();
   // Acyclic graphs can still expand exponentially. Share the limit across all branches.
   let remainingRefs = 256;
   let remainingChars = 1_048_576;
+
+  function geminiType(value: unknown) {
+    const type = typeof value === 'string' ? value.toUpperCase() : value;
+    // Only native clients need the legacy fallback. HTTP supports NULL directly.
+    return target === 'native' && type === 'NULL' ? 'STRING' : type;
+  }
 
   // Charge only fields copied by a reference. Gemini leaf values are scalars or
   // lists of scalars. Never serialize the source or descend into ignored metadata.
