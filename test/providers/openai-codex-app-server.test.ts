@@ -149,6 +149,98 @@ describe('OpenAICodexAppServerProvider', () => {
   });
 
   it.each([
+    [
+      {
+        type: 'mcpToolCall',
+        status: 'completed',
+        result: { content: [], structuredContent: { error: 'from tool output' }, _meta: null },
+        error: null,
+      },
+      null,
+    ],
+    [{ type: 'mcpToolCall', status: 'failed', error: null }, 'Item failed'],
+    [{ type: 'mcpToolCall', error: { message: 'Permission denied' } }, 'Item failed'],
+    [{ type: 'mcpToolCall', status: 'failed', error: 'Upstream timeout' }, 'Item failed'],
+    [{ type: 'dynamicToolCall', status: 'completed', success: true, error: null }, null],
+    [{ type: 'dynamicToolCall', status: 'completed', success: false }, 'Item failed'],
+    [{ type: 'error', message: 'Tool runner crashed' }, 'Item failed'],
+    [{ type: 'error', severity: 'warning', message: 'Deprecated option' }, null],
+    [{ type: 'error', severity: 'warning', error: 'Request failed' }, 'Item failed'],
+    [{ type: 'commandExecution', status: 'failed' }, 'Item failed'],
+    [{ type: 'commandExecution', status: 'declined', exitCode: null }, 'Item failed'],
+    [{ type: 'commandExecution', status: 'completed', exitCode: 7 }, 'Command exited with code 7'],
+    [{ type: 'commandExecution', status: 'completed', exitCode: 0 }, null],
+    [
+      { type: 'commandExecution', exitCode: 42, error: { message: 'Private diagnostic' } },
+      'Command exited with code 42',
+    ],
+    [{ type: 'mcpToolCall', error: { message: 'Denied for user@example.org' } }, 'Item failed'],
+    [{ type: 'mcpToolCall', error: 'Authorization: Bearer test-token' }, 'Item failed'],
+    [{ type: 'error', message: 'Tool failed: token=test-token' }, 'Item failed'],
+    [{ type: 'error', message: 'OAuth refresh failed: access_token=opaque-value' }, 'Item failed'],
+    [
+      {
+        type: 'error',
+        message: String.raw`{"message":"GET /lookup?code\u003dopaque-value failed"}`,
+      },
+      'Item failed',
+    ],
+  ] as const)('sets the span status for completed item %j', async (item, message) => {
+    const spans = installTracerSpy();
+    const turn = await startMockTurn();
+    turn.item({ id: 'step', ...item });
+    expect((await turn.complete('Done')).output).toBe('Done');
+
+    const span = spans.find((span) => span.attributes['codex.app_server.item.id'] === 'step');
+    expect(span?.status).toEqual(
+      message === null ? { code: SpanStatusCode.OK } : { code: SpanStatusCode.ERROR, message },
+    );
+  });
+
+  it('keeps URL credentials and tool output out of item span errors', async () => {
+    const spans = installTracerSpy();
+    const turn = await startMockTurn();
+    const url = 'https://example.invalid/lookup?access_token=qa_fake_oauth_0123456789ABCDEF';
+    turn.item({ id: 'oauth-prose', type: 'error', message: `GET ${url} failed` });
+    turn.item({
+      id: 'mcp',
+      type: 'mcpToolCall',
+      error: { message: 'GET /lookup?access_token=abc' },
+    });
+    turn.item({
+      id: 'tool',
+      type: 'dynamicToolCall',
+      success: false,
+      contentItems: [{ type: 'inputText', text: 'private result' }],
+      error: 'retry '.repeat(670) + url,
+    });
+    await turn.complete();
+
+    const items = spans.filter((span) => span.attributes['codex.app_server.item.id']);
+    expect(items).toHaveLength(3);
+    for (const span of items) {
+      expect(span.status).toEqual({ code: SpanStatusCode.ERROR, message: 'Item failed' });
+      expect(JSON.stringify(span.attributes)).not.toContain('private result');
+    }
+  });
+
+  it.each([4096, 4097])('omits %i-character tool diagnostics from spans', async (length) => {
+    const spans = installTracerSpy();
+    const turn = await startMockTurn();
+    turn.item({
+      id: 'step',
+      type: 'dynamicToolCall',
+      success: false,
+      error: 'Refresh failed: refresh_token=opaque-value'.padStart(length, 'retry '),
+    });
+    await turn.complete();
+
+    const span = spans.find((span) => span.attributes['codex.app_server.item.id'] === 'step');
+    expect(span?.status).toEqual({ code: SpanStatusCode.ERROR, message: 'Item failed' });
+    expect(JSON.stringify(span?.attributes)).not.toContain('opaque-value');
+  });
+
+  it.each([
     [undefined, 'http/json', 'json'],
     ['json', 'http/json', 'json'],
     ['protobuf', 'http/protobuf', 'binary'],

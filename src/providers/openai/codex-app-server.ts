@@ -3348,8 +3348,9 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       span.setAttribute(key, value);
     }
     span.setAttribute('codex.app_server.duration_ms', eventTime - startTime);
-    if (this.isItemError(item)) {
-      span.setStatus({ code: SpanStatusCode.ERROR, message: this.getItemErrorMessage(item) });
+    const message = this.getItemErrorMessage(item);
+    if (message) {
+      span.setStatus({ code: SpanStatusCode.ERROR, message });
     } else {
       span.setStatus({ code: SpanStatusCode.OK });
     }
@@ -3448,25 +3449,23 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     return attrs;
   }
 
-  private isItemError(item: any): boolean {
-    return (
-      item?.status === 'failed' ||
-      item?.status === 'declined' ||
-      item?.error !== undefined ||
-      (item?.type === 'commandExecution' &&
-        typeof item.exitCode === 'number' &&
-        item.exitCode !== 0)
-    );
-  }
-
-  private getItemErrorMessage(item: any): string {
-    return (
-      (typeof item?.error?.message === 'string' ? item.error.message : null) ||
-      (item?.type === 'commandExecution' && item.exitCode !== 0
-        ? `Command exited with code ${item.exitCode}`
-        : null) ||
-      'Item failed'
-    );
+  private getItemErrorMessage(item: any): string | undefined {
+    // App-server diagnostics can contain credentials. Only emit provider-generated messages.
+    if (
+      item.type === 'commandExecution' &&
+      typeof item.exitCode === 'number' &&
+      item.exitCode !== 0
+    ) {
+      return `Command exited with code ${item.exitCode}`;
+    }
+    const failed =
+      item.status === 'failed' ||
+      item.status === 'declined' ||
+      (item.type === 'error' && item.severity !== 'warning') ||
+      // The app-server serializes absent item errors as `error: null`.
+      item.error != null ||
+      (item.type === 'dynamicToolCall' && item.success === false);
+    return failed ? 'Item failed' : undefined;
   }
 
   private getSkillRootPrefixes(
