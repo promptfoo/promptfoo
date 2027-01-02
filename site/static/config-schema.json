@@ -1059,7 +1059,11 @@
               "type": "string",
               "enum": ["select-best", "human", "max-score"]
             },
-            {}
+            {
+              "not": {
+                "const": "assert-set"
+              }
+            }
           ]
         },
         "value": {},
@@ -1097,6 +1101,9 @@
               "enum": ["NFC", "NFD", "NFKC", "NFKD"]
             }
           ]
+        },
+        "critical": {
+          "type": "boolean"
         }
       },
       "required": ["type"]

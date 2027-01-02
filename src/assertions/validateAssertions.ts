@@ -1,10 +1,5 @@
 import { z } from 'zod';
-import {
-  type Assertion,
-  AssertionOrSetSchema,
-  type AssertionSet,
-  type TestCase,
-} from '../types/index';
+import { AssertionSchema, AssertionSetSchema, type TestCase } from '../types/index';
 
 export class AssertValidationError extends Error {
   constructor(message: string) {
@@ -13,12 +8,7 @@ export class AssertValidationError extends Error {
   }
 }
 
-/**
- * Parse and validate a single assertion using Zod schema.
- * Returns the validated assertion with proper type narrowing.
- * Throws AssertValidationError with helpful message on failure.
- */
-function parseAssertion(assertion: unknown, context: string): Assertion | AssertionSet {
+function validateAssertion(assertion: unknown, context: string): void {
   // First, check for the most common error: missing 'type' property
   // This provides a more helpful error message than the generic Zod error
   if (typeof assertion !== 'object' || assertion === null) {
@@ -42,8 +32,9 @@ function parseAssertion(assertion: unknown, context: string): Assertion | Assert
     );
   }
 
-  // Validate with Zod schema for complete validation
-  const result = AssertionOrSetSchema.safeParse(assertion);
+  // Select the schema directly so errors identify the invalid child field.
+  const schema = assertionObj.type === 'assert-set' ? AssertionSetSchema : AssertionSchema;
+  const result = schema.safeParse(assertion);
 
   if (!result.success) {
     throw new AssertValidationError(
@@ -52,23 +43,6 @@ function parseAssertion(assertion: unknown, context: string): Assertion | Assert
         `Received: ${JSON.stringify(assertion, null, 2)}`,
     );
   }
-
-  // For assert-set, also validate nested assertions recursively
-  if (result.data.type === 'assert-set') {
-    const assertSet = result.data as AssertionSet;
-    if (!assertSet.assert || !Array.isArray(assertSet.assert)) {
-      throw new AssertValidationError(
-        `Invalid assertion at ${context}:\n` +
-          `assert-set must have an 'assert' property that is an array\n\n` +
-          `Received: ${JSON.stringify(assertion, null, 2)}`,
-      );
-    }
-    for (let i = 0; i < assertSet.assert.length; i++) {
-      parseAssertion(assertSet.assert[i], `${context}.assert[${i}]`);
-    }
-  }
-
-  return result.data;
 }
 
 // Maximum number of assertions per test case to prevent DoS
@@ -95,7 +69,7 @@ export function validateAssertions(tests: TestCase[], defaultTest?: Partial<Test
       );
     }
     for (let i = 0; i < defaultTest.assert.length; i++) {
-      parseAssertion(defaultTest.assert[i], `defaultTest.assert[${i}]`);
+      validateAssertion(defaultTest.assert[i], `defaultTest.assert[${i}]`);
     }
   }
 
@@ -117,7 +91,7 @@ export function validateAssertions(tests: TestCase[], defaultTest?: Partial<Test
         );
       }
       for (let i = 0; i < test.assert.length; i++) {
-        parseAssertion(test.assert[i], `tests[${testIdx}].assert[${i}]`);
+        validateAssertion(test.assert[i], `tests[${testIdx}].assert[${i}]`);
       }
     }
   }

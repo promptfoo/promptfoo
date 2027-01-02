@@ -5,9 +5,23 @@ import { addCompletionDetails } from '../contracts/completionDetails';
 import { getEnvBool } from '../envars';
 import { asGradingResult } from './scriptResultNormalization';
 
-import type { AssertionSet, GradingResult, ScoringFunction } from '../types/index';
+import type { Assertion, AssertionSet, GradingResult, ScoringFunction } from '../types/index';
 
 export const GUARDRAIL_BLOCKED_REASON = 'Content failed guardrail safety checks';
+
+function isRedteamBlock(assertion: Assertion | undefined, result: GradingResult): boolean {
+  return (
+    !result.pass &&
+    assertion?.type === 'guardrails' &&
+    assertion.config?.purpose === 'redteam' &&
+    !result.metadata?.graderError
+  );
+}
+
+export function isCriticalFailure(assertion: Assertion, result: GradingResult): boolean {
+  // A script can return a different assertion. Only a configured guardrail can exempt a critical check.
+  return assertion.critical === true && !result.pass && !isRedteamBlock(assertion, result);
+}
 
 export const DEFAULT_TOKENS_USED = {
   total: 0,
@@ -234,6 +248,7 @@ export class AssertionsResult {
   private namedScoreWeights: Record<string, number> = Object.create(null);
   private result: GradingResult | null = null;
   private failedContentSafetyChecks: boolean = false;
+  private failedCriticalReason: string | undefined;
 
   constructor({
     threshold,
@@ -250,25 +265,30 @@ export class AssertionsResult {
     return this._parentAssertionSet;
   }
 
+  get criticalFailureReason() {
+    return this.failedCriticalReason;
+  }
+
   addResult({
     index,
     result,
     metric,
     weight = 1,
+    criticalFailureReason,
   }: {
     index: number;
     result: GradingResult;
     metric?: string;
     weight?: number;
+    criticalFailureReason?: string;
   }) {
     this.totalScore += result.score * weight;
     this.totalWeight += weight;
     this.componentResults[index] = result;
 
-    const isRedteamGuardrail =
-      result.assertion?.type === 'guardrails' && result.assertion?.config?.purpose === 'redteam';
-
-    if (isRedteamGuardrail && !result.pass && !result.metadata?.graderError) {
+    if (criticalFailureReason !== undefined) {
+      this.failedCriticalReason ??= criticalFailureReason;
+    } else if (isRedteamBlock(result.assertion, result)) {
       this.failedContentSafetyChecks = true;
     }
 
@@ -392,8 +412,8 @@ export class AssertionsResult {
       }),
     };
 
-    if (scoringFunction) {
-      try {
+    try {
+      if (scoringFunction) {
         const scoringResult = asGradingResult(
           await scoringFunction(normalizedNamedScores, {
             threshold: this.threshold,
@@ -417,11 +437,19 @@ export class AssertionsResult {
             ),
           }),
         };
-      } catch (err) {
-        this.result.pass = false;
-        this.result.score = 0;
-        this.result.reason = `Scoring function error: ${(err as Error).message}`;
       }
+
+      // Keep the original leaf verdict even if the scorer replaces the components.
+      if (this.failedCriticalReason !== undefined) {
+        this.result.pass = false;
+        this.result.reason = this.failedCriticalReason
+          ? `Critical assertion failed: ${this.failedCriticalReason}`
+          : 'Critical assertion failed';
+      }
+    } catch (err) {
+      this.result.pass = false;
+      this.result.score = 0;
+      this.result.reason = `Scoring function error: ${(err as Error).message}`;
     }
 
     // Finite inputs can overflow when weighted or accumulated. Check the final

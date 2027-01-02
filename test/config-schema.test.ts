@@ -45,6 +45,22 @@ describe('config-schema.json', () => {
     expect(validate(config), ajv.errorsText()).toBe(true);
   }
 
+  it.each([true, false, 'true', 1, null])(
+    'validates a critical child without dropping its assertion set (%j)',
+    (critical) => {
+      const child = { type: 'equals', value: 'hello', critical };
+      const tests = [{ assert: [{ type: 'assert-set', assert: [child] }] }];
+      const config = { ...baseConfig, tests };
+      if (typeof critical === 'boolean') {
+        expectAccepted(config);
+        expect(UnifiedConfigSchema.parse(config).tests).toEqual(tests);
+      } else {
+        expect.soft(validate(config)).toBe(false);
+        expect(UnifiedConfigSchema.safeParse(config).success).toBe(false);
+      }
+    },
+  );
+
   it('accepts combined default options and mixed internal and user metadata (#7096)', () => {
     const fixture = path.join(__dirname, 'smoke/fixtures/configs/schema-validation-7096.yaml');
     expectAccepted(load(fs.readFileSync(fixture, 'utf8')));

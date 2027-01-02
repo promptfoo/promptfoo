@@ -461,15 +461,14 @@ export const handleRedteam = async (
     ) {
       throw error;
     }
-    // For iterative strategies, check if only SOME turns had grader errors (not all).
-    // If only some failed, we can be lenient. If ALL failed, we should still ERROR.
     const redteamHistory = providerResponse.metadata?.redteamHistory as
       | Array<{ graderError?: string }>
       | undefined;
     const { hasAnyErrors, allTurnsHaveErrors } = analyzeGraderErrors(redteamHistory);
 
-    // Only handle gracefully if this is an iterative test with SOME (not all) grader errors
+    // Earlier successful grades cannot replace a required final verdict.
     if (test.metadata?.strategyId && hasAnyErrors && !allTurnsHaveErrors) {
+      const critical = assertion.critical === true;
       const tokensUsed = getStoredTokens();
       const errorMessage = error instanceof Error ? error.message : String(error);
       logger.warn('[Redteam] Grading failed for iterative test with some prior grader errors', {
@@ -479,7 +478,7 @@ export const handleRedteam = async (
       });
 
       return {
-        pass: true,
+        pass: !critical,
         score: 0,
         reason: `Some grading calls failed during iterative testing. Check the Messages tab for details.`,
         assertion,
@@ -487,6 +486,7 @@ export const handleRedteam = async (
         metadata: {
           ...passthroughMetadata,
           gradingIncomplete: true,
+          ...(critical && { graderError: true }),
           gradingError: errorMessage,
         },
       };

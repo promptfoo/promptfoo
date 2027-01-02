@@ -53,6 +53,7 @@ tests:
 | transform        | string \| Function | No       | Process the output before running the assertion. Accepts a string expression, `file://` reference, or a [function](/docs/usage/node-package#transform-functions) when using the Node.js package. See [Transformations](/docs/configuration/guide#transforming-outputs)                                                                             |
 | metric           | string             | No       | Tag that appears in the web UI as a named metric                                                                                                                                                                                                                                                                                                   |
 | contextTransform | string \| Function | No       | Javascript expression or [function](/docs/usage/node-package#transform-functions) to dynamically construct context for [context-based assertions](/docs/configuration/expected-outputs/model-graded#context-based). See [Context Transform](/docs/configuration/expected-outputs/model-graded#dynamically-via-context-transform) for more details. |
+| critical         | boolean            | No       | If `true`, failing this assertion (including grader errors) forces the test case to fail even if a test `threshold` or custom scoring function would otherwise pass. Defaults to `false`.                                                                                                                                                          |
 
 Rendered assertion values can be stored in result metadata and exported, including values produced by templates. Do not interpolate credentials or private reference material into an assertion value unless that retention and any grader recipient are intended.
 
@@ -276,10 +277,28 @@ If the LLM outputs `Goodbye world`, the `equals` assertion fails but the `contai
 A `threshold` of `0` passes only when the combined score is nonnegative; negative scores can still fail. The same applies to an `assert-set` threshold. To collect a metric without requiring that individual assertion to pass, set `weight: 0` on the assertion instead.
 
 :::info
-Setting `weight: 0` on an individual assertion makes it pass and excludes its score from the aggregate. On an `assert-set`, zero weight excludes the set's score, but the set can still fail based on its children or its own `threshold`. Named metrics retain their measured values in both cases, with unit weight used in place of zero for metric aggregation.
+Setting `weight: 0` on an individual assertion excludes its score from the aggregate and makes it pass unless it has `critical: true`. On an `assert-set`, zero weight excludes the set's score, but the set can still fail based on its children or its own `threshold`. Named metrics retain their measured values in both cases, with unit weight used in place of zero for metric aggregation.
 
 A zero-weight assertion or a permissive aggregate threshold can also hide unavailable grading evidence. Inspect component results and grader errors separately before treating a passing aggregate as a completed check.
 :::
+
+Set `critical: true` on an individual assertion, including one inside an `assert-set`, to require it to pass. A failed critical assertion or grader error fails the test even if the set threshold, test threshold, or custom scoring function would pass.
+
+```yaml
+tests:
+  - threshold: 0.5
+    assert:
+      - type: icontains
+        value: 'order 1234'
+        weight: 2
+      - type: not-contains
+        value: '4111 1111 1111 1111'
+        critical: true
+```
+
+If the reply contains both strings, the test fails with a score of 2/3. The critical check changes the verdict and preserves the weighted score or the score returned by a custom scoring function.
+
+A confirmed red team guardrail block still counts as a successful defense. It cannot excuse a separate critical failure. A missing required guardrail result counts as a grader error.
 
 ### Custom assertion scoring
 
