@@ -168,6 +168,8 @@ Trace span-name and trajectory command patterns support `*` (any characters) and
 
 `trace-error-spans` counts HTTP responses with status codes of 400 or higher. It checks `http.response.status_code` first, then `http.status_code` if the newer attribute is absent.
 
+Passing ROUGE assertions report `Assertion passed` in the result's `reason` field.
+
 Single-line [JavaScript assertions](/docs/configuration/expected-outputs/javascript) return the final expression after variable declarations and ignore semicolons inside comments. The final expression can use optional chaining and division, call an async function, consume a generator's yielded result, or return a grading result object. Multiline JavaScript assertions require an explicit `return`.
 
 [Python](/docs/configuration/expected-outputs/python) and [Ruby](/docs/configuration/expected-outputs/ruby) assertions accept single expressions in YAML block scalars. For several statements, return a verdict explicitly in Python. Ruby also accepts the value of the last expression.

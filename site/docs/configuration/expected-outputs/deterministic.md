@@ -1370,6 +1370,8 @@ tests:
 
 All three ROUGE assertions take a string `value` and an optional `threshold` (default: `0.75`). They compare text case-insensitively and count repeated matches. Scores are F1 scores from 0 to 1; empty or whitespace-only text scores 0. The assertion passes when its score is at least the threshold. A `not-` assertion passes below the threshold and reports `1 - score`.
 
+For all three ROUGE assertions and their inverses, `reason` is `Assertion passed` on success. On failure it compares the original score with the threshold.
+
 ```yaml
 assert:
   - type: rouge-l
