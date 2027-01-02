@@ -20,6 +20,7 @@ import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import EvalResult from '../../src/models/evalResult';
 import { getTraceStore } from '../../src/tracing/store';
+import { SUPPORTED_OUTPUT_FILE_FORMATS } from '../../src/util/outputFormats';
 import {
   createCompletedPrompt,
   createEvaluateResult,
@@ -126,6 +127,38 @@ it('exports every row and replay setting from the latest eval, or the saved tabl
   expect(legacy.results.version).toBe(2);
   expect(legacy.results.table.body[0].outputs[0].text).toBe('Bonjour le monde.');
   expect(legacy.results.results[1].response.output).toBe('Salut tout le monde !');
+});
+
+it.each([
+  ['csv', 'state'],
+  ['html', '<!doctype html>'],
+])('exports a saved eval as %s based on the file extension', async (extension, marker) => {
+  const record = await EvalFactory.create();
+  const report = path.join(dir, `eval.${extension}`);
+
+  await run('eval', record.id, '--output', report);
+
+  expect(process.exitCode).toBe(0);
+  const contents = fs.readFileSync(report, 'utf8');
+  expect(contents).toContain(marker);
+  for (const value of ['colorado', 'denver', 'california', 'san francisco']) {
+    expect(contents).toContain(value);
+  }
+});
+
+it('explains the console default and supported formats in saved eval help', () => {
+  const program = new Command();
+  exportCommand(program);
+  const command = program.commands
+    .find((cmd) => cmd.name() === 'export')
+    ?.commands.find((cmd) => cmd.name() === 'eval');
+  const help = command?.helpInformation().replace(/\s+/g, ' ');
+
+  expect(help).toContain('console by default');
+  expect(help).toContain('file extension selects the format');
+  expect(help).toContain(SUPPORTED_OUTPUT_FILE_FORMATS.join(', '));
+  expect(help).toContain('Use JSON for legacy imports because CSV can be empty.');
+  expect(help).toContain('-o, --output');
 });
 
 function useBlobStore() {
