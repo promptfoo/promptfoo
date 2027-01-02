@@ -226,13 +226,15 @@ export function prepareRouterModels(
   config: object,
   context?: CallApiContextParams,
 ): unknown[] {
-  if (system !== 'openrouter' && system !== 'orcarouter') {
+  if (system !== 'openrouter' && system !== 'orcarouter' && system !== 'therouter') {
     return [body.model];
   }
-  const routing = config as { models?: unknown; route?: unknown };
+  const routing = config as { models?: unknown; route?: unknown; provider?: unknown };
   // Prompt settings win. OpenRouter favors passthrough over provider routing.
   const [first, second] = system === 'openrouter' ? [body, routing] : [routing, body];
-  for (const key of ['models', 'route'] as const) {
+  const keys =
+    system === 'therouter' ? (['models', 'provider'] as const) : (['models', 'route'] as const);
+  for (const key of keys) {
     const value = context?.prompt?.config?.[key] ?? first[key] ?? second[key];
     if (value !== undefined) {
       body[key] = renderVarsInObject(value, context?.vars);

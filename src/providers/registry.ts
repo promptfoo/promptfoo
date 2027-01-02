@@ -82,6 +82,7 @@ import { OpenAiAssistantProvider } from './openai/assistant';
 import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiCompletionProvider } from './openai/completion';
 import { OpenAiEmbeddingProvider } from './openai/embedding';
+import { resolveOpenAiGatewayConfig } from './openai/gateway';
 import { OpenAiImageProvider } from './openai/image';
 import { OpenAiModerationProvider } from './openai/moderation';
 import { OpenAiRealtimeProvider } from './openai/realtime';
@@ -116,6 +117,7 @@ import { modelNameFromProviderPath } from './shared';
 import { SimulatedUser } from './simulatedUser';
 import { loadSlackProviderModule } from './slack-availability';
 import { createSnowflakeProvider } from './snowflake';
+import { createTheRouterProvider } from './therouter';
 import { TransformersEmbeddingProvider, TransformersTextGenerationProvider } from './transformers';
 import { createTrueFoundryProvider } from './truefoundry';
 import { createVercelProvider } from './vercel';
@@ -373,36 +375,11 @@ function openAiGatewayFactory(gateway: 'aimlapi' | 'cometapi', key: string): Pro
       if (!model.trim() || model.startsWith(':')) {
         throw new Error(`Use a model ID from the ${gateway} catalog.`);
       }
-      const apiBaseUrl = resolveOpenAiApiUrl({
-        apiHost: config.apiHost,
-        apiBaseUrl: config.apiBaseUrl || `${origin}/v1`,
-      });
-      // Never attach an ambient gateway key to a proxy or an HTTP downgrade.
-      const endpoint = URL.parse(apiBaseUrl);
-      if (
-        !endpoint ||
-        !['https:', 'http:'].includes(endpoint.protocol) ||
-        endpoint.username ||
-        endpoint.password
-      ) {
-        throw new Error(
-          `Use an HTTP(S) ${gateway} endpoint without credentials in the URL. Set apiKeyEnvar separately.`,
-        );
-      }
-      const apiKeyEnvar = config.apiKeyEnvar || (endpoint.origin === origin ? key : undefined);
-      if (!apiKeyEnvar && !config.apiKey && config.apiKeyRequired !== false) {
-        throw new Error(
-          `For a custom ${gateway} endpoint, select apiKeyEnvar or apiKey, or set apiKeyRequired: false.`,
-        );
-      }
       return new (Provider ?? OpenAiChatCompletionProvider)(model, {
         id: id ?? (type === 'responses' ? path : undefined),
         env: env ?? context.env,
         config: {
-          ...config,
-          apiBaseUrl,
-          apiKeyEnvar,
-          useDefaultApiKey: false,
+          ...resolveOpenAiGatewayConfig(config, gateway, key, [origin]),
           // Do not send an unrelated OPENAI_ORGANIZATION to a gateway.
           organization: config.organization ?? '',
         },
@@ -1389,6 +1366,11 @@ export const providerMap: ProviderFactory[] = [
         `Invalid modelslab provider path: ${providerPath}. Use: modelslab:image:<model_name>`,
       );
     },
+  },
+  {
+    test: (providerPath) => providerPath.startsWith('therouter:'),
+    create: async (providerPath, providerOptions) =>
+      createTheRouterProvider(providerPath, { providerOptions }),
   },
   configuredProviderFactory('truefoundry:', () => createTrueFoundryProvider),
   {
