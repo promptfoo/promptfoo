@@ -470,4 +470,21 @@ describe('tool-call-f1', () => {
       expect(result.status, result.stderr).toBe(0);
     });
   });
+
+  it.each([-0.1, 1.1, Number.NaN, Infinity, -Infinity])(
+    'rejects invalid threshold %s for both assertion directions',
+    async (threshold) => {
+      for (const inverse of [false, true]) {
+        await expect(grade([weather], 'get_weather', { threshold, inverse })).rejects.toThrow(
+          'threshold must be a finite number between 0 and 1',
+        );
+      }
+    },
+  );
+
+  it('rejects invalid thresholds before parsing oversized output', async () => {
+    await expect(grade('['.repeat(65_537), 'get_weather', { threshold: -1 })).rejects.toThrow(
+      'threshold must be a finite number',
+    );
+  });
 });
