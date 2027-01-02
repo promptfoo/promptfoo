@@ -105,7 +105,7 @@ async function getConfidentialClient(): Promise<ConfidentialClientApplication> {
 
     // Extract certificate for thumbprint calculation
     const certMatch = pemContent.match(
-      /-----BEGIN CERTIFICATE-----\n([\s\S]+?)\n-----END CERTIFICATE-----/,
+      /-----BEGIN CERTIFICATE-----\r?\n([\s\S]+?)\r?\n-----END CERTIFICATE-----/,
     );
     if (!certMatch) {
       throw new Error(
