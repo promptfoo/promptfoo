@@ -464,7 +464,11 @@ export const providerMap: ProviderFactory[] = [
       });
     },
   },
-  configuredProviderFactory('abliteratedai:', () => createAbliteratedAIProvider),
+  {
+    test: (providerPath) => providerPath.startsWith('abliteratedai:'),
+    create: async (providerPath, providerOptions) =>
+      createAbliteratedAIProvider(providerPath, { providerOptions }),
+  },
   {
     test: (providerPath) => providerPath.startsWith('ai21:'),
     create: async (providerPath, providerOptions) => {
