@@ -1,7 +1,7 @@
 ---
 title: AbliteratedAI Provider
 sidebar_label: AbliteratedAI
-description: 'Evaluate six AbliteratedAI models with Promptfoo, including DeepSeek and GLM reasoning controls, streaming, tool calling, and multimodal prompts.'
+description: 'Evaluate AbliteratedAI models with Promptfoo using Chat Completions. Configure an API key, select DeepSeek or GLM reasoning effort, and grade the final answer.'
 sidebar_position: 84
 ---
 
@@ -13,7 +13,8 @@ The `abliteratedai:` provider connects Promptfoo to
 :::warning Safety
 
 These models are modified to reduce refusals. Review outputs before using
-them in applications, and follow the applicable model licenses.
+them in applications and follow the applicable model licenses. Check
+[how prompts are processed](https://abliteratedai.io/trust) before sending sensitive data.
 
 :::
 
@@ -26,9 +27,6 @@ them in applications, and follow the applicable model licenses.
    export ABLITERATEDAI_API_KEY=your-key-here
    ```
 
-The shared daily trial and personal API keys have different limits; see the
-[pricing page](https://abliteratedai.io/pricing) for current details.
-
 ## Environment Variables
 
 | Variable                     | Description                                                                                |
@@ -36,8 +34,9 @@ The shared daily trial and personal API keys have different limits; see the
 | `ABLITERATEDAI_API_KEY`      | API key sent as the bearer token. Required unless `apiKey` is set in the provider config.  |
 | `ABLITERATEDAI_API_BASE_URL` | Override for the Chat Completions base URL. Defaults to `https://api.abliteratedai.io/v1`. |
 
-Provider config values take precedence over environment variables. Use
-`apiKeyEnvar` to read the key from a different environment variable.
+Set `config.apiBaseUrl` to override the environment URL. For a different origin,
+select a credential explicitly with `apiKeyEnvar` or `apiKey`. For an unauthenticated
+proxy, set `apiKeyRequired: false`. Reload the provider to change its endpoint.
 
 ## Models
 
@@ -54,9 +53,7 @@ current at the time of writing:
 | `kimi-k3.1-pro-abliterated`       | Kimi K3.1 Pro       |
 | `Qwen4-35b-abliterated`           | Qwen4 35B           |
 
-The provider passes the model ID through unchanged. Model IDs are
-case-sensitive; in particular, `Qwen4-35b-abliterated` starts with a capital
-`Q`.
+Model IDs are case-sensitive. Use `abliteratedai:<model>` or `abliteratedai:chat:<model>`.
 
 ## Basic Configuration
 
@@ -85,9 +82,6 @@ Run the eval:
 npx promptfoo@latest eval --no-cache
 ```
 
-`abliteratedai:<model>` is the default syntax;
-`abliteratedai:chat:<model>` is also supported.
-
 ## Reasoning
 
 When you set `reasoning_effort` in the provider config or in a prompt config,
@@ -108,62 +102,6 @@ workloads.
 Promptfoo grades the final answer by default. Set `showThinking: true` to
 include a returned reasoning trace in the output sent to assertions.
 
-To bypass the provider option and control the raw request body yourself, use
-`passthrough`:
-
-```yaml
-config:
-  reasoning_effort: max
-  passthrough:
-    reasoning_effort: none
-```
-
-An explicit `passthrough.reasoning_effort` takes precedence, including when
-its value is `null`.
-
-## OpenAI Compatibility
-
-Chat Completions supports streaming, tool calling, structured output, and
-image inputs on models whose [model card](https://abliteratedai.io/models)
-lists them. Sampling parameters use the same configuration as the
-[OpenAI provider](/docs/providers/openai/). For Anthropic Messages or
-Responses endpoints, see the
-[API documentation](https://abliteratedai.io/docs) for supported fields and
-feature boundaries.
-
-### Image Input
-
-```yaml title="promptfooconfig.yaml"
-prompts:
-  - file://prompt.json
-
-providers:
-  - id: abliteratedai:glm-5.4-abliterated
-    config:
-      reasoning_effort: low
-      max_tokens: 512
-
-tests:
-  - vars:
-      question: 'What is in this image?'
-    assert:
-      - type: icontains
-        value: stonehenge
-```
-
-```json title="prompt.json"
-[
-  {
-    "role": "user",
-    "content": [
-      { "type": "text", "text": "{{question}}" },
-      {
-        "type": "image_url",
-        "image_url": {
-          "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/3c/Stonehenge2007_07_30.jpg/1280px-Stonehenge2007_07_30.jpg"
-        }
-      }
-    ]
-  }
-]
-```
+An explicit `passthrough.reasoning_effort` takes precedence, including `null`.
+See the [OpenAI provider](/docs/providers/openai/) for shared Chat Completions settings
+and the [model list](https://abliteratedai.io/models) for image and tool support.
