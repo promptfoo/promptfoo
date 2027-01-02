@@ -46,6 +46,7 @@ describe('destinations with conflicting scoped environment values', () => {
       embed,
     ],
     ['ai21:jamba-large', 'AI21_API_BASE_URL', 'https://api.ai21.com/studio/v1', chat],
+    ['therouter:model', 'THEROUTER_API_BASE_URL', 'https://api.therouter.ai/v1', chat],
     ['voyage:voyage-3', 'VOYAGE_API_BASE_URL', 'https://api.voyageai.com/v1', embed],
     ['xai:responses:grok-4', 'XAI_API_BASE_URL', 'https://api.x.ai/v1', '/responses'],
     [

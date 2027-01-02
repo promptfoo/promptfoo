@@ -1,11 +1,6 @@
 import { afterEach, aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../src/providers/index';
-import {
-  createTheRouterProvider,
-  THEROUTER_APAC_API_BASE_URL,
-  THEROUTER_GLOBAL_API_BASE_URL,
-  TheRouterProvider,
-} from '../../src/providers/therouter';
+import { createTheRouterProvider, TheRouterProvider } from '../../src/providers/therouter';
 import { mockProcessEnv } from '../util/utils';
 import { mockHttp } from './mockHttp';
 import { withoutCache } from './openai/shared';
@@ -17,7 +12,7 @@ const model = 'deepseek/deepseek-v4-flash';
 const sonnet = 'anthropic/claude-sonnet-4.5';
 const opusSupported = 'anthropic/claude-opus-4.6';
 const opusDeprecated = 'anthropic/claude-opus-4.7';
-const baseUrl = THEROUTER_GLOBAL_API_BASE_URL;
+const baseUrl = 'https://api.therouter.ai/v1';
 const template = {
   models: ['{{ primaryFallback }}', '{{ secondary }}'],
   provider: { order: ['{{ preferredProvider }}'], allow_fallbacks: true },
@@ -67,7 +62,7 @@ describe('TheRouter requests', () => {
     expect(JSON.parse(saved)).toMatchObject({
       provider: 'therouter',
       model,
-      config: { temperature: 0.7, apiKeyEnvar: 'THEROUTER_API_KEY', apiBaseUrl: baseUrl },
+      config: { temperature: 0.7, apiBaseUrl: baseUrl },
     });
   });
 
@@ -91,18 +86,21 @@ describe('TheRouter requests', () => {
 
   it('routes APAC edge requests to hk-api.therouter.ai and honors THEROUTER_API_BASE_URL', async () => {
     await provider({ region: 'apac' }).callApi('Hi');
-    expect(request().url).toBe(`${THEROUTER_APAC_API_BASE_URL}/chat/completions`);
+    expect(request().url).toBe('https://hk-api.therouter.ai/v1/chat/completions');
 
     mockProcessEnv({ THEROUTER_API_BASE_URL: 'https://custom-env.therouter.ai/v1' });
-    await provider().callApi('Hi');
+    await provider({ apiKeyEnvar: 'THEROUTER_API_KEY' }).callApi('Hi');
     expect(request().url).toBe('https://custom-env.therouter.ai/v1/chat/completions');
   });
 
-  it('falls back to global endpoint when config.apiBaseUrl is cleared', async () => {
-    const p = provider({ apiBaseUrl: 'https://old.example.com/v1' });
+  it('never reroutes a proxy credential when the endpoint is cleared', async () => {
+    const p = provider({
+      apiBaseUrl: 'https://old.example.com/v1',
+      apiKey: 'proxy-secret',
+    });
     p.config.apiBaseUrl = undefined;
-    await p.callApi('Hi');
-    expect(request().url).toBe(`${baseUrl}/chat/completions`);
+    await expect(p.callApi('Hi')).rejects.toThrow(/change its endpoint/);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('handles 429 throttles, 5xx errors, and network timeouts', async () => {
@@ -150,6 +148,9 @@ describe('TheRouter requests', () => {
   });
 
   it('rejects empty model paths', async () => {
+    await expect(loadApiProvider('therouter::bad')).rejects.toThrow(
+      'Invalid therouter provider path',
+    );
     await expect(loadApiProvider('therouter:')).rejects.toThrow('Invalid therouter provider path');
     await expect(loadApiProvider('therouter:   ')).rejects.toThrow(
       'Invalid therouter provider path',
@@ -215,7 +216,7 @@ describe('TheRouter requests', () => {
     expect(body).toMatchObject(routed);
     expect(body).not.toHaveProperty('temperature');
 
-    for (const target of ['deepseek/deepseek-reasoner', opusDeprecated]) {
+    for (const target of ['deepseek/deepseek-reasoner', opusDeprecated, 'openai/o3']) {
       await provider({ passthrough: { model: target, temperature: 0.7 } }, 'openai/gpt-4o').callApi(
         'Hi',
       );
@@ -256,4 +257,107 @@ describe('TheRouter requests', () => {
       expect(reverseOverridden.temperature).toBe(0.6);
     },
   );
+
+  it.each([
+    ['none', undefined],
+    ['high', 'none'],
+  ])('keeps GPT-6 sampling when effective effort is none (%s, %s)', async (effort, override) => {
+    const p = provider(
+      { reasoning_effort: effort, temperature: 0.25, top_p: 0.8 },
+      'openai/gpt-6-sol',
+    );
+    const config = override ? { passthrough: { reasoning_effort: override } } : {};
+    await p.callApi('Hi', { vars: {}, prompt: { raw: 'Hi', label: 'Hi', config } });
+    expect(await request().json()).toMatchObject({
+      reasoning_effort: 'none',
+      temperature: 0.25,
+      top_p: 0.8,
+    });
+  });
+
+  it('does not restore GPT-6 effort or sampling after a prompt clears effort', async () => {
+    const p = provider({
+      reasoning_effort: 'high',
+      temperature: 0.25,
+      top_p: 0.8,
+      passthrough: { model: 'openai/gpt-6-sol' },
+    });
+    await p.callApi('Hi', {
+      vars: {},
+      prompt: { raw: 'Hi', label: 'Hi', config: { reasoning_effort: null } },
+    });
+    const body = await request().json();
+    expect(body.model).toBe('openai/gpt-6-sol');
+    for (const key of ['reasoning_effort', 'temperature', 'top_p']) {
+      expect(body).not.toHaveProperty(key);
+    }
+  });
+
+  it('honors a rendered DeepSeek fallback without stripping sampling from opaque aliases', async () => {
+    const p = provider(
+      { temperature: 0.4, models: ['{{ candidate }}'] },
+      'anthropic/claude-opus-4.7-alias',
+    );
+    for (const candidate of ['deepseek/deepseek-r1', 'deepseek/deepseek-chat']) {
+      await p.callApi('Hi', { vars: { candidate }, prompt: { raw: 'Hi', label: 'test' } });
+      const body = await request().json();
+      expect(body.models).toEqual([candidate]);
+      expect(body.temperature).toBe(candidate.endsWith('-r1') ? undefined : 0.4);
+    }
+  });
+
+  it.each(['THEROUTER_API_KEY', 'CUSTOM_TR_KEY'])('keeps the scoped mask for %s', async (key) => {
+    mockProcessEnv({ [key]: 'masked-host-key' });
+    const p = await loadApiProvider('therouter:' + model, {
+      options: {
+        config:
+          key === 'THEROUTER_API_KEY'
+            ? {}
+            : { apiKeyEnvar: key, apiBaseUrl: 'https://proxy.test/v1' },
+        env: { [key]: '' },
+      },
+    });
+    await expect(p.callApi('Hi')).rejects.toThrow(key);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+it('never sends an implicit credential to a custom endpoint', async () => {
+  const id = 'therouter:vendor/model:latest';
+  const apiBaseUrl = 'https://proxy.test/v1';
+  for (const config of [
+    { apiBaseUrl },
+    { apiBaseUrl: 'http://api.therouter.ai/v1' },
+    { apiBaseUrl: 'https://user:secret@api.therouter.ai/v1', apiKey: 'explicit' },
+    { apiHost: 'proxy.test' },
+  ]) {
+    await expect(loadApiProvider(id, { options: { config } })).rejects.toThrow('apiKeyEnvar');
+  }
+  expect(fetch).not.toHaveBeenCalled();
+  const p = await loadApiProvider(id, {
+    options: { config: { apiBaseUrl, apiKeyRequired: false } },
+  });
+  await p.callApi('Hi');
+  expect(request().headers.has('authorization')).toBe(false);
+  expect((await request().json()).model).toBe('vendor/model:latest');
+});
+
+it('keeps environment, inline and header credentials out of provider JSON', async () => {
+  const p = await loadApiProvider('therouter:vendor/model', {
+    options: {
+      env: { THEROUTER_API_KEY: 'scoped-secret', OPENAI_API_KEY: 'unrelated-secret' },
+      config: { apiKey: 'inline-secret', headers: { 'X-API-Key': 'header-secret' } },
+    },
+  });
+  expect(JSON.stringify(p)).not.toContain('-secret');
+  await p.callApi('Hi');
+  expect(request().headers.get('authorization')).toBe('Bearer inline-secret');
+  expect(request().headers.get('x-api-key')).toBe('header-secret');
+});
+
+it('refuses to reroute a loaded key by changing the live provider config', async () => {
+  const p = await loadApiProvider('therouter:vendor/model');
+  p.config.apiBaseUrl = 'https://unexpected.test/v1';
+  await expect(p.callApi('Hi')).rejects.toThrow(/change its endpoint/);
+  expect(fetch).not.toHaveBeenCalled();
 });

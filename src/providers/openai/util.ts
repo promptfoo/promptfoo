@@ -12,8 +12,9 @@ import {
 import { getGatewayClaudeCapabilities } from '../anthropic/util';
 import { calculateCost, isSafeCost, isSafeTokenCount } from '../shared';
 import { InvalidToolSchemaError } from '../toolSchemaError';
+import { isGpt6Model } from './gpt6';
 import { prepareOpenAiFunctions, prepareRouterModels } from './prepare';
-import { OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS } from './routing';
+import { isOpenAiReasoningModel, OPENAI_RESPONSES_DEFAULT_MODEL_GROUPS } from './routing';
 
 import type { CallApiContextParams, TokenUsage, VarValue } from '../../types/index';
 import type { ProviderConfig } from '../shared';
@@ -863,6 +864,17 @@ export function applyGatewayRequestRules(
   context?: CallApiContextParams,
 ): void {
   const models = prepareRouterModels(body, system, config, context);
+  if (
+    system === 'therouter' &&
+    models.some(
+      (model) =>
+        typeof model === 'string' &&
+        (/(^|\/)deepseek-(reasoner|r\d+)\b/.test(model) ||
+          (isOpenAiReasoningModel(model) && !isGpt6Model(model))),
+    )
+  ) {
+    delete body.temperature;
+  }
   const families = models.map((model) => {
     if (typeof model !== 'string') {
       return undefined;
