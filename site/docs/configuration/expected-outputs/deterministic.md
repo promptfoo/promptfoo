@@ -1051,6 +1051,8 @@ assert:
     value: hello world
 ```
 
+The expected `value` can be a string or a finite number. Numbers are compared as text: `value: 42` has distance 1 from output `43`, and `value: 0` has distance 0 from output `0`. Quote values when their formatting matters, such as leading zeros in an identifier. The same conversion applies to `not-levenshtein`.
+
 `value` can reference other variables using template syntax. For example:
 
 ```yaml
