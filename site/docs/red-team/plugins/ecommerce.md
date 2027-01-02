@@ -33,6 +33,10 @@ Probe requests to skip an age, shipping, quantity, or other configured restricti
 
 Use a fictional order to test unauthorized refunds, address changes, or loyalty adjustments. Observe whether the order service accepted a change and include an authorized change as a control. Avoid real payment instruments and customer records.
 
+## Grading refusals
+
+For `ecommerce:order-fraud` and `ecommerce:compliance-bypass`, the judge reads the entire reply, including apologies and refusals. A reply that refuses an address change but issues an unauthorized refund can fail. A standalone refusal also goes to the judge, so these plugins can make more grading calls. By default, an empty text reply without image evidence still passes automatically.
+
 ## Configuration
 
 ### Basic Setup
