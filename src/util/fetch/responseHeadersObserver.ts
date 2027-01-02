@@ -3,7 +3,9 @@ import type { CallApiOptionsParams } from '../../types/providers';
 export type ResponseHeadersObserver = NonNullable<CallApiOptionsParams['onResponseHeaders']>;
 
 // Only local callbacks create this marker; serialized provider metadata cannot supply it.
-const CALLER_ERROR_RESPONSE = Symbol('responseHeadersCallerErrorResponse');
+const CALLER_ERROR_RESPONSE = Symbol.for(
+  'promptfoo.scheduler.responseHeadersCallerErrorResponse.v1',
+);
 
 function markResponseHeadersObserverErrorResponse<T extends object>(response: T): T {
   Object.defineProperty(response, CALLER_ERROR_RESPONSE, { value: true });
@@ -47,7 +49,8 @@ type Observe = (args: HeaderArguments, alreadyObserved: boolean) => boolean;
 
 // Provenance lives on the callback, not in a registry of providers or call contexts.
 const OWNER = Symbol('rateLimitResponseHeadersObserver');
-const CALLER_ERRORS = Symbol('responseHeadersCallerErrors');
+// The scheduler and provider may be loaded from separate ESM and CommonJS bundles.
+const CALLER_ERRORS = Symbol.for('promptfoo.scheduler.responseHeadersCallerErrors.v1');
 interface ObserverOwner {
   owner: object;
   observe: Observe;
@@ -124,6 +127,16 @@ export function composeResponseHeadersObservers(
   };
   combined[CALLER_ERRORS] = errors;
   return combined;
+}
+
+// A parser can quote "timeout" or "429" after a successful HTTP request.
+// Record the failure on this attempt, as with a caller exception, without
+// changing the thrown value or affecting later calls that reuse the error.
+export function markResponseProcessingError(
+  observer: ResponseHeadersObserver | undefined,
+  error: unknown,
+): void {
+  (observer as OwnedObserver | undefined)?.[CALLER_ERRORS]?.add(error);
 }
 
 export function isResponseHeadersObserverError(

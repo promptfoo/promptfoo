@@ -7,6 +7,9 @@ import { normalizeResponseTransformResult } from './transformResult';
 import type { FetchWithCacheResult } from '../cache';
 import type { CallApiContextParams, ProviderResponse } from '../types/index';
 
+/** A rejected status or an inline transform failure with its original cause. */
+export class HttpResponseError extends Error {}
+
 export interface TransformResponseContext {
   response: FetchWithCacheResult<any>;
 }
@@ -52,19 +55,18 @@ export async function createTransformResponse(
           'text',
           'context',
           'process',
-          isFunctionExpression
-            ? `try { return (${trimmedParser})(json, text, context); } catch(e) { throw new Error('Transform failed: ' + e.message + ' : ' + text + ' : ' + JSON.stringify(json) + ' : ' + JSON.stringify(context)); }`
-            : `try { return (${trimmedParser}); } catch(e) { throw new Error('Transform failed: ' + e.message + ' : ' + text + ' : ' + JSON.stringify(json) + ' : ' + JSON.stringify(context)); }`,
+          `return (${trimmedParser})${isFunctionExpression ? '(json, text, context)' : ''};`,
         );
         const processShim = getProcessShim();
         const resp = transformFn(data || null, text, context || undefined, processShim);
 
         return normalizeResponseTransformResult(resp);
       } catch (err) {
-        logger.error(
-          `[Http Provider] Error in response transform: ${String(err)}. Data: ${safeJsonStringify(data)}. Text: ${text}. Context: ${safeJsonStringify(context)}.`,
-        );
-        throw new Error(`Failed to transform response: ${String(err)}`);
+        // Keep the status for debugging without appending the full response to the error.
+        const status = context?.response?.status;
+        const message = `Failed to transform response${status ? ` (HTTP ${status})` : ''}: ${String(err)}`;
+        logger.error(`[Http Provider] ${message}`);
+        throw new HttpResponseError(message, { cause: err });
       }
     };
   }

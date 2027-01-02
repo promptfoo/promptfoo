@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { withCacheEnabled, withCacheNamespace } from '../../../src/cache';
+import { getCache, withCacheEnabled, withCacheNamespace } from '../../../src/cache';
 import cliState from '../../../src/cliState';
 import { loadApiProvider } from '../../../src/providers';
 import { wrapProviderWithRateLimiting } from '../../../src/scheduler/providerWrapper';
@@ -32,6 +32,172 @@ it('requires string values for headers', () => {
 });
 
 describe('response handling', () => {
+  const error = 'json.error ? { error: json.error } : json.answer';
+  it.each([
+    ['returned by the transform', '{"error":"busy"}', { transformResponse: error }],
+    ['thrown by the transform', '{"error":"busy"}', { transformResponse: 'json.data.answer' }],
+    ['from the session parser', '{"error":"busy"}', { sessionParser: 'data.body.data.id' }],
+    ['from validateStatus', '{}', { ...rawGet, validateStatus: 'status === 201' }],
+  ])('requests a new response after an error %s', async (_, body, config) => {
+    const answer = '{"answer":"Paris","data":{"answer":"Paris","id":"s1"}}';
+    reply(body);
+    reply(answer, { status: 201 });
+    const client = provider({ ...get, transformResponse: 'json.answer', ...config });
+    await withCacheNamespace(crypto.randomUUID(), () =>
+      withCacheEnabled(true, async () => {
+        const failure = await client.callApi('q').catch((error) => ({ error }));
+        expect(failure.error).toBeDefined();
+        expect(await client.callApi('q')).toMatchObject({ output: 'Paris', cached: false });
+        expect(await client.callApi('q')).toMatchObject({ output: 'Paris', cached: true });
+      }),
+    );
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([undefined, null, false, 0, ''])(
+    'evicts only missing output and caches valid scalars (%j)',
+    async (answer) => {
+      reply(JSON.stringify({ answer }));
+      reply('{"answer":"Paris"}');
+      const client = provider({ ...get, transformResponse: 'json.answer' });
+      await withCacheNamespace(crypto.randomUUID(), () =>
+        withCacheEnabled(true, async () => {
+          expect(await client.callApi('q')).toMatchObject({ output: answer, cached: false });
+          expect(await client.callApi('q')).toMatchObject({
+            output: answer ?? 'Paris',
+            cached: answer != null,
+          });
+          expect(await client.callApi('q')).toMatchObject({
+            output: answer ?? 'Paris',
+            cached: true,
+          });
+        }),
+      );
+      expect(fetch).toHaveBeenCalledTimes(answer == null ? 2 : 1);
+    },
+  );
+
+  it.each([
+    ['{"answer":"Paris"}', { transformResponse: 'json.data.answer' }, /HTTP 200.*answer/],
+    ['{}', { transformResponse: '(json) => json.data.timeout' }, /HTTP 200.*timeout/],
+    ['network', { transformResponse: 'JSON.parse(text)' }, /HTTP 200.*SyntaxError/],
+    [
+      '{"encoding":"ECONNRESET"}',
+      { transformResponse: 'Buffer.from("x", json.encoding)' },
+      /HTTP 200.*TypeError/,
+    ],
+    ['{"cp":-503}', { transformResponse: 'String.fromCodePoint(json.cp)' }, /HTTP 200.*RangeError/],
+    ['{"timeout":0}', { validateStatus: 'status === 201' }, /status 200/],
+  ] as const)(
+    'does not retry a POST after rejecting a 200 reply %s',
+    async (body, config, error) => {
+      const headers = { 'Keep-Alive': 'timeout=5' };
+      vi.mocked(fetch).mockImplementation(async () => new Response(body, { headers }));
+      const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+      onTestFinished(() => registry.dispose());
+      const client = post({ q: '{{prompt}}' }, config);
+      await expect(
+        withCacheNamespace(crypto.randomUUID(), () =>
+          withCacheEnabled(true, () => wrapProviderWithRateLimiting(client, registry).callApi('q')),
+        ),
+      ).rejects.toThrow(error);
+      expect(fetch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    new Error('503 from upstream', { cause: { retry: true } }),
+    Object.assign(new TypeError('bad socket'), { code: 'ECONNRESET' }),
+  ])('retries a POST after $message and caches its success', async (failure) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    reply('{"retry":true}');
+    reply('{"answer":"Paris"}');
+    const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+    onTestFinished(() => registry.dispose());
+    const client = post(
+      { q: '{{prompt}}' },
+      {
+        maxRetries: 1,
+        transformResponse: (json: { retry?: boolean; answer?: string }) => {
+          if (json.retry) {
+            throw failure;
+          }
+          return json.answer;
+        },
+      },
+    );
+    const wrapped = wrapProviderWithRateLimiting(client, registry);
+    await withCacheNamespace(crypto.randomUUID(), () =>
+      withCacheEnabled(true, async () => {
+        const response = wrapped.callApi('q');
+        await vi.runAllTimersAsync();
+        expect(await response).toMatchObject({ output: 'Paris', cached: false });
+        expect(await wrapped.callApi('q')).toMatchObject({ output: 'Paris', cached: true });
+      }),
+    );
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([Object.freeze(new TypeError('timeout')), { message: 'network' }])(
+    'preserves a parser exception without retrying its message ($message)',
+    async (failure) => {
+      const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+      onTestFinished(() => registry.dispose());
+      const sessionParser = () => {
+        throw failure;
+      };
+      const client = post({ q: '{{prompt}}' }, { sessionParser });
+      await expect(
+        withCacheNamespace(crypto.randomUUID(), () =>
+          withCacheEnabled(true, () => wrapProviderWithRateLimiting(client, registry).callApi('q')),
+        ),
+      ).rejects.toBe(failure);
+      expect(fetch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('keeps the original error when the call is cancelled during eviction', async () => {
+    const controller = new AbortController();
+    const evict = vi.spyOn(getCache(), 'del').mockImplementation(() => {
+      setImmediate(() => controller.abort(new Error('cancelled')));
+      return new Promise(() => {});
+    });
+    onTestFinished(() => evict.mockRestore());
+    const registry = new RateLimitRegistry({ maxConcurrency: 1 });
+    onTestFinished(() => registry.dispose());
+    const sessionParser = () => {
+      throw new Error('bad session');
+    };
+    await expect(
+      withCacheNamespace(crypto.randomUUID(), () =>
+        withCacheEnabled(true, () =>
+          wrapProviderWithRateLimiting(provider({ ...get, sessionParser }), registry).callApi(
+            'q',
+            undefined,
+            { abortSignal: controller.signal },
+          ),
+        ),
+      ),
+    ).rejects.toThrow('bad session');
+    expect(evict).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the cache alone after a status that is never cached', async () => {
+    const evict = vi.spyOn(getCache(), 'del');
+    onTestFinished(() => evict.mockRestore());
+    reply('busy', { status: 400 });
+    const client = provider({ ...get, validateStatus: 'status === 200' });
+    await expect(
+      withCacheNamespace(crypto.randomUUID(), () =>
+        withCacheEnabled(true, () => client.callApi('q')),
+      ),
+    ).rejects.toThrow('HTTP call failed with status 400');
+    expect(evict).not.toHaveBeenCalled();
+  });
+
   it.each(modes)(
     'keeps the $mode response envelope outside debug mode',
     async ({ mode, config }) => {

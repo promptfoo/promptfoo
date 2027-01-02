@@ -426,6 +426,10 @@ export function findTargetErrorStatus(
   return undefined;
 }
 
+export function isTransientConnectionCode(code: unknown): boolean {
+  return code === 'ECONNRESET' || code === 'EPIPE';
+}
+
 export function isTransientConnectionError(error: Error | undefined): boolean {
   if (!error) {
     return false;
@@ -433,8 +437,7 @@ export function isTransientConnectionError(error: Error | undefined): boolean {
 
   // Check error.code first — more robust across Node.js versions than
   // parsing error messages, since system errors always set .code.
-  const code = (error as SystemError).code;
-  if (code === 'ECONNRESET' || code === 'EPIPE') {
+  if (isTransientConnectionCode((error as SystemError).code)) {
     return true;
   }
 

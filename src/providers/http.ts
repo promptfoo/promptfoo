@@ -8,7 +8,7 @@ import httpZ from 'http-z';
 import { LRUCache } from 'lru-cache';
 import { Agent, type Dispatcher } from 'undici';
 import { z } from 'zod';
-import { fetchWithCache } from '../cache';
+import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import cliState from '../cliState';
 import {
   HttpProviderConfigFieldsSchema,
@@ -25,6 +25,9 @@ import { getEnvString } from '../envars';
 import { importModule } from '../esm';
 import logger from '../logger';
 import { createDecompressionInterceptor } from '../util/fetch/decompress';
+import { isTransientConnectionCode } from '../util/fetch/errors';
+import { waitForPromiseWithAbort } from '../util/fetch/requestSignal';
+import { markResponseProcessingError } from '../util/fetch/responseHeadersObserver';
 import {
   maybeLoadConfigFromExternalFile,
   maybeLoadFromExternalFile,
@@ -57,6 +60,7 @@ import {
 import {
   createTransformRequest,
   createTransformResponse,
+  HttpResponseError,
   type TransformResponseContext,
 } from './httpTransforms';
 import {
@@ -1583,6 +1587,22 @@ async function createHttpsAgent(
   }).compose(createDecompressionInterceptor());
 }
 
+function isLocalResponseFailure(error: unknown): boolean {
+  // Inline transforms wrap the original exception with the HTTP status. A failed lookup
+  // or JSON parse can quote response data, while a custom Error can signal an upstream retry.
+  const cause = error instanceof HttpResponseError ? error.cause : error;
+  if (cause instanceof Error && 'code' in cause && isTransientConnectionCode(cause.code)) {
+    return false;
+  }
+  return (
+    !(cause instanceof Error) ||
+    cause instanceof TypeError ||
+    cause instanceof SyntaxError ||
+    cause instanceof RangeError ||
+    cause instanceof ReferenceError
+  );
+}
+
 export class HttpProvider implements ApiProvider {
   url: string;
   config: HttpProviderConfig;
@@ -2436,23 +2456,51 @@ export class HttpProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const request = await this.prepareRequest(prompt, context, options);
-    const { vars, transformedPrompt } = request;
-    const raw = 'parsedRequest' in request;
-    const {
+    const response = await this.sendRequest(request, context, options);
+    let failed = true;
+    try {
+      const result = await this.readResponse(request, response, context);
+      // Match evaluation failure semantics. False, zero and the empty string are valid.
+      failed = Boolean(result.error) || result.output == null;
+      return result;
+    } catch (error) {
+      if (response.status >= 200 && response.status < 300 && isLocalResponseFailure(error)) {
+        markResponseProcessingError(options?.onResponseHeaders, error);
+      }
+      throw error;
+    } finally {
+      // The cache keeps every 2xx response, so a later run would replay this error.
+      if (failed && response.deleteFromCache) {
+        const evicted = response
+          .deleteFromCache({ ifUnchanged: true })
+          .catch(() => logger.warn('[HTTP Provider]: Failed to evict an error response'));
+        // Stop waiting on cancellation, or the scheduler would replace this error.
+        await waitForPromiseWithAbort(evicted, options?.abortSignal).catch(() => {});
+      }
+    }
+  }
+
+  private async readResponse(
+    request: Awaited<ReturnType<HttpProvider['prepareRequest']>>,
+    {
       data,
       cached,
       status,
       statusText,
       headers: responseHeaders,
       latencyMs,
-    } = await this.sendRequest(request, context, options);
+    }: FetchWithCacheResult<string>,
+    context?: CallApiContextParams,
+  ): Promise<ProviderResponse> {
+    const { vars, transformedPrompt } = request;
+    const raw = 'parsedRequest' in request;
 
     logger.debug(`[HTTP Provider]: Response (HTTP ${status}) received`, {
       length: data.length,
       cached,
     });
     if (!(await this.validateStatus)(status)) {
-      throw new Error(`HTTP call failed with status ${status} ${statusText}: ${data}`);
+      throw new HttpResponseError(`HTTP call failed with status ${status} ${statusText}: ${data}`);
     }
 
     // Preserve the smaller raw response outside debug mode. Snapshot both modes
