@@ -54,6 +54,39 @@ aroundEach(withoutCache);
 beforeEach(() => mockProcessEnv({ OPENAI_API_KEY: 'chat-key' }));
 
 describe('Chat requests', () => {
+  it.each(['{{ schema }}', '{{ schema | dump | safe }}'])(
+    'keeps structured Chat schemas literal for %s',
+    async (template) => {
+      const schema = {
+        type: 'object',
+        properties: { id: { type: 'string', description: 'Return {{literal}} exactly' } },
+      };
+      const definition = { name: 'lookup', parameters: template };
+      const options = {
+        tools: [{ type: 'function', function: definition }],
+        response_format: { type: 'json_schema', json_schema: { name: 'report', schema: template } },
+      } as unknown as OpenAiChatConfig;
+      const input = { ...context({}), vars: { schema, literal: 'changed' } };
+      reply(answer());
+      await chat(options).callApi('Say ready', input);
+      const sent = await request().json();
+      expect(sent.tools[0].function.parameters).toEqual(schema);
+      expect(sent.response_format.json_schema.schema).toEqual(schema);
+      reply(answer());
+      await chat({ functions: [definition] } as unknown as OpenAiChatConfig).callApi(
+        'Say ready',
+        input,
+      );
+      expect((await request().json()).functions[0].parameters).toEqual(schema);
+    },
+  );
+
+  it('renders legacy functions without an explicit call context', async () => {
+    reply(answer());
+    await chat({ functions: [{ name: '{{ "lookup" | upper }}' }] }).callApi('Say ready');
+    expect((await request().json()).functions[0].name).toBe('LOOKUP');
+  });
+
   it.each(['stop', undefined])(
     'preserves prepared HTTP metadata for stream ending %s',
     (finish_reason) =>

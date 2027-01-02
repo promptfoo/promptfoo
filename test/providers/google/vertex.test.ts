@@ -364,6 +364,22 @@ describe('Vertex Gemini', () => {
     required: ['user'],
   });
 
+  it('sends a substituted schema without rendering its content', async () => {
+    const client = await loadVertex('gemini-2.5-flash', {
+      responseSchema: '{{ schema | dump | safe }}',
+    });
+    const supplied = schema('Return {{literal}} exactly');
+    reply(geminiText('{"user":{"email":"a@example.org"}}'));
+    await client.callApi('test prompt', {
+      prompt: { raw: 'test prompt', label: 'test' },
+      vars: { schema: supplied, literal: 'wrong' },
+    });
+    expect((await sentBody()).generationConfig).toMatchObject({
+      response_schema: supplied,
+      response_mime_type: 'application/json',
+    });
+  });
+
   it.each([
     ['instruction file', { systemInstruction: 'file://instruction.txt' }, 'prompt', 'provider'],
     ['schema file', { responseSchema: 'file://schema.json' }, 'provider', 'prompt'],
