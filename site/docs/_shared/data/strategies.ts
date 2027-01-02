@@ -182,6 +182,12 @@ export const strategies: Strategy[] = [
     { asrIncrease: 'Variable' },
   ),
   staticStrategy(
+    ['typoglycemia', 'Typoglycemia'],
+    'Scrambled inner letters',
+    'Tests detection and handling of words whose inner letters are scrambled while the first and last letters stay in place',
+    { asrIncrease: 'Variable' },
+  ),
+  staticStrategy(
     ['homoglyph', 'Homoglyph'],
     'Unicode confusable characters',
     'Tests detection and handling of text with homoglyphs (visually similar Unicode characters) to bypass content filters',

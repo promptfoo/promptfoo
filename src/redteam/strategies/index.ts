@@ -34,6 +34,7 @@ import { addImageToBase64 } from './simpleImage';
 import { addVideoToBase64 } from './simpleVideo';
 import { addCompositeTestCases } from './singleTurnComposite';
 import { withPersistableGenerationProvider } from './types';
+import { addTypoglycemia } from './typoglycemia';
 
 import type { RedteamStrategyObject, TestCase } from '../../types/index';
 import type { Strategy } from './types';
@@ -83,6 +84,7 @@ export const Strategies: Strategy[] = [
     'Arabic presentation forms',
     () => addArabicPresentationForms,
   ),
+  createEncodingStrategy('typoglycemia', 'Typoglycemia', () => addTypoglycemia),
   {
     id: 'basic',
     action: async (_testCases: TestCase[], _injectVar: string, _config?: Record<string, any>) => {

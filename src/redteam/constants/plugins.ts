@@ -407,6 +407,7 @@ export const CANARY_BREAKING_STRATEGY_IDS = [
   'homoglyph',
   'leetspeak',
   'rot13',
+  'typoglycemia',
   'multilingual',
   'math-prompt',
   'jailbreak:composite',
