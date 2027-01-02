@@ -22,6 +22,8 @@ assert:
 
 For hosted Inference Providers, set `HF_TOKEN` (or `HF_API_TOKEN`) to a token with [Inference Providers permissions](https://huggingface.co/docs/inference-providers/tasks/text-classification). For a dedicated endpoint, use a destination-specific token and set `config.apiEndpoint` to its verified URL. See the [Hugging Face provider docs](/docs/providers/huggingface/#inference-endpoints).
 
+For `classifier` and `not-classifier`, set `threshold` to a finite number from `0` to `1`, inclusive. Write `threshold: 0.5` without quotes. An invalid threshold fails both assertions with a grader error and score `0` before any classifier request.
+
 Use a positive, calibrated threshold. A missing requested label is treated as score zero: threshold `0` can pass `classifier` without that label, and a positive threshold can let `not-classifier` pass by inverting the same missing-label result. Validate label presence and response shape before claiming a measured negative. With no `value`, the assertion compares the largest returned score instead.
 
 ## Use cases
