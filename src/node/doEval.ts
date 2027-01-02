@@ -1000,6 +1000,7 @@ async function doEvalWithEnv(
       cliState.retryMode = Boolean(retryErrorResultIds);
       cliState._retryErrorResultIds = retryErrorResultIds;
     }
+    let effectiveTestSuite = testSuite;
     try {
       // Preflight can fail before this try/finally. Limit replay flags to
       // evaluation so a missing key cannot affect the next run in this host.
@@ -1040,13 +1041,16 @@ async function doEvalWithEnv(
         abortSignal: evaluateOptions.abortSignal,
         pauseSignal: isCliInvocation && cmdObj.write !== false ? abortController.signal : undefined,
         isRedteam: Boolean(config.redteam),
+        onTestSuitePrepared: (suite) => {
+          effectiveTestSuite = suite;
+        },
       });
 
       // Paused retries still need their original error rows.
       if (retryErrors && retryErrorResultIds && !paused) {
         try {
           await deleteErrorResults(retryErrorResultIds, ret);
-          await recalculatePromptMetrics(ret);
+          await recalculatePromptMetrics(ret, effectiveTestSuite.nunjucksFilters);
         } catch (cleanupError) {
           logger.warn('Could not finish retry cleanup', { error: cleanupError });
         }

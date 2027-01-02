@@ -1163,6 +1163,7 @@ async function applyRunEvalResponseOutcome({
   testSuite,
   traceContext,
   vars,
+  nunjucksFilters,
 }: {
   abortSignal?: AbortSignal;
   deferGrading?: boolean;
@@ -1180,6 +1181,7 @@ async function applyRunEvalResponseOutcome({
   testSuite?: TestSuite;
   traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
   vars: Vars;
+  nunjucksFilters: RunEvalOptions['nunjucksFilters'];
 }) {
   if (response.error) {
     ret.error = response.error;
@@ -1220,6 +1222,7 @@ async function applyRunEvalResponseOutcome({
     testSuite,
     traceContext,
     vars,
+    nunjucksFilters,
   });
 }
 
@@ -1240,6 +1243,7 @@ async function gradeRunEvalResponse({
   testSuite,
   traceContext,
   vars,
+  nunjucksFilters,
 }: {
   abortSignal?: AbortSignal;
   deferGrading?: boolean;
@@ -1257,6 +1261,7 @@ async function gradeRunEvalResponse({
   testSuite?: TestSuite;
   traceContext: Awaited<ReturnType<typeof generateTraceContextIfNeeded>>;
   vars: Vars;
+  nunjucksFilters: RunEvalOptions['nunjucksFilters'];
 }) {
   const { processedResponse, providerTransformedOutput } = await transformRunEvalResponse({
     blobContext,
@@ -1298,6 +1303,7 @@ async function gradeRunEvalResponse({
           latencyMs: response.latencyMs ?? latencyMs,
           assertScoringFunction: test.assertScoringFunction as ScoringFunction,
           traceId,
+          nunjucksFilters,
         }).then((checkResult) => applyGradingResult(ret, checkResult)),
     ).catch((error) => {
       applyGradingError(ret, error, deferredGradingAbortSignal);
@@ -1319,6 +1325,7 @@ async function gradeRunEvalResponse({
           latencyMs: response.latencyMs ?? latencyMs,
           assertScoringFunction: test.assertScoringFunction as ScoringFunction,
           traceId,
+          nunjucksFilters,
         }),
     );
     applyGradingResult(ret, checkResult);
@@ -1713,6 +1720,7 @@ export async function runEvalInternal(
             testSuite,
             traceContext: executionTraceContext,
             vars: persistedVars,
+            nunjucksFilters: filters,
           });
 
           if (test.options?.storeOutputAs && ret.response?.output != null && registers) {

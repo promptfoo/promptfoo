@@ -9,6 +9,7 @@ import * as evaluatorHelpers from '../../src/evaluatorHelpers';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
 import { EvalEvaluationStore } from '../../src/node/evaluationStore';
+import { recalculatePromptMetrics } from '../../src/node/retry';
 import { ResultFailureReason, type TestSuite } from '../../src/types/index';
 import { createMockProvider } from '../factories/provider';
 import { createDeferred } from '../util/utils';
@@ -34,6 +35,114 @@ describe('evaluator metrics and scoring', () => {
       'Invalid formula for derived metric "score"',
     );
     expect(provider.callApi).not.toHaveBeenCalled();
+  });
+
+  it('applies suite nunjucksFilters to assertion values and named metrics', async () => {
+    const record = await evaluateSuite({
+      providers: [createMockProvider({ response: { output: 'HELLO!' } })],
+      prompts: [toPrompt('prompt')],
+      nunjucksFilters: { shout: (value: string) => `${value.toUpperCase()}!` },
+      tests: [
+        {
+          vars: { word: 'hello' },
+          assert: [
+            {
+              type: 'equals',
+              value: '{{ word | shout }}',
+              metric: 'shared_{{ word | shout }}',
+            },
+            {
+              type: 'contains',
+              value: '{{ word | shout }}',
+              metric: 'shared_{{ word | shout }}',
+            },
+            {
+              type: 'equals',
+              value: '{{ word | shout }}',
+              metric: 'direct_{{ word | shout }}',
+            },
+            {
+              type: 'assert-set',
+              metric: 'set_{{ word | shout }}',
+              assert: [
+                {
+                  type: 'equals',
+                  value: '{{ word | shout }}',
+                  metric: 'inner_{{ word | shout }}',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const [result] = await record.fetchResultsByTestIdx(0);
+    const scores = { 'shared_HELLO!': 1, 'set_HELLO!': 1, 'inner_HELLO!': 1, 'direct_HELLO!': 1 };
+    expect(result).toMatchObject({ success: true, namedScores: scores });
+    const reloaded = (await Eval.findById(record.id))!;
+    const totals = { ...scores, 'shared_HELLO!': 2 };
+    expect(reloaded.prompts[0].metrics).toMatchObject({
+      namedScores: totals,
+      namedScoresCount: totals,
+      namedScoreWeights: totals,
+    });
+  });
+
+  it('counts sets and ordinary assertions sharing a filtered metric without recounting children', async () => {
+    const direct = { type: 'equals' as const, metric: 'HI', value: 'ok' };
+    const group = {
+      type: 'assert-set' as const,
+      metric: '{{ name | shout }}',
+      assert: [direct, direct],
+    };
+    const record = await evaluateSuite({
+      providers: [createMockProvider({ response: { output: 'ok' } })],
+      prompts: [toPrompt('prompt')],
+      nunjucksFilters: { shout: (name: string) => name.toUpperCase() },
+      tests: [
+        {
+          vars: { name: 'hi' },
+          assert: [group, group, direct],
+          assertScoringFunction: (_scores, context) => ({
+            pass: true,
+            score: 1,
+            reason: 'custom',
+            componentResults: context?.componentResults?.slice().reverse(),
+          }),
+        },
+      ],
+    });
+    const totals = { HI: 3 };
+    expect((await Eval.findById(record.id))!.prompts[0].metrics).toMatchObject({
+      namedScores: totals,
+      namedScoresCount: totals,
+      namedScoreWeights: totals,
+    });
+  });
+
+  it('counts filtered metrics when custom scoring leaves a hole in the grades', async () => {
+    const check = { type: 'equals' as const, metric: '{{ label | shout }}', value: 'ok' };
+    const record = await evaluateSuite({
+      providers: [createMockProvider({ response: { output: 'ok' } })],
+      prompts: [toPrompt('prompt')],
+      nunjucksFilters: { shout: (label: string) => label.toUpperCase() },
+      tests: [
+        {
+          vars: { label: 'hi' },
+          assert: [check, check],
+          assertScoringFunction: (_scores, context) => {
+            if (context?.componentResults) {
+              context.componentResults.length++;
+            }
+            return { pass: true, score: 1, reason: 'custom' };
+          },
+        },
+      ],
+    });
+    expect(record.prompts[0].metrics?.namedScoresCount).toEqual({ HI: 2 });
+    await recalculatePromptMetrics(record, { shout: (label: string) => label.toUpperCase() });
+    expect(record.prompts[0].metrics?.namedScoresCount).toEqual({ HI: 2 });
+    expect(record.prompts[0].metrics).toMatchObject({ assertPassCount: 2, assertFailCount: 0 });
   });
 
   it('aggregates weighted scores and counts each assertion under its rendered metric name', async () => {

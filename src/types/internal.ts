@@ -1,5 +1,5 @@
 import type { EventSource } from './eventSource';
-import type { EvaluateOptions, PluginConfig } from './index';
+import type { EvaluateOptions, PluginConfig, TestSuite } from './index';
 import type { TokenUsage } from './shared';
 
 /**
@@ -17,4 +17,6 @@ export type InternalEvaluateOptions = EvaluateOptions & {
   restorePromptColumns?: boolean;
   generationEventId?: string;
   generationTokenUsage?: TokenUsage;
+  /** Receives the effective suite after beforeAll extensions resolve. */
+  onTestSuitePrepared?: (testSuite: TestSuite) => void;
 };

@@ -2252,6 +2252,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   registers: EvalRegisters;
   fileWriters: EvaluatorResultWriter[];
   rateLimitRegistry: RateLimitRegistry | undefined;
+  private comparisonFilters: TestSuite['nunjucksFilters'];
   private readonly comparisonProviders = new Map<string, ComparisonProviders>();
   private readonly currentResultKeys = new Set<string>();
   private readonly retryErrorResultIds = new Set(
@@ -2474,6 +2475,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         metricValue: value,
         gradingResult: row.gradingResult,
         testVars: row.testCase?.vars || {},
+        nunjucksFilters: evalStep.nunjucksFilters,
       });
     }
 
@@ -3681,6 +3683,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       repeatIndex: repeatCacheContext?.repeatIndex,
       testIdx: firstResult.testIdx,
       vars: firstResult.testCase.vars || {},
+      ...(this.comparisonFilters && { filters: this.comparisonFilters }),
     };
   }
 
@@ -4080,6 +4083,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         throw new Error(retryError);
       }
     }
+    options.onTestSuitePrepared?.(testSuite);
     const derivedMetrics = prepareDerivedMetrics(testSuite.derivedMetrics);
     if (
       !restorePromptColumns &&
@@ -4295,6 +4299,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       return interruptedEval;
     }
 
+    // Completed resume rows may have no run options left. Use the suite returned by beforeAll.
+    this.comparisonFilters = testSuite.nunjucksFilters;
     if (
       !(await this.processComparisonAssertions({
         ciProgressReporter,

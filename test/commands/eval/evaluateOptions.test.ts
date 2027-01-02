@@ -6,6 +6,7 @@ import { Command } from 'commander';
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { enableCache, isCacheEnabled } from '../../../src/cache';
 import { evalCommand } from '../../../src/commands/eval';
+import * as esm from '../../../src/esm';
 import logger from '../../../src/logger';
 import { addCommonOptionsRecursively } from '../../../src/mainUtils';
 import { runDbMigrations } from '../../../src/migrate';
@@ -17,7 +18,7 @@ import * as readline from '../../../src/util/readline';
 import { isSafeMode } from '../../../src/util/safeMode';
 import { stripAnsi } from '../../util/utils';
 
-import type { UnifiedConfig } from '../../../src/types/index';
+import type { TestSuite, UnifiedConfig } from '../../../src/types/index';
 
 vi.mock('../../../src/telemetry');
 vi.mock('../../../src/util/envFile', async (importOriginal) => importOriginal());
@@ -392,6 +393,39 @@ it('retries the failed repeat group with saved options despite conflicting flags
   expect(state).toEqual({ peak: 2, cacheEnabled: false });
   expect(retry.id).toBe(result.id);
   expect(await outputs(retry)).toEqual(['recovered', 'recovered', 'recovered']);
+});
+
+it('uses post-hook suite filters when cleaning up retried errors', async () => {
+  const shout = (value: string) => `${value.toUpperCase()}!`;
+  const assertion = {
+    type: 'equals' as const,
+    value: 'HELLO!',
+    metric: 'shared_{{ label | shout }}',
+  };
+  const config = {
+    prompts: ['HELLO!'],
+    tests: [{ vars: { label: 'hello' }, assert: [assertion, assertion] }],
+    extensions: ['file://hooks.js:beforeAll'],
+  };
+  vi.spyOn(esm, 'importModule').mockResolvedValue({
+    beforeAll: ({ suite }: { suite: TestSuite }) => ({
+      suite: { ...suite, nunjucksFilters: { shout } },
+    }),
+  });
+  const api = vi.spyOn(EchoProvider.prototype, 'callApi').mockResolvedValue({ error: 'offline' });
+  const result = await run(config, { write: true, cache: false });
+  expect(await result.getResults()).toMatchObject([{ success: false }]);
+  api.mockRestore();
+
+  const retry = await doEval({ retryErrors: true, cache: false }, {}, undefined, {});
+
+  expect(retry.id).toBe(result.id);
+  const saved = (await Eval.findById(result.id))!;
+  expect(saved.prompts[0].metrics).toMatchObject({
+    namedScores: { 'shared_HELLO!': 2 },
+    namedScoresCount: { 'shared_HELLO!': 2 },
+    namedScoreWeights: { 'shared_HELLO!': 2 },
+  });
 });
 
 const js = { type: 'javascript', value: 'output.includes("Alice")' };
