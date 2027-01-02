@@ -17,6 +17,7 @@ it('keeps output within the limit when three dots barely fit or would overflow',
 
 it('keeps surrogate pairs intact when adding an ellipsis', () => {
   expect(ellipsize('abcd😀long', 8)).toBe('abcd...');
+  expect(ellipsize('A😀BCDE', 5.5)).toBe('A...');
   expect(ellipsize('abcd😀long', 9)).toBe('abcd😀...');
 });
 
