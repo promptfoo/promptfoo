@@ -574,6 +574,141 @@ const blobUrl = '/api/blobs/' + hash;
 const imageSources = () => screen.getAllByRole('img').map((img) => img.getAttribute('src'));
 
 describe('media', () => {
+  it.each([
+    ['storageRef:/image/123456789abc.png', '\n', '/api/media/image/123456789abc.png'],
+    ['  storageRef:/image/my file.png', '\n', '/api/media/image/my file.png'],
+    ['promptfoo://blob/' + 'a'.repeat(64), '\n', '/api/blobs/' + 'a'.repeat(64)],
+    ['promptfoo://blob/' + 'a'.repeat(64), ' ', '/api/blobs/' + 'a'.repeat(64)],
+  ])('keeps the message after media reference %s', (source, separator, expected) => {
+    renderCell({ text: source + separator + 'Assertion details' });
+    expect(imageSources()).toEqual([expected]);
+    expect(screen.getByText('Assertion details')).toBeInTheDocument();
+  });
+
+  it('preserves a structured answer containing an image URL', () => {
+    settings.setState({ prettifyJson: true });
+    const answer = { image: png, caption: 'Original ' + png + ' preview' };
+    const { container } = renderCell({ text: JSON.stringify(answer) }, { maxTextLength: 0 });
+    expect(container.querySelector('pre')?.textContent).toBe(JSON.stringify(answer, null, 2));
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+  });
+
+  it('keeps storage paths outside the media directory as text', () => {
+    renderCell({ text: 'Example storageRef:../other.png in a response' });
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    expect(screen.getByText(/other.png/)).toBeInTheDocument();
+  });
+
+  it('keeps wrapped image data intact and displays the following diagnostic', () => {
+    const wrapped = png.slice(0, 62) + '\n' + png.slice(62);
+    const { rerender } = renderCell({ text: wrapped });
+    expect(imageSources()).toEqual([wrapped]);
+    rerender(cell({ text: 'Answer: ' + wrapped + '\nWrong answer' }));
+    expect(imageSources()).toEqual([wrapped]);
+    expect(screen.getByText(/Answer:/)).toHaveTextContent('Wrong answer');
+  });
+
+  it('does not swallow a one-word assertion after unpadded Base64', () => {
+    const image = 'data:image/svg+xml;base64,' + btoa('<svg/>');
+    const images = [{ data: image, mimeType: 'image/svg+xml' }];
+    const { rerender } = renderCell({ text: 'Answer: ' + image + '\nMismatch', images });
+    expect(imageSources()).toEqual([image]);
+    expect(screen.getByText(/Answer:/)).toHaveTextContent('Mismatch');
+    const wrapped = image.slice(0, -4) + '\n' + image.slice(-4);
+    rerender(cell({ text: wrapped + '\nFAIL', images }));
+    expect(imageSources()).toEqual([wrapped]);
+    expect(screen.getByText('FAIL')).toBeInTheDocument();
+  });
+
+  it('renders unpadded line breaks without hiding a following diagnostic', () => {
+    const data = btoa('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/> ');
+    const prefix = 'data:image/svg+xml;base64,';
+    const wrapped = prefix + data.slice(0, 76) + '\n' + data.slice(76);
+    const { rerender } = renderCell({ text: wrapped });
+    expect(imageSources()).toEqual([wrapped]);
+    rerender(cell({ text: prefix + data + '\nAssertionError42' }));
+    expect(imageSources()).toEqual([prefix + data]);
+    expect(screen.getByText('AssertionError42')).toBeInTheDocument();
+    const image = prefix + '\n' + data;
+    const images = [{ data: prefix + data, mimeType: 'image/svg+xml' }];
+    rerender(cell({ text: image + '\nFAIL', images }));
+    expect(imageSources()).toEqual([image]);
+    expect(screen.getByText('FAIL')).toBeInTheDocument();
+    settings.setState({ renderMarkdown: true });
+    rerender(cell({ text: '**Answer** ' + prefix + data + '. Failed', images }));
+    expect(imageSources()).toEqual([prefix + data]);
+    expect(screen.getByText('Answer').tagName).toBe('STRONG');
+    expect(screen.getByText(/Failed/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['gif', 'GIF89a' + 'a'.repeat(22) + '\x00;'],
+    ['webp', 'RIFF\x16\x00\x00\x00WEBP' + 'b'.repeat(18)],
+  ])('separates the wrapped %s payload from a one-word message', (type, binary) => {
+    const data = btoa(binary);
+    const image = 'data:image/' + type + ';base64,' + data.slice(0, 8) + '\n' + data.slice(8);
+    renderCell({ text: image + '\nFAIL' });
+    expect(imageSources()).toEqual([image]);
+    expect(screen.getByText('FAIL')).toBeInTheDocument();
+  });
+
+  it('leaves image destinations and code samples intact in Markdown', () => {
+    settings.setState({ renderMarkdown: true });
+    const { rerender } = renderCell(
+      { text: '![alt]( ' + png + ' https://external.invalid/a.png)' },
+      { maxTextLength: 0 },
+    );
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    rerender(cell({ text: '~~~text\n' + png + '\n~~~' }, { maxTextLength: 0 }));
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    expect(screen.getByText(png)).toBeInTheDocument();
+    rerender(cell({ text: '![alt]( ' + png + ' )' }, { maxTextLength: 0 }));
+    expect(imageSources()).toEqual([png]);
+    expect(screen.getByRole('img', { name: 'alt' })).toBeInTheDocument();
+  });
+
+  it('highlights the message next to an embedded preview during search', () => {
+    useTableStore.setState({ shouldHighlightSearchText: true });
+    renderCell({ text: 'Answer: ' + png + ' details' }, { searchText: 'details' });
+    expect(imageSources()).toEqual([png]);
+    expect(screen.getByText('details')).toHaveClass('search-highlight');
+  });
+
+  it('uses a local data URL after leading whitespace', () => {
+    renderCell({ text: '\u00a0' + png });
+    expect(imageSources()).toEqual([png]);
+  });
+
+  it('deduplicates an embedded image and keeps the text on both sides', () => {
+    renderCell({
+      text: `Generated preview: ${png}\nAssertion details`,
+      images: [
+        { data: png, mimeType: 'image/png' },
+        { data: second, mimeType: 'image/png' },
+      ],
+    });
+    expect(imageSources()).toEqual([png, second]);
+    expect(screen.getByText(/Generated preview:/)).toHaveTextContent('Assertion details');
+  });
+
+  it('opens an embedded image beside the message and failed assertion', async () => {
+    renderCell({
+      text: png + '\n\nAssertion message with details',
+      pass: false,
+      score: 0,
+      failureReason: ResultFailureReason.ASSERT,
+      gradingResult: {
+        ...fail,
+        componentResults: [{ ...fail, assertion: { type: 'contains', value: 'river' } }],
+      },
+    });
+    expect(imageSources()).toEqual([png]);
+    expect(screen.getByText('Assertion message with details')).toBeInTheDocument();
+    expect(screen.getByText(fail.reason)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('img'));
+    expect(screen.getByRole('img', { name: 'Lightbox' })).toHaveAttribute('src', png);
+  });
+
   it('keeps a mixed-MIME primary image and all distinct structured images in order during search', async () => {
     useTableStore.setState({ shouldHighlightSearchText: true });
     const text = 'data:application/octet-stream;base64,' + bytes;

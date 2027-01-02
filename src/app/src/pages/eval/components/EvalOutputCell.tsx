@@ -205,6 +205,11 @@ function isImageLikeDataUri(text: string): boolean {
     return false;
   }
 
+  const commaIndex = trimmed.indexOf(',');
+  if (commaIndex === -1 || /\s/.test(trimmed.slice(commaIndex + 1))) {
+    return false;
+  }
+
   const mimeType = trimmed.slice('data:'.length).split(/[;,]/, 1)[0]?.toLowerCase();
   return Boolean(
     mimeType && (mimeType.startsWith('image/') || mimeType === 'application/octet-stream'),
@@ -219,14 +224,135 @@ function getPrimaryRenderedImageSrc(text: string, inlineImageSrc?: string): stri
   }
 
   if (isImageLikeDataUri(text)) {
-    return inlineImageSrc || text;
+    return inlineImageSrc || trimmed;
   }
 
-  if (inlineImageSrc && !trimmed.startsWith('data:')) {
+  // A blob hash ends before whitespace. Storage keys can contain spaces.
+  // Let the embedded-image path split trailing diagnostics from the reference.
+  const hasTrailingText =
+    (trimmed.startsWith('promptfoo://blob/') && /\s/.test(trimmed)) ||
+    (trimmed.startsWith('storageRef:') && /[\r\n]/.test(trimmed));
+  if (inlineImageSrc && !trimmed.startsWith('data:') && !hasTrailingText) {
     return inlineImageSrc;
   }
 
   return undefined;
+}
+
+// Only preview standalone tokens in prose. A URL in JSON or a Markdown link is content.
+const EMBEDDED_IMAGE_SOURCE_REGEX =
+  /(?<!\S)(?:data:(?:image\/[a-z0-9.+-]+|application\/octet-stream)(?:;[a-z0-9=.+-]+)*,(?:\r?\n)?\S+|promptfoo:\/\/blob\/[a-f0-9]{32,64}|storageRef:\/?[\w-]+\/[\w][\w.-]*)(?!\S)/i;
+
+// A word like "FAIL" can be valid Base64. Without structured metadata, use
+// common image end markers to disambiguate unpadded, line-wrapped data.
+function hasImageEnd(tail: string, webpSize: number, length: number): boolean {
+  if (length % 4 !== 0) {
+    return false;
+  }
+  if (webpSize) {
+    return length === webpSize;
+  }
+  try {
+    const end = atob(tail);
+    return (
+      end.endsWith('\x00;') || // GIF
+      end.endsWith('IEND\xaeB\x60\x82') || // PNG
+      end.endsWith('\xff\xd9') || // JPEG
+      /(?:<\/svg>|\/>)\s*$/i.test(end)
+    );
+  } catch {
+    return false;
+  }
+}
+
+// WebP has a RIFF length field instead of an end marker.
+function webpBase64Length(data: string) {
+  if (!/^UklGR[A-Za-z0-9+/]{11}/.test(data)) {
+    return 0;
+  }
+  const header = atob(data.slice(0, 16));
+  if (!header.endsWith('WEBP')) {
+    return 0;
+  }
+  const bytes = Uint8Array.from(header, (c) => c.charCodeAt(0));
+  return Math.ceil((new DataView(bytes.buffer).getUint32(4, true) + 8) / 3) * 4;
+}
+
+function readWrappedImage(text: string, source: string, images?: ImageOutput[]) {
+  const first = getImageDataUriComparisonKey(source);
+  if (!first || source.endsWith('=') || !/^[\r\n]/.test(text)) {
+    return source;
+  }
+  const known = (images ?? []).map((image) =>
+    getImageDataUriComparisonKey(resolveEvalImageOutputSource(image) ?? ''),
+  );
+  // Avoid comparing the entire growing payload on every line.
+  const lengths = new Set(known.map((key) => key?.length));
+  let matched = known.includes(first) ? source : undefined;
+  const line = /\r?\n([A-Za-z0-9+/]+={0,2})(?=\r?\n|$)/y;
+  let key = first;
+  const start = first.indexOf(',') + 1;
+  // Decode only a fixed-size suffix, never the entire growing image.
+  let webpSize = webpBase64Length(first.slice(start));
+  let tail = first.slice(start).slice(-24);
+  let inferred = hasImageEnd(tail, webpSize, key.length - start) ? source : undefined;
+  let part;
+  while ((part = line.exec(text))) {
+    const before = key.length - start;
+    key += part[1];
+    if (before < 16 && key.length - start >= 16) {
+      webpSize = webpBase64Length(key.slice(start, start + 16));
+    }
+    if (lengths.has(key.length) && known.includes(key)) {
+      matched = source + text.slice(0, line.lastIndex);
+    }
+    tail = (tail + part[1].slice(-24)).slice(-24);
+    const padded = part[1].endsWith('=');
+    if (
+      hasImageEnd(tail, webpSize, key.length - start) ||
+      (padded && !inferred && (key.length - start) % 4 === 0)
+    ) {
+      inferred = source + text.slice(0, line.lastIndex);
+    }
+    if (padded) {
+      break;
+    }
+  }
+  return matched ?? inferred ?? source;
+}
+
+function getEmbeddedImageSource(rawText: string, renderMarkdown: boolean, images?: ImageOutput[]) {
+  // Leave links, reference definitions, and code to the original Markdown parser.
+  if (renderMarkdown && /[`[<]|~~~|^(?: {4}|\t)/m.test(rawText)) {
+    return undefined;
+  }
+
+  const text = rawText.trim();
+  // Storage keys on a line of their own can include spaces in the filename.
+  const match =
+    text.match(/^storageRef:\/?[\w-]+\/[\w][\w. -]*(?=[\r\n])/) ??
+    text.match(EMBEDDED_IMAGE_SOURCE_REGEX);
+  if (!match || match.index === undefined) {
+    return undefined;
+  }
+  if (/^[{["]/.test(text)) {
+    try {
+      JSON.parse(text);
+      return undefined;
+    } catch {
+      // Plain messages can start with labels such as [FAIL].
+    }
+  }
+  const token = /;base64,/i.test(match[0]) ? match[0].replace(/[.,!?;:]$/, '') : match[0];
+  const source = readWrappedImage(text.slice(match.index + token.length), token, images);
+  const src = resolveImageSource(source);
+  if (!src) {
+    return undefined;
+  }
+  return {
+    src,
+    remainingText: (text.slice(0, match.index) + text.slice(match.index + source.length)).trim(),
+  };
 }
 
 function getFailAndPassReasons(output: EvaluateTableOutput): {
@@ -553,6 +679,7 @@ function renderOutputNode({
 }): React.ReactNode | undefined {
   let node: React.ReactNode | undefined;
   let renderedMarkdownOutput = false;
+  let renderedImageSrc = primaryRenderedImageSrc;
 
   if (showDiffs && firstOutput) {
     const firstOutputText = stringifyOutputText(firstOutput.text);
@@ -570,29 +697,50 @@ function renderOutputNode({
   }
 
   if (!node) {
-    const shouldPreserveFormattedRendering = extractMarkdownImageSources(normalizedText).length > 0;
-    if (searchText && shouldHighlightSearchText && !shouldPreserveFormattedRendering) {
-      node = renderHighlightedTextNode(text, searchText) ?? node;
-    }
-  }
+    const hasMarkdownImage = extractMarkdownImageSources(normalizedText).length > 0;
+    const embedded =
+      !showDiffs && !hasMarkdownImage
+        ? getEmbeddedImageSource(text, renderMarkdown, output.images)
+        : undefined;
+    const message = embedded?.remainingText ?? text;
 
-  if (!node && !showDiffs) {
-    const formattedNode = renderMarkdownOrJsonNode({
-      text,
-      normalizedText,
-      renderMarkdown,
-      prettifyJson,
-      markdownComponents,
-    });
-    node = formattedNode.node;
-    renderedMarkdownOutput = formattedNode.renderedMarkdownOutput;
+    if (searchText && shouldHighlightSearchText && !hasMarkdownImage) {
+      node = renderHighlightedTextNode(message, searchText);
+    }
+
+    if (!node && !showDiffs) {
+      const formattedNode = renderMarkdownOrJsonNode({
+        text: message,
+        normalizedText: embedded ? message : normalizedText,
+        renderMarkdown,
+        prettifyJson,
+        markdownComponents,
+      });
+      node = formattedNode.node;
+      renderedMarkdownOutput = formattedNode.renderedMarkdownOutput;
+    }
+
+    if (embedded) {
+      renderedImageSrc = embedded.src;
+      node = (
+        <>
+          {renderMediaNode({
+            output,
+            outputAudioSource,
+            primaryRenderedImageSrc: embedded.src,
+            toggleLightbox,
+          })}
+          {message && <div className="mt-2">{node ?? message}</div>}
+        </>
+      );
+    }
   }
 
   return renderStructuredImages({
     node,
     output,
     normalizedText,
-    primaryRenderedImageSrc,
+    primaryRenderedImageSrc: renderedImageSrc,
     renderedMarkdownOutput,
     toggleLightbox,
   });
