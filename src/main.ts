@@ -26,7 +26,7 @@ import { redteamSetupCommand } from './commands/redteam/setup';
 import { setupRetryCommand } from './commands/retry';
 import { shareCommand } from './commands/share';
 import { showCommand } from './commands/show';
-import { validateCommand } from './commands/validate';
+import { providersCommand, validateCommand } from './commands/validate';
 import { viewCommand } from './commands/view';
 import { EmailValidationError } from './globalConfig/accounts';
 import logger, { initializeRunLogging } from './logger';
@@ -97,6 +97,7 @@ async function main() {
   modelScanCommand(program);
   onlineCommand(program);
   optimizeCommand(program, defaultConfig, defaultConfigPath);
+  providersCommand(program, defaultConfig);
   setupRetryCommand(program);
   validateCommand(program, defaultConfig, defaultConfigPath);
   void showCommand(program);

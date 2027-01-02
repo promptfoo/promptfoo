@@ -674,6 +674,8 @@ async function loadCodexSDK(): Promise<{ entryPoint: string; module: any }> {
   }
 }
 
+export const DEFAULT_CODEX_SDK_ID = 'openai:codex-sdk';
+
 export class OpenAICodexSDKProvider implements ApiProvider {
   hasWebSearchCapability(): boolean {
     return isCodexSearchEnabled(this.config);
@@ -716,7 +718,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
   env?: EnvOverrides;
   apiKey?: string;
 
-  private providerId = 'openai:codex-sdk';
+  private providerId = DEFAULT_CODEX_SDK_ID;
   private codexSdk?: { module: any; entryPoint: string };
   private codexInstances: Map<string, any> = new Map();
   private threads: Map<string, any> = new Map();

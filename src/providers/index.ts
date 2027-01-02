@@ -599,6 +599,19 @@ async function loadApiProvidersWithEnv(
   throw new Error('Invalid providers list');
 }
 
+/** List automatic assignments without exposing provider instances or their configuration. */
+export async function inspectDefaultProviderIds(env?: EnvOverrides): Promise<[string, string][]> {
+  const { inspectDefaultProviders } = await import('./defaults');
+  const providers = await cliState.withEnv(env, () => inspectDefaultProviders(env));
+  const assignments: [string, string][] = [];
+  for (const [slot, provider] of Object.entries(providers)) {
+    if (provider) {
+      assignments.push([slot, provider.id()]);
+    }
+  }
+  return assignments;
+}
+
 /**
  * Reads a provider config file and returns the IDs of all providers defined in it.
  * Requires every provider entry to have an `id` field.

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { disableCache } from '../cache';
 import logger from '../logger';
 import { testProviderConnectivity, testProviderSession } from '../node/testProvider';
-import { loadApiProvider, loadApiProviders } from '../providers/index';
+import { inspectDefaultProviderIds, loadApiProvider, loadApiProviders } from '../providers/index';
 import { TestSuiteSchema, UnifiedConfigSchema } from '../types/index';
 import { getProviderFromCloud } from '../util/cloud';
 import {
@@ -480,6 +480,27 @@ export async function doValidateTarget(
       process.exitCode = 1;
     }
   }
+}
+
+export function providersCommand(program: Command, defaultConfig: Partial<UnifiedConfig>) {
+  program
+    .command('providers')
+    .description('Show automatic default provider assignments')
+    .action(async () => {
+      try {
+        const providers = await inspectDefaultProviderIds(defaultConfig.env);
+        logger.info('Automatic default providers:');
+        for (const [slot, id] of providers) {
+          logger.info(`  ${slot}: ${id}`);
+        }
+        logger.info(
+          'Eval-specific provider overrides are not included. No model requests were made.',
+        );
+      } catch (error) {
+        logger.error('Failed to determine default providers', { error });
+        process.exitCode = 1;
+      }
+    });
 }
 
 export function validateCommand(
