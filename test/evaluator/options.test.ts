@@ -140,7 +140,11 @@ it.each([true, false])(
 
 it('retains an in-memory timeout row for afterAll and summary reads', async () => {
   vi.useFakeTimers();
-  const afterEach = vi.fn();
+  const afterEach = vi.fn(({ result }: ExtensionHookContextMap['afterEach']) => ({
+    result: {
+      namedScores: { timeouts: Number(result.failureReason === ResultFailureReason.ERROR) },
+    },
+  }));
   const afterAll = vi.fn<(context: ExtensionHookContextMap['afterAll']) => void>();
   vi.spyOn(esm, 'importModule').mockResolvedValue({ afterEach, afterAll });
   const provider = createMockProvider({ callApi: () => new Promise<never>(() => {}) });
@@ -164,14 +168,16 @@ it('retains an in-memory timeout row for afterAll and summary reads', async () =
       score: 0,
       failureReason: ResultFailureReason.ERROR,
       latencyMs: 100,
+      namedScores: { timeouts: 1 },
       error: expect.stringContaining('Evaluation timed out after 100ms'),
     },
   ];
   expect(provider.callApi).toHaveBeenCalledOnce();
-  expect(afterEach).not.toHaveBeenCalled();
+  expect(afterEach).toHaveBeenCalledOnce();
   expect(afterAll.mock.calls[0][0].results).toMatchObject(results);
   expect(await record.toEvaluateSummary()).toMatchObject({
     results,
+    prompts: [{ metrics: { namedScores: { timeouts: 1 } } }],
     stats: { successes: 0, failures: 0, errors: 1 },
   });
 });
