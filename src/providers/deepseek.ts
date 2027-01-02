@@ -197,12 +197,14 @@ class DeepSeekProvider extends OpenAiChatCompletionProvider {
       delete body.max_tokens;
     }
     if (config.reasoning_effort !== undefined) {
-      body.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars);
+      body.reasoning_effort = renderVarsInObject(config.reasoning_effort, context?.vars ?? {});
     }
+    // An undefined effort is omitted from the request. Don't override a rendered effort.
     if (
       this.usesBareModelDefault &&
       !Object.prototype.hasOwnProperty.call(config.passthrough ?? {}, 'model') &&
-      !Object.prototype.hasOwnProperty.call(body, 'thinking')
+      !Object.prototype.hasOwnProperty.call(body, 'thinking') &&
+      body.reasoning_effort === undefined
     ) {
       Object.assign(body, { thinking: { type: 'disabled' } });
     }
