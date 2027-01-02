@@ -19,9 +19,10 @@ export async function matchesSelectBest(
   grading?: GradingConfig,
   vars?: Record<string, VarValue>,
   providerCallContext?: CallApiContextParams,
+  columnCount = outputs.length,
 ): Promise<Omit<GradingResult, 'assertion'>[]> {
   invariant(
-    outputs.length >= 2,
+    columnCount >= 2 && outputs.length > 0,
     'select-best assertion must have at least two outputs to compare between',
   );
   const textProvider = await getAndCheckProvider(
