@@ -1311,6 +1311,7 @@ describe('Bedrock InvokeModel', () => {
   it.each([
     [grok, 'us-gov-east-1', 'Grok 4.7 InvokeModel'],
     [kimi, 'ap-south-1', 'Kimi K3'],
+    ['in.moonshotai.kimi-k3.1', 'ap-south-1', 'Kimi K3.1'],
   ])('rejects a reserved tier on %s before dispatch', async (model, region, reason) => {
     const settings = { region, service_tier: 'reserved' };
     const client = provider(settings, model);
@@ -1328,6 +1329,22 @@ describe('Bedrock InvokeModel', () => {
       expect(result.cost).toBeUndefined();
     },
   );
+  it('sends Kimi K3.1 Flex and reports usage without estimating InvokeModel cost', async () => {
+    const model = 'global.moonshotai.kimi-k3.1';
+    const result = await invoke(
+      model,
+      {
+        ...chatResponse('ok'),
+        service_tier: 'flex',
+        usage: { prompt_tokens: 23, completion_tokens: 10, total_tokens: 33 },
+      },
+      { service_tier: 'flex' },
+    );
+    expect(body().service_tier).toBe('flex');
+    expect(result.output).toBe('ok');
+    expect(result.tokenUsage).toMatchObject({ prompt: 23, completion: 10, total: 33 });
+    expect(result.cost).toBeUndefined();
+  });
   it.each([grok, 'global.zai.glm-5.3', kimi])(
     'retains cache and reasoning usage with an unpriced write on %s',
     async (model) => {
@@ -2214,6 +2231,25 @@ it.each(['', 'Partial'])(
 );
 
 describe('InvokeModel finish reasons', () => {
+  it.each([
+    ['twelvelabs.pegasus-1-2-v1:0', { finishReason: 'length' }],
+    ['us.twelvelabs.pegasus-1-5-v1:0', { stopReason: 'length', finishReason: 'stop' }],
+  ] as const)('preserves truncation for live and cached %s responses', async (model, reason) => {
+    useCache();
+    send.mockResolvedValueOnce(reply({ message: 'Partial', ...reason }));
+    const config = { region: 'us-east-1', mediaSource: { base64String: 'AAAA' } };
+    const client = provider(config, model);
+
+    const live = await client.callApi('Describe');
+    const cached = await client.callApi('Describe');
+
+    expect(cached.cached).toBe(true);
+    for (const result of [live, cached]) {
+      expect(result).toMatchObject({ output: 'Partial', finishReason: 'length' });
+    }
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   const claudeReply = (stop_reason?: string) => ({
     content: [{ type: 'text', text: 'ok' }],
     stop_reason,

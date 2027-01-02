@@ -43,6 +43,15 @@ export function getBedrockModelRouteError(
   const foundationModel = modelName.replace(FOUNDATION_MODEL_ARN_PREFIX, '');
   const profileModel = foundationModel.replace(SYSTEM_PROFILE_ARN_PREFIX, '');
   const isFoundationModelArn = foundationModel !== modelName;
+  if (mode !== 'invoke' && /^(?:us|global)\.twelvelabs\.pegasus-1-5-v1:0$/.test(profileModel)) {
+    return 'TwelveLabs Pegasus 1.5 requires InvokeModel. Use bedrock:' + profileModel + '.';
+  }
+  if (
+    mode !== 'invoke' &&
+    /^(?:(?:us|eu|apac|global)\.)?twelvelabs\.pegasus-1-2-v1:0$/.test(profileModel)
+  ) {
+    return 'TwelveLabs Pegasus 1.2 requires InvokeModel. Use bedrock:' + profileModel + '.';
+  }
   const runtimeOnly = /^(?:[^:/]+\.)?(amazon\.ergo-1\.0|zai\.glm-5\.4)$/.exec(profileModel)?.[1];
   if (runtimeOnly) {
     const ergo = runtimeOnly === 'amazon.ergo-1.0';
@@ -77,11 +86,13 @@ export function getBedrockModelRouteError(
   if (/^(?:[^:/]+\.)?zai\.glm-5\.3$/.test(profileModel) && !getBedrockGlmProfile(modelName)) {
     return 'GLM 5.3 on Bedrock Runtime requires a system inference profile, such as us.zai.glm-5.3 or global.zai.glm-5.3.';
   }
+  const kimiVersion = /^(?:[^:/]+\.)?moonshotai\.kimi-k3(\.1)?$/.exec(profileModel);
   if (
-    /^(?:[^:/]+\.)?moonshotai\.kimi-k3$/.test(profileModel) &&
-    (isFoundationModelArn || !/^(?:us|in|global)\.moonshotai\.kimi-k3$/.test(profileModel))
+    kimiVersion &&
+    (isFoundationModelArn || !/^(?:us|in|global)\.moonshotai\.kimi-k3(?:\.1)?$/.test(profileModel))
   ) {
-    return 'Kimi K3 on Bedrock Runtime requires a system inference profile, such as us.moonshotai.kimi-k3, in.moonshotai.kimi-k3, or global.moonshotai.kimi-k3.';
+    const model = `moonshotai.kimi-k3${kimiVersion[1] ?? ''}`;
+    return `Kimi K3${kimiVersion[1] ?? ''} on Bedrock Runtime requires a system inference profile, such as us.${model}, in.${model}, or global.${model}.`;
   }
   if (
     /^(?:[^:/]+\.)?xai\.grok-4\.[67]$/.test(profileModel) &&
