@@ -2,9 +2,10 @@ import path from 'node:path';
 
 import { z } from 'zod';
 import { evaluateWithSource } from '../../evaluate';
-import { type GradingResult, ResultFailureReason, TestCaseSchema } from '../../types/index';
+import { ResultFailureReason, TestCaseSchema } from '../../types/index';
 import { readConfig } from '../../util/config/load';
 import { maybeLoadConfigFromExternalFile } from '../../util/file';
+import { graderFailed } from '../graderFailed';
 
 import type { CapturedTurn } from './store';
 
@@ -36,11 +37,6 @@ export async function loadOnlineConfig(configPath: string) {
     description: config.description ?? 'Online agent turns',
     basePath,
   };
-}
-
-/** Matchers tag a judge that could not answer. That is not a verdict on the turn. */
-function graderFailed(result?: GradingResult | null): boolean {
-  return Boolean(result?.metadata?.graderError || result?.componentResults?.some(graderFailed));
 }
 
 /**

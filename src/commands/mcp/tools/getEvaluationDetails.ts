@@ -1,7 +1,8 @@
 import dedent from 'dedent';
 import { z } from 'zod';
-import { readResult } from '../../../util/database';
+import Eval from '../../../models/eval';
 import { redactAzureBlobSasTokens } from '../../../util/sanitizer';
+import { hasExecutionError } from '../lib/resultFormatter';
 import { createToolResponse } from '../lib/utils';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
@@ -35,9 +36,9 @@ export function registerGetEvaluationDetailsTool(server: McpServer) {
       const { id, filter } = args;
 
       try {
-        const result = await readResult(id);
+        const saved = await Eval.findById(id);
 
-        if (!result) {
+        if (!saved) {
           return createToolResponse(
             'get_evaluation_details',
             false,
@@ -46,9 +47,10 @@ export function registerGetEvaluationDetailsTool(server: McpServer) {
           );
         }
 
+        const result = await saved.toResultsFile();
         const evalData = {
-          ...result.result,
-          config: redactAzureBlobSasTokens(result.result.config),
+          ...result,
+          config: redactAzureBlobSasTokens(result.config),
         };
         const summary: EvaluationDetailsSummary = {
           id,
@@ -67,14 +69,17 @@ export function registerGetEvaluationDetailsTool(server: McpServer) {
           summary.failedTests = rows.length - summary.passedTests;
 
           if (filter && filter !== 'all') {
-            evalData.results.results = rows.filter((row) => {
+            evalData.results.results = rows.filter((row, index) => {
+              // toResultsFile projects stored rows in order and can strip grade details.
+              // Use the originals for status only. Legacy summaries already contain their rows.
+              const status = saved.results[index] ?? row;
               switch (filter) {
                 case 'failures':
                   return !row.success;
                 case 'passes':
-                  return row.success && !row.error;
+                  return row.success && !hasExecutionError(status);
                 case 'errors':
-                  return !!row.error;
+                  return hasExecutionError(status);
                 case 'highlights':
                   return row.metadata?.highlighted || row.metadata?.starred;
                 default:
@@ -87,22 +92,12 @@ export function registerGetEvaluationDetailsTool(server: McpServer) {
           evaluation: evalData,
           summary,
         });
-      } catch (error: unknown) {
-        if (error instanceof Error && error.message.includes('database')) {
-          return createToolResponse(
-            'get_evaluation_details',
-            false,
-            { originalError: error.message },
-            'Failed to access evaluation database. Ensure promptfoo is properly initialized.',
-          );
-        }
-
-        const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
+      } catch {
         return createToolResponse(
           'get_evaluation_details',
           false,
           undefined,
-          `Failed to retrieve evaluation details: ${errorMessage}`,
+          'Failed to access evaluation database. Ensure promptfoo is properly initialized.',
         );
       }
     },

@@ -3,9 +3,11 @@ import { getDb } from '../../../../src/database';
 import { evalsTable } from '../../../../src/database/tables';
 import { runDbMigrations } from '../../../../src/migrate';
 import Eval, * as evalModel from '../../../../src/models/eval';
+import { ResultFailureReason } from '../../../../src/types/index';
 import { oldStyleEval } from '../../../factories/data/eval/database_records';
 import { createCompletedPrompt, createEvaluateResult } from '../../../factories/eval';
 import EvalFactory from '../../../factories/evalFactory';
+import { createGradingResult } from '../../../factories/gradingResult';
 import { clearEvalTables } from '../../../util/evalDb';
 import { mcpSession } from '../session';
 
@@ -122,43 +124,73 @@ describe('Saved evaluations over MCP', () => {
     expect(data.summary).toMatchObject({ totalTests: 0, passedTests: 0, failedTests: 0 });
   });
 
-  it.each([3, 4])('filters v%i rows, counting the entire eval', async (version) => {
+  it.each([
+    [3, false],
+    [4, false],
+    [4, true],
+  ] as const)('filters v%i rows, strip grading results %s', async (version, strip) => {
     const prompt = createCompletedPrompt('hello');
+    const judgeError = createGradingResult({
+      pass: false,
+      score: 0,
+      metadata: { graderError: true, marker: 'private-judge-trace' },
+    });
     const rows = [
       { success: true },
       { success: false, metadata: { starred: true } },
       { success: false, error: 'provider failed' },
       { success: true, error: 'nonfatal', metadata: { highlighted: true } },
+      { success: false, failureReason: ResultFailureReason.ASSERT, error: 'Expected Paris' },
+      { success: false, failureReason: ResultFailureReason.ERROR },
+      { success: true, failureReason: ResultFailureReason.ASSERT, error: 'Overridden mismatch' },
+      { success: true, failureReason: ResultFailureReason.ERROR },
+      ...[false, true].map((success) => ({
+        success,
+        failureReason: ResultFailureReason.ASSERT,
+        error: 'Judge unavailable',
+        gradingResult: createGradingResult({ pass: success, componentResults: [judgeError] }),
+      })),
     ].map((row, testIdx) => createEvaluateResult({ ...row, prompt, testIdx }));
     if (version === 3) {
       await saveLegacy(rows);
     } else {
-      const evaluation = await Eval.create({}, [prompt], { id, completedPrompts: [prompt] });
+      const env = { PROMPTFOO_STRIP_GRADING_RESULT: String(strip) };
+      const evaluation = await Eval.create({ env }, [prompt], { id, completedPrompts: [prompt] });
       for (const row of rows) {
         await evaluation.addResult(row);
       }
     }
     for (const [filter, indices] of Object.entries({
-      all: [0, 1, 2, 3],
-      passes: [0],
-      failures: [1, 2],
-      errors: [2, 3],
+      all: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+      passes: [0, 6, 9],
+      failures: [1, 2, 4, 5, 8],
+      errors: [2, 3, 5, 7, 8],
       highlights: [1, 3],
     })) {
       const data = await session.call(details, { id, filter });
       expect(data.evaluation.version).toBe(version);
+      if (strip) {
+        expect(JSON.stringify(data)).not.toContain('private-judge-trace');
+      }
       expect(data.summary).toEqual({
         id,
-        totalTests: 4,
-        passedTests: 2,
-        failedTests: 2,
+        totalTests: 10,
+        passedTests: 5,
+        failedTests: 5,
         providers: [],
         prompts: 0,
       });
       expect(data.evaluation.results.results, filter).toMatchObject(
-        indices.map((testIdx) => ({ testIdx })),
+        indices.map((testIdx) => ({ testIdx, ...(strip && { gradingResult: null }) })),
       );
     }
+  });
+
+  it('keeps database errors private and recovers on the next lookup', async () => {
+    await Eval.create({}, [], { id });
+    vi.spyOn(Eval, 'findById').mockRejectedValueOnce(new Error('private-query-detail'));
+    expect(await session.error(details, { id })).toContain('Failed to access evaluation database');
+    expect((await session.call(details, { id })).summary.id).toBe(id);
   });
 
   it('filters a legacy evaluation using its two saved results', async () => {
