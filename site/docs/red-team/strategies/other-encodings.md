@@ -25,6 +25,7 @@ redteam:
     - camelcase
     - morse
     - piglatin
+    - emoji
 ```
 
 ## camelCase

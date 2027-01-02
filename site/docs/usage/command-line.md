@@ -41,6 +41,9 @@ The `promptfoo` command line utility includes these command groups:
   - `logs [file]`
   - `logs list`
 - `mcp` - Start a Model Context Protocol (MCP) server to expose promptfoo tools to AI agents and development environments.
+- `online` - Grade live coding agent turns captured by agent hooks.
+  - `online capture`
+  - `online watch`
 - `optimize` - Improve one configured prompt against one configured provider.
 - `scan-model` - Scan ML models for security vulnerabilities.
 - `show [id]` - Show details of a specific resource (eval, prompt, or dataset).
@@ -168,6 +171,8 @@ tail -f results.jsonl
 
 On PowerShell, use `Get-Content results.jsonl -Wait` to follow the file. Read the final file after the eval completes for verdicts from comparison assertions such as `select-best`.
 
+When `--filter-failing`, `--filter-failing-only`, or `--filter-errors-only` recovers a runtime-generated test from saved results, its test-level `threshold` is preserved for the rerun. Tests that match the current configuration use the threshold from that configuration.
+
 Use `--filter-range` to shard or rerun a stable slice of test cases by index. The first test has index `0`, the `start` index is included, and the `end` index is excluded:
 
 ```sh
@@ -181,7 +186,9 @@ Range is applied before `--repeat` expansion, so `--filter-range 0:5 --repeat 3`
 
 When resuming an eval, promptfoo reuses the range saved with the original run so test indices stay stable. A `--filter-range` flag passed on resume is ignored (with a warning) and other transient filters from the original run are not restored, so resume is most predictable when range was the only selection filter.
 
-The `eval` command will return exit code `100` when there is at least 1 test case failure or when the pass rate is below the threshold set by `PROMPTFOO_PASS_RATE_THRESHOLD`. It will return exit code `1` for any other error. The exit code for failed tests can be overridden with environment variable `PROMPTFOO_FAILED_TEST_EXIT_CODE`.
+The `eval` command returns exit code `100` by default when the pass rate is below `PROMPTFOO_PASS_RATE_THRESHOLD` (default: `100`). The pass rate is `successes / (successes + failures + errors) * 100`. Meeting the threshold satisfies this quality gate, so a lower threshold can allow some failed or errored results.
+
+An eval stopped because its target is unavailable uses the failed-test exit code regardless of the pass-rate threshold. Set `PROMPTFOO_FAILED_TEST_EXIT_CODE` to override this exit code for both threshold failures and target-unavailable stops. Command or configuration errors can return exit code `1`.
 
 ### Pause and Resume
 
@@ -260,7 +267,7 @@ If you've used `PROMPTFOO_CONFIG_DIR` to override the promptfoo output directory
 
 ## `promptfoo share [id]` {#promptfoo-share-evalid}
 
-Create a URL that can be shared online. If no ID is provided, promptfoo shares the most recent eval or model audit.
+Create a URL that can be shared online. If no ID is provided, promptfoo shares the most recent eval or model audit. An eval recorded by [`promptfoo online watch`](#promptfoo-online) is only shared when its ID is given.
 
 | Option        | Description                         |
 | ------------- | ----------------------------------- |
@@ -436,6 +443,37 @@ The MCP server provides 14 tools for AI agents:
 - **`read_logs`** - Read promptfoo log file contents with filtering options
 
 For detailed setup instructions and integration examples, see the [MCP Server documentation](/docs/integrations/mcp-server).
+
+## `promptfoo online`
+
+Grade the replies of a coding agent you are already using, without re-running the agent. Agent hooks run `online capture` to queue each finished turn in a local folder. A separate `online watch` worker grades the queued turns with the assertions in a config's `defaultTest` and saves each batch as an eval.
+
+### `promptfoo online capture`
+
+Read one agent hook event as JSON from stdin. A prompt event is stored in the queue directory, and the `Stop` event of the same turn queues it together with the reply. Capture only writes local files. It prints `{}` and exits 0 even when an event cannot be captured, so a hook cannot block the agent, and records the reason in `capture-errors.log` in the queue directory. Events from inside a subagent are skipped, and so is every event while `PROMPTFOO_ONLINE_GRADING` is set, which `online watch` does for the judges it starts.
+
+| Option           | Description                                        | Default               |
+| ---------------- | -------------------------------------------------- | --------------------- |
+| `--agent <name>` | Event format: `claude-code`, `codex`, or `generic` |                       |
+| `--dir <path>`   | Private local queue directory, as an absolute path | `~/.promptfoo/online` |
+
+### `promptfoo online watch`
+
+Grade queued turns and save them as evals.
+
+| Option                | Description                                          | Default               |
+| --------------------- | ---------------------------------------------------- | --------------------- |
+| `-c, --config <path>` | Configuration whose `defaultTest` grades every turn  |                       |
+| `--dir <path>`        | Private local queue directory                        | `~/.promptfoo/online` |
+| `--once`              | Grade the turns that are queued now and exit         |                       |
+| `--retry-errors`      | Also grade the turns that could not be graded before |                       |
+| `--interval <ms>`     | Polling interval in milliseconds, 100 to 60000       | `1000`                |
+
+The captured prompt is available to assertions as `{{input}}` and is used as text: a prompt that looks like a `file://` reference or contains template syntax is not loaded or rendered. Inline `javascript`, `python` and `ruby` assertions run as written and read the prompt from `context.vars.input`.
+
+A turn that could not be graded, for example because the grading provider was unavailable, is kept in the queue's `failed` folder for `--retry-errors`, and `--once` then exits with a non-zero code. Graded turns are stored like any other eval, so each batch becomes the most recent eval. A batch of captured turns cannot be run again with `promptfoo eval --resume`, `promptfoo eval --retry-errors` or `promptfoo retry`.
+
+See the [online agent eval example](https://github.com/promptfoo/promptfoo/tree/main/examples/online-agent-evals) for the hook configuration and for where captured text is stored.
 
 ## `promptfoo show <id>`
 
@@ -1109,6 +1147,7 @@ These general-purpose environment variables are supported:
 | `PROMPTFOO_CACHE_TYPE`                        | Cache backend: `disk` or `memory`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `disk`                        |
 | `PROMPTFOO_CONFIG_DIR`                        | Directory that stores eval history                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `~/.promptfoo`                |
 | `PROMPTFOO_CSRF_ALLOWED_ORIGINS`              | Comma-separated list of trusted origins allowed to make cross-site requests to the Promptfoo server (e.g., `https://app.example.com,https://admin.example.com`). Not needed for standard localhost or same-origin setups.                                                                                                                                                                                                                                                                                        |                               |
+| `PROMPTFOO_CSV_DELIMITER`                     | Delimiter for local CSV prompt files and CSV test files read locally or from Azure Blob Storage. For semicolons, run `PROMPTFOO_CSV_DELIMITER=";" promptfoo eval`. For tabs, run `PROMPTFOO_CSV_DELIMITER=$'\t' promptfoo eval` in Bash. In PowerShell, set ``$env:PROMPTFOO_CSV_DELIMITER="`t"`` before running `promptfoo eval`.                                                                                                                                                                               | `,`                           |
 | `PROMPTFOO_DISABLE_AJV_STRICT_MODE`           | If set, disables AJV strict mode for JSON schema validation                                                                                                                                                                                                                                                                                                                                                                                                                                                      |                               |
 | `PROMPTFOO_DISABLE_CONVERSATION_VAR`          | Prevents the `_conversation` variable from being set                                                                                                                                                                                                                                                                                                                                                                                                                                                             |                               |
 | `PROMPTFOO_DISABLE_ERROR_LOG`                 | Prevents error logs from being written to a file                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |                               |
@@ -1122,13 +1161,14 @@ These general-purpose environment variables are supported:
 | `PROMPTFOO_DISABLE_TEMPLATING`                | Disables Nunjucks processing for config values and prompts, including when set in config `env:`. Grader templates remain enabled.                                                                                                                                                                                                                                                                                                                                                                                | `false`                       |
 | `PROMPTFOO_DISABLE_UPDATE`                    | Disables automatic update availability checks.                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `false`                       |
 | `PROMPTFOO_DISABLE_VAR_EXPANSION`             | Prevents Array-type vars from being expanded into multiple test cases                                                                                                                                                                                                                                                                                                                                                                                                                                            |                               |
-| `PROMPTFOO_FAILED_TEST_EXIT_CODE`             | Override the exit code when there is at least 1 test case failure or when the pass rate is below PROMPTFOO_PASS_RATE_THRESHOLD                                                                                                                                                                                                                                                                                                                                                                                   | 100                           |
+| `PROMPTFOO_FAILED_TEST_EXIT_CODE`             | Override the exit code when the pass rate is below PROMPTFOO_PASS_RATE_THRESHOLD or an eval stops because its target is unavailable                                                                                                                                                                                                                                                                                                                                                                              | 100                           |
 | `PROMPTFOO_LOG_DIR`                           | Directory to write log files (both debug and error logs). Overrides the default `~/.promptfoo/logs` directory.                                                                                                                                                                                                                                                                                                                                                                                                   | `~/.promptfoo/logs`           |
-| `PROMPTFOO_PASS_RATE_THRESHOLD`               | Set a minimum pass rate threshold (as a percentage). If not set, defaults to 100% (no failures allowed)                                                                                                                                                                                                                                                                                                                                                                                                          | 100                           |
+| `PROMPTFOO_PASS_RATE_THRESHOLD`               | Set the minimum percentage of successful results. Failed and errored results count as non-passes. Meeting the threshold satisfies the quality gate; the default requires all results to pass                                                                                                                                                                                                                                                                                                                     | 100                           |
 | `PROMPTFOO_PROMPT_SEPARATOR`                  | Separator for [multiple prompts](/docs/configuration/prompts#multiple-prompts-in-one-file) in a `.txt` file.                                                                                                                                                                                                                                                                                                                                                                                                     | `---`                         |
 | `PROMPTFOO_REQUIRE_JSON_PROMPTS`              | By default the chat completion provider will wrap non-JSON messages in a single user message. Setting this envar to true disables that behavior.                                                                                                                                                                                                                                                                                                                                                                 |                               |
 | `PROMPTFOO_SAFE_MODE`                         | Reject inline JavaScript assertions and shared transforms. [Does not sandbox configurations](/docs/configuration/expected-outputs/javascript#restrict-inline-assertions-and-transforms).                                                                                                                                                                                                                                                                                                                         | `false`                       |
 | `PROMPTFOO_SHARE_CHUNK_SIZE`                  | Number of results to send in each chunk. This is used to estimate the size of the results and to determine the number of chunks to send.                                                                                                                                                                                                                                                                                                                                                                         |                               |
+| `PROMPTFOO_SHORT_CIRCUIT_TEST_FAILURES`       | Set to `true` or `1` to stop scheduling assertions for a test case after the first failure. The CLI reports that case as an error. Assertions already running can finish and incur API costs. Run `PROMPTFOO_SHORT_CIRCUIT_TEST_FAILURES=true promptfoo eval`.                                                                                                                                                                                                                                                   | `false`                       |
 | `PROMPTFOO_EVAL_TIMEOUT_MS`                   | Timeout in milliseconds for each individual test case/provider API call. When reached, that specific test is marked as an error.                                                                                                                                                                                                                                                                                                                                                                                 |                               |
 | `PROMPTFOO_MAX_EVAL_TIME_MS`                  | Maximum total runtime in milliseconds for the entire eval process. When reached, all remaining tests are marked as errors and the eval ends.                                                                                                                                                                                                                                                                                                                                                                     |                               |
 | `PROMPTFOO_STRIP_GRADING_RESULT`              | Strip grading results from results to reduce memory usage                                                                                                                                                                                                                                                                                                                                                                                                                                                        | false                         |

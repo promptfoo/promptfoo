@@ -1,4 +1,7 @@
+import { captureDownloads } from '@app/tests/downloads';
 import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { parse } from 'csv-parse/browser/esm/sync';
 import { MemoryRouter } from 'react-router';
 import { expect, it, vi } from 'vitest';
 import HistoryPage from './page';
@@ -54,7 +57,7 @@ it('shows the retrieved metrics with links to the full evaluation, dataset and p
       .slice(-4)
       .map((cell) => cell.textContent);
   expect(metrics('eval-3')).toEqual(['0.00%', '0', '0', '-2.50']);
-  expect(metrics('eval-2')).toEqual(['77.78%', '7', '2+1 err', '0.75']);
+  expect(metrics('eval-2')).toEqual(['70.00%', '7', '2+1 err', '0.75']);
   expect(metrics('eval-1')).toEqual(['0.00%', '0', '0', '-']);
 });
 
@@ -76,4 +79,23 @@ it('reports a failed history fetch', async () => {
   vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
   openHistory();
   expect(await screen.findByText(/Failed to load history/)).toBeVisible();
+});
+
+it.each(['CSV', 'JSON'])('counts errors in the %s export pass rate', async (format) => {
+  const user = userEvent.setup();
+  const files = captureDownloads();
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data: [record] }));
+  openHistory();
+  await screen.findByRole('link', { name: 'eval-2' });
+  await user.click(screen.getByRole('button', { name: 'Export' }));
+  await user.click(screen.getByRole('menuitem', { name: `Export ${format}` }));
+
+  const content = await files[0].blob!.text();
+  if (format === 'CSV') {
+    expect(parse(content, { columns: true })).toMatchObject([
+      { passRate: '70.00', failCount: '3' },
+    ]);
+  } else {
+    expect(JSON.parse(content)).toMatchObject([{ passRate: '70.00', failCount: 3 }]);
+  }
 });
