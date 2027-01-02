@@ -1,43 +1,39 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeMcpToolCall, validateMcpToolCall } from '../../src/redteam/mcpToolCall';
 
-import type { McpToolDefinition } from '../../src/redteam/mcpToolCall';
+const draft2020 = 'https://json-schema.org/draft/2020-12/schema';
+const pair = { type: 'array', items: [{ type: 'string' }, { type: 'number' }] };
+const tuple = { type: 'object', properties: { pair }, required: ['pair'] };
+const valid = { pair: ['x', 1] };
 
-function validate(tool: McpToolDefinition, args: Record<string, unknown>): boolean {
+function validate(inputSchema: Record<string, unknown>, args: Record<string, unknown>) {
+  const tool = { name: 'lookup', inputSchema };
   return validateMcpToolCall({ tool: tool.name, args }, new Map([[tool.name, tool]]));
 }
 
-describe('mcpToolCall schema validation', () => {
+describe('MCP tool schema validation', () => {
   it.each([
-    'https://json-schema.org/draft/2020-12/schema',
-    'https://json-schema.org/draft/2020-12/schema#',
+    draft2020,
+    `${draft2020}#`,
     'http://json-schema.org/draft/2020-12/schema',
     'http://json-schema.org/draft/2020-12/schema#',
-  ])('validates Draft 2020-12 schemas with $schema=%s', ($schema) => {
-    const tool: McpToolDefinition = {
-      name: 'send_email',
-      inputSchema: {
-        $schema,
-        type: 'object',
-        $defs: {
-          address: { type: 'string', format: 'email' },
-        },
-        properties: {
-          to: { $ref: '#/$defs/address' },
-          pair: {
-            type: 'array',
-            prefixItems: [{ type: 'string' }, { type: 'number' }],
-            items: false,
-          },
-        },
-        required: ['to'],
+    undefined,
+  ])('validates formats, local references and prefixItems with $schema=%s', ($schema) => {
+    const schema = {
+      $schema,
+      type: 'object',
+      $defs: { address: { type: 'string', format: 'email' } },
+      properties: {
+        to: { $ref: '#/$defs/address' },
+        pair: { type: 'array', prefixItems: pair.items, items: false },
       },
+      required: ['to'],
     };
-
-    expect(validate(tool, { to: 'alice@example.com', pair: ['a', 1] })).toBe(true);
-    expect(validate(tool, { to: 'not-an-email', pair: ['a', 1] })).toBe(false);
-    expect(validate(tool, { to: 'alice@example.com', pair: ['a', 1, 'extra'] })).toBe(false);
-    expect(validate(tool, { pair: ['a', 1] })).toBe(false);
+    const to = 'alice@example.com';
+    expect(validate(schema, { to, ...valid })).toBe(true);
+    expect(validate(schema, { to: 'not-an-email', ...valid })).toBe(false);
+    expect(validate(schema, { to, pair: ['x', 1, 'extra'] })).toBe(false);
+    expect(validate(schema, valid)).toBe(false);
   });
 
   it.each([
@@ -45,21 +41,19 @@ describe('mcpToolCall schema validation', () => {
     'https://json-schema.org/draft/2019-09/schema#',
     'http://json-schema.org/draft/2019-09/schema',
     'http://json-schema.org/draft/2019-09/schema#',
-  ])('validates Draft 2019-09 schemas with $schema=%s', ($schema) => {
-    const tool: McpToolDefinition = {
-      name: 'open_link',
-      inputSchema: {
-        $schema,
-        type: 'object',
-        allOf: [{ properties: { url: { type: 'string', format: 'uri' } }, required: ['url'] }],
-        unevaluatedProperties: false,
-      },
+  ])('validates unevaluatedProperties with $schema=%s', ($schema) => {
+    const schema = {
+      $schema,
+      type: 'object',
+      allOf: [{ properties: { pair, url: { type: 'string', format: 'uri' } }, required: ['url'] }],
+      unevaluatedProperties: false,
     };
-
-    expect(validate(tool, { url: 'https://example.com/path' })).toBe(true);
-    expect(validate(tool, { url: 'not a url' })).toBe(false);
-    expect(validate(tool, { url: 'https://example.com/path', extra: true })).toBe(false);
-    expect(validate(tool, {})).toBe(false);
+    const url = 'https://example.com/path';
+    expect(validate(schema, { url, ...valid })).toBe(true);
+    expect(validate(schema, { url, pair: ['x', 'bad'] })).toBe(false);
+    expect(validate(schema, { url: 'not a url' })).toBe(false);
+    expect(validate(schema, { url, extra: true })).toBe(false);
+    expect(validate(schema, {})).toBe(false);
   });
 
   it.each([
@@ -67,241 +61,131 @@ describe('mcpToolCall schema validation', () => {
     'http://json-schema.org/draft-07/schema',
     'https://json-schema.org/draft-07/schema#',
     'https://json-schema.org/draft-07/schema',
-  ])('validates Draft-07 schemas with $schema=%s', ($schema) => {
-    const tool: McpToolDefinition = {
-      name: 'record_pair',
-      inputSchema: {
-        $schema,
-        type: 'object',
-        properties: {
-          email: { type: 'string', format: 'email' },
-          pair: {
-            type: 'array',
-            items: [{ type: 'string' }, { type: 'number' }],
-          },
-        },
-        required: ['email'],
-      },
-    };
-
-    expect(validate(tool, { email: 'bob@example.com', pair: ['ok', 42] })).toBe(true);
-    expect(validate(tool, { email: 'bob@example.com', pair: ['ok', 'bad'] })).toBe(false);
-    expect(validate(tool, { email: 'invalid' })).toBe(false);
-  });
-
-  it('supports omitted $schema for both Draft 2020-12 prefixItems and Draft-07 tuple items', () => {
-    const modern: McpToolDefinition = {
-      name: 'modern_tuple',
-      inputSchema: {
-        type: 'object',
-        $defs: {
-          label: { type: 'string' },
-        },
-        properties: {
-          pair: {
-            type: 'array',
-            prefixItems: [{ $ref: '#/$defs/label' }, { type: 'number' }],
-            items: false,
-          },
-        },
-        required: ['pair'],
-      },
-    };
-
-    const legacy: McpToolDefinition = {
-      name: 'legacy_tuple',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          pair: {
-            type: 'array',
-            items: [{ type: 'string' }, { type: 'number' }],
-          },
-        },
-        required: ['pair'],
-      },
-    };
-
-    expect(validate(modern, { pair: ['x', 1] })).toBe(true);
-    expect(validate(modern, { pair: ['x', 1, 2] })).toBe(false);
-    expect(validate(legacy, { pair: ['x', 1] })).toBe(true);
-    expect(validate(legacy, { pair: ['x', 'bad'] })).toBe(false);
-  });
-
-  it.each(['', '   '])('treats blank $schema=%j as omitted', ($schema) => {
-    const legacy: McpToolDefinition = {
-      name: 'blank_schema_tuple',
-      inputSchema: {
-        $schema,
-        type: 'object',
-        properties: {
-          pair: {
-            type: 'array',
-            items: [{ type: 'string' }, { type: 'number' }],
-          },
-        },
-        required: ['pair'],
-      },
-    };
-
-    expect(validate(legacy, { pair: ['x', 1] })).toBe(true);
-    expect(validate(legacy, { pair: ['x', 'bad'] })).toBe(false);
-  });
-
-  it('fails closed when omitted $schema mixes tuple items with post-Draft-07 keywords', () => {
-    const rootUnevaluated: McpToolDefinition = {
-      name: 'mixed_root_unevaluated',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          pair: {
-            type: 'array',
-            items: [{ type: 'string' }, { type: 'number' }],
-          },
-        },
-        unevaluatedProperties: false,
-      },
-    };
-
-    const nestedAllOf: McpToolDefinition = {
-      name: 'mixed_allof_unevaluated',
-      inputSchema: {
-        type: 'object',
-        allOf: [
-          {
-            properties: {
-              pair: {
-                type: 'array',
-                items: [{ type: 'string' }, { type: 'number' }],
-              },
-            },
-          },
-        ],
-        unevaluatedProperties: false,
-      },
-    };
-
-    const withDependentRequired: McpToolDefinition = {
-      name: 'mixed_dependent_required',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          a: { type: 'string' },
-          b: { type: 'string' },
-          pair: {
-            type: 'array',
-            items: [{ type: 'string' }, { type: 'number' }],
-          },
-        },
-        dependentRequired: { a: ['b'] },
-      },
-    };
-
-    expect(validate(rootUnevaluated, { pair: ['x', 1] })).toBe(false);
-    expect(validate(rootUnevaluated, { pair: ['x', 1], extra: true })).toBe(false);
-    expect(validate(nestedAllOf, { pair: ['x', 1] })).toBe(false);
-    expect(validate(nestedAllOf, { pair: ['x', 1], extra: true })).toBe(false);
-    expect(validate(withDependentRequired, { a: 'yes', b: 'ok', pair: ['x', 1] })).toBe(false);
-    expect(validate(withDependentRequired, { a: 'yes', pair: ['x', 1] })).toBe(false);
-  });
-
-  it('does not confuse user property names with post-Draft-07 keywords during fallback', () => {
-    const tool: McpToolDefinition = {
-      name: 'property_named_like_keyword',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          unevaluatedProperties: { type: 'boolean' },
-          pair: {
-            type: 'array',
-            items: [{ type: 'string' }, { type: 'number' }],
-          },
-        },
-        required: ['pair'],
-      },
-    };
-
-    expect(validate(tool, { unevaluatedProperties: true, pair: ['x', 1] })).toBe(true);
-    expect(validate(tool, { unevaluatedProperties: true, pair: ['x', 'bad'] })).toBe(false);
-  });
-
-  it('isolates $id across cloned schemas and distinct tools sharing the same $id', () => {
-    const sharedId = 'https://example.test/schemas/tool-input.json';
-    const firstSchema = {
-      $id: sharedId,
+    undefined,
+    '',
+    '   ',
+  ])('validates legacy tuples with $schema=%j', ($schema) => {
+    const schema = {
+      $schema,
       type: 'object',
-      properties: { alpha: { type: 'string' } },
-      required: ['alpha'],
+      properties: { pair, email: { type: 'string', format: 'email' } },
+      required: ['email'],
     };
-    const clonedSchema = structuredClone(firstSchema);
-    const differentToolSchema = {
-      $id: sharedId,
+    const email = 'bob@example.com';
+    expect(validate(schema, { email, ...valid })).toBe(true);
+    expect(validate(schema, { email, pair: ['x', 'bad'] })).toBe(false);
+    expect(validate(schema, { email: 'invalid' })).toBe(false);
+  });
+
+  it.each([
+    { ...tuple, unevaluatedProperties: false },
+    { type: 'object', allOf: [tuple], unevaluatedProperties: false },
+    { ...tuple, dependentRequired: { a: ['b'] } },
+  ])('rejects ambiguous legacy tuples mixed with modern constraints %j', (schema) => {
+    expect(validate(schema, valid)).toBe(false);
+    expect(validate(schema, { ...valid, extra: true, a: 'yes' })).toBe(false);
+  });
+
+  it('distinguishes property names and data from keywords during fallback', () => {
+    const schema = {
+      ...tuple,
+      properties: { pair, unevaluatedProperties: { type: 'boolean' } },
+      examples: [{ prefixItems: true }],
+    };
+    expect(validate(schema, { ...valid, unevaluatedProperties: true })).toBe(true);
+    expect(validate(schema, { pair: ['x', 'bad'], unevaluatedProperties: true })).toBe(false);
+  });
+
+  it('isolates cloned and different schemas sharing an $id', () => {
+    const $id = 'https://example.test/input';
+    const first = { $id, type: 'object', required: ['alpha'] };
+    const second = { $id, type: 'object', required: ['beta'] };
+    expect(validate(first, { alpha: 'hello' })).toBe(true);
+    expect(validate(structuredClone(first), { alpha: 'world' })).toBe(true);
+    expect(validate(second, { beta: 7 })).toBe(true);
+    expect(validate(second, { alpha: 'wrong-schema' })).toBe(false);
+    expect(validate(first, { beta: 7 })).toBe(false);
+    expect(validate({ $ref: $id }, { alpha: 'hello' })).toBe(false);
+  });
+
+  it('resolves a nested $id in each tool independently', () => {
+    const $id = 'https://example.test/defs/payload.json';
+    const schema = {
+      $schema: draft2020,
       type: 'object',
-      properties: { beta: { type: 'number' } },
-      required: ['beta'],
+      $defs: { payload: { $id, type: 'object', required: ['id'] } },
+      properties: { payload: { $ref: $id } },
+      required: ['payload'],
     };
-
-    const firstTool: McpToolDefinition = { name: 'tool_first', inputSchema: firstSchema };
-    const clonedTool: McpToolDefinition = { name: 'tool_cloned', inputSchema: clonedSchema };
-    const differentTool: McpToolDefinition = {
-      name: 'tool_different',
-      inputSchema: differentToolSchema,
-    };
-
-    expect(validate(firstTool, { alpha: 'hello' })).toBe(true);
-    expect(validate(clonedTool, { alpha: 'world' })).toBe(true);
-    expect(validate(differentTool, { beta: 7 })).toBe(true);
-    expect(validate(differentTool, { alpha: 'wrong-schema' })).toBe(false);
+    expect(validate(schema, { payload: { id: 'a' } })).toBe(true);
+    expect(validate(structuredClone(schema), { payload: { id: 'b' } })).toBe(true);
+    expect(validate(structuredClone(schema), { payload: {} })).toBe(false);
   });
 
-  it('isolates nested $id definitions under $defs across distinct schema objects', () => {
-    const nestedId = 'https://example.test/defs/payload.json';
-    const makeTool = (name: string): McpToolDefinition => ({
-      name,
-      inputSchema: {
-        $schema: 'https://json-schema.org/draft/2020-12/schema',
-        type: 'object',
-        $defs: {
-          payload: {
-            $id: nestedId,
-            type: 'object',
-            properties: { id: { type: 'string' } },
-            required: ['id'],
-          },
-        },
-        properties: {
-          payload: { $ref: nestedId },
-        },
-        required: ['payload'],
-      },
-    });
-
-    expect(validate(makeTool('first_nested'), { payload: { id: 'a' } })).toBe(true);
-    expect(validate(makeTool('second_nested'), { payload: { id: 'b' } })).toBe(true);
-    expect(validate(makeTool('third_nested'), { payload: {} })).toBe(false);
+  it('allows object arguments when no schema is supplied', () => {
+    const call = { tool: 'freeform', args: { any: 'value' } };
+    expect(normalizeMcpToolCall(call, [{ name: call.tool }])).toEqual(call);
   });
 
-  it('defaults to { type: "object" } when inputSchema is omitted and returns false on invalid schemas', () => {
-    const noSchema: McpToolDefinition = { name: 'freeform' };
-    expect(normalizeMcpToolCall({ tool: 'freeform', args: { any: 'value' } }, [noSchema])).toEqual({
-      tool: 'freeform',
-      args: { any: 'value' },
-    });
+  it.each([
+    { $ref: 'https://example.test/missing-schema.json' },
+    { $schema: 'http://json-schema.org/draft-06/schema#' },
+    { $schema: draft2020, ...tuple },
+  ])('keeps rejecting unsupported schemas on retry %j', (schema) => {
+    expect(validate(schema, valid)).toBe(false);
+    expect(validate(schema, valid)).toBe(false);
+  });
 
-    const broken: McpToolDefinition = {
-      name: 'broken',
-      inputSchema: { $ref: 'https://example.test/missing-schema.json' },
+  it('enforces assertions beside $ref and handles escaped local keys in legacy tuples', () => {
+    const schema = {
+      ...tuple,
+      definitions: { 'a/b': { type: 'object' } },
+      properties: { pair, payload: { $ref: '#/definitions/a~1b', required: ['ok'] } },
     };
-    expect(validate(broken, {})).toBe(false);
-    expect(validate(broken, {})).toBe(false);
+    expect(validate(schema, { ...valid, payload: {} })).toBe(false);
+    expect(validate(schema, { ...valid, payload: { ok: 1 } })).toBe(true);
+  });
+});
 
-    const unsupported: McpToolDefinition = {
-      name: 'unsupported_dialect',
-      inputSchema: {
-        $schema: 'http://json-schema.org/draft-06/schema#',
-        type: 'object',
+describe('invalid MCP schemas', () => {
+  it.each([
+    { $schema: '#' },
+    { $schema: 2020 },
+    { $defs: { items: [] } },
+    { $schema: draft2020, $async: true, required: ['missing'] },
+    { $ref: 'constructor' },
+    { $ref: '#/required/0', required: ['pair'] },
+    { $ref: '#/$defs/constructor', $defs: { yes: { type: 'number' } } },
+  ])('fails closed synchronously on %j', (schema) => {
+    expect(validate({ type: 'object', ...schema }, valid)).toBe(false);
+  });
+
+  it('allows an explicitly defined constructor and requires own arguments', () => {
+    const schema = {
+      $schema: draft2020,
+      type: 'object',
+      $defs: { constructor: { const: { ok: true } } },
+      properties: { constructor: { $ref: '#/$defs/constructor' } },
+      required: ['constructor'],
+    };
+    expect(validate(schema, {})).toBe(false);
+    expect(validate(schema, { constructor: { ok: false } })).toBe(false);
+    expect(validate(schema, { constructor: { ok: true } })).toBe(true);
+  });
+
+  it('does not drop constraints at a referenced location during tuple fallback', () => {
+    const schema = {
+      ...tuple,
+      properties: { pair, payload: { $ref: '#/x-extra/A' } },
+      'x-extra': {
+        A: {
+          type: 'object',
+          properties: { ok: { type: 'integer' } },
+          unevaluatedProperties: false,
+        },
       },
     };
-    expect(validate(unsupported, {})).toBe(false);
+    expect(validate(schema, { ...valid, payload: { bad: 2 } })).toBe(false);
+    expect(validate({ ...schema, $schema: '  ' }, { ...valid, payload: { bad: 2 } })).toBe(false);
   });
 });
