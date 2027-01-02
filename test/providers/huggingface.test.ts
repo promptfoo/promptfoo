@@ -271,6 +271,16 @@ describe('Hugging Face single-input inference', () => {
     });
   });
 
+  it('returns an error for a null sentence similarity response body', async () => {
+    const provider = new HuggingfaceSentenceSimilarityProvider('fixture/model', {
+      env: { HF_TOKEN: 'scoped' },
+    });
+    reply(null);
+    expect(await provider.callSimilarityApi('expected', inputs)).toEqual({
+      error: 'Malformed response data: null',
+    });
+  });
+
   it('uses token classification defaults even without explicit inference options', async () => {
     const provider = new HuggingfaceTokenExtractionProvider('foobar/baz', {
       env: { HF_TOKEN: 'scoped' },

@@ -522,7 +522,7 @@ export class HuggingfaceSentenceSimilarityProvider
     try {
       response = await this.post(params);
 
-      if (typeof response.data === 'object' && 'error' in response.data) {
+      if (response.data !== null && typeof response.data === 'object' && 'error' in response.data) {
         return {
           error: `API call error: ${response.data.error}`,
         };
