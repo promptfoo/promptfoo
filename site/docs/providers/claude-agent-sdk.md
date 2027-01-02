@@ -665,7 +665,9 @@ When the SDK returns a value that conforms to `output_format`, Promptfoo exposes
 - `output` - The parsed structured output (when available)
 - `metadata.structuredOutput` - The raw structured output value
 
-With SDK 0.3.302 and later, an API refusal that discards structured output produces a provider error. The provider response includes `error` and omits both `output` and `metadata.structuredOutput`.
+Use SDK [`0.3.354`](https://github.com/anthropics/claude-agent-sdk-typescript/blob/v0.3.354/CHANGELOG.md#03354) or later with its bundled CLI for structured output. In `0.3.353`, selecting an `agent` with its own `tools` list can return JSON text instead of an object. In the example above, `output.confidence` would then be `undefined` even if the JSON includes `confidence`.
+
+Since SDK `0.3.302`, an API refusal that discards structured output returns `error` without `output` or `metadata.structuredOutput`. Version `0.3.353` had a regression: the SDK could continue after a refusal and let a later reply pass the eval.
 
 :::tip
 For evals that depend on parsing JSON from the model's reply, prefer `output_format` over asking for JSON in the prompt and then running `is-json` / `JSON.parse()`. Without it, Claude commonly wraps short JSON answers in Markdown fences or a leading sentence, which makes downstream parsers brittle. With it, the response arrives as a parsed object, so a JavaScript assertion can read fields directly.
@@ -1263,7 +1265,9 @@ The receiver's `/v1/logs` endpoint accepts JSON only. The provider automatically
 
 ## Caching Behavior
 
-This provider automatically caches responses, and will read from the cache if the prompt, configuration, and files in the working directory (if `working_dir` is set) are the same as a previous run. Calls that use `copy_working_dir` are never cached.
+This provider caches responses within an eval. A call reuses the response to an earlier call from the same provider when the prompt, the configuration, and the working directory (if `working_dir` is set) are unchanged. Calls that use `copy_working_dir` are never cached.
+
+The cache key covers the name and permissions of every file and directory in the working directory, and the size and the modification and change times of every file. It does not read file contents or follow symbolic links, so a change to a linked file outside the working directory is not detected. A workspace that is copied or restored from an archive counts as changed, because its change times differ.
 
 When MCP servers are configured, caching is disabled by default because MCP tools typically interact with external state (APIs, file systems, databases), making cached responses unreliable. To opt back into caching for deterministic MCP tools (e.g., code search, static knowledge bases), set `cache_mcp: true`:
 

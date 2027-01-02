@@ -80,11 +80,7 @@ describe('interactive prompt dependencies', () => {
     await expect(result).resolves.toBe('MB');
   });
 
-  it.each([
-    ['Latin-1', [0x63, 0x61, 0x66, 0xe9]],
-    ['NUL-containing text', [0x61, 0x00, 0x62]],
-    ['UTF-32', [0xff, 0xfe, 0x00, 0x00, 0x61, 0x00, 0x00, 0x00]],
-  ])('recovers from %s editor content with a Unicode retry', async (_encoding, bytes) => {
+  function startEditor(options: { firstEdit?: number[]; waitForUserInput?: boolean } = {}) {
     tempDir = createTempDir('promptfoo-editor-');
     const editsDir = path.join(tempDir, 'edits');
     const fixture = path.join(tempDir, 'editor.cjs');
@@ -97,7 +93,8 @@ describe('interactive prompt dependencies', () => {
 const [counter, target] = process.argv.slice(2);
 const attempt = fs.existsSync(counter) ? Number(fs.readFileSync(counter, 'utf8')) + 1 : 1;
 fs.writeFileSync(counter, String(attempt));
-fs.writeFileSync(target, attempt === 1 ? Buffer.from(${JSON.stringify(bytes)}) : ${JSON.stringify(answer)}, 'utf8');
+const firstEdit = ${JSON.stringify(options.firstEdit ?? answer)};
+fs.writeFileSync(target, attempt === 1 ? Buffer.from(firstEdit) : ${JSON.stringify(answer)}, 'utf8');
 `,
     );
     restoreEnv = mockProcessEnv({
@@ -106,10 +103,37 @@ fs.writeFileSync(target, attempt === 1 ? Buffer.from(${JSON.stringify(bytes)}) :
     });
     const result = track(
       editor(
-        { message: 'Enter multiline output', waitForUserInput: false, file: { dir: editsDir } },
+        {
+          message: 'Enter multiline output',
+          waitForUserInput: options.waitForUserInput,
+          file: { dir: editsDir },
+        },
         { input: tty.stdin, output: tty.stdout, signal: controller.signal },
       ),
     );
+
+    return { answer, counter, editsDir, result };
+  }
+
+  it('returns the multiline edit when piped input ends after Enter', async () => {
+    tty.stdin.isTTY = false;
+    const { answer, counter, editsDir, result } = startEditor();
+
+    tty.stdin.end('\n');
+    await expect(result).resolves.toBe(answer);
+    expect(fs.readFileSync(counter, 'utf8')).toBe('1');
+    expect(fs.readdirSync(editsDir)).toEqual([]);
+  });
+
+  it.each([
+    ['Latin-1', [0x63, 0x61, 0x66, 0xe9]],
+    ['NUL-containing text', [0x61, 0x00, 0x62]],
+    ['UTF-32', [0xff, 0xfe, 0x00, 0x00, 0x61, 0x00, 0x00, 0x00]],
+  ])('recovers from %s editor content with a Unicode retry', async (_encoding, bytes) => {
+    const { answer, counter, editsDir, result } = startEditor({
+      firstEdit: bytes,
+      waitForUserInput: false,
+    });
 
     await vi.waitFor(() => expect(output).toContain('UTF-8'));
     expect(fs.readFileSync(counter, 'utf8')).toBe('1');

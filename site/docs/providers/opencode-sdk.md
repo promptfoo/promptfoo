@@ -605,6 +605,8 @@ This provider automatically caches responses based on:
 - Provider and model configuration
 - Tool configuration
 
+The cache key covers the name and permissions of every file and directory in the working directory, and the size and the modification and change times of every file. It does not read file contents or follow symbolic links, so a change to a linked file outside the working directory is not detected. A workspace that is copied or restored from an archive counts as changed, because its change times differ.
+
 When MCP servers are configured, caching is disabled by default because MCP tools typically interact with external state. To opt back into caching for deterministic MCP tools, set `cache_mcp: true`:
 
 ```yaml
@@ -623,7 +625,8 @@ OAuth, URL credentials, or query strings remain uncached so secrets are not incl
 cache keys. Positional command arguments can contain opaque credentials such as database URLs.
 Response caching is also disabled for credential-bearing or signed `baseUrl` values, explicit
 permission rules, `session_id`, `persist_sessions`, and `restart_server_per_call`. API credentials use a non-secret,
-process-local cache scope so different provider instances cannot share responses. Repeated calls
+process-local cache scope so provider instances that start their own server cannot share responses.
+Instances that connect to the same `baseUrl` can, in later evals too. Repeated calls
 through one locally started server retain a stable scope without storing or hashing its credentials
 or environment into the persistent cache key.
 
