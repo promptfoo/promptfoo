@@ -24,6 +24,7 @@ import { AzureImageProvider } from './azure/image';
 import { AzureModerationProvider } from './azure/moderation';
 import { AzureRealtimeProvider } from './azure/realtime';
 import { AzureResponsesProvider } from './azure/responses';
+import { AzureTranscriptionProvider } from './azure/transcription';
 import { AzureVideoProvider } from './azure/video';
 import { getBedrockTextRoute } from './bedrock/routing';
 import { BrowserProvider } from './browser';
@@ -637,12 +638,25 @@ export const providerMap: ProviderFactory[] = [
         }
       };
 
-      if (modelType === 'moderation') {
-        if (providerPath.startsWith('azureopenai:')) {
-          throw new Error(
-            'Azure OpenAI does not support moderation. Use azure:moderation instead, which routes to Azure Content Safety.',
-          );
+      // These routes use other Azure services, not Azure OpenAI.
+      if (providerPath.startsWith('azureopenai:')) {
+        switch (modelType) {
+          case 'moderation':
+            throw new Error(
+              'Azure OpenAI does not support moderation. Use azure:moderation instead, which routes to Azure Content Safety.',
+            );
+          case 'image':
+            throw new Error(
+              'azureopenai:image is not supported. MAI image models are Microsoft Foundry models — use azure:image:<deployment> instead.',
+            );
+          case 'transcription':
+            throw new Error(
+              'azureopenai:transcription is not supported. MAI-Transcribe models run on Azure Speech — use azure:transcription:<model> instead.',
+            );
         }
+      }
+
+      if (modelType === 'moderation') {
         const resolvedDeployment =
           deploymentName ||
           providerOptions.config?.deploymentName ||
@@ -668,16 +682,12 @@ export const providerMap: ProviderFactory[] = [
         return new AzureFoundryAgentProvider(deploymentName, providerOptions);
       }
       if (modelType === 'image') {
-        // MAI image models are Foundry-only (served from `/mai/v1/images` on a
-        // `*.services.ai.azure.com` endpoint), so the Azure OpenAI prefix must
-        // not silently route here. See providers/AGENTS.md "Provider Routing".
-        if (providerPath.startsWith('azureopenai:')) {
-          throw new Error(
-            'azureopenai:image is not supported. MAI image models are Microsoft Foundry models — use azure:image:<deployment> instead.',
-          );
-        }
         requirePathSegment('image', 'a deployment name', 'deployment');
         return new AzureImageProvider(deploymentName, providerOptions);
+      }
+      if (modelType === 'transcription') {
+        requirePathSegment('transcription', 'a model name', 'model');
+        return new AzureTranscriptionProvider(deploymentName, providerOptions);
       }
       if (modelType === 'embedding' || modelType === 'embeddings') {
         return new AzureEmbeddingProvider(
@@ -717,7 +727,7 @@ export const providerMap: ProviderFactory[] = [
         return new AzureVideoProvider(deploymentName || 'sora', providerOptions);
       }
       throw new Error(
-        `Unknown Azure model type: ${modelType}. Use one of the following providers: azure:chat:<model name>, azure:assistant:<assistant id>, azure:completion:<model name>, azure:image:<deployment name>, azure:moderation:<model name>, azure:realtime:<deployment name>, azure:responses:<model name>, azure:video:<deployment name>`,
+        `Unknown Azure model type: ${modelType}. Use one of the following providers: azure:chat:<model name>, azure:assistant:<assistant id>, azure:completion:<model name>, azure:image:<deployment name>, azure:moderation:<model name>, azure:realtime:<deployment name>, azure:responses:<model name>, azure:transcription:<model name>, azure:video:<deployment name>`,
       );
     },
   },

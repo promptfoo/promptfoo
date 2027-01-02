@@ -956,6 +956,7 @@ describe('Provider Registry', () => {
       ['chat', 'a deployment name'],
       ['completion', 'a deployment name'],
       ['image', 'a deployment name'],
+      ['transcription', 'a model name'],
       ['realtime', 'a deployment name'],
       ['assistant', 'an assistant ID'],
       ['foundry-agent', 'an agent ID'],
@@ -971,11 +972,23 @@ describe('Provider Registry', () => {
       ['azure:realtime:gpt-realtime-whisper', 'transcription-only'],
       ['azure:realtime:gpt-realtime-translate', 'translation-only'],
       ['azureopenai:image:mai-image-2-5', 'azureopenai:image is not supported'],
+      [
+        'azureopenai:transcription:MAI-Transcribe-2.5',
+        'azureopenai:transcription is not supported',
+      ],
       ['azure:invalid:model', 'Unknown Azure model type'],
       ['azureopenai:moderation', 'Azure OpenAI does not support moderation'],
     ])('rejects %s', async (path, reason) => {
       await expect(loadApiProvider(path)).rejects.toThrow(reason);
     });
+
+    it.each(['MAI-Transcribe-2.5', 'mai-transcribe-2'])(
+      'selects Azure Speech transcription for %s',
+      async (model) => {
+        const provider = await loadApiProvider(`azure:transcription:${model}`);
+        expect(provider.toString()).toBe(`[Azure Transcription Provider ${model}]`);
+      },
+    );
 
     it('identifies the MAI image deployment', async () => {
       const provider = await loadApiProvider('azure:image:mai-image-2-5');

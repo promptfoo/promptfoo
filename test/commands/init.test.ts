@@ -114,6 +114,17 @@ it('offers only runnable current examples and writes the selected nested project
   expect(fs.existsSync(config)).toBe(false);
 });
 
+it('preserves the audio bytes when downloading a transcription example', async () => {
+  const audio = new Uint8Array([0x49, 0x44, 0x33, 0, 0xff, 0xfb, 0x80]);
+  directory('azure-mai', [config, 'sample-audio.mp3']);
+  routes.set(raw(VERSION, 'azure-mai', 'sample-audio.mp3'), new Response(audio));
+
+  await downloadDirectory('azure-mai', '.');
+
+  expect(fs.readFileSync('sample-audio.mp3')).toEqual(Buffer.from(audio));
+  expect(read(config)).toBe(VERSION + '/azure-mai/' + config);
+});
+
 it('reports discovery failure and still offers to create a starter project', async () => {
   routes.set(tree('main'), new Response('', { status: 403, statusText: 'Forbidden' }));
   vi.mocked(select).mockImplementationOnce(async ({ choices }) => {

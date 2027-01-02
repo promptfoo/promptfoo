@@ -411,6 +411,7 @@ it.each([
   'exec:node ./provider.js',
   'openinterpreter',
   'openai:transcription:whisper-1',
+  'azure:transcription:MAI-Transcribe-2.5',
   'openai:codex-app-server',
   'openai:agents:demo',
   'openai:chatkit:wf_demo',

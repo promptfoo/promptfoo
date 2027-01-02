@@ -45,6 +45,16 @@ The default eval checks for an inline image or a stored blob reference. To check
 PROMPTFOO_INLINE_MEDIA=true promptfoo eval -c promptfooconfig.vision-judge.yaml --no-cache --no-share
 ```
 
+## Transcribe audio
+
+Set `AZURE_API_HOST` and `AZURE_API_KEY` for a [supported Azure Speech region](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/regions?tabs=llmspeech#regions). You don't need an image deployment for this example.
+
+```bash
+promptfoo eval -c promptfooconfig.transcribe.yaml --no-cache --no-share
+```
+
+The eval sends `sample-audio.mp3` (Neil Armstrong's Moon landing quote) to Azure Speech once for each of `MAI-Transcribe-2.5` and `MAI-Transcribe-2`. Both requests incur charges. Use only trusted local paths for audio.
+
 ## Notes
 
 Check [Azure's retirement schedule](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule) before provisioning. Cost estimates require a matching rate for the underlying model.

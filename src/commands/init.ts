@@ -154,8 +154,7 @@ export async function downloadFile(url: string, filePath: string): Promise<void>
   if (!response.ok) {
     throw new Error(`Failed to download file: ${response.statusText}`);
   }
-  const content = await response.text();
-  await fs.writeFile(filePath, content);
+  await fs.writeFile(filePath, new Uint8Array(await response.arrayBuffer()));
 }
 
 export async function downloadDirectory(
