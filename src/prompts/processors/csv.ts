@@ -47,9 +47,7 @@ function buildCsvPrompts(
       usedLabels.add(label);
     }
 
-    const id = hasMultipleRows && basePrompt.id ? `${basePrompt.id}:${index + 1}` : basePrompt.id;
-
-    return { ...basePrompt, raw: row.raw, label, ...(id && { id }) };
+    return { ...basePrompt, raw: row.raw, label };
   });
 }
 

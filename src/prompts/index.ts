@@ -127,11 +127,8 @@ async function processPrompt(
     filePath,
     labelPath = filePath,
   } = parsePathOrGlob(basePath, reference, labelBasePath);
-  if (executable) {
-    return processExecutableFile(filePath, prompt, functionName, labelPath);
-  }
 
-  if (isPathPattern && maxRecursionDepth > 0) {
+  if (!executable && isPathPattern && maxRecursionDepth > 0) {
     const globbedPath = globSync(filePath.replace(/\\/g, '/'), {
       windowsPathsNoEscape: true,
     });
@@ -160,15 +157,9 @@ async function processPrompt(
         maxRecursionDepth - 1,
         labelBasePath,
       );
-      const expandedId = prompt.id && `${prompt.id}:${relativePath}`;
-      processedPrompts.forEach((processedPrompt, index) => {
-        prompts.push({
-          ...processedPrompt,
-          ...(expandedId && !processedPrompt.id
-            ? { id: processedPrompts.length > 1 ? `${expandedId}:${index + 1}` : expandedId }
-            : {}),
-        });
-      });
+      for (const processedPrompt of processedPrompts) {
+        prompts.push(processedPrompt);
+      }
     }
     if (prompts.length > 0) {
       return prompts;
@@ -177,7 +168,15 @@ async function processPrompt(
     return processString(prompt);
   }
 
-  return processPromptFile(filePath, prompt, extension, functionName, labelPath);
+  const prompts = executable
+    ? await processExecutableFile(filePath, prompt, functionName, labelPath)
+    : await processPromptFile(filePath, prompt, extension, functionName, labelPath);
+  if (prompt.id) {
+    for (const [index, result] of prompts.entries()) {
+      result.id = prompts.length > 1 ? `${prompt.id}:${index + 1}` : prompt.id;
+    }
+  }
+  return prompts;
 }
 
 /**
