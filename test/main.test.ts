@@ -10,6 +10,7 @@ import * as logs from '../src/logger';
 import {
   addCommonOptionsRecursively,
   isMainModule,
+  isUpdateCommandRequested,
   setupEnvFilesFromArgv,
   shouldSkipDefaultConfigLoading,
   shutdownGracefully,
@@ -288,5 +289,34 @@ describe('CLI shutdown', () => {
     expect(calls.logger).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(100);
     expect(calls.exit).toHaveBeenCalledWith(0);
+  });
+});
+
+describe('update command startup', () => {
+  it.each([
+    ['update'],
+    ['--env-file', 'fixture.env', 'update'],
+    ['--verbose', 'update'],
+    ['--', 'update', '--check'],
+    ['-vv', 'update', '--force'],
+    ['-vvv', '--', 'update'],
+  ])('skips project configuration for %j', (...args) => {
+    expect(isUpdateCommandRequested(args)).toBe(true);
+    expect(shouldSkipDefaultConfigLoading(args)).toBe(true);
+  });
+  it('distinguishes an action after the separator from a bare group', () => {
+    expect(shouldSkipDefaultConfigLoading(['eval', '--help'])).toBe(false);
+    expect(shouldSkipDefaultConfigLoading(['--', 'code-scans', 'run'])).toBe(true);
+  });
+
+  it('does not mistake an option value for the update command', () => {
+    expect(isUpdateCommandRequested(['--env-file', 'update', 'eval'])).toBe(false);
+    expect(shouldSkipDefaultConfigLoading(['--env-file', 'online', 'eval'])).toBe(false);
+  });
+
+  it('keeps online workers independent from update startup', () => {
+    const args = ['--env-file', 'update', 'online', 'watch'];
+    expect(isUpdateCommandRequested(args)).toBe(false);
+    expect(shouldSkipDefaultConfigLoading(args)).toBe(true);
   });
 });
