@@ -4,9 +4,11 @@ import { HOSTED_ORIGIN, isHostedOrigin } from './hosted';
 
 export const CLOUD_API_HOST = 'https://api.promptfoo.app';
 
+const DEFAULT_APP_URL = 'https://www.promptfoo.app';
+
 const CLOUD_HOSTNAMES = new Set([
   new URL(CLOUD_API_HOST).hostname,
-  new URL('https://www.promptfoo.app').hostname,
+  new URL(DEFAULT_APP_URL).hostname,
   new URL('https://promptfoo.app').hostname,
 ]);
 
@@ -72,7 +74,7 @@ interface CloudTokenValidation {
 }
 
 interface CloudConfigState {
-  appUrl: string;
+  appUrl?: string;
   apiHost?: string;
   apiKey?: string;
   authHeaderName?: string;
@@ -113,7 +115,7 @@ export class CloudConfig {
   private readConfig(): CloudConfigState {
     const savedConfig = readGlobalConfig()?.cloud || {};
     return {
-      appUrl: savedConfig.appUrl || 'https://www.promptfoo.app',
+      appUrl: savedConfig.appUrl,
       apiHost: savedConfig.apiHost,
       apiKey: savedConfig.apiKey,
       authHeaderName: savedConfig.authHeaderName,
@@ -236,7 +238,22 @@ export class CloudConfig {
   }
 
   getAppUrl(): string {
-    return this.hasHostedLogin() ? HOSTED_ORIGIN : this.config.appUrl;
+    return this.hasHostedLogin() ? HOSTED_ORIGIN : this.config.appUrl || DEFAULT_APP_URL;
+  }
+
+  /** Display a dashboard link without exposing credentials or query parameters. */
+  getDashboardUrl(): string {
+    const api = URL.parse(this.getApiHost());
+    const hosted = api?.origin === CLOUD_API_HOST && api.pathname === '/';
+    // Keep the default out of saved config so an API-only setup can derive its own dashboard.
+    const app =
+      hosted || (this.config.apiHost && this.config.appUrl) ? this.getAppUrl() : undefined;
+    const url = app ? URL.parse(app) : api;
+    if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:')) {
+      return '<cloud dashboard>';
+    }
+    const path = url.pathname.replace(/\/+$/, '');
+    return url.origin + (app ? path : path.replace(/\/api$/, ''));
   }
 
   getSharing(): boolean | undefined {

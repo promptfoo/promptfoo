@@ -82,7 +82,7 @@ A bare UUID or `promptfoo://<UUID>` omits the required provider prefix.
 1. **Verify you're logged in:**
 
    ```bash
-   promptfoo auth status
+   promptfoo auth whoami
    ```
 
 2. **Check the target exists:**
