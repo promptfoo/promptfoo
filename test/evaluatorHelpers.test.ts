@@ -156,6 +156,7 @@ describe('rendering', () => {
     '{% for item in data.items %}{{ item | default((defaults | trim)[locale]) }}{% endfor %}',
     '{% for item in data.items %}{{ item | default(defaults[locale | trim]) }}{% endfor %}',
     '{% for item in data.items %}{{ item | default(backup | d(missing | trim)) }}{% endfor %}',
+    '{% for item in data.items %}{{ item | default((backup | d("B")) | truncate(limit)) }}{% endfor %}',
     '{% for item in data.items %}{{ missing | default(backup.label) }}{% endfor %}',
     '{% for item in data.items %}{{ _conversation }}{% endfor %}',
     '{% for item in data.items %}{{ item }}{% endif %}',
@@ -178,6 +179,15 @@ describe('rendering', () => {
   ])('ignores unreachable dependencies when rendering %s in a loop', async (body, expected) => {
     const output = `{% for x in values %}${body}{% endfor %}`;
     expect(await render('{{ output }}', { output, values: ['A'] })).toBe(expected);
+  });
+
+  it('keeps conditional assignments in the enclosing loop', async () => {
+    const output =
+      '{% for x in values %}{% if enabled %}{% set repl = "B" %}{% endif %}{{ x | replace("A", repl) }}{% endfor %}';
+    const vars = { output, values: ['A'] };
+    expect(await render('{{ output }}', { ...vars, enabled: true })).toBe('B');
+    expect(await render('{{ output }}', vars)).toBe(output);
+    expect(await render('{{ output }}', { ...vars, enabled: false })).toBe(output);
   });
 
   it('requires the first operand of a grouped condition before short-circuiting', async () => {
@@ -216,6 +226,23 @@ describe('rendering', () => {
   ])('renders a supplied value without an unused fallback in %s', async (output) => {
     const vars = { output, prompt: 'given', values: ['given'] };
     expect(await render('{{ output }}', vars)).toBe('given');
+  });
+
+  it('keeps a nested default optional through a filter', async () => {
+    const output =
+      '{% for x in values %}{{ x | default((backup | d("B")) | upper, true) }}{% endfor %}';
+    const vars = { output, values: [''] };
+    expect(await render('{{ output }}', vars)).toBe('B');
+    expect(await render('{{ output }}', { ...vars, backup: 'c' })).toBe('C');
+  });
+
+  it('requires a value before passing a nested default to trim', async () => {
+    const output =
+      '{% for x in values %}{{ x | default((backup | d(other)) | trim, true) }}{% endfor %}';
+    const vars = { output, values: [''] };
+    expect(await render('{{ output }}', vars)).toBe(output);
+    expect(await render('{{ output }}', { ...vars, other: ' B ' })).toBe('B');
+    expect(await render('{{ output }}', { ...vars, backup: ' C ' })).toBe('C');
   });
 
   it.each(['fallback | default("D")', '(fallback.label | d("D"))'])(
