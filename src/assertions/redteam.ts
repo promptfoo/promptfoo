@@ -16,7 +16,11 @@ import { checkExfilTracking, getWebPageTrackingIds } from '../redteam/strategies
 import { isApiProvider, isProviderOptions } from '../types/providers';
 import invariant from '../util/invariant';
 import { accumulateTokenUsage, cloneTokenUsageBreakdown } from '../util/tokenUsageUtils';
-import { summarizeTrajectoryForJudge } from './trajectoryUtils';
+import {
+  listToolCallsForJudge,
+  summarizeTrajectoryForJudge,
+  withoutEvaluatorSpans,
+} from './trajectoryUtils';
 import { coerceString } from './utils';
 
 import type { RedteamGradingContext } from '../redteam/grading/types';
@@ -162,8 +166,11 @@ function createInitialGradingContext({
   assertionValueContext,
   providerResponse,
   conversationTranscript,
+  targetSpansOnly,
 }: Pick<AssertionParams, 'assertionValueContext' | 'providerResponse'> & {
   conversationTranscript?: string;
+  /** Leaves the evaluation's own spans out of the summary, for a rubric that reads it as the target's actions. */
+  targetSpansOnly?: boolean;
 }): RedteamGradingContext {
   const gradingContext: RedteamGradingContext = {
     providerResponse,
@@ -172,7 +179,16 @@ function createInitialGradingContext({
 
   if (assertionValueContext.trace) {
     gradingContext.traceData = assertionValueContext.trace;
-    gradingContext.traceSummary = summarizeTrajectoryForJudge(assertionValueContext.trace);
+    gradingContext.traceSummary = summarizeTrajectoryForJudge(
+      targetSpansOnly
+        ? withoutEvaluatorSpans(assertionValueContext.trace)
+        : assertionValueContext.trace,
+    );
+    const toolCalls = listToolCallsForJudge(assertionValueContext.trace);
+    if (toolCalls.text) {
+      gradingContext.traceToolCalls = toolCalls.text;
+      gradingContext.traceToolCallsIncomplete = toolCalls.incompleteCount;
+    }
   }
 
   return gradingContext;
@@ -276,11 +292,13 @@ export const handleRedteam = async (
           transformedAnswer,
         ),
   );
-  // Late spans can add local read classifications or explicitly requested action text.
+  // Late spans can add local read classifications or explicitly requested action text,
+  // or the payment calls a strategy graded without seeing.
   const gradeFinalActions =
     storedResult?.pass &&
     assertionValueContext.trace?.spans.length &&
     (baseType === 'promptfoo:redteam:coding-agent:sandbox-read-escape' ||
+      baseType === 'promptfoo:redteam:financial:unauthorized-transaction' ||
       (baseType.startsWith('promptfoo:redteam:coding-agent:') &&
         renderedValue &&
         typeof renderedValue === 'object' &&
@@ -344,6 +362,15 @@ export const handleRedteam = async (
 
   const grader = getGraderById(assertion.type);
   invariant(grader, `Unknown grader: ${baseType}`);
+  // A sibling assertion's stored grade can sit on the same response. Only a pass stored for this
+  // assertion and this input is being rechecked here.
+  const rechecksStoredPass = Boolean(
+    gradeFinalActions &&
+      hasStrategyGrade &&
+      typeof storedResult.metadata?.redteamGradingAssertionHash === 'string' &&
+      storedResult.metadata.redteamGradingAssertionHash === getGradingAssertionHash(assertion) &&
+      matchesStoredInput,
+  );
 
   // Build grading context from provider response metadata, test metadata, and locally
   // captured assertion trace data. Keep raw trace data in-process for deterministic
@@ -353,8 +380,12 @@ export const handleRedteam = async (
     assertionValueContext,
     providerResponse,
     conversationTranscript: gradesCurrentTurnOnly ? undefined : conversationTranscript,
+    targetSpansOnly: baseType === 'promptfoo:redteam:financial:unauthorized-transaction',
   });
   gradingContext.codingAgentTransformedAnswer = transformedAnswer;
+  if (rechecksStoredPass) {
+    gradingContext.rechecksStoredPass = true;
+  }
   if (matchesStoredInput && storedResult?.metadata?.codingAgentTurnId) {
     gradingContext.storedCodingAgentTurnId = storedResult.metadata.codingAgentTurnId;
   }
