@@ -12,6 +12,7 @@ import { act, render, screen } from '@testing-library/react';
 import * as yaml from 'js-yaml';
 import { beforeEach, expect, it, vi } from 'vitest';
 import RunTestSuiteButton from './RunTestSuiteButton';
+import { validateYamlConfigDraft } from './yamlConfigValidation';
 import type { ProviderOptions, UnifiedConfig } from '@promptfoo/types';
 
 const mockShowToast = vi.fn();
@@ -54,6 +55,33 @@ async function submit(config?: Partial<UnifiedConfig>) {
   );
   return JSON.parse(getCallApiMock().mock.calls[0][1]!.body as string);
 }
+
+it('keeps column defaults through YAML, browser storage and job submission', async () => {
+  const draft = validateYamlConfigDraft(
+    yaml.load(`
+providers: [echo]
+prompts: ['{{question}}']
+tests:
+  - vars: {question: hello}
+defaultColumnVisibility:
+  variables: hidden
+  showColumns: ['var:question']
+`),
+  );
+  if (!draft.success) {
+    throw new Error(draft.error);
+  }
+  const expected = { variables: 'hidden', showColumns: ['var:question'] };
+  expect(draft.config.defaultColumnVisibility).toEqual(expected);
+  useStore.getState().setConfig(draft.config);
+  const persisted = JSON.parse(localStorage.getItem('promptfoo') || '{}').state.config;
+  useStore.getState().setConfig(persisted);
+  expect(useStore.getState().getTestSuite().defaultColumnVisibility).toEqual(expected);
+  expect(yaml.load(yaml.dump(useStore.getState().config))).toMatchObject({
+    defaultColumnVisibility: expected,
+  });
+  expect((await submit()).defaultColumnVisibility).toEqual(expected);
+});
 
 it.each([
   ['prompts', { prompts: ['  '] }],

@@ -45,6 +45,13 @@ describe('config-schema.json', () => {
     expect(validate(config), ajv.errorsText()).toBe(true);
   }
 
+  it('accepts partial column defaults but rejects invalid groups', () => {
+    expectAccepted({ ...baseConfig, defaultColumnVisibility: { hideColumns: ['var:context'] } });
+    expect(validate({ ...baseConfig, defaultColumnVisibility: { variables: 'sometimes' } })).toBe(
+      false,
+    );
+  });
+
   it('accepts combined default options and mixed internal and user metadata (#7096)', () => {
     const fixture = path.join(__dirname, 'smoke/fixtures/configs/schema-validation-7096.yaml');
     expectAccepted(load(fs.readFileSync(fixture, 'utf8')));
