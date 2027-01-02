@@ -1,6 +1,7 @@
 import Ajv, { type Options, type ValidateFunction } from 'ajv';
 import Ajv2019 from 'ajv/dist/2019.js';
 import Ajv2020 from 'ajv/dist/2020.js';
+import draft07 from 'ajv/dist/refs/json-schema-draft-07.json' with { type: 'json' };
 import addFormats from 'ajv-formats';
 
 export type McpToolDefinition = {
@@ -24,10 +25,15 @@ const DIALECTS = new Map([
   ['https://json-schema.org/draft-07/schema', Ajv],
 ]);
 
-// Validate only the schema shape here. The 2019-09 meta-schema permits tuple items
-// and, unlike Draft-07, checks $defs. Never register a tool on this instance.
-const tupleMeta = new Ajv2019();
-const { uriResolver } = tupleMeta.opts;
+// Keep Draft-07's fragment IDs and tuple syntax, and validate $defs recursively
+// like definitions. Omit the built-in meta-schema's ID to avoid registering it twice.
+const legacyMeta = {
+  ...draft07,
+  $id: undefined,
+  properties: { ...draft07.properties, $defs: draft07.properties.definitions },
+};
+const schemaValidator = addFormats(new Ajv({ allowUnionTypes: true }));
+const { uriResolver } = schemaValidator.opts;
 const AJV_OPTIONS: Options = {
   strictSchema: false,
   ownProperties: true,
@@ -64,16 +70,14 @@ function compileToolSchema(schema: Record<string, unknown>): ValidateFunction | 
   try {
     validate = ajv.compile(target);
   } catch {
-    // Only an implicit dialect with tuple-form items can use the legacy syntax.
+    // Draft-07 permits both tuple-form items and non-empty $id fragments.
     const error = ajv.errors?.[0];
-    if (
-      dialect ||
-      error?.keyword !== 'type' ||
-      !error.instancePath.endsWith('/items') ||
-      !tupleMeta.validateSchema(target)
-    ) {
+    const tuple = error?.keyword === 'type' && error.instancePath.endsWith('/items');
+    const fragmentId = error?.keyword === 'pattern' && error.instancePath.endsWith('/$id');
+    if (dialect || !(tuple || fragmentId) || !schemaValidator.validate(legacyMeta, target)) {
       return null;
     }
+
     // Reject newer constraints wherever Ajv actually compiles a schema, including
     // through local $refs. Property names and literal data are not keywords.
     const legacy = addFormats(new Ajv(AJV_OPTIONS));

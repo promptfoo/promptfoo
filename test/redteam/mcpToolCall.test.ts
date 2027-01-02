@@ -86,6 +86,28 @@ describe('MCP tool schema validation', () => {
     expect(validate(schema, { ...valid, extra: true, a: 'yes' })).toBe(false);
   });
 
+  it('resolves Draft-07 fragment IDs with and without tuple items', () => {
+    const code = { $ref: '#code' };
+    const schema = {
+      type: 'object',
+      definitions: { code: { $id: '#code', type: 'integer' } },
+      properties: { codes: { type: 'array', items: [code], minItems: 1, additionalItems: false } },
+      required: ['codes'],
+    };
+    const args = { codes: [7] };
+    expect(validate(schema, args)).toBe(true);
+    expect(validate(schema, { codes: ['7'] })).toBe(false);
+    expect(validate(schema, { codes: [7, 8] })).toBe(false);
+    expect(validate(schema, args)).toBe(true);
+
+    const list = { ...schema, properties: { codes: { type: 'array', items: code } } };
+    expect(validate(list, args)).toBe(true);
+    expect(validate(list, { codes: ['7'] })).toBe(false);
+    expect(validate({ ...list, dependentRequired: { codes: ['other'] } }, args)).toBe(false);
+    expect(validate({ ...schema, $schema: draft2020 }, args)).toBe(false);
+    expect(validate({ ...schema, $defs: { invalid: [] } }, args)).toBe(false);
+  });
+
   it('distinguishes property names and data from keywords during fallback', () => {
     const schema = {
       ...tuple,
@@ -150,6 +172,7 @@ describe('MCP tool schema validation', () => {
 describe('invalid MCP schemas', () => {
   it.each([
     { $schema: '#' },
+    { $id: '#bad id' },
     { $schema: 2020 },
     { $defs: { items: [] } },
     { $schema: draft2020, $async: true, required: ['missing'] },
