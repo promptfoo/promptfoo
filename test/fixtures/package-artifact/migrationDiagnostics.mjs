@@ -7,6 +7,8 @@ import path from 'node:path';
 const MAX_JOURNAL_BYTES = 64 * 1024;
 const MAX_NATIVE_BYTES = 64 * 1024 * 1024;
 const MAX_QUERY_MS = 10_000;
+const MAX_EVENTS = 20;
+const EVENT_GRACE_MS = 1000;
 const phases = new Set([
   'seed-start',
   'seed-imported',
@@ -279,45 +281,58 @@ function boundedField(value, pattern) {
     : undefined;
 }
 
-// Filter again in JS so a malformed or unrelated event cannot enter the diagnostic journal.
-export function selectCrashEvents(
-  events,
-  { pid, startedAt, finishedAt, executable, consumerRoot },
-) {
-  const start = Date.parse(startedAt);
-  const finish = Date.parse(finishedAt);
+// A root-relative path such as \node.exe inherits the replay process's drive.
+function fullyQualified(value) {
+  return (
+    typeof value === 'string' &&
+    path.win32.isAbsolute(value) &&
+    path.win32.parse(value).root.length > 1
+  );
+}
+
+// Apply identical identity and time bounds to the native query and its results.
+function crashWindow(request) {
+  const start = Date.parse(request?.startedAt);
+  const finish = Date.parse(request?.finishedAt);
   if (
-    !Number.isInteger(pid) ||
-    pid <= 0 ||
+    !Number.isInteger(request?.pid) ||
+    request.pid <= 0 ||
+    request.pid > 0xffffffff ||
     !Number.isFinite(start) ||
     !Number.isFinite(finish) ||
     finish < start ||
-    typeof executable !== 'string'
+    finish - start > 120_000 ||
+    !fullyQualified(request?.executable)
   ) {
+    return undefined;
+  }
+  return { start, end: finish + EVENT_GRACE_MS };
+}
+
+export function selectCrashEvents(events, request) {
+  const window = crashWindow(request);
+  if (!window) {
     return [];
   }
-  return (Array.isArray(events) ? events : []).slice(0, 20).flatMap((event) => {
+  const { pid, consumerRoot } = request;
+  const executable = path.win32.normalize(request.executable).toLowerCase();
+  return (Array.isArray(events) ? events : []).slice(0, MAX_EVENTS).flatMap((event) => {
     const eventTime = Date.parse(event?.time);
-    const eventPid = /^0x[0-9a-f]+$/i.test(event?.ProcessId ?? '')
-      ? Number.parseInt(event.ProcessId.slice(2), 16)
-      : Number(event?.ProcessId);
     if (
-      eventPid !== pid ||
+      !/^(?:0x[0-9a-f]+|\d+)$/i.test(event?.ProcessId) ||
+      Number(event.ProcessId) !== pid ||
       !Number.isFinite(eventTime) ||
-      eventTime < start ||
-      eventTime > finish + 1000 ||
-      typeof event?.AppPath !== 'string' ||
-      path.win32.normalize(event.AppPath).toLowerCase() !==
-        path.win32.normalize(executable).toLowerCase()
+      eventTime < window.start ||
+      eventTime > window.end ||
+      !fullyQualified(event?.AppPath) ||
+      path.win32.normalize(event.AppPath).toLowerCase() !== executable
     ) {
       return [];
     }
     let modulePath;
     if (
-      typeof consumerRoot === 'string' &&
-      path.win32.isAbsolute(consumerRoot) &&
-      typeof event.ModulePath === 'string' &&
-      path.win32.isAbsolute(event.ModulePath) &&
+      fullyQualified(consumerRoot) &&
+      fullyQualified(event.ModulePath) &&
       event.ModulePath.length <= 1024
     ) {
       const relative = path.win32.relative(consumerRoot, event.ModulePath);
@@ -348,32 +363,87 @@ export function selectCrashEvents(
   });
 }
 
-const eventQuery = `
-$ErrorActionPreference = 'Stop'
-$request = [Console]::In.ReadToEnd() | ConvertFrom-Json
-try {
-  $start = [DateTimeOffset]::Parse($request.startedAt).UtcDateTime.ToString('o')
-  $finish = [DateTimeOffset]::Parse($request.finishedAt).UtcDateTime.AddSeconds(1).ToString('o')
-  $filter = "*[System[Provider[@Name='Application Error'] and EventID=1000 and TimeCreated[@SystemTime >= '$start' and @SystemTime <= '$finish']]]"
-  $events = Get-WinEvent -LogName Application -FilterXPath $filter -MaxEvents 20
-  $rows = @()
-  foreach ($event in $events) {
-    $data = @{}
-    foreach ($field in ([xml]$event.ToXml()).Event.EventData.Data) {
-      if ($field.Name -in @('ProcessId','AppPath','AppName','AppVersion','ModuleName','ModuleVersion','ModulePath','ExceptionCode','FaultingOffset')) { $data[$field.Name] = [string]$field.'#text' }
+// Load the existing XML dependency only during failure replay, from the installed package.
+function parseWindowsEvents(xml) {
+  const { SaxesParser } = createRequire(import.meta.resolve('promptfoo'))('saxes');
+  const parser = new SaxesParser();
+  const fields = new Set([
+    'ProcessId',
+    'AppPath',
+    'AppName',
+    'AppVersion',
+    'ModuleName',
+    'ModuleVersion',
+    'ModulePath',
+    'ExceptionCode',
+    'FaultingOffset',
+  ]);
+  const events = [];
+  const stack = [];
+  let event;
+  let field;
+  const invalid = () => {
+    throw new Error('Unexpected Windows event XML');
+  };
+  const set = (key, value) => {
+    if (Object.hasOwn(event, key)) {
+      invalid();
     }
-    $eventPid = if ($data.ProcessId -match '^0x') { [Convert]::ToInt64($data.ProcessId.Substring(2),16) } else { [long]$data.ProcessId }
-    if ($eventPid -eq $request.pid -and [string]::Equals($data.AppPath,$request.executable,[StringComparison]::OrdinalIgnoreCase)) {
-      $data.time = $event.TimeCreated.ToUniversalTime().ToString('o')
-      $rows += $data
+    event[key] = value;
+  };
+  parser.on('doctype', invalid);
+  parser.on('opentag', ({ name, attributes }) => {
+    if (
+      field ||
+      stack.length >= 16 ||
+      (stack.length === 0 && name !== 'Events') ||
+      (stack.length === 1 && name !== 'Event')
+    ) {
+      invalid();
     }
-  }
-  @{status='queried';events=$rows} | ConvertTo-Json -Compress -Depth 4
-} catch {
-  if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { @{status='queried';events=@()} | ConvertTo-Json -Compress }
-  else { @{status='unavailable';reason='EVENT_QUERY_FAILED'} | ConvertTo-Json -Compress }
+    stack.push(name);
+    switch (stack.join('/')) {
+      case 'Events/Event':
+        event = Object.create(null);
+        break;
+      case 'Events/Event/System':
+      case 'Events/Event/EventData':
+        set(name, true);
+        break;
+      case 'Events/Event/System/Provider':
+        set('provider', attributes.Name);
+        break;
+      case 'Events/Event/System/TimeCreated':
+        set('time', attributes.SystemTime);
+        break;
+      case 'Events/Event/System/EventID':
+        field = 'id';
+        break;
+      case 'Events/Event/EventData/Data':
+        field = fields.has(attributes.Name) ? attributes.Name : undefined;
+        break;
+    }
+    if (field) {
+      set(field, '');
+    }
+  });
+  const collectText = (text) => {
+    if (field) {
+      event[field] += text;
+    }
+  };
+  parser.on('text', collectText);
+  parser.on('cdata', collectText);
+  parser.on('closetag', () => {
+    field = undefined;
+    if (stack.length === 2 && event.provider === 'Application Error' && event.id === '1000') {
+      events.push(event);
+    }
+    stack.pop();
+  });
+  parser.write(xml).close();
+  return events;
 }
-`;
 
 export function collectCrashEvents(
   request,
@@ -387,52 +457,45 @@ export function collectCrashEvents(
   if (platform !== 'win32') {
     return { status: 'not-windows' };
   }
-  const start = Date.parse(request?.startedAt);
-  const finish = Date.parse(request?.finishedAt);
-  if (
-    !Number.isInteger(request?.pid) ||
-    request.pid <= 0 ||
-    !Number.isFinite(start) ||
-    !Number.isFinite(finish) ||
-    finish < start ||
-    finish - start > 120_000 ||
-    typeof request?.executable !== 'string' ||
-    !path.win32.isAbsolute(request.executable)
-  ) {
+  const window = crashWindow(request);
+  if (!window) {
     return { status: 'unavailable', reason: 'CHILD_IDENTITY' };
   }
-  if (!systemRoot || !path.win32.isAbsolute(systemRoot)) {
+  if (!systemRoot || !/^[a-z]:[\\/]/i.test(systemRoot)) {
     return { status: 'unavailable', reason: 'SYSTEM_ROOT' };
   }
   if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_QUERY_MS) {
     return { status: 'unavailable', reason: 'BUDGET_EXHAUSTED' };
   }
   try {
+    // Query the local log directly to keep PowerShell startup out of the replay budget.
+    // Only normalized timestamps enter XPath. Match the PID and executable in this process.
+    const [from, until] = [window.start, window.end].map((time) => new Date(time).toISOString());
+    const filter = `*[System[Provider[@Name='Application Error'] and EventID=1000 and TimeCreated[@SystemTime >= '${from}' and @SystemTime <= '${until}']]]`;
+    const systemDir = path.win32.join(systemRoot, 'System32');
     const output = execute(
-      path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      path.win32.join(systemDir, 'wevtutil.exe'),
       [
-        '-NoLogo',
-        '-NoProfile',
-        '-NonInteractive',
-        '-EncodedCommand',
-        Buffer.from(eventQuery, 'utf16le').toString('base64'),
+        'qe',
+        'Application',
+        `/q:${filter}`,
+        '/rd:true',
+        `/c:${MAX_EVENTS}`,
+        '/f:xml',
+        '/e:Events',
+        '/uni:true',
       ],
       {
-        input: JSON.stringify(request),
-        encoding: 'utf8',
-        stdio: ['pipe', 'pipe', 'pipe'],
-        // Include cold Windows PowerShell startup in this optional lookup budget.
-        // Replay runs after supervised migration cleanup, outside its 45s deadline.
+        cwd: systemDir,
+        env: { SystemRoot: systemRoot, WINDIR: systemRoot, PATH: systemDir },
+        stdio: ['ignore', 'pipe', 'pipe'],
         timeout: timeoutMs,
         maxBuffer: 64 * 1024,
         windowsHide: true,
       },
     );
-    const result = JSON.parse(output);
-    if (result.status !== 'queried') {
-      return { status: 'unavailable', reason: 'EVENT_QUERY_FAILED' };
-    }
-    const events = selectCrashEvents(result.events, request);
+    const xml = new TextDecoder('utf-16le', { fatal: true }).decode(output);
+    const events = selectCrashEvents(parseWindowsEvents(xml), request);
     return { status: events.length ? 'matched' : 'no-match', events };
   } catch (error) {
     return { status: 'unavailable', reason: errorCode(error) };
