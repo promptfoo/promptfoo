@@ -64,7 +64,7 @@ describe('synthesize', () => {
   });
 
   it('supplies application prompts, existing assertions and the requested count, then converts the generated question', async () => {
-    const code = "return {'pass': len(output) > 0, 'score': 1.0}";
+    const code = "return {'pass': len(output) > 0, 'score': 1.0, 'reason': 'Non-empty'}";
     const question = 'Does the reply name a capital?';
     const prompts = ['Name the capital of France.', 'Name the capital of Germany.'];
     const provider = createMockProvider();
@@ -110,6 +110,12 @@ describe('synthesize', () => {
     expect(convert).toContain('None');
     expect(convert).toContain("'pass'");
     expect(convert).toContain("'score'");
+    // A Python assertion that returns an object without a reason is rejected at run time.
+    const examples = convert.match(/\{'pass'.*?\}/g) ?? [];
+    expect(examples.length).toBeGreaterThan(0);
+    for (const result of examples) {
+      expect(result).toContain("'reason'");
+    }
   });
 
   it('finds questions after unrelated JSON and emits a model assertion when conversion returns None', async () => {
@@ -125,6 +131,32 @@ describe('synthesize', () => {
       { metric: 'Tone', value: 'Is it polite?', type: 'llm-rubric' },
     ]);
   });
+
+  // Backticks inside the code must survive.
+  const fencedCheck = "found = '```' in output\nreturn found";
+  it.each([
+    {
+      reply: '```python\n' + fencedCheck + '\n```',
+      assertion: { type: 'python', value: fencedCheck },
+    },
+    {
+      reply: '\n```\r\n' + fencedCheck + '\r\n```\n',
+      assertion: { type: 'python', value: fencedCheck },
+    },
+    { reply: '```python\nNone\n```', assertion: { type: 'pi', value: 'Has a code block?' } },
+  ])(
+    'removes the Markdown fence from the converted assertion $reply',
+    async ({ reply, assertion }) => {
+      const provider = createMockProvider();
+      provider.callApi
+        .mockResolvedValueOnce({
+          output: { questions: [{ label: 'Code', question: 'Has a code block?' }] },
+        })
+        .mockResolvedValueOnce({ output: reply });
+      vi.mocked(loadApiProvider).mockResolvedValue(provider);
+      await expect(synthesize(options)).resolves.toEqual([{ metric: 'Code', ...assertion }]);
+    },
+  );
 
   it.each([
     '[{"label": "metric1"}, {"label": "metric2"}]',
