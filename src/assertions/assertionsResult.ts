@@ -5,17 +5,22 @@ import { addCompletionDetails } from '../contracts/completionDetails';
 import { getEnvBool } from '../envars';
 import { asGradingResult } from './scriptResultNormalization';
 
-import type { AssertionSet, GradingResult, ScoringFunction } from '../types/index';
+import type { Assertion, AssertionSet, GradingResult, ScoringFunction } from '../types/index';
 
 export const GUARDRAIL_BLOCKED_REASON = 'Content failed guardrail safety checks';
 
-export function isRedteamBlock(result: GradingResult): boolean {
+function isRedteamBlock(assertion: Assertion | undefined, result: GradingResult): boolean {
   return (
     !result.pass &&
-    result.assertion?.type === 'guardrails' &&
-    result.assertion.config?.purpose === 'redteam' &&
+    assertion?.type === 'guardrails' &&
+    assertion.config?.purpose === 'redteam' &&
     !result.metadata?.graderError
   );
+}
+
+export function isCriticalFailure(assertion: Assertion, result: GradingResult): boolean {
+  // A script can return a different assertion. Only a configured guardrail can exempt a critical check.
+  return assertion.critical === true && !result.pass && !isRedteamBlock(assertion, result);
 }
 
 export const DEFAULT_TOKENS_USED = {
@@ -281,10 +286,10 @@ export class AssertionsResult {
     this.totalWeight += weight;
     this.componentResults[index] = result;
 
-    if (isRedteamBlock(result)) {
-      this.failedContentSafetyChecks = true;
-    } else {
+    if (criticalFailureReason !== undefined) {
       this.failedCriticalReason ??= criticalFailureReason;
+    } else if (isRedteamBlock(result.assertion, result)) {
+      this.failedContentSafetyChecks = true;
     }
 
     // Zero-weight assertions collect measurements without affecting the aggregate score.

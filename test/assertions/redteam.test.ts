@@ -581,6 +581,25 @@ describe('grading outages', () => {
     });
   });
 
+  it('fails a critical final grade after a partial iterative outage', async () => {
+    judge.callApi.mockRejectedValue(new Error('offline'));
+    const result = await grade(
+      { output, metadata: { redteamHistory: partial } },
+      { threshold: 0, assert: [{ ...pii, critical: true }] },
+    );
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: expect.stringContaining('Critical assertion failed'),
+      componentResults: [
+        {
+          pass: false,
+          metadata: { gradingIncomplete: true, graderError: true, gradingError: 'offline' },
+        },
+      ],
+    });
+  });
+
   it.each([
     ['legacy grade', response(legacy, { redteamHistory: partial })],
     [

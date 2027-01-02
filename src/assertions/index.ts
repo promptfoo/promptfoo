@@ -41,7 +41,7 @@ import { getNunjucksEngine } from '../util/templates';
 import { sleep } from '../util/time';
 import { transform } from '../util/transform';
 import { handleAnswerRelevance } from './answerRelevance';
-import { AssertionsResult, isRedteamBlock } from './assertionsResult';
+import { AssertionsResult, isCriticalFailure } from './assertionsResult';
 import { handleBleuScore } from './bleu';
 import { handleClassifier } from './classifier';
 import {
@@ -370,7 +370,7 @@ export function getAssertionBaseType(assertion: Assertion): AssertionType {
 
 // Zero-weight assertions record their scores without failing the test, unless marked critical.
 function applyAssertionWeight(result: GradingResult, assertion: Assertion): GradingResult {
-  return assertion.weight === 0 && (assertion.critical !== true || isRedteamBlock(result))
+  return assertion.weight === 0 && !isCriticalFailure(assertion, result)
     ? { ...result, pass: true }
     : result;
 }
@@ -870,8 +870,7 @@ export async function runAssertions({
       result,
       metric: renderMetricName(assertion.metric, vars || test.vars || {}),
       weight: assertion.weight,
-      criticalFailureReason:
-        assertion.critical === true && !result.pass ? result.reason : undefined,
+      criticalFailureReason: isCriticalFailure(assertion, result) ? result.reason : undefined,
     });
   };
 

@@ -919,6 +919,33 @@ describe('critical assertions', () => {
     expect(() => AssertionSchema.parse({ ...order, critical: 'yes' })).toThrow();
   });
 
+  it.each([undefined, 0])(
+    'ignores a returned guardrail label on a critical script with weight %s',
+    async (weight) => {
+      const result = await runAssertions({
+        test: {
+          assert: [
+            {
+              ...policy,
+              weight,
+              value: () => ({
+                ...failed,
+                reason: 'Violation',
+                assertion: { type: 'guardrails', config: { purpose: 'redteam' } },
+              }),
+            },
+          ],
+        },
+        providerResponse: { output: 'answer' },
+      });
+      expect(result).toMatchObject({
+        pass: false,
+        reason: 'Critical assertion failed: Violation',
+        componentResults: [{ pass: false }],
+      });
+    },
+  );
+
   it('does not let a redteam block hide a separate critical failure', async () => {
     const result = await runAssertions({
       test: { threshold: 0, assert: [guardrail, noCard] },
