@@ -654,3 +654,33 @@ it('offers successful variants of the first prompt and evaluates only the accept
   expect(await outputs(result)).toEqual(['Hello Alice', 'other', 'selected Alice']);
   expect(process.exitCode).toBe(7);
 });
+
+it.each([
+  { configured: 'configured-grader', flag: undefined, expected: 'configured-grader' },
+  { configured: 'configured-grader', flag: 'flag-grader', expected: 'flag-grader' },
+  { configured: undefined, flag: undefined, expected: 'test-grader' },
+])(
+  'selects the grader from the active eval config (%j)',
+  async ({ configured, flag, expected }) => {
+    const config = file(
+      'selected-grader.yaml',
+      JSON.stringify({
+        ...base,
+        tests,
+        defaultTest: { options: { provider: 'test-grader' } },
+        commandLineOptions: { grader: configured },
+      }),
+    );
+    const evaluate = vi.spyOn(evalModule, 'doEval');
+    const program = new Command();
+    evalCommand(program, { commandLineOptions: { grader: 'startup-grader' } }, undefined);
+    const args = flag ? ['--grader', flag] : [];
+    await program.parseAsync(['eval', '-c', config, '--no-write', '--no-table', ...args], {
+      from: 'user',
+    });
+
+    expect(evaluate).toHaveBeenCalledOnce();
+    const result = await evaluate.mock.results[0].value;
+    expect(result.config.defaultTest?.options?.provider).toBe(expected);
+  },
+);
