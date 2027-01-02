@@ -54,21 +54,39 @@ export async function fetchUserId(): Promise<string | null> {
   }
 }
 
+// Edits can overlap when the user leaves an eval and returns while a save is pending.
+const authorWrites = new Map<string, Promise<Response>>();
+
 export async function updateEvalAuthor(
   evalId: string,
   author: string,
 ): Promise<UpdateEvalAuthorResponse> {
-  const response = await callApi(`/eval/${evalId}/author`, {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ author }),
-  });
+  const base = getApiBaseUrl();
+  const path = `/eval/${evalId}/author`;
+  const key = base + path;
+  const send = () =>
+    callApi(
+      path,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ author }),
+      },
+      base,
+    );
 
-  if (!response.ok) {
-    throw new Error('Failed to update eval author');
+  const previous = authorWrites.get(key);
+  const request = previous ? previous.then(send, send) : send();
+  authorWrites.set(key, request);
+  try {
+    const response = await request;
+    if (!response.ok) {
+      throw new Error('Failed to update eval author');
+    }
+    return response.json();
+  } finally {
+    if (authorWrites.get(key) === request) {
+      authorWrites.delete(key);
+    }
   }
-
-  return response.json();
 }

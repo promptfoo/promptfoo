@@ -615,17 +615,15 @@ describe('details', () => {
     renderView();
     await userEvent.click(trigger());
     const panel = within(details());
-    const save = async () => {
-      await userEvent.click(panel.getByRole('button', { name: /^AUTHOR/ }));
-      const input = panel.getByPlaceholderText('email@example.com');
-      await userEvent.clear(input);
-      await userEvent.paste('new@example.com');
-      await userEvent.click(panel.getByRole('button', { name: 'Save' }));
-    };
-    await save();
+    await userEvent.click(panel.getByRole('button', { name: /^AUTHOR/ }));
+    const input = panel.getByPlaceholderText('email@example.com');
+    await userEvent.clear(input);
+    await userEvent.paste('new@example.com');
+    await userEvent.click(panel.getByRole('button', { name: 'Save' }));
     expect(showToast).toHaveBeenCalledWith('Failed to update eval author', 'error');
     expect(useTableStore.getState().author).toBe('First author');
-    await save();
+    expect(input).toHaveValue('new@example.com');
+    await userEvent.click(panel.getByRole('button', { name: 'Save' }));
     expect(request).toHaveBeenLastCalledWith(
       '/api/eval/current/author',
       expect.objectContaining({
