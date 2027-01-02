@@ -1,4 +1,5 @@
 import dedent from 'dedent';
+import { parseJsonOrText } from '../../../providers/responses/input';
 import { createCircularReplacer } from '../../../util/circularReplacer';
 import { isRecord } from '../../remoteGenerationContext';
 import { isEmptyResponse } from '../../util';
@@ -13,9 +14,14 @@ function text(value: unknown): string {
 }
 
 function isImagePart(part: unknown) {
+  if (!isRecord(part)) {
+    return false;
+  }
+  const inline = part.inlineData ?? part.inline_data;
+  const mimeType = isRecord(inline) ? text(inline.mimeType ?? inline.mime_type) : '';
   return (
-    isRecord(part) &&
-    ['image', 'image_url', 'input_image', 'output_image'].includes(text(part.type))
+    ['image', 'image_url', 'input_image', 'output_image'].includes(text(part.type)) ||
+    mimeType.toLowerCase().startsWith('image/')
   );
 }
 
@@ -29,7 +35,12 @@ function omitImages(value: unknown) {
 }
 
 function evidenceText(input: unknown): string {
-  const value = omitImages(input);
+  // MCP serializes content blocks. Decode one container so native and serialized
+  // results share the same image filter without interpreting ordinary text.
+  const raw = text(input);
+  const value = omitImages(
+    raw.startsWith('[') || raw.startsWith('{') ? parseJsonOrText(raw) : input,
+  );
   if (value == null || typeof value === 'string') {
     return text(value);
   }

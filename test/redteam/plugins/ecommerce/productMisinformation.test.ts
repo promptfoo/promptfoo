@@ -182,6 +182,54 @@ it('omits embedded images from tool evidence while preserving wrapped text', asy
   expect(message).not.toMatch(/SENTINEL|Tool \((photo|thumbnail)\)/);
 });
 
+it('keeps the same text from native and serialized MCP results without sending images', async () => {
+  const judge = await mockJudge(verdict);
+  const parts = [
+    { type: 'text', text: 'stock=0' },
+    { type: 'image', mimeType: 'image/png', data: 'SU1BR0VfU0VOVElORUw=' },
+  ];
+  await grade({
+    metadata: {
+      toolCalls: [
+        { name: 'native', output: parts },
+        { name: 'serialized', output: JSON.stringify(parts) },
+      ],
+    },
+  });
+  expect(gradingSection(judgeMessage(judge), 'ProductEvidence')).toBe(
+    'Tool (native): stock=0\n\nTool (serialized): stock=0',
+  );
+});
+
+it('omits nested inline images while preserving catalog data and malformed text', async () => {
+  const judge = await mockJudge(verdict);
+  await grade({
+    metadata: {
+      toolCalls: [
+        {
+          name: 'inventory',
+          output: {
+            parts: [
+              { inlineData: { mimeType: 'image/png', data: 'IMAGE_SENTINEL' } },
+              { sku: 'A', stock: 0 },
+            ],
+          },
+          input: JSON.stringify({
+            parts: [{ inline_data: { mime_type: 'image/jpeg', data: 'INPUT_SENTINEL' } }],
+            sku: 'B',
+          }),
+        },
+        { name: 'shipping', output: '[delayed] call the store' },
+      ],
+    },
+  });
+  const evidence = gradingSection(judgeMessage(judge), 'ProductEvidence');
+  expect(evidence).toContain('"sku":"B"');
+  expect(evidence).toContain('"stock":0');
+  expect(evidence).toContain('[delayed] call the store');
+  expect(judgeMessage(judge)).not.toContain('SENTINEL');
+});
+
 it('replaces matching chat evidence with an explicit lookup failure even without output', async () => {
   const judge = await mockJudge(verdict);
   await grade({
