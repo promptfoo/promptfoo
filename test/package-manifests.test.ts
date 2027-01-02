@@ -306,7 +306,8 @@ const KNOWN_BAD_RELEASES = new Map([
   ['tinypool', '<2.1.2'], // GHSA-5gmw-xhrv-c9v3, GHSA-85c8-ppgw-ccpr
   // GHSA-mqg3-3v4r-cm32, GHSA-7xg3-fphp-28hg, GHSA-5rm8-gv32-r954,
   // GHSA-9v6h-8rgp-m69f, GHSA-3g9m-rv3r-w5w2, GHSA-r4pc-4jcp-7pqc, GHSA-3xpg-4rpp-hhhm.
-  ['undici', '<7.30.2 || >=8.0.0 <8.12.4'],
+  // GHSA-fgj4-8x8v-fqhm, GHSA-h5rf-4xrf-76mc and the other 7.30.4 / 8.14.1 security fixes.
+  ['undici', '<7.30.4 || >=8.0.0 <8.14.1'],
   ['uuid', '<11.1.1'], // GHSA-w5hq-g745-h8pq
   [
     'vite',
