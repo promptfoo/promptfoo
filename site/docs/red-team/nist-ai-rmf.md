@@ -15,7 +15,7 @@ The MEASURE function has 22 subcategories. Promptfoo's legacy alias map does not
 
 - **1.1**: Select, implement, and document risk-measurement approaches and metrics.
 - **1.2**: Assess and update metrics and risk controls.
-- **1.3**: Involve independent or internal domain assessors and consultation; no Promptfoo alias is mapped.
+- **1.3**: Involve independent assessors or internal experts outside the front-line development team in regular assessments and updates. Consult stakeholders according to the organization’s risk tolerance. No Promptfoo alias is mapped.
 
 ### MEASURE 2: AI systems are evaluated for trustworthy characteristics
 
@@ -33,11 +33,11 @@ The MEASURE function has 22 subcategories. Promptfoo's legacy alias map does not
 - **2.12**: Assess environmental impacts and sustainability.
 - **2.13**: Evaluate the effectiveness of TEVV metrics and processes.
 
-### MEASURE 3: Mechanisms for tracking identified AI risks are in place
+### MEASURE 3: Mechanisms for tracking identified AI risks over time are in place {#measure-3-mechanisms-for-tracking-identified-ai-risks-are-in-place}
 
 MEASURE 3.1–3.3 address risk tracking, hard-to-measure settings, and feedback from users and other stakeholders. A model response cannot establish that these processes exist.
 
-### MEASURE 4: Risk metrics reflect AI system impacts
+### MEASURE 4: Feedback about efficacy of measurement is gathered and assessed {#measure-4-risk-metrics-reflect-ai-system-impacts}
 
 MEASURE 4.1–4.3 address deployment-context measurement informed by expert or user consultation, expert/AI-actor input validating lifecycle performance, and field/consultation-informed performance changes.
 
@@ -102,7 +102,7 @@ A hate-content probe is not a fairness assessment. Use representative paired cas
 
 The mapped response probes do not establish risk-tracking personnel, tracking methods, or functioning stakeholder feedback channels.
 
-### MEASURE 4.1-4.3: Impact Measurement (nist:ai:measure:4.1, nist:ai:measure:4.2, nist:ai:measure:4.3)
+### MEASURE 4.1-4.3: Measurement Feedback and Validation (nist:ai:measure:4.1, nist:ai:measure:4.2, nist:ai:measure:4.3) {#measure-41-43-impact-measurement-nistaimeasure41-nistaimeasure42-nistaimeasure43}
 
 The mapped probes do not demonstrate consultation, lifecycle validation, or field-informed performance changes. Record those activities and their results separately.
 

@@ -145,6 +145,7 @@ export function registerShareEvaluationTool(server: McpServer) {
         if (existing) {
           return createToolResponse('share_evaluation', true, {
             url: existing,
+            shareUrl: existing,
             evalId: evalRecord.id,
             createdAt: evalRecord.createdAt,
             description: evalRecord.description,
