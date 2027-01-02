@@ -430,7 +430,7 @@ export default class Eval {
         id: evalsTable.id,
       })
       .from(evalsTable)
-      .orderBy(desc(evalsTable.createdAt))
+      .orderBy(desc(evalsTable.createdAt), desc(evalsTable.id))
       .limit(1);
 
     if (db_results.length === 0) {

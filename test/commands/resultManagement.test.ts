@@ -21,6 +21,7 @@ import {
   createPromptMetrics,
 } from '../factories/eval';
 import { clearEvalTables } from '../util/evalDb';
+import type { SQLiteInsertValue } from 'drizzle-orm/sqlite-core';
 
 vi.mock('@inquirer/confirm', () => ({ default: vi.fn() }));
 vi.mock('../../src/telemetry');
@@ -223,13 +224,51 @@ it.each(['prompt', 'dataset'])(
   },
 );
 
+async function insertHistory(rows: SQLiteInsertValue<typeof evalsTable>[]) {
+  const db = await getDb();
+  for (let offset = 0; offset < rows.length; offset += 50) {
+    await db
+      .insert(evalsTable)
+      .values(rows.slice(offset, offset + 50))
+      .run();
+  }
+}
+
+it('keeps the usage window at the latest match when unrelated evals move it across pages', async () => {
+  await save('latest', 'Rome', 1000, 'Earlier', 'One');
+  await save('middle', 'Rome', 999, 'Earlier', 'Two');
+  await save('lastin', 'Rome', 901, 'Earlier', 'Three');
+  await save('beyond', 'Rome', 900, 'Earlier', 'Four');
+  const unrelated = (time: number) => ({
+    id: 'other-' + time,
+    createdAt: time,
+    results: {},
+    config: { tests: dataset('Oslo') },
+    prompts: [createCompletedPrompt('Other')],
+  });
+  // The oldest included use is 99 evals behind the newest one.
+  await insertHistory(Array.from({ length: 97 }, (_, i) => unrelated(902 + i)));
+  await insertHistory(Array.from({ length: 98 }, (_, i) => unrelated(1001 + i)));
+  for (const rank of [99, 100, 101]) {
+    if (rank > 99) {
+      await insertHistory([unrelated(1000 + rank)]);
+    }
+    for (const hash of [earlier, rome]) {
+      const { stdout } = await ok('show', short(hash));
+      expect.soft(stdout, String(rank)).toContain('latest');
+      expect.soft(stdout, String(rank)).toContain('middle');
+      expect.soft(stdout, String(rank)).toContain('lastin');
+      expect.soft(stdout, String(rank)).not.toContain('beyond');
+    }
+  }
+});
+
 it('finds prompts and datasets in older evaluations without changing list limits', async () => {
   await save('eval-old', 'Rome', 1000, 'Earlier');
   await save('anchor-tied', 'Paris', 2000, 'Tied');
 
   // Seed two full pages of newer evaluations with the same timestamp.
   // Using the persisted eval metadata is sufficient for the show/query path.
-  const db = await getDb();
   const newerPrompt = createCompletedPrompt('Newer');
   const rows = Array.from({ length: DEFAULT_QUERY_LIMIT * 2 }, (_, index) => ({
     id: 'newer-' + String(index).padStart(3, '0'),
@@ -238,12 +277,7 @@ it('finds prompts and datasets in older evaluations without changing list limits
     config: { tests: dataset('Oslo') },
     prompts: [newerPrompt],
   }));
-  for (let offset = 0; offset < rows.length; offset += 50) {
-    await db
-      .insert(evalsTable)
-      .values(rows.slice(offset, offset + 50))
-      .run();
-  }
+  await insertHistory(rows);
 
   expect((await ok('list', 'prompts', '--ids-only')).lines).not.toContain(earlier);
   expect((await ok('list', 'datasets', '--ids-only')).lines).not.toContain(rome);
@@ -279,12 +313,7 @@ it('finds resources past a legacy text timestamp cursor and into integer timesta
     config: { tests: dataset('Legacy ' + index) },
     prompts: [createCompletedPrompt('Legacy ' + index)],
   }));
-  for (let offset = 0; offset < rows.length; offset += 50) {
-    await db
-      .insert(evalsTable)
-      .values(rows.slice(offset, offset + 50))
-      .run();
-  }
+  await insertHistory(rows);
   await save('integer-old', 'Rome', 1000, 'Earlier');
 
   // Include a row written using the schema default, rather than a JS Date.
@@ -356,6 +385,37 @@ it('finds resources past a legacy text timestamp cursor and into integer timesta
   }
 });
 
+it('skips non-text prompt payloads when bare show searches past a recent dataset', async () => {
+  await insertHistory([
+    {
+      id: 'older',
+      createdAt: 1000,
+      results: {},
+      config: { tests: dataset('Rome') },
+      prompts: sql`json('[{"raw":{"role":"user"}},{"raw":"Earlier"}]')`,
+    },
+  ]);
+  await insertHistory(
+    Array.from({ length: DEFAULT_QUERY_LIMIT }, (_, i) => ({
+      id: 'recent-' + i,
+      createdAt: 2000,
+      results: {},
+      config: { tests: dataset('Oslo') },
+      prompts: [createCompletedPrompt('Newer')],
+    })),
+  );
+  expect((await ok('show', short(oslo))).lines).toContain('Dataset ' + short(oslo));
+  expect((await ok('show', 'prompt', earlier)).stdout).toContain('older');
+  expect((await ok('show', 'dataset', rome)).stdout).toContain(short(earlier));
+});
+
+it('can look past an unparseable legacy timestamp', async () => {
+  await seed();
+  await insertHistory([{ id: 'broken-date', createdAt: sql`'unknown'`, results: {}, config: {} }]);
+  expect((await ok('show', 'prompt', earlier)).stdout).toContain('eval-a');
+  expect((await ok('show', 'dataset', rome)).stdout).toContain('eval-a');
+});
+
 it('uses an ordered range seek for historical evaluation pages', async () => {
   const db = await getDb();
   const rows = Array.from({ length: DEFAULT_QUERY_LIMIT * 2 + 1 }, (_, index) => ({
@@ -365,12 +425,7 @@ it('uses an ordered range seek for historical evaluation pages', async () => {
     config: {},
     prompts: [],
   }));
-  for (let offset = 0; offset < rows.length; offset += 50) {
-    await db
-      .insert(evalsTable)
-      .values(rows.slice(offset, offset + 50))
-      .run();
-  }
+  await insertHistory(rows);
 
   const firstPage = await Eval.getManyPage(DEFAULT_QUERY_LIMIT);
   expect(firstPage.nextCursor?.id).toBe('seek-101');
@@ -411,7 +466,6 @@ it('uses an ordered range seek for historical evaluation pages', async () => {
 });
 
 it('routes full IDs from the recent eval list consistently when timestamps tie', async () => {
-  const db = await getDb();
   const boundaryId = 'tie-101';
   await save(boundaryId, 'Paris', 2000, 'Latest');
   const rows = Array.from({ length: DEFAULT_QUERY_LIMIT * 2 + 1 }, (_, index) => ({
@@ -421,15 +475,11 @@ it('routes full IDs from the recent eval list consistently when timestamps tie',
     config: { tests: dataset('Oslo') },
     prompts: [createCompletedPrompt('Tied')],
   })).filter(({ id }) => id !== boundaryId);
-  for (let offset = 0; offset < rows.length; offset += 50) {
-    await db
-      .insert(evalsTable)
-      .values(rows.slice(offset, offset + 50))
-      .run();
-  }
+  await insertHistory(rows);
   const listed = (await ok('list', 'evals', '--ids-only')).lines;
   expect(listed).toHaveLength(DEFAULT_QUERY_LIMIT);
   expect(listed[0]).toBe('tie-200');
+  expect((await Eval.latest())?.id).toBe(listed[0]);
   expect(listed.at(-1)).toBe(boundaryId);
   expect(listed).not.toContain('tie-000');
 

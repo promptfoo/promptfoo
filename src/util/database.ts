@@ -147,6 +147,12 @@ export async function updateResult(
   }
 }
 
+// Imported evals can contain non-text prompts that have no raw string hash.
+function resourcePrompts(evaluation: Eval) {
+  const prompts = evaluation.getPrompts();
+  return Array.isArray(prompts) ? prompts.filter((prompt) => typeof prompt?.raw === 'string') : [];
+}
+
 function groupPrompts(
   evals: Eval[],
   predicate: (datasetId: string) => boolean = () => true,
@@ -155,21 +161,20 @@ function groupPrompts(
 
   for (const eval_ of evals) {
     const timestamp = eval_.createdAt;
-    const createdAt = new Date(timestamp).toISOString();
     const datasetId = sha256(JSON.stringify(eval_.config.tests || []));
     if (predicate(datasetId)) {
-      for (const prompt of eval_.getPrompts()) {
+      for (const prompt of resourcePrompts(eval_)) {
         const promptId = sha256(prompt.raw);
         const group = (groupedPrompts[promptId] ??= {
           count: 0,
           id: promptId,
           prompt,
-          recentEvalDate: new Date(createdAt),
+          recentEvalDate: new Date(timestamp),
           recentEvalId: eval_.id,
           evals: [],
         });
         if (timestamp > group.recentEvalDate.getTime()) {
-          group.recentEvalDate = new Date(createdAt);
+          group.recentEvalDate = new Date(timestamp);
         }
         group.count = group.evals.push({ id: eval_.id, datasetId, metrics: prompt.metrics });
       }
@@ -196,7 +201,6 @@ function groupTestCases(evals: Eval[]): TestCasesWithMetadata[] {
 
   for (const evl of evals) {
     const { id: evalId, config, createdAt } = evl;
-    const date = new Date(createdAt).toISOString();
     // Same config projection as toResultsFile, without loading result rows.
     const { tests: testCases } = sanitizeConfigForOutput(config, getStripFlags(config.env));
     if (!testCases) {
@@ -213,7 +217,7 @@ function groupTestCases(evals: Eval[]): TestCasesWithMetadata[] {
       id,
       count: 0,
       testCases: testCases as TestCasesWithMetadata['testCases'],
-      recentEvalDate: new Date(date),
+      recentEvalDate: new Date(createdAt),
       recentEvalId: evalId,
       prompts: {},
     });
@@ -222,7 +226,7 @@ function groupTestCases(evals: Eval[]): TestCasesWithMetadata[] {
       dataset.recentEvalDate = new Date(createdAt);
     }
 
-    for (const prompt of evl.getPrompts()) {
+    for (const prompt of resourcePrompts(evl)) {
       const promptId = sha256(prompt.raw);
       dataset.prompts[promptId] ??= { id: promptId, prompt, evalId };
     }
@@ -242,30 +246,38 @@ export async function getPrompts(limit: number = DEFAULT_QUERY_LIMIT) {
   return groupPrompts(await Eval.getMany(limit));
 }
 
-// The display limit is appropriate for listing resources, but an explicit
-// ID lookup must be able to search older evaluations. Keep only one page
-// of metadata in memory, preserving the newest matching prefix.
-async function findInEvalPages<T extends { id: string }>(
+async function findInEvalPages<T extends { id: string; recentEvalId: string }>(
   hash: string,
   group: (evals: Eval[]) => T[],
 ): Promise<T | undefined> {
+  // A typo in a bare eval ID should not scan the entire history twice.
+  if (!/^[a-f0-9]{0,64}$/.test(hash)) {
+    return undefined;
+  }
   let before: EvalPageCursor | undefined;
-  while (true) {
+  do {
     const { evals, nextCursor } = await Eval.getManyPage(DEFAULT_QUERY_LIMIT, before);
     const match = group(evals).find((resource) => resource.id.startsWith(hash));
-    if (match || !nextCursor || evals.length < DEFAULT_QUERY_LIMIT) {
-      return match;
+    before = evals.length === DEFAULT_QUERY_LIMIT ? nextCursor : undefined;
+    if (match) {
+      // Anchor the usage summary at the newest match, so unrelated new evals
+      // cannot split its history across an arbitrary page boundary.
+      const start = evals.findIndex((ev) => ev.id === match.recentEvalId);
+      if (!before || start === 0) {
+        return match;
+      }
+      const older = await Eval.getManyPage(start, before);
+      return group(evals.slice(start).concat(older.evals)).find(({ id }) => id === match.id);
     }
-    // The ID breaks ties when several evaluations share a timestamp.
-    before = nextCursor;
-  }
+  } while (before);
+  return undefined;
 }
 
-export async function getPromptFromHash(hash: string) {
+export function getPromptFromHash(hash: string) {
   return findInEvalPages(hash, groupPrompts);
 }
 
-export async function getDatasetFromHash(hash: string) {
+export function getDatasetFromHash(hash: string) {
   return findInEvalPages(hash, groupTestCases);
 }
 
