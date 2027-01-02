@@ -1,5 +1,7 @@
 import path from 'path';
+import { isPromise } from 'util/types';
 
+import { type Expression, parseExpressionAt, type Super } from 'acorn';
 import WebSocket, { type ClientOptions } from 'ws';
 import cliState from '../cliState';
 import { importModule } from '../esm';
@@ -133,6 +135,89 @@ export function createTransformResponse(parser: any): (data: any) => ProviderRes
   return (data) => ({ output: data });
 }
 
+function isInlineHandler(expression: Expression | Super | null | undefined): boolean {
+  // A bound function is still an inline handler, but context.callback.bind(...)
+  // must never turn a value from the caller into an executable transform.
+  while (expression?.type === 'CallExpression' && expression.callee.type === 'MemberExpression') {
+    const { computed, property, object } = expression.callee;
+    const bind = computed
+      ? property.type === 'Literal' && property.value === 'bind'
+      : property.type === 'Identifier' && property.name === 'bind';
+    if (!bind) {
+      return false;
+    }
+    expression = object;
+  }
+  return (
+    expression?.type === 'ArrowFunctionExpression' || expression?.type === 'FunctionExpression'
+  );
+}
+
+function compileStreamResponse(source: string) {
+  const params = ['accumulator', 'data', 'context', 'process'];
+  // Inspect the outer expression. A callback inside a tuple or a statement
+  // body does not make the whole transform a handler.
+  const expression = `(${source}\n)`;
+  try {
+    // Parse in the same function context as new Function (including new.target).
+    const wrapped = `function(){ return ${expression}; }`;
+    const fn = parseExpressionAt(wrapped, 0, { ecmaVersion: 'latest' });
+    const first = fn.type === 'FunctionExpression' && fn.body.body[0];
+    const value = first && first.type === 'ReturnStatement' ? first.argument : null;
+    // Keep implicit factory calls and method receivers only for expressions
+    // that were already invoked before multiline handlers were supported.
+    const legacy = /^(\(.*?\)\s*=>|function\s*\(.*?\))/.test(source);
+    if (legacy) {
+      const chain = value?.type === 'ChainExpression';
+      const member = chain ? value.expression : value;
+      if (member?.type !== 'MemberExpression') {
+        // Factories and conditional expressions can also return the tuple directly.
+        return new Function(
+          ...params,
+          `return (fn => typeof fn === "function" ? fn(accumulator, data, context) : fn)(${expression});`,
+        );
+      }
+      if (!member.computed || (chain && !member.optional)) {
+        // Preserve the receiver and any short-circuit earlier in the chain.
+        return new Function(
+          ...params,
+          `return ${expression}${chain ? '?.' : ''}(accumulator, data, context);`,
+        );
+      }
+      // An index may select a tuple or a method. Defer the key for obj?.[key].
+      const { object, property } = member;
+      const receiver = wrapped.slice(object.start, object.end);
+      const key = wrapped.slice(property.start, property.end);
+      return new Function(
+        ...params,
+        `return ((target, key) => {
+          const member = target${chain ? '?.' : ''}[key()];
+          return typeof member === "function"
+            ? Reflect.apply(member, target, [accumulator, data, context])
+            : member;
+        })((${receiver}), () => (${key}));`,
+      );
+    }
+    return new Function(
+      ...params,
+      `return ${expression}${isInlineHandler(value) ? '(accumulator, data, context)' : ''};`,
+    );
+  } catch (error) {
+    if (!(error instanceof SyntaxError) || !/\breturn\b/.test(source)) {
+      throw error;
+    }
+    try {
+      return new Function(...params, source);
+    } catch (bodyError) {
+      if (!(bodyError instanceof SyntaxError)) {
+        throw bodyError;
+      }
+      // Locals can shadow the injected names. A function scope keeps directives active.
+      return new Function(...params, `return (function () {\n${source}\n})(...arguments);`);
+    }
+  }
+}
+
 export async function createStreamResponse(
   transform: string | Function | undefined,
 ): Promise<StreamResponse> {
@@ -156,15 +241,10 @@ export async function createStreamResponse(
     errorPrefix += ` from ${filename}`;
   } else if (typeof transform === 'string') {
     const code = transform.trim();
-    const body = /^(\(.*?\)\s*=>|function\s*\(.*?\))/.test(code)
-      ? `return (${code})(accumulator, data, context)`
-      : /\breturn\b/.test(code)
-        ? code
-        : `return (${code})`;
     // Compile once, inside the request so malformed code rejects that request.
     let run: Function | undefined;
     return (accumulator, data, context) => {
-      run ??= new Function('accumulator', 'data', 'context', 'process', body);
+      run ??= compileStreamResponse(code);
       return run(accumulator, data, context, getProcessShim());
     };
   } else {
@@ -305,7 +385,13 @@ export class WebSocketProvider implements ApiProvider {
         if (streamResponse) {
           resetTimeout();
           try {
-            const [newAccumulator, isComplete] = streamResponse(accumulator, event, context);
+            const frame = streamResponse(accumulator, event, context);
+            if (isPromise(frame)) {
+              // Consume any rejection before closing the socket.
+              void frame.catch(() => undefined);
+              throw new TypeError('streamResponse must return [result, complete] synchronously');
+            }
+            const [newAccumulator, isComplete] = frame;
             accumulator = newAccumulator;
             if (isComplete) {
               settle(processResult(accumulator));

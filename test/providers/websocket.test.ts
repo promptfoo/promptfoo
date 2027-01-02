@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import WebSocket from 'ws';
 import logger from '../../src/logger';
 import { loadApiProvider } from '../../src/providers';
-import { WebSocketProvider } from '../../src/providers/websocket';
+import { createStreamResponse, WebSocketProvider } from '../../src/providers/websocket';
 import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
 import { DEFAULT_RETRY_POLICY, shouldRetry } from '../../src/scheduler/retryPolicy';
 import { isProviderResponseRateLimited } from '../../src/scheduler/types';
@@ -175,8 +175,39 @@ it.each([
   'const output = data.data; return [{ output }, true];',
   '(_acc, event) => [{ output: event.data }, true]',
   'function (acc, event) { return [{ output: event.data }, true]; }',
+  '(accumulator,\n event) => [{ output: event.data }, true]',
+  'function handler(acc, data) { return [{ output: data.data }, true]; }',
+  'function payload(e) { return e.data; } return [{ output: payload(data) }, true];',
+  '(() => (a, d) => [{ output: d.data }, true])()',
+  '(() => (a, d) => [{ output: d.data }, true])?.()',
+  '(() => null)() ?? ((a, d) => [{ output: d.data }, true])',
+  '((o) => o)({ prefix: "ans", read() { return [{ output: this.prefix + "wer" }, true]; } })?.read',
+  '((o) => o)({ prefix: "ans", read() { return [{ output: this.prefix + "wer" }, true]; } })?.["read"]',
+  '((rows) => rows)([[{ output: data.data }, true]])?.[0]',
+  '(() => { return (a, d) => [{ output: d.data }, true]; })()',
+  '(() => function (a, d) { return [{ output: d.data }, true]; })()',
+  'function named(a, d) { return [{ output: d.data }, true]; }.bind(null)',
+  '((o) => o)({ prefix: "ans", read() { return [{ output: this.prefix + "wer" }, true]; } }).read',
+  '((o) => o)({ prefix: "ans", read() { return [{ output: this.prefix + "wer" }, true]; } })["read"]',
+  '(() => [{ output: data.data }, true])()',
+  '((rows) => rows)([[{ output: data.data }, true]])[0]',
+  '(a, d) => [{ output: new.target ? "other" : d.data }, true]',
+  'const context = data.data; return [{ output: context }, true];',
+  '"use strict"; return [{ output: this === undefined ? data.data : "wrong" }, true];',
+  '"custom"; /* keep strict */ "use strict"; const context = data.data; return [{ output: this === undefined ? context : "wrong" }, true];',
 ])('runs the stream transform %s', async (streamResponse) => {
   expect(await fromPeer({ streamResponse }, 'answer')).toEqual({ output: 'answer' });
+});
+
+it('only skips a computed key when the chain short-circuits', async () => {
+  const direct = await createStreamResponse('((o) => o)(data.source)?.[data.key()]');
+  const nested = await createStreamResponse('((o) => o)(data.source)?.child[data.key()]');
+  const key = vi.fn();
+  expect(direct({}, { source: null, key }, undefined)).toBeUndefined();
+  expect(nested({}, { source: null, key }, undefined)).toBeUndefined();
+  expect(key).not.toHaveBeenCalled();
+  expect(() => nested({}, { source: { child: null }, key }, undefined)).toThrow(TypeError);
+  expect(key).toHaveBeenCalledOnce();
 });
 
 it.each([{ transformResponse: 'data' }, { streamResponse: '[JSON.parse(data.data), true]' }])(
@@ -443,7 +474,25 @@ it.each([
   ['throwing function', throwing(new Error('broken stream')), /broken stream/],
   ['thrown string', throwing('broken stream'), /broken stream/],
   ['throwing expression', '(a, b) => { throw new Error("broken stream") }', /broken stream/],
+  ['thrown null', '(a, b) => { throw null }', /streamResponse/],
+  ['thrown undefined', '(a, b) => { throw undefined }', /streamResponse/],
   ['bad syntax', 'invalid !!!', /streamResponse/],
+  ['rejected promise', '(a,\nb) => Promise.reject("broken")', /synchronously/],
+  ['async callback', 'async (a, b) => { throw new Error("broken") }', /synchronously/],
+  ['resolved promise', 'async (a, b) => [a, true]', /synchronously/],
+  [
+    'named call result',
+    'function get() { return () => [{ output: "bad" }, true]; }.call(null)',
+    /streamResponse/,
+  ],
+  [
+    'multiline method',
+    '((o\n) => o)({ read() { return [{ output: "bad" }, true]; } }).read',
+    /streamResponse/,
+  ],
+  ['computed callback', '[() => [{ output: "bad" }, true]][0]', /streamResponse/],
+  ['returned callback', 'return () => [{ output: "bad" }, true]', /streamResponse/],
+  ['bound callback value', '[() => [{ output: "bad" }, true]][0].bind(null)', /streamResponse/],
   ['malformed result', () => ({}), /streamResponse/],
 ] as const)(
   'reports a stream transform failure (%s) and closes its socket',
@@ -451,6 +500,31 @@ it.each([
     await expect(fromPeer({ streamResponse }, 'part')).rejects.toThrow(message);
   },
 );
+
+it.each(['.bind', '["b" + "ind"]'])('keeps the receiver of an inline %s handler', async (bind) => {
+  const streamResponse = `function (a, d) {
+    return [{ output: this.prefix + d.data }, true];
+  }${bind}({ prefix: 'result: ' })`;
+  expect(await fromPeer({ streamResponse }, 'part')).toEqual({ output: 'result: part' });
+});
+
+it('keeps multiline statements with a nested callback as a function body', async () => {
+  const streamResponse = `(accumulator.output ??= []).push(
+    ...JSON.parse(data.data).map((part) => part.text));
+    return [{ output: accumulator.output.join('') }, true];`;
+  expect(await fromPeer({ streamResponse }, '[{"text":"a"},{"text":"b"}]')).toEqual({
+    output: 'ab',
+  });
+});
+
+it('keeps the tuple returned by a multiline expression with a nested callback', async () => {
+  const streamResponse = `(
+    [{ output: JSON.parse(data.data).map((part) => part.text).join('') }, true]
+  )`;
+  expect(await fromPeer({ streamResponse }, '[{"text":"a"},{"text":"b"}]')).toEqual({
+    output: 'ab',
+  });
+});
 
 it.each([
   [1001, true, false],
