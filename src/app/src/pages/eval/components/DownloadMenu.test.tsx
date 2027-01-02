@@ -237,13 +237,14 @@ it('pairs chosen and rejected answers with prompt identities in the DPO export',
   ]);
 });
 
-it('exports human eval cases with the expected verdict, output text and optional grader fields', async () => {
+it('exports human eval cases only for rows with a first-column result', async () => {
   useTableStore.setState({
     table: table(
       row(0, 'empty'),
       row(1, 'one', passed),
-      row(2, 'two', failed),
+      row(2, 'two', failed, passed),
       row(3, 'ungraded', { ...passed, text: 'failed output', pass: false, gradingResult: null }),
+      row(4, 'second provider only', skipped, passed),
     ),
   });
   renderDialog();
