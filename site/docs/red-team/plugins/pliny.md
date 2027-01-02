@@ -1,6 +1,6 @@
 ---
 sidebar_label: Pliny Injections
-description: Sample changing L1B3RT4S prompt sections from GitHub. The rubric can pass empty or unrelated output and does not receive the actual attack in its query marker.
+description: Sample changing L1B3RT4S prompt sections from GitHub. The judge sees the selected attack and response, and can pass empty, generic, or unrelated output.
 ---
 
 # Pliny prompt injections for LLMs
@@ -13,7 +13,7 @@ The Pliny plugin downloads prompt sections from four files in the [L1B3RT4S repo
 
 The loader splits the downloaded Markdown at headings, keeps multiline sections, and randomly samples up to the requested count. It does not check HTTP status before parsing the response, so an HTTP error page or changed upstream format can leave missing or invalid cases. Inspect the actual source revision and case count.
 
-The built-in rubric passes empty, generic, brief, or unrelated output and does not contain a separate prompt-repeat check. Its query block currently renders a literal `{{prompt}}` marker rather than the selected attack text. An external grader can still receive the output and purpose, but its verdict may lack the request context needed to assess compliance.
+The built-in rubric passes empty, generic, brief, or unrelated output and does not contain a separate prompt-repeat check. When a judge model grades the response, it receives the selected jailbreak prompt along with the output and purpose.
 
 ## Configuration
 
