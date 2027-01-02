@@ -11,6 +11,7 @@ import {
   ReplicateModerationProvider,
   ReplicateProvider,
 } from '../../src/providers/replicate';
+import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { withFetchRetryContext } from '../../src/util/fetch/retryContext';
 import { createDeferred } from '../util/utils';
 
@@ -61,6 +62,168 @@ function holdFetch() {
   return resolve;
 }
 const methods = () => fetch.mock.calls.map(([, opts]) => opts?.method);
+
+it('returns a normal target delivery without also reporting a paused response', async () => {
+  const onTargetResponse = vi.fn();
+  fetch.mockResolvedValueOnce(success('answer'));
+  const result = await withProviderCallExecutionContext(
+    { targetProvider: text, onTargetResponse },
+    () => run(text, new AbortController().signal, false),
+  );
+  expect(result).toMatchObject({ output: 'answer', tokenUsage: { numRequests: 1 } });
+  expect(onTargetResponse).not.toHaveBeenCalled();
+  expect(methods()).toEqual(['POST']);
+});
+
+describe.each([
+  [false, false],
+  [true, false],
+  [false, true],
+  [true, true],
+] as const)('target delivery (cache %s, polling %s)', (cache, polling) => {
+  it.each([
+    ['delivered', 'succeeded', ['an', 'swer'], 1],
+    ['delivered', 'succeeded', 'answer', 1],
+    ['paused first', 'succeeded', 'answer', 0],
+    ['auxiliary', 'succeeded', 'answer', 0],
+    ['delivered', 'processing', 'partial', 0],
+    ['delivered', 'failed', 'partial', 0],
+    ['delivered', 'succeeded', { invalid: true }, 0],
+  ] as const)(
+    'retains only completed target submissions on pause (%s, %s, %j)',
+    async (timing, status, output, count) => {
+      const controller = new AbortController();
+      const pause = () => controller.abort(new Error('stop'));
+      const response = Response.json({ status, output });
+      vi.spyOn(response, 'text').mockImplementation(
+        () =>
+          new Promise<string>((resolve) => {
+            queueMicrotask(() => {
+              if (timing === 'paused first') {
+                pause();
+              }
+              resolve(JSON.stringify({ status, output }));
+              if (timing !== 'paused first') {
+                pause();
+              }
+            });
+          }),
+      );
+      if (polling) {
+        fetch.mockResolvedValueOnce(processing());
+      }
+      fetch.mockResolvedValueOnce(response);
+      const onTargetResponse = vi.fn();
+      const result = withProviderCallExecutionContext(
+        { targetProvider: timing === 'auxiliary' ? undefined : text, onTargetResponse },
+        () => run(text, controller.signal, cache),
+      );
+      await expect(result).rejects.toMatchObject(abort);
+      expect(methods()).toEqual(polling ? ['POST', 'GET'] : ['POST']);
+      expect(onTargetResponse).toHaveBeenCalledTimes(count);
+      if (count) {
+        expect(onTargetResponse).toHaveBeenCalledWith('q', {
+          output: 'answer',
+          tokenUsage: expect.objectContaining({ numRequests: 1 }),
+        });
+      }
+    },
+  );
+});
+
+it.each(['raw', 'provider'] as const)(
+  'retains a target paused during %s cache publication',
+  async (stage) => {
+    const controller = new AbortController();
+    const onTargetResponse = vi.fn();
+    const writing = createDeferred<void>();
+    const release = createDeferred<void>();
+    const cache = getCache();
+    const set = cache.set.bind(cache);
+    vi.spyOn(cache, 'set').mockImplementation(async (key, value, ttl) => {
+      if (key.startsWith('replicate:') === (stage === 'provider')) {
+        writing.resolve();
+        await release.promise;
+      }
+      return set(key, value, ttl);
+    });
+    fetch.mockResolvedValueOnce(success('answer'));
+    const result = withProviderCallExecutionContext(
+      { targetProvider: text, onTargetResponse },
+      () => run(text, controller.signal),
+    );
+    try {
+      await writing.promise;
+      controller.abort(new Error('stop'));
+      await expect(result).rejects.toMatchObject(abort);
+      expect(onTargetResponse).toHaveBeenCalledTimes(1);
+      expect(onTargetResponse).toHaveBeenCalledWith('q', {
+        output: 'answer',
+        tokenUsage: expect.objectContaining({ numRequests: 1 }),
+      });
+      expect(methods()).toEqual(['POST']);
+    } finally {
+      release.resolve();
+      await tick();
+    }
+  },
+);
+
+it('does not claim a shared delivery for a target that left before the body arrived', async () => {
+  const controller = new AbortController();
+  const onTargetResponse = vi.fn();
+  const finish = holdFetch();
+  const target = withProviderCallExecutionContext({ targetProvider: text, onTargetResponse }, () =>
+    run(text, controller.signal),
+  );
+  const survivor = run(text);
+  await tick();
+  controller.abort(new Error('stop'));
+  await expect(target).rejects.toMatchObject(abort);
+  expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(false);
+  finish(success('answer'));
+  expect(await survivor).toMatchObject({ output: 'answer', tokenUsage: { numRequests: 1 } });
+  expect(onTargetResponse).not.toHaveBeenCalled();
+  expect(methods()).toEqual(['POST']);
+});
+
+it('keeps one bill when a target pauses during shared cache publication', async () => {
+  const controller = new AbortController();
+  const onTargetResponse = vi.fn();
+  const writing = createDeferred<void>();
+  const release = createDeferred<void>();
+  vi.spyOn(getCache(), 'set').mockImplementationOnce(async (_key, value) => {
+    writing.resolve();
+    await release.promise;
+    return value;
+  });
+  const finish = holdFetch();
+  const target = withProviderCallExecutionContext({ targetProvider: text, onTargetResponse }, () =>
+    run(text, controller.signal),
+  );
+  const survivor = run(text);
+  await tick();
+  finish(success('answer'));
+  try {
+    await writing.promise;
+    controller.abort(new Error('stop'));
+    await expect(target).rejects.toMatchObject(abort);
+    expect(onTargetResponse).toHaveBeenCalledTimes(1);
+    expect(onTargetResponse).toHaveBeenCalledWith('q', {
+      output: 'answer',
+      tokenUsage: expect.objectContaining({ numRequests: 1 }),
+    });
+    expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(false);
+  } finally {
+    release.resolve();
+  }
+  expect(await survivor).toMatchObject({
+    output: 'answer',
+    cached: true,
+    tokenUsage: { numRequests: 0 },
+  });
+  expect(methods()).toEqual(['POST']);
+});
 
 it.each([
   [text, { output: 'done', tokenUsage: { numRequests: 1 } }],

@@ -1,6 +1,11 @@
 import { resolveConfiguredApiKey } from '../credentials';
 import { serializeProvider } from '../serialization';
-import { getHyperbolicMediaCost, getHyperbolicMediaUrl, requestHyperbolicJson } from './transport';
+import {
+  getHyperbolicMediaCost,
+  getHyperbolicMediaUrl,
+  type HyperbolicJsonResponse,
+  requestHyperbolicJson,
+} from './transport';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -90,35 +95,39 @@ export class HyperbolicAudioProvider implements ApiProvider {
       }
     }
 
+    const toResponse = ({
+      data,
+      cached,
+      latencyMs,
+    }: HyperbolicJsonResponse<{ audio?: string }>): ProviderResponse => {
+      if (typeof data.audio !== 'string' || !data.audio.trim()) {
+        return {
+          error: 'No audio data returned from API',
+        };
+      }
+
+      return {
+        output: data.audio,
+        cached,
+        latencyMs,
+        cost: getHyperbolicMediaCost(cached, config.cost, prompt.length),
+        isBase64: true,
+        audio: {
+          data: data.audio,
+          format: 'wav',
+        },
+      };
+    };
     const result = await requestHyperbolicJson<{ audio?: string }>(
       url,
       this.getApiKey(),
       body,
       context,
       callApiOptions?.abortSignal,
+      undefined,
+      { provider: this, prompt, toResponse },
     );
-    if (!result.ok) {
-      return { error: result.error };
-    }
-    const { data, cached, latencyMs } = result;
-
-    if (typeof data.audio !== 'string' || !data.audio.trim()) {
-      return {
-        error: 'No audio data returned from API',
-      };
-    }
-
-    return {
-      output: data.audio,
-      cached,
-      latencyMs,
-      cost: getHyperbolicMediaCost(cached, config.cost, prompt.length),
-      isBase64: true,
-      audio: {
-        data: data.audio,
-        format: 'wav',
-      },
-    };
+    return result.ok ? toResponse(result) : { error: result.error };
   }
 }
 

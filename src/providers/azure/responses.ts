@@ -33,6 +33,7 @@ import {
   getRequestTimeoutMs,
   LONG_RUNNING_MODEL_TIMEOUT_MS,
 } from '../shared';
+import { getTargetFetchObserver } from '../targetResponse';
 import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
 import { AzureGenericProvider } from './generic';
 import { calculateAzureCost, isAzureReasoningModel } from './util';
@@ -340,13 +341,14 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
     });
     return withGenAISpan(
       { ...spanContext, openaiApiType: 'responses' },
-      () => this.fetchResponse(body, context, callApiOptions?.abortSignal),
+      () => this.fetchResponse(prompt, body, context, callApiOptions?.abortSignal),
       ({ tokenUsage, finishReason, cached }) =>
         extractProviderResponseAttributes({ tokenUsage, finishReason, cached }),
     );
   }
 
   private async fetchResponse(
+    prompt: string,
     body: Record<string, any>,
     context?: CallApiContextParams,
     signal?: AbortSignal,
@@ -362,6 +364,10 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
 
     logger.debug('Calling Azure Responses API', { body });
 
+    const observer =
+      body.stream || body.background || body.functionToolCallbacks
+        ? undefined
+        : getTargetFetchObserver<{ status?: string }>(this, signal);
     let data, status, statusText;
     let latencyMs: number | undefined;
     let cached = false;
@@ -385,6 +391,8 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
         timeout,
         'json',
         Boolean(body.conversation) || (context?.bustCache ?? context?.debug),
+        undefined,
+        observer?.onPrepared,
       ));
 
       if (status < 200 || status >= 300) {
@@ -403,6 +411,11 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
         };
       }
     } catch (err) {
+      await observer?.publishOnAbort(err, prompt, ({ data, cached, latencyMs }) =>
+        data && (!data.status || data.status === 'completed' || data.status === 'incomplete')
+          ? this.normalizeResponse(body, context, data, cached, latencyMs)
+          : undefined,
+      );
       signal?.throwIfAborted();
       const rateLimitResponse = getOpenAiRateLimitResponse(err);
       if (rateLimitResponse) {
@@ -414,6 +427,16 @@ export class AzureResponsesProvider extends AzureGenericProvider<AzureResponsesO
       };
     }
 
+    return this.normalizeResponse(body, context, data, cached, latencyMs);
+  }
+
+  private async normalizeResponse(
+    body: Record<string, any>,
+    context: CallApiContextParams | undefined,
+    data: unknown,
+    cached: boolean,
+    latencyMs?: number,
+  ): Promise<ProviderResponse> {
     logger.debug('\tAzure Responses API response', { data });
 
     // Use the shared response processor for all response processing

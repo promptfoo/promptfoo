@@ -1,8 +1,15 @@
 import logger from '../../logger';
 import { fetchProviderApi } from '../fetch';
-import { getRequestTimeoutMs, isSafeCost, shouldBustProviderCache } from '../shared';
+import {
+  getRequestTimeoutMs,
+  isCallerAbortError,
+  isSafeCost,
+  shouldBustProviderCache,
+} from '../shared';
+import { getTargetResponseHandler } from '../targetResponse';
 
-import type { CallApiContextParams } from '../../types/providers';
+import type { FetchWithCacheResult } from '../../cache';
+import type { ApiProvider, CallApiContextParams, ProviderResponse } from '../../types/providers';
 
 export function parseHyperbolicUrl(baseUrl: string, path = ''): URL {
   const url = URL.parse(baseUrl);
@@ -41,10 +48,33 @@ export function getHyperbolicMediaCost(cached: boolean, rate?: number, units = 1
   return isSafeCost(cost) ? cost : undefined;
 }
 
-type JsonResult<T> =
-  { ok: true; data: T; cached: boolean; latencyMs?: number } | { ok: false; error: string };
+export type HyperbolicJsonResponse<T> = { data: T; cached: boolean; latencyMs?: number };
 
-// Model validation and media parsing remain in the provider classes.
+type JsonResult<T> = ({ ok: true } & HyperbolicJsonResponse<T>) | { ok: false; error: string };
+
+function readJsonResult<T>(
+  { data, cached, status, statusText, latencyMs }: FetchWithCacheResult<unknown>,
+  invalidPayloadError: string,
+): JsonResult<T> {
+  if (status < 200 || status >= 300) {
+    return {
+      ok: false,
+      error: `API error: ${status} ${statusText}\n${typeof data === 'string' ? data : JSON.stringify(data)}`,
+    };
+  }
+  if (!data || typeof data !== 'object') {
+    return { ok: false, error: invalidPayloadError };
+  }
+  if ('error' in data && data.error) {
+    return {
+      ok: false,
+      error: typeof data.error === 'string' ? data.error : JSON.stringify(data.error),
+    };
+  }
+  return { ok: true, data: data as T, cached, latencyMs };
+}
+
+// Model validation, media parsing, and pricing remain in the provider classes.
 export async function requestHyperbolicJson<T>(
   url: string,
   apiKey: string | undefined,
@@ -52,6 +82,11 @@ export async function requestHyperbolicJson<T>(
   context?: CallApiContextParams,
   signal?: AbortSignal,
   invalidPayloadError = 'Invalid JSON response from API',
+  completion?: {
+    provider: ApiProvider;
+    prompt: string;
+    toResponse: (result: HyperbolicJsonResponse<T>) => ProviderResponse;
+  },
 ): Promise<JsonResult<T>> {
   signal?.throwIfAborted();
   if (!apiKey) {
@@ -59,8 +94,11 @@ export async function requestHyperbolicJson<T>(
       'API key is not set. Set config.apiKey or config.apiKeyEnvar for the custom endpoint.',
     );
   }
+  const onCompletedTarget = completion && getTargetResponseHandler(completion.provider);
+  let completedResponse: FetchWithCacheResult<unknown> | undefined;
+  let observing = true;
   try {
-    const { data, cached, status, statusText, latencyMs } = await fetchProviderApi<unknown>(
+    const response = await fetchProviderApi<unknown>(
       url,
       {
         method: 'POST',
@@ -71,27 +109,37 @@ export async function requestHyperbolicJson<T>(
       getRequestTimeoutMs(),
       'json',
       shouldBustProviderCache(context),
+      undefined,
+      onCompletedTarget
+        ? (prepared) => {
+            if (observing) {
+              completedResponse = prepared;
+            }
+          }
+        : undefined,
     );
+    completedResponse = response;
     signal?.throwIfAborted();
-    if (status < 200 || status >= 300) {
-      return {
-        ok: false,
-        error: `API error: ${status} ${statusText}\n${typeof data === 'string' ? data : JSON.stringify(data)}`,
-      };
-    }
-    if (!data || typeof data !== 'object') {
-      return { ok: false, error: invalidPayloadError };
-    }
-    if ('error' in data && data.error) {
-      return {
-        ok: false,
-        error: typeof data.error === 'string' ? data.error : JSON.stringify(data.error),
-      };
-    }
-    return { ok: true, data: data as T, cached, latencyMs };
+    return readJsonResult<T>(response, invalidPayloadError);
   } catch (error) {
+    if (
+      onCompletedTarget &&
+      completion &&
+      completedResponse &&
+      isCallerAbortError(error, signal, { requireReasonMatch: true })
+    ) {
+      const result = readJsonResult<T>(completedResponse, invalidPayloadError);
+      if (result.ok) {
+        const response = completion.toResponse(result);
+        if (!response.error) {
+          onCompletedTarget(completion.prompt, response);
+        }
+      }
+    }
     signal?.throwIfAborted();
     logger.error(`API call error: ${String(error)}`);
     return { ok: false, error: `API call error: ${String(error)}` };
+  } finally {
+    observing = false;
   }
 }

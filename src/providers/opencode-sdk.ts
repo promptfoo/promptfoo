@@ -11,6 +11,7 @@ import { getProcessEnv } from '../envars';
 import { importModule } from '../esm';
 import logger, { getLogLevel } from '../logger';
 import { hasCodingAgentAssertion } from '../redteam/plugins/codingAgent/assertions';
+import { getProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
 import {
   cacheResponse,
   generateCacheKey,
@@ -21,6 +22,7 @@ import {
 import { AgenticRunQueue } from './agenticRunQueue';
 import { assertIsolatedWorkingDir, clearRepositoryEnv } from './agentWorkspace';
 import { startOpenCodeServer } from './opencodeLauncher';
+import { getCallerAbortError, isCallerAbortError } from './shared';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -1916,8 +1918,14 @@ export class OpenCodeSDKProvider implements ApiProvider {
   }
 
   private handleCallError(error: unknown, callOptions?: CallApiOptionsParams): ProviderResponse {
+    const executionContext = getProviderCallExecutionContext();
+    const signal = callOptions?.abortSignal;
+    if (executionContext?.onTargetResponse && signal && isCallerAbortError(error, signal)) {
+      throw getCallerAbortError(signal);
+    }
     const isAbort =
-      (error instanceof Error && error.name === 'AbortError') || callOptions?.abortSignal?.aborted;
+      (error instanceof Error && error.name === 'AbortError') ||
+      (!executionContext?.onTargetResponse && signal?.aborted);
 
     if (isAbort) {
       logger.warn('OpenCode SDK call aborted');
@@ -2016,6 +2024,9 @@ export class OpenCodeSDKProvider implements ApiProvider {
       }
 
       if (callOptions?.abortSignal?.aborted) {
+        if (getProviderCallExecutionContext()?.onTargetResponse) {
+          throw getCallerAbortError(callOptions.abortSignal);
+        }
         return { error: 'OpenCode SDK call aborted before it started' };
       }
 
@@ -2031,6 +2042,9 @@ export class OpenCodeSDKProvider implements ApiProvider {
           this.assertServerWorkspace(config, inIsolatedWorkspace);
           session = await this.getOrCreateSession(config, workingDir);
           if (callOptions?.abortSignal?.aborted) {
+            if (getProviderCallExecutionContext()?.onTargetResponse) {
+              throw getCallerAbortError(callOptions.abortSignal);
+            }
             return { error: 'OpenCode SDK call aborted before it started' };
           }
 
@@ -2069,6 +2083,16 @@ export class OpenCodeSDKProvider implements ApiProvider {
           }
 
           if (abortSignal?.aborted) {
+            const executionContext = getProviderCallExecutionContext();
+            if (executionContext?.onTargetResponse) {
+              if (executionContext.targetProvider === this) {
+                executionContext.onTargetResponse(
+                  prompt,
+                  this.buildProviderResponse(config, response, sessionId, [], captureTools),
+                );
+              }
+              throw getCallerAbortError(abortSignal);
+            }
             return { error: 'OpenCode SDK call aborted' };
           }
 
@@ -2086,9 +2110,6 @@ export class OpenCodeSDKProvider implements ApiProvider {
             } catch (e) {
               logger.debug(`[OpenCode SDK] Could not fetch current prompt history: ${e}`);
             }
-            if (abortSignal?.aborted) {
-              return { error: 'OpenCode SDK call aborted' };
-            }
           }
 
           const providerResponse = this.buildProviderResponse(
@@ -2098,6 +2119,16 @@ export class OpenCodeSDKProvider implements ApiProvider {
             history,
             captureTools,
           );
+          if (abortSignal?.aborted) {
+            const executionContext = getProviderCallExecutionContext();
+            if (executionContext?.onTargetResponse) {
+              if (executionContext.targetProvider === this) {
+                executionContext.onTargetResponse(prompt, providerResponse);
+              }
+              throw getCallerAbortError(abortSignal);
+            }
+            return { error: 'OpenCode SDK call aborted' };
+          }
           if (providerResponse.metadata?.codingAgentToolHistory !== 'unavailable') {
             await cacheResponse(cacheResult, providerResponse, 'OpenCode SDK');
           }

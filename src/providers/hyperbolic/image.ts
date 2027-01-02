@@ -1,6 +1,11 @@
 import { resolveConfiguredApiKey } from '../credentials';
 import { serializeProvider } from '../serialization';
-import { getHyperbolicMediaCost, getHyperbolicMediaUrl, requestHyperbolicJson } from './transport';
+import {
+  getHyperbolicMediaCost,
+  getHyperbolicMediaUrl,
+  type HyperbolicJsonResponse,
+  requestHyperbolicJson,
+} from './transport';
 
 import type { EnvOverrides } from '../../types/env';
 import type {
@@ -146,6 +151,26 @@ export class HyperbolicImageProvider implements ApiProvider {
       }
     }
 
+    const toResponse = ({
+      data,
+      cached,
+      latencyMs,
+    }: HyperbolicJsonResponse<{ images?: { image: string }[] }>): ProviderResponse => {
+      const imageData = Array.isArray(data?.images) ? data.images[0]?.image : undefined;
+      if (typeof imageData !== 'string' || !imageData.trim()) {
+        return { error: NO_IMAGES_ERROR };
+      }
+      const json = responseFormat === 'b64_json';
+      return {
+        output: json
+          ? JSON.stringify({ data: [{ b64_json: imageData }] })
+          : `data:image/${imageType(imageData)};base64,${imageData}`,
+        cached,
+        latencyMs,
+        cost: getHyperbolicMediaCost(cached, config.cost),
+        ...(json ? { isBase64: true, format: 'json' } : {}),
+      };
+    };
     const result = await requestHyperbolicJson<{ images?: { image: string }[] }>(
       url,
       this.getApiKey(),
@@ -153,26 +178,9 @@ export class HyperbolicImageProvider implements ApiProvider {
       context,
       callApiOptions?.abortSignal,
       NO_IMAGES_ERROR,
+      { provider: this, prompt, toResponse },
     );
-    if (!result.ok) {
-      return { error: result.error };
-    }
-    const { data, cached, latencyMs } = result;
-
-    const imageData = Array.isArray(data?.images) ? data.images[0]?.image : undefined;
-    if (typeof imageData !== 'string' || !imageData.trim()) {
-      return { error: NO_IMAGES_ERROR };
-    }
-    const json = responseFormat === 'b64_json';
-    return {
-      output: json
-        ? JSON.stringify({ data: [{ b64_json: imageData }] })
-        : `data:image/${imageType(imageData)};base64,${imageData}`,
-      cached,
-      latencyMs,
-      cost: getHyperbolicMediaCost(cached, config.cost),
-      ...(json ? { isBase64: true, format: 'json' } : {}),
-    };
+    return result.ok ? toResponse(result) : { error: result.error };
   }
 }
 

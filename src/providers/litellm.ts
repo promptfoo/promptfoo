@@ -4,6 +4,7 @@ import { OpenAiChatCompletionProvider } from './openai/chat';
 import { OpenAiCompletionProvider } from './openai/completion';
 import { OpenAiEmbeddingProvider } from './openai/embedding';
 import { hasOpenAiGatewayCredentials } from './openai/util';
+import { callTargetDelegate } from './targetResponse';
 
 import type {
   ApiEmbeddingProvider,
@@ -77,7 +78,9 @@ abstract class LiteLLMProviderWrapper implements ApiProvider {
       this.providerType === 'chat'
         ? (context?.prompt?.config?.headers ?? this.config.headers)
         : this.config.headers;
-    return this.withAuthHint(await this.provider.callApi(prompt, context, options), headers);
+    const call = () => this.provider.callApi(prompt, context, options);
+    const response = await callTargetDelegate(this, this.provider, call);
+    return this.withAuthHint(response, headers);
   }
 
   protected withAuthHint<T extends { error?: string }>(

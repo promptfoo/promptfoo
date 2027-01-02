@@ -7,6 +7,7 @@ import { resolveProviderEnv } from '../env';
 import { fetchProviderApi } from '../fetch';
 import {
   getRequestTimeoutMs,
+  isCallerAbortError,
   parseChatPrompt,
   shouldBustProviderCache,
   withResponseCacheMetadata,
@@ -353,6 +354,10 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
     let cached = false;
     let responseHeaders: unknown;
     let responseTimestamp: number | undefined;
+    const { onTargetResponse, checkCancellation, runCallbacks } = this.getResponseHandlers(
+      prompt,
+      signal,
+    );
     try {
       const apiBase = this.getApiBaseUrl();
       const interaction = await this.prepareTextInteraction(
@@ -382,6 +387,9 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
                 .digest('hex'),
             }
           : bust;
+      // A cache write may still be pending when a fully delivered target is paused.
+      type TransportResponse = Awaited<ReturnType<typeof fetchProviderApi>>;
+      let prepared: TransportResponse | undefined;
       const response = await fetchProviderApi(
         endpoint,
         {
@@ -394,8 +402,21 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         getRequestTimeoutMs(),
         'json',
         cacheOptions,
-      );
-      signal?.throwIfAborted();
+        undefined,
+        onTargetResponse
+          ? (response) => {
+              prepared = response;
+            }
+          : undefined,
+      ).catch((error) => {
+        if (prepared && isCallerAbortError(error, signal, { requireReasonMatch: true })) {
+          return prepared;
+        }
+        throw error;
+      });
+      if (!onTargetResponse || response.status < 200 || response.status >= 300) {
+        signal?.throwIfAborted();
+      }
       // Cached headers retain the original response date for historical pricing.
       responseTimestamp = Date.parse(response.headers?.date ?? '');
       if (interaction) {
@@ -405,7 +426,9 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
           };
         }
         const result = await interaction.read(response.data, response.headers, responseTimestamp);
-        return withResponseCacheMetadata({ ...result, raw: response.data }, response.cached);
+        return checkCancellation(
+          withResponseCacheMetadata({ ...result, raw: response.data }, response.cached),
+        );
       }
       data = response.data as GeminiResponseData;
       cached = response.cached;
@@ -420,6 +443,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
     const dataWithResponse = (Array.isArray(data) ? data : [data]) as GeminiResponseData[];
     const lastData = dataWithResponse[dataWithResponse.length - 1];
     if (!lastData) {
+      signal?.throwIfAborted();
       return {
         error: `No response data found in response: ${JSON.stringify(data)}`,
       };
@@ -449,6 +473,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         throw new Error(`No output found in response: ${JSON.stringify(data)}`);
       }
     } catch (err) {
+      signal?.throwIfAborted();
       return {
         error: `${String(err)}`,
       };
@@ -500,20 +525,13 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
         },
         cached,
       );
-      try {
-        response.output = await this.executeFunctionToolCallbacks(
-          output,
-          {
-            ...config,
-            basePath: basePathFor('functionToolCallbacks'),
-          },
-          toolsDisabled,
-        );
-      } catch (error) {
-        return { ...response, output: undefined, error: String(error) };
-      }
-      return response;
+      return runCallbacks(
+        response,
+        { ...config, basePath: basePathFor('functionToolCallbacks') },
+        toolsDisabled,
+      );
     } catch (err) {
+      signal?.throwIfAborted();
       return {
         error: `API response error: ${String(err)}: ${JSON.stringify(data)}`,
       };

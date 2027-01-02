@@ -1,6 +1,10 @@
 import logger from '../logger';
 import { MCPProvider } from '../providers/mcp';
 import {
+  getProviderCallExecutionContext,
+  withProviderCallExecutionContext,
+} from '../scheduler/providerCallExecutionContext';
+import {
   accumulateAttackerTokenUsage,
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
@@ -90,6 +94,58 @@ class RedteamMcpTargetProvider implements ApiProvider {
     return this.target.toString?.() ?? this.id();
   }
 
+  private async callTarget(
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+    materializationUsage?: MaterializationUsage,
+  ): Promise<ProviderResponse> {
+    const call = () => this.target.callApi(prompt, context, options);
+    const accountedResponses = new WeakMap<ProviderResponse, ProviderResponse>();
+    const accountResponse = (response: ProviderResponse) => {
+      let accounted = accountedResponses.get(response);
+      if (!accounted) {
+        accounted = mergeMaterializationTokenUsage(response, materializationUsage, true);
+        accountedResponses.set(response, accounted);
+      }
+      return accounted;
+    };
+    const executionContext = getProviderCallExecutionContext();
+    // Preserve an existing target invocation through this adapter without
+    // promoting materialization or other auxiliary calls to target work.
+    if (executionContext?.targetProvider !== this) {
+      return accountResponse(await call());
+    }
+    const onTargetResponse = executionContext.onTargetResponse;
+    const responseScope = {};
+    const response = accountResponse(
+      await withProviderCallExecutionContext(
+        {
+          ...executionContext,
+          targetProvider: this.target,
+          onTargetResponse: onTargetResponse
+            ? (completedPrompt, completedResponse, metadata) => {
+                // Raw tool snapshots and their later replacements must carry
+                // completed inference usage before cancellation can unwind us.
+                onTargetResponse(completedPrompt, accountResponse(completedResponse), {
+                  ...metadata,
+                  scopes: [...(metadata?.scopes ?? []), responseScope],
+                });
+              }
+            : undefined,
+        },
+        call,
+      ),
+    );
+    if (options?.abortSignal?.aborted) {
+      // The transform can finish in the same turn as the pause, before the inner
+      // provider publishes a fallback. Preserve that completed response before
+      // the wrapper's cancellation check, replacing only this invocation.
+      onTargetResponse?.(prompt, response, { scopes: [responseScope], replaces: responseScope });
+    }
+    return response;
+  }
+
   async callApi(
     prompt: string,
     context?: CallApiContextParams,
@@ -101,7 +157,7 @@ class RedteamMcpTargetProvider implements ApiProvider {
     signal?.throwIfAborted();
 
     if (tools.length === 0) {
-      return this.target.callApi(prompt, context, options);
+      return this.callTarget(prompt, context, options);
     }
 
     let materializationUsage: MaterializationUsage | undefined;
@@ -186,9 +242,14 @@ class RedteamMcpTargetProvider implements ApiProvider {
         : undefined;
 
       targetWasCalled = true;
-      const response = await this.target.callApi(materializedPrompt, materializedContext, options);
+      const response = await this.callTarget(
+        materializedPrompt,
+        materializedContext,
+        options,
+        materializationUsage,
+      );
       signal?.throwIfAborted();
-      return mergeMaterializationTokenUsage(response, materializationUsage, targetWasCalled);
+      return response;
     } catch (error) {
       signal?.throwIfAborted();
       const errorResponse: ProviderResponse = {

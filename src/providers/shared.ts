@@ -14,7 +14,7 @@ import type {
   ProviderResponse,
 } from '../types/index';
 
-export { getCallerAbortError, isSafeCost, isSafeTokenCount };
+export { getCallerAbortError, isCallerAbortError, isSafeCost, isSafeTokenCount };
 
 /** An explicit bustCache setting takes precedence over the legacy debug fallback. */
 export function shouldBustProviderCache(

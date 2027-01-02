@@ -31,6 +31,8 @@ import { assertIsolatedWorkingDir, clearRepositoryEnv } from '../agentWorkspace'
 import { resolveProviderApiKey } from '../credentials';
 import { isCodexSearchEnabled } from '../nativeSearch';
 import { providerRegistry } from '../providerRegistry';
+import { getCallerAbortError, isCallerAbortError } from '../shared';
+import { getTargetResponseHandler, isRecordingTargets } from '../targetResponse';
 import { calculateOpenAIUsageCostFromTokenUsage } from './billing';
 import {
   cliState,
@@ -680,6 +682,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
   }
 
   private cleanupGeneration = 0;
+  private readonly compatibilityCleanupErrors = new WeakSet<Error>();
 
   static OPENAI_MODELS = [
     'gpt-6.3-astra',
@@ -1054,6 +1057,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     runOptions: any,
     callOptions?: CallApiOptionsParams,
     skillRootPrefixes: readonly string[] = [],
+    onCompletedTurn?: (turn: any) => void,
   ): Promise<any> {
     const { events } = await thread.runStreamed(prompt, runOptions);
     const tracer = trace.getTracer('promptfoo.codex-sdk');
@@ -1062,12 +1066,17 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     try {
       for await (const event of events) {
         const eventTime = Date.now();
-        if (callOptions?.abortSignal?.aborted) {
+        // A delivered completion remains billable when cancellation arrives in
+        // the same turn. Record its result and usage before propagating the abort.
+        if (callOptions?.abortSignal?.aborted && event.type !== 'turn.completed') {
           throw createAbortError('OpenAI Codex SDK call aborted');
         }
 
         this.handleStreamingEvent(event, state, tracer, eventTime, skillRootPrefixes);
         state.lastEventTime = eventTime;
+        if (callOptions?.abortSignal?.aborted) {
+          throw createAbortError('OpenAI Codex SDK call aborted');
+        }
       }
 
       if (!state.turnCompleted) {
@@ -1080,6 +1089,14 @@ export class OpenAICodexSDKProvider implements ApiProvider {
         }
         throw new Error('Codex stream ended before turn completion');
       }
+    } catch (error) {
+      const signal = callOptions?.abortSignal;
+      if (state.turnCompleted && onCompletedTurn && signal && isCallerAbortError(error, signal)) {
+        // Preserve a received completion before cancellation interrupts event
+        // delivery or the iterator's remaining drain.
+        onCompletedTurn(this.buildStreamingTurnResult(state));
+      }
+      throw error;
     } finally {
       this.endUnclosedStreamingSpans(state);
     }
@@ -2092,6 +2109,9 @@ export class OpenAICodexSDKProvider implements ApiProvider {
 
     // Check abort signal
     if (callOptions?.abortSignal?.aborted) {
+      if (isRecordingTargets()) {
+        throw getCallerAbortError(callOptions.abortSignal);
+      }
       return { error: 'OpenAI Codex SDK call aborted before it started' };
     }
 
@@ -2117,6 +2137,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
       // so test vars can drive a multi-turn conversation on the same thread.
       const promptCacheBasis = context?.prompt?.raw ?? prompt;
       cacheKey = this.generateCacheKey(resolvedConfig, promptCacheBasis, handle.instanceKey);
+      const onTargetResponse = getTargetResponseHandler(this);
       const { turn, sessionId } = await this.executeCodexTurn(
         handle,
         cacheKey,
@@ -2125,13 +2146,25 @@ export class OpenAICodexSDKProvider implements ApiProvider {
         callOptions,
         skillRootPrefixes,
         cleanupGeneration,
+        onTargetResponse
+          ? (turn, sessionId) =>
+              onTargetResponse(
+                prompt,
+                this.buildCodexProviderResponse(turn, sessionId, skillRootPrefixes, resolvedConfig),
+              )
+          : undefined,
       );
 
       return this.buildCodexProviderResponse(turn, sessionId, skillRootPrefixes, resolvedConfig);
     } catch (error: unknown) {
+      const recording = isRecordingTargets();
+      const signal = callOptions?.abortSignal;
+      const cleanupAbort = error instanceof Error && this.compatibilityCleanupErrors.delete(error);
+      if (!cleanupAbort && recording && signal && isCallerAbortError(error, signal)) {
+        throw getCallerAbortError(signal);
+      }
       const isAbort =
-        (error instanceof Error && error.name === 'AbortError') ||
-        callOptions?.abortSignal?.aborted;
+        (error instanceof Error && error.name === 'AbortError') || (!recording && signal?.aborted);
 
       if (isAbort) {
         logger.warn('OpenAI Codex SDK call aborted');
@@ -2257,6 +2290,18 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     this.compatibilityChecks.set(controller, compatibilityCheck);
     try {
       await compatibilityCheck;
+    } catch (error) {
+      // A probe can reject with a new AbortError after both signals have fired.
+      // Preserve the first source without changing the SDK's standalone error.
+      if (
+        error instanceof Error &&
+        controller.signal.aborted &&
+        signal.reason === controller.signal.reason &&
+        isCallerAbortError(error, signal)
+      ) {
+        this.compatibilityCleanupErrors.add(error);
+      }
+      throw error;
     } finally {
       this.compatibilityChecks.delete(controller);
     }
@@ -2287,6 +2332,7 @@ export class OpenAICodexSDKProvider implements ApiProvider {
     callOptions: CallApiOptionsParams | undefined,
     skillRootPrefixes: readonly string[],
     cleanupGeneration: number,
+    onCompletedTurn?: (turn: any, sessionId: string) => void,
   ): Promise<{ turn: any; sessionId: string }> {
     const queueKey = this.getThreadRunQueueKey(resolvedConfig, cacheKey);
     const runOptions = this.buildCodexRunOptions(resolvedConfig, callOptions);
@@ -2300,7 +2346,14 @@ export class OpenAICodexSDKProvider implements ApiProvider {
         throw new Error('Codex SDK call was interrupted by cleanup');
       }
       const turn = resolvedConfig.enable_streaming
-        ? await this.runStreaming(thread, promptInput, runOptions, callOptions, skillRootPrefixes)
+        ? await this.runStreaming(
+            thread,
+            promptInput,
+            runOptions,
+            callOptions,
+            skillRootPrefixes,
+            onCompletedTurn ? (turn) => onCompletedTurn(turn, thread.id || 'unknown') : undefined,
+          )
         : await thread.run(promptInput, runOptions);
 
       return {

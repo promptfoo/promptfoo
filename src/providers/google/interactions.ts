@@ -3,7 +3,13 @@ import logger from '../../logger';
 import { getNunjucksEngine } from '../../util/templates';
 import { sleep } from '../../util/time';
 import { resolveProviderEnv } from '../env';
-import { getRequestTimeoutMs, parseChatPrompt, waitForPromiseWithAbort } from '../shared';
+import {
+  getRequestTimeoutMs,
+  isCallerAbortError,
+  parseChatPrompt,
+  waitForPromiseWithAbort,
+} from '../shared';
+import { getTargetResponseHandler } from '../targetResponse';
 import { formatVideoOutput, storeGeneratedVideo } from '../video/utils';
 import { GoogleAuthManager, usesVertexExpressMode } from './auth';
 import { getLiveModelRouteError } from './liveModels';
@@ -792,13 +798,38 @@ export class GoogleInteractionsProvider implements ApiProvider {
   ): Promise<ProviderResponse> {
     const signal = options?.abortSignal;
     signal?.throwIfAborted();
-    return waitForPromiseWithAbort(this.callInteraction(prompt, context, signal), signal);
+    const publish = signal && getTargetResponseHandler(this);
+    let delivered: ProviderResponse | undefined;
+    const interaction = this.callInteraction(
+      prompt,
+      context,
+      signal,
+      publish
+        ? (result) => {
+            delivered = result;
+          }
+        : undefined,
+    );
+    try {
+      return await waitForPromiseWithAbort(interaction, signal);
+    } catch (error) {
+      if (publish && isCallerAbortError(error, signal, { requireReasonMatch: true })) {
+        // The abort listener rejects synchronously. Drain already-fulfilled body
+        // reads before unwinding the target scope, without waiting for more I/O.
+        await new Promise<void>((resolve) => process.nextTick(resolve));
+        if (delivered) {
+          publish(prompt, delivered);
+        }
+      }
+      throw error;
+    }
   }
 
   private async callInteraction(
     prompt: string,
     context?: CallApiContextParams,
     signal?: AbortSignal,
+    onDelivered?: (response: ProviderResponse) => void,
   ): Promise<ProviderResponse> {
     const promptConfig = context?.prompt?.config as Partial<GoogleProviderConfig> | undefined;
     const config = mergeGoogleInteractionsRequestConfig(this.config, promptConfig);
@@ -1328,8 +1359,13 @@ export class GoogleInteractionsProvider implements ApiProvider {
         };
       }
     }
-    signal?.throwIfAborted();
-    return GoogleInteractionsProvider.readResult(data, {
+    // Only text normalization is local. Never start video retrieval on abort.
+    const retain =
+      isVideoModel || response.cached || response.bodyCompletedAfterAbort ? undefined : onDelivered;
+    if (!retain) {
+      signal?.throwIfAborted();
+    }
+    const result = await GoogleInteractionsProvider.readResult(data, {
       config: billingConfig,
       effectiveModel,
       isTranscriptionModel,
@@ -1339,6 +1375,10 @@ export class GoogleInteractionsProvider implements ApiProvider {
         ? { endpoint, headers, studioKey, storageHeaders, prompt, context, signal }
         : undefined,
     });
+    if (retain && !result.error && result.output !== undefined) {
+      retain(result);
+    }
+    return result;
   }
 
   /** Prepare a request that passed canUseTextInteractions, retaining its caller's transport. */

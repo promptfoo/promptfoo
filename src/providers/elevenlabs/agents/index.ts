@@ -6,7 +6,8 @@
 
 import logger from '../../../logger';
 import { providerRegistry } from '../../providerRegistry';
-import { waitForPromiseWithAbort } from '../../shared';
+import { getCallerAbortError, isCallerAbortError, waitForPromiseWithAbort } from '../../shared';
+import { isRecordingTargets } from '../../targetResponse';
 import {
   ElevenLabsProvider,
   type ElevenLabsProviderOptions,
@@ -155,6 +156,14 @@ export class ElevenLabsAgentsProvider
       // Process results
       return this.buildResponse(response, startTime);
     } catch (error) {
+      const callerSignal = options?.abortSignal;
+      if (
+        callerSignal &&
+        isRecordingTargets() &&
+        isCallerAbortError(error, callerSignal, { requireReasonMatch: true })
+      ) {
+        throw getCallerAbortError(callerSignal);
+      }
       const errorMessage = error instanceof Error ? error.message : String(error);
       logger.error('[ElevenLabs Agents] Simulation failed', { error: errorMessage });
 

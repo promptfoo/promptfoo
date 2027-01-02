@@ -17,6 +17,7 @@ import cliState from '../../../src/cliState';
 import logger from '../../../src/logger';
 import { loadApiProvider } from '../../../src/providers';
 import { getGoogleVertexProviders, VertexChatProvider } from '../../../src/providers/google/vertex';
+import { withProviderCallExecutionContext } from '../../../src/scheduler/providerCallExecutionContext';
 import * as genaiTracer from '../../../src/tracing/genaiTracer';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 import { installTracerSpy } from '../openai/tracing';
@@ -333,6 +334,44 @@ describe('Vertex Robotics', () => {
     expect(await provider.callApi('same')).toMatchObject({ output: 'second', cached: false });
     expect(request).toHaveBeenCalledTimes(2);
   });
+
+  it.each([true, false])(
+    'retains delivered Express output only for a target (target=%s)',
+    async (target) => {
+      const provider = await loadVertex(model, { apiKey: 'express' });
+      const controller = new AbortController();
+      const pause = new Error('pause after JSON delivery');
+      const onTargetResponse = vi.fn();
+      const data = geminiText('answer', {
+        promptTokenCount: 3,
+        candidatesTokenCount: 2,
+        totalTokenCount: 5,
+      });
+      send.mockImplementationOnce(async () => {
+        const res = Response.json(data);
+        vi.spyOn(res, 'json').mockImplementation(async () => {
+          controller.abort(pause);
+          return data;
+        });
+        return res;
+      });
+      await expect(
+        cache.withCacheEnabled(false, () =>
+          withProviderCallExecutionContext(
+            { targetProvider: target ? provider : undefined, onTargetResponse },
+            () => provider.callApi('hello', undefined, { abortSignal: controller.signal }),
+          ),
+        ),
+      ).rejects.toBe(pause);
+      expect(onTargetResponse).toHaveBeenCalledTimes(target ? 1 : 0);
+      if (target) {
+        expect(onTargetResponse.mock.calls[0][1]).toMatchObject({
+          output: 'answer',
+          tokenUsage: { total: 5 },
+        });
+      }
+    },
+  );
 
   it('still allows explicit Express mode with an ambient project', async () => {
     vi.stubEnv('GOOGLE_CLOUD_PROJECT', 'ambient');

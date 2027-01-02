@@ -5,7 +5,8 @@ import { fetchWithRetries } from '../util/fetch';
 import { isHttpRateLimitError } from '../util/fetch/errors';
 import { sanitizeObject } from '../util/sanitizer';
 import { getNunjucksEngine } from '../util/templates';
-import { getRequestTimeoutMs } from './shared';
+import { getCallerAbortError, getRequestTimeoutMs, isCallerAbortError } from './shared';
+import { isRecordingTargets } from './targetResponse';
 
 import type {
   ApiProvider,
@@ -541,6 +542,7 @@ export class N8nProvider implements ApiProvider {
     // Normalize before deciding whether to send a body or query parameters.
     const method = (this.config.method || 'POST').toUpperCase();
     const timeout = this.config.timeout || getRequestTimeoutMs();
+    const abortSignal = callOptions?.abortSignal;
 
     const body = this.buildRequestBody(prompt, context);
     const url = method === 'GET' ? this.buildGetUrl(body) : this.getUrl();
@@ -576,6 +578,10 @@ export class N8nProvider implements ApiProvider {
       try {
         rawText = await response.text();
       } catch (error) {
+        if (abortSignal && isRecordingTargets() && isCallerAbortError(error, abortSignal)) {
+          // Preserve native abort identity for the caller-linked outer handler.
+          throw error;
+        }
         const message = error instanceof Error ? error.message : String(error);
         throw new Error(
           `Error reading n8n response body: ${message}. HTTP ${response.status} ${response.statusText}`,
@@ -606,6 +612,9 @@ export class N8nProvider implements ApiProvider {
         };
       }
     } catch (err) {
+      if (abortSignal && isRecordingTargets() && isCallerAbortError(err, abortSignal)) {
+        throw getCallerAbortError(abortSignal);
+      }
       const errorMessage = err instanceof Error ? err.message : String(err);
       logger.error(`[n8n] Request failed: ${errorMessage}`);
       return {

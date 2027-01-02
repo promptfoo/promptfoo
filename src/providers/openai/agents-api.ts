@@ -11,6 +11,7 @@ import {
 } from '../../util/sanitizer';
 import { analyzeTemplateReference } from '../../util/templates';
 import { sleepWithAbort } from '../../util/time';
+import { callTargetDelegate, getTargetResponseHandler } from '../targetResponse';
 import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
 import { decodeUrlComponent } from '../urlEncoding';
 import { calculateOpenAIUsageCost } from './billing';
@@ -818,9 +819,10 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
         prompt,
         context,
       });
+      const invoke = () => callProvider.runSession(prompt, options);
       return await withGenAISpan(
         { ...spanContext, operationName: 'invoke_agent', agentId: config.agent_id },
-        () => callProvider.runSession(prompt, options),
+        () => callTargetDelegate(this, callProvider, invoke),
         (response) => ({
           ...extractProviderResponseAttributes(response),
           responseModel:
@@ -919,6 +921,22 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
     let completed = false;
     const result: ProviderResponse = { cached: false };
     const metadata: Record<string, unknown> = {};
+    const onCompletedTarget = getTargetResponseHandler(this);
+    let published = false;
+    const preserveCompleted = () => {
+      if (
+        onCompletedTarget &&
+        completed &&
+        !published &&
+        options?.abortSignal?.aborted &&
+        signal.reason === options.abortSignal.reason
+      ) {
+        published = true;
+        // Deletion has its own deadline and can finish after the caller stopped.
+        // Preserve the completed result without sharing later cleanup mutations.
+        onCompletedTarget(prompt, structuredClone({ ...result, metadata }));
+      }
+    };
     try {
       const session = await this.request<Session>('agents/sessions', 'POST', headers, signal, {
         agent_id: this.config.agent_id,
@@ -1003,8 +1021,16 @@ export class OpenAiAgentsApiProvider extends OpenAiGenericProvider {
         : this.redact(error instanceof Error ? error.message : String(error));
     } finally {
       clearTimeout(timer);
-      if (endpoint && (!completed || !this.config.retainSession)) {
-        await this.cleanupSession(endpoint, headers, !completed, metadata);
+      try {
+        if (onCompletedTarget && completed) {
+          options?.abortSignal?.addEventListener('abort', preserveCompleted, { once: true });
+          preserveCompleted();
+        }
+        if (endpoint && (!completed || !this.config.retainSession)) {
+          await this.cleanupSession(endpoint, headers, !completed, metadata);
+        }
+      } finally {
+        options?.abortSignal?.removeEventListener('abort', preserveCompleted);
       }
     }
     // Cleanup ignores eval cancellation so the session is released; honor it before returning.

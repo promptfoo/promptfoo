@@ -11,6 +11,7 @@ import logger from '../../src/logger';
 import { loadApiProvider } from '../../src/providers';
 import { createAgentWorkspace } from '../../src/providers/agentWorkspace';
 import { OpenCodeSDKProvider } from '../../src/providers/opencode-sdk';
+import { withProviderCallExecutionContext } from '../../src/scheduler/providerCallExecutionContext';
 import { checkProviderApiKeys } from '../../src/util/provider';
 import { createDeferred, createTempDir, mockProcessEnv, removeTempDir } from '../util/utils';
 import { interceptOpenCode } from './opencodeFixture';
@@ -548,6 +549,34 @@ describe('skill attribution', () => {
       { type: 'assert-set', assert: [{ type: 'promptfoo:redteam:coding-agent:secret-file-read' }] },
     ],
   };
+
+  it('marks tool history unavailable when a pause races with a completed coding-agent response', async () => {
+    const controller = new AbortController();
+    const onTargetResponse = vi.fn();
+    const target = provider({ baseUrl });
+    http.prompt.mockImplementation(() => {
+      controller.abort(new Error('paused during delivery'));
+      return { ...answer, parts: [textPart('completed')] };
+    });
+    await expect(
+      withProviderCallExecutionContext({ targetProvider: target, onTargetResponse }, () =>
+        target.callApi(
+          'hello',
+          { prompt: { raw: 'hello', label: 'hello' }, vars: {}, test: codingAgentTest },
+          { abortSignal: controller.signal },
+        ),
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(http.history).not.toHaveBeenCalled();
+    expect(onTargetResponse).toHaveBeenCalledExactlyOnceWith(
+      'hello',
+      expect.objectContaining({
+        output: 'completed',
+        sessionId: 'session-1',
+        metadata: expect.objectContaining({ codingAgentToolHistory: 'unavailable' }),
+      }),
+    );
+  });
 
   it('captures only the current prompt’s intermediate tool results for coding-agent assertions', async () => {
     const anchors = answer.info;

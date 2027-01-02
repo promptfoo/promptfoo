@@ -44,9 +44,16 @@ import {
   getOpenAIDefaultMaxTokens,
   getOpenAIDefaultTemperature,
   getRequestTimeoutMs,
+  isCallerAbortError,
   LONG_RUNNING_MODEL_TIMEOUT_MS,
+  throwIfAborted,
   withResponseCacheMetadata,
 } from '../shared';
+import {
+  callTargetDelegate,
+  getTargetResponseHandler,
+  hasCompletedAccounting,
+} from '../targetResponse';
 import { buildChatSpanContext, extractProviderResponseAttributes, withGenAISpan } from '../tracing';
 import { OpenAiGenericProvider, type OpenAiRequestAuthentication, resolveOpenAiApiUrl } from '.';
 import {
@@ -1376,7 +1383,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       }
       return providerRegistry.withProvider(
         chat,
-        () => chat.callApi(prompt, context, options),
+        () => callTargetDelegate(this, chat, () => chat.callApi(prompt, context, options)),
         signal,
       );
     });
@@ -1432,9 +1439,20 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
       },
     });
 
+    const onTargetResponse =
+      !effectiveBody.stream && !effectiveBody.background
+        ? getTargetResponseHandler(this)
+        : undefined;
     return withGenAISpan(
       { ...spanContext, openaiApiType: 'responses' },
-      () => this.callApiInternal(context, resolved, apiKey, callApiOptions),
+      () =>
+        this.callApiInternal(
+          context,
+          resolved,
+          apiKey,
+          callApiOptions,
+          onTargetResponse ? (response) => onTargetResponse(prompt, response) : undefined,
+        ),
       extractProviderResponseAttributes,
     );
   }
@@ -1447,6 +1465,7 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     prepared: { body: any; config: any },
     apiKey: string | undefined,
     callApiOptions?: CallApiOptionsParams,
+    onCompletedTarget?: (response: ProviderResponse) => void,
   ): Promise<ProviderResponse> {
     const { body, config } = prepared;
     // Every call appends a turn to the server-side conversation.
@@ -1514,6 +1533,20 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
     }
 
     let data: OpenAIResponsesResponse;
+    let preparedResponse: FetchWithCacheResult<OpenAIResponsesResponse> | undefined;
+    const responseObservers: [
+      Parameters<typeof fetchProviderApi<OpenAIResponsesResponse>>[6]?,
+      Parameters<typeof fetchProviderApi>[7]?,
+    ] = onCompletedTarget
+      ? [
+          (response) => {
+            observers[0]?.(response);
+            preparedResponse = response;
+          },
+          observers[1],
+        ]
+      : observers;
+
     let status = 0;
     let statusText = 'Error';
     let cached = false;
@@ -1781,8 +1814,12 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
               'json',
               bustCache,
               config.maxRetries,
-              ...observers,
+              ...responseObservers,
             ));
+        if (onCompletedTarget && !body.background && status >= 200 && status < 300) {
+          preparedResponse = { data, cached, status, statusText, headers: responseHeaders };
+          abortSignal?.throwIfAborted();
+        }
       }
 
       const policyResponse = this.getPolicyResponse(
@@ -1926,6 +1963,48 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
           error: `API call error: ${String(err)}`,
         });
       }
+      if (onCompletedTarget && isCallerAbortError(err, abortSignal, { requireReasonMatch: true })) {
+        if (
+          preparedResponse?.data &&
+          typeof preparedResponse.data === 'object' &&
+          preparedResponse.status >= 200 &&
+          preparedResponse.status < 300
+        ) {
+          const { data, cached, status, statusText, headers } = preparedResponse;
+          const policyResponse = this.getPolicyResponse(
+            data,
+            config,
+            cached,
+            status,
+            statusText,
+            multiAgent,
+            headers,
+          );
+          if (
+            policyResponse ||
+            data.error?.message ||
+            !this.hasPendingFunctionCallbacks(data, config, multiAgent)
+          ) {
+            // The received model output can be normalized locally, but a callback
+            // not yet executed remains unfinished work and must still be resumable.
+            const completed =
+              policyResponse ??
+              (await this.normalizeResponse(
+                preparedResponse,
+                { ...config, functionToolCallbacks: undefined },
+                { body, multiAgent, latencyMs },
+              ));
+            if (
+              !completed.error ||
+              completed.output !== undefined ||
+              hasCompletedAccounting(completed)
+            ) {
+              onCompletedTarget(completed);
+            }
+          }
+        }
+        throwIfAborted(abortSignal);
+      }
       if (isAbortError(err) || abortSignal?.aborted) {
         throw abortSignal?.aborted ? getAbortError(abortSignal) : err;
       }
@@ -1973,6 +2052,79 @@ export class OpenAiResponsesProvider extends OpenAiGenericProvider {
 
     if (data.error?.message) {
       await deleteFromCache?.();
+    }
+    return this.normalizeResponse(
+      { data, cached, status, statusText, headers: responseHeaders },
+      config,
+      { body, multiAgent, latencyMs },
+    );
+  }
+
+  private hasPendingFunctionCallbacks(
+    data: OpenAIResponsesResponse,
+    config: OpenAiResponsesConfig,
+    multiAgent: boolean,
+  ): boolean {
+    const callbacks = config.functionToolCallbacks;
+    if (!callbacks || !Array.isArray(data.output)) {
+      return false;
+    }
+    const hasCallback = (call: { name?: unknown }) =>
+      typeof call.name === 'string' &&
+      call.name.length > 0 &&
+      Object.prototype.hasOwnProperty.call(callbacks, call.name) &&
+      Boolean(callbacks[call.name]);
+    return data.output.some((output) => {
+      if (!output || typeof output !== 'object') {
+        return false;
+      }
+      const item = output as Record<string, any>;
+      if (item.type === 'function_call') {
+        const status = item.status ?? data.status;
+        const statusOnly =
+          item.arguments === '{}' && item.status === 'completed' && !(multiAgent && item.call_id);
+        return (
+          status !== 'incomplete' && status !== 'in_progress' && !statusOnly && hasCallback(item)
+        );
+      }
+      return (
+        item.type === 'message' &&
+        item.role === 'assistant' &&
+        Array.isArray(item.content) &&
+        item.content.some((call: Record<string, any> | null) => {
+          if (!call || (call.type !== 'tool_use' && call.type !== 'function_call')) {
+            return false;
+          }
+          const status = call.status ?? item.status ?? data.status;
+          return status !== 'incomplete' && status !== 'in_progress' && hasCallback(call);
+        })
+      );
+    });
+  }
+
+  private async normalizeResponse(
+    response: Pick<
+      FetchWithCacheResult<OpenAIResponsesResponse>,
+      'data' | 'cached' | 'status' | 'statusText' | 'headers'
+    >,
+    config: OpenAiResponsesConfig,
+    {
+      body,
+      multiAgent,
+      latencyMs,
+    }: {
+      body: {
+        model: unknown;
+        stream?: unknown;
+        background?: boolean;
+        reasoning?: { summary?: string };
+      };
+      multiAgent: boolean;
+      latencyMs?: number;
+    },
+  ): Promise<ProviderResponse> {
+    const { data, cached, status, statusText, headers: responseHeaders } = response;
+    if (data.error?.message) {
       const result = {
         error: formatOpenAiError(data as OpenAIErrorResponse),
         metadata: {

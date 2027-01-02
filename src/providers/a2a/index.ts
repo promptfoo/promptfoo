@@ -13,7 +13,8 @@ import {
   getAuthQueryParams,
   getOAuthTokenWithExpiry,
 } from '../mcp/util';
-import { getRequestTimeoutMs } from '../shared';
+import { getCallerAbortError, getRequestTimeoutMs, isCallerAbortError } from '../shared';
+import { isRecordingTargets } from '../targetResponse';
 import { loadTransformModule } from '../transformUtils';
 import { createTransformResponse } from './transforms';
 import {
@@ -723,6 +724,10 @@ export class A2AProvider implements ApiProvider {
         },
       };
     } catch (error) {
+      const abortSignal = options?.abortSignal;
+      if (abortSignal && isRecordingTargets() && isCallerAbortError(error, abortSignal)) {
+        throw getCallerAbortError(abortSignal);
+      }
       logger.error(`[A2A Provider] ${error instanceof Error ? error.message : String(error)}`);
       return providerError(error);
     }

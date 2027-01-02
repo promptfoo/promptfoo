@@ -8,7 +8,7 @@ import httpZ from 'http-z';
 import { LRUCache } from 'lru-cache';
 import { Agent, type Dispatcher } from 'undici';
 import { z } from 'zod';
-import { fetchWithCache } from '../cache';
+import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import cliState from '../cliState';
 import {
   HttpProviderConfigFieldsSchema,
@@ -61,11 +61,14 @@ import {
 } from './httpTransforms';
 import {
   getRequestTimeoutMs,
+  isCallerAbortError,
   shouldBustProviderCache,
   type ToolFormat,
+  throwIfAborted,
   transformToolChoice,
   transformTools,
 } from './shared';
+import { getTargetResponseHandler, hasCompletedAccounting } from './targetResponse';
 import { normalizeResponseTransformResult } from './transformResult';
 import { loadTransformModule, parseFileTransformReference } from './transformUtils';
 
@@ -924,6 +927,16 @@ function formatFileAuthFreshness(expiration?: number | null): string {
 
   const freshForSeconds = Math.max(0, Math.ceil((expiration - Date.now()) / 1000));
   return `expires in ${freshForSeconds} seconds`;
+}
+
+interface HttpResponseProcessors {
+  validateStatus: (status: number) => boolean;
+  sessionParser: SessionParser;
+  transformResponse: (
+    data: any,
+    text: string,
+    context?: TransformResponseContext,
+  ) => ProviderResponse;
 }
 
 type SessionParser = (data: SessionParserData) => string | Promise<string>;
@@ -2398,6 +2411,7 @@ export class HttpProvider implements ApiProvider {
     request: Awaited<ReturnType<HttpProvider['prepareRequest']>>,
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
+    onResponsePrepared?: (response: FetchWithCacheResult<string>) => void,
   ) {
     const raw = 'parsedRequest' in request;
     const { method, headers } = raw ? request.parsedRequest : request.renderedConfig;
@@ -2417,7 +2431,7 @@ export class HttpProvider implements ApiProvider {
       logger.debug('[HTTP Provider]: Using custom HTTPS agent for TLS connection');
     }
     const { url, authKey } = this.requestUrl(request.url, request.vars);
-    return fetchWithCache<string>(
+    const args = [
       url,
       fetchOptions,
       getRequestTimeoutMs(),
@@ -2427,7 +2441,10 @@ export class HttpProvider implements ApiProvider {
         sensitiveQueryKey: authKey,
       },
       this.config.maxRetries,
-    );
+    ] as const;
+    return onResponsePrepared
+      ? fetchWithCache<string>(...args, onResponsePrepared)
+      : fetchWithCache<string>(...args);
   }
 
   async callApi(
@@ -2436,22 +2453,74 @@ export class HttpProvider implements ApiProvider {
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     const request = await this.prepareRequest(prompt, context, options);
+    const onTargetResponse = getTargetResponseHandler(this);
+    let processors: HttpResponseProcessors | undefined;
+    if (onTargetResponse) {
+      // Resolve parser definitions before dispatch; cancellation recovery only waits
+      // for receipt processing already started, including local token estimation.
+      const [validateStatus, sessionParser, transformResponse] = await Promise.all([
+        this.validateStatus,
+        this.sessionParser,
+        this.transformResponse,
+      ]);
+      processors = { validateStatus, sessionParser, transformResponse };
+    }
+    let preparedResult: Promise<ProviderResponse> | undefined;
+    let receivedAfterAbort = false;
+    const onResponsePrepared = onTargetResponse
+      ? (response: FetchWithCacheResult<string>) => {
+          receivedAfterAbort = options?.abortSignal?.aborted === true;
+          if (response.bodyCompletedAfterAbort) {
+            return;
+          }
+          if (!preparedResult) {
+            preparedResult = this.normalizeResponse(request, response, context, processors);
+            // Cache publication can fail independently before this result is consumed.
+            void preparedResult.catch(() => undefined);
+          }
+        }
+      : undefined;
+    let response: FetchWithCacheResult<string>;
+    try {
+      response = await this.sendRequest(request, context, options, onResponsePrepared);
+      if (receivedAfterAbort) {
+        throwIfAborted(options?.abortSignal);
+      }
+    } catch (error) {
+      if (
+        preparedResult &&
+        onTargetResponse &&
+        isCallerAbortError(error, options?.abortSignal, { requireReasonMatch: true })
+      ) {
+        const completed = await preparedResult;
+        if (
+          !completed.error ||
+          completed.output !== undefined ||
+          hasCompletedAccounting(completed)
+        ) {
+          onTargetResponse(prompt, completed);
+        }
+      }
+      throw error;
+    }
+    return preparedResult ?? this.normalizeResponse(request, response, context, processors);
+  }
+
+  private async normalizeResponse(
+    request: Awaited<ReturnType<HttpProvider['prepareRequest']>>,
+    response: FetchWithCacheResult<string>,
+    context?: CallApiContextParams,
+    processors?: HttpResponseProcessors,
+  ): Promise<ProviderResponse> {
     const { vars, transformedPrompt } = request;
     const raw = 'parsedRequest' in request;
-    const {
-      data,
-      cached,
-      status,
-      statusText,
-      headers: responseHeaders,
-      latencyMs,
-    } = await this.sendRequest(request, context, options);
+    const { data, cached, status, statusText, headers: responseHeaders, latencyMs } = response;
 
     logger.debug(`[HTTP Provider]: Response (HTTP ${status}) received`, {
       length: data.length,
       cached,
     });
-    if (!(await this.validateStatus)(status)) {
+    if (!(processors?.validateStatus ?? (await this.validateStatus))(status)) {
       throw new Error(`HTTP call failed with status ${status} ${statusText}: ${data}`);
     }
 
@@ -2501,7 +2570,7 @@ export class HttpProvider implements ApiProvider {
       parsedData = null;
     }
 
-    const sessionId = await (await this.sessionParser)({
+    const sessionId = await (processors?.sessionParser ?? (await this.sessionParser))({
       headers: responseHeaders,
       body: parsedData ?? data,
     });
@@ -2511,9 +2580,13 @@ export class HttpProvider implements ApiProvider {
       ret.sessionId = vars.sessionId;
     }
 
-    const parsedOutput = (await this.transformResponse)(parsedData, data, {
-      response: { data, status, statusText, headers: responseHeaders, cached, latencyMs },
-    });
+    const parsedOutput = (processors?.transformResponse ?? (await this.transformResponse))(
+      parsedData,
+      data,
+      {
+        response: { data, status, statusText, headers: responseHeaders, cached, latencyMs },
+      },
+    );
 
     return this.processResponseWithTokenEstimation(
       ret,

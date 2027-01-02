@@ -5,6 +5,10 @@ import { MCPProvider } from '../../src/providers/mcp';
 import { maybeWrapMcpProviderForRedteam } from '../../src/redteam/mcpTargetProvider';
 import { redteamProviderManager } from '../../src/redteam/providers/shared';
 import {
+  getProviderCallExecutionContext,
+  withProviderCallExecutionContext,
+} from '../../src/scheduler/providerCallExecutionContext';
+import {
   accumulateResponseTokenUsage,
   createEmptyTokenUsage,
 } from '../../src/util/tokenUsageUtils';
@@ -100,6 +104,34 @@ function evaluationUsage(response: ProviderResponse) {
 }
 
 describe('red team MCP calls', () => {
+  it.each(
+    [false, true].flatMap((hasTools) => [false, true].map((isTarget) => ({ hasTools, isTarget }))),
+  )(
+    'forwards only an existing target scope (tools: $hasTools, target: $isTarget)',
+    async ({ hasTools, isTarget }) => {
+      const { provider, wrapped, target } = fixture(hasTools ? [search] : []);
+      const otherTarget = createMockProvider();
+      const onTargetResponse = vi.fn();
+      target.mockImplementation(async (prompt) => {
+        const execution = getProviderCallExecutionContext();
+        expect(execution?.targetProvider).toBe(isTarget ? provider : otherTarget);
+        const response = { output: 'completed target' };
+        if (execution?.targetProvider === provider) {
+          execution.onTargetResponse?.(prompt, response);
+        }
+        return response;
+      });
+      await withProviderCallExecutionContext(
+        { targetProvider: isTarget ? wrapped : otherTarget, onTargetResponse },
+        () => wrapped.callApi(json, context),
+      );
+      expect(target).toHaveBeenCalledOnce();
+      expect(onTargetResponse).toHaveBeenCalledTimes(isTarget ? 1 : 0);
+      expect(cache.fetchWithCache).not.toHaveBeenCalled();
+      expect(redteamProviderManager.getProvider).not.toHaveBeenCalled();
+    },
+  );
+
   it('wraps red team MCP targets once and delegates identity and cleanup', async () => {
     const { provider, wrapped } = fixture([search], 'mcp:west');
     const cleanup = vi.spyOn(provider, 'cleanup');

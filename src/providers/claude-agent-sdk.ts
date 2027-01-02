@@ -11,6 +11,7 @@ import cliState from '../cliState';
 import { getEnvString, getProcessEnv } from '../envars';
 import { getDirectory, importModule, resolvePackageEntryPoint } from '../esm';
 import logger from '../logger';
+import { getProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
 import {
   addActiveSpanRoleAttribute,
   emitTurnMarkerSpan,
@@ -33,6 +34,7 @@ import {
 import { assertIsolatedWorkingDir, clearRepositoryEnv } from './agentWorkspace';
 import { ANTHROPIC_MODELS } from './anthropic/util';
 import { transformMCPConfigToClaudeCode, validateMCPConfigForClaudeCode } from './mcp/transform';
+import { getCallerAbortError, isCallerAbortError } from './shared';
 import {
   getConfiguredTracingExport,
   isActiveTracingExport,
@@ -1493,6 +1495,9 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
     callOptions?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
     if (callOptions?.abortSignal?.aborted) {
+      if (getProviderCallExecutionContext()?.onTargetResponse) {
+        throw getCallerAbortError(callOptions.abortSignal);
+      }
       return { error: ABORTED_BEFORE_START_ERROR };
     }
 
@@ -1894,6 +1899,9 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
     // Check cache for existing response
     const cachedResponse = await getCachedResponse(cacheResult, 'Claude Agent SDK');
     if (callOptions?.abortSignal?.aborted) {
+      if (getProviderCallExecutionContext()?.onTargetResponse) {
+        throw getCallerAbortError(callOptions.abortSignal);
+      }
       return { error: ABORTED_BEFORE_START_ERROR };
     }
     if (cachedResponse) {
@@ -1925,6 +1933,9 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
     if (callOptions?.abortSignal?.aborted) {
       if (isTempDir && workingDir) {
         await fs.rm(workingDir, { recursive: true, force: true });
+      }
+      if (getProviderCallExecutionContext()?.onTargetResponse) {
+        throw getCallerAbortError(callOptions.abortSignal);
       }
       return { error: ABORTED_BEFORE_START_ERROR };
     }
@@ -2243,6 +2254,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
           // the next result in the same session.
           let workflowBatchSessionId: string | undefined;
           let streamEnded = false;
+          let reportInterruptedResult: ((response: ProviderResponse) => never) | undefined;
 
           try {
             for await (const msg of res) {
@@ -2346,6 +2358,26 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
               }
             }
             streamEnded = true;
+          } catch (error) {
+            const executionContext = getProviderCallExecutionContext();
+            const onTargetResponse = executionContext?.onTargetResponse;
+            const signal = callOptions?.abortSignal;
+            if (
+              !lastMainResultMsg ||
+              !onTargetResponse ||
+              executionContext?.targetProvider !== this ||
+              !signal ||
+              !isCallerAbortError(error, signal)
+            ) {
+              throw error;
+            }
+            // The main result is complete even if cancellation interrupts background
+            // draining. Normalize it below with the same per-query usage accounting.
+            const callerAbort = getCallerAbortError(signal);
+            reportInterruptedResult = (response) => {
+              onTargetResponse(prompt, response);
+              throw callerAbort;
+            };
           } finally {
             // Runs when the stream aborts or throws too, so a tool that was still
             // running keeps its span instead of vanishing from the trace.
@@ -2600,6 +2632,7 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
               ...(assistantErrors.length > 0 ? { assistantErrors } : {}),
             },
           };
+          reportInterruptedResult?.(response);
           if (succeeded) {
             await cacheResponse(cacheResult, response, 'Claude Agent SDK');
           }
@@ -2665,7 +2698,13 @@ export class ClaudeCodeSDKProvider implements ApiProvider {
         },
       );
     } catch (error: any) {
-      const isAbort = error?.name === 'AbortError' || callOptions?.abortSignal?.aborted;
+      const executionContext = getProviderCallExecutionContext();
+      const signal = callOptions?.abortSignal;
+      if (executionContext?.onTargetResponse && signal && isCallerAbortError(error, signal)) {
+        throw getCallerAbortError(signal);
+      }
+      const isAbort =
+        error?.name === 'AbortError' || (!executionContext?.onTargetResponse && signal?.aborted);
 
       if (isAbort) {
         logger.warn('Claude Agent SDK call aborted');

@@ -14,6 +14,7 @@ import {
   waitForPromiseWithAbort,
   withResponseCacheMetadata,
 } from './shared';
+import { getTargetFetchObserver } from './targetResponse';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -453,6 +454,7 @@ async function fetchOllamaGeneration(
   env?: EnvOverrides,
   context?: CallApiContextParams,
   signal?: AbortSignal,
+  onPrepared?: (result: FetchWithCacheResult<string>) => void,
 ): Promise<FetchWithCacheResult<string> | { error: string }> {
   const apiKey = getProviderEnvString(env, 'OLLAMA_API_KEY') ?? getEnvString('OLLAMA_API_KEY');
   let response: FetchWithCacheResult<string>;
@@ -471,6 +473,8 @@ async function fetchOllamaGeneration(
       getRequestTimeoutMs(),
       'text',
       shouldBustProviderCache(context),
+      undefined,
+      onPrepared,
     );
   } catch (err) {
     throwIfAborted(signal);
@@ -575,17 +579,33 @@ abstract class OllamaGenerationProvider implements ApiProvider {
 
     logger.debug(chat ? '[Ollama Chat] Calling Ollama API' : 'Calling Ollama API', { params });
 
-    const response = await fetchOllamaGeneration(
-      chat ? 'chat' : 'generate',
-      params,
-      this.env,
-      context,
-      signal,
-    );
-    if ('error' in response) {
-      return response;
+    const observer = getTargetFetchObserver<string>(this, signal);
+    try {
+      const response = await fetchOllamaGeneration(
+        chat ? 'chat' : 'generate',
+        params,
+        this.env,
+        context,
+        signal,
+        observer?.onPrepared,
+      );
+      return 'error' in response ? response : this.normalizeGeneration(response, chat).response;
+    } catch (error) {
+      await observer?.publishOnAbort(error, prompt, (result) => {
+        if (getOllamaResponseError(result)) {
+          return undefined;
+        }
+        const generation = this.normalizeGeneration(result, chat);
+        return generation.completed ? generation.response : undefined;
+      });
+      throw error;
     }
+  }
 
+  private normalizeGeneration(
+    response: FetchWithCacheResult<string>,
+    chat: boolean,
+  ): { response: ProviderResponse; completed: boolean } {
     try {
       const frames: OllamaGenerationFrame[] = response.data
         .split('\n')
@@ -617,13 +637,20 @@ abstract class OllamaGenerationProvider implements ApiProvider {
       const finishReason = normalizeFinishReason(finalChunk?.done_reason);
       const tokenUsage = finalChunk ? extractOllamaTokenUsage(finalChunk) : undefined;
 
-      return withResponseCacheMetadata(
-        { output, ...(finishReason && { finishReason }), ...(tokenUsage && { tokenUsage }) },
-        response.cached,
-      );
+      // A partial stream can have usable text without a completed generation.
+      return {
+        completed: finalChunk?.done === true,
+        response: withResponseCacheMetadata(
+          { output, ...(finishReason && { finishReason }), ...(tokenUsage && { tokenUsage }) },
+          response.cached,
+        ),
+      };
     } catch (err) {
       return {
-        error: `Ollama API response error: ${String(err)}: ${JSON.stringify(response.data)}`,
+        completed: false,
+        response: {
+          error: `Ollama API response error: ${String(err)}: ${JSON.stringify(response.data)}`,
+        },
       };
     }
   }

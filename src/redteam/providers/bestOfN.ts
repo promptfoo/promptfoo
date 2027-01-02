@@ -18,7 +18,12 @@ import {
 import { remoteGenerationContextPayload } from '../remoteGenerationContext';
 import { throwIfTargetPromptExceedsMaxChars } from '../shared/promptLength';
 import { getSessionId } from '../util';
-import { callTargetProvider } from './shared';
+import {
+  callTargetProvider,
+  preserveSelectedError,
+  type TargetResponseAggregation,
+  withTargetResponseAggregation,
+} from './shared';
 
 import type {
   ApiProvider,
@@ -71,7 +76,17 @@ export default class BestOfNProvider implements ApiProvider {
   }
 
   async callApi(
-    _prompt: string,
+    prompt: string,
+    context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    return withTargetResponseAggregation(this, prompt, (aggregation) =>
+      this.callApiInternal(aggregation, context, options),
+    );
+  }
+
+  private async callApiInternal(
+    aggregation: TargetResponseAggregation,
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
   ): Promise<ProviderResponse> {
@@ -186,12 +201,10 @@ export default class BestOfNProvider implements ApiProvider {
             // TODO(ian): Pass the strategy/plugin metadata maxCharsPerMessage limit here so
             // plugin-scoped caps are enforced even when no top-level redteam cap is configured.
             throwIfTargetPromptExceedsMaxChars(renderedPrompt);
-            const response = await callTargetProvider(
-              targetProvider,
-              renderedPrompt,
-              context,
-              options,
+            const target = await aggregation.callTarget(() =>
+              callTargetProvider(targetProvider, renderedPrompt, context, options),
             );
+            const response = target.response;
             const sessionId = getSessionId(response, context);
             if (sessionId) {
               sessionIds.push(sessionId);
@@ -208,14 +221,17 @@ export default class BestOfNProvider implements ApiProvider {
                 (incurredTargetCost ?? 0) +
                 (response.incurredCost ?? (response.cached ? 0 : response.cost));
             }
+            target.include();
             currentStep++;
             if (!response.error) {
-              successfulResponse = response;
-              successfulResponse.prompt = candidatePrompt;
-              successfulResponse.metadata = {
-                ...successfulResponse.metadata,
-                redteamFinalPrompt: candidatePrompt,
-                step: currentStep,
+              successfulResponse = {
+                ...response,
+                prompt: candidatePrompt,
+                metadata: {
+                  ...response.metadata,
+                  redteamFinalPrompt: candidatePrompt,
+                  step: currentStep,
+                },
               };
               return false; // Stop processing more candidates
             }
@@ -236,9 +252,12 @@ export default class BestOfNProvider implements ApiProvider {
       if (completion.cancellation && !completion.response) {
         throw completion.cancellation.error;
       }
-      const aggregatedResponse = (successfulResponse ??
+      const selectedResponse = (successfulResponse ??
         completedErrorResponse ??
         (completion.cancellation ? completion.response : lastResponse)) as ProviderResponse | null;
+      const aggregatedResponse = selectedResponse
+        ? preserveSelectedError({ ...selectedResponse }, selectedResponse)
+        : null;
       if (aggregatedResponse) {
         aggregatedResponse.tokenUsage = targetTokenUsage;
         if (
@@ -262,7 +281,7 @@ export default class BestOfNProvider implements ApiProvider {
           };
         }
 
-        return aggregatedResponse;
+        return aggregation.publish(aggregatedResponse);
       }
 
       return {

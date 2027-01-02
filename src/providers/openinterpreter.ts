@@ -10,6 +10,8 @@ import {
   OpenAICodexAppServerProvider,
 } from './openai/codex-app-server';
 import { providerRegistry } from './providerRegistry';
+import { getCallerAbortError, isCallerAbortError } from './shared';
+import { callTargetDelegate, isRecordingTargets } from './targetResponse';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -622,7 +624,9 @@ export class OpenInterpreterProvider implements ApiProvider {
           config: mappedConfig,
         },
       };
-      const response = await this.delegate.callApi(normalized.prompt, mappedContext, callOptions);
+      const invokeDelegate = () =>
+        this.delegate.callApi(normalized.prompt, mappedContext, callOptions);
+      const response = await callTargetDelegate(this, this.delegate, invokeDelegate);
       if (response.error) {
         const interpreterPath = mappedConfig.codex_path_override ?? '';
         if (
@@ -659,6 +663,14 @@ export class OpenInterpreterProvider implements ApiProvider {
         },
       };
     } catch (error) {
+      const signal = callOptions?.abortSignal;
+      if (
+        isRecordingTargets() &&
+        signal &&
+        isCallerAbortError(error, signal, { requireReasonMatch: true })
+      ) {
+        throw getCallerAbortError(signal);
+      }
       return { error: error instanceof Error ? error.message : String(error) };
     } finally {
       if (temporaryWorkspace) {

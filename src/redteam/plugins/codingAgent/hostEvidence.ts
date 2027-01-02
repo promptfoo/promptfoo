@@ -38,6 +38,12 @@ export function getCodingAgentHostEvidence(): CodingAgentHostEvidence | undefine
   return rowEvidence.getStore();
 }
 
+/** Target observers see the original response before the helper annotates a clone. */
+export function getReportedTargetResponse(response: ProviderResponse): ProviderResponse {
+  const turnId = response.metadata?.codingAgentTurnId;
+  return getCodingAgentHostEvidence()?.turns?.get(turnId)?.response ?? response;
+}
+
 export function withCodingAgentHostEvidence<T>(evidence: CodingAgentHostEvidence, fn: () => T): T {
   return rowEvidence.run(evidence, fn);
 }

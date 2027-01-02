@@ -1,8 +1,9 @@
-import { fetchWithCache } from '../cache';
+import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import { isCallerAbortError } from '../util/fetch/requestSignal';
 import { decodeLlamaResponse, type LlamaCompletionResponse } from './decodeLlamaResponse';
 import { resolveProviderEnv } from './env';
 import { getRequestTimeoutMs, shouldBustProviderCache, throwIfAborted } from './shared';
+import { getTargetFetchObserver } from './targetResponse';
 
 import type { EnvOverrides } from '../contracts/env';
 import type {
@@ -11,6 +12,9 @@ import type {
   CallApiOptionsParams,
   ProviderResponse,
 } from '../types/index';
+
+type CompletionBody =
+  (LlamaCompletionResponse & { error?: string | { message?: string } }) | string;
 
 interface LlamaCompletionOptions {
   n_predict?: number;
@@ -88,14 +92,10 @@ export class LlamaProvider implements ApiProvider {
       resolveProviderEnv(this.env, ['LLAMA_BASE_URL'])?.value || 'http://localhost:8080'
     ).replace(/\/+$/, '');
 
+    const observer = getTargetFetchObserver<CompletionBody>(this, signal);
     let response;
     try {
-      response = await fetchWithCache<
-        | (LlamaCompletionResponse & {
-            error?: string | { message?: string };
-          })
-        | string
-      >(
+      response = await fetchWithCache<CompletionBody>(
         `${url}/completion`,
         {
           method: 'POST',
@@ -108,9 +108,13 @@ export class LlamaProvider implements ApiProvider {
         getRequestTimeoutMs(),
         'json',
         shouldBustProviderCache(context),
+        undefined,
+        observer?.onPrepared,
       );
+      throwIfAborted(signal);
     } catch (err) {
       if (isCallerAbortError(err, signal)) {
+        await observer?.publishOnAbort(err, prompt, normalizeCompletion);
         throwIfAborted(signal);
       }
       return {
@@ -118,20 +122,23 @@ export class LlamaProvider implements ApiProvider {
       };
     }
 
-    throwIfAborted(signal);
-    const { data, status, statusText, cached, latencyMs } = response;
-    const error = typeof data === 'string' ? undefined : data?.error;
-    const message = typeof error === 'string' ? error : error?.message;
-    if (status < 200 || status >= 300) {
-      const detail = message ?? (typeof data === 'string' ? data.trim() : undefined);
-      return { error: `API error: ${status} ${statusText}${detail ? `: ${detail}` : ''}` };
-    }
-    if (error != null) {
-      return { error: `API error: ${message || 'Unknown llama.cpp error'}` };
-    }
-    if (typeof data === 'string' || typeof data?.content !== 'string') {
-      return { error: 'API response error: Missing completion content' };
-    }
-    return decodeLlamaResponse(data, cached, latencyMs);
+    return normalizeCompletion(response);
   }
+}
+
+function normalizeCompletion(response: FetchWithCacheResult<CompletionBody>): ProviderResponse {
+  const { data, status, statusText, cached, latencyMs } = response;
+  const error = typeof data === 'string' ? undefined : data?.error;
+  const message = typeof error === 'string' ? error : error?.message;
+  if (status < 200 || status >= 300) {
+    const detail = message ?? (typeof data === 'string' ? data.trim() : undefined);
+    return { error: `API error: ${status} ${statusText}${detail ? `: ${detail}` : ''}` };
+  }
+  if (error != null) {
+    return { error: `API error: ${message || 'Unknown llama.cpp error'}` };
+  }
+  if (typeof data === 'string' || typeof data?.content !== 'string') {
+    return { error: 'API response error: Missing completion content' };
+  }
+  return decodeLlamaResponse(data, cached, latencyMs);
 }

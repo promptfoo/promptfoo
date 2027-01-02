@@ -3,13 +3,14 @@ import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { z } from 'zod';
-import { fetchWithCache } from '../cache';
+import { type FetchWithCacheResult, fetchWithCache } from '../cache';
 import { getEnvString, getProviderEnvString } from '../envars';
 import logger from '../logger';
 import { extractGenAIResponse, getSpanTestContext, withGenAISpan } from '../tracing/genaiTracer';
 import { HttpRateLimitError } from '../util/fetch/errors';
 import { resolveApiKeyWithFallback, resolveProviderApiKey } from './credentials';
 import { getRequestTimeoutMs, rethrowCallerAbort, throwIfAborted } from './shared';
+import { getTargetFetchObserver } from './targetResponse';
 
 import type { EnvOverrides } from '../types/env';
 import type {
@@ -704,6 +705,32 @@ export class CohereChatCompletionProvider implements ApiProvider {
     );
   }
 
+  private async callChat(
+    version: 'v1' | 'v2',
+    body: object,
+    prompt: string,
+    signal: AbortSignal | undefined,
+    normalize: (response: FetchWithCacheResult<CohereChatResponse>) => ProviderResponse,
+  ): Promise<ProviderResponse> {
+    const observer = getTargetFetchObserver<CohereChatResponse>(this, signal);
+    try {
+      const response = await this.fetchChat(version, body, signal);
+      const error = getChatError(response.data, response.status, response.statusText);
+      if (error) {
+        return { error };
+      }
+      // Cohere bypasses the cache, so the returned body is the delivery boundary.
+      observer?.onPrepared(response);
+      throwIfAborted(signal);
+      return normalize(response);
+    } catch (error) {
+      await observer?.publishOnAbort(error, prompt, normalize);
+      rethrowCallerAbort(error, signal);
+      logger.error(`API call error: ${error}`);
+      return { error: `API call error: ${error}` };
+    }
+  }
+
   private async callApiInternal(
     prompt: string,
     config: CohereChatOptions,
@@ -754,14 +781,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
     delete body.apiKey;
     delete body.apiBaseUrl;
 
-    try {
-      const { data, cached, status, statusText } = await this.fetchChat('v1', body, signal);
-      const error = getChatError(data, status, statusText);
-      if (error) {
-        return { error };
-      }
-      throwIfAborted(signal);
-
+    return this.callChat('v1', body, prompt, signal, ({ data, cached }) => {
       const tokenUsage: TokenUsage = {
         cached: cached ? data.token_count?.total_tokens || 0 : 0,
         total: data.token_count?.total_tokens || 0,
@@ -783,11 +803,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         output,
         tokenUsage,
       };
-    } catch (error) {
-      rethrowCallerAbort(error, signal);
-      logger.error(`API call error: ${error}`);
-      return { error: `API call error: ${error}` };
-    }
+    });
   }
 
   private async callV2ChatApi(
@@ -841,24 +857,14 @@ export class CohereChatCompletionProvider implements ApiProvider {
       return { error: 'Cohere v2 Chat API requires at least one message.' };
     }
 
-    try {
-      const { data, cached, status, statusText } = await this.fetchChat(
-        'v2',
-        {
-          ...v2Params,
-          ...(documents === undefined ? {} : { documents }),
-          ...(citationOptions === undefined ? {} : { citation_options: citationOptions }),
-          model: this.modelName,
-          messages,
-        },
-        signal,
-      );
-      const error = getChatError(data, status, statusText);
-      if (error) {
-        return { error };
-      }
-      throwIfAborted(signal);
-
+    const body = {
+      ...v2Params,
+      ...(documents === undefined ? {} : { documents }),
+      ...(citationOptions === undefined ? {} : { citation_options: citationOptions }),
+      model: this.modelName,
+      messages,
+    };
+    return this.callChat('v2', body, prompt, signal, ({ data, cached }) => {
       const usage = data?.usage?.tokens ?? data?.usage?.billed_units ?? {};
       const promptTokens = usage.input_tokens || 0;
       const completionTokens = usage.output_tokens || 0;
@@ -885,7 +891,11 @@ export class CohereChatCompletionProvider implements ApiProvider {
         };
       }
       if (output === undefined) {
-        return { error: 'Cohere v2 Chat API response did not contain text content.' };
+        return {
+          error: 'Cohere v2 Chat API response did not contain text content.',
+          // Only the cancellation observer needs to distinguish a paid failure from a retry.
+          ...(signal?.aborted && { cached, tokenUsage, finishReason }),
+        };
       }
       const metadata = getV2ResponseMetadata(data);
       return {
@@ -895,11 +905,7 @@ export class CohereChatCompletionProvider implements ApiProvider {
         ...(finishReason ? { finishReason } : {}),
         ...(metadata ? { metadata } : {}),
       };
-    } catch (error) {
-      rethrowCallerAbort(error, signal);
-      logger.error(`API call error: ${error}`);
-      return { error: `API call error: ${error}` };
-    }
+    });
   }
 }
 

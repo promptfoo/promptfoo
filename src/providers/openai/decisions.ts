@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { LRUCache } from 'lru-cache';
 import { z } from 'zod';
-import { fetchWithCache } from '../../cache';
+import { type FetchWithCacheResult, fetchWithCache } from '../../cache';
 import { extractProviderResponseAttributes, withGenAISpan } from '../../tracing/genaiTracer';
 import {
   formatRateLimitErrorMessage,
@@ -32,6 +32,7 @@ import {
 import { normalizeResponsesInput } from '../responses/input';
 import { getResponsesTokenUsage } from '../responses/processor';
 import { getRequestTimeoutMs } from '../shared';
+import { getTargetFetchObserver } from '../targetResponse';
 import { decodeUrlComponent } from '../urlEncoding';
 import { calculateOpenAIUsageCost } from './billing';
 import { hasHeaderOverride, OpenAiGenericProvider } from './index';
@@ -481,7 +482,7 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
         // Brackets also begin ordinary text, such as log prefixes and Markdown checklists.
       }
     }
-    return this.ask(input, config, context, options);
+    return this.ask(input, config, context, options, prompt);
   }
 
   async callClassificationApi(
@@ -585,6 +586,7 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
     config: DecisionsOptions,
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
+    targetPrompt?: string,
   ): Promise<ProviderResponse> {
     options?.abortSignal?.throwIfAborted();
     // Choose the endpoint as a pair. Undefined prompt fields must not erase the provider's host.
@@ -652,7 +654,7 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
         traceparent: context?.traceparent,
         requestBody: typeof input === 'string' ? input : JSON.stringify(input),
       },
-      () => this.callDecisions(body, config, apiKey, context, options),
+      () => this.callDecisions(body, config, apiKey, context, options, targetPrompt),
       extractProviderResponseAttributes,
     );
   }
@@ -663,6 +665,7 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
     apiKey: string | undefined,
     context?: CallApiContextParams,
     options?: CallApiOptionsParams,
+    targetPrompt?: string,
   ): Promise<ProviderResponse> {
     const headers = Object.fromEntries(
       Object.entries({
@@ -789,8 +792,10 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
           .map(([name, value]) => [name.toLowerCase(), errorText(value)]),
       );
 
-    let deleteFromCache: (() => Promise<void>) | undefined;
-    try {
+    // Rubric and classification calls are auxiliary, even when they share a provider.
+    const observer =
+      targetPrompt === undefined ? undefined : getTargetFetchObserver(this, options?.abortSignal);
+    const request = () => {
       const url = appendOpenAiApiPath(apiUrl, 'decisions');
       const transport = JSON.stringify([url, Array.from(new Headers(headers).entries()).sort()]);
       let scope = cacheScopes.get(transport);
@@ -805,7 +810,7 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
         : `openai-decisions:${createHash('sha256')
             .update(JSON.stringify({ scope, body }))
             .digest('hex')}`;
-      const response = await fetchWithCache(
+      return fetchWithCache(
         url,
         {
           method: 'POST',
@@ -828,8 +833,11 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
           }),
         },
         config.maxRetries,
+        observer?.onPrepared,
       );
-      deleteFromCache = response.deleteFromCache;
+    };
+
+    const normalize = (response: FetchWithCacheResult<unknown>): ProviderResponse => {
       const { data, status, latencyMs } = response;
       const http = {
         status,
@@ -841,7 +849,6 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
       const httpMetadata = cached ? {} : { http };
       const apiError = z.object({ error: z.object({ message: z.string() }) }).safeParse(data);
       if (status < 200 || status >= 300 || apiError.success) {
-        await deleteFromCache?.();
         return {
           error: `OpenAI Decisions API error (${status}): ${errorText(
             apiError.success
@@ -854,7 +861,6 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
 
       const result = responseSchema.safeParse(data);
       if (!result.success) {
-        await deleteFromCache?.();
         return {
           error: 'Invalid OpenAI Decisions API response: answers or usage do not match the request',
           metadata: httpMetadata,
@@ -882,7 +888,6 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
         ...(cost === undefined ? {} : { cost }),
       };
       if (!answersMatchQuestions(answers, body.questions)) {
-        await deleteFromCache?.();
         return {
           ...accounting,
           error: 'Invalid OpenAI Decisions API response: answers or usage do not match the request',
@@ -900,7 +905,23 @@ export class OpenAiDecisionsProvider extends OpenAiGenericProvider {
         },
         ...(answers.every((answer) => answer.type === 'refusal') ? { isRefusal: true } : {}),
       };
+    };
+
+    let deleteFromCache: (() => Promise<void>) | undefined;
+    try {
+      const response = await request();
+      deleteFromCache = response.deleteFromCache;
+      const result = normalize(response);
+      if (result.error) {
+        await deleteFromCache?.();
+      }
+      return result;
     } catch (error) {
+      if (targetPrompt !== undefined) {
+        await observer?.publishOnAbort(error, targetPrompt, (response) =>
+          response.coalesced ? undefined : normalize(response),
+        );
+      }
       options?.abortSignal?.throwIfAborted();
       if (isAbortError(error)) {
         throw error;
