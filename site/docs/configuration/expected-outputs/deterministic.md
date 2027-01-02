@@ -959,7 +959,19 @@ tests:
             - compose_reply
 ```
 
-`mode: in_order` is the default and allows extra tool steps in between the expected ones. `mode: exact` requires the traced tool sequence to match exactly.
+`mode: in_order` is the default and allows extra tool steps in between the expected ones. `mode: exact` requires the traced tool sequence to match exactly. An invalid mode raises a configuration error, even for a negated assertion.
+
+When a tool runs twice, use `args` (or `arguments`) on each step to check which inputs it received first. Separate [argument assertions](#trajectorytool-args-match) can match the calls in either order.
+
+```yaml
+- type: trajectory:tool-sequence
+  value:
+    steps:
+      - { name: save_order, args: { status: draft } }
+      - { name: save_order, args: { status: final } }
+```
+
+A step with `args` requires recorded arguments. It uses the same partial matching, `defaults`, and `ignore` options as `trajectory:tool-args-match`. Set `mode: exact` on a step to require exact arguments. Setting it on the sequence controls only the order and number of calls.
 
 #### Asserting batched vs sequential tool calls {#trajectorytool-sequence-batching}
 

@@ -263,6 +263,8 @@ tests:
         provider: openai:gpt-6-luna
 ```
 
+For repeated calls to the same tool, [specify arguments on each sequence step](/docs/configuration/expected-outputs/deterministic/#trajectorytool-sequence) to check which inputs came first. Make sure your trace records the corresponding tool arguments.
+
 Use trajectory assertions when your spans identify tools, commands, searches, reasoning steps, or messages. Promptfoo also normalizes common command-like tool spans, including OpenAI Agents SDK `exec_command` calls with `cmd` arguments and `shell` calls with `commands` arrays, into command trajectory steps. For traced tool calls, Promptfoo recognizes both generic attributes such as `tool.name` and `tool.arguments` and framework-specific ones such as Vercel AI SDK's `ai.toolCall.name`, `ai.toolCall.args`, `ai.toolCall.arguments`, and `ai.toolCall.input`. If you only need raw span counts, durations, or error detection, use [`trace-span-count`](/docs/configuration/expected-outputs/deterministic/#trace-span-count), [`trace-span-duration`](/docs/configuration/expected-outputs/deterministic/#trace-span-duration), or [`trace-error-spans`](/docs/configuration/expected-outputs/deterministic/#trace-error-spans).
 
 To check how the host process started, match OpenTelemetry attributes such as `process.command` with `trace-span-count`. Trajectory assertions ignore these attributes when identifying agent commands and tool arguments.
