@@ -116,12 +116,17 @@ export function canonicalizeProviderId(id: string): string {
  * Returns true for provider refs that should be expanded from YAML/JSON config files.
  */
 export function isProviderConfigFileReference(providerPath: string): boolean {
-  return (
-    providerPath.startsWith('file://') &&
-    (providerPath.endsWith('.yaml') ||
-      providerPath.endsWith('.yml') ||
-      providerPath.endsWith('.json'))
-  );
+  if (!providerPath.startsWith('file://')) {
+    return false;
+  }
+  const extension = providerPath.match(/\.(?:ya?ml|json)$/i)?.[0];
+  if (!extension) {
+    return false;
+  }
+
+  // Lowercase suffixes already selected config files. Keep Python and Ruby methods
+  // such as file://agent.py:Agent.JSON on their existing script routes.
+  return extension === extension.toLowerCase() || !/\.(?:py|rb):[^:/\\]+$/.test(providerPath);
 }
 
 /**

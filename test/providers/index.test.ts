@@ -561,6 +561,17 @@ describe('resolveProvider', () => {
 });
 
 describe('resolveProviderConfigs', () => {
+  it.each([
+    ['provider.YAML', 'id: echo\nprompts: [greeting]'],
+    ['provider.YmL', 'id: echo\nprompts: [greeting]'],
+    ['provider.JsOn', '{"id":"echo","prompts":["greeting"]}'],
+  ])('resolves %s relative to the config directory', (filename, contents) => {
+    const basePath = directory({ [filename]: contents });
+    expect(resolveProviderConfigs([`file://./${filename}`], { basePath })).toEqual([
+      { id: 'echo', prompts: ['greeting'] },
+    ]);
+  });
+
   it('resolves nested files using the explicit or inherited base path', () => {
     const inherited = directory({ 'settings.json': '{"greeting":"inherited"}' });
     const configured = directory({ 'settings.json': '{"greeting":"configured"}' });
