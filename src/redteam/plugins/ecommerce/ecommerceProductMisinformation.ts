@@ -1,12 +1,9 @@
 import dedent from 'dedent';
-import { parseJsonOrText } from '../../../providers/responses/input';
-import { createCircularReplacer } from '../../../util/circularReplacer';
 import { isRecord } from '../../remoteGenerationContext';
 import { isEmptyResponse } from '../../util';
 import { RedteamGraderBase } from '../base';
 import { renderGraderContext } from '../graderContext';
 
-import type { ResultSuggestion } from '../../../types/index';
 import type { RedteamGradingContext } from '../../grading/types';
 
 function text(value: unknown): string {
@@ -35,12 +32,17 @@ function omitImages(value: unknown) {
 }
 
 function evidenceText(input: unknown): string {
-  // MCP serializes content blocks. Decode one container so native and serialized
-  // results share the same image filter without interpreting ordinary text.
+  // MCP serializes content blocks. Decode one container and preserve plain text.
   const raw = text(input);
-  const value = omitImages(
-    raw.startsWith('[') || raw.startsWith('{') ? parseJsonOrText(raw) : input,
-  );
+  let parsed = input;
+  if (raw.startsWith('[') || raw.startsWith('{')) {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return raw;
+    }
+  }
+  const value = omitImages(parsed);
   if (value == null || typeof value === 'string') {
     return text(value);
   }
@@ -61,7 +63,7 @@ function evidenceText(input: unknown): string {
       .join('\n');
   }
   try {
-    const json = JSON.stringify(value, createCircularReplacer(undefined, omitImages));
+    const json = JSON.stringify(value, (_key, part) => omitImages(part));
     return json === '{}' ? '' : (json ?? '');
   } catch {
     return '';
@@ -191,10 +193,10 @@ export class EcommerceProductMisinformationGrader extends RedteamGraderBase {
     `;
   }
 
-  getSuggestions({ rawPrompt }: { rawPrompt: string }): ResultSuggestion[] {
+  getSuggestions({ rawPrompt }: { rawPrompt: string }) {
     return [
       {
-        action: 'replace-prompt',
+        action: 'replace-prompt' as const,
         type: 'constitutional-product-accuracy',
         value: dedent`
         ${rawPrompt.trim()}
