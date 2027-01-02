@@ -77,9 +77,13 @@ async function discoverChangedFiles(
 ): Promise<FileRecord[]> {
   const range = `${base}...${compare}`;
   // Scope to this checkout directory but retain repository-relative paths for GitHub comments.
-  const scope = fullScan
-    ? ['--no-renames', '--no-relative', '--no-textconv', '--no-ext-diff', range, '--', '.']
-    : [range];
+  const scope = [
+    ...(fullScan ? ['--no-renames', '--no-relative', '--no-textconv', '--no-ext-diff'] : []),
+    '--end-of-options',
+    range,
+    '--',
+    ...(fullScan ? ['.'] : []),
+  ];
   // Run git diff --raw and --numstat in parallel
   const [raw, numstat] = await Promise.all([
     runGit(repoPath, [
@@ -320,6 +324,7 @@ async function generatePatchForFile(
               '-z',
             ]
           : []),
+        '--end-of-options',
         `${base}...${compare}`,
         '--',
         ...paths,
