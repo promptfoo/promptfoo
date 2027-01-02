@@ -153,6 +153,8 @@ describe('rendering', () => {
     '{% for item in data.items %}{{ item | truncate(limit) }}{% endfor %}',
     '{% for item in data.items %}{{ item | default(backup, flag | trim) }}{% endfor %}',
     '{% for item in data.items %}{{ item | default(missing().label) }}{% endfor %}',
+    '{% for item in data.items %}{{ item | default((defaults | trim)[locale]) }}{% endfor %}',
+    '{% for item in data.items %}{{ item | default(defaults[locale | trim]) }}{% endfor %}',
     '{% for item in data.items %}{{ item | default(backup | d(missing | trim)) }}{% endfor %}',
     '{% for item in data.items %}{{ missing | default(backup.label) }}{% endfor %}',
     '{% for item in data.items %}{{ _conversation }}{% endfor %}',
@@ -172,6 +174,7 @@ describe('rendering', () => {
     '{% for x in values %}{{ x | d(backup) }}{% endfor %}',
     '{% for x in values %}{{ x | default(defaults.label) }}{% endfor %}',
     '{% for x in values %}{{ x | d(defaults["label"]) }}{% endfor %}',
+    '{% for x in values %}{{ x | default(defaults[locale]) }}{% endfor %}',
   ])('renders a supplied value without an unused fallback in %s', async (output) => {
     const vars = { output, prompt: 'given', values: ['given'] };
     expect(await render('{{ output }}', vars)).toBe('given');
@@ -184,6 +187,16 @@ describe('rendering', () => {
       expect(await render('{{ output }}', { output, values: [''] })).toBe('D');
     },
   );
+
+  it.each([
+    'defaults["en"]',
+    'defaults[locale]',
+    'defaults[locale | trim]',
+    'defaults[locale].label',
+  ])('allows an absent fallback object in %s', async (fallback) => {
+    const preview = `{% for x in labels %}{{ x | default(${fallback}) }}{% endfor %}`;
+    expect(await render('{{preview}}', { preview, labels: ['A'], locale: 'en' })).toBe('A');
+  });
 
   it('checks computed keys in a fallback before rendering', async () => {
     const output = '{% for x in values %}{{ x | default(defaults[key | trim], true) }}{% endfor %}';

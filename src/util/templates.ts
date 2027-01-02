@@ -120,8 +120,8 @@ function isDefaultFilter(node: NunjucksAstNode): boolean {
   return node.typename === 'Filter' && (name === 'default' || name === 'd');
 }
 
-// Static lookups on a missing fallback return undefined. Unwrap those and nested
-// defaults iteratively, but keep eager expressions like backup | trim for the walker.
+// Missing names on either side of a fallback lookup are safe. Check both sides
+// for eagerly evaluated expressions like the filter in defaults[locale | trim].
 function defaultRenderDependencies(args: NunjucksAstNode[]): NunjucksAstNode[] {
   const required = [args[0]];
   const pending: unknown[] = args.slice(1);
@@ -130,12 +130,8 @@ function defaultRenderDependencies(args: NunjucksAstNode[]): NunjucksAstNode[] {
     if (!isNunjucksAstNode(arg) || arg.typename === 'Symbol' || arg.typename === 'Literal') {
       continue;
     }
-    if (
-      arg.typename === 'LookupVal' &&
-      isNunjucksAstNode(arg.val) &&
-      arg.val.typename === 'Literal'
-    ) {
-      pending.push(arg.target);
+    if (arg.typename === 'LookupVal') {
+      pending.push(arg.target, arg.val);
     } else if (arg.typename === 'Group' || isDefaultFilter(arg)) {
       for (const child of childrenOf(arg.args ?? arg)) {
         pending.push(child);
