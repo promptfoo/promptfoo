@@ -100,6 +100,7 @@ export const DATASET_PLUGINS = [
 
 export const ADDITIONAL_STRATEGIES = [
   'arabic-presentation-forms',
+  'zero-width',
   'audio',
   'authoritative-markup-injection',
   'base64',
@@ -176,6 +177,7 @@ export const CONFIGURABLE_STRATEGIES_SET: ReadonlySet<string> = new Set(CONFIGUR
  */
 export const ENCODING_STRATEGIES = new Set([
   'arabic-presentation-forms',
+  'zero-width',
   'base64',
   'hex',
   'rot13',

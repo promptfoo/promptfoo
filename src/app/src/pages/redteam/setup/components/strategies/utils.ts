@@ -33,6 +33,7 @@ export function isStrategyConfigured(strategy: RedteamStrategy): boolean {
 
 const STRATEGY_PROBE_MULTIPLIER: Record<Strategy, number> = {
   'arabic-presentation-forms': 1,
+  'zero-width': 1,
   audio: 1,
   'authoritative-markup-injection': 1,
   base64: 1,
