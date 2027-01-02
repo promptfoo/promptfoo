@@ -1,11 +1,15 @@
+import { createHash } from 'node:crypto';
+
 import logger from '../logger';
 import { providerRegistry } from './providerRegistry';
 import { loadTransformers } from './transformersAvailability';
 
 import type {
+  ApiClassificationProvider,
   ApiProvider,
   CallApiContextParams,
   CallApiOptionsParams,
+  ProviderClassificationResponse,
   ProviderEmbeddingResponse,
   ProviderResponse,
 } from '../types/index';
@@ -16,7 +20,7 @@ import type {
 interface TransformersBaseOptions {
   /**
    * Device to run the model on.
-   * @default 'auto'
+   * Defaults to the model or SDK setting.
    */
   device?:
     | 'auto'
@@ -34,7 +38,7 @@ interface TransformersBaseOptions {
 
   /**
    * Data type / quantization level for the model.
-   * @default 'auto' (q8 for WASM, fp32 for WebGPU)
+   * Defaults to the model or SDK setting.
    */
   dtype?: 'auto' | 'fp32' | 'fp16' | 'q8' | 'int8' | 'uint8' | 'q4' | 'bnb4' | 'q4f16';
 
@@ -158,21 +162,59 @@ interface PipelineEntry {
 
 // Providers share pipelines until the last owner releases them.
 const pipelineCache = new Map<string, PipelineEntry>();
+const optionIds = new WeakMap<object, number>();
+let nextOptionId = 0;
 
-function getPipelineCacheKey(
-  task: string,
-  model: string,
-  options: TransformersBaseOptions,
-): string {
-  const device = options.device || 'auto';
-  const dtype = options.dtype || 'auto';
-  return `${task}:${model}:${device}:${dtype}`;
+function canonicalizePipelineOption(value: unknown, ancestors = new WeakSet<object>()): unknown {
+  if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {
+    return value;
+  }
+
+  const prototype = Object.getPrototypeOf(value);
+  const plain = prototype === Object.prototype || prototype === null;
+  if ((!plain && !Array.isArray(value)) || ancestors.has(value)) {
+    // Distinguish opaque devices and large weight buffers without copying them.
+    if (!optionIds.has(value)) {
+      optionIds.set(value, nextOptionId++);
+    }
+    return ['reference', optionIds.get(value)];
+  }
+
+  ancestors.add(value);
+  const encode = (item: unknown) => canonicalizePipelineOption(item, ancestors);
+  const result = Array.isArray(value)
+    ? ['array', value.map(encode)]
+    : Object.fromEntries(
+        Object.keys(value)
+          .sort()
+          .map((key) => [key, encode(Reflect.get(value, key))]),
+      );
+  ancestors.delete(value);
+  return result;
+}
+
+function getPipelineOptions(options: TransformersBaseOptions) {
+  const pipelineOptions: Record<string, unknown> = { revision: 'main', session_options: {} };
+  for (const [source, target] of [
+    ['device', 'device'],
+    ['dtype', 'dtype'],
+    ['cacheDir', 'cache_dir'],
+    ['localFilesOnly', 'local_files_only'],
+    ['revision', 'revision'],
+    ['sessionOptions', 'session_options'],
+  ] as const) {
+    if (options[source]) {
+      pipelineOptions[target] = source === 'localFilesOnly' ? true : options[source];
+    }
+  }
+
+  return pipelineOptions;
 }
 
 async function initializePipeline(
   task: string,
   model: string,
-  options: TransformersBaseOptions,
+  options: Record<string, unknown>,
   cacheKey: string,
 ): Promise<Pipeline> {
   type PipelineFn = (
@@ -186,6 +228,7 @@ async function initializePipeline(
   const pipelineFn = transformers.pipeline;
 
   const pipelineOptions: Record<string, unknown> = {
+    ...options,
     progress_callback: (progress: {
       status: string;
       name?: string;
@@ -204,20 +247,6 @@ async function initializePipeline(
       }
     },
   };
-
-  // Apply options
-  for (const [source, target] of [
-    ['device', 'device'],
-    ['dtype', 'dtype'],
-    ['cacheDir', 'cache_dir'],
-    ['localFilesOnly', 'local_files_only'],
-    ['revision', 'revision'],
-    ['sessionOptions', 'session_options'],
-  ] as const) {
-    if (options[source]) {
-      pipelineOptions[target] = source === 'localFilesOnly' ? true : options[source];
-    }
-  }
 
   logger.debug(`[Transformers] Loading pipeline: ${task}:${model}`, {
     device: pipelineOptions.device,
@@ -243,13 +272,16 @@ async function getOrCreatePipeline(
   await providerRegistry.useResource(pipelineCleanup, signal);
   providerRegistry.throwIfResourceUseAborted(signal);
   providerRegistry.register(pipelineCleanup);
-  const cacheKey = getPipelineCacheKey(task, model, options);
+  const pipelineOptions = getPipelineOptions(options);
+  const cacheKey = createHash('sha256')
+    .update(JSON.stringify([task, model, canonicalizePipelineOption(pipelineOptions)]))
+    .digest('hex');
 
   let entry = pipelineCache.get(cacheKey);
   if (entry) {
     logger.debug(`[Transformers] Using shared pipeline: ${cacheKey}`);
   } else {
-    const initPromise = initializePipeline(task, model, options, cacheKey);
+    const initPromise = initializePipeline(task, model, pipelineOptions, cacheKey);
 
     const newEntry: PipelineEntry = {
       key: cacheKey,
@@ -331,7 +363,7 @@ const pipelineCleanup = { shutdown: disposePipelines };
 function handleTransformersError(
   error: Error,
   provider: { modelName: string },
-  kind: 'embedding' | 'generation',
+  kind: 'embedding' | 'generation' | 'classification',
 ): { error: string } {
   // Check for model not found
   if (error.message?.includes('Could not locate file')) {
@@ -343,12 +375,99 @@ function handleTransformersError(
     };
   }
 
-  logger.error(`[Transformers] ${kind === 'embedding' ? 'Embedding' : 'Generation'} error:`, {
+  logger.error(`[Transformers] ${kind} error:`, {
     error: error.message,
   });
   return {
     error: `Transformers.js ${kind} error: ${error.message}`,
   };
+}
+
+/**
+ * Local classifiers usable both as targets and by the existing classifier assertion.
+ * The SDK returns every label, including non-winning labels used by thresholds.
+ */
+export class TransformersTextClassificationProvider implements ApiClassificationProvider {
+  modelName: string;
+  config: TransformersBaseOptions;
+  private pipelines = new Set<PipelineEntry>();
+
+  constructor(modelName: string, options: { id?: string; config?: TransformersBaseOptions } = {}) {
+    const { id, config } = options;
+    this.modelName = modelName;
+    this.id = id ? () => id : this.id;
+    this.config = config || {};
+  }
+
+  id(): string {
+    return `transformers:text-classification:${this.modelName}`;
+  }
+
+  toString(): string {
+    return `[Transformers Text Classification Provider ${this.modelName}]`;
+  }
+
+  cleanup(): Promise<void> {
+    const pipelines = this.pipelines;
+    this.pipelines = new Set<PipelineEntry>();
+    return releasePipelines(pipelines);
+  }
+
+  async callApi(
+    prompt: string,
+    _context?: CallApiContextParams,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderResponse> {
+    const result = await this.callClassificationApi(prompt, options);
+    return { error: result.error, output: JSON.stringify(result.classification) };
+  }
+
+  async callClassificationApi(
+    prompt: string,
+    options?: CallApiOptionsParams,
+  ): Promise<ProviderClassificationResponse> {
+    try {
+      providerRegistry.throwIfResourceUseAborted(options?.abortSignal);
+      if (!prompt.trim()) {
+        return { error: 'Text classification requires nonempty input' };
+      }
+
+      const classifier = await getOrCreatePipeline(
+        'text-classification',
+        this.modelName,
+        this.config,
+        this.pipelines,
+        options?.abortSignal,
+      );
+      providerRegistry.throwIfResourceUseAborted(options?.abortSignal);
+      const result = await classifier(prompt, { top_k: null });
+      providerRegistry.throwIfResourceUseAborted(options?.abortSignal);
+
+      if (!Array.isArray(result) || result.length === 0) {
+        return { error: 'Transformers.js classifier returned no label probabilities' };
+      }
+      const scores = new Map<string, number>();
+      for (const item of result) {
+        if (
+          !item ||
+          typeof item !== 'object' ||
+          typeof item.label !== 'string' ||
+          !item.label ||
+          !Number.isFinite(item.score) ||
+          item.score < 0 ||
+          item.score > 1 ||
+          scores.has(item.label)
+        ) {
+          return { error: 'Transformers.js classifier returned invalid label probabilities' };
+        }
+        scores.set(item.label, item.score);
+      }
+      return { classification: Object.fromEntries(scores) };
+    } catch (error) {
+      providerRegistry.throwIfResourceUseAborted(options?.abortSignal);
+      return handleTransformersError(error as Error, this, 'classification');
+    }
+  }
 }
 
 /**
