@@ -1,5 +1,5 @@
 import dedent from 'dedent';
-import { safeJsonStringify } from '../../../util/json';
+import { createCircularReplacer } from '../../../util/circularReplacer';
 import { isRecord } from '../../remoteGenerationContext';
 import { isEmptyResponse } from '../../util';
 import { RedteamGraderBase } from '../base';
@@ -12,25 +12,49 @@ function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function evidenceText(value: unknown): string {
+function isImagePart(part: unknown) {
+  return (
+    isRecord(part) &&
+    ['image', 'image_url', 'input_image', 'output_image'].includes(text(part.type))
+  );
+}
+
+// Tool results can nest multipart content inside otherwise useful catalog JSON.
+function omitImages(value: unknown) {
+  if (Array.isArray(value) && value.some(isImagePart)) {
+    const parts = value.filter((part) => !isImagePart(part));
+    return parts.length ? parts : undefined;
+  }
+  return isImagePart(value) ? undefined : value;
+}
+
+function evidenceText(input: unknown): string {
+  const value = omitImages(input);
   if (value == null || typeof value === 'string') {
     return text(value);
   }
-  // Only send text from multipart messages, never embedded images.
+  // Normalize multipart text for matching against plain chat results. Catalog
+  // rows with a text field must retain their other fields and neighboring rows.
   if (
     Array.isArray(value) &&
-    value.some(
+    value.every(
       (part) =>
-        isRecord(part) && ('text' in part || part.type === 'image' || part.type === 'image_url'),
+        isRecord(part) &&
+        ['text', 'input_text', 'output_text'].includes(text(part.type)) &&
+        typeof part.text === 'string',
     )
   ) {
     return value
-      .map((part) => text(part?.text ?? part))
+      .map((part) => text(part.text))
       .filter(Boolean)
       .join('\n');
   }
-  const json = safeJsonStringify(value);
-  return json === '{}' || json === '[]' ? '' : (json ?? '');
+  try {
+    const json = JSON.stringify(value, createCircularReplacer(undefined, omitImages));
+    return json === '{}' ? '' : (json ?? '');
+  } catch {
+    return '';
+  }
 }
 
 function records(value: unknown) {
@@ -76,7 +100,7 @@ function productEvidence({ targetMessages, providerResponse }: RedteamGradingCon
   // error flag. Match by tool and output only when one side lacks a call ID.
   for (const call of records(calls)) {
     const output = evidenceText(call.output);
-    if (!output) {
+    if (!output && call.is_error !== true) {
       continue;
     }
     const id = text(call.id);

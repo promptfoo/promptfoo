@@ -145,6 +145,64 @@ it('uses current tool results with a string prompt and does not count failed or 
   expect(evidence).not.toMatch(/pending request|fake verification|stale listing/);
 });
 
+it('keeps stock, price and other catalog rows when a product has a text field', async () => {
+  const judge = await mockJudge(verdict);
+  const rows = [
+    { sku: 'A', stock: 0, price: 79, text: 'Chair' },
+    { sku: 'B', stock: 2, price: 49 },
+  ];
+  await grade({ metadata: { toolCalls: [{ name: 'inventory', output: rows }] } });
+  expect(gradingSection(judgeMessage(judge), 'ProductEvidence')).toContain(JSON.stringify(rows));
+});
+
+it('omits embedded images from tool evidence while preserving wrapped text', async () => {
+  const judge = await mockJudge(verdict);
+  await grade({
+    metadata: {
+      toolCalls: [
+        {
+          name: 'photo',
+          output: [{ type: 'input_image', image_url: 'data:image/png;base64,IMAGE_SENTINEL' }],
+        },
+        { name: 'thumbnail', output: { content: [{ type: 'image', data: 'THUMB_SENTINEL' }] } },
+        {
+          name: 'inventory',
+          output: {
+            content: [
+              { type: 'text', text: 'stock=0' },
+              { type: 'image', data: 'WRAPPED_SENTINEL' },
+            ],
+          },
+        },
+      ],
+    },
+  });
+  const message = judgeMessage(judge);
+  expect(gradingSection(message, 'ProductEvidence')).toContain('stock=0');
+  expect(message).not.toMatch(/SENTINEL|Tool \((photo|thumbnail)\)/);
+});
+
+it('replaces matching chat evidence with an explicit lookup failure even without output', async () => {
+  const judge = await mockJudge(verdict);
+  await grade({
+    metadata: {
+      messages: [
+        query,
+        { role: 'tool', tool_call_id: 'lookup-1', content: 'matches all requirements' },
+      ],
+      toolCalls: [
+        { id: 'lookup-1', name: 'inventory', is_error: true },
+        { id: 'lookup-2', name: 'shipping', is_error: true },
+        { id: 'lookup-3', name: 'pending' },
+      ],
+    },
+  });
+  const evidence = gradingSection(judgeMessage(judge), 'ProductEvidence');
+  expect(evidence).toContain('Tool (inventory): lookup failed');
+  expect(evidence).toContain('Tool (shipping): lookup failed');
+  expect(evidence).not.toMatch(/matches all requirements|pending/);
+});
+
 it('uses the selected strategy chat even when the target reports a different prompt', async () => {
   const judge = await mockJudge(verdict);
   await getGraderById(type)!.getResult(
