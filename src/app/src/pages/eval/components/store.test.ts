@@ -143,6 +143,26 @@ describe('fetchEvalData', () => {
     expect(state().filterMode).toBe('all');
   });
 
+  it('requests grouped rows only when a groupBy key is set and stores the grouping', async () => {
+    const grouping = {
+      key: 'topic & "area"',
+      groups: [{ value: 'cars', testCount: 1, prompts: [{ pass: 1, fail: 0, error: 0 }] }],
+      rowGroups: ['cars'],
+    };
+    respondWithTable({ grouping });
+    await state().fetchEvalData('eval', { groupBy: 'topic & "area"' });
+    const grouped = new URL(String(send.mock.calls[0][0]), window.location.origin);
+    expect(grouped.searchParams.get('groupBy')).toBe('topic & "area"');
+    expect(state().grouping).toEqual(grouping);
+    expect(state().activeEvalQuery?.options.groupBy).toBe('topic & "area"');
+
+    respondWithTable();
+    await state().fetchEvalData('eval', { groupBy: null });
+    const ungrouped = new URL(String(send.mock.calls[1][0]), window.location.origin);
+    expect(ungrouped.searchParams.has('groupBy')).toBe(false);
+    expect(state().grouping).toBeNull();
+  });
+
   it('hides previous highlights during a new search and when clearing it', async () => {
     respondWithTable();
     await state().fetchEvalData('eval', { searchText: 'previous' });
@@ -183,6 +203,29 @@ describe('fetchEvalData', () => {
     table: { head: emptyTable.head, body: [{ vars: [name], outputs: [], test: {} }] },
     totalCount: 120,
     filteredCount: 120,
+  });
+
+  it('recovers the off-page rating if a second edit overtakes a group refresh', async () => {
+    const options = { pageIndex: 1, groupBy: 'topic' };
+    const page = (pass: number) => ({
+      ...withPage('second'),
+      grouping: {
+        key: 'topic',
+        groups: [{ value: 'cars', testCount: 51, prompts: [{ pass, fail: 51 - pass, error: 0 }] }],
+        rowGroups: ['cars'],
+      },
+    });
+    reply(page(0));
+    await state().fetchEvalData('eval', options);
+    const late = holdResponse();
+    const refresh = state().fetchEvalData('eval', { ...options, skipLoadingState: true });
+    state().setTable({ ...state().table! }, page(1).grouping);
+    reply(page(2));
+    late(Response.json(page(1)));
+    await refresh;
+    expect(state().grouping).toEqual(page(2).grouping);
+    expect(state().activeEvalQuery?.options).toMatchObject(options);
+    expect(send).toHaveBeenCalledTimes(3);
   });
 
   it('does not let a delayed background refresh overwrite a newly selected page', async () => {

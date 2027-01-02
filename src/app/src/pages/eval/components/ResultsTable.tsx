@@ -32,6 +32,7 @@ import {
 import { FILE_METADATA_KEY, HUMAN_ASSERTION_TYPE } from '@promptfoo/providers/constants';
 import {
   type EvalResultsFilterMode,
+  type EvalTableGrouping,
   type EvaluateTable,
   type EvaluateTableOutput,
   type EvaluateTableRow,
@@ -40,6 +41,7 @@ import {
   type Vars,
 } from '@promptfoo/types';
 import { EVAL_TABLE_MAX_PAGE_SIZE } from '@promptfoo/types/evalConstants';
+import { ResultFailureReason } from '@promptfoo/types/results';
 import invariant from '@promptfoo/util/invariant';
 import { getActualPrompt } from '@promptfoo/util/providerResponse';
 import {
@@ -57,8 +59,20 @@ import EvalOutputPromptDialog from './EvalOutputPromptDialog';
 import { useFilterMode } from './FilterModeProvider';
 import { ProviderDisplay } from './ProviderDisplay';
 import { type ProviderDef } from './providerConfig';
-import { isFilterApplied, useResultsViewSettingsStore, useTableStore } from './store';
+import {
+  buildGroupedTableItems,
+  ResultsTableGroupHeaderRow,
+  useCollapsedGroups,
+} from './ResultsTableGroups';
+import {
+  isFilterApplied,
+  isFilteredQuery,
+  localGroupRatings,
+  useResultsViewSettingsStore,
+  useTableStore,
+} from './store';
 import TruncatedText from './TruncatedText';
+import { useGroupBy } from './useGroupBy';
 import { useHeaderCollapse } from './useHeaderCollapse';
 import VariableMarkdownCell from './VariableMarkdownCell';
 import type {
@@ -981,6 +995,32 @@ function buildRatingTableUpdate({
   };
 }
 
+// Adjust the server totals by one cell. The loaded page can contain only
+// part of a group and a passing override can retain the original error reason.
+function rateGroupedOutput(
+  grouping: EvalTableGrouping,
+  rowIndex: number,
+  promptIndex: number,
+  output: EvaluateTableOutput,
+): EvalTableGrouping {
+  const value = grouping.rowGroups[rowIndex];
+  const index = grouping.groups.findIndex((group) => group.value === value);
+  const group = grouping.groups[index];
+  const counts = group?.prompts[promptIndex];
+  const other = output.failureReason === ResultFailureReason.ERROR ? 'error' : 'fail';
+  const from = output.pass ? 'pass' : other;
+  const to = output.pass ? other : 'pass';
+  if (!counts?.[from]) {
+    return grouping;
+  }
+
+  const prompts = [...group.prompts];
+  prompts[promptIndex] = { ...counts, [from]: counts[from] - 1, [to]: counts[to] + 1 };
+  const groups = [...grouping.groups];
+  groups[index] = { ...group, prompts };
+  return { ...grouping, groups };
+}
+
 async function saveManualRating({
   evalId,
   resultId,
@@ -1624,10 +1664,13 @@ function ResultsTable({
     fetchEvalData,
     isFetching,
     filters,
+    grouping,
   } = useTableStore();
   const { inComparisonMode, comparisonEvalIds, renderMarkdown, stickyHeader, setStickyHeader } =
     useResultsViewSettingsStore();
   const { setFilterMode } = useFilterMode();
+  const [groupBy] = useGroupBy();
+  const { collapsedGroups, toggleGroup } = useCollapsedGroups(groupBy);
 
   const { showToast } = useToast();
   const navigate = useNavigate();
@@ -1673,7 +1716,6 @@ function ResultsTable({
     setLightboxOpen(!lightboxOpen);
   };
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional
   const handleRating = React.useCallback(
     async (
       rowIndex: number,
@@ -1706,7 +1748,22 @@ function ResultsTable({
         gradingResult,
       });
 
-      setTable(newTable);
+      const { activeEvalQuery, grouping: currentGroups } = useTableStore.getState();
+      // Filters can exclude individual cells of an otherwise visible row.
+      // Only the server knows which results still match after the save.
+      const options = activeEvalQuery?.options;
+      const refreshGroups = currentGroups && options?.groupBy && isFilteredQuery(options);
+      const changed = existingOutput.pass !== ratingUpdate.pass;
+      const edited = newTable.body[rowIndex].outputs[promptIndex];
+      if (currentGroups) {
+        localGroupRatings.add(edited);
+      }
+      setTable(
+        newTable,
+        changed && currentGroups && !refreshGroups
+          ? rateGroupedOutput(currentGroups, rowIndex, promptIndex, existingOutput)
+          : currentGroups,
+      );
       if (inComparisonMode) {
         showToast('Ratings are not saved in comparison mode', 'warning');
       } else {
@@ -1718,12 +1775,27 @@ function ResultsTable({
             gradingResult,
             table: newTable,
           });
+          localGroupRatings.delete(edited);
+          // The user may have changed pages while the rating was saving.
+          const current = useTableStore.getState().activeEvalQuery;
+          if (
+            evalId &&
+            current?.evalId === evalId &&
+            current.options.groupBy &&
+            (refreshGroups || current !== activeEvalQuery)
+          ) {
+            await fetchEvalData(evalId, {
+              ...current.options,
+              skipLoadingState: true,
+              skipSettingEvalId: true,
+            });
+          }
         } catch (error) {
           console.error('Failed to update table:', error);
         }
       }
     },
-    [body, head, setTable, evalId, inComparisonMode, showToast],
+    [body, head, setTable, evalId, inComparisonMode, showToast, version, fetchEvalData],
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: row positions should stay paired with the loaded body until the next page payload arrives.
@@ -1869,6 +1941,7 @@ function ResultsTable({
     filterMode,
     debouncedSearchText,
     appliedFiltersString,
+    groupBy,
   });
 
   React.useEffect(() => {
@@ -1878,12 +1951,14 @@ function ResultsTable({
       filterMode,
       debouncedSearchText,
       appliedFiltersString,
+      groupBy,
     };
     if (
       previousControls.failureFilter === failureFilter &&
       previousControls.filterMode === filterMode &&
       previousControls.debouncedSearchText === debouncedSearchText &&
-      previousControls.appliedFiltersString === appliedFiltersString
+      previousControls.appliedFiltersString === appliedFiltersString &&
+      previousControls.groupBy === groupBy
     ) {
       return;
     }
@@ -1891,7 +1966,14 @@ function ResultsTable({
     clearRowDeepLink();
     // Use functional update to avoid stale closure over pagination state
     setPagination((prev) => ({ ...prev, pageIndex: 0 }));
-  }, [clearRowDeepLink, failureFilter, filterMode, debouncedSearchText, appliedFiltersString]);
+  }, [
+    clearRowDeepLink,
+    failureFilter,
+    filterMode,
+    debouncedSearchText,
+    appliedFiltersString,
+    groupBy,
+  ]);
 
   // Add a ref to track the current evalId to compare with new values
   const previousEvalIdRef = useRef<string | null>(null);
@@ -1928,6 +2010,7 @@ function ResultsTable({
       filterMode,
       searchText: debouncedSearchText,
       filters: Object.values(filters.values).filter(isFilterApplied),
+      groupBy,
       skipSettingEvalId: true, // Don't change evalId when paginating or filtering
     });
   }, [
@@ -1935,6 +2018,7 @@ function ResultsTable({
     pagination.pageIndex,
     pagination.pageSize,
     filterMode,
+    groupBy,
     comparisonEvalIds,
     debouncedSearchText,
     fetchEvalData,
@@ -2202,13 +2286,13 @@ function ResultsTable({
     // - the hash keeps the stable test/prompt identity so stale rows do not open dialogs.
     //
     // The hash encodes the row's GLOBAL test index, not its position within the
-    // currently filtered/searched table. When a filter or search is active, that global
-    // index does not map to a filtered-table page, so paging by it would land on the
+    // displayed table. When filters, search or grouping change the order, that global
+    // index does not map to a page, so paging by it would land on the
     // wrong page. In that case require `rowId` (the explicit filtered position) for page
     // resolution; the dialog can still open via the hash if the target row happens to be
     // on the current page.
     const requestedRowIndex =
-      rowIndexFromQuery ?? (isFilteringActive ? undefined : detailsHashTarget?.rowIndex);
+      rowIndexFromQuery ?? (isFilteringActive || groupBy ? undefined : detailsHashTarget?.rowIndex);
 
     if (requestedRowIndex !== undefined && filteredResultsCount > 0) {
       const rowIndex = Math.max(0, Math.min(requestedRowIndex, filteredResultsCount - 1));
@@ -2286,6 +2370,7 @@ function ResultsTable({
     reactTable,
     filteredResultsCount,
     locationHash,
+    groupBy,
     debouncedSearchText,
     failureFilter,
     filterMode,
@@ -2425,19 +2510,36 @@ function ResultsTable({
         >
           <ResultsTableColumnGroup reactTable={reactTable} />
           <tbody>
-            {reactTable.getRowModel().rows.map((row) => (
-              <ResultsTableBodyRow
-                key={row.id}
-                row={row}
-                pageSize={pagination.pageSize}
-                headVars={head.vars}
-                injectVarName={injectVarName}
-                maxTextLength={maxTextLength}
-                lightboxOpen={lightboxOpen}
-                lightboxImage={lightboxImage}
-                toggleLightbox={toggleLightbox}
-              />
-            ))}
+            {buildGroupedTableItems(
+              reactTable.getRowModel().rows,
+              grouping?.key === groupBy ? grouping : null,
+              body.length,
+              collapsedGroups,
+            ).map((item) =>
+              item.type === 'group' ? (
+                <ResultsTableGroupHeaderRow
+                  key={`group-${item.groupKey}`}
+                  value={item.value}
+                  group={item.group}
+                  groupBy={groupBy ?? ''}
+                  colSpan={reactTable.getVisibleLeafColumns().length}
+                  collapsed={collapsedGroups.has(item.groupKey)}
+                  onToggle={() => toggleGroup(item.groupKey)}
+                />
+              ) : (
+                <ResultsTableBodyRow
+                  key={item.row.id}
+                  row={item.row}
+                  pageSize={pagination.pageSize}
+                  headVars={head.vars}
+                  injectVarName={injectVarName}
+                  maxTextLength={maxTextLength}
+                  lightboxOpen={lightboxOpen}
+                  lightboxImage={lightboxImage}
+                  toggleLightbox={toggleLightbox}
+                />
+              ),
+            )}
           </tbody>
         </table>
       </div>

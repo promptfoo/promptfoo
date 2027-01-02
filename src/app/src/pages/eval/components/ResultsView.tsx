@@ -36,6 +36,7 @@ import EvalSelectorDialog from './EvalSelectorDialog';
 import { FilterChips } from './FilterChips';
 import { useFilterMode } from './FilterModeProvider';
 import { FilterModeSelector } from './FilterModeSelector';
+import { GroupBySelector } from './GroupBySelector';
 import { HiddenColumnChips } from './HiddenColumnChips';
 import ResultsCharts from './ResultsCharts';
 import FiltersForm from './ResultsFilters/FiltersForm';
@@ -888,6 +889,7 @@ export default function ResultsView({
                       onChange={handleFilterModeChange}
                       showDifferentOption={visiblePromptCount > 1}
                     />
+                    <GroupBySelector />
                     {config?.redteam !== undefined && (
                       <>
                         <Separator orientation="vertical" className="h-5 mx-1" />

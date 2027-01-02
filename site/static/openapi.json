@@ -1602,6 +1602,12 @@
             "required": false,
             "name": "comparisonEvalIds",
             "in": "query"
+          },
+          {
+            "schema": { "type": "string", "maxLength": 256 },
+            "required": false,
+            "name": "groupBy",
+            "in": "query"
           }
         ],
         "responses": {
@@ -1627,7 +1633,41 @@
                         "author": { "type": ["string", "null"] },
                         "version": { "type": "number" },
                         "id": { "type": "string" },
-                        "stats": {}
+                        "stats": {},
+                        "grouping": {
+                          "type": "object",
+                          "properties": {
+                            "key": { "type": "string" },
+                            "groups": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "value": { "type": ["string", "null"] },
+                                  "testCount": { "type": "number" },
+                                  "prompts": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "pass": { "type": "number" },
+                                        "fail": { "type": "number" },
+                                        "error": { "type": "number" }
+                                      },
+                                      "required": ["pass", "fail", "error"]
+                                    }
+                                  }
+                                },
+                                "required": ["value", "testCount", "prompts"]
+                              }
+                            },
+                            "rowGroups": {
+                              "type": "array",
+                              "items": { "type": ["string", "null"] }
+                            }
+                          },
+                          "required": ["key", "groups", "rowGroups"]
+                        }
                       },
                       "required": [
                         "table",
