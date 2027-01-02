@@ -7,6 +7,7 @@ import { beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { deleteCommand } from '../../src/commands/delete';
 import { listCommand } from '../../src/commands/list';
 import { showCommand } from '../../src/commands/show';
+import * as constants from '../../src/constants';
 import { getDb } from '../../src/database/index';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
@@ -277,4 +278,20 @@ it('reports a failed deletion and leaves the run readable', async () => {
   } finally {
     await db.run('DROP TRIGGER fail_delete');
   }
+});
+
+it.each(['prompt', 'dataset'])('lists copyable eval IDs newest first for %s', async (kind) => {
+  // Exercise an 80-column terminal with the CLI margin.
+  vi.spyOn(constants, 'TERMINAL_MAX_WIDTH', 'get').mockReturnValue(70);
+  const older = 'eval-zzzzzz-2026-01-01T00:00:00';
+  const newer = 'eval-aaaaaa-2026-01-02T00:00:00';
+  await save(older, 'Oslo', 1, kind === 'prompt' ? 'Better' : 'Earlier');
+  await save(newer, 'Oslo', 2, 'Better');
+  const output = (await ok('show', kind, kind === 'prompt' ? better : oslo)).stdout;
+  const related = short(kind === 'prompt' ? oslo : better);
+  const row = output.split('\n').find((line) => line.includes(newer));
+  expect(row).toContain(related);
+  expect(row).toContain('25.00%');
+  expect(row?.length).toBeLessThanOrEqual(80);
+  expect(output.indexOf(older)).toBeGreaterThan(output.indexOf(newer));
 });
