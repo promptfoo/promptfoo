@@ -719,6 +719,7 @@ Return pass=true if the answer meets the criteria, otherwise pass=false.
   metadata:
     split: golden
     expected_label: fail
+    failure_mode: wrong_fact
   vars:
     question: 'What is the capital of France?'
     answer: 'Lyon is the capital of France.'
@@ -732,6 +733,7 @@ Return pass=true if the answer meets the criteria, otherwise pass=false.
   metadata:
     split: holdout
     expected_label: pass
+    failure_mode: correct_answer
   vars:
     question: 'What is the capital of Japan?'
     answer: 'Tokyo is the capital of Japan.'
@@ -749,7 +751,7 @@ npx promptfoo eval -c eval/promptfooconfig.yaml --filter-metadata split=golden -
 Inspect the exported JSON to compare human labels against judge results:
 
 ```bash
-jq -r '.results.results[] |
+jq -r '[.results.results[] |
   (if .failureReason == 2 or
       (.gradingResult.pass | type) != "boolean" or
       ([.gradingResult, .gradingResult.componentResults[]?] |
@@ -757,20 +759,29 @@ jq -r '.results.results[] |
     then "not judged"
     elif .gradingResult.pass then "pass"
     else "fail" end) as $judgment |
-  [.metadata.expected_label, $judgment] | @tsv' golden-results.json
+  {label: .metadata.expected_label, mode: .metadata.failure_mode, verdict: $judgment}]
+  | (.[] | [.label, .verdict] | @tsv),
+    (map(select(.verdict != "not judged" and (.label == "pass" or .label == "fail"))
+         | select(.mode | strings | test("\\S")))
+     | group_by(.mode)[]
+     | [.[0].mode, (map(select(.label == .verdict)) | length), length] | @tsv)' golden-results.json
 ```
 
-For example, a run with two valid judgments and one error would show:
+The first rows compare each human label with the judge's verdict. The summary lists the failure type, matching verdicts, and total judged examples. For example, two matches and one error might give:
 
 ```text
 fail    fail
 pass    pass
 fail    not judged
+correct_answer    1    1
+wrong_fact        1    1
 ```
 
 Here, `failureReason: 2` denotes an execution error ([`ResultFailureReason.ERROR`](https://github.com/promptfoo/promptfoo/blob/6fb013584d2f0e4a2e9b7848feff2e6110420aae/src/types/index.ts#L380-L387)); `metadata.graderError` marks a grader failure. Missing verdicts are also not judged. Exclude these rows from agreement calculations and report their count alongside the number of judged rows. This example uses one rubric assertion per row; with multiple assertions, compare the relevant assertion's verdict rather than the aggregate result.
 
 Tune the rubric using only the golden development rows. Choose an agreement target based on the cost of false passes and false failures; report the sample size and unjudged count alongside it.
+
+Overall agreement can hide a blind spot. For example, a judge could match 95 of 100 labels yet miss all five unsupported claims. Check the counts for each `failure_mode`. The summary omits unjudged rows, blank or missing types, and labels other than `pass` or `fail`. Small samples give weak evidence: even 10 matches out of 10 have a 95% Wilson lower bound of about 72%.
 
 ### Step 5: Validate on the holdout set
 
@@ -793,7 +804,7 @@ Lower holdout agreement can indicate overfitting or a difference between the two
 
 ## Multi-judge voting
 
-Single judges have variance. Use multiple judges to reduce it.
+Voting can reduce random variation. Judges can still share a blind spot, so check the panel's agreement by `failure_mode` too.
 
 The examples below use OpenAI-only judges so they run with one API key. If you have Anthropic or
 Google credentials, you can swap one judge for a different provider to add more model diversity.
