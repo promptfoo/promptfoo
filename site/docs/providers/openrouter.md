@@ -206,7 +206,7 @@ For models that accept `reasoning_effort`, set it in the provider config. For mo
 
 For multi-turn GPT-6 Chat requests, OpenRouter supports changing effort through a [`configuration_update` on an empty system or developer message](https://openrouter.ai/docs/cookbook/evaluate-and-optimize/model-migrations/gpt-6#chat-completions-api). This extension is specific to OpenRouter.
 
-When an upstream returns reasoning text, set `showThinking: false` to exclude it from the output.
+Some models return reasoning text alongside their answer. Set `showThinking: false` to hide it from formatted output, or set `config.showThinking` on a prompt to override the provider setting. The setting controls display; model reasoning and raw diagnostic responses are unchanged.
 
 ```yaml
 providers:
