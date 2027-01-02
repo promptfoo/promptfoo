@@ -557,7 +557,7 @@ async function doEvalWithEnv(
         basePath: _basePath,
         commandLineOptions,
         testSources,
-      } = await resolveConfigs(cmdObj, defaultConfig));
+      } = await resolveConfigs(cmdObj, defaultConfig, 'Evaluation'));
     }
 
     // Clean up the providers this run loaded once no evaluation is using them.
@@ -735,6 +735,7 @@ async function doEvalWithEnv(
       ? resumeFilterRange
       : (cmdObj.filterRange ?? commandLineOptions?.filterRange ?? evaluateOptions.filterRange);
     const filterFirstN = cmdObj.filterFirstN ?? commandLineOptions?.filterFirstN;
+    const filterPattern = cmdObj.filterPattern ?? commandLineOptions?.filterPattern;
     const filterSample = cmdObj.filterSample ?? commandLineOptions?.filterSample;
     const filterSampleSeed = cmdObj.filterSampleSeed ?? commandLineOptions?.filterSampleSeed;
     const hasActiveTestFilter =
@@ -744,7 +745,7 @@ async function doEvalWithEnv(
       cmdObj.filterErrorsOnly !== undefined ||
       filterFirstN !== undefined ||
       cmdObj.filterMetadata !== undefined ||
-      cmdObj.filterPattern !== undefined ||
+      filterPattern !== undefined ||
       filterSample !== undefined;
     const shouldApplyFiltersToImplicitDefaultTest =
       hasActiveTestFilter && canSynthesizeImplicitDefaultTest && !testSuite.tests?.length;
@@ -762,7 +763,7 @@ async function doEvalWithEnv(
         errorsOnly: cmdObj.filterErrorsOnly,
         firstN: filterFirstN,
         metadata: cmdObj.filterMetadata,
-        pattern: cmdObj.filterPattern,
+        pattern: filterPattern,
         range: hasScenarios ? undefined : filterRange,
         sample: filterSample,
         sampleSeed: filterSampleSeed,
@@ -907,7 +908,7 @@ async function doEvalWithEnv(
     const runtimeOptions: EvalRuntimeOptions = {
       ...options,
       filterFirstN,
-      filterPattern: cmdObj.filterPattern || undefined,
+      filterPattern: filterPattern || undefined,
       ...(providerFilter ? { providerFilter } : {}),
       providerSelectorMode: 'runtime-first',
     };
