@@ -1,5 +1,5 @@
 import { type McpConfigParsed, McpConfigSchema } from '../../contracts/providerConfig/mcp';
-import { sanitizeSchemaForGemini } from '../google/util';
+import { sanitizeSchemaForGemini } from '../google/toolSchema';
 import {
   applyQueryParams,
   getAuthHeaders,

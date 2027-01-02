@@ -6,6 +6,7 @@ import {
 } from '../util/fetch/requestSignal';
 import { isSafeCost, isSafeTokenCount } from '../util/numeric';
 import { loadYaml } from '../util/yamlLoad';
+import { sanitizeSchemaForGemini } from './google/toolSchema';
 
 import type {
   ApiProvider,
@@ -558,46 +559,6 @@ export function openaiToolsToBedrock(tools: OpenAITool[]): BedrockTool[] {
 }
 
 /**
- * Sanitizes a schema for Google/Gemini compatibility.
- * - Converts type strings to uppercase (string → STRING)
- * - Removes unsupported properties (additionalProperties, $schema, default)
- * - Recursively processes nested schemas
- */
-function sanitizeSchemaForGoogle(schema: Record<string, unknown>): Record<string, unknown> {
-  const result: Record<string, unknown> = {};
-
-  for (const [key, value] of Object.entries(schema)) {
-    // Skip unsupported properties
-    if (['additionalProperties', '$schema', 'default', '$id', '$ref'].includes(key)) {
-      continue;
-    }
-
-    if (key === 'type' && typeof value === 'string') {
-      // Convert type to uppercase
-      result[key] = value.toUpperCase();
-    } else if (key === 'properties' && typeof value === 'object' && value !== null) {
-      // Recursively sanitize properties
-      const sanitizedProps: Record<string, unknown> = {};
-      for (const [propKey, propValue] of Object.entries(value as Record<string, unknown>)) {
-        if (typeof propValue === 'object' && propValue !== null) {
-          sanitizedProps[propKey] = sanitizeSchemaForGoogle(propValue as Record<string, unknown>);
-        } else {
-          sanitizedProps[propKey] = propValue;
-        }
-      }
-      result[key] = sanitizedProps;
-    } else if (key === 'items' && typeof value === 'object' && value !== null) {
-      // Recursively sanitize array items
-      result[key] = sanitizeSchemaForGoogle(value as Record<string, unknown>);
-    } else {
-      result[key] = value;
-    }
-  }
-
-  return result;
-}
-
-/**
  * Transforms OpenAI-format tools to Google/Gemini format.
  */
 export function openaiToolsToGoogle(tools: OpenAITool[]): GoogleTool[] {
@@ -605,7 +566,7 @@ export function openaiToolsToGoogle(tools: OpenAITool[]): GoogleTool[] {
     name: tool.function.name,
     ...(tool.function.description ? { description: tool.function.description } : {}),
     ...(tool.function.parameters
-      ? { parameters: sanitizeSchemaForGoogle(tool.function.parameters) }
+      ? { parameters: sanitizeSchemaForGemini(tool.function.parameters) }
       : {}),
   }));
   return [{ functionDeclarations }];

@@ -32,11 +32,15 @@ import { InvalidToolSchemaError } from '../toolSchemaError';
 import { loadCredentials } from './auth';
 import { GEMINI_4_MODELS, GEMINI_4_XHIGH_MODELS, GEMINI_FLASH_MODELS } from './modelCatalog';
 import { GOOGLE_MODELS, type GoogleModel, type GoogleModelCost } from './shared';
+import { sanitizeSchemaForGemini } from './toolSchema';
 import { VALID_SCHEMA_TYPES } from './types';
 import type { AnySchema } from 'ajv';
 
 import type { VarValue } from '../../types/shared';
 import type { CompletionOptions, Content, FunctionCall, Part, Schema, Tool } from './types';
+
+// Preserve the existing provider utility import path.
+export { sanitizeSchemaForGemini };
 
 /**
  * Normalizes safety settings to use the correct Google API field name `threshold`.
@@ -2460,207 +2464,6 @@ export function validateFunctionCall(
       );
     }
   }
-}
-
-/**
- * Properties supported by Gemini's function calling API.
- * Based on Google's Schema type definition and API documentation.
- * @see https://ai.google.dev/api/caching#Schema
- */
-const GEMINI_SUPPORTED_SCHEMA_PROPERTIES = new Set([
-  'type',
-  'format',
-  'description',
-  'nullable',
-  'enum',
-  'maxItems',
-  'minItems',
-  'properties',
-  'required',
-  'propertyOrdering',
-  'items',
-]);
-
-/**
- * Valid JSON Schema types mapped to Gemini's expected format (uppercase).
- */
-const JSON_SCHEMA_TYPE_MAP: Record<string, string> = {
-  string: 'STRING',
-  number: 'NUMBER',
-  integer: 'INTEGER',
-  boolean: 'BOOLEAN',
-  array: 'ARRAY',
-  object: 'OBJECT',
-  null: 'STRING', // Gemini doesn't support null type, fall back to STRING
-};
-
-/**
- * Recursively sanitizes a JSON Schema for Gemini API compatibility.
- *
- * - Removes unsupported properties (additionalProperties, $schema, default, title, etc.)
- * - Converts type values to uppercase (string → STRING, object → OBJECT)
- * - Recursively processes nested schemas in 'properties' and 'items'
- * - Inlines local $ref targets ($defs/definitions), which Gemini cannot express
- *
- * @param schema - The JSON Schema object to sanitize
- * @returns A sanitized schema compatible with Gemini's function calling API
- */
-function resolveLocalSchemaRef(
-  ref: unknown,
-  rootSchema: Record<string, any>,
-): Record<string, any> | undefined {
-  if (typeof ref !== 'string' || !ref.startsWith('#/')) {
-    return undefined;
-  }
-  let pointer: string;
-  try {
-    // Decode the whole fragment before splitting: a percent-encoded
-    // separator (%2F) is part of the pointer, not of a single token.
-    pointer = decodeURIComponent(ref.slice(1));
-  } catch {
-    // Malformed URI escape: treat as an unresolvable local reference.
-    return undefined;
-  }
-  let node: any = rootSchema;
-  for (const part of pointer.slice(1).split('/')) {
-    const key = part.replaceAll('~1', '/').replaceAll('~0', '~');
-    if (!node || typeof node !== 'object' || !(key in node)) {
-      return undefined;
-    }
-    node = node[key];
-  }
-  return node && typeof node === 'object' && !Array.isArray(node) ? node : undefined;
-}
-
-// Identity for a schema-resource root, so the same $ref text under two
-// different $id scopes is not mistaken for a cycle.
-const schemaRootIds = new WeakMap<Record<string, any>, number>();
-let nextSchemaRootId = 0;
-function schemaRootKey(rootSchema: Record<string, any>): number {
-  let id = schemaRootIds.get(rootSchema);
-  if (id === undefined) {
-    id = nextSchemaRootId++;
-    schemaRootIds.set(rootSchema, id);
-  }
-  return id;
-}
-
-export function sanitizeSchemaForGemini(
-  schema: Record<string, any>,
-  rootSchema: Record<string, any> = schema,
-  seenRefs: ReadonlySet<string> = new Set(),
-  // Shared across the whole tree so an acyclic graph that references its
-  // predecessor twice per level cannot expand exponentially; once the
-  // budget is spent, further refs fall back to their sibling keys.
-  expansionBudget: { remaining: number } = { remaining: 256 },
-): Record<string, any> {
-  if (!schema || typeof schema !== 'object') {
-    return schema;
-  }
-
-  // An embedded $id starts a new schema resource: fragment references
-  // inside it resolve against this schema, not the outer tool schema.
-  if (typeof schema.$id === 'string' && schema.$id && typeof schema.$ref !== 'string') {
-    rootSchema = schema;
-  }
-
-  // Gemini's Schema subset cannot express $ref/$defs, so inline local
-  // references (e.g. MCP tool schemas pointing into $defs) instead of
-  // dropping the referenced property entirely. Sibling keys win over the
-  // referenced schema; unresolvable or cyclic refs fall back to siblings.
-  if (typeof schema.$ref === 'string') {
-    const { $ref, ...siblings } = schema;
-    const seenKey = `${schemaRootKey(rootSchema)}:${$ref}`;
-    const referenced =
-      seenRefs.has(seenKey) || expansionBudget.remaining <= 0
-        ? undefined
-        : resolveLocalSchemaRef($ref, rootSchema);
-    if (referenced) {
-      expansionBudget.remaining -= 1;
-      // Sanitize the two halves separately: the extended reference stack
-      // guards the referenced schema against cycles, but caller-owned
-      // siblings may legitimately reuse the same definition (e.g. a
-      // sibling `properties.child` pointing at the same `$defs` entry),
-      // so they keep the incoming stack. Sibling keys still win.
-      const referencedSchema = sanitizeSchemaForGemini(
-        referenced,
-        rootSchema,
-        new Set([...seenRefs, seenKey]),
-        expansionBudget,
-      );
-      const siblingSchema = sanitizeSchemaForGemini(
-        siblings,
-        rootSchema,
-        seenRefs,
-        expansionBudget,
-      );
-      const merged = { ...referencedSchema, ...siblingSchema };
-      // `properties`/`required` compose rather than replace: a sibling
-      // adding one property must not drop the referenced property map
-      // while keeping its `required` entries (Gemini rejects a required
-      // field with no matching property).
-      if (
-        referencedSchema.properties &&
-        typeof referencedSchema.properties === 'object' &&
-        siblingSchema.properties &&
-        typeof siblingSchema.properties === 'object'
-      ) {
-        merged.properties = { ...referencedSchema.properties, ...siblingSchema.properties };
-      }
-      if (Array.isArray(referencedSchema.required) && Array.isArray(siblingSchema.required)) {
-        merged.required = [...new Set([...referencedSchema.required, ...siblingSchema.required])];
-      }
-      return merged;
-    }
-    return sanitizeSchemaForGemini(siblings, rootSchema, seenRefs, expansionBudget);
-  }
-
-  const result: Record<string, any> = {};
-
-  for (const [key, value] of Object.entries(schema)) {
-    // Skip properties not supported by Gemini
-    if (!GEMINI_SUPPORTED_SCHEMA_PROPERTIES.has(key)) {
-      continue;
-    }
-
-    if (key === 'type') {
-      // Convert type to uppercase for Gemini
-      if (typeof value === 'string') {
-        const lowerType = value.toLowerCase();
-        result[key] = JSON_SCHEMA_TYPE_MAP[lowerType] || value.toUpperCase();
-      } else {
-        result[key] = value;
-      }
-    } else if (key === 'properties' && typeof value === 'object' && value !== null) {
-      // Recursively sanitize each property schema
-      result[key] = {};
-      for (const [propName, propSchema] of Object.entries(value)) {
-        if (typeof propSchema === 'object' && propSchema !== null) {
-          result[key][propName] = sanitizeSchemaForGemini(
-            propSchema as Record<string, any>,
-            rootSchema,
-            seenRefs,
-            expansionBudget,
-          );
-        } else {
-          result[key][propName] = propSchema;
-        }
-      }
-    } else if (key === 'items' && typeof value === 'object' && value !== null) {
-      // Recursively sanitize array item schema
-      result[key] = sanitizeSchemaForGemini(
-        value as Record<string, any>,
-        rootSchema,
-        seenRefs,
-        expansionBudget,
-      );
-    } else {
-      // Pass through allowed primitive values (enum, required, maxItems, etc.)
-      result[key] = value;
-    }
-  }
-
-  return result;
 }
 
 /**
