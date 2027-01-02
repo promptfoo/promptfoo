@@ -368,18 +368,8 @@ export function looksLikeSecret(value: string): boolean {
     return false;
   }
 
-  // OpenAI API keys (sk-...)
+  // API keys with an sk- prefix, including sk-proj- and sk-ant-
   if (/^sk-[a-zA-Z0-9-_]{20,}/.test(value)) {
-    return true;
-  }
-
-  // OpenAI project keys (sk-proj-...)
-  if (/^sk-proj-[a-zA-Z0-9-_]{20,}/.test(value)) {
-    return true;
-  }
-
-  // Anthropic keys (sk-ant-...)
-  if (/^sk-ant-[a-zA-Z0-9-_]{20,}/.test(value)) {
     return true;
   }
 
@@ -1213,47 +1203,56 @@ export function restoreAzureBlobSasTokens<T>(value: T, storedValue: unknown): T 
   return restoreAzureBlobSasTokensWithResult(value, storedValue).value;
 }
 
-/**
- * Parse and sanitize JSON strings, also check if the string looks like a secret
- */
+// Only JSON strings and containers need sanitizing. Also parse numbers because
+// long valid numbers can otherwise look like opaque credentials.
+const JSON_PREFIX = /^(?:["[{]|-?\d)/;
+
 function sanitizeJsonString(
   str: string,
   depth: number,
   maxDepth: number,
-  sanitizeUrls = false,
+  sanitizeUrls: boolean,
 ): string {
-  const redactedAzureBlobUri = redactAzureBlobSasToken(str);
-  if (redactedAzureBlobUri !== str) {
-    return redactedAzureBlobUri;
+  if (!str || str === 'true' || str === 'false' || str === 'null') {
+    return str;
+  }
+  if (!JSON_PREFIX.test(str.trimStart())) {
+    return sanitizeText(str);
   }
 
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(str);
-    if (parsed && typeof parsed === 'object') {
-      const sanitized = recursiveSanitize(parsed, depth, maxDepth, sanitizeUrls);
-      return JSON.stringify(sanitized);
-    }
-    if (typeof parsed === 'string') {
-      // Bound string unwrapping even when object traversal has no depth limit.
-      if (depth >= maxDepth || depth >= 64) {
-        return JSON.stringify(REDACTED);
-      }
-      return JSON.stringify(sanitizeJsonString(parsed, depth + 1, maxDepth, sanitizeUrls));
-    }
+    parsed = JSON.parse(str);
   } catch {
-    if (looksLikeUrlEncodedFormData(str)) {
-      const sanitizedUrlEncoded = sanitizeUrlEncodedString(str);
-      if (sanitizedUrlEncoded !== str) {
-        return sanitizedUrlEncoded;
-      }
-    }
+    return sanitizeText(str);
+  }
 
-    // Not JSON - check if it looks like a secret
-    if (looksLikeSecret(str)) {
-      return REDACTED;
+  // Let sanitization failures reach sanitizeObject instead of returning the raw JSON.
+  if (parsed && typeof parsed === 'object') {
+    return JSON.stringify(recursiveSanitize(parsed, depth, maxDepth, sanitizeUrls));
+  }
+  if (typeof parsed === 'string') {
+    // Bound string unwrapping even when object traversal has no depth limit.
+    if (depth >= maxDepth || depth >= 64) {
+      return JSON.stringify(REDACTED);
     }
+    return JSON.stringify(sanitizeJsonString(parsed, depth + 1, maxDepth, sanitizeUrls));
   }
   return str;
+}
+
+function sanitizeText(str: string): string {
+  const redacted = redactAzureBlobSasToken(str);
+  if (redacted !== str) {
+    return redacted;
+  }
+  if (looksLikeUrlEncodedFormData(str)) {
+    const sanitized = sanitizeUrlEncodedString(str);
+    if (sanitized !== str) {
+      return sanitized;
+    }
+  }
+  return looksLikeSecret(str) ? REDACTED : str;
 }
 
 // `key=value` where the key is a typical form-data identifier (allow brackets
@@ -1495,49 +1494,32 @@ function sanitizePlainObject(
   return sanitized;
 }
 
-/**
- * Recursively sanitize an object, redacting secret fields at any depth
- */
+// Objects reach this traversal through JSON.parse and contain only plain data.
 function recursiveSanitize(
   obj: any,
-  depth = 0,
-  maxDepth = MAX_DEPTH,
-  sanitizeUrls = false,
+  depth: number,
+  maxDepth: number,
+  sanitizeUrls: boolean,
   isEnvMap = false,
 ): any {
-  if (typeof obj === 'function') {
-    return `[Function] ${obj.name}`;
-  }
-
-  // Handle strings - check if they're JSON and sanitize if so
   if (typeof obj === 'string') {
     return sanitizeUrls && URL_REFERENCE.test(obj)
       ? sanitizeUrl(obj)
       : sanitizeJsonString(obj, depth, maxDepth, sanitizeUrls);
   }
 
-  // Handle primitives and null/undefined
-  if (obj === null || obj === undefined || typeof obj !== 'object') {
+  if (obj === null || typeof obj !== 'object') {
     return obj;
   }
 
-  // Enforce depth limit for objects and arrays
   if (depth > maxDepth) {
     return '[...]';
   }
 
-  // Handle arrays
   if (Array.isArray(obj)) {
     return obj.map((item) => recursiveSanitize(item, depth + 1, maxDepth, sanitizeUrls));
   }
 
-  // Handle class instances
-  if (isClassInstance(obj)) {
-    const constructorName = obj.constructor?.name || 'Object';
-    return `[${constructorName} Instance]`;
-  }
-
-  // Handle plain objects
   return sanitizePlainObject(obj, depth, maxDepth, sanitizeUrls, isEnvMap);
 }
 
@@ -1557,37 +1539,20 @@ export function sanitizeObject(
     sanitizeUrls?: boolean;
   } = {},
 ): any {
-  const {
-    context = 'object',
-    throwOnError = false,
-    maxDepth = MAX_DEPTH,
-    sanitizeUrls = false,
-  } = options;
+  const { context = 'object', throwOnError, maxDepth = MAX_DEPTH, sanitizeUrls = false } = options;
 
   try {
-    // Handle null/undefined
-    if (obj === null || obj === undefined) {
+    let input = obj;
+    if (obj !== null && typeof obj === 'object') {
+      // Error fields are not enumerable. Retain the name and message for redaction.
+      const replacer = createCircularReplacer('[Circular]', (value) =>
+        value instanceof Error ? { name: value.name, message: value.message } : value,
+      );
+      input = JSON.parse(JSON.stringify(obj, replacer));
+    } else if (typeof obj !== 'string') {
       return obj;
     }
-
-    // Handle strings - check if they're JSON and sanitize if so
-    if (typeof obj === 'string') {
-      return recursiveSanitize(obj, 0, maxDepth, sanitizeUrls);
-    }
-
-    // Handle other primitives
-    if (typeof obj !== 'object') {
-      return obj;
-    }
-
-    // Error fields are not enumerable. Retain the name and message for redaction.
-    const replacer = createCircularReplacer('[Circular]', (value) =>
-      value instanceof Error ? { name: value.name, message: value.message } : value,
-    );
-    const safeObj = JSON.parse(JSON.stringify(obj, replacer));
-
-    // Apply recursive sanitization with depth limiting
-    return recursiveSanitize(safeObj, 0, maxDepth, sanitizeUrls);
+    return recursiveSanitize(input, 0, maxDepth, sanitizeUrls);
   } catch (error) {
     if (throwOnError) {
       throw error;
