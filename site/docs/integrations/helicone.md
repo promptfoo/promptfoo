@@ -5,9 +5,9 @@ description: Fetch a Helicone-managed prompt for a Promptfoo eval. Review the se
 
 # Helicone integration
 
-The `helicone://` prompt integration sends **all test variables** to Helicone's compile API with `HELICONE_API_KEY`. Helicone returns the compiled prompt, which Promptfoo then sends to the configured target. Do not put credentials, private records, or unrelated variables in a test that uses this integration.
+The `helicone://` prompt integration sends **all test variables** to Helicone's [Compile Prompt API](https://docs.helicone.ai/rest/prompt/post-v1prompt-compile) with `HELICONE_API_KEY`. Helicone returns the compiled prompt, which Promptfoo then sends to the configured target. Do not put credentials, private records, or unrelated variables in a test that uses this integration.
 
-Set `HELICONE_API_KEY` through your approved secret mechanism. Review the prompt and version in your Helicone account, then replace `REVIEWED_PROMPT_ID` and the version below. The managed prompt must include `topic` for the control to pass. This example still contacts Helicone, but uses Echo as the target and supplies only a synthetic value.
+Set `HELICONE_API_KEY` through your approved secret mechanism. Review the prompt and version in your Helicone account, then replace `REVIEWED_PROMPT_ID` with the prompt's user-defined ID and `5.2` with its major and minor version. The managed prompt must include `topic` for the control to pass. This example still contacts Helicone, but uses Echo as the target and supplies only a synthetic value.
 
 ```yaml title="promptfooconfig.yaml"
 sharing: false
@@ -23,4 +23,4 @@ tests:
         value: SYNTHETIC_TOPIC
 ```
 
-Run with `promptfoo eval --no-share` to disable automatic Cloud sharing. That does not block the Helicone request, target calls, or local result/cache retention. See [Helicone's prompt documentation](https://docs.helicone.ai/features/prompts#prompts-and-experiments) for managed prompt setup.
+Run with `promptfoo eval --no-share` to disable automatic Cloud sharing. That does not block the Helicone request, target calls, or local result/cache retention.
