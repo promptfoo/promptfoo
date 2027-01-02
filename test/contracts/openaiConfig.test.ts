@@ -450,7 +450,7 @@ checkContract(
       config: { temperature: 0, max_completion_tokens: 20 },
     },
     { id: 'openai:completion' },
-    { id: 'openai:completion:model', config: { best_of: 2 } },
+    { id: 'openai:completion:model', config: { best_of: 2, omitDefaults: true } },
     { id: 'openai:responses', config: { background_options: { completion_window: '8h' } } },
     { id: 'openai:responses' },
     { id: 'openai:responses:model', config: { max_output_tokens: 16 } },

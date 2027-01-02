@@ -72,13 +72,15 @@ it.each([
   [chat, { temperature: 0 }, 0, undefined],
   [chat, { temperature: 0.7, max_tokens: 0 }, 0.7, 0],
   [chat, { omitDefaults: false }, 0, 1024],
+  ['completion:local', {}, undefined, undefined],
+  ['completion:local', { omitDefaults: false }, 0, 1024],
 ] as const)(
   'sends configured generation settings for %s (%j)',
   async (name, config, temperature, max_tokens) => {
     const [provider] = await loadApiProviders([{ id: 'litellm:' + name, config }]);
     await provider.callApi('Hello');
     const body = await sent().json();
-    expect(body.model).toBe(name.replace(/^chat:/, ''));
+    expect(body.model).toBe(name.replace(/^(chat|completion):/, ''));
     expect(body.temperature).toBe(temperature);
     expect(body.max_tokens).toBe(max_tokens);
   },
