@@ -2,6 +2,10 @@ import { format } from 'node:util';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  isCacheableNonCredentialHeader,
+  isCredentialHeader,
+  isNonCredentialHeader,
+  looksLikeSecret,
   sanitizeBody,
   sanitizeConfigForOutput,
   sanitizeHeaders,
@@ -548,6 +552,14 @@ describe('sanitizeObject', () => {
       });
     });
 
+    it('redacts credentials in non-allowlisted URL-valued headers', () => {
+      expect(
+        sanitizeObject({
+          headers: { 'Content-Location': 'https://user:password@example.test/report' },
+        }),
+      ).toEqual({ headers: { 'Content-Location': '[REDACTED]' } });
+    });
+
     it('should not collapse multiline key-value diagnostic text into one form field', () => {
       const text = 'token=short-value\nowner=user@example.com\n';
 
@@ -771,6 +783,137 @@ describe('sanitizeUrl', () => {
       expect(sanitizeUrl(url)).toBe(
         'https://***:***@example.com:8080/path/hello%20world?api_key=%5BREDACTED%5D&data=public#section',
       );
+    });
+
+    it('redacts userinfo in later URLs embedded in prose', () => {
+      expect(
+        sanitizeUrlForLogging(
+          'See https://example.test/docs and https://user:pass@example.test/docs',
+        ),
+      ).toBe('[REDACTED]');
+      expect(
+        sanitizeUrlForLogging('See https://example.test/docs and https://example.test/guide'),
+      ).toBe('See https://example.test/docs and https://example.test/guide');
+    });
+
+    it('redacts protocol-relative URLs with userinfo while preserving public ones', () => {
+      expect(sanitizeUrl('//user:pass@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeUrl('Request: //user:pass@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeUrlForLogging('See //user:pass@example.test/run for details')).toBe(
+        '[REDACTED]',
+      );
+      expect(sanitizeUrl('//example.test/run')).toBe('//example.test/run');
+      expect(sanitizeUrlForLogging('//example.test/run')).toBe('//example.test/run');
+    });
+
+    it('ignores URL-stripped whitespace inside credential-bearing authorities', () => {
+      expect(sanitizeUrl('See https://user:\tpass@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeUrlForLogging('See https://user:\npass@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeUrl('https://example.test/run')).toBe('https://example.test/run');
+    });
+
+    it('redacts userinfo spaces percent-encoded by URL parsing', () => {
+      expect(sanitizeUrl('See https://user: pass@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeUrlForLogging('See https://user: pass@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeUrl('See https://user:pa ss@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeUrl('//user: pass@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeObject({ url: 'See https://user: pass@example.test/run' })).toEqual({
+        url: '[REDACTED]',
+      });
+    });
+
+    it('continues past an empty userinfo separator before credentials', () => {
+      expect(sanitizeUrl('See https://\t@user:pass@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeUrlForLogging('See https://@user:pass@example.test/run')).toBe('[REDACTED]');
+      expect(sanitizeObject({ url: 'See https://@user:pass@example.test/run' })).toEqual({
+        url: '[REDACTED]',
+      });
+      expect(sanitizeUrl('https://@example.test/run')).toBe('https://@example.test/run');
+    });
+
+    it('distinguishes auth headers from ordinary author labels', () => {
+      expect(isCredentialHeader('Author', 'William Shakespeare')).toBe(false);
+      expect(isCredentialHeader('Authority', 'example.test')).toBe(false);
+      expect(isCredentialHeader('Max-Tokens', '100')).toBe(false);
+      expect(isCredentialHeader('maxTokens', '100')).toBe(false);
+      expect(isCredentialHeader('totalTokens', '123')).toBe(false);
+      expect(isCredentialHeader('tokenCount', '3')).toBe(false);
+      expect(isCredentialHeader('Token', 'opaque')).toBe(true);
+      expect(isCredentialHeader('X-Auth-Token', 'opaque')).toBe(true);
+      expect(isCredentialHeader('accessToken', 'opaque')).toBe(true);
+      expect(isCredentialHeader('Authorization', 'Bearer token')).toBe(true);
+      expect(isCredentialHeader('X-Custom-Auth', 'opaque')).toBe(true);
+      expect(isCredentialHeader('X-Auth-Origin', 'opaque')).toBe(true);
+      expect(isCredentialHeader('X-Author', 'opaque')).toBe(true);
+      expect(isCredentialHeader('Proxy-Authorization', 'opaque')).toBe(true);
+      expect(isCredentialHeader('Authentication', 'opaque')).toBe(true);
+      expect(isCredentialHeader('OAuth', 'opaque')).toBe(true);
+      expect(isCredentialHeader('Auth-Origin', 'opaque')).toBe(true);
+      expect(isCredentialHeader('Auth-Org', 'opaque')).toBe(true);
+    });
+
+    it('separates log-safe headers from cacheable standard headers', () => {
+      expect(isNonCredentialHeader('Content-Type')).toBe(true);
+      expect(isNonCredentialHeader('Content-Length')).toBe(false);
+      expect(isCacheableNonCredentialHeader('Content-Type')).toBe(true);
+      expect(isCacheableNonCredentialHeader('Content-Length')).toBe(true);
+      expect(isCacheableNonCredentialHeader('Content_Length')).toBe(true);
+      expect(isCacheableNonCredentialHeader('Cache-Control')).toBe(true);
+      expect(isCacheableNonCredentialHeader('Accept-Language')).toBe(true);
+      expect(isCacheableNonCredentialHeader('X-Custom-Auth')).toBe(false);
+      expect(isCacheableNonCredentialHeader('X-Custom-Header')).toBe(false);
+    });
+
+    it('detects Basic credentials without Node Buffer globals', () => {
+      vi.stubGlobal('Buffer', undefined);
+      try {
+        expect(looksLikeSecret('Basic dXNlcjpwYXNz')).toBe(true);
+        expect(looksLikeSecret('Basic math facts for elementary students')).toBe(false);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('detects GitLab personal access tokens', () => {
+      expect(looksLikeSecret('glpat-AbCdEfGhIjKlMnOpQrSt')).toBe(true);
+      expect(looksLikeSecret('Use glpat-AbCdEfGhIjKlMnOpQrSt for this request')).toBe(true);
+      expect(sanitizeObject({ note: 'glpat-AbCdEfGhIjKlMnOpQrSt' })).toEqual({
+        note: '[REDACTED]',
+      });
+      expect(looksLikeSecret('glpat-short')).toBe(false);
+    });
+
+    it('redacts Basic credentials followed by punctuation', () => {
+      expect(looksLikeSecret('Basic dXNlcjpwYXNzd29yZA==,')).toBe(true);
+      expect(sanitizeObject({ note: 'Basic dXNlcjpwYXNzd29yZA==,' })).toEqual({
+        note: '[REDACTED]',
+      });
+      expect(sanitizeObject({ note: 'Basic dXNlcjpwYXNzd29yZA==.' })).toEqual({
+        note: '[REDACTED]',
+      });
+      expect(looksLikeSecret('Basic dXNlcjpwYXNz==trailing')).toBe(false);
+    });
+
+    it('redacts quoted Basic credentials', () => {
+      expect(looksLikeSecret('Basic "dXNlcjpwYXNzd29yZA=="')).toBe(true);
+      expect(looksLikeSecret("Basic 'dXNlcjpwYXNz'")).toBe(true);
+      expect(sanitizeObject({ note: 'Basic "dXNlcjpwYXNzd29yZA=="' })).toEqual({
+        note: '[REDACTED]',
+      });
+      expect(looksLikeSecret('Basic "math facts for elementary students"')).toBe(false);
+    });
+
+    it('redacts embedded URL userinfo even when a leading label parses as a URI scheme', () => {
+      expect(sanitizeUrl('Request: https://user:pass@example.test/docs')).toBe('[REDACTED]');
+      expect(sanitizeUrlForLogging('Request: https://user:pass@example.test/docs')).toBe(
+        '[REDACTED]',
+      );
+      expect(sanitizeUrl('Request: https://example.test/docs')).toBe(
+        'Request: https://example.test/docs',
+      );
+      expect(
+        sanitizeUrl('https://example.test/?next=https://user:pass@example.test/docs'),
+      ).not.toContain('user:pass');
     });
   });
 

@@ -25,13 +25,530 @@ import { getEffectiveRequestSignal } from './util/fetch/requestSignal';
 import { ResponseBodyTimeoutError, readWithResponseDeadline } from './util/fetch/responseDeadline';
 import { recordHeaderReceipt } from './util/fetch/responseHeadersObserver';
 import { getFetchRetryContextMaxRetries } from './util/fetch/retryContext';
-import { isSecretField, looksLikeSecret } from './util/sanitizer';
+import {
+  hasUrlUserinfo,
+  isCacheableNonCredentialHeader,
+  isCredentialHeader,
+  isSecretEnvVarName,
+  isSecretField,
+  looksLikeSecret,
+  sanitizeUrlForLogging,
+} from './util/sanitizer';
 import { sleep } from './util/time';
 import type { Cache } from 'cache-manager';
 
 import type { CacheOptions } from './types/cache';
 import type { FetchRateLimitObservation } from './util/fetch/index';
 import type { FetchOptions } from './util/fetch/types';
+
+const UUID_SHAPE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Compact JWT (three segments) and JWE (five segments, including an empty
+// encrypted-key segment for direct encryption) serializations. The base64url
+// header of a JSON object begins with `e`, while a header with leading JSON
+// whitespace begins with `I` (space), `C` (tab/LF), or `D` (CR); decode and
+// parse candidates instead of matching `eyJ` only.
+const JOSE_CANDIDATE_RE =
+  /(?<![A-Za-z0-9_-])[eICD][A-Za-z0-9_-]{3,}(?:\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)(?![A-Za-z0-9_-])/g;
+const MAX_JOSE_HEADER_B64_LENGTH = 4096;
+
+function isCompactJoseToken(token: string): boolean {
+  const headerEnd = token.indexOf('.');
+  if (headerEnd <= 0 || headerEnd > MAX_JOSE_HEADER_B64_LENGTH) {
+    return false;
+  }
+  try {
+    const header: unknown = JSON.parse(
+      Buffer.from(token.slice(0, headerEnd), 'base64url').toString('utf8'),
+    );
+    return (
+      header !== null &&
+      typeof header === 'object' &&
+      !Array.isArray(header) &&
+      typeof (header as { alg?: unknown }).alg === 'string' &&
+      (header as { alg: string }).alg.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+function containsCompactJoseToken(text: string): boolean {
+  for (const [token] of text.matchAll(JOSE_CANDIDATE_RE)) {
+    if (isCompactJoseToken(token)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const CURL_HEADER_ARG_RE =
+  /(?:^|[\s;|&])(?:--(?:proxy-)?header(?:[ \t]+|=)|-H(?:[ \t]+|=|(?=[^\s=])))(?:"(?:[^"\\]|\\.)*"|'[^']*'|\S+)/g;
+// Curl options that take credentials or passphrases as an argument. Their
+// values must never reach a persistent cache key, even as a hash.
+const CURL_LONG_CREDENTIAL_OPTION_RE =
+  /^(?:--(?:proxy-)?(?:user|cert|pass|tlspassword|tlsuser)|--(?:oauth2-bearer|cookie))(?:=|$)/;
+const CURL_LONG_HEADER_OPTION_RE = /^--(?:proxy-)?header(?:=(.*))?$/s;
+const CURL_LONG_PROXY_OPTION_RE = /^--(?:pre)?proxy(?:=(.*))?$/s;
+const CURL_URL_OPTION_RE = /^--url(?:=(.*))?$/s;
+// Long curl options that consume the next token as their argument. Kept
+// explicit so option values containing `@` (data, user agent, etc.) are not
+// mistaken for scheme-less destination URLs. See `curl --help all`.
+const CURL_LONG_OPTIONS_WITH_ARGUMENT = new Set(
+  '--abstract-unix-socket --alt-svc --aws-sigv4 --cacert --capath --cert --cert-type --ciphers --config --connect-timeout --connect-to --continue-at --cookie --cookie-jar --create-file-mode --crlfile --curves --data --data-ascii --data-binary --data-raw --data-urlencode --delegation --dns-interface --dns-ipv4-addr --dns-ipv6-addr --dns-servers --doh-url --dump-header --ech --egd-file --engine --etag-compare --etag-save --expect100-timeout --form --form-string --ftp-account --ftp-alternative-to-user --ftp-method --ftp-port --ftp-ssl-ccc-mode --happy-eyeballs-timeout-ms --haproxy-clientip --header --help --hostpubmd5 --hostpubsha256 --hsts --interface --ip-tos --ipfs-gateway --json --keepalive-cnt --keepalive-time --key --key-type --knownhosts --krb --libcurl --limit-rate --local-port --login-options --mail-auth --mail-from --mail-rcpt --max-filesize --max-redirs --max-time --netrc-file --noproxy --oauth2-bearer --output --output-dir --parallel-max --parallel-max-host --pass --pinnedpubkey --preproxy --proto --proto-default --proto-redir --proxy --proxy-cacert --proxy-capath --proxy-cert --proxy-cert-type --proxy-ciphers --proxy-crlfile --proxy-header --proxy-key --proxy-key-type --proxy-pass --proxy-pinnedpubkey --proxy-service-name --proxy-tls13-ciphers --proxy-tlsauthtype --proxy-tlspassword --proxy-tlsuser --proxy-user --proxy1.0 --pubkey --quote --random-file --range --rate --referer --request --request-target --resolve --retry --retry-delay --retry-max-time --sasl-authzid --service-name --sigalgs --socks4 --socks4a --socks5 --socks5-gssapi-service --socks5-hostname --speed-limit --speed-time --ssl-sessions --stderr --telnet-option --tftp-blksize --time-cond --tls-max --tls13-ciphers --tlsauthtype --tlspassword --tlsuser --trace --trace-ascii --trace-config --unix-socket --upload-file --upload-flags --url --url-query --user --user-agent --variable --vlan-priority --write-out'.split(
+    ' ',
+  ),
+);
+// Short curl options that consume the rest of the token (or the next token) as
+// their argument. Used to parse bundled short options such as `-sSuuser:pass`
+// without misreading an earlier option's argument as another flag.
+const CURL_SHORT_OPTIONS_WITH_ARGUMENT = new Set('AcCdDeEFHKmoPQrTtwxXyYz');
+const SHELL_SEGMENT_OPERATOR_TOKENS = new Set(['|', '||', '&&', ';', '&', '(', ')']);
+// Exec vars can hold only the argument fragment while the command lives in the
+// provider config, so also recognize a credential option at the start.
+const LEADING_CURL_CREDENTIAL_OPTION_RE =
+  /^[ \t]*(?:(?:--(?:proxy-)?(?:user|cert|pass|tlspassword|tlsuser)|--(?:oauth2-bearer|cookie))(?:[ \t]+|=)|-[uUb](?:[ \t]+|=)|-E(?:[ \t]+|=|[^\s]*:[^\s]*))/;
+const LEADING_CURL_PROXY_OPTION_RE = /^[ \t]*(?:--(?:pre)?proxy(?:=|[ \t]|$)|-x)/;
+const SHELL_ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const SHELL_WRAPPER_COMMANDS = new Set([
+  'command',
+  'doas',
+  'env',
+  'exec',
+  'nohup',
+  'nice',
+  'sudo',
+  'time',
+  'xargs',
+]);
+
+function isShellSegmentSeparator(text: string, index: number): boolean {
+  const char = text[index];
+  if (char === '\n' || char === ';' || char === '|' || char === '(' || char === ')') {
+    return true;
+  }
+  if (char !== '&') {
+    return false;
+  }
+  const previous = text[index - 1];
+  return previous !== '>' && previous !== '<' && text[index + 1] !== '>';
+}
+
+function tokenizeShellSegments(text: string): string[][] {
+  const segments: string[][] = [];
+  let tokens: string[] = [];
+  let current = '';
+  let tokenStarted = false;
+  let quote: '"' | "'" | null = null;
+
+  const pushToken = () => {
+    if (tokenStarted) {
+      tokens.push(current);
+      current = '';
+      tokenStarted = false;
+    }
+  };
+  const pushSegment = () => {
+    pushToken();
+    if (tokens.length > 0) {
+      segments.push(tokens);
+      tokens = [];
+    }
+  };
+
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (quote === "'") {
+      if (char === "'") {
+        quote = null;
+      } else {
+        current += char;
+        tokenStarted = true;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (char === '\\' && i + 1 < text.length) {
+        const next = text[++i];
+        if (next !== '\n') {
+          current += next;
+          tokenStarted = true;
+        }
+      } else if (char === '"') {
+        quote = null;
+      } else {
+        current += char;
+        tokenStarted = true;
+      }
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      tokenStarted = true;
+      continue;
+    }
+    if (char === '\\' && i + 1 < text.length) {
+      const next = text[++i];
+      if (next === '\r' && text[i + 1] === '\n') {
+        i++;
+      } else if (next !== '\n') {
+        current += next;
+        tokenStarted = true;
+      }
+      continue;
+    }
+    if (isShellSegmentSeparator(text, i)) {
+      pushSegment();
+      continue;
+    }
+    if (char === ' ' || char === '\t' || char === '\r') {
+      pushToken();
+      continue;
+    }
+    current += char;
+    tokenStarted = true;
+  }
+  pushSegment();
+  return segments;
+}
+
+function commandBasename(token: string): string {
+  return token.slice(Math.max(token.lastIndexOf('/'), token.lastIndexOf('\\')) + 1);
+}
+
+function isCurlCommandToken(token: string): boolean {
+  const base = commandBasename(token);
+  return base === 'curl' || base === 'curl.exe';
+}
+
+function isSensitiveCurlHeaderArgument(argument: string): boolean {
+  let text = argument.trim();
+  if (
+    text.length >= 2 &&
+    ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'")))
+  ) {
+    text = text.slice(1, -1).trim();
+  }
+  const colonIndex = text.indexOf(':');
+  if (colonIndex <= 0) {
+    return false;
+  }
+  const name = text.slice(0, colonIndex).trim();
+  if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(name)) {
+    return false;
+  }
+  const value = text.slice(colonIndex + 1).trim();
+  return (
+    isCredentialHeader(name, value) ||
+    ((name.includes('-') || name.includes('_')) && !isCacheableNonCredentialHeader(name))
+  );
+}
+
+function hasSchemeLessUrlUserinfo(text: string): boolean {
+  let userinfoLength = 0;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    const code = char.charCodeAt(0);
+    if (code === 0x09 || code === 0x0a || code === 0x0d) {
+      continue;
+    }
+    if (char === '/' || char === '?' || char === '#') {
+      return false;
+    }
+    if (char === '@' && userinfoLength > 0) {
+      return true;
+    }
+    userinfoLength++;
+  }
+  return false;
+}
+
+/**
+ * Curl accepts both proxies and destination URLs without a leading scheme:
+ * `[user:password@]host[:port][/path]`. Stop at the first path/query/fragment
+ * character so an `@` in a path is not mistaken for userinfo; scheme-bearing
+ * URLs are handled by `hasUrlUserinfo`.
+ */
+function hasCurlUrlCredentials(argument: string): boolean {
+  let text = argument.trim();
+  if (
+    text.length >= 2 &&
+    ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'")))
+  ) {
+    text = text.slice(1, -1).trim();
+  }
+  if (hasUrlUserinfo(text)) {
+    return true;
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+    return false;
+  }
+  return hasSchemeLessUrlUserinfo(text);
+}
+
+function curlOptionConsumesNextArgument(token: string): boolean {
+  if (token.startsWith('--')) {
+    return !token.includes('=') && CURL_LONG_OPTIONS_WITH_ARGUMENT.has(token);
+  }
+  if (!token.startsWith('-') || token.length < 2) {
+    return false;
+  }
+  for (let i = 1; i < token.length; i++) {
+    const flag = token[i];
+    if (flag === 'u' || flag === 'U' || flag === 'b' || flag === 'E') {
+      return false;
+    }
+    if (flag === 'x' || flag === 'H' || CURL_SHORT_OPTIONS_WITH_ARGUMENT.has(flag)) {
+      return i === token.length - 1;
+    }
+  }
+  return false;
+}
+
+function isCurlCredentialOptionToken(token: string, nextToken?: string): boolean {
+  const proxyMatch = CURL_LONG_PROXY_OPTION_RE.exec(token);
+  if (proxyMatch) {
+    return hasCurlUrlCredentials(proxyMatch[1] ?? nextToken ?? '');
+  }
+  const headerMatch = CURL_LONG_HEADER_OPTION_RE.exec(token);
+  if (headerMatch) {
+    return isSensitiveCurlHeaderArgument(headerMatch[1] ?? nextToken ?? '');
+  }
+  const urlMatch = CURL_URL_OPTION_RE.exec(token);
+  if (urlMatch) {
+    return hasCurlUrlCredentials(urlMatch[1] ?? nextToken ?? '');
+  }
+  if (CURL_LONG_CREDENTIAL_OPTION_RE.test(token)) {
+    return true;
+  }
+  if (!token.startsWith('-') || token.startsWith('--') || token.length < 2) {
+    return false;
+  }
+  for (let i = 1; i < token.length; i++) {
+    const flag = token[i];
+    if (flag === 'u' || flag === 'U' || flag === 'b' || flag === 'E') {
+      return true;
+    }
+    if (flag === 'x') {
+      const attached = token.slice(i + 1);
+      return hasCurlUrlCredentials(attached || nextToken || '');
+    }
+    if (flag === 'H') {
+      const attached = token.slice(i + 1);
+      return isSensitiveCurlHeaderArgument(attached || nextToken || '');
+    }
+    if (CURL_SHORT_OPTIONS_WITH_ARGUMENT.has(flag)) {
+      return false;
+    }
+  }
+  return false;
+}
+
+function tokensHaveCurlCredentialOption(tokens: string[]): boolean {
+  let start = 0;
+  while (start < tokens.length && SHELL_ENV_ASSIGNMENT_RE.test(tokens[start])) {
+    start++;
+  }
+  if (start >= tokens.length) {
+    return false;
+  }
+  const command = tokens[start];
+  let curlIndex = -1;
+  if (isCurlCommandToken(command)) {
+    curlIndex = start;
+  } else if (SHELL_WRAPPER_COMMANDS.has(commandBasename(command))) {
+    for (let i = start + 1; i < tokens.length; i++) {
+      if (isCurlCommandToken(tokens[i])) {
+        curlIndex = i;
+        break;
+      }
+    }
+  }
+  if (curlIndex < 0) {
+    return false;
+  }
+  for (let i = curlIndex + 1; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (isCurlCredentialOptionToken(token, tokens[i + 1])) {
+      return true;
+    }
+    if (token === '--') {
+      return tokens.slice(i + 1).some(hasCurlUrlCredentials);
+    }
+    if (curlOptionConsumesNextArgument(token)) {
+      i++;
+      continue;
+    }
+    if (!token.startsWith('-') && hasCurlUrlCredentials(token)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function argvHasCurlCredentialOption(argv: string[]): boolean {
+  // Argv elements are literal arguments, not shell source: keep newlines and
+  // other characters inside one element intact. Only explicit shell operator
+  // tokens (for argv arrays that model a pipeline) split segments.
+  let segment: string[] = [];
+  for (const token of argv) {
+    if (SHELL_SEGMENT_OPERATOR_TOKENS.has(token)) {
+      if (tokensHaveCurlCredentialOption(segment)) {
+        return true;
+      }
+      segment = [];
+      continue;
+    }
+    segment.push(token);
+  }
+  return tokensHaveCurlCredentialOption(segment);
+}
+
+function hasCurlCredentialOption(text: string): boolean {
+  if (LEADING_CURL_CREDENTIAL_OPTION_RE.test(text)) {
+    return true;
+  }
+  if (LEADING_CURL_PROXY_OPTION_RE.test(text)) {
+    const [segment] = tokenizeShellSegments(text);
+    if (segment?.length && isCurlCredentialOptionToken(segment[0], segment[1])) {
+      return true;
+    }
+  }
+  if (!text.includes('curl')) {
+    return false;
+  }
+  return tokenizeShellSegments(text).some(tokensHaveCurlCredentialOption);
+}
+
+function decodeJsonUnicodeEscapes(text: string): string {
+  return text.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16)),
+  );
+}
+const HTTP_START_LINE_RE =
+  /^(?:[A-Z]+[ \t]+\S+[ \t]+HTTP\/\d(?:\.\d)?|HTTP\/\d(?:\.\d)?[ \t]+\d{3}(?:[ \t][^\r\n]*)?)$/;
+
+function buildLineWhitespaceBoundaries(text: string) {
+  const starts: number[] = [];
+  const whitespaceEnds: number[] = [];
+  let start = 0;
+  while (true) {
+    const newline = text.indexOf('\n', start);
+    const end = newline < 0 ? text.length : newline;
+    let whitespaceEnd = start;
+    while (whitespaceEnd < end) {
+      const code = text.charCodeAt(whitespaceEnd);
+      if (code !== 32 && code !== 9) {
+        break;
+      }
+      whitespaceEnd++;
+    }
+    starts.push(start);
+    whitespaceEnds.push(whitespaceEnd);
+    if (newline < 0) {
+      break;
+    }
+    start = newline + 1;
+  }
+  return { starts, whitespaceEnds };
+}
+
+/**
+ * Precomputes curl header argument spans and HTTP header-block offsets once
+ * per scanned string so header checks stay linear instead of rescanning the
+ * whole input for every candidate match.
+ */
+function createHeaderAssignmentContextChecker(text: string) {
+  let curlSpans: Array<readonly [number, number]> | undefined;
+  if (text.includes('curl')) {
+    curlSpans = [];
+    for (const match of text.matchAll(CURL_HEADER_ARG_RE)) {
+      const start = match.index ?? 0;
+      curlSpans.push([start, start + match[0].length]);
+    }
+  }
+
+  const firstLineEnd = text.indexOf('\n');
+  const hasNewline = firstLineEnd >= 0;
+  let lineStarts: number[] | undefined;
+  let lineWhitespaceEnds: number[] | undefined;
+  let validHttpStart = false;
+  let headerBlockInvalidFrom = Number.POSITIVE_INFINITY;
+  if (hasNewline) {
+    const requestLine = text.slice(0, firstLineEnd).replace(/\r$/, '');
+    validHttpStart = HTTP_START_LINE_RE.test(requestLine);
+    if (validHttpStart) {
+      const rest = text.slice(firstLineEnd + 1);
+      // A blank line ends the header block; do not treat body text as headers.
+      const blankLine = /^[ \t]*\r?\n/.exec(rest) ?? /\r?\n[ \t]*\r?\n/.exec(rest);
+      if (blankLine) {
+        headerBlockInvalidFrom = firstLineEnd + 1 + blankLine.index + blankLine[0].length;
+      }
+    }
+  }
+
+  const isCurlHeaderArgument = (index: number) => {
+    if (!curlSpans || curlSpans.length === 0) {
+      return false;
+    }
+    let low = 0;
+    let high = curlSpans.length - 1;
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      const [start, end] = curlSpans[mid];
+      if (index < start) {
+        high = mid - 1;
+      } else if (index >= end) {
+        low = mid + 1;
+      } else {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Precompute every line's first non-whitespace offset so each candidate
+  // header check is O(1) instead of rescanning the line's leading whitespace.
+  const getLine = (index: number) => {
+    if (!lineStarts || !lineWhitespaceEnds) {
+      ({ starts: lineStarts, whitespaceEnds: lineWhitespaceEnds } =
+        buildLineWhitespaceBoundaries(text));
+    }
+    let low = 0;
+    let high = lineStarts.length - 1;
+    let lineIndex = 0;
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      if (lineStarts[mid] <= index) {
+        lineIndex = mid;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return { start: lineStarts[lineIndex], whitespaceEnd: lineWhitespaceEnds[lineIndex] };
+  };
+
+  const isHttpHeaderLine = (index: number) => {
+    if (!hasNewline || !validHttpStart) {
+      return false;
+    }
+    const line = getLine(index);
+    if (line.start <= firstLineEnd || line.start >= headerBlockInvalidFrom) {
+      return false;
+    }
+    return index <= line.whitespaceEnd;
+  };
+
+  const isStandaloneCustomHeader = (index: number, name: string) =>
+    /^x[-_]/i.test(name) && /^\s*$/.test(text.slice(0, index));
+
+  return (index: number, name: string) =>
+    isCurlHeaderArgument(index) || isHttpHeaderLine(index) || isStandaloneCustomHeader(index, name);
+}
+
+function isUuidShape(value: string): boolean {
+  return UUID_SHAPE_RE.test(value);
+}
 
 let cacheInstance: Cache | undefined;
 const namespacedCacheInstances = new Map<string, Cache>();
@@ -394,6 +911,305 @@ function hasSensitiveJsonValue(value: unknown, fieldName?: string): boolean {
     );
   }
   return false;
+}
+
+function decodeFormComponent(component: string): string {
+  try {
+    return decodeURIComponent(component.replace(/\+/g, ' '));
+  } catch {
+    // Match URLSearchParams: decode valid escapes and keep malformed ones literal.
+    return new URLSearchParams(`value=${component}`).get('value') ?? component;
+  }
+}
+
+function hasSensitiveFormValue(text: string, fieldName: string, depth: number): boolean {
+  // Form bodies can carry URL-encoded JSON whose credential fields are invisible
+  // to the raw-text checks. Oversized form-like candidates already bypass the cache.
+  if (!text.includes('=') || text.length > 16_384) {
+    return false;
+  }
+  for (const segment of text.split(/[?&;#]/)) {
+    const equalsIndex = segment.indexOf('=');
+    if (equalsIndex < 0) {
+      continue;
+    }
+    const rawKey = segment.slice(0, equalsIndex);
+    const rawValue = segment.slice(equalsIndex + 1);
+    const key = decodeFormComponent(rawKey);
+    if (hasSensitiveCacheValue(key, '', depth + 1)) {
+      return true;
+    }
+    if (!rawValue) {
+      continue;
+    }
+    const value = decodeFormComponent(rawValue);
+    // Apply decoded field-name context even when the value spelling is unchanged,
+    // but do not re-parse unchanged plain text as another form body.
+    if (hasSensitiveCacheValue(value, key || fieldName, depth + 1, value === rawValue)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isShortBasicCredentialToken(token: string): boolean {
+  if (token.length < 4 || token.length % 4 === 1 || !/^[A-Za-z0-9+/]+={0,2}$/.test(token)) {
+    return false;
+  }
+  const decoded = Buffer.from(token, 'base64').toString('latin1');
+  return /^[^\x00-\x1f\x7f:]+:[^\x00-\x1f\x7f]*$/.test(decoded);
+}
+
+function hasSensitiveCacheText(
+  text: string,
+  fieldName: string,
+  depth: number,
+  skipForm: boolean,
+): boolean {
+  // Form and query keys in arbitrary text can make URL sanitization costly.
+  // Skip the cache instead of partially scanning an oversized candidate.
+  if (
+    text.length > 16_384 &&
+    (text.includes('=') || (text.includes('?') && (text.startsWith('/') || URL.canParse(text))))
+  ) {
+    return true;
+  }
+  if (!skipForm && hasSensitiveFormValue(text, fieldName, depth)) {
+    return true;
+  }
+  if (hasUrlUserinfo(text)) {
+    return true;
+  }
+  if (hasCurlCredentialOption(text)) {
+    return true;
+  }
+  if (
+    looksLikeSecret(text) ||
+    containsCompactJoseToken(text) ||
+    text.includes('PRIVATE KEY-----') ||
+    /\bBearer\s+\S|\bBasic\s+\S{20}/i.test(text)
+  ) {
+    return true;
+  }
+  // Short Basic credentials still encode "user:password". Validate that the
+  // token decodes to printable credential text so phrases such as
+  // "Basic Options" are not mistaken for credentials.
+  for (const [, token] of text.matchAll(/\bbasic\s+["']?([\w+/=-]{1,19})/gi)) {
+    if (isShortBasicCredentialToken(token)) {
+      return true;
+    }
+  }
+  // Scan whole words once. Key assignments and HTTP headers can carry
+  // short credentials that don't look like tokens on their own.
+  for (const [, word, assignment] of text.matchAll(/([\w-]+)(["']?\s*[:=])?/g)) {
+    if (looksLikeSecret(word) || (assignment && isSecretEnvVarName(word.replace(/-/g, '_')))) {
+      return true;
+    }
+  }
+  // Raw HTTP text can carry credentials in headers whose names are not
+  // secret-named env vars (for example X-Honeycomb-Team or a custom auth
+  // header). Apply the credential-header checks used for header records.
+  // The pattern starts at the header name (with a lookbehind for the separator)
+  // instead of consuming leading whitespace first, and reads the value in a
+  // lookahead so subsequent headers on the same line are still inspected.
+  let headerContextChecker: ReturnType<typeof createHeaderAssignmentContextChecker> | undefined;
+  for (const match of text.matchAll(
+    /(?:(?<=-H)|(?<![^\s"'([{,;]))([A-Za-z][A-Za-z0-9_-]*)[ \t]*:[ \t]*(?=["']?([^\r\n"']{0,512}))/g,
+  )) {
+    const [, name, value] = match;
+    const index = match.index ?? 0;
+    headerContextChecker ??= createHeaderAssignmentContextChecker(text);
+    const headerContext = headerContextChecker(index, name);
+    const isProseLabel =
+      (name.includes('-') || name.includes('_')) && !isHeaderShapedField(name) && !headerContext;
+    if (!isProseLabel && isCredentialHeader(name, value)) {
+      return true;
+    }
+    // Unknown custom headers can carry opaque credentials, but only reject
+    // them in header contexts so prose labels such as `response_format: JSON`
+    // or `max_tokens: 100` remain cacheable.
+    if (
+      (name.includes('-') || name.includes('_')) &&
+      !isCacheableNonCredentialHeader(name) &&
+      headerContext
+    ) {
+      return true;
+    }
+  }
+  // Apply the identifier exception per match, including script extensions.
+  for (const [token] of text.matchAll(/\b[a-z][a-z0-9]{1,15}_[\w.-]{20,}/gi)) {
+    if (!/^[a-z]{1,19}(?:_[a-z]{1,19})+(?:\.[a-z]{1,5})?\.?$/.test(token)) {
+      return true;
+    }
+  }
+  // Logging masks UUID path segments. A bare UUID under a non-secret ID
+  // field isn't a URL. Use the same version-agnostic UUID shape as the log
+  // redactor so UUIDv7 identifiers stay cacheable. Retain the stricter checks
+  // for paths and JWTs.
+  const isIdUuid = /id$/i.test(fieldName) && isUuidShape(text);
+  return !isIdUuid && sanitizeUrlForLogging(text) !== text;
+}
+
+const JSON_TOKEN_RE =
+  /"(?:\\.|[^"\\])*"|[{}\[\]:,]|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+
+/**
+ * JSON.parse keeps only the last duplicate property, dropping earlier values before
+ * callers can inspect them. Walk the already-valid JSON once to catch duplicate keys.
+ */
+function hasDuplicateJsonKeys(text: string): boolean {
+  type Frame = { type: 'object'; keys: Set<string>; expectKey: boolean } | { type: 'array' };
+  const stack: Frame[] = [];
+  for (const [token] of text.matchAll(JSON_TOKEN_RE)) {
+    const top = stack[stack.length - 1];
+    if (token === '{') {
+      stack.push({ type: 'object', keys: new Set(), expectKey: true });
+    } else if (token === '[') {
+      stack.push({ type: 'array' });
+    } else if (token === '}' || token === ']') {
+      stack.pop();
+    } else if (token === ',') {
+      if (top?.type === 'object') {
+        top.expectKey = true;
+      }
+    } else if (token === ':') {
+      if (top?.type === 'object') {
+        top.expectKey = false;
+      }
+    } else if (token.startsWith('"') && top?.type === 'object' && top.expectKey) {
+      const key = JSON.parse(token) as string;
+      if (top.keys.has(key)) {
+        return true;
+      }
+      top.keys.add(key);
+      top.expectKey = false;
+    }
+  }
+  return false;
+}
+
+const UNDERSCORE_HEADER_SEGMENTS = new Set([
+  'auth',
+  'authz',
+  'authorization',
+  'authentication',
+  'cookie',
+  'cookies',
+  'jwt',
+  'session',
+]);
+
+/**
+ * Whether a record field name could be an HTTP header name. Hyphenated names
+ * are always header-shaped. Underscore-delimited names require a
+ * credential-header segment (or the Honeycomb team header) so generic
+ * snake_case fields such as `author_name`, `max_tokens`, or `oauth_provider`
+ * stay cacheable.
+ */
+function isHeaderShapedField(field: string): boolean {
+  if (/^[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9-]*$/.test(field)) {
+    return true;
+  }
+  const normalizedField = field.toLowerCase();
+  const segments = normalizedField.split('_');
+  return (
+    segments.length > 1 &&
+    (normalizedField === 'x_honeycomb_team' ||
+      segments.some((segment) => UNDERSCORE_HEADER_SEGMENTS.has(segment)))
+  );
+}
+
+/**
+ * Whether a value contains secrets, which must not reach a persistent cache key, even as a hash.
+ * Expects JSON-like input without circular references.
+ */
+export function hasSensitiveCacheValue(
+  value: unknown,
+  fieldName = '',
+  depth = 0,
+  skipForm = false,
+): boolean {
+  if (value == null || value === '') {
+    return false;
+  }
+  // Check each path component as well as compound env var names.
+  const fields = fieldName.replace(/-/g, '_').split(/[.\[\]"'\s]+/);
+  if (depth > 16 || fields.some(isSecretEnvVarName)) {
+    return true;
+  }
+  // Header-shaped record keys (for example `X-Honeycomb-Team` or
+  // `X_Honeycomb_Team`) can carry credentials without being secret-named env
+  // vars or appearing as raw `Name: value` text.
+  for (const field of fieldName.split(/[.\[\]"'\s]+/)) {
+    if (
+      isHeaderShapedField(field) &&
+      isCredentialHeader(field, typeof value === 'string' ? value : '')
+    ) {
+      return true;
+    }
+  }
+
+  const headers = fields.some((field) => field.toLowerCase() === 'headers');
+  if (headers && fields.length > 1) {
+    return true;
+  }
+  if (typeof value === 'string') {
+    const text = value.trim();
+    const isStructured = text.startsWith('{') || text.startsWith('[');
+    if (isStructured || text.startsWith('"')) {
+      try {
+        const parsed = JSON.parse(text);
+        // Duplicate properties can hide credentials from the recursive check.
+        // Non-secret JSON keeps caching regardless of its original spelling.
+        if (isStructured && hasDuplicateJsonKeys(text)) {
+          return true;
+        }
+        return hasSensitiveCacheValue(parsed, fieldName, depth + 1);
+      } catch {
+        // A bracketed role marker can start plain text. Keep malformed
+        // structured payloads out of the cache.
+        if (isStructured && !/^(?:\[[\w /-]+\]|\{[\w /-]+\})/.test(text)) {
+          return true;
+        }
+      }
+    }
+    if (text.includes('\\u')) {
+      const decoded = decodeJsonUnicodeEscapes(text);
+      if (decoded !== text && hasSensitiveCacheValue(decoded, fieldName, depth + 1, skipForm)) {
+        return true;
+      }
+    }
+    return headers || hasSensitiveCacheText(text, fieldName, depth, skipForm);
+  }
+  if (typeof value !== 'object') {
+    return false;
+  }
+
+  if (!headers && Array.isArray(value)) {
+    if (
+      value.every((item): item is string => typeof item === 'string') &&
+      (argvHasCurlCredentialOption(value) || hasCurlCredentialOption(value.join(' ')))
+    ) {
+      return true;
+    }
+    return value.some((item) => hasSensitiveCacheValue(item, '', depth + 1));
+  }
+
+  // Headers can be a record or an array of [name, value] pairs.
+  const entries = headers && Array.isArray(value) ? value : Object.entries(value);
+  return entries.some((entry) => {
+    if (!Array.isArray(entry) || entry.length !== 2) {
+      return true;
+    }
+    const [key, nested] = entry;
+    return (
+      typeof key !== 'string' ||
+      (headers && !isCacheableNonCredentialHeader(key)) ||
+      // Map keys are hashed verbatim too, even when the value is null.
+      hasSensitiveCacheValue(key, '', depth + 1) ||
+      hasSensitiveCacheValue(nested, key, depth + 1)
+    );
+  });
 }
 
 function getJsonValueForFetchCacheKey(value: unknown, fieldName?: string): unknown {

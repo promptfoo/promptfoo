@@ -19,28 +19,100 @@ export const REDACTED = '[REDACTED]';
 const OPAQUE_CREDENTIAL_PATH_SEGMENT =
   /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32,}|(?:token|key|secret|credential|auth)[-_][a-z0-9._-]{8,}|eyJ[a-zA-Z0-9_-]*\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+)$/i;
 
-/**
- * Whether a `scheme://user@host` username or password is present. Implemented
- * with plain string scans rather than a regex to avoid polynomial backtracking
- * on adversarial input (e.g. `://:::::…`).
- */
-function hasUrlUserinfo(url: string): boolean {
-  const schemeIndex = url.indexOf('://');
-  if (schemeIndex === -1) {
-    return false;
-  }
-  const authorityStart = schemeIndex + 3;
-  let authorityEnd = url.length;
-  for (let i = authorityStart; i < url.length; i++) {
-    const char = url[i];
+function authorityHasUserinfo(value: string, authorityStart: number): boolean {
+  let userinfoLength = 0;
+  for (let i = authorityStart; i < value.length; i++) {
+    const char = value[i];
+    const code = char.charCodeAt(0);
+    // WHATWG URL parsing strips ASCII tab and newline characters, while
+    // spaces and C0 controls before `@` are percent-encoded into userinfo.
+    // None of them terminate a credential-bearing authority.
+    if (code === 0x09 || code === 0x0a || code === 0x0d) {
+      continue;
+    }
     if (char === '/' || char === '?' || char === '#') {
-      authorityEnd = i;
       break;
     }
+    if (char === '@' && userinfoLength > 0) {
+      return true;
+    }
+    // An `@` with no userinfo before it is itself percent-encoded into the
+    // userinfo when a later `@` separates the authority's host.
+    userinfoLength++;
   }
-  const authority = url.slice(authorityStart, authorityEnd);
-  const atIndex = authority.indexOf('@');
-  return atIndex > 0;
+  return false;
+}
+
+/**
+ * Decode the start of a base64/base64url token without Node's Buffer so this
+ * helper stays usable in browser bundles. Only the presence of the `:` byte
+ * separator in Basic credentials is needed.
+ */
+function basicTokenContainsSeparator(token: string): boolean {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let bits = 0;
+  let bitCount = 0;
+  for (const char of token) {
+    if (char === '=') {
+      break;
+    }
+    let value = alphabet.indexOf(char);
+    if (value === -1) {
+      if (char === '-') {
+        value = 62;
+      } else if (char === '_') {
+        value = 63;
+      } else {
+        continue;
+      }
+    }
+    bits = (bits << 6) | value;
+    bitCount += 6;
+    if (bitCount >= 8) {
+      bitCount -= 8;
+      if (((bits >> bitCount) & 0xff) === 0x3a) {
+        return true;
+      }
+      bits &= (1 << bitCount) - 1;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether a `scheme://user@host` or protocol-relative `//user@host` username or
+ * password is present. Implemented with plain string scans rather than a regex
+ * to avoid polynomial backtracking on adversarial input (e.g. `://:::::…`).
+ */
+export function hasUrlUserinfo(url: string): boolean {
+  let searchFrom = 0;
+  while (true) {
+    const schemeIndex = url.indexOf('://', searchFrom);
+    if (schemeIndex === -1) {
+      break;
+    }
+    const authorityStart = schemeIndex + 3;
+    if (authorityHasUserinfo(url, authorityStart)) {
+      return true;
+    }
+    // Text such as prose can embed more than one URL; inspect every authority.
+    searchFrom = authorityStart;
+  }
+
+  // Protocol-relative URLs carry the same authority userinfo without a scheme.
+  // Only treat `//` as an authority when it starts the value or follows a
+  // delimiter, so ordinary path segments are not misread as URLs.
+  let doubleSlashIndex = url.indexOf('//');
+  while (doubleSlashIndex !== -1) {
+    const previous = doubleSlashIndex === 0 ? '' : url[doubleSlashIndex - 1];
+    if (doubleSlashIndex === 0 || /[\s"'`([{<,;=]/.test(previous)) {
+      if (authorityHasUserinfo(url, doubleSlashIndex + 2)) {
+        return true;
+      }
+    }
+    doubleSlashIndex = url.indexOf('//', doubleSlashIndex + 2);
+  }
+  return false;
 }
 
 function isSecretParameterName(name: string): boolean {
@@ -383,6 +455,11 @@ export function looksLikeSecret(value: string): boolean {
     return true;
   }
 
+  // GitLab personal access tokens (glpat-...), which can appear inside text or vars.
+  if (/\bglpat-[a-zA-Z0-9_-]{12,}/.test(value)) {
+    return true;
+  }
+
   // Generic API key patterns (key-...)
   if (/^key-[a-zA-Z0-9]{20,}/.test(value)) {
     return true;
@@ -393,9 +470,14 @@ export function looksLikeSecret(value: string): boolean {
     return true;
   }
 
-  // Basic auth
-  if (/^Basic\s+.{20,}/i.test(value)) {
-    return true;
+  // Basic auth: validate only the credential token that follows the scheme so
+  // ordinary sentences starting with "Basic" (for example prompts) stay
+  // cacheable and are not mistaken for credentials.
+  const basicToken = /^Basic\s+["']?([A-Za-z0-9+/_-]+={0,2})(?![A-Za-z0-9+/_=-])/i.exec(value)?.[1];
+  if (basicToken) {
+    if (basicToken.length >= 20 || basicTokenContainsSeparator(basicToken)) {
+      return true;
+    }
   }
 
   // AWS-style access keys (AKIA...)
@@ -418,7 +500,8 @@ export function looksLikeSecret(value: string): boolean {
   return false;
 }
 
-// Headers with standard non-credential meanings; other custom headers may authenticate a gateway.
+// Headers with standard non-credential meanings that are safe to preserve in logs.
+// Other custom headers may authenticate a gateway.
 const NON_CREDENTIAL_HEADERS = new Set([
   'accept',
   'content-type',
@@ -429,8 +512,66 @@ const NON_CREDENTIAL_HEADERS = new Set([
   'x-openai-originator',
 ]);
 
+// Additional standard non-credential headers that are safe to include in cache keys.
+// Keep this separate from the log allowlist so URL-valued headers cannot leak credentials.
+const CACHEABLE_NON_CREDENTIAL_HEADERS = new Set([
+  'accept-charset',
+  'accept-encoding',
+  'accept-language',
+  'accept-ranges',
+  'age',
+  'allow',
+  'cache-control',
+  'connection',
+  'content-disposition',
+  'content-encoding',
+  'content-language',
+  'content-length',
+  'content-location',
+  'content-range',
+  'date',
+  'etag',
+  'expect',
+  'expires',
+  'host',
+  'if-match',
+  'if-modified-since',
+  'if-none-match',
+  'if-range',
+  'if-unmodified-since',
+  'last-modified',
+  'max-forwards',
+  'origin',
+  'pragma',
+  'prefer',
+  'preference-applied',
+  'range',
+  'retry-after',
+  'te',
+  'traceparent',
+  'tracestate',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'vary',
+  'via',
+  'warning',
+  'x-content-type-options',
+  'x-correlation-id',
+  'x-forwarded-for',
+  'x-forwarded-host',
+  'x-forwarded-proto',
+  'x-frame-options',
+  'x-request-id',
+]);
+
 export function isNonCredentialHeader(name: string): boolean {
   return NON_CREDENTIAL_HEADERS.has(name.toLowerCase());
+}
+
+export function isCacheableNonCredentialHeader(name: string): boolean {
+  const normalized = name.toLowerCase().replace(/_/g, '-');
+  return NON_CREDENTIAL_HEADERS.has(normalized) || CACHEABLE_NON_CREDENTIAL_HEADERS.has(normalized);
 }
 
 const SAFE_TRACING_CREDENTIAL_TEMPLATE =
@@ -461,21 +602,35 @@ function isSafeTracingCredentialTemplate(value: unknown): value is string {
   return typeof value === 'string' && SAFE_TRACING_CREDENTIAL_TEMPLATE.test(value.trim());
 }
 
+// Explicit token-count controls are ordinary metadata, not credentials. Keep
+// this limited so bare `Token` headers and access/refresh/session token names
+// still redact.
+const NON_CREDENTIAL_TOKEN_COUNT_NAME =
+  /^(?:(?:max|min|total|num|number|prompt|input|output|completion|reasoning|cached|generation|context|avg|average|sum|budget)(?:prompt|input|output|completion|reasoning|cached|generation|context)?tokens?(?:count|limit|number|usage)?|tokens?(?:count|limit|number|usage))$/;
+
 export function isCredentialHeader(name: string, value: string): boolean {
   const normalizedName = name.replace(/[-_\s]/g, '').toLowerCase();
+  const isTokenCountControl = NON_CREDENTIAL_TOKEN_COUNT_NAME.test(normalizedName);
   // These key roles identify requests, routing, or public material rather than authenticate.
   // Exempt only name inference; credential-shaped values still take precedence below.
   const publicKeyRole =
     /^x?(?:(?:idempotency|cache|routing|partition|public)key|secwebsocketkey)$/.test(
       normalizedName,
     );
+  // `author`/`authority` are ordinary labels, but keep `Authorization`,
+  // `Authentication`, and headers such as `Auth-Origin`, `X-Auth-Origin`,
+  // or `X-Author`. Only exact ordinary labels are exempt.
+  const isAuthHeader =
+    /auth/.test(normalizedName) && !/^(?:authors?|authorit(?:y|ies))$/.test(normalizedName);
   return (
     isSecretField(normalizedName) ||
     (!publicKeyRole && normalizedName.endsWith('key')) ||
     /session(?:access|id)?$/.test(normalizedName) ||
-    /(?:api|access|subscription)key|auth|token|password|passwd|secret|credential|cookie|jwt/.test(
-      normalizedName,
-    ) ||
+    (!isTokenCountControl &&
+      /(?:api|access|subscription)key|token|password|passwd|secret|credential|cookie|jwt/.test(
+        normalizedName,
+      )) ||
+    isAuthHeader ||
     normalizedName === 'xhoneycombteam' ||
     /^(?:bearer|basic|token|api[-_]?key)\s+\S+/i.test(value.trim()) ||
     looksLikeSecret(value.trim())
@@ -1674,6 +1829,15 @@ export function sanitizeUrl(url: string): string {
     const isPathOnly = url.startsWith('/') && !url.startsWith('//');
     const parsedUrl = isPathOnly ? new URL(url, DUMMY_BASE) : new URL(url);
 
+    // Labeled URLs (for example "Request: https://...") parse as opaque URIs,
+    // hiding embedded URL userinfo inside the path instead of URL credentials.
+    if (
+      hasUrlUserinfo(url) &&
+      (isPathOnly || !parsedUrl.href.slice(parsedUrl.protocol.length).startsWith('//'))
+    ) {
+      return REDACTED;
+    }
+
     // Create a copy for sanitization to avoid modifying the original URL
     // Use href instead of toString() for better cross-platform compatibility
     const sanitizedUrl = new URL(parsedUrl.href);
@@ -1692,6 +1856,7 @@ export function sanitizeUrl(url: string): string {
           isSecretParameter(key, value) ||
           rawSecretParamKeys.has(key) ||
           looksLikeSecret(value) ||
+          hasUrlUserinfo(value) ||
           // URLSearchParams only splits on `&`, so a `;`-delimited credential
           // (`data=ok;api_key=sk-...`, legacy but still accepted by some stacks)
           // hides inside one value. Redact the whole value when it conceals one.

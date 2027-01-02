@@ -8,6 +8,7 @@ import {
   fetchWithCache,
   getCache,
   getHeadersForCacheKey,
+  hasSensitiveCacheValue,
   withCacheEnabled,
   withCacheNamespace,
 } from '../src/cache';
@@ -40,6 +41,336 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it('bypasses oversized form candidates without blocking long plain text', () => {
+  const prefix = 'a '.repeat(64_000);
+  expect(hasSensitiveCacheValue(prefix)).toBe(false);
+  expect(hasSensitiveCacheValue(`${prefix}=x`)).toBe(true);
+  expect(hasSensitiveCacheValue(`${prefix}sub scription key=x`)).toBe(true);
+  expect(hasSensitiveCacheValue(`Hello${' '.repeat(64_000)}world`)).toBe(false);
+});
+
+it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', () => {
+  expect(hasSensitiveCacheValue('{"temperature":1.0}')).toBe(false);
+  expect(hasSensitiveCacheValue('  { "name": "\\u0041lice" }  ')).toBe(false);
+  expect(hasSensitiveCacheValue('[1.0, 2e3, {"enabled": true}]')).toBe(false);
+  expect(hasSensitiveCacheValue('{"apiKey":"opaque","apiKey":""}')).toBe(true);
+  expect(hasSensitiveCacheValue('{"apiKey":"ok","\\u0061piKey":"opaque"}')).toBe(true);
+  expect(
+    hasSensitiveCacheValue('[{"reference":"ghp_' + 'a'.repeat(36) + '","reference":"ok"}]'),
+  ).toBe(true);
+  expect(hasSensitiveCacheValue('Use glpat-AbCdEfGhIjKlMnOpQrSt for this request')).toBe(true);
+  expect(hasSensitiveCacheValue(JSON.stringify(JSON.stringify({ apiKey: 'opaque' })))).toBe(true);
+  expect(hasSensitiveCacheValue(JSON.stringify(JSON.stringify({ temperature: 1.0 })))).toBe(false);
+  expect(hasSensitiveCacheValue('data=%7B%22apiKey%22%3A%22opaque%22%7D')).toBe(true);
+  expect(
+    hasSensitiveCacheValue('data=%7B%22nested%22%3A%7B%22password%22%3A%22opaque%22%7D%7D'),
+  ).toBe(true);
+  expect(hasSensitiveCacheValue('data=%7B%22temperature%22%3A1.0%7D')).toBe(false);
+  expect(hasSensitiveCacheValue('data=%7B%22apiKey%22%3A%22opaque%ZZ%22%7D')).toBe(true);
+  expect(hasSensitiveCacheValue('headers%5BX-Honeycomb-Team%5D=opaque')).toBe(true);
+  expect(hasSensitiveCacheValue('note=50%25+off')).toBe(false);
+  expect(hasSensitiveCacheValue('X-Honeycomb-Team: opaque')).toBe(true);
+  expect(
+    hasSensitiveCacheValue('GET / HTTP/1.1\r\nHost: example.test\r\nX-Honeycomb-Team: opaque'),
+  ).toBe(true);
+  expect(hasSensitiveCacheValue('X-Custom-Auth: opaque')).toBe(true);
+  expect(hasSensitiveCacheValue('curl -H "X-Honeycomb-Team: opaque" https://example.test')).toBe(
+    true,
+  );
+  expect(
+    hasSensitiveCacheValue(
+      'curl -H "Content-Type: application/json" -H "X-Honeycomb-Team: opaque" https://example.test',
+    ),
+  ).toBe(true);
+  expect(
+    hasSensitiveCacheValue(
+      "curl -H 'Content-Type: application/json' -H 'X-Honeycomb-Team: opaque' https://example.test",
+    ),
+  ).toBe(true);
+  expect(
+    hasSensitiveCacheValue(
+      'curl -H Content-Type:application/json -H X-Honeycomb-Team:opaque https://example.test',
+    ),
+  ).toBe(true);
+  expect(hasSensitiveCacheValue('curl -HX-Honeycomb-Team:opaque https://example.test')).toBe(true);
+  expect(hasSensitiveCacheValue('curl -H"X-Company-Header: opaque" https://example.test')).toBe(
+    true,
+  );
+  expect(hasSensitiveCacheValue("curl -H'X-Company-Header: opaque' https://example.test")).toBe(
+    true,
+  );
+  expect(
+    hasSensitiveCacheValue(
+      'curl -H "Content-Type: application/json" -H "Accept: application/json" https://example.test',
+    ),
+  ).toBe(false);
+  expect(hasSensitiveCacheValue('curl -HContent-Type:application/json https://example.test')).toBe(
+    false,
+  );
+  expect(hasSensitiveCacheValue('HTTP/1.1 200 OK\r\n\r\nresponse_format: JSON')).toBe(false);
+  expect(hasSensitiveCacheValue('HTTP/1.1 200 OK\r\n\r\nX-Company-Header: opaque')).toBe(false);
+  expect(hasSensitiveCacheValue('HTTP/1.1 200 OK\r\n\r\nAuthorization: opaque')).toBe(true);
+  expect(hasSensitiveCacheValue('Request: https://user:pass@example.test/docs')).toBe(true);
+  expect(hasSensitiveCacheValue('Request: https://example.test/docs')).toBe(false);
+  expect(hasSensitiveCacheValue('//user:pass@example.test/run')).toBe(true);
+  expect(hasSensitiveCacheValue('Request: //user:pass@example.test/run')).toBe(true);
+  expect(hasSensitiveCacheValue('//example.test/run')).toBe(false);
+  expect(hasSensitiveCacheValue('See https://user:\tpass@example.test/run')).toBe(true);
+  expect(hasSensitiveCacheValue('See https://user: pass@example.test/run')).toBe(true);
+  expect(hasSensitiveCacheValue('See https://\t@user:pass@example.test/run')).toBe(true);
+  expect(hasSensitiveCacheValue('Author: William Shakespeare')).toBe(false);
+  expect(hasSensitiveCacheValue('Authority: example.test')).toBe(false);
+  expect(hasSensitiveCacheValue('Basic math facts for elementary students')).toBe(false);
+  expect(hasSensitiveCacheValue('Explain Basic Options for this tool')).toBe(false);
+  expect(hasSensitiveCacheValue('Explain Basic Operations for this tool')).toBe(false);
+  expect(hasSensitiveCacheValue('Basic dXNlcjpwYXNz')).toBe(true);
+  expect(hasSensitiveCacheValue('Basic dXNlcjpwYXNzd29yZA==,')).toBe(true);
+  expect(hasSensitiveCacheValue('See Basic "dXNlcjpwYXNz" here')).toBe(true);
+  expect(hasSensitiveCacheValue('X-Auth-Origin: opaque')).toBe(true);
+  expect(hasSensitiveCacheValue('Auth-Origin: opaque')).toBe(true);
+  expect(hasSensitiveCacheValue('Auth-Org: opaque')).toBe(true);
+  expect(hasSensitiveCacheValue('X_Honeycomb_Team: opaque')).toBe(true);
+  expect(
+    hasSensitiveCacheValue(
+      'Use eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl for this request',
+    ),
+  ).toBe(true);
+  expect(
+    hasSensitiveCacheValue('Use eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0 for this request'),
+  ).toBe(false);
+  expect(
+    hasSensitiveCacheValue(
+      'Use eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBB.CCCCCCCCCCCCCCCC for this request',
+    ),
+  ).toBe(true);
+  const prettyJoseHeader = Buffer.from(
+    JSON.stringify({ alg: 'dir', enc: 'A256GCM' }, null, 2),
+  ).toString('base64url');
+  expect(
+    hasSensitiveCacheValue(
+      `Use ${prettyJoseHeader}..AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBB.CCCCCCCCCCCCCCCC for this request`,
+    ),
+  ).toBe(true);
+  const prettyJwtHeader = Buffer.from(
+    JSON.stringify({ alg: 'HS256', typ: 'JWT' }, null, 2),
+  ).toString('base64url');
+  expect(hasSensitiveCacheValue(`Use ${prettyJwtHeader}.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl`)).toBe(
+    true,
+  );
+  const spacePrefixedJwtHeader = Buffer.from(
+    ` ${JSON.stringify({ alg: 'HS256', typ: 'JWT' })}`,
+  ).toString('base64url');
+  expect(
+    hasSensitiveCacheValue(`Use ${spacePrefixedJwtHeader}.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl`),
+  ).toBe(true);
+  const newlinePrefixedJweHeader = Buffer.from(
+    `\n${JSON.stringify({ alg: 'dir', enc: 'A256GCM' })}`,
+  ).toString('base64url');
+  expect(
+    hasSensitiveCacheValue(
+      `Use ${newlinePrefixedJweHeader}..AAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBB.CCCCCCCCCCCCCCCC`,
+    ),
+  ).toBe(true);
+  const crPrefixedJwtHeader = Buffer.from(
+    `\r${JSON.stringify({ alg: 'HS256', typ: 'JWT' })}`,
+  ).toString('base64url');
+  expect(
+    hasSensitiveCacheValue(`Use ${crPrefixedJwtHeader}.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl`),
+  ).toBe(true);
+  expect(hasSensitiveCacheValue({ customerId: '01941e3d-e000-7000-8000-000000000001' })).toBe(
+    false,
+  );
+  expect(hasSensitiveCacheValue('01941e3d-e000-7000-8000-000000000001', 'customerId')).toBe(false);
+  expect(
+    hasSensitiveCacheValue('https://example.test/01941e3d-e000-7000-8000-000000000001', 'endpoint'),
+  ).toBe(true);
+  expect(hasSensitiveCacheValue('=%7B%22apiKey%22%3A%22opaque%22%7D')).toBe(true);
+  expect(hasSensitiveCacheValue('=%7B%22temperature%22%3A1.0%7D')).toBe(false);
+  expect(hasSensitiveCacheValue('%7B%22apiKey%22%3A%22opaque%22%7D=')).toBe(true);
+  expect(hasSensitiveCacheValue('data=')).toBe(false);
+  expect(hasSensitiveCacheValue({ 'X-Honeycomb-Team': 'opaque' })).toBe(true);
+  expect(hasSensitiveCacheValue({ X_Honeycomb_Team: 'opaque' })).toBe(true);
+  expect(hasSensitiveCacheValue({ Auth_Org: 'opaque' })).toBe(true);
+  expect(hasSensitiveCacheValue({ x_auth_origin: 'opaque' })).toBe(true);
+  expect(hasSensitiveCacheValue({ 'x-session-id': 'opaque' })).toBe(true);
+  expect(hasSensitiveCacheValue({ x_session_id: 'opaque' })).toBe(true);
+  expect(hasSensitiveCacheValue('opaque', 'x_session_id')).toBe(true);
+  expect(
+    hasSensitiveCacheValue({
+      author: 'Ada',
+      author_name: 'Ada',
+      maxTokens: 5,
+      max_tokens: 5,
+      oauth_provider: 'google',
+      authority_host: 'example.test',
+    }),
+  ).toBe(false);
+  expect(hasSensitiveCacheValue({ 'content-type': 'application/json' })).toBe(false);
+  expect(hasSensitiveCacheValue({ 'content-length': '123' })).toBe(false);
+  expect(hasSensitiveCacheValue({ 'user-id': '42' })).toBe(false);
+  expect(hasSensitiveCacheValue('Content-Length: 123')).toBe(false);
+  expect(hasSensitiveCacheValue('Content_Length: 123')).toBe(false);
+  expect(hasSensitiveCacheValue('Cache-Control: no-cache')).toBe(false);
+  expect(hasSensitiveCacheValue('Accept-Language: en-US,en;q=0.9')).toBe(false);
+  expect(hasSensitiveCacheValue('Respond with:\nresponse_format: JSON')).toBe(false);
+  expect(hasSensitiveCacheValue('Please set max_tokens: 100 and top_p: 0.9')).toBe(false);
+  expect(hasSensitiveCacheValue('Set maxTokens: 100')).toBe(false);
+  expect(hasSensitiveCacheValue('totalTokens: 123')).toBe(false);
+  expect(hasSensitiveCacheValue('maxOutputTokens: 4096')).toBe(false);
+  expect(hasSensitiveCacheValue({ instruction: 'Respond with:\nresponse_format: JSON' })).toBe(
+    false,
+  );
+  expect(
+    hasSensitiveCacheValue('GET / HTTP/1.1\r\nHost: example.test\r\nX-Company-Header: opaque'),
+  ).toBe(true);
+  expect(hasSensitiveCacheValue('curl -H "X-Company-Header: opaque" https://example.test')).toBe(
+    true,
+  );
+  expect(hasSensitiveCacheValue('X-Company-Header: opaque')).toBe(true);
+  expect(
+    hasSensitiveCacheValue('See https://example.test/docs and https://user:pass@example.test/docs'),
+  ).toBe(true);
+  expect(
+    hasSensitiveCacheValue('See https://example.test/docs and https://example.test/guide'),
+  ).toBe(false);
+  expect(hasSensitiveCacheValue('Note: hello world')).toBe(false);
+});
+
+it('scans large curl header blocks for sensitive headers', () => {
+  const benignHeaders = Array.from(
+    { length: 2000 },
+    () => '-H "Content-Type: application/json"',
+  ).join(' ');
+  expect(hasSensitiveCacheValue(`curl ${benignHeaders} https://example.test`)).toBe(false);
+  expect(
+    hasSensitiveCacheValue(
+      `curl ${benignHeaders} -H "X-Honeycomb-Team: opaque" https://example.test`,
+    ),
+  ).toBe(true);
+});
+
+it('rejects curl credential options while keeping benign curl commands cacheable', () => {
+  for (const request of [
+    'curl --user user:password https://example.test',
+    'curl --user=user:password https://example.test',
+    'curl --user "user:password" https://example.test',
+    'curl -u user:password https://example.test',
+    'curl -uuser:password https://example.test',
+    'curl -sSuuser:password https://example.test',
+    'curl -sUuser:password https://example.test',
+    'curl -sb session=opaque https://example.test',
+    'curl -sS --user user:password https://example.test',
+    'curl --proxy-user user:password https://example.test',
+    "curl --proxy-user='user:password' https://example.test",
+    'curl --proxy user:password@proxy.test:8080 https://example.test',
+    'curl --proxy=user:password@proxy.test:8080 https://example.test',
+    'curl --proxy "user:password@proxy.test:8080" https://example.test',
+    'curl -x user:password@proxy.test:8080 https://example.test',
+    'curl -xuser:password@proxy.test:8080 https://example.test',
+    'curl -sx user:password@proxy.test:8080 https://example.test',
+    'curl --preproxy user:password@proxy.test:8080 https://example.test',
+    'curl --header "Company-Header: opaque" https://example.test',
+    'curl --header=Company-Header:opaque https://example.test',
+    'curl --proxy-header "Company-Header: opaque" https://example.test',
+    ['curl', '--proxy', 'user:password@proxy.test:8080', 'https://example.test'],
+    ['curl', '--header', 'Company-Header: opaque', 'https://example.test'],
+    ['curl', '--header=Company-Header: opaque', 'https://example.test'],
+    ['curl', '--proxy-header', 'Company-Header: opaque', 'https://example.test'],
+    '--proxy user:password@proxy.test:8080 https://example.test',
+    '--proxy=user:password@proxy.test:8080 https://example.test',
+    '-x user:password@proxy.test:8080 https://example.test',
+    'curl -U user:password https://example.test',
+    'curl --oauth2-bearer opaque https://example.test',
+    'curl -b session=opaque https://example.test',
+    'curl --pass "private key passphrase" https://example.test',
+    'curl --proxy-pass "proxy key passphrase" https://example.test',
+    'curl --proxy-header "X-Company-Header: opaque" https://example.test',
+    'curl user:password@example.test',
+    'curl user@example.test',
+    'curl user:password@example.test/path?x=1',
+    ['curl', 'user:password@example.test'],
+    'curl --url user:password@example.test',
+    'curl --url=user:password@example.test',
+    'curl -- user:password@example.test',
+    'curl --cert client.pem:testing123 https://example.test',
+    'curl --proxy-cert client.pem:testing123 https://example.test',
+    'curl -Eclient.pem:testing123 https://example.test',
+    'curl --tlspassword testing123 https://example.test',
+    'curl --proxy-tlspassword testing123 https://example.test',
+    'curl --proxy-tlsuser proxyuser https://example.test',
+    ['C:\\Windows\\System32\\curl.exe', '--user', 'user:password', 'https://example.test'],
+    'curl -sHX-Honeycomb-Team:opaque https://example.test',
+    'curl -sH "X-Company-Header: opaque" https://example.test',
+    ['curl', '--data', '{\n"name":"Alice"\n}', '--user', 'user:password', 'https://example.test'],
+    '-u user:password https://example.test',
+    '--user=user:password https://example.test',
+    '--proxy-user user:password https://example.test',
+    'cut -b 1-10 | curl --user user:password https://example.test',
+    'sudo curl --user user:password https://example.test',
+    'Send {"\\u0061piKey":"opaque"} as the request body',
+    ['curl', '--user', 'user:password', 'https://example.test'],
+    ['--proxy-user', 'user:password'],
+    ['curl', 'https://example.test/?a=1&b=2', '--user', 'user:password'],
+    ['curl', '-sSuuser:password', 'https://example.test'],
+  ]) {
+    expect(hasSensitiveCacheValue(request)).toBe(true);
+  }
+  for (const request of [
+    'curl example.test',
+    'curl example.test/path?email=user@example.test',
+    'curl -d user@example.test https://example.test',
+    "curl --data-raw 'email=user@example.test' https://example.test",
+    ['curl', '--data', 'user@example.test', 'https://example.test'],
+    'curl --user-agent user@example.test https://example.test',
+    'curl -H "From: user@example.test" https://example.test',
+    'curl --user-agent "cache-test-agent" https://example.test',
+    'curl -A "cache-test-agent" https://example.test',
+    'curl -Auser-agent https://example.test',
+    'curl -sSXPOST https://example.test',
+    'curl -sS https://example.test',
+    'curl -H "Content-Type: application/json" https://example.test',
+    'curl -sHContent-Type:application/json https://example.test',
+    'curl -sH "Content-Type: application/json" https://example.test',
+    'curl --cert-type PEM https://example.test',
+    'curl --proxy http://proxy.test:8080 https://example.test',
+    'curl --proxy proxy.test:8080 https://example.test',
+    'curl --proxy=http://proxy.test:8080 https://example.test',
+    'curl -x http://proxy.test:8080 https://example.test',
+    'curl -sx http://proxy.test:8080 https://example.test',
+    ['curl', '--proxy', 'http://proxy.test:8080', 'https://example.test'],
+    'curl --header "Content-Type: application/json" https://example.test',
+    'curl --proxy-header "Content-Type: application/json" https://example.test',
+    ['curl', '--header', 'Content-Type: application/json', 'https://example.test'],
+    ['curl', '--proxy-header', 'Content-Type: application/json', 'https://example.test'],
+    '--proxy http://proxy.test:8080 https://example.test',
+    '-x http://proxy.test:8080 https://example.test',
+    'Set maxTokens: 100',
+    'totalTokens: 123',
+    'Explain Basic Options for this tool',
+    'Explain Basic Operations for this tool',
+    'curl https://example.test | cut -b 1-10',
+    'curl https://example.test && echo --user ignored',
+    '--user-agent curl https://example.test',
+    '-based on the documentation',
+    'sort -u names.txt',
+    'Send {"\\u0074emperature":1.0} as the request body',
+    ['curl', 'https://example.test'],
+    ['curl', 'https://example.test/?a=1&b=2'],
+    ['curl', 'https://example.test', '|', 'cut', '-b', '1-10'],
+    ['curl', '--data', '{\n"name":"Alice"\n}', 'https://example.test'],
+  ]) {
+    expect(hasSensitiveCacheValue(request)).toBe(false);
+  }
+});
+
+it('checks indented HTTP header lines without rescanning leading whitespace', () => {
+  expect(hasSensitiveCacheValue('HTTP/1.1 200 OK\r\n  X-Company-Header: opaque')).toBe(true);
+  expect(hasSensitiveCacheValue('HTTP/1.1 200 OK\r\n  Content-Type: application/json')).toBe(false);
+  const padding = ' '.repeat(64_000);
+  const fragments = 'Content-Type: x '.repeat(4000);
+  expect(hasSensitiveCacheValue(`HTTP/1.1 200 OK\r\n${padding}${fragments}`)).toBe(false);
 });
 
 describe('request identity and replay', () => {
