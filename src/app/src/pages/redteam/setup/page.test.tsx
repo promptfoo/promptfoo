@@ -236,7 +236,7 @@ it.each(['success', 'failure'])(
   },
 );
 
-it('keeps plugin overrides and the generation provider through import, editing and export', async () => {
+it('keeps plugin overrides, the message limit and the generation provider through import, editing and export', async () => {
   const plugin = {
     id: 'bola',
     numTests: 17,
@@ -246,7 +246,14 @@ it('keeps plugin overrides and the generation provider through import, editing a
   const provider = { id: 'openai:chat:qwen3', config: { apiBaseUrl: 'http://127.0.0.1:9090/v1' } };
   const user = await upload(
     { id: 'openai:gpt-5', label: 'Service' },
-    { plugins: [plugin], provider, purpose: 'Test purpose', numTests: 5, maxConcurrency: 10 },
+    {
+      plugins: [plugin],
+      provider,
+      purpose: 'Test purpose',
+      numTests: 5,
+      maxCharsPerMessage: 120,
+      maxConcurrency: 10,
+    },
   );
   expect(config()).toMatchObject({
     plugins: [plugin],
@@ -266,6 +273,7 @@ it('keeps plugin overrides and the generation provider through import, editing a
     redteam: {
       provider,
       numTests: 5,
+      maxCharsPerMessage: 120,
       plugins: [{ ...plugin, config: { targetSystems: ['edited'] } }],
       strategies: [{ id: 'basic' }],
     },
