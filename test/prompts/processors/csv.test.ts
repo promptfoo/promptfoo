@@ -26,10 +26,23 @@ it('numbers headerless lines in file order, skipping blank lines', async () => {
   ]);
 });
 
+it('reads headerless lines that contain the delimiter as whole prompts', async () => {
+  expect(await csv('Hello, {{name}}\nGoodbye, {{name}}')).toEqual([
+    { raw: 'Hello, {{name}}', label: 'Prompt 1 - Hello, {{name}}' },
+    { raw: 'Goodbye, {{name}}', label: 'Prompt 2 - Goodbye, {{name}}' },
+  ]);
+});
+
 it('retains the descriptor identity when the header leaves just one row', async () => {
   expect(
     await csv('Prompt\r\nTell me about {{topic}}', { label: 'Group', id: 'original' }),
   ).toEqual([{ raw: 'Tell me about {{topic}}', label: 'Group', id: 'original' }]);
+});
+
+it('matches the prompt and label columns case-insensitively', async () => {
+  expect(await csv('Prompt,Label\n"Hi {{name}}, how are you?",Greeting')).toEqual([
+    { raw: 'Hi {{name}}, how are you?', label: 'Greeting' },
+  ]);
 });
 
 it('disambiguates repeated single-column prompts under the base label', async () => {
@@ -59,6 +72,16 @@ it('keeps quoted delimiters and newlines intact, ignoring the BOM and missing pr
   expect(rows).toEqual([
     { raw: 'Ask; "who?"\r\n{{name}}', label: 'Question' },
     { raw: 'End', label: 'Prompt 2 - End' },
+  ]);
+});
+
+it('decodes quoted fields in a single-column file', async () => {
+  const rows = await csv(
+    'prompt\n"Reply with ""yes"" or ""no"": {{question}}"\n"You are a support agent.\nAnswer: {{question}}"',
+  );
+  expect(rows.map((row) => row.raw)).toEqual([
+    'Reply with "yes" or "no": {{question}}',
+    'You are a support agent.\nAnswer: {{question}}',
   ]);
 });
 
