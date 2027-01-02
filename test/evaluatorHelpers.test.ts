@@ -163,6 +163,33 @@ describe('rendering', () => {
     expect(await render('{{ output }}', { output, data: { items: ['a'] } })).toBe(output);
   });
 
+  it.each([
+    ['{{ x if true else backup }}', 'A'],
+    ['{{ backup if false else x }}', 'A'],
+    ['{{ false and backup }}', 'false'],
+    ['{{ true or backup() }}', 'true'],
+    ['{{ false or (not false) or backup }}', 'true'],
+    ['{% if true or backup %}{{ x }}{% else %}{{ other }}{% endif %}', 'A'],
+    ['{% if true %}{{ x }}{% else %}{{ backup }}{% endif %}', 'A'],
+    ['{% if false %}{{ backup }}{% else %}{{ x }}{% endif %}', 'A'],
+  ])('ignores unreachable dependencies when rendering %s in a loop', async (body, expected) => {
+    const output = `{% for x in values %}${body}{% endfor %}`;
+    expect(await render('{{ output }}', { output, values: ['A'] })).toBe(expected);
+  });
+
+  it.each([
+    '{{ x if false else backup }}',
+    '{{ true and backup }}',
+    '{{ false or backup }}',
+    '{{ backup or true or unreachable }}',
+    '{% if true %}{{ backup }}{% else %}{{ x }}{% endif %}',
+  ])('requires the reachable dependency when rendering %s in a loop', async (body) => {
+    const output = `{% for x in values %}${body}{% endfor %}`;
+    const vars = { output, values: ['A'] };
+    expect(await render('{{ output }}', vars)).toBe(output);
+    expect(await render('{{ output }}', { ...vars, backup: 'B' })).toBe('B');
+  });
+
   it('preserves an unresolved call chain during variable pre-rendering', async () => {
     const output = `{{ make()${'.x()'.repeat(3000)} }}`;
     expect(await render('{{ output }}', { output })).toBe(output);

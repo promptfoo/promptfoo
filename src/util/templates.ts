@@ -143,7 +143,66 @@ function defaultRenderDependencies(args: NunjucksAstNode[]): NunjucksAstNode[] {
   return required;
 }
 
+// Only literals can decide reachability here. A name may be a loop local,
+// and dependency discovery must never evaluate a user function or filter.
+function literalTruth(node: unknown): boolean | undefined {
+  let negated = false;
+  while (isNunjucksAstNode(node)) {
+    if (node.typename === 'Literal') {
+      return Boolean(node.value) !== negated;
+    }
+    if (node.typename === 'Not') {
+      negated = !negated;
+      node = node.target;
+    } else if (node.typename === 'Group') {
+      const children = childrenOf(node);
+      node = children.length === 1 ? children[0] : undefined;
+    } else {
+      break;
+    }
+  }
+  return undefined;
+}
+
+// Nunjucks nests a chain like a or true or b on the left. Walk it once,
+// keeping a as a dependency but stopping before b.
+function renderCondition(node: unknown) {
+  const operator = isNunjucksAstNode(node) ? node.typename : undefined;
+  const operands: unknown[] = [];
+  if (operator === 'And' || operator === 'Or') {
+    while (isNunjucksAstNode(node) && node.typename === operator) {
+      operands.push(node.right);
+      node = node.left;
+    }
+  }
+  operands.push(node);
+
+  const dependencies: unknown[] = [];
+  let truth: boolean | undefined;
+  for (const operand of operands.reverse()) {
+    truth = literalTruth(operand);
+    if (truth === undefined) {
+      dependencies.push(operand);
+    } else if ((operator === 'Or' && truth) || (operator === 'And' && !truth)) {
+      return { dependencies, truth };
+    }
+  }
+  return { dependencies, truth: dependencies.length ? undefined : truth };
+}
+
 function expressionChildren(node: NunjucksAstNode, mode: ReferenceMode): unknown[] {
+  if (mode === 'render') {
+    if (node.typename === 'And' || node.typename === 'Or') {
+      return renderCondition(node).dependencies;
+    }
+    if (node.typename === 'If' || node.typename === 'InlineIf') {
+      const { dependencies, truth } = renderCondition(node.cond);
+      return truth === undefined
+        ? [...dependencies, node.body, node.else_]
+        : [...dependencies, truth ? node.body : node.else_];
+    }
+  }
+
   switch (node.typename) {
     case 'Block':
       return [node.body];
