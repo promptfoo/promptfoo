@@ -234,6 +234,7 @@ it.each([
     ['data.items'],
   ],
   ['{% raw %}{{ hidden }}{% endraw %}', []],
+  ['{%- for x in rows -%}{% raw %}{{- hidden -}}{% endraw %}{{ x }}{%- endfor -%}', ['rows']],
 ] as const)('extracts only free variables in %s', (template, expected) => {
   expect(extractVariablesFromTemplates([template])).toEqual(expected);
 });
@@ -247,4 +248,14 @@ it('keeps best-effort extraction for deeply nested lookups', () => {
 it.each(['raw', 'verbatim'])('uses the fallback for an unclosed %s block', (tag) => {
   const template = `{# {% end${tag} %} #}{% for x in rows %}{{ x }}{% endfor %}{% ${tag} %}{{ value }}{# {%- end${tag} -%} #}`;
   expect(extractVariablesFromTemplates([template])).toEqual(['value', 'rows']);
+});
+
+it.each(['raw', 'verbatim'])('keeps literal dashed %s tags inside raw blocks', (tag) => {
+  const template = `{% ${tag} %}{%- ${tag} %}{% end${tag} %}{{ missing }}{% ${tag} %}{%- end${tag} %}{% end${tag} %}`;
+  expect(extractVariablesFromTemplates([template])).toEqual(['missing']);
+});
+
+it('falls back when tag boundaries are inconclusive', () => {
+  const template = '{{ r/"/ }}{% raw %}' + 'x'.repeat(100_000);
+  expect(extractVariablesFromTemplates([template])).toEqual(['r/"/']);
 });

@@ -530,6 +530,7 @@ function findRawBlockEnd(template: string, start: number, tagName: string): numb
 
 // Nunjucks scans the remainder repeatedly when a raw block lacks its closing tag.
 // Tags inside comments, quoted strings, and raw text are not raw block boundaries.
+// Indeterminate scans (for example, quotes inside regex literals) are treated as unsafe.
 function findTagEnd(template: string, start: number, close: string): number {
   let end = start;
   let quote = '';
@@ -564,7 +565,7 @@ function hasUnclosedRawBlock(template: string): boolean {
     if (delimiter === '{#') {
       const commentEnd = template.indexOf('#}', tagStart + 2);
       if (commentEnd === -1) {
-        return false;
+        return true;
       }
       cursor = commentEnd + 2;
       continue;
@@ -575,7 +576,7 @@ function hasUnclosedRawBlock(template: string): boolean {
     }
     const end = findTagEnd(template, tagStart + 2, delimiter === '{%' ? '%}' : '}}');
     if (end === -1) {
-      return false;
+      return true;
     }
     if (delimiter === '{%') {
       const tag = template
@@ -597,6 +598,72 @@ function hasUnclosedRawBlock(template: string): boolean {
   return false;
 }
 
+// Replaces leading trim dashes with spaces, preserving source offsets and raw block text.
+// Left trim affects rendered text only, and skipping it avoids Nunjucks' quadratic
+// whitespace scan on long text. Raw contents must stay verbatim so literal dashed tags
+// do not become real raw delimiters during parsing.
+function normalizeTrimMarkers(template: string): string {
+  let normalized = '';
+  let cursor = 0;
+  while (cursor < template.length) {
+    const tagStart = template.indexOf('{', cursor);
+    if (tagStart === -1) {
+      normalized += template.slice(cursor);
+      break;
+    }
+    normalized += template.slice(cursor, tagStart);
+    const delimiter = template.slice(tagStart, tagStart + 2);
+    const hasTrimDash = template[tagStart + 2] === '-';
+    if (delimiter === '{#') {
+      const commentEnd = template.indexOf('#}', tagStart + 2);
+      if (commentEnd === -1) {
+        normalized += template.slice(tagStart);
+        break;
+      }
+      const tagEnd = commentEnd + 2;
+      normalized += delimiter;
+      normalized += hasTrimDash
+        ? ` ${template.slice(tagStart + 3, tagEnd)}`
+        : template.slice(tagStart + 2, tagEnd);
+      cursor = tagEnd;
+      continue;
+    }
+    if (delimiter !== '{%' && delimiter !== '{{') {
+      normalized += '{';
+      cursor = tagStart + 1;
+      continue;
+    }
+    const end = findTagEnd(template, tagStart + 2, delimiter === '{%' ? '%}' : '}}');
+    if (end === -1) {
+      normalized += template.slice(tagStart);
+      break;
+    }
+    const tagEnd = end + 2;
+    normalized += delimiter;
+    normalized += hasTrimDash
+      ? ` ${template.slice(tagStart + 3, tagEnd)}`
+      : template.slice(tagStart + 2, tagEnd);
+    cursor = tagEnd;
+    if (delimiter === '{%') {
+      const tag = template
+        .slice(tagStart + 2, end)
+        .trim()
+        .replace(/^-|-$/g, '')
+        .trim();
+      if (tag === 'raw' || tag === 'verbatim') {
+        const rawEnd = findRawBlockEnd(template, tagEnd, tag);
+        if (rawEnd === -1) {
+          normalized += template.slice(tagEnd);
+          break;
+        }
+        normalized += template.slice(tagEnd, rawEnd);
+        cursor = rawEnd;
+      }
+    }
+  }
+  return normalized;
+}
+
 /**
  * Parse Nunjucks template to extract variables.
  * @param template - The Nunjucks template string.
@@ -611,9 +678,7 @@ export function extractVariablesFromTemplate(template: string): string[] {
     (/\{%-?\s*for\s/.test(template) || /\{%-?\s*(?:raw|verbatim)\b/.test(template)) &&
     !hasUnclosedRawBlock(template)
   ) {
-    // Left trim affects rendered text only. Replace the dash with a space to keep source
-    // offsets without triggering Nunjucks' quadratic whitespace scan on long text.
-    const parsed = parseNunjucksTemplate(template.replace(/(\{\{|\{%|\{#)-/g, '$1 '));
+    const parsed = parseNunjucksTemplate(normalizeTrimMarkers(template));
     if (parsed.ok) {
       try {
         const lines = template.split('\n');
