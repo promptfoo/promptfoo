@@ -65,3 +65,20 @@ export function isAudioFile(filePath: string): boolean {
   const fileExtension = filePath.split('.').pop()?.toLowerCase() || '';
   return audioExtensions.includes(fileExtension);
 }
+
+/** Validate extension hooks identically in the config schema and editor. */
+export function getExtensionReferenceError(value: string): string | undefined {
+  if (!value.startsWith('file://')) {
+    return 'Extension must start with file://';
+  }
+  // Ignore a Windows drive prefix only for validation. Keep the original URL for loading.
+  const path = value.slice('file://'.length).replace(/^\/?[a-z]:(?=[\\/])/i, '');
+  const [file, name, extra] = path.split(':', 3);
+  if (!file.trim() || !name?.trim() || extra !== undefined) {
+    return 'Extension must be of the form file://path/to/file.py:function_name';
+  }
+  if (!file.endsWith('.py') && !isJavascriptFile(file)) {
+    return 'Extension must be a JavaScript, TypeScript or Python file';
+  }
+  return undefined;
+}

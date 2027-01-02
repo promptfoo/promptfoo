@@ -1,8 +1,9 @@
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
+import * as esm from '../../src/esm';
 import {
   getTransformErrorMessage,
   getTransformLabel,
@@ -125,6 +126,14 @@ describe('file transforms', () => {
     });
   });
 
+  it('keeps a colon in a path without an export selector', async () => {
+    file('transform.cjs', 'module.exports = value => value.toUpperCase()');
+    const value = await cliState.withBasePath(directory, () =>
+      transform('file://group:one/../transform.cjs', 'hello', context),
+    );
+    expect(value).toBe('HELLO');
+  });
+
   it('rejects an inherited function when resolving a named transform', async () => {
     const ref = file('module.cjs', 'module.exports = { value:1 }');
     await expect(transform(ref + ':constructor', '', context)).rejects.toThrow(
@@ -152,4 +161,18 @@ describe('file transforms', () => {
     expect(await transform(ref, 'Hello ', context)).toBe('Hello Ada');
     expect(await transform(ref + ':count', { count: 4 }, context)).toBe(7);
   });
+});
+
+it('loads a named transform from a canonical Windows URL', async () => {
+  const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+  const load = vi.spyOn(esm, 'importModule').mockResolvedValue({ convert: () => 'converted' });
+  try {
+    expect(await transform('file:///C:/path/transform.js:convert', 'hello', context)).toBe(
+      'converted',
+    );
+    expect(load).toHaveBeenCalledWith('C:/path/transform.js');
+  } finally {
+    load.mockRestore();
+    platform.mockRestore();
+  }
 });

@@ -10,7 +10,7 @@ import {
 import { hasTraceCredentialPath } from '../contracts/traceProviderEndpoint';
 import { PromptConfigSchema, PromptSchema } from '../contracts/validators/prompts';
 import { NunjucksFilterMapSchema, StringOrFunctionSchema } from '../contracts/validators/shared';
-import { isJavascriptFile, JAVASCRIPT_EXTENSIONS } from '../validation/fileExtensions';
+import { getExtensionReferenceError, JAVASCRIPT_EXTENSIONS } from '../validation/fileExtensions';
 import { parseFilterRange } from '../validation/filterRange';
 import { ApiProviderSchema, ProviderOptionsSchema, ProvidersSchema } from '../validators/providers';
 import {
@@ -1228,33 +1228,12 @@ export const TestSuiteSchema = z.object({
   // Extensions that are called at various plugin points
   extensions: z
     .array(
-      z
-        .string()
-        .refine((value) => value.startsWith('file://'), {
-          error: 'Extension must start with file://',
-        })
-        .refine(
-          (value) => {
-            const parts = value.split(':');
-            return parts.length === 3 && parts.every((part) => part.trim() !== '');
-          },
-          {
-            error: 'Extension must be of the form file://path/to/file.py:function_name',
-          },
-        )
-        .refine(
-          (value) => {
-            const parts = value.split(':');
-            return (
-              (parts[1].endsWith('.py') || isJavascriptFile(parts[1])) &&
-              (parts.length === 3 || parts.length === 2)
-            );
-          },
-          {
-            error:
-              'Extension must be a python (.py) or javascript (.js, .ts, .mjs, .cjs, etc.) file followed by a colon and function name',
-          },
-        ),
+      z.string().superRefine((value, ctx) => {
+        const message = getExtensionReferenceError(value);
+        if (message) {
+          ctx.addIssue({ code: 'custom', message });
+        }
+      }),
     )
     .nullable()
     .optional(),
