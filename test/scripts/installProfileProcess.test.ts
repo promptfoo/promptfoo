@@ -8,10 +8,9 @@ import {
   runInstallProfileCommand,
   terminateProcessTree,
 } from '../../scripts/installProfileProcess';
+import { throwsError, throwsValue } from '../util/throwing';
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
+afterEach(() => vi.restoreAllMocks());
 
 describe('terminateProcessTree', () => {
   it('kills the entire detached POSIX process group', () => {
@@ -31,52 +30,38 @@ describe('terminateProcessTree', () => {
     expect(() => terminateProcessTree(1234, 'darwin')).not.toThrow();
   });
 
-  it.each([' 1234 Z\n 1234 Z+\n 5678 S\n', ' 5678 S\n'])(
-    'accepts Darwin EPERM only when no live group members remain: %j',
-    (processes) => {
-      vi.spyOn(process, 'kill').mockImplementation(() => {
-        throw Object.assign(new Error('no signalable members'), { code: 'EPERM' });
-      });
-      const inspect = vi.spyOn(childProcess, 'execFileSync').mockReturnValue(processes);
+  const cases = [' 1234 Z\n 1234 Z+\n 5678 S\n', ' 5678 S\n'];
+  it.each(cases)('accepts Darwin EPERM only when no live group members remain: %j', (processes) => {
+    vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error('no signalable members'), { code: 'EPERM' });
+    });
+    const inspect = vi.spyOn(childProcess, 'execFileSync').mockReturnValue(processes);
 
-      expect(() => terminateProcessTree(1234, 'darwin')).not.toThrow();
-      expect(inspect).toHaveBeenCalledExactlyOnceWith('/bin/ps', ['-axo', 'pgid=,stat='], {
-        encoding: 'utf8',
-        timeout: 10000,
-      });
-    },
-  );
+    expect(() => terminateProcessTree(1234, 'darwin')).not.toThrow();
+    const expected = { encoding: 'utf8', timeout: 10000 };
+    expect(inspect).toHaveBeenCalledExactlyOnceWith('/bin/ps', ['-axo', 'pgid=,stat='], expected);
+  });
 
-  it.each([' 1234 S\n', ' 1234 Z\n 1234 R+\n', 'unrecognized output\n', '\n'])(
-    'preserves Darwin EPERM when cleanup cannot be verified: %j',
-    (processes) => {
-      const error = Object.assign(new Error('permission denied'), { code: 'EPERM' });
-      vi.spyOn(process, 'kill').mockImplementation(() => {
-        throw error;
-      });
-      vi.spyOn(childProcess, 'execFileSync').mockReturnValue(processes);
+  const psOutputs = [' 1234 S\n', ' 1234 Z\n 1234 R+\n', 'unrecognized output\n', '\n'];
+  it.each(psOutputs)('preserves Darwin EPERM when cleanup cannot be verified: %j', (processes) => {
+    const error = Object.assign(new Error('permission denied'), { code: 'EPERM' });
+    vi.spyOn(process, 'kill').mockImplementation(throwsValue(error));
+    vi.spyOn(childProcess, 'execFileSync').mockReturnValue(processes);
 
-      expect(() => terminateProcessTree(1234, 'darwin')).toThrow(error);
-    },
-  );
+    expect(() => terminateProcessTree(1234, 'darwin')).toThrow(error);
+  });
 
   it('preserves Darwin EPERM when process inspection fails', () => {
     const error = Object.assign(new Error('permission denied'), { code: 'EPERM' });
-    vi.spyOn(process, 'kill').mockImplementation(() => {
-      throw error;
-    });
-    vi.spyOn(childProcess, 'execFileSync').mockImplementation(() => {
-      throw new Error('ps failed');
-    });
+    vi.spyOn(process, 'kill').mockImplementation(throwsValue(error));
+    vi.spyOn(childProcess, 'execFileSync').mockImplementation(throwsError('ps failed'));
 
     expect(() => terminateProcessTree(1234, 'darwin')).toThrow(error);
   });
 
   it.each(['EPERM', undefined])('preserves POSIX cleanup errors: %s', (code) => {
     const error = Object.assign(new Error('cleanup failed'), { code });
-    vi.spyOn(process, 'kill').mockImplementation(() => {
-      throw error;
-    });
+    vi.spyOn(process, 'kill').mockImplementation(throwsValue(error));
 
     expect(() => terminateProcessTree(1234, 'linux')).toThrow(error);
   });
@@ -86,34 +71,28 @@ describe('terminateProcessTree', () => {
     const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
 
     expect(terminateProcessTree(1234, 'win32')).toBeUndefined();
-    expect(exec).toHaveBeenCalledExactlyOnceWith('taskkill', ['/PID', '1234', '/T', '/F'], {
-      stdio: 'ignore',
-      timeout: 10000,
-    });
+    const options = { stdio: 'ignore', timeout: 10000 };
+    expect(exec).toHaveBeenCalledExactlyOnceWith('taskkill', ['/PID', '1234', '/T', '/F'], options);
     expect(kill).not.toHaveBeenCalled();
   });
 
   it('propagates Windows taskkill failures so incomplete cleanup cannot be trusted', () => {
     const error = Object.assign(new Error('taskkill failed'), { status: 1 });
-    vi.spyOn(childProcess, 'execFileSync').mockImplementation(() => {
-      throw error;
-    });
+    vi.spyOn(childProcess, 'execFileSync').mockImplementation(throwsValue(error));
 
     expect(() => terminateProcessTree(1234, 'win32')).toThrow(error);
   });
 
-  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
-    'rejects invalid process ids: %s',
-    (pid) => {
-      const kill = vi.spyOn(process, 'kill');
-      const exec = vi.spyOn(childProcess, 'execFileSync');
+  const pids = [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY];
+  it.each(pids)('rejects invalid process ids: %s', (pid) => {
+    const kill = vi.spyOn(process, 'kill');
+    const exec = vi.spyOn(childProcess, 'execFileSync');
 
-      expect(() => terminateProcessTree(pid, 'linux')).toThrow('positive integer process id');
-      expect(() => terminateProcessTree(pid, 'win32')).toThrow('positive integer process id');
-      expect(kill).not.toHaveBeenCalled();
-      expect(exec).not.toHaveBeenCalled();
-    },
-  );
+    expect(() => terminateProcessTree(pid, 'linux')).toThrow('positive integer process id');
+    expect(() => terminateProcessTree(pid, 'win32')).toThrow('positive integer process id');
+    expect(kill).not.toHaveBeenCalled();
+    expect(exec).not.toHaveBeenCalled();
+  });
 });
 
 describe('install profile commands', () => {
@@ -137,32 +116,28 @@ describe('install profile commands', () => {
 
   const run = () => runInstallProfileCommand('fixture', [], root, {}, path.join(root, 'command'));
 
-  it.each(['SIGINT', 'SIGTERM'] as const)(
-    'terminates the active tree and waits for close on %s',
-    async (signal) => {
-      const listeners = process.listeners(signal);
-      const pending = run();
-      const settled = vi.fn();
-      void pending.then(settled, settled);
-      const handler = process.listeners(signal).find((listener) => !listeners.includes(listener));
-      expect(handler).toBeDefined();
-      handler!.call(process, signal);
-      if (process.platform === 'win32') {
-        expect(childProcess.execFileSync).toHaveBeenCalledWith(
-          'taskkill',
-          ['/PID', '1234', '/T', '/F'],
-          expect.any(Object),
-        );
-      } else {
-        expect(process.kill).toHaveBeenCalledWith(-1234, 'SIGKILL');
-      }
-      await Promise.resolve();
-      expect(settled).not.toHaveBeenCalled();
-      child.emit('close', null, 'SIGKILL');
-      await expect(pending).rejects.toThrow(`Measurement interrupted by ${signal}`);
-      expect(process.listeners(signal)).toEqual(listeners);
-    },
-  );
+  const signals = ['SIGINT', 'SIGTERM'] as const;
+  it.each(signals)('terminates the active tree and waits for close on %s', async (signal) => {
+    const listeners = process.listeners(signal);
+    const pending = run();
+    const settled = vi.fn();
+    void pending.then(settled, settled);
+    const handler = process.listeners(signal).find((listener) => !listeners.includes(listener));
+    expect(handler).toBeDefined();
+    handler!.call(process, signal);
+    if (process.platform === 'win32') {
+      const actual = childProcess.execFileSync;
+      const expected = ['/PID', '1234', '/T', '/F'];
+      expect(actual).toHaveBeenCalledWith('taskkill', expected, expect.any(Object));
+    } else {
+      expect(process.kill).toHaveBeenCalledWith(-1234, 'SIGKILL');
+    }
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+    child.emit('close', null, 'SIGKILL');
+    await expect(pending).rejects.toThrow(`Measurement interrupted by ${signal}`);
+    expect(process.listeners(signal)).toEqual(listeners);
+  });
 
   it.each([0, 1])('retains exit code %s and removes interruption handlers', async (code) => {
     const listeners = (['SIGINT', 'SIGTERM'] as const).map((signal) => process.listeners(signal));

@@ -2,8 +2,8 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { expect, it, onTestFinished } from 'vitest';
-import { createTempDir, removeTempDir } from '../util/utils';
+import { expect, it } from 'vitest';
+import { useTempDir } from '../util/utils';
 
 const packageJson = '{"version":"2.1.0"}';
 const unreleased = '# Changelog\n\n## [Unreleased]';
@@ -31,8 +31,7 @@ const emptySection = `${unreleased}
 ### Tests`;
 
 function release(pkg: string | null, text: string | null) {
-  const root = createTempDir();
-  onTestFinished(() => removeTempDir(root));
+  const root = useTempDir();
   const script = 'scripts/update-changelog-version.cjs';
   const changelog = path.join(root, 'CHANGELOG.md');
   fs.mkdirSync(path.join(root, 'scripts'));
@@ -54,29 +53,20 @@ function release(pkg: string | null, text: string | null) {
 it('rolls pending entries into the package version and leaves a fresh template above the history', () => {
   const result = release(packageJson, pending);
   expect(result.status, result.stderr).toBe(0);
-  expect(result.text?.replace(/2\.1\.0\] - \d{4}-\d{2}-\d{2}/, '2.1.0] - DATE')).toBe(
-    `${emptySection}\n\n## [2.1.0] - DATE\n\n${entries}\n\n${previous}`,
-  );
+  const actual = result.text?.replace(/2\.1\.0\] - \d{4}-\d{2}-\d{2}/, '2.1.0] - DATE');
+  expect(actual).toBe(`${emptySection}\n\n## [2.1.0] - DATE\n\n${entries}\n\n${previous}`);
 });
 
+const noEntries = 'No entries in Unreleased section';
+const noSection = 'Could not find Unreleased section';
 it.each([
   ['missing manifest', null, pending, 'Failed to read package.json'],
   ['invalid manifest', '{', pending, 'Failed to read package.json'],
   ['missing version', '{}', pending, 'No version found'],
   ['missing changelog', packageJson, null, 'Failed to read CHANGELOG.md'],
   ['missing Unreleased heading', packageJson, previous, 'Could not find Unreleased section'],
-  [
-    'missing history boundary',
-    packageJson,
-    `${unreleased}\n\n${entries}`,
-    'Could not find Unreleased section',
-  ],
-  [
-    'empty template',
-    packageJson,
-    `${emptySection}\n\n${previous}`,
-    'No entries in Unreleased section',
-  ],
+  ['missing history boundary', packageJson, `${unreleased}\n\n${entries}`, noSection],
+  ['empty template', packageJson, `${emptySection}\n\n${previous}`, noEntries],
 ] as const)('rejects %s without writing a release', (_reason, pkg, changelog, diagnostic) => {
   const result = release(pkg, changelog);
   expect(result.status).toBe(1);

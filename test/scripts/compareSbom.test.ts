@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { compareInventory, validateInventory, writeComparison } from '../../scripts/compareSbom';
+import { expectContains } from '../util/matchers';
 
 const directories: string[] = [];
 const sourceSha = 'a'.repeat(40);
@@ -17,17 +18,15 @@ const environment = {
   installStrategy: 'hoisted',
   lifecycleScripts: false,
 };
-function inventory(surface: string, name = 'original') {
-  return {
-    schemaVersion: 1,
-    surface,
-    components: [{ name, version: '1.0.0' }],
-    ...(surface === 'app' ? { buildConfiguration: { posthogKeyPresent: true } } : {}),
-    ...(surface === 'runtime-default'
-      ? { environment }
-      : { assets: [{ path: 'assets/main.js', size: 10, sha256: 'a'.repeat(64) }] }),
-  };
-}
+const inventory = (surface: string, name = 'original') => ({
+  schemaVersion: 1,
+  surface,
+  components: [{ name, version: '1.0.0' }],
+  ...(surface === 'app' ? { buildConfiguration: { posthogKeyPresent: true } } : {}),
+  ...(surface === 'runtime-default'
+    ? { environment }
+    : { assets: [{ path: 'assets/main.js', size: 10, sha256: 'a'.repeat(64) }] }),
+});
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'compare-sbom-'));
   directories.push(root);
@@ -47,19 +46,13 @@ function fixture() {
       );
     }
     fs.writeFileSync(path.join(root, directory, 'runtime-default.cdx.json'), '{}');
-    fs.writeFileSync(
-      path.join(root, directory, 'provenance.json'),
-      JSON.stringify({ sourceSha: baseSha }),
-    );
+    const payload = { sourceSha: baseSha };
+    fs.writeFileSync(path.join(root, directory, 'provenance.json'), JSON.stringify(payload));
   }
-  return {
-    current: path.join(root, 'current'),
-    baseline: path.join(root, 'baseline'),
-    output: path.join(root, 'output'),
-    sourceSha,
-    baseSha,
-    baselineStatus: 'available',
-  };
+  const current = path.join(root, 'current');
+  const baseline = path.join(root, 'baseline');
+  const output = path.join(root, 'output');
+  return { current, baseline, output, sourceSha, baseSha, baselineStatus: 'available' };
 }
 afterEach(() => {
   for (const directory of directories.splice(0)) {
@@ -68,7 +61,7 @@ afterEach(() => {
 });
 
 describe('inventory comparison', () => {
-  it('reports added and removed identities even when the count is unchanged', () => {
+  it('reports added and removed identities even when the count is unchanged', () =>
     expect(compareInventory(inventory('app'), inventory('app', 'replacement'))).toMatchObject({
       delta: 0,
       added: ['replacement@1.0.0'],
@@ -76,30 +69,21 @@ describe('inventory comparison', () => {
       addedNames: ['replacement'],
       removedNames: ['original'],
       assets: { codeBytesBefore: 10, codeBytesAfter: 10 },
-    });
-  });
+    }));
 
   it('separates version changes from new package names', () => {
     const after = inventory('app');
     after.components[0].version = '2.0.0';
-    expect(compareInventory(inventory('app'), after)).toMatchObject({
-      added: ['original@2.0.0'],
-      removed: ['original@1.0.0'],
-      addedNames: [],
-      removedNames: [],
-    });
+    const added = ['original@2.0.0'];
+    const expected = { added, removed: ['original@1.0.0'], addedNames: [], removedNames: [] };
+    expect(compareInventory(inventory('app'), after)).toMatchObject(expected);
   });
 
   it('compares external scripts separately from package identities', () => {
-    expect(
-      compareInventory(inventory('site'), {
-        ...inventory('site'),
-        externalResources: [{ url: 'https://example.com/script.js', source: 'config.ts' }],
-      }),
-    ).toMatchObject({
-      delta: 0,
-      externalResources: { added: ['https://example.com/script.js (config.ts)'], removed: [] },
-    });
+    const added = ['https://example.com/script.js (config.ts)'];
+    const externalResources = [{ url: 'https://example.com/script.js', source: 'config.ts' }];
+    const actual = compareInventory(inventory('site'), { ...inventory('site'), externalResources });
+    expect(actual).toMatchObject({ delta: 0, externalResources: { added, removed: [] } });
   });
 
   it('rejects comparisons across incompatible install environments', () => {
@@ -143,6 +127,7 @@ describe('inventory comparison', () => {
     },
   );
 
+  const externalScript = { url: 'https://example.com/script.js', source: 'config.ts' };
   it.each([
     null,
     {},
@@ -151,47 +136,39 @@ describe('inventory comparison', () => {
     [{ url: 'not-a-url', source: 'config.ts' }],
     [{ url: 'file:///script.js', source: 'config.ts' }],
     [{ url: 'https://example.com/script.js', source: '' }],
-    [
-      { url: 'https://example.com/script.js', source: 'config.ts' },
-      { url: 'https://example.com/script.js', source: 'config.ts' },
-    ],
+    [externalScript, { url: 'https://example.com/script.js', source: 'config.ts' }],
   ])('rejects malformed external resource evidence %#', (externalResources) => {
     expect(() => validateInventory({ ...inventory('site'), externalResources }, 'site')).toThrow();
   });
 
   it('accepts distinct external resource sources and optional absent evidence', () => {
-    const report = {
-      ...inventory('site'),
-      externalResources: [
-        { url: 'https://example.com/script.js', source: 'config.ts' },
-        { url: 'https://example.com/script.js', source: 'loader.ts' },
-      ],
-    };
+    const externalResources = [
+      { url: 'https://example.com/script.js', source: 'config.ts' },
+      { url: 'https://example.com/script.js', source: 'loader.ts' },
+    ];
+    const report = { ...inventory('site'), externalResources };
     expect(validateInventory(report, 'site').externalResources).toEqual(report.externalResources);
     expect(validateInventory(inventory('app'), 'app').externalResources).toBeUndefined();
   });
 
+  const reportFile = 'comparison.json';
+
   it('compares all three surfaces and preserves machine-readable evidence', () => {
     const options = fixture();
     const summary = writeComparison(options);
-    expect(summary).toContain('| runtime-default | 1 | 0 |');
-    expect(summary).toContain('| app | 1 | 0 |');
-    expect(summary).toContain('| site | 1 | 0 |');
+    expectContains(summary, '| runtime-default | 1 | 0 |', '| app | 1 | 0 |', '| site | 1 | 0 |');
     expect(summary).toContain('current@1.0.0');
-    const report = JSON.parse(
-      fs.readFileSync(path.join(options.output, 'comparison.json'), 'utf8'),
-    );
+    const report = JSON.parse(fs.readFileSync(path.join(options.output, reportFile), 'utf8'));
     expect(report.comparisons).toHaveLength(3);
     expect(
       JSON.parse(fs.readFileSync(path.join(options.output, 'provenance.json'), 'utf8')).sourceSha,
     ).toBe(sourceSha);
   });
 
-  it('fails when the baseline is from another commit', () => {
+  it('fails when the baseline is from another commit', () =>
     expect(() => writeComparison({ ...fixture(), baseSha: sourceSha })).toThrow(
       'exact base commit',
-    );
-  });
+    ));
 
   it('records a changed runtime environment without suppressing browser comparisons', () => {
     const options = fixture();
@@ -200,14 +177,12 @@ describe('inventory comparison', () => {
     report.environment.node = 'v26.0.0';
     fs.writeFileSync(runtime, JSON.stringify(report));
     const summary = writeComparison(options);
-    expect(summary).toContain('| runtime-default | 1 | unavailable |');
-    expect(summary).toContain('| app | 1 | 0 |');
+    expectContains(summary, '| runtime-default | 1 | unavailable |', '| app | 1 | 0 |');
     expect(summary).toContain('Incompatible node major version');
   });
 
-  it('fails when the consumer was captured from another source commit', () => {
-    expect(() => writeComparison({ ...fixture(), sourceSha: baseSha })).toThrow('tested commit');
-  });
+  it('fails when the consumer was captured from another source commit', () =>
+    expect(() => writeComparison({ ...fixture(), sourceSha: baseSha })).toThrow('tested commit'));
 
   it('keeps runtime and site comparisons when a fork app lacks the main analytics key', () => {
     const options = fixture();
@@ -217,25 +192,18 @@ describe('inventory comparison', () => {
     report.assets[0].size = 1;
     fs.writeFileSync(app, JSON.stringify(report));
     const summary = writeComparison(options);
-    expect(summary).toContain('| app | 1 | unavailable |');
-    expect(summary).toContain('| runtime-default | 1 | 0 |');
-    expect(summary).toContain('| site | 1 | 0 |');
-    expect(summary).toContain('Incompatible app analytics build configuration');
-    const comparison = JSON.parse(
-      fs.readFileSync(path.join(options.output, 'comparison.json'), 'utf8'),
-    );
-    expect(comparison.comparisons.map(({ surface }: { surface: string }) => surface)).toEqual([
-      'runtime-default',
-      'site',
-    ]);
+    expectContains(summary, '| app | 1 | unavailable |', '| runtime-default | 1 | 0 |');
+    expectContains(summary, '| site | 1 | 0 |', 'Incompatible app analytics build configuration');
+    const comparison = JSON.parse(fs.readFileSync(path.join(options.output, reportFile), 'utf8'));
+    const actual = comparison.comparisons.map(({ surface }: { surface: string }) => surface);
+    expect(actual).toEqual(['runtime-default', 'site']);
   });
 
   it('explicitly reports first-run or expired baselines without claiming a reduction', () => {
     const options = fixture();
     fs.rmSync(options.baseline, { recursive: true });
     const summary = writeComparison({ ...options, baselineStatus: 'expired-artifact' });
-    expect(summary).toContain('not a verified reduction');
-    expect(summary).toContain('| app | 1 | unavailable |');
+    expectContains(summary, 'not a verified reduction', '| app | 1 | unavailable |');
     expect(summary).not.toContain('→');
   });
 

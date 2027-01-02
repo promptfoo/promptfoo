@@ -8,7 +8,7 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { scripts } from '../package.json';
 import { runInstallProfileCommand } from '../scripts/installProfileProcess';
 import { packPackageArtifact } from '../scripts/packPackageArtifact';
-import { createTempDir, mockProcessEnv, removeTempDir } from './util/utils';
+import { mockProcessEnv, useTempDir } from './util/utils';
 
 type Step = {
   id?: string;
@@ -29,32 +29,23 @@ type Job = {
 };
 const workflow = yaml.load(
   fs.readFileSync(path.resolve(__dirname, '../.github/workflows/release-please.yml'), 'utf8'),
-) as {
-  concurrency: { 'cancel-in-progress': boolean };
-  jobs: Record<string, Job>;
-};
+) as { concurrency: { 'cancel-in-progress': boolean }; jobs: Record<string, Job> };
 const ci = yaml.load(
   fs.readFileSync(path.resolve(__dirname, '../.github/workflows/main.yml'), 'utf8'),
 ) as { jobs: Record<string, Job> };
 
-function tempDir(prefix = 'release-artifact-') {
-  const root = createTempDir(prefix);
-  onTestFinished(() => removeTempDir(root));
-  return root;
-}
+const tempDir = (prefix = 'release-artifact-') => useTempDir(prefix);
 
-function runBash(input: string, env: Record<string, string> = {}, cwd?: string) {
-  return spawnSync(bash, ['-e', '-o', 'pipefail'], {
+const runBash = (input: string, env: Record<string, string> = {}, cwd?: string) =>
+  spawnSync(bash, ['-e', '-o', 'pipefail'], {
     input,
     env: { ...process.env, ...env },
     encoding: 'utf8',
     cwd,
   });
-}
 
-function action(job: Job, name: string) {
-  return job.steps.find((step) => step.uses?.startsWith(`actions/${name}@`));
-}
+const action = (job: Job, name: string) =>
+  job.steps.find((step) => step.uses?.startsWith(`actions/${name}@`));
 
 function shellStep(job: Job, name: string) {
   const step = job.steps.find((step) => step.name === name);
@@ -81,17 +72,15 @@ const bash =
 const shellPath = (file: string) => file.replaceAll('\\', '/');
 const sha512 = (file: string) => createHash('sha512').update(fs.readFileSync(file)).digest('hex');
 
-function npmEnv(root: string) {
-  return {
-    NODE_BINARY: shellPath(process.execPath),
-    NPM_CLI: shellPath(npmCli ?? ''),
-    npm_config_offline: 'true',
-    npm_config_ignore_scripts: 'false',
-    npm_config_userconfig: path.join(root, '.npmrc'),
-    npm_config_globalconfig: path.join(root, 'fixtures.npmrc'),
-    npm_config_cache: path.join(root, 'npm-cache'),
-  };
-}
+const npmEnv = (root: string) => ({
+  NODE_BINARY: shellPath(process.execPath),
+  NPM_CLI: shellPath(npmCli ?? ''),
+  npm_config_offline: 'true',
+  npm_config_ignore_scripts: 'false',
+  npm_config_userconfig: path.join(root, '.npmrc'),
+  npm_config_globalconfig: path.join(root, 'fixtures.npmrc'),
+  npm_config_cache: path.join(root, 'npm-cache'),
+});
 
 // Record the archive bytes at the two npm boundaries. Keep each argv element separate.
 const capture = `npm() {
@@ -117,10 +106,8 @@ function writeManifest(dir: string, contents: object) {
 }
 
 function archive(root: string, source: string, destination: string) {
-  execFileSync('tar', ['-czf', destination, '-C', source, 'package'], {
-    cwd: root,
-    timeout: 15_000,
-  });
+  const args = ['-czf', destination, '-C', source, 'package'];
+  execFileSync('tar', args, { cwd: root, timeout: 15_000 });
 }
 
 function diagnosticRead<T>(read: () => T) {
@@ -247,9 +234,7 @@ describe('exact artifact release', () => {
     const acceptance = ci.jobs['package-acceptance'];
     expect(producer.name).toBe('Prepare package on Node ${{ matrix.node }}');
     expect(acceptance.name).toBe('Build on Node ${{ matrix.node }}');
-    for (const job of [producer, acceptance]) {
-      expect(job.strategy?.matrix.node).toEqual(['24.x']);
-    }
+    [producer, acceptance].forEach((job) => expect(job.strategy?.matrix.node).toEqual(['24.x']));
     const upload = action(producer, 'upload-artifact')!;
     expect(upload.with?.['if-no-files-found']).toBe('error');
     expect(upload.with?.name).toBeTruthy();
@@ -267,10 +252,8 @@ describe('exact artifact release', () => {
         );
       }
       const download = action(consumer, 'download-artifact')!;
-      expect(download.with).toEqual({
-        name: upload.with?.name,
-        path: '${{ runner.temp }}/package-artifact',
-      });
+      const path = '${{ runner.temp }}/package-artifact';
+      expect(download.with).toEqual({ name: upload.with?.name, path });
     }
     expect(ci.jobs['sbom-comparison'].needs).toContain('package-acceptance');
   });
@@ -290,9 +273,8 @@ describe('exact artifact release', () => {
     });
     expect(checked.status, checked.stderr).toBe(count === 1 ? 0 : 1);
     if (count === 1) {
-      expect(fs.readFileSync(output, 'utf8').trim()).toBe(
-        `tarball=${root.replaceAll('\\', '/')}/package 0.tgz`,
-      );
+      const actual = fs.readFileSync(output, 'utf8').trim();
+      expect(actual).toBe(`tarball=${root.replaceAll('\\', '/')}/package 0.tgz`);
     } else {
       expect(fs.existsSync(output)).toBe(false);
     }
@@ -303,10 +285,8 @@ describe('exact artifact release', () => {
     expect(validator.permissions).toEqual({ contents: 'read' });
     expect(validator.outputs).toBeUndefined();
     expect(action(validator, 'upload-artifact')).toBeUndefined();
-    expect(action(validator, 'checkout')?.with).toEqual({
-      ref: "${{ inputs.tag_name && format('refs/tags/{0}', inputs.tag_name) || github.sha }}",
-      'persist-credentials': false,
-    });
+    const ref = "${{ inputs.tag_name && format('refs/tags/{0}', inputs.tag_name) || github.sha }}";
+    expect(action(validator, 'checkout')?.with).toEqual({ ref, 'persist-credentials': false });
     expect(action(validator, 'setup-node')?.with?.['package-manager-cache']).toBe(false);
     expect(action(validator, 'setup-node')?.with?.cache).toBeUndefined();
     expect(validator.steps.some((s) => s.uses?.startsWith('actions/cache'))).toBe(false);
@@ -341,9 +321,8 @@ describe('exact artifact release', () => {
       const built =
         "(needs.build-npm.result == 'success' || needs.build-npm-backfill.result == 'success')";
       const checked = consumer === publisher ? "needs.validate-npm.result == 'success' && " : '';
-      expect(consumer.if?.replace(/\s+/g, ' ')).toBe(
-        '${{ always() && !cancelled() && ' + checked + built + ' }}',
-      );
+      const actual = consumer.if?.replace(/\s+/g, ' ');
+      expect(actual).toBe('${{ always() && !cancelled() && ' + checked + built + ' }}');
       expect(consumer.needs).toEqual(expect.arrayContaining(['build-npm', 'build-npm-backfill']));
       const download = action(consumer, 'download-artifact')!;
       expect(download.with?.name).toBeUndefined();
@@ -359,9 +338,8 @@ describe('exact artifact release', () => {
     }
     expect(publisher.permissions).toEqual({ contents: 'read', 'id-token': 'write' });
     expect(action(publisher, 'checkout')).toBeUndefined();
-    expect(publisher.steps.map((s) => s.run ?? '').join('\n')).not.toMatch(
-      /npm (?:ci|install|run|rebuild)/,
-    );
+    const actual = publisher.steps.map((s) => s.run ?? '').join('\n');
+    expect(actual).not.toMatch(/npm (?:ci|install|run|rebuild)/);
     expect(validate.env?.TAG_NAME).toBe('${{ inputs.tag_name }}');
     expect(publish.env).toMatchObject({
       EXPECTED_VERSION: '${{ needs.release-please.outputs.tag_name || inputs.tag_name }}',
@@ -372,9 +350,8 @@ describe('exact artifact release', () => {
 
   it('keeps npm artifact acceptance separate from the shared code-scan test gate', () => {
     expect(workflow.jobs.build.steps.some((step) => step.run === 'npm test')).toBe(true);
-    expect(workflow.jobs.build.steps.some((step) => step.run?.includes('package-artifact'))).toBe(
-      false,
-    );
+    const actual = workflow.jobs.build.steps.some((step) => step.run?.includes('package-artifact'));
+    expect(actual).toBe(false);
     const mirror = workflow.jobs['build-code-scan-action-release'];
     expect(mirror.if).toContain("needs.build.result == 'success'");
     expect(mirror.if).not.toContain('needs.build-npm');
@@ -430,10 +407,7 @@ describe('exact artifact release', () => {
       const pack = shellStep(workflow.jobs[job], 'Pack npm package');
       const result = runBash(
         produce + '\n' + pack.run,
-        {
-          ...env,
-          TAG_NAME: job === 'build-npm' ? '' : manifest.version,
-        },
+        { ...env, TAG_NAME: job === 'build-npm' ? '' : manifest.version },
         root,
       );
       expect(result.status, result.stderr).toBe(0);
@@ -445,10 +419,8 @@ describe('exact artifact release', () => {
       expect(args).toEqual(expect.arrayContaining(required));
       expect(args[args.indexOf(option) + 1]).toBe(destination);
       const outputs = fs.readFileSync(env.GITHUB_OUTPUT, 'utf8').trim().split(/\r?\n/);
-      expect(Object.fromEntries(outputs.map((line) => line.split(/=(.*)/)))).toMatchObject({
-        tarball: built,
-        sha512: digest,
-      });
+      const actual = Object.fromEntries(outputs.map((line) => line.split(/=(.*)/)));
+      expect(actual).toMatchObject({ tarball: built, sha512: digest });
     }
 
     fs.mkdirSync(path.join(root, 'scripts'));
@@ -460,21 +432,13 @@ describe('exact artifact release', () => {
     function consume(script: string, tag = '') {
       const result = runBash(capture + '\n' + script, { ...env, TAG_NAME: tag }, root);
       expect(result.status, result.stderr).toBe(0);
-      return result.stdout
-        .trim()
-        .split('\n')
-        .map((line) => JSON.parse(line));
+      const parts = result.stdout.trim().split('\n');
+      return parts.map((line) => JSON.parse(line));
     }
-    const normal = {
-      command: ['run', 'test:package-artifact', '--'],
-      values: { tarball },
-      positionals: [],
-      digest,
-    };
-    expect(consume(validate.run)).toEqual([
-      normal,
-      { ...normal, values: { tarball, profile: 'omit-optional' } },
-    ]);
+    const command = ['run', 'test:package-artifact', '--'];
+    const normal = { command, values: { tarball }, positionals: [], digest };
+    const actual = consume(validate.run);
+    expect(actual).toEqual([normal, { ...normal, values: { tarball, profile: 'omit-optional' } }]);
     expect(consume(validate.run, manifest.version)).toEqual([normal]);
     expect(consume(publish.run)).toEqual([
       {

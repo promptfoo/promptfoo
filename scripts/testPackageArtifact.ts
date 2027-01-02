@@ -13,27 +13,15 @@ import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { API } from 'typescript/sync';
 import { writePackedConsumerSbom } from './packedConsumerSbom';
 
-type PackFile = {
-  mode: number;
-  path: string;
-  size: number;
-};
+type PackFile = { mode: number; path: string; size: number };
 
-type PackResult = {
-  files: PackFile[];
-  filename: string;
-  name: string;
-  version: string;
-};
+type PackResult = { files: PackFile[]; filename: string; name: string; version: string };
 
 type ArtifactEvalOutput = {
   results?: {
     results?: Array<{
       error?: string;
-      response?: {
-        error?: string;
-        output?: unknown;
-      };
+      response?: { error?: string; output?: unknown };
       success?: boolean;
       score?: number;
     }>;
@@ -262,10 +250,7 @@ function assertInstalledWebApp(installedPackageDir: string): void {
  */
 function assertExportsResolve(
   installedPackageDir: string,
-  manifest: {
-    exports?: unknown;
-    typesVersions?: Record<string, Record<string, string[]>>;
-  },
+  manifest: { exports?: unknown; typesVersions?: Record<string, Record<string, string[]>> },
 ): void {
   const referencedPaths = new Set<string>();
   const collect = (value: unknown): void => {
@@ -304,6 +289,14 @@ function assertExportsResolve(
   );
 }
 
+function fixtureEnv(configDir: string) {
+  return {
+    PROMPTFOO_CONFIG_DIR: configDir,
+    PROMPTFOO_DISABLE_TELEMETRY: '1',
+    PROMPTFOO_DISABLE_UPDATE: 'true',
+  };
+}
+
 export function runInstalledBinVersion(
   consumerDir: string,
   configDir: string,
@@ -316,11 +309,7 @@ export function runInstalledBinVersion(
     process.platform === 'win32' ? `${binName}.cmd` : binName,
   );
   assert(fs.existsSync(binPath), `Missing installed ${binName} bin: ${binPath}`);
-  const envOverrides = {
-    PROMPTFOO_CONFIG_DIR: configDir,
-    PROMPTFOO_DISABLE_TELEMETRY: '1',
-    PROMPTFOO_DISABLE_UPDATE: 'true',
-  };
+  const envOverrides = fixtureEnv(configDir);
 
   if (process.platform === 'win32') {
     // Keep the working directory out of cmd.exe's command string. Paths can contain
@@ -891,11 +880,8 @@ async function checkSdkFormats(
   for (const format of ['esm', 'cjs']) {
     console.log(
       await runNode([script, format, state], consumerDir, {
-        NODE_PATH: '',
         ...env,
-        PROMPTFOO_CONFIG_DIR: configDir,
-        PROMPTFOO_DISABLE_TELEMETRY: '1',
-        PROMPTFOO_DISABLE_UPDATE: 'true',
+        ...fixtureEnv(configDir),
       }),
     );
   }
@@ -1029,7 +1015,6 @@ for (const result of results) {
   const runChecks = async (mode: string) => {
     for (const format of ['esm', 'cjs']) {
       await runNode([scriptPath, mode, format], consumerDir, {
-        NODE_PATH: '',
         PROMPTFOO_CONFIG_DIR: configDir,
         PROMPTFOO_DISABLE_REMOTE_GENERATION: 'true',
         PROMPTFOO_DISABLE_TELEMETRY: '1',
@@ -1139,11 +1124,7 @@ async function runOptionalOpenAiAgentsChecks(consumer: InstalledConsumer): Promi
   );
   const runChecks = async (mode: string) => {
     for (const script of ['optional-agents.mjs', 'optional-agents.cjs']) {
-      await runNode([script, mode], consumerDir, {
-        PROMPTFOO_CONFIG_DIR: configDir,
-        PROMPTFOO_DISABLE_TELEMETRY: '1',
-        PROMPTFOO_DISABLE_UPDATE: 'true',
-      });
+      await runNode([script, mode], consumerDir, fixtureEnv(configDir));
     }
   };
   await runChecks('missing');
@@ -1162,9 +1143,7 @@ async function runOptionalOpenAiAgentsChecks(consumer: InstalledConsumer): Promi
     fs.renameSync(sdkDir, loaderSdk);
     await runNode(['optional-agents.cjs', 'incompatible'], consumerDir, {
       NODE_PATH: loaderPackages,
-      PROMPTFOO_CONFIG_DIR: configDir,
-      PROMPTFOO_DISABLE_TELEMETRY: '1',
-      PROMPTFOO_DISABLE_UPDATE: 'true',
+      ...fixtureEnv(configDir),
     });
   } finally {
     fs.rmSync(sdkDir, { recursive: true, force: true });

@@ -17,9 +17,7 @@ type SarifRule = SarifLog['runs'][number]['tool']['driver']['rules'][number];
 const SARIF_RULE: SarifRule = {
   id: GENERIC_RULE_ID,
   name: 'Promptfoo Code Scan Finding',
-  shortDescription: {
-    text: 'Potential LLM security issue identified by Promptfoo Code Scan.',
-  },
+  shortDescription: { text: 'Potential LLM security issue identified by Promptfoo Code Scan.' },
   fullDescription: {
     text: 'Promptfoo Code Scan reviews code changes for LLM-related security risks such as prompt injection, unsafe tool use, and sensitive data exposure.',
   },
@@ -31,14 +29,9 @@ const SARIF_RULE: SarifRule = {
   properties: { tags: ['security', 'llm-security'], precision: 'medium' },
 };
 
-interface SarifArtifactLocation {
-  uri: string;
-}
+type SarifArtifactLocation = { uri: string };
 
-interface SarifRegion {
-  startLine: number;
-  endLine?: number;
-}
+type SarifRegion = { startLine: number; endLine?: number };
 
 interface SarifPhysicalLocation {
   artifactLocation: SarifArtifactLocation;
@@ -46,25 +39,15 @@ interface SarifPhysicalLocation {
   region?: SarifRegion;
 }
 
-interface SarifLocation {
-  physicalLocation: SarifPhysicalLocation;
-}
+type SarifLocation = { physicalLocation: SarifPhysicalLocation };
 
 interface SarifResult {
   ruleId: string;
   level: 'error' | 'warning' | 'note';
-  message: {
-    text: string;
-  };
+  message: { text: string };
   locations?: SarifLocation[];
-  partialFingerprints: {
-    promptfooFindingHash: string;
-  };
-  properties: {
-    severity?: CodeScanSeverity;
-    fix?: string | null;
-    aiAgentPrompt?: string | null;
-  };
+  partialFingerprints: { promptfooFindingHash: string };
+  properties: { severity?: CodeScanSeverity; fix?: string | null; aiAgentPrompt?: string | null };
 }
 
 interface SarifLog {
@@ -79,32 +62,16 @@ interface SarifLog {
         rules: Array<{
           id: string;
           name: string;
-          shortDescription: {
-            text: string;
-          };
-          fullDescription: {
-            text: string;
-          };
-          defaultConfiguration: {
-            level: 'warning';
-          };
-          help: {
-            text: string;
-            markdown: string;
-          };
-          properties: {
-            tags: string[];
-            precision: 'medium';
-          };
+          shortDescription: { text: string };
+          fullDescription: { text: string };
+          defaultConfiguration: { level: 'warning' };
+          help: { text: string; markdown: string };
+          properties: { tags: string[]; precision: 'medium' };
         }>;
       };
     };
     results: SarifResult[];
-    properties?: {
-      promptfoo?: {
-        review?: string;
-      };
-    };
+    properties?: { promptfoo?: { review?: string } };
   }>;
 }
 
@@ -139,9 +106,8 @@ function toSarifLevel(severity: CodeScanSeverity | undefined): SarifResult['leve
   }
 }
 
-function normalizeFindingForFingerprint(finding: string): string {
-  return finding.toLowerCase().replace(/\s+/g, ' ').trim().slice(0, FINGERPRINT_FINDING_MAX_CHARS);
-}
+const normalizeFindingForFingerprint = (finding: string): string =>
+  finding.toLowerCase().replace(/\s+/g, ' ').trim().slice(0, FINGERPRINT_FINDING_MAX_CHARS);
 
 function toArtifactUri(filePath: string): string {
   // SARIF artifactLocation.uri must be a valid URI. Encode each segment so spaces, '#',
@@ -156,9 +122,8 @@ function toSarifLocation(comment: Comment): SarifLocation[] | undefined {
     return undefined;
   }
 
-  const physicalLocation: SarifPhysicalLocation = {
-    artifactLocation: { uri: toArtifactUri(comment.file) },
-  };
+  const uri = toArtifactUri(comment.file);
+  const physicalLocation: SarifPhysicalLocation = { artifactLocation: { uri } };
 
   // File-only findings (no line info) emit just an artifactLocation. SARIF allows it
   // and GitHub Code Scanning pins the alert to the file as a whole.
@@ -179,9 +144,7 @@ function toSarifResult(comment: Comment): SarifResult {
   return {
     ruleId: GENERIC_RULE_ID,
     level: toSarifLevel(comment.severity),
-    message: {
-      text: comment.finding,
-    },
+    message: { text: comment.finding },
     locations: toSarifLocation(comment),
     partialFingerprints: {
       promptfooFindingHash: sha256(
@@ -226,10 +189,7 @@ export function scanResponseToSarif(response: ScanResponse): SarifLog {
     driver.semanticVersion = VERSION;
   }
 
-  const run: SarifLog['runs'][number] = {
-    tool: { driver },
-    results,
-  };
+  const run: SarifLog['runs'][number] = { tool: { driver }, results };
   // Preserve the scan's review summary under a tool-namespaced custom property. GitHub
   // Code Scanning ignores unknown properties; SARIF tooling that knows about promptfoo
   // can surface it.
@@ -237,9 +197,5 @@ export function scanResponseToSarif(response: ScanResponse): SarifLog {
     run.properties = { promptfoo: { review: response.review } };
   }
 
-  return {
-    $schema: SARIF_SCHEMA_URL,
-    version: SARIF_VERSION,
-    runs: [run],
-  };
+  return { $schema: SARIF_SCHEMA_URL, version: SARIF_VERSION, runs: [run] };
 }

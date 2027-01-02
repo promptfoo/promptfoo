@@ -34,12 +34,7 @@ export function setStructuredLogging(enabled: boolean) {
   useStructuredLogging = enabled;
 }
 
-export const LOG_LEVELS = {
-  error: 0,
-  warn: 1,
-  info: 2,
-  debug: 3,
-} as const;
+export const LOG_LEVELS = { error: 0, warn: 1, info: 2, debug: 3 } as const;
 
 type LogLevel = keyof typeof LOG_LEVELS;
 
@@ -74,8 +69,7 @@ export function getLoggerShuttingDown(): boolean {
 export function initializeSourceMapSupport(): Promise<void> {
   sourceMapSupportInitializationPromise ??= (async () => {
     try {
-      const sourceMapSupport = await import('source-map-support');
-      sourceMapSupport.install();
+      (await import('source-map-support')).install();
     } catch {
       // The optional dev dependency can be unavailable. Allow the next call to retry.
       sourceMapSupportInitializationPromise = null;
@@ -109,8 +103,7 @@ export function getCallerLocation(): string {
         const line = match[2];
 
         // Get just the filename from the path
-        const fileName = path.basename(filePath);
-        return `[${fileName}:${line}]`;
+        return `[${path.basename(filePath)}:${line}]`;
       }
     }
   } catch {
@@ -253,14 +246,10 @@ function setupLogDirectory(): string {
 /**
  * Creates a new log file for the current CLI run
  */
-function createRunLogFile(
-  level: 'debug' | 'error',
-  { date = new Date() }: { date?: Date } = {},
-): string {
+function createRunLogFile(level: 'debug' | 'error', { date = new Date() }: { date?: Date } = {}) {
   const logDir = setupLogDirectory();
   const timestamp = date.toISOString().replace(/[:.]/g, '-').replace('T', '_').split('.')[0];
-  const logFile = path.join(logDir, `promptfoo-${level}-${timestamp}.log`);
-  return logFile;
+  return path.join(logDir, `promptfoo-${level}-${timestamp}.log`);
 }
 
 /**
@@ -388,9 +377,7 @@ function sanitizeContext(context: SanitizedLogContext): Record<string, unknown> 
  * - Formats context as JSON string appended to message
  * - Suitable for CLI/console output
  */
-function createLogMethodWithContext(
-  level: keyof typeof LOG_LEVELS,
-): (message: string, context?: SanitizedLogContext) => void {
+function createLogMethodWithContext(level: keyof typeof LOG_LEVELS) {
   return (message: string, context?: SanitizedLogContext) => {
     // Prevent new writes once shutdown starts
     if (isLoggerShuttingDown) {
@@ -469,10 +456,7 @@ export async function logRequestResponse(options: {
     url: sanitizeUrl(url),
     method: requestMethod,
     requestBody: sanitizeObject(requestBody, { context: 'request body' }),
-    ...(response && {
-      status: response.status,
-      statusText: response.statusText,
-    }),
+    ...(response && { status: response.status, statusText: response.statusText }),
     ...(responseText && { response: responseText }),
   };
 

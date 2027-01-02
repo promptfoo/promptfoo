@@ -75,11 +75,8 @@ export function packPackageArtifact(packageDir: string, destination: string): st
   assert.equal(result.name, manifest.name);
   assert.equal(result.version, manifest.version);
   assert.equal(typeof result.filename, 'string');
-  assert.equal(
-    path.basename(result.filename),
-    result.filename,
-    'Expected a plain artifact filename',
-  );
+  const message = 'Expected a plain artifact filename';
+  assert.equal(path.basename(result.filename), result.filename, message);
   const artifactPath = path.join(artifactDirectory, result.filename);
   assert(fs.statSync(artifactPath).isFile(), `Missing package artifact: ${artifactPath}`);
   assertBuiltAssetsPackaged(packageDir, result.files);

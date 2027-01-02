@@ -57,10 +57,8 @@ export function parseHunkHeader(line: string): HunkHeader | null {
     return null;
   }
 
-  return {
-    oldStart: parseInt(match[1], 10),
-    oldCount: match[2] ? parseInt(match[2], 10) : 1,
-    newStart: parseInt(match[3], 10),
-    newCount: match[4] ? parseInt(match[4], 10) : 1,
-  };
+  const oldStart = parseInt(match[1], 10);
+  const oldCount = match[2] ? parseInt(match[2], 10) : 1;
+  const newStart = parseInt(match[3], 10);
+  return { oldStart, oldCount, newStart, newCount: match[4] ? parseInt(match[4], 10) : 1 };
 }

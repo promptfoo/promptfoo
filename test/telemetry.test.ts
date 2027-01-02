@@ -5,7 +5,8 @@ import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { createDeferred, createTempDir, removeTempDir } from './util/utils';
+import { throwsError } from './util/throwing';
+import { createTempDir, removeTempDir } from './util/utils';
 
 vi.mock('../src/constants/build', () => ({ POSTHOG_KEY: 'fixture-key' }));
 
@@ -24,30 +25,25 @@ beforeEach(() => {
   vi.resetModules();
   dir = createTempDir();
   configFile = path.join(dir, 'promptfoo.yaml');
-  vi.stubEnv('IS_TESTING', undefined);
-  vi.stubEnv('npm_package_version', '1.2.3');
+  vi.stubEnv('IS_TESTING', undefined).stubEnv('npm_package_version', '1.2.3');
   vi.stubEnv('PROMPTFOO_CONFIG_DIR', dir);
   request.mockReset().mockImplementation(async () => Response.json({}));
   vi.stubGlobal('fetch', request);
 });
 
 afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-  vi.useRealTimers();
+  vi.restoreAllMocks().unstubAllGlobals().unstubAllEnvs().useRealTimers();
   removeTempDir(dir);
 });
 
-function jsonPosts(endpoint: string) {
-  return request.mock.calls
+const jsonPosts = (endpoint: string) =>
+  request.mock.calls
     .filter(([url]) => url === endpoint)
     .map(([, options]) => {
       expect(options?.method).toBe('POST');
       expect(new Headers(options?.headers).get('content-type')).toBe('application/json');
       return JSON.parse(String(options?.body));
     });
-}
 
 async function batches() {
   const result = [];
@@ -77,15 +73,12 @@ it('uses the account selected at initialization and refreshes its properties in 
   telemetry.initialize();
   await vi.waitFor(async () => expect(await batches()).toHaveLength(1));
   account('second@example.test');
-  vi.stubEnv('PROMPTFOO_API_KEY', 'private-marker');
-  vi.stubEnv('NODE_ENV', 'production');
+  vi.stubEnv('PROMPTFOO_API_KEY', 'private-marker').stubEnv('NODE_ENV', 'production');
   ci.mockReturnValue(true);
   telemetry.record('eval_ran', { count: 0 });
   await telemetry.shutdown();
-  expect(sdkClient).toHaveBeenCalledExactlyOnceWith(
-    'fixture-key',
-    expect.objectContaining({ flushInterval: 0 }),
-  );
+  const fields = { flushInterval: 0 };
+  expect(sdkClient).toHaveBeenCalledExactlyOnceWith('fixture-key', expect.objectContaining(fields));
   const meta = {
     count: 0,
     packageVersion: '1.2.3',
@@ -96,41 +89,31 @@ it('uses the account selected at initialization and refreshes its properties in 
     arch: process.arch,
   };
   const events = await batches();
-  expect(events).toMatchObject([
-    {
-      event: '$identify',
-      distinct_id: 'stored-id',
-      properties: {
-        $set: {
-          email: 'first@example.test',
-          isLoggedIntoCloud: false,
-          authMethod: 'email',
-          isRunningInCi: false,
-        },
-      },
+  const properties = {
+    $set: {
+      email: 'first@example.test',
+      isLoggedIntoCloud: false,
+      authMethod: 'email',
+      isRunningInCi: false,
     },
+  };
+  const email = 'second@example.test';
+  expect(events).toMatchObject([
+    { event: '$identify', distinct_id: 'stored-id', properties },
     {
       event: 'eval_ran',
       distinct_id: 'stored-id',
       properties: {
         ...meta,
-        $set: {
-          email: 'second@example.test',
-          isLoggedIntoCloud: true,
-          authMethod: 'api-key',
-          isRunningInCi: true,
-        },
+        $set: { email, isLoggedIntoCloud: true, authMethod: 'api-key', isRunningInCi: true },
       },
     },
   ]);
   expect(JSON.stringify(events)).not.toContain('private-marker');
+  const environment = 'production';
+  const user_id = 'stored-id';
   expect(jsonPosts(report)).toEqual([
-    {
-      event: 'eval_ran',
-      environment: 'production',
-      email: 'second@example.test',
-      meta: { user_id: 'stored-id', ...meta },
-    },
+    { event: 'eval_ran', environment, email: 'second@example.test', meta: { user_id, ...meta } },
   ]);
 });
 
@@ -159,9 +142,8 @@ it('sends only the one-time disabled notification on opt-out', async () => {
   expect(load).not.toHaveBeenCalledWith('posthog-node');
   expect(request).toHaveBeenCalledOnce();
   const payloads = jsonPosts(report);
-  expect(payloads).toMatchObject([
-    { event: 'feature_used', meta: { feature: 'telemetry disabled' } },
-  ]);
+  const meta = { feature: 'telemetry disabled' };
+  expect(payloads).toMatchObject([{ event: 'feature_used', meta }]);
   expect(JSON.stringify(payloads)).not.toContain('private-marker');
 });
 
@@ -174,7 +156,7 @@ it('keeps the SDK unloaded during testing and unused shutdown, allowing later us
   await telemetry.shutdown();
   expect(load).not.toHaveBeenCalledWith('posthog-node');
   vi.stubEnv('IS_TESTING', undefined);
-  const delivery = createDeferred<Response>();
+  const delivery = Promise.withResolvers<Response>();
   request.mockImplementation((url) =>
     url === sdk ? delivery.promise : Promise.resolve(Response.json({})),
   );
@@ -205,9 +187,7 @@ it('reports independently when SDK initialization fails', async () => {
 
 it('continues reporting through SDK errors and attempts shutdown only once', async () => {
   const proto = posthog().PostHog.prototype;
-  const fail = () => {
-    throw new Error('unavailable');
-  };
+  const fail = throwsError('unavailable');
   const identify = vi.spyOn(proto, 'identify').mockImplementation(fail);
   const capture = vi.spyOn(proto, 'capture').mockImplementation(fail);
   const shutdown = vi.spyOn(proto, 'shutdown').mockRejectedValue(new Error('cannot close'));
@@ -221,9 +201,8 @@ it('continues reporting through SDK errors and attempts shutdown only once', asy
 });
 
 it('keeps a failed SDK flush from rejecting the command', async () => {
-  const flush = vi
-    .spyOn(posthog().PostHog.prototype, 'flush')
-    .mockRejectedValue(new Error('cannot send'));
+  const spy = vi.spyOn(posthog().PostHog.prototype, 'flush');
+  const flush = spy.mockRejectedValue(new Error('cannot send'));
   const { default: telemetry } = await import('../src/telemetry');
   telemetry.record('eval_ran', {});
   expect(flush).toHaveBeenCalled();
@@ -248,11 +227,7 @@ it('completes shutdown of the latest singleton once when the host exits after a 
   const stdout = execFileSync(
     process.execPath,
     ['--import', 'tsx', '--input-type=module', '-e', script],
-    {
-      cwd: new URL('../', import.meta.url),
-      encoding: 'utf8',
-      timeout: 15_000,
-    },
+    { cwd: new URL('../', import.meta.url), encoding: 'utf8', timeout: 15_000 },
   );
   expect(stdout.trim()).toBe('current');
 });
@@ -267,11 +242,10 @@ async function startReport() {
   return request.mock.calls[0][1]!.signal!;
 }
 
-function waitForAbort(signal: AbortSignal) {
-  return new Promise<never>((_, reject) => {
+const waitForAbort = (signal: AbortSignal) =>
+  new Promise<never>((_, reject) => {
     signal.addEventListener('abort', () => reject(signal.reason), { once: true });
   });
-}
 
 async function expectOneSecondDeadline(signal: AbortSignal) {
   await vi.advanceTimersByTimeAsync(999);
@@ -309,9 +283,8 @@ it.each(['resolves', 'rejects'])(
       cancel.mockRejectedValue(new Error('stream disconnected'));
     }
     const body = new ReadableStream({ cancel });
-    request.mockResolvedValue(
-      new Response(body, { status: 503, statusText: 'Service Unavailable' }),
-    );
+    const options = { status: 503, statusText: 'Service Unavailable' };
+    request.mockResolvedValue(new Response(body, options));
     const signal = await startReport();
     expect(cancel).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);

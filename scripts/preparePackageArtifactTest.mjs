@@ -6,10 +6,7 @@ import { parseArgs } from 'node:util';
 
 // Bootstrap artifact acceptance with Node alone, before installing repository dependencies.
 const { values } = parseArgs({
-  options: {
-    'artifact-directory': { type: 'string' },
-    'temp-root': { type: 'string' },
-  },
+  options: { 'artifact-directory': { type: 'string' }, 'temp-root': { type: 'string' } },
 });
 assert(values['artifact-directory'], '--artifact-directory is required');
 const artifactDirectory = path.resolve(values['artifact-directory']);
@@ -89,9 +86,7 @@ for (const fixture of ['package-artifact', 'transformers/tiny-bert']) {
   fs.cpSync(
     path.join(repository, 'test', 'fixtures', fixture),
     path.join(tooling, 'test', 'fixtures', fixture),
-    {
-      recursive: true,
-    },
+    { recursive: true },
   );
 }
 fs.writeFileSync(path.join(tooling, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);

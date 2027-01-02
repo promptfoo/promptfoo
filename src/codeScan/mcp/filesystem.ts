@@ -69,11 +69,8 @@ function getFilesystemMcpLaunch(
   const outsideRoot = (file: string): string => {
     const canonicalFile = realpathSync(file);
     const relativePath = relative(canonicalCheckout, canonicalFile);
-    if (
-      relativePath !== '..' &&
-      !relativePath.startsWith(`..${sep}`) &&
-      !isAbsolute(relativePath)
-    ) {
+    const noParentTraversal = relativePath !== '..' && !relativePath.startsWith(`..${sep}`);
+    if (noParentTraversal && !isAbsolute(relativePath)) {
       throw new Error(
         'The filesystem MCP launcher must be installed outside the scanned repository. Use an external promptfoo installation or --diffs-only.',
       );

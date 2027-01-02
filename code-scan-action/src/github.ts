@@ -86,10 +86,7 @@ export async function getPRFiles(
     pull_number: context.number,
   });
 
-  return files.map((file) => ({
-    path: file.filename,
-    status: file.status as FileChangeStatus,
-  }));
+  return files.map((file) => ({ path: file.filename, status: file.status as FileChangeStatus }));
 }
 
 export async function partitionReviewCommentsByDiff(
@@ -151,11 +148,7 @@ export async function partitionReviewCommentsByDiff(
       }
       const clamped = clampCommentLines(comment.file, comment.startLine, comment.line, validRanges);
       if (clamped) {
-        lineComments.push({
-          ...comment,
-          startLine: clamped.startLine,
-          line: clamped.line,
-        });
+        lineComments.push({ ...comment, startLine: clamped.startLine, line: clamped.line });
       } else {
         // File not in diff - convert to general comment
         core.warning(

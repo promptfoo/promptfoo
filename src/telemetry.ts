@@ -48,12 +48,9 @@ function getPostHogClient(): PostHog | null {
 const TELEMETRY_TIMEOUT_MS = 1000;
 
 function getRuntimeMetadata() {
-  return {
-    nodeVersion: process.version,
-    nodeMajor: Number.parseInt(process.versions.node, 10),
-    platform: process.platform,
-    arch: process.arch,
-  };
+  const nodeVersion = process.version;
+  const nodeMajor = Number.parseInt(process.versions.node, 10);
+  return { nodeVersion, nodeMajor, platform: process.platform, arch: process.arch };
 }
 
 export class Telemetry {
@@ -80,10 +77,7 @@ export class Telemetry {
   }
 
   private getPersonProperties(ciFlag: boolean) {
-    return {
-      ...getUserAuthInfo(),
-      isRunningInCi: ciFlag,
-    };
+    return { ...getUserAuthInfo(), isRunningInCi: ciFlag };
   }
 
   async identify() {
@@ -95,10 +89,7 @@ export class Telemetry {
     if (client) {
       try {
         const personProperties = this.getPersonProperties(isCI());
-        client.identify({
-          distinctId: this.getId(),
-          properties: personProperties,
-        });
+        client.identify({ distinctId: this.getId(), properties: personProperties });
         client.flush().catch(() => {
           // Silently ignore flush errors
         });
@@ -169,17 +160,12 @@ export class Telemetry {
       method: 'POST',
       signal: controller.signal,
       disableTransientRetries: true,
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         event: eventName,
         environment: getEnvString('NODE_ENV', 'development'),
         email: personProperties.email,
-        meta: {
-          user_id: this.getId(),
-          ...propertiesWithMetadata,
-        },
+        meta: { user_id: this.getId(), ...propertiesWithMetadata },
       }),
     })
       .then((response) => response.body?.cancel())
@@ -216,15 +202,10 @@ export class Telemetry {
    */
   async saveConsent(email: string, metadata?: Record<string, string>): Promise<void> {
     try {
+      const headers = { 'Content-Type': 'application/json' };
       const response = await fetchWithTimeout(
         CONSENT_ENDPOINT,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ email, metadata }),
-        },
+        { method: 'POST', headers, body: JSON.stringify({ email, metadata }) },
         TELEMETRY_TIMEOUT_MS,
       );
 

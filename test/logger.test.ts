@@ -6,6 +6,7 @@ import { stripVTControlCharacters } from 'node:util';
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import winston from 'winston';
+import { throwsError } from './util/throwing';
 import { createTempDir, removeTempDir } from './util/utils';
 
 const install = vi.hoisted(() => vi.fn());
@@ -19,17 +20,14 @@ beforeEach(() => {
   vi.resetModules();
   install.mockReset();
   dir = createTempDir();
-  vi.stubEnv('PROMPTFOO_CONFIG_DIR', dir);
-  vi.stubEnv('LOG_LEVEL', undefined);
+  vi.stubEnv('PROMPTFOO_CONFIG_DIR', dir).stubEnv('LOG_LEVEL', undefined);
   stdout = new PassThrough();
   stderr = new PassThrough();
   vi.stubGlobal('console', new Console(stdout, stderr));
 });
 
 afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-  vi.useRealTimers();
+  vi.unstubAllGlobals().unstubAllEnvs().useRealTimers();
   removeTempDir(dir);
 });
 
@@ -63,8 +61,7 @@ it('prints to stdout at the selected level and suppresses less severe messages',
 });
 
 it('leaves machine-readable stdout clear even for verbose logging', async () => {
-  vi.stubEnv('PROMPTFOO_LOG_TO_STDERR', 'true');
-  vi.stubEnv('LOG_LEVEL', 'debug');
+  vi.stubEnv('PROMPTFOO_LOG_TO_STDERR', 'true').stubEnv('LOG_LEVEL', 'debug');
   const { default: logger, isDebugEnabled, closeLogger } = await import('../src/logger');
   expect(isDebugEnabled()).toBe(true);
   logger.debug('details');
@@ -104,8 +101,7 @@ it('sends plain messages to the current callback until its owner clears it', asy
 });
 
 it('publishes a detailed run log and an error-only log under the config directory', async () => {
-  vi.useFakeTimers({ toFake: ['Date'] });
-  vi.setSystemTime(new Date('2025-03-01T12:00:00.000Z'));
+  vi.useFakeTimers({ toFake: ['Date'] }).setSystemTime(new Date('2025-03-01T12:00:00.000Z'));
   const { default: logger, initializeRunLogging, closeLogger } = await import('../src/logger');
   const { default: state } = await import('../src/cliState');
   initializeRunLogging();
@@ -164,24 +160,20 @@ it.each([0, 4, 64])('flushes %i records to an added file transport on shutdown',
 it.each([
   ['PROMPTFOO_DISABLE_DEBUG_LOG', 'debugLogFile', 'errorLogFile'],
   ['PROMPTFOO_DISABLE_ERROR_LOG', 'errorLogFile', 'debugLogFile'],
-] as const)(
-  'honors %s independently in a custom log directory',
-  async (flag, disabled, enabled) => {
-    const logDir = path.join(dir, 'custom', 'run');
-    vi.stubEnv(flag, '1');
-    vi.stubEnv('PROMPTFOO_LOG_DIR', path.relative(process.cwd(), logDir));
-    const { initializeRunLogging, closeLogger } = await import('../src/logger');
-    const { default: state } = await import('../src/cliState');
-    initializeRunLogging();
-    await closeLogger();
-    expect(state[disabled]).toBeUndefined();
-    expect(fs.readdirSync(logDir).map((name) => path.join(logDir, name))).toEqual([state[enabled]]);
-  },
-);
+] as const)('honors %s independently in a custom log directory', async (...row) => {
+  const [flag, disabled, enabled] = row;
+  const logDir = path.join(dir, 'custom', 'run');
+  vi.stubEnv(flag, '1').stubEnv('PROMPTFOO_LOG_DIR', path.relative(process.cwd(), logDir));
+  const { initializeRunLogging, closeLogger } = await import('../src/logger');
+  const { default: state } = await import('../src/cliState');
+  initializeRunLogging();
+  await closeLogger();
+  expect(state[disabled]).toBeUndefined();
+  expect(fs.readdirSync(logDir).map((name) => path.join(logDir, name))).toEqual([state[enabled]]);
+});
 
 it('prunes the oldest matching log while retaining newer logs and unrelated files', async () => {
-  vi.stubEnv('PROMPTFOO_LOG_DIR', dir);
-  vi.stubEnv('PROMPTFOO_DISABLE_ERROR_LOG', '1');
+  vi.stubEnv('PROMPTFOO_LOG_DIR', dir).stubEnv('PROMPTFOO_DISABLE_ERROR_LOG', '1');
   const oldest = path.join(dir, 'promptfoo-a.log');
   const unrelated = ['other.log', 'promptfoo.log', 'promptfoo-note.txt'].map((name) =>
     path.join(dir, name),
@@ -209,12 +201,9 @@ it('prunes the oldest matching log while retaining newer logs and unrelated file
   await closeLogger();
   expect(fs.existsSync(concurrent)).toBe(false);
   expect(fs.existsSync(oldest)).toBe(false);
-  for (const file of unrelated) {
-    expect(fs.existsSync(file)).toBe(true);
-  }
-  expect(fs.readdirSync(dir).filter((name) => name.startsWith('promptfoo-recent-'))).toHaveLength(
-    50,
-  );
+  unrelated.forEach((file) => expect(fs.existsSync(file)).toBe(true));
+  const actual = fs.readdirSync(dir).filter((name) => name.startsWith('promptfoo-recent-'));
+  expect(actual).toHaveLength(50);
 });
 
 it.each(['readdirSync', 'statSync'] as const)(
@@ -230,10 +219,8 @@ it.each(['readdirSync', 'statSync'] as const)(
     initializeRunLogging();
     logger.info('continued');
     await closeLogger();
-    expect(lines(stdout)).toEqual([
-      expect.stringMatching(/cleaning up old log files.*denied/),
-      'continued',
-    ]);
+    const pattern = /cleaning up old log files.*denied/;
+    expect(lines(stdout)).toEqual([expect.stringMatching(pattern), 'continued']);
     expect(fs.readFileSync(state.debugLogFile!, 'utf8')).toContain('continued');
   },
 );
@@ -244,10 +231,8 @@ it('warns and keeps the console usable if the log directory cannot be created', 
   const { initializeRunLogging, default: logger } = await import('../src/logger');
   initializeRunLogging();
   logger.info('continuing');
-  expect(lines(stdout)).toEqual([
-    expect.stringContaining('Error creating run log file'),
-    'continuing',
-  ]);
+  const actual = lines(stdout);
+  expect(actual).toEqual([expect.stringContaining('Error creating run log file'), 'continuing']);
 });
 
 it('retries failed source map installation and shares it between concurrent debug calls', async () => {
@@ -257,9 +242,7 @@ it('retries failed source map installation and shares it between concurrent debu
     default: logger,
   } = await import('../src/logger');
   expect(install).not.toHaveBeenCalled();
-  install.mockImplementationOnce(() => {
-    throw new Error('cannot install');
-  });
+  install.mockImplementationOnce(throwsError('cannot install'));
   await Promise.all([initializeSourceMapSupport(), initializeSourceMapSupport()]);
   expect(install).toHaveBeenCalledOnce();
   setLogLevel('debug');

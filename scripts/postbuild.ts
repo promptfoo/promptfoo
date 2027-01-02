@@ -62,11 +62,7 @@ const REQUIRED_BUILD_OUTPUTS = [
   'dist/src/server/index.js', // Server entry
 ];
 
-interface PostbuildResult {
-  success: boolean;
-  copied: string[];
-  errors: string[];
-}
+type PostbuildResult = { success: boolean; copied: string[]; errors: string[] };
 
 /**
  * Logs a message to stdout with consistent formatting.
@@ -120,11 +116,7 @@ function cleanDestinations(): void {
  * Main postbuild function.
  */
 export function postbuild(): PostbuildResult {
-  const result: PostbuildResult = {
-    success: true,
-    copied: [],
-    errors: [],
-  };
+  const result: PostbuildResult = { success: true, copied: [], errors: [] };
 
   log('Starting postbuild...');
 
@@ -185,13 +177,10 @@ export function postbuild(): PostbuildResult {
       }
     }
   }
-  copy(path.join(ROOT, 'drizzle'), path.join(DIST, 'drizzle'), {
-    recursive: true,
-    filter: shouldCopyDrizzlePath,
-  });
-  copy(path.join(SRC, 'tracing', 'proto'), path.join(DIST, 'src', 'tracing', 'proto'), {
-    recursive: true,
-  });
+  const src = path.join(ROOT, 'drizzle');
+  copy(src, path.join(DIST, 'drizzle'), { recursive: true, filter: shouldCopyDrizzlePath });
+  const options = { recursive: true };
+  copy(path.join(SRC, 'tracing', 'proto'), path.join(DIST, 'src', 'tracing', 'proto'), options);
 
   // Create ESM package.json marker for dist/src
   const distSrcPackageJson = path.join(DIST, 'src', 'package.json');

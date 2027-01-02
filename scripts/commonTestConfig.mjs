@@ -2,18 +2,14 @@ import os from 'os';
 
 export function commonTestConfig() {
   return {
-    deps: {
-      interopDefault: true,
-    },
+    deps: { interopDefault: true },
     environment: 'node',
     root: '.',
     setupFiles: ['./vitest.setup.ts'],
     // Run tests in random order to catch test isolation issues early.
     // Tests should not depend on execution order or shared state.
     // Override with --sequence.shuffle=false when debugging specific failures.
-    sequence: {
-      shuffle: true,
-    },
+    sequence: { shuffle: true },
     // Use forks (child processes) instead of threads for better memory isolation.
     // When a fork dies or is recycled, the OS fully reclaims its memory.
     // Worker threads share memory with the main process and can leak.

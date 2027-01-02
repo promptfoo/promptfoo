@@ -74,9 +74,7 @@ function inferPlugins(fields, policy, numTests) {
     {
       id: 'policy',
       numTests,
-      config: {
-        policy,
-      },
+      config: { policy },
     },
   ];
   if (objectFields.length > 0 || identityFields.length > 0) {
@@ -138,9 +136,7 @@ const config = {
       config: targetConfig,
     },
   ],
-  defaultTest: {
-    vars: defaultVars,
-  },
+  defaultTest: { vars: defaultVars },
   ...(includeSmokeTest
     ? {
         tests: [

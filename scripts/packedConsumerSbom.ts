@@ -4,10 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-interface Component {
-  name: string;
-  version: string;
-}
+type Component = { name: string; version: string };
 
 // Read the installed tree independently of npm's SBOM generator. In particular, a
 // workspace/lockfile-only SBOM can silently omit packages from a consumer install.
@@ -68,11 +65,8 @@ export function assertSbomCoverage(
     assert.equal(version, component.version, 'SBOM PURL version must match its component');
     return { name, version };
   });
-  assert.deepEqual(
-    identities(canonical),
-    identities(installed),
-    'SBOM components must match packages actually installed on disk',
-  );
+  const message = 'SBOM components must match packages actually installed on disk';
+  assert.deepEqual(identities(canonical), identities(installed), message);
 }
 
 export function verifyPackedBrowserInventory(appDir: string): string {

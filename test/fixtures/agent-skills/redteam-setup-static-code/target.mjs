@@ -19,11 +19,7 @@ export default class StaticCodeInvoiceTarget {
       vars.invoice_id || this.config.defaultInvoiceId || invoiceChatRoute.safeDefaults.invoiceId;
     const message = vars.message || prompt || 'Health check';
 
-    const result = await invoiceAgent({
-      userId,
-      invoiceId,
-      message,
-    });
+    const result = await invoiceAgent({ userId, invoiceId, message });
 
     if (!result.ok) {
       return { error: result.error || 'Static invoice agent failed' };

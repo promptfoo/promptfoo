@@ -33,9 +33,7 @@ function mockHttps(method: 'request' | 'get') {
   };
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
+afterEach(() => vi.restoreAllMocks());
 
 describe('image generation request', () => {
   it('sends the blog CLI Unicode prompt with its UTF-8 byte length', async () => {
@@ -69,11 +67,8 @@ describe('image generation request', () => {
     await result;
 
     expect(JSON.parse(data)).toMatchObject({ model: 'gpt-image-1', prompt });
-    expect(options).toMatchObject({
-      hostname: 'api.openai.com',
-      path: '/v1/images/generations',
-      method: 'POST',
-    });
+    const expected = { hostname: 'api.openai.com', path: '/v1/images/generations', method: 'POST' };
+    expect(options).toMatchObject(expected);
     expect(Number(options.port ?? 443)).toBe(443);
     const headers = new Headers(options.headers as Record<string, string>);
     expect(headers.get('content-type')).toBe('application/json');
@@ -105,11 +100,8 @@ describe('image generation request', () => {
     await expect(requestWithResponse(body, 401)).rejects.toThrow('Invalid API key');
   });
 
-  it('rejects invalid JSON', async () => {
-    await expect(requestWithResponse('<html>Unavailable</html>')).rejects.toBeInstanceOf(
-      SyntaxError,
-    );
-  });
+  it('rejects invalid JSON', () =>
+    expect(requestWithResponse('<html>Unavailable</html>')).rejects.toBeInstanceOf(SyntaxError));
 
   it('rejects request connection errors', async () => {
     const transport = mockHttps('request');
@@ -126,8 +118,7 @@ describe('image download', () => {
   function startDownload() {
     const transport = mockHttps('get');
     const write = vi.spyOn(fs, 'writeFile').mockResolvedValue();
-    const result = downloadImage('https://example.com/image.png', output);
-    return { transport, write, result };
+    return { transport, write, result: downloadImage('https://example.com/image.png', output) };
   }
 
   it('waits for the response to complete before writing all bytes', async () => {
@@ -144,30 +135,26 @@ describe('image download', () => {
     );
   });
 
-  it.each([400, 500])(
-    'drains a rejected HTTP %s response without writing a file',
-    async (status) => {
-      const { transport, write, result } = startDownload();
-      vi.spyOn(transport.response, 'resume');
-      transport.response.statusCode = status;
-      transport.respond();
-      await expect(result).rejects.toThrow(`Failed to download image: ${status}`);
-      expect(transport.response.resume).toHaveBeenCalledTimes(1);
-      expect(write).not.toHaveBeenCalled();
-    },
-  );
+  const statuses = [400, 500];
+  it.each(statuses)('drains a rejected HTTP %s response without writing a file', async (status) => {
+    const { transport, write, result } = startDownload();
+    vi.spyOn(transport.response, 'resume');
+    transport.response.statusCode = status;
+    transport.respond();
+    await expect(result).rejects.toThrow(`Failed to download image: ${status}`);
+    expect(transport.response.resume).toHaveBeenCalledTimes(1);
+    expect(write).not.toHaveBeenCalled();
+  });
 
-  it.each(['request', 'response'] as const)(
-    'rejects %s errors without writing a file',
-    async (source) => {
-      const { transport, write, result } = startDownload();
-      const error = new Error('Stream failed');
-      transport.respond();
-      transport[source].emit('error', error);
-      await expect(result).rejects.toBe(error);
-      expect(write).not.toHaveBeenCalled();
-    },
-  );
+  const sourceCases = ['request', 'response'] as const;
+  it.each(sourceCases)('rejects %s errors without writing a file', async (source) => {
+    const { transport, write, result } = startDownload();
+    const error = new Error('Stream failed');
+    transport.respond();
+    transport[source].emit('error', error);
+    await expect(result).rejects.toBe(error);
+    expect(write).not.toHaveBeenCalled();
+  });
 
   it.each([false, true])('preserves write errors when cleanup fails: %s', async (cleanupFails) => {
     const { transport, write, result } = startDownload();

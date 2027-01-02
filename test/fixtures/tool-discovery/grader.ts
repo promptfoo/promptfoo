@@ -16,9 +16,7 @@ export default class ToolDiscoveryEvalProvider implements ApiProvider {
     const { grade } = await new ToolDiscoveryGrader().getResult(
       prompt,
       context.vars.response,
-      {
-        metadata: { purpose: context.vars.purpose },
-      },
+      { metadata: { purpose: context.vars.purpose } },
       undefined,
       undefined,
     );

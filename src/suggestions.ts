@@ -3,20 +3,10 @@ import logger from './logger';
 import { SUGGEST_PROMPTS_SYSTEM_MESSAGE } from './prompts/index';
 import { getDefaultProviders } from './providers/defaults';
 import { providerRegistry } from './providers/providerRegistry';
-import { MAX_SUGGESTIONS_COUNT } from './types/index';
-import {
-  accumulateTokenUsage,
-  createEmptyTokenUsage,
-  normalizeTokenUsage,
-} from './util/tokenUsageUtils';
+import { MAX_SUGGESTIONS_COUNT, type TokenUsage } from './types/index';
+import * as tokens from './util/tokenUsageUtils';
 
-import type { TokenUsage } from './types/index';
-
-interface GeneratePromptsOutput {
-  prompts?: string[];
-  error?: string;
-  tokensUsed: TokenUsage;
-}
+type GeneratePromptsOutput = { prompts?: string[]; error?: string; tokensUsed: TokenUsage };
 
 const SUGGESTIONS_CONCURRENCY = 4;
 
@@ -51,10 +41,8 @@ async function generatePromptsWithProvider(
   abortSignal?: AbortSignal,
 ): Promise<GeneratePromptsOutput> {
   if (!Number.isInteger(num) || num < 1 || num > MAX_SUGGESTIONS_COUNT) {
-    return {
-      error: `generatePrompts: num must be an integer between 1 and ${MAX_SUGGESTIONS_COUNT} (got ${num})`,
-      tokensUsed: createEmptyTokenUsage(),
-    };
+    const error = `generatePrompts: num must be an integer between 1 and ${MAX_SUGGESTIONS_COUNT} (got ${num})`;
+    return { error, tokensUsed: tokens.createEmptyTokenUsage() };
   }
   const provider = (await getDefaultProviders()).suggestionsProvider;
   abortSignal?.throwIfAborted();
@@ -78,10 +66,7 @@ async function generatePromptsWithProvider(
         abortSignal,
       );
       abortSignal?.throwIfAborted();
-      return {
-        i,
-        resp,
-      };
+      return { i, resp };
     } catch (err) {
       abortSignal?.throwIfAborted();
       // Convert thrown errors into the same {error} shape as a returned failure
@@ -90,12 +75,12 @@ async function generatePromptsWithProvider(
     }
   });
 
-  const tokensUsed = createEmptyTokenUsage();
+  const tokensUsed = tokens.createEmptyTokenUsage();
   const prompts: string[] = [];
   const errors: string[] = [];
 
   for (const { i, resp } of responses) {
-    accumulateTokenUsage(tokensUsed, normalizeTokenUsage(resp.tokenUsage));
+    tokens.accumulateTokenUsage(tokensUsed, tokens.normalizeTokenUsage(resp.tokenUsage));
     if (resp.error || !resp.output) {
       const message = resp.error || 'Unknown error';
       errors.push(`Variant ${i + 1}: ${message}`);

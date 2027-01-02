@@ -27,33 +27,27 @@ describe('inventoryTree', () => {
     return absolutePath;
   }
 
-  function writePackage(relativePath: string, name: string, version = '1.0.0'): string {
-    return write(`${relativePath}/package.json`, JSON.stringify({ name, version }));
-  }
+  const writePackage = (relativePath: string, name: string, version = '1.0.0'): string =>
+    write(`${relativePath}/package.json`, JSON.stringify({ name, version }));
 
-  function totals(files: string[]) {
-    return files.reduce(
+  const totals = (files: string[]) =>
+    files.reduce(
       (sum, file) => {
         const stat = fs.lstatSync(file);
-        return {
-          logicalBytes: sum.logicalBytes + stat.size,
-          allocatedBytes: sum.allocatedBytes + stat.blocks * 512,
-          files: sum.files + 1,
-        };
+        const logicalBytes = sum.logicalBytes + stat.size;
+        const allocatedBytes = sum.allocatedBytes + stat.blocks * 512;
+        return { logicalBytes, allocatedBytes, files: sum.files + 1 };
       },
       { logicalBytes: 0, allocatedBytes: 0, files: 0 },
     );
-  }
 
   it('attributes scoped, nested and duplicate packages without counting internal manifests as packages', () => {
+    const contents = 'bundled fixture without manifest';
     const alphaFiles = [
       writePackage('node_modules/alpha', 'alpha'),
       write('node_modules/alpha/index.js', 'alpha'),
       write('node_modules/alpha/data/package.json', 'internal non-package JSON'),
-      write(
-        'node_modules/alpha/test/node_modules/util/index.js',
-        'bundled fixture without manifest',
-      ),
+      write('node_modules/alpha/test/node_modules/util/index.js', contents),
       write('node_modules/alpha/test/node_modules/malformed/package.json', '{'),
     ];
     const nestedFiles = [
@@ -120,10 +114,8 @@ describe('inventoryTree', () => {
   it('counts file and directory symlinks without following outside targets or loops', () => {
     const outsideDirectory = path.join(temporaryRoot, 'outside');
     fs.mkdirSync(outsideDirectory);
-    fs.writeFileSync(
-      path.join(outsideDirectory, 'outside.node'),
-      'outside bytes must not be counted',
-    );
+    const contents = 'outside bytes must not be counted';
+    fs.writeFileSync(path.join(outsideDirectory, 'outside.node'), contents);
     const manifest = writePackage('node_modules/normal', 'normal');
     fs.symlinkSync(outsideDirectory, path.join(consumerRoot, 'node_modules/linked'), 'dir');
     fs.symlinkSync(
@@ -134,20 +126,15 @@ describe('inventoryTree', () => {
     fs.symlinkSync(consumerRoot, path.join(consumerRoot, 'loop'), 'dir');
     fs.symlinkSync(path.join(temporaryRoot, 'missing'), path.join(consumerRoot, 'broken'), 'file');
 
+    const name = 'normal';
     expect(inventoryTree(consumerRoot)).toEqual({
       ...totals([manifest]),
       symlinks: 4,
       nativeAssets: [],
-      packages: [
-        { path: 'node_modules/normal', name: 'normal', version: '1.0.0', ...totals([manifest]) },
-      ],
+      packages: [{ path: 'node_modules/normal', name, version: '1.0.0', ...totals([manifest]) }],
     });
-    expect(inventoryTree(path.join(consumerRoot, 'loop'))).toEqual({
-      ...totals([]),
-      symlinks: 1,
-      nativeAssets: [],
-      packages: [],
-    });
+    const actual = inventoryTree(path.join(consumerRoot, 'loop'));
+    expect(actual).toEqual({ ...totals([]), symlinks: 1, nativeAssets: [], packages: [] });
   });
 
   it('counts hard links once per pathname while excluding directory storage', () => {
@@ -164,14 +151,13 @@ describe('inventoryTree', () => {
     });
   });
 
-  it('returns an empty inventory for a missing root', () => {
+  it('returns an empty inventory for a missing root', () =>
     expect(inventoryTree(path.join(consumerRoot, 'missing'))).toEqual({
       ...totals([]),
       symlinks: 0,
       nativeAssets: [],
       packages: [],
-    });
-  });
+    }));
 
   it('rejects malformed installed manifests with their path and original error', () => {
     const manifest = write('node_modules/broken/package.json', '{');
@@ -184,13 +170,11 @@ describe('inventoryTree', () => {
     );
   });
 
-  it.each(['null', '[]', '{}', '{"name":"pkg"}', '{"name":"pkg","version":1}'])(
-    'rejects installed manifests with invalid package identity: %s',
-    (manifest) => {
-      write('node_modules/broken/package.json', manifest);
-      expect(() => inventoryTree(consumerRoot)).toThrow('requires a name and version');
-    },
-  );
+  const cases = ['null', '[]', '{}', '{"name":"pkg"}', '{"name":"pkg","version":1}'];
+  it.each(cases)('rejects installed manifests with invalid package identity: %s', (manifest) => {
+    write('node_modules/broken/package.json', manifest);
+    expect(() => inventoryTree(consumerRoot)).toThrow('requires a name and version');
+  });
 
   it('fails when an installed package has no manifest', () => {
     write('node_modules/broken/index.js', 'incomplete installation');
@@ -220,11 +204,8 @@ describe('inventoryTree', () => {
     const outsideManifest = path.join(temporaryRoot, 'outside-package.json');
     fs.writeFileSync(outsideManifest, JSON.stringify({ name: 'outside', version: '1.0.0' }));
     fs.mkdirSync(path.join(consumerRoot, 'node_modules/linked'), { recursive: true });
-    fs.symlinkSync(
-      outsideManifest,
-      path.join(consumerRoot, 'node_modules/linked/package.json'),
-      'file',
-    );
+    const relativePath = 'node_modules/linked/package.json';
+    fs.symlinkSync(outsideManifest, path.join(consumerRoot, relativePath), 'file');
 
     expect(() => inventoryTree(consumerRoot)).toThrow('manifest is not a regular file');
   });
@@ -239,9 +220,7 @@ describe('inventoryTree', () => {
       return { name, requested, optional, installed: true, version, path: name };
     }
 
-    function installedInventory() {
-      return inventoryTree(path.join(consumerRoot, 'node_modules'));
-    }
+    const installedInventory = () => inventoryTree(path.join(consumerRoot, 'node_modules'));
 
     it('reports hoisted, aliased, overridden and missing dependencies in declaration-name order', () => {
       writePackage('node_modules/promptfoo', 'promptfoo');
@@ -250,22 +229,13 @@ describe('inventoryTree', () => {
       writePackage('node_modules/shared', 'shared', '2.0.0');
       writePackage('node_modules/other', 'other');
       writePackage('node_modules/other/node_modules/private', 'private');
-      const manifest = {
-        dependencies: {
-          shared: '^1',
-          private: '^1',
-          compat: 'npm:real-package@^1',
-          '@scope/helper': '^2',
-        },
-        optionalDependencies: { shared: '^2', '@huggingface/transformers': '^3.0.0' },
-      };
+      const compat = 'npm:real-package@^1';
+      const dependencies = { shared: '^1', private: '^1', compat, '@scope/helper': '^2' };
+      const optionalDependencies = { shared: '^2', '@huggingface/transformers': '^3.0.0' };
+      const manifest = { dependencies, optionalDependencies };
+      const name = '@huggingface/transformers';
       expect(describeDirectDependencies(manifest, installedInventory(), 'promptfoo')).toEqual([
-        {
-          name: '@huggingface/transformers',
-          requested: '^3.0.0',
-          optional: true,
-          installed: false,
-        },
+        { name, requested: '^3.0.0', optional: true, installed: false },
         hoisted('@scope/helper', '^2', '2.1.0'),
         hoisted('compat', 'npm:real-package@^1', '1.5.0'),
         { name: 'private', requested: '^1', optional: false, installed: false },
@@ -281,22 +251,18 @@ describe('inventoryTree', () => {
       writePackage('node_modules/shared', 'shared', '1.0.0');
       const inventory = installedInventory();
       for (const owner of ['promptfoo', 'promptfoo/node_modules/@scope/child']) {
-        expect(
-          describeDirectDependencies({ dependencies: { shared: '^2' } }, inventory, owner),
-          owner,
-        ).toMatchObject([
-          { installed: true, version: '2.0.0', path: 'promptfoo/node_modules/shared' },
-        ]);
+        const dependencies = { shared: '^2' };
+        expect(describeDirectDependencies({ dependencies }, inventory, owner), owner).toMatchObject(
+          [{ installed: true, version: '2.0.0', path: 'promptfoo/node_modules/shared' }],
+        );
       }
     });
 
-    it.each(['/promptfoo', '../promptfoo', '..'])(
-      'rejects paths outside the inventory: %s',
-      (packagePath) => {
-        expect(() => describeDirectDependencies({}, installedInventory(), packagePath)).toThrow(
-          'Package path must be relative',
-        );
-      },
+    const packagePaths = ['/promptfoo', '../promptfoo', '..'];
+    it.each(packagePaths)('rejects paths outside the inventory: %s', (packagePath) =>
+      expect(() => describeDirectDependencies({}, installedInventory(), packagePath)).toThrow(
+        'Package path must be relative',
+      ),
     );
   });
 });

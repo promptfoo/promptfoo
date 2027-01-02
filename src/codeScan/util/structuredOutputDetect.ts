@@ -5,21 +5,17 @@
 //
 // Must stay in sync with the flag set on `code-scans run` in src/codeScan/commands/run.ts.
 
-const CODE_SCANS_RUN_VALUE_FLAGS: ReadonlySet<string> = new Set([
-  '--api-key',
-  '--base',
-  '--compare',
-  '-c',
-  '--config',
-  '--api-host',
-  '--github-pr',
-  '--min-severity',
-  '--minimum-severity',
-  '--guidance',
-  '--guidance-file',
-  '--env-file',
-  '--env-path',
-]);
+const CODE_SCANS_RUN_VALUE_FLAGS: ReadonlySet<string> = new Set(
+  [
+    ['--api-key'],
+    ['--base', '--compare'],
+    ['-c', '--config'],
+    ['--api-host', '--github-pr'],
+    ['--min-severity', '--minimum-severity'],
+    ['--guidance', '--guidance-file'],
+    ['--env-file', '--env-path'],
+  ].flat(),
+);
 
 /**
  * Detect whether `code-scans run` is being invoked with structured output (`--json`,
@@ -70,8 +66,5 @@ export function requestsStructuredCodeScanOutput(argv: readonly string[]): boole
     }
   }
 
-  if (jsonFlag) {
-    return true;
-  }
-  return lastFormat === 'json' || lastFormat === 'sarif';
+  return jsonFlag || lastFormat === 'json' || lastFormat === 'sarif';
 }

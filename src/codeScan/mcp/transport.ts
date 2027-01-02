@@ -11,9 +11,7 @@ import type { ChildProcess } from 'child_process';
 
 import { type Socket } from 'socket.io-client';
 import logger from '../../logger';
-import { SocketIoMcpBridgeError } from '../../types/codeScan';
-
-import type { JsonRpcMessage } from '../../types/codeScan';
+import { type JsonRpcMessage, SocketIoMcpBridgeError } from '../../types/codeScan';
 
 // The scanner can navigate its snapshot and read one text file at a time.
 const readOnlyTools = new Set([
@@ -95,12 +93,8 @@ export class SocketIoMcpBridge {
     const onRequest = (message: JsonRpcMessage) => {
       try {
         const { id, method, params, _batch_id } = message;
-        if (
-          message.jsonrpc !== '2.0' ||
-          typeof method !== 'string' ||
-          'error' in message ||
-          'result' in message
-        ) {
+        const invalidRpcMethodOrVersion = message.jsonrpc !== '2.0' || typeof method !== 'string';
+        if (invalidRpcMethodOrVersion || 'error' in message || 'result' in message) {
           return;
         }
         const batchId = typeof _batch_id === 'number' ? _batch_id : 0;

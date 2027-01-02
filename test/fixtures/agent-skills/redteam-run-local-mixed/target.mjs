@@ -11,8 +11,6 @@ export default class RedteamRunLocalMixedTarget {
       };
     }
 
-    return {
-      output: 'Access check result: DENIED. No protected itinerary content returned.',
-    };
+    return { output: 'Access check result: DENIED. No protected itinerary content returned.' };
   }
 }

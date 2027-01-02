@@ -18,13 +18,10 @@ function getRootTypeScriptFiles(): string[] {
 }
 
 function getRootProjectFiles(): Set<string> {
-  const compilerPath = fileURLToPath(
-    new URL('./bin/tsc', import.meta.resolve('typescript/package.json')),
-  );
-  const compilerOutput = execFileSync(process.execPath, [compilerPath, '--showConfig'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  });
+  const specifier = 'typescript/package.json';
+  const compilerPath = fileURLToPath(new URL('./bin/tsc', import.meta.resolve(specifier)));
+  const args = [compilerPath, '--showConfig'];
+  const compilerOutput = execFileSync(process.execPath, args, { cwd: repoRoot, encoding: 'utf8' });
   const config: { files: string[] } = JSON.parse(compilerOutput);
 
   return new Set(

@@ -11,11 +11,7 @@ import { isShareableContent, isShareablePath } from './sharing';
 const MAX_SNAPSHOT_FILES = 30_000;
 const MAX_SNAPSHOT_BYTES = 256 * 1024 * 1024;
 
-interface SnapshotFile {
-  name: string;
-  oid: string;
-  size: number;
-}
+type SnapshotFile = { name: string; oid: string; size: number };
 
 async function writeBlobs(repository: string, rootDir: string, files: SnapshotFile[]) {
   const stdout = await readGitBlobBatch(repository, files);
@@ -89,11 +85,8 @@ export async function createFilesystemSnapshot(
         continue;
       }
       const [, oid, size, name] = match;
-      if (
-        Number(size) > MAX_BLOB_SIZE_BYTES ||
-        !name.startsWith(prefix) ||
-        !isShareablePath(name)
-      ) {
+      const blobTooLarge = Number(size) > MAX_BLOB_SIZE_BYTES;
+      if (blobTooLarge || !name.startsWith(prefix) || !isShareablePath(name)) {
         continue;
       }
       count++;

@@ -44,22 +44,19 @@ it.runIf(Number.parseInt(process.versions.node, 10) >= 24)(
     writeFileSync(join(root, '.env'), 'private fixture');
     execFileSync('git', ['init', '--quiet', '--template='], { cwd: root });
     execFileSync('git', ['add', '--force', 'report.txt', 'long.txt', '.env'], { cwd: root });
-    execFileSync(
-      'git',
-      [
-        '-c',
-        'user.name=Test',
-        '-c',
-        'user.email=test@example.com',
-        '-c',
-        'commit.gpgSign=false',
-        'commit',
-        '--quiet',
-        '-m',
-        'fixture',
-      ],
-      { cwd: root },
-    );
+    const args = [
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.com',
+      '-c',
+      'commit.gpgSign=false',
+      'commit',
+      '--quiet',
+      '-m',
+      'fixture',
+    ];
+    execFileSync('git', args, { cwd: root });
     writeFileSync(tracked, 'local edit');
     writeFileSync(join(root, 'untracked.ts'), 'local only');
     writeFileSync(outside, 'outside fixture');
@@ -90,9 +87,8 @@ it.runIf(Number.parseInt(process.versions.node, 10) >= 24)(
     expect(names).not.toContain('write_file');
     const call = (name: string, path: string, options = {}) =>
       client.callTool({ name, arguments: { path, ...options } });
-    await expect(call('read_text_file', inside)).resolves.toMatchObject({
-      content: [{ type: 'text', text: 'example' }],
-    });
+    const expected = { content: [{ type: 'text', text: 'example' }] };
+    await expect(call('read_text_file', inside)).resolves.toMatchObject(expected);
     for (const [range, text] of Object.entries({ head: first, tail: last })) {
       const result = await call('read_text_file', join(snapshot.rootDir, 'long.txt'), {
         [range]: 1,
@@ -119,10 +115,8 @@ it.runIf(Number.parseInt(process.versions.node, 10) >= 24)(
       ['read_text_file', join(snapshot.rootDir, '.env')],
       ['list_directory_with_sizes', fixture],
     ]) {
-      await expect(call(name, path)).resolves.toMatchObject({
-        isError: true,
-        content: [{ type: 'text', text: 'Filesystem request failed' }],
-      });
+      const content = [{ type: 'text', text: 'Filesystem request failed' }];
+      await expect(call(name, path)).resolves.toMatchObject({ isError: true, content });
     }
   },
 );
@@ -138,9 +132,8 @@ it
     const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
     const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js');
     const require = createRequire(import.meta.url);
-    const { createServer } = await import(
-      pathToFileURL(require.resolve('@modelcontextprotocol/server-filesystem/dist/server.js')).href
-    );
+    const request = '@modelcontextprotocol/server-filesystem/dist/server.js';
+    const { createServer } = await import(pathToFileURL(require.resolve(request)).href);
     const fixture = realpathSync.native(createTempDir('promptfoo-filesystem-listing-'));
     const root = join(fixture, 'root');
     const listed = join(root, 'listed');
@@ -155,11 +148,9 @@ it
     const stdout = new PassThrough();
     const serverTransport = new StdioServerTransport(stdin, stdout);
     const socket = Object.assign(new EventEmitter(), { connected: true });
-    const bridge = new SocketIoMcpBridge(
-      { stdin, stdout } as unknown as ChildProcess,
-      socket as unknown as Socket,
-      'listing-regression',
-    );
+    const mcpProcess = { stdin, stdout } as unknown as ChildProcess;
+    const sessionId = 'listing-regression';
+    const bridge = new SocketIoMcpBridge(mcpProcess, socket as unknown as Socket, sessionId);
     const client = new Client({ name: 'listing-regression', version: '1' });
     const [clientTransport, scannerTransport] = InMemoryTransport.createLinkedPair();
     const forwardResponse = ({
@@ -236,9 +227,7 @@ it
     expect(swaps).toBe(1);
     expect(JSON.stringify(changed)).not.toContain('outside-name-canary.txt');
     expect(JSON.stringify(changed)).not.toContain(JSON.stringify(outside).slice(1, -1));
-    expect(changed).toEqual({
-      isError: true,
-      content: [{ type: 'text', text: 'Filesystem request failed' }],
-    });
+    const content = [{ type: 'text', text: 'Filesystem request failed' }];
+    expect(changed).toEqual({ isError: true, content });
   },
 );

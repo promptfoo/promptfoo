@@ -218,9 +218,7 @@ if (process.argv[2] === '--child') {
   }
 } else {
   const { values } = parseArgs({
-    options: {
-      'browsers-path': { type: 'string' },
-    },
+    options: { 'browsers-path': { type: 'string' } },
   });
   assert(
     values['browsers-path'] && fs.statSync(values['browsers-path']).isDirectory(),

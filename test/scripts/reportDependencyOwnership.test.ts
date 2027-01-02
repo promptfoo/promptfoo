@@ -16,26 +16,24 @@ function write(relativePath: string, content: string) {
 
 beforeEach(() => {
   fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'promptfoo-dependency-ownership-'));
-  write(
-    'package.json',
-    JSON.stringify({
-      type: 'module',
-      dependencies: { 'direct-package': '*', 'shared-package': '*' },
-      optionalDependencies: { 'optional-package': '*' },
-      devDependencies: { 'dev-only': '*' },
-      peerDependencies: {
-        'peer-package': '*',
-        'optional-peer-package': '*',
-        'shared-package': '*',
-        'unused-peer': '*',
-      },
-      peerDependenciesMeta: {
-        'optional-peer-package': { optional: true },
-        'peer-package': { optional: false },
-        'metadata-only': { optional: true },
-      },
-    }),
-  );
+  const payload = {
+    type: 'module',
+    dependencies: { 'direct-package': '*', 'shared-package': '*' },
+    optionalDependencies: { 'optional-package': '*' },
+    devDependencies: { 'dev-only': '*' },
+    peerDependencies: {
+      'peer-package': '*',
+      'optional-peer-package': '*',
+      'shared-package': '*',
+      'unused-peer': '*',
+    },
+    peerDependenciesMeta: {
+      'optional-peer-package': { optional: true },
+      'peer-package': { optional: false },
+      'metadata-only': { optional: true },
+    },
+  };
+  write('package.json', JSON.stringify(payload));
   write('src/index.ts', 'export {};');
   write(
     'src/core/consumer.ts',
@@ -63,26 +61,22 @@ import('optional-peer-package/subpath');`,
   for (const script of ['reportDependencyOwnership.ts', 'architectureUtils.ts']) {
     write(`scripts/${script}`, fs.readFileSync(path.join(repoRoot, 'scripts', script), 'utf8'));
   }
-  fs.symlinkSync(
-    path.join(repoRoot, 'node_modules'),
-    path.join(fixtureRoot, 'node_modules'),
-    'junction',
-  );
+  const type = 'junction';
+  fs.symlinkSync(path.join(repoRoot, 'node_modules'), path.join(fixtureRoot, 'node_modules'), type);
 });
 
 afterEach(() => {
   fs.rmSync(fixtureRoot, { recursive: true, force: true });
 });
 
-function runReport(...args: string[]): string {
-  return execFileSync(
+const runReport = (...args: string[]): string =>
+  execFileSync(
     process.execPath,
     ['--import', import.meta.resolve('tsx'), 'scripts/reportDependencyOwnership.ts', ...args],
     { cwd: fixtureRoot, encoding: 'utf8' },
   );
-}
 
-it('reports peer contracts and owners alongside existing dependency kinds', () => {
+it('reports peer contracts and owners alongside existing dependency kinds', () =>
   expect(JSON.parse(runReport('--json'))).toEqual([
     { dependency: 'direct-package', kind: 'dependency', owner: 'core', layers: 'core', files: 1 },
     { dependency: 'optional-package', kind: 'optional', owner: 'core', layers: 'core', files: 1 },
@@ -102,17 +96,14 @@ it('reports peer contracts and owners alongside existing dependency kinds', () =
       files: 1,
     },
     { dependency: 'unused-peer', kind: 'peer', owner: 'unreferenced', layers: '-', files: 0 },
-  ]);
-});
+  ]));
 
 it('keeps genuinely undeclared imports outside the table without misclassifying peers', () => {
   const output = runReport();
-  expect(output).toContain(
-    '| optional-peer-package | optional-peer | shared | core, providers | 2 |',
-  );
-  expect(output.split('Imported packages outside root runtime dependencies:\n')[1]).toBe(
-    '- dev-only: core\n- metadata-only: core\n- missing-package: core\n',
-  );
+  const expectedText = '| optional-peer-package | optional-peer | shared | core, providers | 2 |';
+  expect(output).toContain(expectedText);
+  const actual = output.split('Imported packages outside root runtime dependencies:\n')[1];
+  expect(actual).toBe('- dev-only: core\n- metadata-only: core\n- missing-package: core\n');
 });
 
 it('treats peers as required when optional metadata is absent', () => {

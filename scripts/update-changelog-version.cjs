@@ -61,10 +61,7 @@ function extractUnreleasedContent(changelog) {
     return null;
   }
 
-  return {
-    content: unreleasedMatch[1].trim(),
-    match: unreleasedMatch,
-  };
+  return { content: unreleasedMatch[1].trim(), match: unreleasedMatch };
 }
 
 /**
@@ -110,6 +107,7 @@ function buildUpdatedChangelog(changelog, version, unreleasedContent, date) {
  * @returns {UpdateChangelogResult} Result of the update operation
  */
 function updateChangelog(options = {}) {
+  const failure = (error) => ({ success: false, error });
   const changelogPath = options.changelogPath || CHANGELOG_PATH;
   const packageJsonPath = options.packageJsonPath || path.join(__dirname, '..', 'package.json');
   const date = options.date || new Date().toISOString().split('T')[0];
@@ -120,18 +118,12 @@ function updateChangelog(options = {}) {
     try {
       packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
     } catch (err) {
-      return {
-        success: false,
-        error: `Failed to read package.json: ${err.message}`,
-      };
+      return failure(`Failed to read package.json: ${err.message}`);
     }
 
     const version = packageJson.version;
     if (!version) {
-      return {
-        success: false,
-        error: 'No version found in package.json',
-      };
+      return failure('No version found in package.json');
     }
 
     // Read current changelog
@@ -139,30 +131,22 @@ function updateChangelog(options = {}) {
     try {
       changelog = fs.readFileSync(changelogPath, 'utf8');
     } catch (err) {
-      return {
-        success: false,
-        error: `Failed to read CHANGELOG.md: ${err.message}`,
-      };
+      return failure(`Failed to read CHANGELOG.md: ${err.message}`);
     }
 
     // Extract Unreleased content
     const extracted = extractUnreleasedContent(changelog);
     if (!extracted) {
-      return {
-        success: false,
-        error: 'Could not find Unreleased section in CHANGELOG.md',
-      };
+      return failure('Could not find Unreleased section in CHANGELOG.md');
     }
 
     const unreleasedContent = extracted.content;
 
     // Check if Unreleased has actual content
     if (!unreleasedContent || isEmptySection(unreleasedContent)) {
-      return {
-        success: false,
-        error:
-          'No entries in Unreleased section to release. Add changelog entries before bumping version.',
-      };
+      return failure(
+        'No entries in Unreleased section to release. Add changelog entries before bumping version.',
+      );
     }
 
     // Build updated changelog
@@ -172,22 +156,12 @@ function updateChangelog(options = {}) {
     try {
       fs.writeFileSync(changelogPath, updatedChangelog);
     } catch (err) {
-      return {
-        success: false,
-        error: `Failed to write CHANGELOG.md: ${err.message}`,
-      };
+      return failure(`Failed to write CHANGELOG.md: ${err.message}`);
     }
 
-    return {
-      success: true,
-      version,
-      changelog: updatedChangelog,
-    };
+    return { success: true, version, changelog: updatedChangelog };
   } catch (err) {
-    return {
-      success: false,
-      error: `Unexpected error: ${err.message}`,
-    };
+    return failure(`Unexpected error: ${err.message}`);
   }
 }
 

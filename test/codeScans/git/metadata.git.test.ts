@@ -85,11 +85,10 @@ describe('code scan metadata with real git', () => {
     expect(single.commitMessages).toEqual([compareSha.slice(0, 7) + ': feature; literal text']);
   });
 
-  it('reports invalid comparison refs as metadata errors', async () => {
-    await expect(extractMetadata(repoPath, 'missing-base', 'feature/topic')).rejects.toThrow(
+  it('reports invalid comparison refs as metadata errors', () =>
+    expect(extractMetadata(repoPath, 'missing-base', 'feature/topic')).rejects.toThrow(
       GitMetadataError,
-    );
-  });
+    ));
 
   it('rejects a detached checkout', async () => {
     await git(['update-ref', '--no-deref', 'HEAD', compareSha]);
@@ -124,9 +123,8 @@ describe('code scan metadata with real git', () => {
       timestamp: expect.any(String),
     });
     expect(Number.isNaN(Date.parse(metadata.timestamp))).toBe(false);
-    await expect(extractMetadata(repoPath, 'private-missing-ref', 'HEAD', true)).rejects.toThrow(
-      /^Failed to resolve full-scan revisions$/,
-    );
+    const pending = extractMetadata(repoPath, 'private-missing-ref', 'HEAD', true);
+    await expect(pending).rejects.toThrow(/^Failed to resolve full-scan revisions$/);
   });
 
   it('preserves the branch name when a tag has the same name', async () => {
@@ -142,20 +140,14 @@ describe('code scan metadata with real git', () => {
     await expect(validateOnBranch(repoPath)).rejects.toThrow('Failed to validate branch');
   });
 
-  it.each(['--help', '--output=ignored'])(
-    'rejects option-like refs as metadata errors',
-    async (ref) => {
-      await expect(extractMetadata(repoPath, ref, 'feature/topic')).rejects.toThrow(
-        GitMetadataError,
-      );
-    },
+  it.each(['--help', '--output=ignored'])('rejects option-like refs as metadata errors', (ref) =>
+    expect(extractMetadata(repoPath, ref, 'feature/topic')).rejects.toThrow(GitMetadataError),
   );
 
   it('includes commits on both sides of a diverged branch', async () => {
     const tree = await git(['rev-parse', 'main^{tree}']);
     const other = await git(['commit-tree', tree, '-p', baseSha, '-m', 'other side']);
-    const metadata = await extractMetadata(repoPath, other, compareSha);
-    expect(metadata.commitMessages.sort()).toEqual(
+    expect((await extractMetadata(repoPath, other, compareSha)).commitMessages.sort()).toEqual(
       [
         `${compareSha.slice(0, 7)}: feature; literal text`,
         `${priorSha.slice(0, 7)}: first`,

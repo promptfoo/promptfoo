@@ -31,11 +31,8 @@ it('prefers the primary severity and resolves absolute guidance paths', () => {
     file,
     `minSeverity: low\nminimumSeverity: critical\ndiffsOnly: true\nguidanceFile: ${JSON.stringify(guidance)}`,
   );
-  expect(loadConfigOrDefault(file)).toMatchObject({
-    minimumSeverity: 'low',
-    diffsOnly: true,
-    guidance: 'review tools',
-  });
+  const expected = { minimumSeverity: 'low', diffsOnly: true, guidance: 'review tools' };
+  expect(loadConfigOrDefault(file)).toMatchObject(expected);
 });
 
 it.each([

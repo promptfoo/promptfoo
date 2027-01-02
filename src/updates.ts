@@ -14,9 +14,7 @@ const execAsync = promisify(exec);
 export async function getLatestVersion() {
   const response = await fetchWithTimeout(
     `https://api.promptfoo.dev/api/latestVersion`,
-    {
-      headers: { 'x-promptfoo-silent': 'true' },
-    },
+    { headers: { 'x-promptfoo-silent': 'true' } },
     10000,
   );
   if (!response.ok) {
@@ -69,13 +67,9 @@ ${border}\n`,
 
 export async function getModelAuditLatestVersion(): Promise<string | null> {
   try {
-    const response = await fetchWithTimeout(
-      'https://pypi.org/pypi/modelaudit/json',
-      {
-        headers: { 'x-promptfoo-silent': 'true' },
-      },
-      10000,
-    );
+    const url = 'https://pypi.org/pypi/modelaudit/json';
+    const headers = { 'x-promptfoo-silent': 'true' };
+    const response = await fetchWithTimeout(url, { headers }, 10000);
     if (!response.ok) {
       return null;
     }

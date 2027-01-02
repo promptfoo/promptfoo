@@ -154,9 +154,7 @@ export function compareInventory(before: Inventory, after: Inventory) {
   };
 }
 
-function readJson(filename: string): unknown {
-  return JSON.parse(fs.readFileSync(filename, 'utf8'));
-}
+const readJson = (filename: string): unknown => JSON.parse(fs.readFileSync(filename, 'utf8'));
 
 const inlineCode = (text: string) =>
   `<code>${text
@@ -202,6 +200,8 @@ function describeComparison(comparison: ReturnType<typeof compareInventory>): st
   return lines;
 }
 
+type BuildProvenance = { sourceSha?: string };
+
 export function writeComparison(options: {
   current: string;
   baseline?: string;
@@ -229,9 +229,7 @@ export function writeComparison(options: {
   );
   if (options.baselineStatus === 'available') {
     assert(options.baseline && options.baseSha, 'Available baseline requires directory and SHA');
-    const provenance = readJson(path.join(options.baseline, 'provenance.json')) as {
-      sourceSha?: string;
-    };
+    const provenance = readJson(path.join(options.baseline, 'provenance.json')) as BuildProvenance;
     assert.equal(
       provenance.sourceSha,
       options.baseSha,

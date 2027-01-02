@@ -128,10 +128,8 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
     abortController.abort(new FilesystemMcpError('Filesystem MCP server disconnected during scan'));
   };
   const originalLogLevel = getLogLevel();
-  const structuredOutputRequested =
-    options.json === true ||
-    options.format === CodeScanOutputFormat.JSON ||
-    options.format === CodeScanOutputFormat.SARIF;
+  const wantsJson = options.json === true || options.format === CodeScanOutputFormat.JSON;
+  const structuredOutputRequested = wantsJson || options.format === CodeScanOutputFormat.SARIF;
   const absoluteRepoPath = path.resolve(repoPath);
   let outputFormat: CodeScanOutputFormat | null = null;
   let spinner: ReturnType<typeof createSpinner> | undefined;
@@ -139,10 +137,7 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
   const startTime = Date.now();
 
   const displayResults = (response: ScanResponse, format: CodeScanOutputFormat) =>
-    displayScanResults(response, Date.now() - startTime, {
-      format,
-      githubPr: options.githubPr,
-    });
+    displayScanResults(response, Date.now() - startTime, { format, githubPr: options.githubPr });
 
   const unregisterSignals = registerCleanupHandlers(abortController);
   try {
@@ -237,10 +232,7 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
       if (abortController.signal.aborted) {
         throw new Error('cancelled by user');
       }
-      client.socket.emit('runner:hello', {
-        session_id: sessionId,
-        repo_root: snapshot.rootDir,
-      });
+      client.socket.emit('runner:hello', { session_id: sessionId, repo_root: snapshot.rootDir });
     }
 
     // Validate branch and determine base branch
@@ -335,9 +327,7 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
     });
 
     // Stop spinner silently
-    if (spinner) {
-      spinner.stop();
-    }
+    spinner?.stop();
 
     // Display results
     displayResults(scanResponse, outputFormat);
@@ -359,11 +349,7 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
         // commentsPosted is intentionally omitted — the scanner has no signal that the
         // server actually posted the PR comment, only that authorization was rejected.
         // Consumers should branch on skipReason instead.
-        const response: ScanResponse = {
-          success: true,
-          comments: [],
-          skipReason: msg,
-        };
+        const response: ScanResponse = { success: true, comments: [], skipReason: msg };
         displayResults(response, outputFormat);
       } else if (outputFormat === CodeScanOutputFormat.SARIF) {
         console.error(
@@ -423,11 +409,8 @@ export async function executeScan(repoPath: string, options: ScanOptions): Promi
       logger.debug('Agent client disconnected');
     }
 
-    if (
-      outputFormat !== null &&
-      outputFormat !== CodeScanOutputFormat.TEXT &&
-      getLogLevel() !== originalLogLevel
-    ) {
+    const hasNonTextFormat = outputFormat !== null && outputFormat !== CodeScanOutputFormat.TEXT;
+    if (hasNonTextFormat && getLogLevel() !== originalLogLevel) {
       setLogLevel(originalLogLevel);
     }
   }

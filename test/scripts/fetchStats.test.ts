@@ -9,9 +9,7 @@ const scriptPath = fileURLToPath(new URL('../../site/scripts/fetch-stats.mjs', i
 const outputPath = fileURLToPath(new URL('../../site/src/.generated-stats.json', import.meta.url));
 const fetchMock = vi.fn<typeof fetch>();
 
-function response(data: unknown, headers?: HeadersInit) {
-  return Response.json(data, { headers });
-}
+const response = (data: unknown, headers?: HeadersInit) => Response.json(data, { headers });
 
 async function runScript() {
   await import(scriptPath);
@@ -29,8 +27,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   writeFile.mockReset().mockResolvedValue(undefined);
   fetchMock.mockReset();
-  vi.stubGlobal('fetch', fetchMock);
-  vi.stubEnv('GITHUB_TOKEN', 'test-github-token');
+  vi.stubGlobal('fetch', fetchMock).stubEnv('GITHUB_TOKEN', 'test-github-token');
   vi.spyOn(console, 'log').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   // Native AbortSignal.timeout uses internal timers; make its deadline controllable.
@@ -42,10 +39,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
+  vi.useRealTimers().unstubAllGlobals().unstubAllEnvs().restoreAllMocks();
 });
 
 describe('site statistics pre-build script', () => {
@@ -87,38 +81,35 @@ describe('site statistics pre-build script', () => {
     }
   });
 
-  it.each(['headers', 'body'])(
-    'times out stalled %s while retaining successful sources',
-    async (stage) => {
-      fetchMock.mockImplementation(async (url, options) => {
-        if (String(url).includes('/contributors')) {
-          return response([{}, {}]);
-        }
-        if (new URL(String(url)).hostname === 'api.npmjs.org') {
-          return response({ downloads: 2000 });
-        }
-        const pending = () =>
-          new Promise<never>((_resolve, reject) => {
-            options!.signal!.addEventListener('abort', () => reject(options!.signal!.reason), {
-              once: true,
-            });
+  const stageCases = ['headers', 'body'];
+  it.each(stageCases)('times out stalled %s while retaining successful sources', async (stage) => {
+    fetchMock.mockImplementation(async (url, options) => {
+      if (String(url).includes('/contributors')) {
+        return response([{}, {}]);
+      }
+      if (new URL(String(url)).hostname === 'api.npmjs.org') {
+        return response({ downloads: 2000 });
+      }
+      const pending = () =>
+        new Promise<never>((_resolve, reject) => {
+          options!.signal!.addEventListener('abort', () => reject(options!.signal!.reason), {
+            once: true,
           });
-        return stage === 'headers'
-          ? pending()
-          : Object.assign(response({}), { json: vi.fn(pending) });
-      });
+        });
+      return stage === 'headers'
+        ? pending()
+        : Object.assign(response({}), { json: vi.fn(pending) });
+    });
 
-      await import(scriptPath);
-      await vi.advanceTimersByTimeAsync(9999);
-      expect(writeFile).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
+    await import(scriptPath);
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(writeFile).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
 
-      expect(writtenStats()).toEqual({ CONTRIBUTOR_COUNT: 2, WEEKLY_DOWNLOADS_DISPLAY: '2,000' });
-      expect(console.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to fetch GitHub stars'),
-      );
-    },
-  );
+    expect(writtenStats()).toEqual({ CONTRIBUTOR_COUNT: 2, WEEKLY_DOWNLOADS_DISPLAY: '2,000' });
+    const expectedText = 'Failed to fetch GitHub stars';
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(expectedText));
+  });
 
   it('falls back when HTTP, JSON, and network requests fail', async () => {
     vi.stubEnv('GITHUB_TOKEN', '');
@@ -136,9 +127,8 @@ describe('site statistics pre-build script', () => {
 
     expect(writtenStats()).toEqual({});
     expect(console.warn).toHaveBeenCalledTimes(3);
-    expect(console.warn).toHaveBeenCalledWith(
-      expect.stringContaining('HTTP 503 Service Unavailable'),
-    );
+    const expectedText = 'HTTP 503 Service Unavailable';
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(expectedText));
     expect(fetchMock).toHaveBeenCalledTimes(3);
     for (const [, options] of fetchMock.mock.calls) {
       expect(new Headers(options?.headers).has('authorization')).toBe(false);

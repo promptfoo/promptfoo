@@ -9,14 +9,7 @@ import { type AgentClient, createAgentClient } from '../../util/agent/agentClien
 import { sleepWithAbort } from '../../util/time';
 import type ora from 'ora';
 
-import type {
-  FileRecord,
-  GitMetadata,
-  PullRequestContext,
-  ScanRequest,
-  ScanResponse,
-  SocketAuthCredentials,
-} from '../../types/codeScan';
+import type * as CodeScan from '../../types/codeScan';
 import type { Config } from '../config/schema';
 
 // Capacity error detection and retry configuration
@@ -27,7 +20,7 @@ const MAX_MCP_TIMEOUT_ATTEMPTS = 2;
 const BASE_DELAY_MS = 1000;
 
 /** Connect the hosted code scanner using the credentials selected by the runner. */
-export function connectScanClient(host: string | undefined, auth: SocketAuthCredentials) {
+export function connectScanClient(host: string | undefined, auth: CodeScan.SocketAuthCredentials) {
   return createAgentClient({ agent: 'code-scan', host: host || 'https://api.promptfoo.app', auth });
 }
 
@@ -51,21 +44,17 @@ export interface ScanExecutionOptions {
  * @returns Scan request object
  */
 export function buildScanRequest(
-  files: FileRecord[],
-  metadata: GitMetadata,
+  files: CodeScan.FileRecord[],
+  metadata: CodeScan.GitMetadata,
   config: Config,
   sessionId: string,
-  pullRequest?: PullRequestContext,
+  pullRequest?: CodeScan.PullRequestContext,
   guidance?: string,
-): ScanRequest {
+): CodeScan.ScanRequest {
   return {
     files,
     metadata,
-    config: {
-      minimumSeverity: config.minimumSeverity,
-      diffsOnly: config.diffsOnly,
-      guidance,
-    },
+    config: { minimumSeverity: config.minimumSeverity, diffsOnly: config.diffsOnly, guidance },
     sessionId, // Always included for scan tracking and cancellation
     pullRequest, // Include PR context if --github-pr flag provided
   };
@@ -90,9 +79,9 @@ function startHeartbeat(spinner: ReturnType<typeof ora>) {
 /** Submit one attempt and release its listeners before a retry can start. */
 export async function executeScanRequest(
   client: AgentClient,
-  request: ScanRequest,
+  request: CodeScan.ScanRequest,
   options: ScanExecutionOptions,
-): Promise<ScanResponse> {
+): Promise<CodeScan.ScanResponse> {
   const { spinner, abortController } = options;
   const { signal } = abortController;
   const { socket } = client;
@@ -100,7 +89,7 @@ export async function executeScanRequest(
     throw new Error('cancelled by user');
   }
 
-  return new Promise<ScanResponse>((resolve, reject) => {
+  return new Promise<CodeScan.ScanResponse>((resolve, reject) => {
     const stopHeartbeat = spinner && startHeartbeat(spinner);
     const cleanup = () => {
       stopHeartbeat?.();
@@ -112,7 +101,7 @@ export async function executeScanRequest(
     };
     const onComplete = (response: unknown) => {
       cleanup();
-      resolve(response as ScanResponse);
+      resolve(response as CodeScan.ScanResponse);
     };
     const fail = (error: unknown) => {
       cleanup();
@@ -159,9 +148,9 @@ export async function executeScanRequest(
  */
 export async function executeScanRequestWithRetry(
   client: AgentClient,
-  request: ScanRequest,
+  request: CodeScan.ScanRequest,
   options: ScanExecutionOptions,
-): Promise<ScanResponse> {
+): Promise<CodeScan.ScanResponse> {
   const { spinner } = options;
 
   const attemptsByPolicy = new Map<string, number>();

@@ -23,10 +23,7 @@ export async function readGitBlob(
       '--end-of-options',
       sha,
     ],
-    {
-      cwd: repoPath,
-      encoding: 'buffer',
-    },
+    { cwd: repoPath, encoding: 'buffer' },
   );
   return stdout;
 }

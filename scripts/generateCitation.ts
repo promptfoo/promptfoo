@@ -19,10 +19,7 @@ interface PackageJson {
 interface Citation {
   'cff-version': string;
   message: string;
-  authors: Array<{
-    'family-names': string;
-    'given-names': string;
-  }>;
+  authors: Array<{ 'family-names': string; 'given-names': string }>;
   title: string;
   version: string;
   'date-released': string;
@@ -42,12 +39,7 @@ interface Citation {
 const createDefaultCitation = (packageJson: PackageJson): Citation => ({
   'cff-version': '1.2.0',
   message: 'If you use this software, please cite it as below.',
-  authors: [
-    {
-      'family-names': 'Webster',
-      'given-names': 'Ian',
-    },
-  ],
+  authors: [{ 'family-names': 'Webster', 'given-names': 'Ian' }],
   title: 'promptfoo',
   version: packageJson.version,
   'date-released': new Date().toISOString().slice(0, 10),

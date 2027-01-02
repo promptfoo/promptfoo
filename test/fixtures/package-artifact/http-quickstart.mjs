@@ -60,9 +60,7 @@ async function checkInstalledView() {
   const child = spawn(
     process.execPath,
     [path.join(packageDir, bin.promptfoo), 'view', '--no', '--port', String(port)],
-    {
-      stdio: ['ignore', 'pipe', 'inherit'],
-    },
+    { stdio: ['ignore', 'pipe', 'inherit'] },
   );
   try {
     for await (const line of createInterface({ input: child.stdout })) {

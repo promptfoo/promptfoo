@@ -20,11 +20,8 @@ export function getUpdateCommands(options: UpdateCommandOptions): UpdateCommandR
 
   // Preserve compatibility with existing official images, where the official marker is sufficient.
   if (isOfficialDockerImage) {
-    return {
-      primary: 'docker pull ghcr.io/promptfoo/promptfoo:latest',
-      alternative: null,
-      commandType: 'docker',
-    };
+    const primary = 'docker pull ghcr.io/promptfoo/promptfoo:latest';
+    return { primary, alternative: null, commandType: 'docker' };
   }
 
   if (isContainer) {
