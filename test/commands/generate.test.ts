@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import cliState from '../../src/cliState';
 import { generateAssertionsCommand } from '../../src/commands/generate/assertions';
 import { generateDatasetCommand } from '../../src/commands/generate/dataset';
+import { readTests } from '../../src/util/testCaseReader';
 import { createMockProvider } from '../factories/provider';
 import { createTempDir, removeTempDir } from '../util/utils';
 
@@ -108,6 +109,19 @@ it('writes .yml datasets with the same tests key as .yaml', async () => {
 it('appends generated tests to the config with --write', async () => {
   await run('dataset', '-c', configPath, '--write');
   expect(readYaml(configPath)).toEqual({ ...config, tests: [existingTest, ...tests] });
+});
+
+it.each(['file://existing.yaml', ''])('appends a dataset when tests is %j', async (reference) => {
+  writeFileSync(path.join(directory, 'existing.yaml'), dump([existingTest]));
+  writeFileSync(configPath, dump({ ...config, tests: reference }));
+
+  await run('dataset', '-c', configPath, '--write');
+
+  const saved = readYaml(configPath) as { tests: (string | typeof existingTest)[] };
+  expect(saved.tests).toEqual(reference ? [reference, ...tests] : tests);
+  await expect(readTests(saved.tests, directory)).resolves.toEqual(
+    reference ? [existingTest, ...tests] : tests,
+  );
 });
 
 describe.each(['assertions', 'dataset'] as const)('generate %s', (command) => {

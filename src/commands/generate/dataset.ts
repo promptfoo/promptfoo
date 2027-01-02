@@ -91,15 +91,11 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
     const existingConfig = loadYaml(
       await fs.readFile(configPath, 'utf8'),
     ) as Partial<UnifiedConfig>;
-    // Handle the union type for tests (string | TestGeneratorConfig | Array<...>)
-    const existingTests = existingConfig.tests;
-    let testsArray: any[] = [];
-    if (Array.isArray(existingTests)) {
-      testsArray = existingTests;
-    } else if (existingTests) {
-      testsArray = [existingTests];
-    }
-    existingConfig.tests = [...testsArray, ...configAddition.tests];
+    const existingTests = existingConfig.tests || [];
+    existingConfig.tests = [
+      ...(Array.isArray(existingTests) ? existingTests : [existingTests]),
+      ...configAddition.tests,
+    ];
     await fs.writeFile(configPath, yaml.dump(existingConfig));
     logger.info(`Wrote ${results.length} new test cases to ${configPath}`);
     const runCommand = promptfooCommand('eval');

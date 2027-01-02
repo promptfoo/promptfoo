@@ -67,29 +67,29 @@ promptfoo generate dataset
 
 This will output the `tests` YAML to your terminal.
 
-If you want to write the new dataset to a YAML:
+Save the generated cases under a top-level `tests` key in a separate YAML file.
 
 ```sh
 promptfoo generate dataset -o tests.yaml
 ```
 
-a CSV:
+To save just the variables, choose a CSV file.
 
 ```sh
 promptfoo generate dataset -o tests.csv
 ```
 
-Or if you want to edit the existing config in-place:
+Use `--write` to append the generated cases directly to your config. Existing test file references stay in place.
 
 ```sh
-promptfoo generate dataset -w
+promptfoo generate dataset --write
 ```
 
 ### Loading from output files
 
-When using the `-o` flag, you will need to include the generated dataset within the [tests](/docs/configuration/test-cases) block of your configuration file.
+For YAML, copy the entries under `tests` in the generated file into the [tests](/docs/configuration/test-cases) list in your config.
 
-For example:
+For CSV, reference the generated file directly. This example combines a CSV file with inline tests.
 
 ```yaml
 prompts:
