@@ -177,6 +177,8 @@ Python and Ruby assertions that return a score must return a finite number or a 
 :::tip
 Many assertion types support a `not-` form, such as `not-equals` or `not-regex`. Check the specific type's documented inverse behavior; comparison and trace assertions do not all implement a meaningful inverse.
 
+ROUGE thresholds must be finite numbers from `0` to `1`, inclusive. This also applies to `not-` assertions.
+
 For `not-bleu`, `not-meteor`, and `not-tool-call-f1`, the metric must be strictly below the threshold. For example, a BLEU score of 0.5 passes `bleu` and fails `not-bleu` at a threshold of 0.5.
 
 For tool-call validity assertions, `not-` inverts a validation verdict. Tool configuration errors and unexpected validator failures remain failures.

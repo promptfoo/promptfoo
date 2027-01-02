@@ -35,6 +35,11 @@ export function handleRougeScore({
   inverse,
 }: AssertionParams): GradingResult {
   invariant(typeof renderedValue === 'string', '"rouge" assertion type must be a string value');
+  const { threshold = 0.75 } = assertion;
+  invariant(
+    Number.isFinite(threshold) && threshold >= 0 && threshold <= 1,
+    '"rouge" assertion threshold must be a finite number between 0 and 1',
+  );
   const fnName = baseType[baseType.length - 1] as 'n' | 'l' | 's';
 
   // js-rouge rejects blank text, including NEXT LINE (which trim does not remove).
@@ -47,7 +52,6 @@ export function handleRougeScore({
         : rouge[fnName](outputString, renderedValue, { caseSensitive: false });
   }
 
-  const threshold = assertion.threshold ?? 0.75;
   const pass = score >= threshold !== inverse;
   return {
     pass,

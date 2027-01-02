@@ -1320,6 +1320,8 @@ Set `WEBHOOK_TIMEOUT` in milliseconds (default `5000`) to limit each HTTP attemp
 
 ### Rouge-N
 
+For `rouge-n`, `rouge-l`, `rouge-s` and their `not-` forms, `threshold` must be a finite number from `0` to `1`, inclusive. It defaults to `0.75`.
+
 `rouge-n` compares token overlap between the output and a reference. Promptfoo reports an F1 score, combining overlap precision and recall; the assertion passes at or above its threshold. Use it to compare wording against a reference, not to verify that a summary contains every important fact.
 
 ROUGE stands for **Recall-Oriented Understudy for Gisting Evaluation**. [Learn more on Wikipedia](<https://en.wikipedia.org/wiki/ROUGE_(metric)>).

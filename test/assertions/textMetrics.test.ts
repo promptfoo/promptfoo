@@ -225,6 +225,22 @@ it.each(['bleu', 'gleu'] as const)('%s rejects an empty reference list', async (
 });
 
 describe('ROUGE', () => {
+  it.each(['rouge-n', 'rouge-l', 'rouge-s', 'not-rouge-n', 'not-rouge-l', 'not-rouge-s'] as const)(
+    '%s rejects invalid thresholds',
+    async (type) => {
+      for (const threshold of [-0.1, 1.1, NaN, Infinity, -Infinity]) {
+        await expect(grade({ type, value: 'red blue', threshold }, 'red blue')).rejects.toThrow(
+          'threshold must be a finite number between 0 and 1',
+        );
+      }
+    },
+  );
+
+  it('accepts both endpoints of the ROUGE threshold range', async () => {
+    expect((await grade({ type: 'rouge-n', value: 'red', threshold: 0 }, 'blue')).pass).toBe(true);
+    expect((await grade({ type: 'rouge-n', value: 'red', threshold: 1 }, 'red')).pass).toBe(true);
+  });
+
   it.each(['rouge-n', 'rouge-l', 'rouge-s'] as const)(
     '%s matches repeated tokens across case differences',
     async (type) => {
