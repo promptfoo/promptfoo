@@ -39,6 +39,23 @@ beforeAll(() => {
   write(source, 'export const value = 1;');
   write('src/notes.custom', 'first line\nsecond line\n');
   write('src/tokenizer.ts', 'export function pick(key: string) { return key || "key-short"; }');
+  // Separator comments, as in src/types/codeScan.ts.
+  const banner = ['=', '-', '_', '+', '/'].map((char) => `// ${char.repeat(64)}`).join('\n');
+  write(
+    'src/banner.ts',
+    `${banner}\nsessionId: z.string(),\n[key: string]: unknown;\n| --- | ${'-'.repeat(74)} |\n`,
+  );
+  // A wide table with short cells has no long run to exempt.
+  write('src/table.md', `| ${'-'.repeat(30)} | ${'-'.repeat(29)} |\nAPI_KEY=process.env.KEY`);
+  write('src/literal.ts', `${banner}\nconst value = "${'-'.repeat(64)}";`);
+  write('src/staging.yaml', `api_key: |-\n  ${'+_/+--++//=/=_--'.repeat(4)}\n`);
+  write('src/marked.yaml', `api_key: |-\n  # ${'-'.repeat(64)}\n`);
+  write('src/nested.yaml', `service:\n  api_key: &p |-\n    # ${'-'.repeat(64)}\n`);
+  write('src/multiline.ts', 'const api_key = `\n' + banner + '\n`;');
+  write('src/computed.ts', "config['api_key'] = `\n" + banner + '\nvalue\n`;');
+  write('src/schema.ts', banner + "\nconst schema = { apiKey: z.string().default('example') };");
+  write('src/opaque.txt', '-'.repeat(64));
+  write('src/encoded.ts', `${banner}\n${'Zm9vYmFy'.repeat(8)}`);
   write('app/lib/feature.ts', 'API_KEY=process.env.SERVICE_KEY');
   for (const name of [
     'dist/generated.js',
@@ -98,8 +115,10 @@ it('serves only public regular files from the requested commit, leaving the chec
     expect(snapshot.commit).toBe(compare);
     expect((await readdir(snapshot.rootDir)).sort()).toEqual(['app', 'src']);
     expect((await readdir(path.join(snapshot.rootDir, 'src'))).sort()).toEqual([
+      'banner.ts',
       'notes.custom',
       'some code.ts',
+      'table.md',
       'tokenizer.ts',
     ]);
     const read = (name: string) => readFile(path.join(snapshot.rootDir, name), 'utf8');

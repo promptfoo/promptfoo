@@ -33,7 +33,27 @@ export function isShareableContent(text: string): boolean {
   ) {
     return false;
   }
-  for (const [value] of text.matchAll(
+  // Only exempt unindented comment banners and Markdown rules. Indented
+  // lines can be credentials in YAML block scalars, even with a comment prefix.
+  const withoutSeparators = text.replace(
+    /^(?:(?:\/\/|#)[ \t]+(?:={64,}|-{64,}|_{64,}|\+{64,}|\/{64,})|\|[-:| \t]{64,}\|)[ \t]*$/gm,
+    (line) => (line.startsWith('|') && !/-{64,}/.test(line) ? line : ''),
+  );
+  // A banner can itself be a value in a block scalar or multiline string.
+  // Keep the stricter check for possible multiline credentials.
+  if (withoutSeparators !== text) {
+    // Credentials may be set through computed properties or chained schema
+    // defaults. Only ignore standalone type declarations with no value.
+    const declarations =
+      /^[ \t]*(?:export interface \w+ \{|\[\w+: string\]: unknown;|\w+\??: (?:string;|z\.string\(\),))[ \t]*$/gm;
+    const names = withoutSeparators.replace(declarations, '').match(/[\w-]+/g);
+    for (const name of new Set(names)) {
+      if (isSecretEnvVarName(name.replaceAll('-', '_'))) {
+        return false;
+      }
+    }
+  }
+  for (const [value] of withoutSeparators.matchAll(
     /(?:sk-|key-|AKIA|AIza)[A-Za-z0-9_-]+|[A-Za-z0-9+/=_-]{64,}/g,
   )) {
     if (looksLikeSecret(value)) {
