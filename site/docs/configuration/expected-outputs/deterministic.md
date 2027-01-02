@@ -1033,7 +1033,7 @@ Note that `latency` requires that the [cache is disabled](/docs/configuration/ca
 
 The `levenshtein` assertion checks if the LLM output is within a given edit distance from an expected value.
 
-Levenshtein distance measures the number of single-character edits (insertions, deletions, or substitutions) required to change one string into another. This metric is useful for:
+Levenshtein distance counts insertions, deletions, and substitutions of UTF-16 code units. Adding `🙂` to `hello` takes two insertions, so a threshold of `1` fails and `2` passes. Use this metric when small differences are acceptable.
 
 - **Fuzzy matching**: When you want to allow minor typos or variations (e.g., "color" vs "colour")
 - **Name matching**: When checking if the model outputs names correctly with some tolerance for spelling
@@ -1968,7 +1968,7 @@ Echo makes no target API calls; the comparison sends both authored responses to 
 
 ### Word Count
 
-The `word-count` assertion checks if the LLM output has a specific number of words or falls within a range.
+The `word-count` assertion checks whether the LLM output has a specific number of words or falls within a range. It counts each run of non-whitespace characters as one word, so `こんにちは世界` counts as one word.
 
 Range bounds (`min` and `max`) must be finite numbers. Omit a bound to leave it unconstrained; a blank YAML value (`null`) is an error, including with `not-word-count`.
 
