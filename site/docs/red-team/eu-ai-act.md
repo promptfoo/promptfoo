@@ -192,12 +192,13 @@ Article 99 sets maximum administrative fines for specified violations: up to €
 
 - **2 February 2025:** the original Article 5 prohibitions began to apply.
 - **2 August 2025:** general-purpose AI provisions began applying, subject to transitions.
-- **2 August 2026:** most remaining provisions began applying.
+- **27 July 2026:** Articles 102–110 began applying. These amend other EU legislation.
+- **2 August 2026:** most remaining provisions began applying, including Articles 6(5) and 101.
 - **2 December 2026:** the added Article 5(1)(ba), (bb), (1a) and (1b) began applying.
 - **2 December 2027:** Chapter III Sections 1–3 for Annex III high-risk systems apply, except Article 6(5).
 - **2 August 2028:** Article 6(1) and corresponding Annex I product-related high-risk obligations apply.
 
-Check Article 113 and the Article 111 transitions for the exact system and provision.
+Check [Article 113](https://ai-act-service-desk.ec.europa.eu/en/ai-act/article-113?full=1) and the Article 111 transitions for the exact system and provision.
 
 ## Integration with Other Frameworks
 
