@@ -126,7 +126,9 @@ providers:
 
 The Claude Messages API and Bedrock Converse accept only letters, digits, `_`, and `-` in a tool name, up to 128 characters for Messages and 64 for Converse. A name they would refuse is changed for them: `admin.tools.list` becomes `admin_tools_list`.
 
-In every changed name, other characters become `_`. If the result is over 64 characters or already in use, it is shortened where needed and ends in a short code. Set `verbose: true` in the MCP settings to print the names the model sees.
+In every changed name, other characters become `_`. If the result is over 64 characters or conflicts with an original tool name or an earlier server's alias, it is shortened where needed and ends in a short code. Set `verbose: true` in the MCP settings to print the names the model sees.
+
+If two tools on the same server resolve to the same advertised name, discovery and tool calls fail with an ambiguity error. Rename the server's tools to use distinct API-compatible names; `tools` and `exclude_tools` do not override this check.
 
 Use the changed name in `tool_choice`, in assertions, and in `functionToolCallbacks` for Gemini. In `tools` and `exclude_tools`, the original name matches the tool on every server and the changed name matches only that one: `exclude_tools: [server_b_search]` leaves `search` available.
 

@@ -434,6 +434,7 @@ export class MCPClient {
     for (const [index, [serverKey, tools]] of [...this.tools].entries()) {
       // The key is no substitute for a missing name: it can be a URL that holds a credential.
       const prefix = this.config.servers?.[index]?.name || `server${index + 1}`;
+      const candidates = new Map<string, MCPTool>();
       for (const tool of tools) {
         let name = tool.name;
         if (seen.has(name) || this.validToolName?.test(name) === false) {
@@ -444,9 +445,18 @@ export class MCPClient {
             label = sha256(label);
             name = `${name.slice(0, MAX_GENERATED_NAME_LENGTH - 9)}_${label.slice(0, 8)}`;
           }
-          taken.add(name);
         }
         seen.add(tool.name);
+        // Resolve against raw names and earlier servers, never this server's listing order.
+        if (candidates.has(name)) {
+          throw new Error(
+            `MCP tools on server ${index + 1} have the ambiguous advertised name ${JSON.stringify(name)}. Rename the tools to use distinct API-compatible names.`,
+          );
+        }
+        candidates.set(name, tool);
+      }
+      for (const [name, tool] of candidates) {
+        taken.add(name);
         if (this.isPermitted(tool.name, name)) {
           named.set(name, { serverKey, tool });
         }
