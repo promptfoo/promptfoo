@@ -12,6 +12,7 @@ import {
   loadGoogleTools,
   mergeParts,
   resolveGoogleConfigFileReference,
+  sanitizeSchemaForGemini,
 } from '../../../src/providers/google/util';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
@@ -604,17 +605,23 @@ describe('portable Google tool forms', () => {
     ]);
   });
 
-  it('converts OpenAI function arrays', async () => {
-    expect(
-      await loadGoogleTools([
-        {
-          type: 'function',
-          function: { name: 'lookup', parameters: { type: 'object', properties: {} } },
-        },
-      ]),
-    ).toEqual([
+  it('retains the native client fallback for null parameters', () => {
+    expect(sanitizeSchemaForGemini({ type: 'null' })).toEqual({ type: 'STRING' });
+  });
+
+  it('converts OpenAI function arrays without losing local references', async () => {
+    const parameters = {
+      type: 'object',
+      properties: { city: { $ref: '#/$defs/City' } },
+      $defs: { City: { type: 'string', enum: ['Kyoto'], minLength: 1 } },
+    };
+    const tools = await loadGoogleTools([
+      { type: 'function', function: { name: 'lookup', parameters } },
+    ]);
+    expect(tools[0].functionDeclarations).toEqual([
       {
-        functionDeclarations: [{ name: 'lookup', parameters: { type: 'OBJECT', properties: {} } }],
+        name: 'lookup',
+        parameters: { type: 'OBJECT', properties: { city: { type: 'STRING', enum: ['Kyoto'] } } },
       },
     ]);
   });
@@ -674,4 +681,281 @@ it('leaves invalid usage or rates unpriced for an unlisted Google model', () => 
   expect(calculateGoogleCost('future', { cost: 1e300 }, 1e9, 1e9)).toBeUndefined();
   expect(calculateGoogleCost('future', { cost: 1 }, undefined, 2)).toBeUndefined();
   expect(calculateGoogleCost('future', {}, 0, 0)).toBeUndefined();
+});
+
+describe('sanitizeSchemaForGemini local $ref', () => {
+  it('inlines $defs and definitions references in properties and items', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: {
+          address: { $ref: '#/$defs/Address' },
+          tags: { type: 'array', items: { $ref: '#/definitions/Tag' } },
+        },
+        required: ['address'],
+        $defs: {
+          Address: {
+            type: 'object',
+            properties: { city: { type: 'string' } },
+            required: ['city'],
+          },
+        },
+        definitions: { Tag: { type: 'string', enum: ['a', 'b'] } },
+      }),
+    ).toEqual({
+      type: 'OBJECT',
+      properties: {
+        address: {
+          type: 'OBJECT',
+          properties: { city: { type: 'STRING' } },
+          required: ['city'],
+        },
+        tags: { type: 'ARRAY', items: { type: 'STRING', enum: ['a', 'b'] } },
+      },
+      required: ['address'],
+    });
+  });
+
+  it('lets sibling keys win and survives cyclic or missing refs', () => {
+    const schema = {
+      type: 'object',
+      properties: {
+        node: { $ref: '#/$defs/Node', description: 'root' },
+        missing: { $ref: '#/$defs/Nope', type: 'string' },
+      },
+      $defs: {
+        Node: {
+          type: 'object',
+          properties: { child: { $ref: '#/$defs/Node' } },
+        },
+      },
+    };
+    expect(sanitizeSchemaForGemini(schema)).toEqual({
+      type: 'OBJECT',
+      properties: {
+        node: { type: 'OBJECT', description: 'root', properties: { child: {} } },
+        missing: { type: 'STRING' },
+      },
+    });
+  });
+
+  it('treats malformed URI escapes as unresolvable refs', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: { bad: { $ref: '#/$defs/bad%', type: 'string' } },
+        $defs: { 'bad%': { type: 'number' } },
+      }),
+    ).toEqual({ type: 'OBJECT', properties: { bad: { type: 'STRING' } } });
+  });
+
+  it('bounds total expansion of acyclic reference graphs', () => {
+    const defs: Record<string, any> = { D0: { type: 'string' } };
+    for (let i = 1; i <= 12; i++) {
+      defs[`D${i}`] = {
+        type: 'object',
+        properties: { a: { $ref: `#/$defs/D${i - 1}` }, b: { $ref: `#/$defs/D${i - 1}` } },
+      };
+    }
+    const result = sanitizeSchemaForGemini({
+      type: 'object',
+      properties: { root: { $ref: '#/$defs/D12' } },
+      $defs: defs,
+    });
+    // Unbounded inlining would produce 2^12 leaf schemas.
+    expect(JSON.stringify(result).length).toBeLessThan(20000);
+  });
+
+  it('ignores shared aliases in unsupported fields when expanding a reference', () => {
+    const alias = {
+      get metadata() {
+        throw new Error('ignored example was traversed');
+      },
+    };
+    const result = sanitizeSchemaForGemini({
+      properties: { x: { $ref: '#/$defs/X' }, y: { $ref: '#/$defs/Y' } },
+      $defs: { X: { type: 'string', examples: [alias, alias] }, Y: { type: 'number' } },
+    });
+    expect(result.properties).toEqual({ x: { type: 'STRING' }, y: { type: 'NUMBER' } });
+  });
+
+  it('limits repeated copies of a large definition and keeps sibling fields', () => {
+    const properties = Object.fromEntries(
+      Array.from({ length: 64 }, (_, i) => [i, { $ref: '#/$defs/Large', type: 'string' }]),
+    );
+    const description = 'x'.repeat(64 * 1024);
+    const result = sanitizeSchemaForGemini({
+      properties: { ...properties, next: { $ref: '#/$defs/Small' } },
+      $defs: { Large: { description }, Small: { type: 'number' } },
+    });
+    expect(result.properties[0]).toEqual({ type: 'STRING', description });
+    expect(result.properties[63]).toEqual({ type: 'STRING' });
+    expect(result.properties.next).toEqual({ type: 'NUMBER' });
+    expect(JSON.stringify(result).length).toBeLessThan(2 ** 20);
+  });
+
+  it('bounds nested array expansion independently of the number of references', () => {
+    const defs: Record<string, any> = { D0: { type: 'string' } };
+    for (let i = 1; i <= 256; i++) {
+      let item: Record<string, unknown> = { $ref: `#/$defs/D${i - 1}` };
+      for (let j = 0; j < 24; j++) {
+        item = { type: 'array', items: item };
+      }
+      defs[`D${i}`] = item;
+    }
+    const result = sanitizeSchemaForGemini({
+      $defs: defs,
+      properties: { deep: { $ref: '#/$defs/D256' }, next: { $ref: '#/$defs/D0' } },
+    });
+    expect(result.properties.deep.type).toBe('ARRAY');
+    expect(result.properties.next).toEqual({ type: 'STRING' });
+    expect(JSON.stringify(result).length).toBeLessThan(10000);
+  });
+
+  it('decodes percent-encoded separators before splitting the pointer', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: {
+          value: { $ref: '#/$defs/Model%2Fproperties%2Fvalue' },
+        },
+        $defs: {
+          Model: {
+            type: 'object',
+            properties: { value: { type: 'string' } },
+          },
+          'Model/properties/value': { type: 'number' },
+        },
+      }),
+    ).toEqual({ type: 'OBJECT', properties: { value: { type: 'STRING' } } });
+  });
+
+  it('does not treat a sibling reuse of the same ref as a cycle', () => {
+    const result = sanitizeSchemaForGemini({
+      $ref: '#/$defs/Base',
+      $defs: { Base: { type: 'object', properties: { name: { type: 'string' } } } },
+      properties: { child: { $ref: '#/$defs/Base' } },
+    });
+    expect(result).toEqual({
+      type: 'OBJECT',
+      properties: {
+        name: { type: 'STRING' },
+        child: { type: 'OBJECT', properties: { name: { type: 'STRING' } } },
+      },
+    });
+  });
+
+  it('merges sibling properties and required with the referenced schema', () => {
+    const result = sanitizeSchemaForGemini({
+      $ref: '#/$defs/Base',
+      $defs: {
+        Base: {
+          type: 'object',
+          properties: { name: { type: 'string' }, child: true },
+          required: ['name'],
+        },
+      },
+      properties: { child: { type: 'string' } },
+      required: ['child'],
+    });
+    expect(result).toEqual({
+      type: 'OBJECT',
+      properties: { name: { type: 'STRING' }, child: { type: 'STRING' } },
+      required: ['name', 'child'],
+    });
+  });
+
+  it('resolves refs against an embedded $id resource, not the outer schema', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        type: 'object',
+        properties: {
+          outer: { $ref: '#/$defs/Value' },
+          embedded: {
+            $id: 'embedded',
+            type: 'object',
+            properties: { inner: { $ref: '#/$defs/Value' } },
+            $defs: { Value: { type: 'string' } },
+          },
+        },
+        $defs: { Value: { type: 'number' } },
+      }),
+    ).toEqual({
+      type: 'OBJECT',
+      properties: {
+        outer: { type: 'NUMBER' },
+        embedded: {
+          type: 'OBJECT',
+          properties: { inner: { type: 'STRING' } },
+        },
+      },
+    });
+  });
+
+  it('uses the embedded resource for both direct and indirect references', () => {
+    const result = sanitizeSchemaForGemini({
+      $defs: {
+        Value: { type: 'number' },
+        Embedded: {
+          $id: 'embedded',
+          $ref: '#/$defs/Value',
+          $defs: { Value: { type: 'string' }, Alias: { $ref: '#/$defs/Value' } },
+        },
+      },
+      properties: {
+        direct: { $ref: '#/$defs/Embedded' },
+        indirect: { $ref: '#/$defs/Embedded/$defs/Alias' },
+      },
+    });
+    expect(result.properties).toEqual({ direct: { type: 'STRING' }, indirect: { type: 'STRING' } });
+  });
+
+  it('detects cycles by target even when pointers use different encodings', () => {
+    const result = sanitizeSchemaForGemini({
+      $defs: {
+        'a/b~c': { type: 'array', items: { $ref: '#/$defs/a~1b~0c', description: 'end' } },
+      },
+      items: { $ref: '#%2F$defs/a~1%62~0c' },
+    });
+    expect(result.items).toEqual({ type: 'ARRAY', items: { description: 'end' } });
+  });
+
+  it('keeps siblings for malformed, inherited, and external pointers', () => {
+    const result = sanitizeSchemaForGemini({
+      $defs: Object.assign(Object.create({ inherited: { type: 'number' } }), {
+        'bad~2': { type: 'number' },
+      }),
+      properties: {
+        bad: { $ref: '#/$defs/bad~2', description: 'bad' },
+        inherited: { $ref: '#/$defs/inherited', description: 'inherited' },
+        external: { $ref: 'https://example.com/schema', description: 'external' },
+      },
+    });
+    expect(result.properties).toEqual({
+      bad: { description: 'bad' },
+      inherited: { description: 'inherited' },
+      external: { description: 'external' },
+    });
+  });
+
+  it('preserves parameter names that also exist on Object.prototype', () => {
+    const result = sanitizeSchemaForGemini({
+      $defs: { Count: { type: 'integer' } },
+      properties: { ['__proto__']: { $ref: '#/$defs/Count' }, constructor: { type: 'string' } },
+    });
+    expect(Object.keys(result.properties)).toEqual(['__proto__', 'constructor']);
+    expect(result.properties.__proto__).toEqual({ type: 'INTEGER' });
+  });
+
+  it('retains referenced item types when a sibling annotates the same property', () => {
+    const result = sanitizeSchemaForGemini({
+      $ref: '#/$defs/Base',
+      $defs: { Base: { properties: { names: { type: 'array', items: { type: 'string' } } } } },
+      properties: { names: { items: { description: 'full name' } } },
+    });
+    expect(result.properties.names).toEqual({
+      type: 'ARRAY',
+      items: { type: 'STRING', description: 'full name' },
+    });
+  });
 });

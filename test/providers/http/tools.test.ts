@@ -34,6 +34,78 @@ it('renders provider tools and choice in OpenAI format', async () => {
   expect(warn).not.toHaveBeenCalledWith(warning);
 });
 
+async function googleParameters(parameters: Record<string, unknown>) {
+  await call(
+    post(
+      { tools: '{{tools}}' },
+      {
+        transformToolsFormat: 'google',
+        tools: [{ type: 'function', function: { name: 'lookup', parameters } }],
+      },
+    ),
+  );
+  return sentJson().tools[0].functionDeclarations[0].parameters;
+}
+
+it('preserves numeric bounds in Google tool requests', async () => {
+  expect(
+    await googleParameters({
+      type: 'object',
+      properties: { count: { type: 'integer', minimum: 1, maximum: 10, default: 5 } },
+    }),
+  ).toEqual({
+    type: 'OBJECT',
+    properties: { count: { type: 'INTEGER', minimum: 1, maximum: 10 } },
+  });
+});
+
+it('preserves null-only Google parameters and alternatives over HTTP', async () => {
+  const parameters = await googleParameters({
+    type: 'object',
+    properties: {
+      empty: { type: 'null' },
+      choice: { anyOf: [{ type: 'integer' }, { $ref: '#/$defs/Empty' }] },
+    },
+    $defs: { Empty: { type: 'null' } },
+  });
+  expect(parameters.properties).toEqual({
+    empty: { type: 'NULL' },
+    choice: { anyOf: [{ type: 'INTEGER' }, { type: 'NULL' }] },
+  });
+});
+
+it('keeps Google constraints on nested references and their siblings', async () => {
+  expect(
+    await googleParameters({
+      type: 'object',
+      minProperties: 1,
+      maxProperties: 2,
+      properties: {
+        tags: { type: 'array', items: { $ref: '#/$defs/Tag', maxLength: 8 } },
+        weight: { $ref: '#/$defs/Weight', maximum: 1 },
+        choice: { $ref: '#/$defs/Choice' },
+      },
+      $defs: {
+        Tag: { type: 'string', title: 'Tag', minLength: 1, pattern: '^[a-z]+$' },
+        Weight: { type: 'number', minimum: 0 },
+        Choice: { anyOf: [{ $ref: '#/$defs/Weight' }, { type: 'boolean' }] },
+      },
+    }),
+  ).toEqual({
+    type: 'OBJECT',
+    minProperties: 1,
+    maxProperties: 2,
+    properties: {
+      tags: {
+        type: 'ARRAY',
+        items: { type: 'STRING', title: 'Tag', minLength: 1, maxLength: 8, pattern: '^[a-z]+$' },
+      },
+      weight: { type: 'NUMBER', minimum: 0, maximum: 1 },
+      choice: { anyOf: [{ type: 'NUMBER', minimum: 0 }, { type: 'BOOLEAN' }] },
+    },
+  });
+});
+
 it('takes prompt settings over provider settings before converting to Anthropic format', async () => {
   const client = post(body, {
     tools: [{ type: 'function', function: { name: 'other' } }],

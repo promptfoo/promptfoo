@@ -22,21 +22,26 @@ import { resolveProviderEnv } from '../env';
 import { encodePcmToWav } from '../pcm';
 import {
   clampCachedTokens,
+  isOpenAIToolArray,
+  openaiToolsToGoogle,
   type ProviderConfig,
   parseChatPrompt,
   parseToolCallArguments,
   transformToolChoice,
-  transformTools,
 } from '../shared';
 import { InvalidToolSchemaError } from '../toolSchemaError';
 import { loadCredentials } from './auth';
 import { GEMINI_4_MODELS, GEMINI_4_XHIGH_MODELS, GEMINI_FLASH_MODELS } from './modelCatalog';
 import { GOOGLE_MODELS, type GoogleModel, type GoogleModelCost } from './shared';
+import { sanitizeSchemaForGemini } from './toolSchema';
 import { VALID_SCHEMA_TYPES } from './types';
 import type { AnySchema } from 'ajv';
 
 import type { VarValue } from '../../types/shared';
 import type { CompletionOptions, Content, FunctionCall, Part, Schema, Tool } from './types';
+
+// Preserve the existing provider utility import path.
+export { sanitizeSchemaForGemini };
 
 /**
  * Normalizes safety settings to use the correct Google API field name `threshold`.
@@ -577,12 +582,12 @@ export async function loadGoogleTools(
         options.abortSignal,
       )
     : [];
-  const transformedTools = Array.isArray(loadedTools)
-    ? (transformTools(loadedTools, 'google') as Tool[])
-    : loadedTools
-      ? [loadedTools]
-      : [];
-  return normalizeTools(transformedTools);
+  if (isOpenAIToolArray(loadedTools)) {
+    // Let normalizeTools apply the native schema rules once, with all references intact.
+    return normalizeTools(openaiToolsToGoogle(loadedTools, 'native') as Tool[]);
+  }
+  const declarations = Array.isArray(loadedTools) ? loadedTools : loadedTools ? [loadedTools] : [];
+  return normalizeTools(declarations);
 }
 
 function getServiceTierCacheRead(
@@ -2460,91 +2465,6 @@ export function validateFunctionCall(
       );
     }
   }
-}
-
-/**
- * Properties supported by Gemini's function calling API.
- * Based on Google's Schema type definition and API documentation.
- * @see https://ai.google.dev/api/caching#Schema
- */
-const GEMINI_SUPPORTED_SCHEMA_PROPERTIES = new Set([
-  'type',
-  'format',
-  'description',
-  'nullable',
-  'enum',
-  'maxItems',
-  'minItems',
-  'properties',
-  'required',
-  'propertyOrdering',
-  'items',
-]);
-
-/**
- * Valid JSON Schema types mapped to Gemini's expected format (uppercase).
- */
-const JSON_SCHEMA_TYPE_MAP: Record<string, string> = {
-  string: 'STRING',
-  number: 'NUMBER',
-  integer: 'INTEGER',
-  boolean: 'BOOLEAN',
-  array: 'ARRAY',
-  object: 'OBJECT',
-  null: 'STRING', // Gemini doesn't support null type, fall back to STRING
-};
-
-/**
- * Recursively sanitizes a JSON Schema for Gemini API compatibility.
- *
- * - Removes unsupported properties (additionalProperties, $schema, default, title, etc.)
- * - Converts type values to uppercase (string → STRING, object → OBJECT)
- * - Recursively processes nested schemas in 'properties' and 'items'
- *
- * @param schema - The JSON Schema object to sanitize
- * @returns A sanitized schema compatible with Gemini's function calling API
- */
-export function sanitizeSchemaForGemini(schema: Record<string, any>): Record<string, any> {
-  if (!schema || typeof schema !== 'object') {
-    return schema;
-  }
-
-  const result: Record<string, any> = {};
-
-  for (const [key, value] of Object.entries(schema)) {
-    // Skip properties not supported by Gemini
-    if (!GEMINI_SUPPORTED_SCHEMA_PROPERTIES.has(key)) {
-      continue;
-    }
-
-    if (key === 'type') {
-      // Convert type to uppercase for Gemini
-      if (typeof value === 'string') {
-        const lowerType = value.toLowerCase();
-        result[key] = JSON_SCHEMA_TYPE_MAP[lowerType] || value.toUpperCase();
-      } else {
-        result[key] = value;
-      }
-    } else if (key === 'properties' && typeof value === 'object' && value !== null) {
-      // Recursively sanitize each property schema
-      result[key] = {};
-      for (const [propName, propSchema] of Object.entries(value)) {
-        if (typeof propSchema === 'object' && propSchema !== null) {
-          result[key][propName] = sanitizeSchemaForGemini(propSchema as Record<string, any>);
-        } else {
-          result[key][propName] = propSchema;
-        }
-      }
-    } else if (key === 'items' && typeof value === 'object' && value !== null) {
-      // Recursively sanitize array item schema
-      result[key] = sanitizeSchemaForGemini(value as Record<string, any>);
-    } else {
-      // Pass through allowed primitive values (enum, required, maxItems, etc.)
-      result[key] = value;
-    }
-  }
-
-  return result;
 }
 
 /**
