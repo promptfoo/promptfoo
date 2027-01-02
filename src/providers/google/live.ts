@@ -827,12 +827,10 @@ export class GoogleLiveProvider implements ApiProvider {
     const fileTools = configTools
       ? await maybeLoadToolsFromExternalFile(configTools, context?.vars)
       : [];
-    const normalizedTools = fileTools
-      ? normalizeTools(Array.isArray(fileTools) ? fileTools : [fileTools])
+    const enabledTools = toolsDisabled ? removeGoogleFunctionDeclarations(fileTools) : fileTools;
+    const requestTools = enabledTools
+      ? normalizeTools(Array.isArray(enabledTools) ? enabledTools : [enabledTools])
       : [];
-    const requestTools = toolsDisabled
-      ? removeGoogleFunctionDeclarations(normalizedTools)
-      : normalizedTools;
     if (
       supportsTextResponse &&
       !this.isVertex &&

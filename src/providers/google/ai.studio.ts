@@ -293,10 +293,7 @@ export class AIStudioChatProvider extends GoogleGenericProvider {
 
     const { config, basePathFor, contents, systemInstruction, toolConfig, toolsDisabled } =
       this.prepareGenerateContent(prompt, context);
-    const allTools = await this.getAllTools(context, {
-      skipExecutableToolFiles: toolsDisabled,
-    });
-    const requestTools = toolsDisabled ? removeGoogleFunctionDeclarations(allTools) : allTools;
+    const requestTools = await this.getAllTools(context, { toolsDisabled });
     const { serviceTier, passthroughTools, passthrough } = splitGenerateContentPassthrough(config);
     const requestPassthroughTools =
       toolsDisabled && passthroughTools !== undefined

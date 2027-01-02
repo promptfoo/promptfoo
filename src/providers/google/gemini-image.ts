@@ -288,7 +288,7 @@ export class GeminiImageProvider implements ApiProvider {
 
     const { toolsDisabled } = resolveGoogleToolConfig(config);
     config.tools = await loadGoogleTools(promptConfig?.tools ?? this.config.tools, context?.vars, {
-      skipExecutableToolFiles: toolsDisabled,
+      toolsDisabled,
       abortSignal: options?.abortSignal,
     });
 
@@ -607,10 +607,7 @@ export class GeminiImageProvider implements ApiProvider {
       body.toolConfig = toolConfig;
     }
 
-    const normalizedTools = Array.isArray(config.tools) ? config.tools : [];
-    const requestTools = toolsDisabled
-      ? removeGoogleFunctionDeclarations(normalizedTools)
-      : normalizedTools;
+    const requestTools = Array.isArray(config.tools) ? config.tools : [];
     const requestPassthroughTools =
       toolsDisabled && passthroughTools !== undefined
         ? removeGoogleFunctionDeclarations(passthroughTools)

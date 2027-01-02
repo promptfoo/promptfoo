@@ -35,6 +35,37 @@ describe.each([
     }
   });
 
+  it('keeps search available when a disabled MCP function has an unsupported union', async () => {
+    const inputSchema = {
+      type: 'object' as const,
+      properties: { id: { $ref: '#/$defs/Id' } },
+      $defs: { Id: { type: ['integer', 'string'] } },
+    };
+    configure.mockImplementation((server) => {
+      server.server.setRequestHandler(ListToolsRequestSchema, () => ({
+        tools: [{ name: 'unused', inputSchema }],
+      }));
+    });
+    http.mockResolvedValueOnce(
+      Response.json({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] }),
+    );
+    const provider = new Provider('gemini-2.5-pro', {
+      config: {
+        apiKey: 'key',
+        expressMode: true,
+        mcp: { enabled: true, servers },
+        tools: [{ googleSearch: {} }],
+        tool_choice: 'none',
+      },
+    });
+    try {
+      await withCacheEnabled(false, () => provider.callApi('search'));
+      expect((await http.mock.calls[0][0].json()).tools).toEqual([{ googleSearch: {} }]);
+    } finally {
+      await provider.cleanup();
+    }
+  });
+
   it('retries failed MCP startup and sends sanitized schemas alongside configured tools (#6902)', async () => {
     const startup = pauseConnection();
     const schema = [

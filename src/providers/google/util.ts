@@ -413,7 +413,12 @@ export function mergeGoogleCompletionOptions(
 export function removeGoogleFunctionDeclarations(tools: unknown): Tool[] {
   const toolList = Array.isArray(tools) ? tools : [tools];
   return toolList.flatMap((rawTool) => {
-    if (!rawTool || typeof rawTool !== 'object' || Array.isArray(rawTool)) {
+    if (
+      !rawTool ||
+      typeof rawTool !== 'object' ||
+      Array.isArray(rawTool) ||
+      rawTool.type === 'function'
+    ) {
       return [];
     }
     const { functionDeclarations, function_declarations, ...tool } = rawTool as Tool & {
@@ -567,18 +572,22 @@ export function stripExecutableToolFileReferences(
 export async function loadGoogleTools(
   tools: unknown,
   vars?: Record<string, VarValue>,
-  options: { skipExecutableToolFiles?: boolean; abortSignal?: AbortSignal } = {},
+  options: { toolsDisabled?: boolean; abortSignal?: AbortSignal } = {},
 ): Promise<Tool[]> {
-  const requestTools = options.skipExecutableToolFiles
+  const requestTools = options.toolsDisabled
     ? stripExecutableToolFileReferences(tools, vars)
     : tools;
   const loadedTools = requestTools
     ? await maybeLoadToolsFromExternalFile(
         requestTools,
-        options.skipExecutableToolFiles ? undefined : vars,
+        options.toolsDisabled ? undefined : vars,
         options.abortSignal,
       )
     : [];
+  if (options.toolsDisabled) {
+    // A disabled declaration must not fail schema conversion or hide built-in tools.
+    return normalizeTools(removeGoogleFunctionDeclarations(loadedTools));
+  }
   if (isOpenAIToolArray(loadedTools)) {
     // Keep references intact until normalizeTools has selected the declarations to send.
     return normalizeTools(openaiToolsToGoogle(loadedTools, 'native') as Tool[]);

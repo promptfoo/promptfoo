@@ -178,44 +178,52 @@ export function sanitizeGoogleToolSchema(schema: Schema, target: Target): Schema
   let remainingRefs = 256;
   let remaining = 1_048_576; // Estimated characters copied through references.
 
+  // Validation consumes the same schema as the request. Never continue with
+  // a partial copy when a limit is reached, even for an optional argument.
   function charge(key: string, value?: unknown) {
     remaining -= key.length + 6;
-    if (value === undefined) {
-      return remaining >= 0;
-    }
     for (const item of Array.isArray(value) ? value : [value]) {
       if (item !== null && typeof item === 'object') {
-        remaining = -1;
-        break;
+        throw new InvalidToolSchemaError('Expected scalar values in a Google tool schema field');
       }
-      remaining -= typeof item === 'string' ? item.length + 3 : String(item).length + 1;
+      remaining -= typeof item === 'string' ? item.length + 3 : String(item ?? '').length + 1;
       if (remaining < 0) {
         break;
       }
     }
-    return remaining >= 0;
+    if (remaining < 0) {
+      throw new InvalidToolSchemaError('Google tool schema exceeds the reference size limit');
+    }
   }
 
   function visitProperties(value: Schema, root: Schema, expanding: boolean, previous: Schema = {}) {
     // Treat names like __proto__ as ordinary parameters.
     const properties = new Map(Object.entries(previous));
     for (const name of Object.keys(value ?? {})) {
-      if (expanding && !charge(name)) {
-        break;
+      if (expanding) {
+        charge(name);
       }
       properties.set(name, visit(value[name], root, expanding, properties.get(name)));
     }
     return Object.fromEntries(properties);
   }
 
-  function visitAlternatives(value: unknown, root: Schema, expanding: boolean) {
+  function visitAlternatives(
+    value: unknown,
+    root: Schema,
+    expanding: boolean,
+    previous?: Schema[],
+  ) {
+    if (previous) {
+      throw new InvalidToolSchemaError('Cannot combine two anyOf clauses in a Google tool schema');
+    }
     if (!Array.isArray(value)) {
       throw new InvalidToolSchemaError('Expected an array for anyOf in a Google tool schema');
     }
     const alternatives = [];
     for (const option of value) {
-      if (expanding && !charge('')) {
-        break;
+      if (expanding) {
+        charge('');
       }
       alternatives.push(visit(option, root, expanding));
     }
@@ -226,29 +234,27 @@ export function sanitizeGoogleToolSchema(schema: Schema, target: Target): Schema
     node: Schema | boolean,
     root: Schema,
     expanding: boolean,
-    previous: Schema = {},
+    result: Schema = {},
   ): Schema {
     if (node === false) {
       throw new InvalidToolSchemaError(
         'Unsatisfiable schema: a Gemini tool schema resolves to false',
       );
     }
-    if (!node || typeof node !== 'object' || active.has(node) || active.size >= 256) {
-      return previous;
+    if (!node || typeof node !== 'object' || active.has(node)) {
+      return result;
+    }
+    if (active.size >= 256) {
+      throw new InvalidToolSchemaError('Google tool schema exceeds the nesting depth limit');
     }
     active.add(node);
     root = resource(node, root);
-    let result = { ...previous };
     const ref = resolvePointer(node.$ref, root);
-    if (ref && (ref.node === false || (remainingRefs > 0 && !active.has(ref.node)))) {
-      remainingRefs--;
-      const before = remaining;
-      const expanded = visit(ref.node, ref.root, true, result);
-      if (remaining < 0) {
-        remaining = before;
-      } else {
-        result = expanded;
+    if (ref && (ref.node === false || !active.has(ref.node))) {
+      if (--remainingRefs < 0) {
+        throw new InvalidToolSchemaError('Google tool schema exceeds the reference count limit');
       }
+      visit(ref.node, ref.root, true, result);
     }
 
     // Visit the target first so references in sibling properties have their own
@@ -258,9 +264,9 @@ export function sanitizeGoogleToolSchema(schema: Schema, target: Target): Schema
         continue;
       }
       const value = node[key];
-      const nested = key === 'properties' || key === 'items' || key === 'anyOf';
-      if (expanding && !charge(key, nested ? undefined : value)) {
-        break;
+      if (expanding) {
+        const nested = key === 'properties' || key === 'items' || key === 'anyOf';
+        charge(key, nested ? undefined : value);
       }
       switch (key) {
         case 'type':
@@ -273,12 +279,7 @@ export function sanitizeGoogleToolSchema(schema: Schema, target: Target): Schema
           result.items = visit(value, root, expanding, result.items);
           break;
         case 'anyOf':
-          if (result.anyOf) {
-            throw new InvalidToolSchemaError(
-              'Cannot combine two anyOf clauses in a Google tool schema',
-            );
-          }
-          result.anyOf = visitAlternatives(value, root, expanding);
+          result.anyOf = visitAlternatives(value, root, expanding, result.anyOf);
           break;
         default:
           result[key] = mergeConstraint(key, result[key], value);

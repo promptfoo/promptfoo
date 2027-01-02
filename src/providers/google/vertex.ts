@@ -850,10 +850,7 @@ export class VertexChatProvider extends GoogleGenericProvider {
 
     const { config, basePathFor, contents, systemInstruction, toolConfig, toolsDisabled } =
       this.prepareGenerateContent(prompt, context);
-    const allTools = await this.getAllTools(context, {
-      skipExecutableToolFiles: toolsDisabled,
-    });
-    const requestTools = toolsDisabled ? removeGoogleFunctionDeclarations(allTools) : allTools;
+    const requestTools = await this.getAllTools(context, { toolsDisabled });
     const { serviceTier, passthroughTools, passthrough } = splitGenerateContentPassthrough(config);
     const tierHeaders = getVertexServiceTierHeaders(serviceTier, this.config.headers);
     const opaqueServiceTier =

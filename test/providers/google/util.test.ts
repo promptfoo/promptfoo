@@ -14,6 +14,7 @@ import {
   resolveGoogleConfigFileReference,
   sanitizeSchemaForGemini,
 } from '../../../src/providers/google/util';
+import { InvalidToolSchemaError } from '../../../src/providers/toolSchemaError';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 
@@ -828,6 +829,7 @@ describe('Gemini tool schema constraints', () => {
 
   it.each([
     [{ properties: { id: false } }, { properties: { id: { type: 'string' } } }],
+    [{ properties: { id: false }, required: ['id'] }, { properties: { id: true } }],
     [{ properties: { id: { type: 'string' } } }, { properties: { id: false } }],
     [{ items: false }, { items: { type: 'string' } }],
     [{ items: { type: 'string' } }, { items: false }],
@@ -895,24 +897,50 @@ describe('Gemini tool schema constraints', () => {
       const child = { $ref: '#/$defs/' + (i - 1) };
       defs[i] = { type: 'object', properties: { a: child, b: child } };
     }
-    const result = sanitizeSchemaForGemini({ $defs: defs, $ref: '#/$defs/12' });
-    expect(result.type).toBe('OBJECT');
-    expect(JSON.stringify(result).length).toBeLessThan(20000);
+    expect(() => sanitizeSchemaForGemini({ $defs: defs, $ref: '#/$defs/12' })).toThrow(
+      InvalidToolSchemaError,
+    );
   });
 
-  it('limits copied fields without charging ignored metadata or losing later references', () => {
+  it('rejects excessive expansion in either property order instead of omitting later types', () => {
+    const ref = (i: number) => ({ $ref: '#/$defs/' + i });
+    const $defs: Record<string, unknown> = { 0: { type: 'integer' } };
+    for (let i = 1; i <= 15; i++) {
+      $defs[i] = ref(i - 1);
+    }
+    const names = Array.from({ length: 17 }, (_, i) => 'p' + i);
+    for (const order of [names, [...names].reverse()]) {
+      const properties = Object.fromEntries(order.map((name) => [name, ref(15)]));
+      expect(() => sanitizeSchemaForGemini({ type: 'object', properties, $defs })).toThrow(
+        InvalidToolSchemaError,
+      );
+    }
+    const properties = Object.fromEntries(names.map((name) => [name, ref(14)]));
+    expect(sanitizeSchemaForGemini({ properties, $defs }).properties.p16).toEqual({
+      type: 'INTEGER',
+    });
+  });
+
+  it('limits copied fields without charging ignored metadata', () => {
     const large = 'x'.repeat(65536);
     const properties = Object.fromEntries(
-      Array.from({ length: 32 }, (_, i) => [i, { $ref: '#/large', description: 'kept' }]),
+      Array.from({ length: 32 }, (_, i) => [i, { $ref: '#/large' }]),
     );
+    expect(() =>
+      sanitizeSchemaForGemini({ properties, large: { type: 'string', enum: [large] } }),
+    ).toThrow(InvalidToolSchemaError);
     const result = sanitizeSchemaForGemini({
-      properties: { ...properties, next: { $ref: '#/small' } },
-      large: { type: 'string', enum: [large], examples: [large, large] },
-      small: { type: 'number' },
+      properties,
+      large: { type: 'string', examples: [large] },
     });
-    expect(result.properties[10].type).toBe('STRING');
-    expect(result.properties[31]).toEqual({ description: 'kept' });
-    expect(result.properties.next).toEqual({ type: 'NUMBER' });
+    expect(result.properties[31]).toEqual({ type: 'STRING' });
+  });
+
+  it('skips disabled portable functions before checking their schemas', async () => {
+    const parameters = { type: 'object', properties: { id: { type: ['string', 'integer'] } } };
+    const tools = [{ type: 'function', function: { name: 'skip', parameters } }];
+    await expect(loadGoogleTools(tools, {}, { toolsDisabled: true })).resolves.toEqual([]);
+    await expect(loadGoogleTools(tools)).rejects.toThrow(InvalidToolSchemaError);
   });
 
   it('keeps portable declarations on the native allowlist after inlining', async () => {
