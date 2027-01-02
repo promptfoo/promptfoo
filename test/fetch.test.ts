@@ -463,7 +463,7 @@ describe('fetchWithRetries', () => {
       expect(isRateLimited(new Response(null, { status: 403, headers }))).toBe(true);
     });
 
-    it.each([0, 1, 3])(
+    it.each([0, 1, 3, 4])(
       'returns a successful POST once with %i retries available',
       async (retries) => {
         const response = Response.json({ output: 'accepted' }, { headers });
@@ -480,9 +480,18 @@ describe('fetchWithRetries', () => {
         expect(actual.headers.get(header)).toBe('0');
         expect(await actual.json()).toEqual({ output: 'accepted' });
         expect(dispatchTimes).toEqual([0]);
+        expect(Date.now()).toBe(start);
         expect(observe).not.toHaveBeenCalled();
       },
     );
+
+    it('returns a bodyless success without waiting for a reset', async () => {
+      const response = new Response(null, { status: 204, headers });
+      transport.mockResolvedValueOnce(response);
+      expect(await fetchWithRetries(endpoint, {}, 1000, 0)).toBe(response);
+      expect(dispatchTimes).toEqual([0]);
+      expect(Date.now()).toBe(start);
+    });
 
     it('recovers from a 403 without reading the error body or replaying the success', async () => {
       const blocked = new Response('limited', { status: 403, headers });

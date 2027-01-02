@@ -193,12 +193,22 @@ describe('Chat fetch backoff and queued requests', () => {
       const second = call('B');
       await advanceTo(1999);
       expectSent([0, 'A']);
+      expectPool(registry, { activeRequests: 0, queueDepth: 1 });
       await advanceTo(2000);
       await expect(second).resolves.toMatchObject({ output: 'answer B' });
       expectSent([0, 'A'], [2000, 'B']);
       expectIdle(registry, 2, 0);
     },
   );
+
+  it('respects maxRetries zero on a header-only rejection', async () => {
+    const { call } = bypass(await load({ maxRetries: 0 }));
+    responses.push(headerLimit());
+    const callA = call('A');
+    await advanceTo(2500);
+    expectSent([0, 'A']);
+    await expect(callA).resolves.toMatchObject({ error: expect.stringContaining('Rate limited') });
+  });
 
   it('does not restart an expired quota window after reading a slow response body', async () => {
     const { call } = bypass(await load());
