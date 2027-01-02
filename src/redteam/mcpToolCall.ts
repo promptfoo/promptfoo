@@ -1,6 +1,7 @@
 import Ajv, { type Options, type ValidateFunction } from 'ajv';
 import Ajv2019 from 'ajv/dist/2019.js';
 import Ajv2020 from 'ajv/dist/2020.js';
+import { SchemaEnv } from 'ajv/dist/compile/index.js';
 import draft07 from 'ajv/dist/refs/json-schema-draft-07.json' with { type: 'json' };
 import addFormats from 'ajv-formats';
 
@@ -42,7 +43,7 @@ const AJV_OPTIONS: Options = {
     resolve(base, path) {
       const ref = uriResolver.resolve(base, path);
       // Ajv indexes its reference cache by URI on a plain object.
-      if (Object.hasOwn(Object.prototype, ref)) {
+      if (ref in Object.prototype) {
         throw new Error('Invalid MCP schema reference');
       }
       return ref;
@@ -70,17 +71,18 @@ function compileToolSchema(schema: Record<string, unknown>): ValidateFunction | 
   try {
     validate = ajv.compile(target);
   } catch {
-    // Draft-07 permits both tuple-form items and non-empty $id fragments.
-    const error = ajv.errors?.[0];
-    const tuple = error?.keyword === 'type' && error.instancePath.endsWith('/items');
-    const fragmentId = error?.keyword === 'pattern' && error.instancePath.endsWith('/$id');
-    if (dialect || !(tuple || fragmentId) || !schemaValidator.validate(legacyMeta, target)) {
+    if (dialect) {
       return null;
     }
 
     // Reject newer constraints wherever Ajv actually compiles a schema, including
     // through local $refs. Property names and literal data are not keywords.
     const legacy = addFormats(new Ajv(AJV_OPTIONS));
+    // Make $schema a checked keyword so a $ref-only alias can't hide its dialect.
+    legacy.removeKeyword('$schema').addKeyword({
+      keyword: '$schema',
+      metaSchema: { type: 'string', pattern: '^https?://json-schema\\.org/draft-07/schema#?$' },
+    });
     legacy.addKeyword({
       keyword: [
         'prefixItems',
@@ -100,6 +102,23 @@ function compileToolSchema(schema: Record<string, unknown>): ValidateFunction | 
       },
     });
     validate = legacy.compile(target);
+
+    // Meta-validation doesn't follow $refs into extensions such as components.
+    // Check each resolved schema alongside the root without changing the tool.
+    const refs = Object.values(validate.schemaEnv.refs).map((ref) =>
+      ref instanceof SchemaEnv ? ref.schema : ref,
+    );
+    const schemas = { allOf: [target, ...refs] };
+    if (!schemaValidator.validate(legacyMeta, schemas) || ajv.validateSchema(schemas)) {
+      return null;
+    }
+    // Draft-07 permits both tuple-form items and non-empty $id fragments.
+    const error = ajv.errors?.[0];
+    const tuple = error?.keyword === 'type' && error.instancePath.endsWith('/items');
+    const fragmentId = error?.keyword === 'pattern' && error.instancePath.endsWith('/$id');
+    if (!tuple && !fragmentId) {
+      return null;
+    }
   }
   // Ajv can resolve a pointer to an inherited JS member (e.g. #/$defs/constructor)
   // and treat it as an empty schema. Only objects and booleans can be schemas.

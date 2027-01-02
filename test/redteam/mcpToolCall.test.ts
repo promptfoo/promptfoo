@@ -86,6 +86,34 @@ describe('MCP tool schema validation', () => {
     expect(validate(schema, { ...valid, extra: true, a: 'yes' })).toBe(false);
   });
 
+  it('checks nested tuple references and assertions next to $ref in extension fields', () => {
+    const alias = { $ref: '#/components/schemas/Pair', type: 'array', minItems: 2 };
+    const schema = {
+      type: 'object',
+      properties: { pair: { $ref: '#/components/schemas/Alias' } },
+      components: { schemas: { Alias: alias, Pair: { ...pair, additionalItems: false } } },
+    };
+    expect(validate(schema, valid)).toBe(true);
+    expect(validate({ ...schema, $schema: '  ' }, valid)).toBe(true);
+    expect(validate(schema, { pair: ['x'] })).toBe(false);
+    expect(validate(schema, { pair: ['x', 'bad'] })).toBe(false);
+    expect(validate(schema, { pair: ['x', 1, 2] })).toBe(false);
+    expect(validate({ ...schema, $schema: draft2020 }, valid)).toBe(false);
+
+    const declared = { ...pair, $schema: 'http://json-schema.org/draft-07/schema#' };
+    const components = { schemas: { Alias: alias, Pair: declared } };
+    expect(validate({ ...schema, components }, valid)).toBe(true);
+    for (const schemas of [
+      { Alias: alias, Pair: { ...pair, $schema: draft2020 } },
+      { Alias: { $ref: alias.$ref, $schema: draft2020 }, Pair: pair },
+      { Alias: alias, Pair: { ...pair, contains: { type: 'number' }, minContains: 2 } },
+      { Alias: { ...alias, unevaluatedItems: false }, Pair: pair },
+      { Alias: alias, Pair: { ...pair, items: [123] } },
+    ]) {
+      expect(validate({ ...schema, components: { schemas } }, valid)).toBe(false);
+    }
+  });
+
   it('resolves Draft-07 fragment IDs with and without tuple items', () => {
     const code = { $ref: '#code' };
     const schema = {
