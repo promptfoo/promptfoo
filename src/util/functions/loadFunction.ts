@@ -5,7 +5,11 @@ import cliState from '../../cliState';
 import { importModule } from '../../esm';
 import logger from '../../logger';
 import { runPython } from '../../python/pythonUtils';
-import { isJavascriptFile, JAVASCRIPT_EXTENSIONS } from '../fileExtensions';
+import {
+  isJavascriptFile,
+  JAVASCRIPT_EXTENSIONS,
+  splitAssertionReference,
+} from '../fileExtensions';
 
 export const functionCache: Record<string, Function> = {};
 
@@ -152,6 +156,10 @@ function splitScriptReference(reference: string, extensions: readonly string[]) 
     }
   }
   return { filePath: reference };
+}
+
+export function parseAssertionFileUrl(fileUrl: string, type?: string) {
+  return splitAssertionReference(localFilePath(fileUrl), type);
 }
 
 /**

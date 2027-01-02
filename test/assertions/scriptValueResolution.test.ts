@@ -1,9 +1,11 @@
 import fs from 'fs';
 import path from 'path';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { runAssertion, runAssertions } from '../../src/assertions/index';
+import { resolveAssertionFileUrl } from '../../src/assertions/utils';
 import cliState from '../../src/cliState';
+import { assertionFromString } from '../../src/csv';
 import { createMockProvider } from '../factories/provider';
 import { createTempDir, removeTempDir } from '../util/utils';
 
@@ -13,6 +15,57 @@ const fixtures = path.resolve(__dirname, '../fixtures/file-script-assertions');
 const script = 'file://rubric-generator.cjs';
 
 describe('a file script as the expected value', () => {
+  it.each([
+    ['group:one/checks.cjs', 'checkOutput'],
+    ['C:/fixtures/checks.cjs', 'checkOutput'],
+    ['group:one/checks.cjs', 'test:grade'],
+    ['group:one/checks.mjs', 'v1.rb:grade'],
+    ['group:one/a.py:12:30/checks.cjs', undefined],
+    ['group:one/checks.rb', 'MyModule::Nested.check'],
+    ['group:one/checks.py', 'Grader.score'],
+    ['group:one/checks.cjs:expected.txt', undefined],
+  ] as const)('preserves path %s and selector %s', (scriptPath, functionName) => {
+    const suffix = functionName ? `:${functionName}` : '';
+    expect(resolveAssertionFileUrl(`file://${scriptPath}${suffix}`)).toEqual({
+      filePath: path.resolve(cliState.basePath || '', scriptPath),
+      functionName,
+    });
+  });
+
+  it.each([
+    ['file://group:one/../checks.mjs:test:grade', '() => false'],
+    ['file://checks.mjs:length', '() => false'],
+    ['file://checks.mjs:length', '{ length: null }'],
+    ['file://checks.mjs:length', '{ length: {} }'],
+    ['file://checks.mjs:toString', '() => false'],
+    ['file://checks.mjs:toString', '{ toString: {} }'],
+    ['javascript:file://checks.mjs:score.json', '() => false'],
+    ['javascript:file://checks.mjs:grade/path.js', '() => false'],
+    ['file://checks.mjs:caller', '() => false'],
+    ['javascript:file://checks.mjs:metrics', '{ metrics: { metrics: () => true } }'],
+  ])(
+    'selects the right CSV grader when the module also exports a default: %s',
+    async (reference, defaultExport) => {
+      const directory = createTempDir();
+      onTestFinished(() => removeTempDir(directory));
+      fs.writeFileSync(
+        path.join(directory, 'checks.mjs'),
+        `export default ${defaultExport};
+       export const check = output => output === 'ok';
+       export const metrics = () => false;
+       export { check as 'test:grade', check as 'score.json', check as 'grade/path.js', check as length, check as toString, check as caller };`,
+      );
+      const result = await cliState.withBasePath(directory, () =>
+        runAssertion({
+          assertion: assertionFromString(reference),
+          test: {},
+          providerResponse: { output: 'ok' },
+        }),
+      );
+      expect(result.pass).toBe(true);
+    },
+  );
+
   function compare(
     type: Assertion['type'],
     reference: VarValue,

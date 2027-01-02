@@ -232,7 +232,7 @@ export function getDirectory(): string {
 export async function importModule(
   modulePath: string,
   functionName?: string,
-  options?: { cacheCjsFallback?: boolean },
+  options?: { cacheCjsFallback?: boolean; fallbackToNamedExport?: boolean },
 ) {
   const loadPath = await normalizeModuleExtension(modulePath);
   logger.debug(
@@ -256,6 +256,20 @@ export async function importModule(
 
     if (functionName) {
       logger.debug(`Returning named export: ${functionName}`);
+      if (options?.fallbackToNamedExport && typeof importedModule[functionName] === 'function') {
+        // Preserve graders wrapped by the default export. Inherited methods (e.g.
+        // toString) and function metadata (e.g. length) must not mask a named grader.
+        const own = Object.prototype.hasOwnProperty.call(mod, functionName)
+          ? mod[functionName]
+          : undefined;
+        return typeof own === 'function' ||
+          (own != null &&
+            Object.prototype.hasOwnProperty.call(own, functionName) &&
+            typeof own[functionName] === 'function') ||
+          typeof own?.default === 'function'
+          ? own
+          : importedModule[functionName];
+      }
       return mod[functionName];
     }
     return mod;

@@ -495,7 +495,7 @@ async function runAssertionInternal({
     applyAssertionWeight({ pass: false, score: 0, reason, assertion }, assertion.weight);
   if (typeof renderedValue === 'string') {
     if (renderedValue.startsWith('file://')) {
-      const { filePath, functionName } = resolveAssertionFileUrl(renderedValue);
+      const { filePath, functionName } = resolveAssertionFileUrl(renderedValue, baseType);
 
       if (isJavascriptFile(filePath)) {
         // Load errors (missing file or export) are config mistakes and still throw.

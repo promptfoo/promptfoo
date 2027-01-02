@@ -5,7 +5,7 @@ import Clone from 'rfdc';
 import cliState from '../cliState';
 import { importModule } from '../esm';
 import { type Assertion, type AssertionSet, isApiProvider, type TestCase } from '../types/index';
-import { localFilePath } from '../util/functions/loadFunction';
+import { localFilePath, parseAssertionFileUrl } from '../util/functions/loadFunction';
 import { loadYaml } from '../util/yamlLoad';
 
 const clone = Clone();
@@ -93,8 +93,15 @@ export async function resolveJavaScriptFileFunction(
   functionName: string | undefined,
   // biome-ignore lint/suspicious/noExplicitAny: I think this is hotloading JS
 ): Promise<(...args: any[]) => any> {
-  const requiredModule = await importModule(filePath, functionName);
-  if (functionName && typeof requiredModule?.[functionName] === 'function') {
+  const requiredModule = await importModule(filePath, functionName, {
+    fallbackToNamedExport: true,
+  });
+  if (
+    functionName &&
+    (typeof requiredModule !== 'function' ||
+      Object.prototype.hasOwnProperty.call(requiredModule, functionName)) &&
+    typeof requiredModule?.[functionName] === 'function'
+  ) {
     return requiredModule[functionName].bind(requiredModule);
   } else if (typeof requiredModule === 'function') {
     return requiredModule;
@@ -121,12 +128,8 @@ export async function loadFromJavaScriptFile(
   return fn(...args);
 }
 
-export function resolveAssertionFileUrl(fileUrl: string) {
-  const reference = localFilePath(fileUrl);
-  // Skip the drive colon on Windows before looking for an export selector.
-  const separator = reference.indexOf(':', path.parse(reference).root.length);
-  const script = separator === -1 ? reference : reference.slice(0, separator);
-  const functionName = separator === -1 ? undefined : reference.slice(separator + 1);
+export function resolveAssertionFileUrl(fileUrl: string, type?: string) {
+  const { filePath: script, functionName } = parseAssertionFileUrl(fileUrl, type);
   return { filePath: path.resolve(cliState.basePath || '', script), functionName };
 }
 

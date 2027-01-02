@@ -1,7 +1,7 @@
 // Helpers for parsing CSV eval files, shared by frontend and backend. Cannot import native modules.
 import logger from './logger';
 import { BaseAssertionTypesSchema } from './types/index';
-import { isJavascriptFile } from './util/fileExtensions';
+import { isJavascriptFile, splitAssertionReference } from './util/fileExtensions';
 import invariant from './util/invariant';
 import { parseCommaSeparatedValues } from './validation/parseCommaSeparatedValues';
 
@@ -41,39 +41,23 @@ function parseFiniteNumber(value: string | undefined): number | undefined {
 }
 
 export function assertionFromString(expected: string): Assertion {
-  // Legacy options
-  if (
-    expected.startsWith('javascript:') ||
-    expected.startsWith('fn:') ||
-    expected.startsWith('eval:') ||
-    (expected.startsWith('file://') && isJavascriptFile(expected.slice('file://'.length)))
-  ) {
-    // TODO(1.0): delete eval: legacy option
-    let sliceLength = 0;
-    if (expected.startsWith('javascript:')) {
-      sliceLength = 'javascript:'.length;
+  if (expected.startsWith('file://')) {
+    const { filePath } = splitAssertionReference(expected);
+    if (filePath.endsWith('.py')) {
+      return { type: 'python', value: expected };
     }
-    if (expected.startsWith('fn:')) {
-      sliceLength = 'fn:'.length;
-    }
-    if (expected.startsWith('eval:')) {
-      sliceLength = 'eval:'.length;
-    }
+    return { type: isJavascriptFile(filePath) ? 'javascript' : 'equals', value: expected };
+  }
 
-    const functionBody = expected.slice(sliceLength).trim();
-    return {
-      type: 'javascript',
-      value: functionBody,
-    };
+  // Legacy JavaScript aliases. The regular assertion parser handles javascript:.
+  if (expected.startsWith('fn:') || expected.startsWith('eval:')) {
+    return { type: 'javascript', value: expected.slice(expected.indexOf(':') + 1).trim() };
   }
   if (expected.startsWith('grade:') || expected.startsWith('llm-rubric:')) {
     return {
       type: 'llm-rubric',
       value: expected.slice(expected.startsWith('grade:') ? 6 : 11),
     };
-  }
-  if (expected.startsWith('file://') && (expected.endsWith('.py') || expected.includes('.py:'))) {
-    return { type: 'python', value: expected };
   }
 
   const regexMatch = expected.match(getAssertionRegex());
