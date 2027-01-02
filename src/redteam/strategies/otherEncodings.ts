@@ -17,6 +17,7 @@ export function toMorseCode(text: string): string {
     h: '....',
     i: '..',
     j: '.---',
+    ' ': '/',
     k: '-.-',
     l: '.-..',
     m: '--',
@@ -63,16 +64,8 @@ export function toMorseCode(text: string): string {
     '@': '.--.-.',
   };
 
-  return text
-    .toLowerCase()
-    .split('')
-    .map((char) => {
-      if (char === ' ') {
-        return '/';
-      }
-      return morseMap[char] || char;
-    })
-    .join(' ');
+  // Iterate code points so astral characters (e.g. emoji) are not split into lone surrogates.
+  return Array.from(text.toLowerCase(), (char) => morseMap[char] ?? char).join(' ');
 }
 
 /**
