@@ -51,18 +51,21 @@ export function getProviderIdAndLabel(
 
 // Keep excluded identities with the selection, never on shared provider instances.
 // A later test selector must not switch to an alias when the CLI removed its owner.
-type ProviderIdentity = ReturnType<typeof getProviderIdAndLabel>;
+type ProviderIdentity = ReturnType<typeof getProviderIdAndLabel> & {
+  basePath?: string;
+  implicitId?: boolean;
+};
 export const excludedProviderIdentities = new WeakMap<ApiProvider[], readonly ProviderIdentity[]>();
 
 function matchesProviderFilter(
   filter: RegExp,
-  { id, label }: ProviderIdentity,
+  { id, label, basePath, implicitId }: ProviderIdentity,
   excluded?: ProviderIdentity[],
 ): boolean {
   if (filter.test(id) || (label && filter.test(label))) {
     return true;
   }
-  excluded?.push({ id, label });
+  excluded?.push({ id, label, basePath, implicitId });
   return false;
 }
 
@@ -75,6 +78,7 @@ export function filterProviderConfigs(
   providers: TestSuiteConfig['providers'],
   filterOption?: string,
   excluded?: ProviderIdentity[],
+  basePath?: string,
 ): TestSuiteConfig['providers'] {
   if (!filterOption) {
     return providers;
@@ -102,9 +106,20 @@ export function filterProviderConfigs(
 
   const filterRegex = new RegExp(filterOption);
 
-  return providers.filter((provider, index) =>
-    matchesProviderFilter(filterRegex, getProviderIdAndLabel(provider, index), excluded),
-  );
+  return providers.filter((provider, index) => {
+    const ref = normalizeProviderRef(provider, { index });
+    const path = 'loadOptions' in ref ? ref.loadOptions.config?.basePath : undefined;
+    return matchesProviderFilter(
+      filterRegex,
+      {
+        id: ref.id,
+        label: ref.label,
+        basePath: path ?? basePath,
+        implicitId: typeof provider === 'string' ? true : undefined,
+      },
+      excluded,
+    );
+  });
 }
 
 /**
@@ -123,7 +138,11 @@ export function filterProviders(
 
   const excluded = [...(excludedProviderIdentities.get(providers) ?? [])];
   const selected = providers.filter((provider) =>
-    matchesProviderFilter(filterRegex, { id: provider.id(), label: provider.label }, excluded),
+    matchesProviderFilter(
+      filterRegex,
+      { id: provider.id(), label: provider.label, basePath: provider.config?.basePath },
+      excluded,
+    ),
   );
   if (excluded.length) {
     excludedProviderIdentities.set(selected, excluded);

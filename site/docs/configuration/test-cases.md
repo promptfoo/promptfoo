@@ -126,6 +126,9 @@ For a saved target, use its `promptfoo://provider/<id>` reference. You can also 
 | `openai:gpt-6-*`   | Labels or IDs that start with `openai:gpt-6-`               |
 | `openai`           | The exact name `openai` and names that start with `openai:` |
 
+Trailing wildcards in `file://`, `exec:`, `python:`, and `golang:` references also compare normalized paths. Directory separators are preserved: `file://./providers/*` matches `file://providers/model.js` and excludes `file://providers-other/model.js`.
+For Python and Go IDs with only a filename and optional function suffix, relative path wildcards use the provider's `basePath`, or the current working directory when unset.
+
 **Apply to all tests using `defaultTest`:**
 
 ```yaml
