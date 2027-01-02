@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: 'GenMagic chat and image evaluation example'
+
+prompts:
+  - 'Write a concise two-sentence explanation of {{concept}} for a backend engineer.'
+
+providers:
+  - id: genmagic:google/gemma-4-31b-it:free
+    label: 'Gemma 4 31B (free)'
+  - id: genmagic:anthropic/claude-sonnet-5.5
+    label: 'Claude Sonnet 5.5'
+    config:
+      temperature: 0.2
+      max_tokens: 256
+
+tests:
+  - vars:
+      concept: 'idempotent API billing'
+    assert:
+      - type: contains-any
+        value: ['idempotent', 'duplicate', 'retry']
+  - vars:
+      concept: 'HTTP 402 Payment Required challenges'
+    assert:
+      - type: icontains
+        value: '402'

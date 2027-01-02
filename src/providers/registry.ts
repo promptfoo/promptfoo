@@ -1770,7 +1770,7 @@ export async function getProviderFactories(
   // The prefixes are disjoint. Load only the matching family and leave dispatch to factory.test.
   let family: ProviderFactory[];
   try {
-    if (/^(?:cerebras|envoy|litellm|novita|nscale|togetherai):/.test(providerPath)) {
+    if (/^(?:cerebras|envoy|genmagic|litellm|novita|nscale|togetherai):/.test(providerPath)) {
       const { getCompatibleProviderFactories } = await import('./families/compatible');
       family = getCompatibleProviderFactories((path, providerOptions, context) =>
         mergeProviderEnv(
