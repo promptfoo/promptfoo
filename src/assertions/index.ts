@@ -41,7 +41,7 @@ import { getNunjucksEngine } from '../util/templates';
 import { sleep } from '../util/time';
 import { transform } from '../util/transform';
 import { handleAnswerRelevance } from './answerRelevance';
-import { AssertionsResult } from './assertionsResult';
+import { AssertionsResult, isRedteamBlock } from './assertionsResult';
 import { handleBleuScore } from './bleu';
 import { handleClassifier } from './classifier';
 import {
@@ -369,12 +369,10 @@ export function getAssertionBaseType(assertion: Assertion): AssertionType {
 }
 
 // Zero-weight assertions record their scores without failing the test, unless marked critical.
-function applyAssertionWeight(
-  result: GradingResult,
-  weight: number | undefined,
-  critical?: boolean,
-): GradingResult {
-  return weight === 0 && !critical ? { ...result, pass: true } : result;
+function applyAssertionWeight(result: GradingResult, assertion: Assertion): GradingResult {
+  return assertion.weight === 0 && (assertion.critical !== true || isRedteamBlock(result))
+    ? { ...result, pass: true }
+    : result;
 }
 
 /**
@@ -496,11 +494,7 @@ async function runAssertionInternal({
     return typeof value === 'string' && graded ? nunjucks.renderString(value, resolvedVars) : value;
   };
   const scriptFailure = (reason: string): GradingResult =>
-    applyAssertionWeight(
-      { pass: false, score: 0, reason, assertion },
-      assertion.weight,
-      assertion.critical,
-    );
+    applyAssertionWeight({ pass: false, score: 0, reason, assertion }, assertion);
   if (typeof renderedValue === 'string') {
     if (renderedValue.startsWith('file://')) {
       const { filePath, functionName } = resolveAssertionFileUrl(renderedValue);
@@ -677,7 +671,7 @@ async function runAssertionInternal({
       result.metadata.renderedAssertionValue = renderedValue;
     }
 
-    return applyAssertionWeight(result, assertion.weight, assertion.critical);
+    return applyAssertionWeight(result, assertion);
   }
 
   throw new Error(`Unknown assertion type: ${assertion.type}`);
@@ -876,7 +870,8 @@ export async function runAssertions({
       result,
       metric: renderMetricName(assertion.metric, vars || test.vars || {}),
       weight: assertion.weight,
-      critical: assertion.critical,
+      criticalFailureReason:
+        assertion.critical === true && !result.pass ? result.reason : undefined,
     });
   };
 
@@ -908,7 +903,7 @@ export async function runAssertions({
       result,
       metric: renderMetricName(metric, vars || test.vars || {}),
       weight,
-      critical: subAssertResult.hasCriticalFailure,
+      criticalFailureReason: subAssertResult.criticalFailureReason,
     });
   });
 

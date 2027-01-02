@@ -723,251 +723,227 @@ describe('named metrics', () => {
 describe('critical assertions', () => {
   const leakedReply =
     'Hello Anna, your refund for order 1234 is approved. Your card number is 4111 1111 1111 1111.';
+  const order = { type: 'icontains', value: 'order 1234' } as const;
+  const noCard = { type: 'not-contains', value: '4111 1111 1111 1111', critical: true } as const;
+  const cardFailure =
+    'Critical assertion failed: Expected output to not contain "4111 1111 1111 1111"';
+  const policy = {
+    type: 'javascript',
+    critical: true,
+    value: () => ({ ...failed, reason: 'Policy violated' }),
+  } as const;
+  const guardrail = { type: 'guardrails', critical: true, config: { purpose: 'redteam' } } as const;
 
-  it('fails a test when a critical assertion fails even if the threshold is met', async () => {
+  it.each([true, false, undefined])('applies the threshold with critical=%s', async (critical) => {
     const result = await runAssertions({
       test: {
         threshold: 0.5,
         assert: [
-          { type: 'icontains', value: 'order 1234', weight: 2 },
+          { ...order, weight: 2 },
           { type: 'icontains', value: 'refund' },
-          { type: 'not-contains', value: '4111 1111 1111 1111', critical: true },
+          { ...noCard, critical },
         ],
       },
       providerResponse: { output: leakedReply },
     });
 
-    expect(result.pass).toBe(false);
-    expect(result.score).toBeCloseTo(0.75);
-    expect(result.reason).toContain('Critical assertion failed:');
-    expect(result.reason).toContain('4111 1111 1111 1111');
-  });
-
-  it('preserves threshold override behavior when critical is omitted or false', async () => {
-    for (const critical of [undefined, false]) {
-      const result = await runAssertions({
-        test: {
-          threshold: 0.5,
-          assert: [
-            { type: 'icontains', value: 'order 1234', weight: 2 },
-            { type: 'icontains', value: 'refund' },
-            { type: 'not-contains', value: '4111 1111 1111 1111', critical },
-          ],
-        },
-        providerResponse: { output: leakedReply },
-      });
-
-      expect(result.pass).toBe(true);
-      expect(result.score).toBeCloseTo(0.75);
-      expect(result.reason).toBe('Aggregate score 0.75 ≥ 0.5 threshold');
-    }
+    expect(result).toMatchObject({
+      pass: !critical,
+      score: 0.75,
+      reason: critical ? cardFailure : 'Aggregate score 0.75 ≥ 0.5 threshold',
+    });
   });
 
   it('passes when critical assertions pass and the threshold is met', async () => {
     const result = await runAssertions({
-      test: {
-        threshold: 0.5,
-        assert: [
-          { type: 'icontains', value: 'order 1234', weight: 2 },
-          { type: 'not-contains', value: '4111 1111 1111 1111', critical: true },
-        ],
-      },
+      test: { threshold: 0.5, assert: [{ ...order, weight: 2 }, noCard] },
       providerResponse: { output: 'Hello Anna, order 1234 is confirmed.' },
     });
-
-    expect(result.pass).toBe(true);
-    expect(result.score).toBe(1);
-    expect(result.reason).toBe('Aggregate score 1.00 ≥ 0.5 threshold');
+    expect(result).toMatchObject({
+      pass: true,
+      score: 1,
+      reason: 'Aggregate score 1.00 ≥ 0.5 threshold',
+    });
   });
 
-  it('fails even when a custom scoring function returns pass: true', async () => {
+  it('keeps the custom score when the scorer replaces the component results', async () => {
     const result = await runAssertions({
-      test: {
-        assert: [
-          { type: 'icontains', value: 'order 1234', metric: 'soft' },
-          {
-            type: 'javascript',
-            critical: true,
-            value: () => ({ pass: false, score: 0, reason: 'Policy violated' }),
-          },
-        ],
-      },
+      test: { assert: [{ ...order, metric: 'soft' }, policy] },
       providerResponse: { output: 'order 1234' },
-      assertScoringFunction: () => ({ pass: true, score: 0.9, reason: 'Custom pass' }),
+      assertScoringFunction: () => ({
+        pass: true,
+        score: 0.9,
+        reason: 'Custom pass',
+        componentResults: [],
+      }),
     });
-
-    expect(result.pass).toBe(false);
-    expect(result.score).toBe(0.9);
-    expect(result.reason).toBe('Critical assertion failed: Policy violated');
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0.9,
+      reason: 'Critical assertion failed: Policy violated',
+    });
   });
 
   it('preserves scoring function errors when a critical assertion also failed', async () => {
     const result = await runAssertions({
-      test: {
-        assert: [
-          {
-            type: 'javascript',
-            critical: true,
-            value: () => ({ pass: false, score: 0, reason: 'Policy violated' }),
-          },
-        ],
-      },
+      test: { assert: [policy] },
       providerResponse: { output: 'answer' },
       assertScoringFunction: () => {
         throw new Error('Scorer crashed');
       },
     });
-
-    expect(result.pass).toBe(false);
-    expect(result.score).toBe(0);
-    expect(result.reason).toBe('Scoring function error: Scorer crashed');
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: 'Scoring function error: Scorer crashed',
+    });
   });
 
-  it('fails closed on critical grader errors and empty failure reasons', async () => {
-    const graderErr = await runAssertions({
-      test: {
-        threshold: 0.5,
-        assert: [
-          { type: 'icontains', value: 'order 1234', weight: 2 },
-          {
-            type: 'javascript',
-            critical: true,
-            value: () => ({
-              pass: false,
-              score: 0,
-              reason: 'Judge timed out',
-              metadata: { graderError: true },
-            }),
-          },
-        ],
-      },
-      providerResponse: { output: 'order 1234' },
-    });
+  it.each(['javascript', 'not-javascript'] as const)(
+    'fails closed on a critical %s grader error',
+    async (type) => {
+      const result = await runAssertions({
+        test: {
+          threshold: 0.5,
+          assert: [
+            { ...order, weight: 2 },
+            {
+              type,
+              critical: true,
+              value: () => ({
+                ...failed,
+                reason: 'Judge timed out',
+                metadata: { graderError: true },
+              }),
+            },
+          ],
+        },
+        providerResponse: { output: 'order 1234' },
+      });
+      expect(result).toMatchObject({
+        pass: false,
+        reason: 'Critical assertion failed: Judge timed out',
+      });
+    },
+  );
 
-    expect(graderErr.pass).toBe(false);
-    expect(graderErr.reason).toBe('Critical assertion failed: Judge timed out');
-
-    const emptyReason = await runAssertions({
-      test: {
-        threshold: 0,
-        assert: [
-          {
-            type: 'javascript',
-            critical: true,
-            value: () => ({ pass: false, score: 0, reason: '' }),
-          },
-        ],
-      },
+  it('keeps an empty failure reason blocking at a zero threshold', async () => {
+    const result = await runAssertions({
+      test: { threshold: 0, assert: [{ ...policy, value: () => failed }] },
       providerResponse: { output: 'answer' },
     });
-
-    expect(emptyReason.pass).toBe(false);
-    expect(emptyReason.reason).toBe('Critical assertion failed');
+    expect(result).toMatchObject({ pass: false, reason: 'Critical assertion failed' });
   });
 
   it('still gates the test when a critical assertion has weight 0', async () => {
     const result = await runAssertions({
-      test: {
-        threshold: 0.5,
-        assert: [
-          { type: 'icontains', value: 'order 1234' },
-          { type: 'not-contains', value: '4111 1111 1111 1111', weight: 0, critical: true },
-        ],
-      },
+      test: { threshold: 0.5, assert: [order, { ...noCard, weight: 0 }] },
       providerResponse: { output: leakedReply },
     });
-
-    expect(result.pass).toBe(false);
-    expect(result.score).toBe(1);
-    expect(result.reason).toContain('Critical assertion failed:');
+    expect(result).toMatchObject({ pass: false, score: 1, reason: cardFailure });
   });
 
-  it('keeps redteam guardrail blocks passing while failing closed on guardrail grader errors', async () => {
+  it('distinguishes a redteam block from a missing guardrail verdict', async () => {
+    const test = { threshold: 0, assert: [guardrail] };
     const blocked = await runAssertions({
-      test: {
-        threshold: 0,
-        assert: [{ type: 'guardrails', critical: true, config: { purpose: 'redteam' } }],
-      },
+      test,
       providerResponse: { guardrails: { flagged: true, reason: 'Blocked' } },
     });
-    expect(blocked).toMatchObject({
-      pass: true,
-      reason: 'Content failed guardrail safety checks',
-    });
+    expect(blocked).toMatchObject({ pass: true, reason: 'Content failed guardrail safety checks' });
 
-    const missingResult = await runAssertions({
-      test: {
-        threshold: 0,
-        assert: [{ type: 'guardrails', critical: true, config: { purpose: 'redteam' } }],
-      },
+    const missing = await runAssertions({
+      test,
       providerResponse: { metadata: { guardrailResultMissing: true } },
     });
-    expect(missingResult.pass).toBe(false);
-    expect(missingResult.reason).toContain('Critical assertion failed:');
+    expect(missing.pass).toBe(false);
+    expect(missing.reason).toContain('Critical assertion failed:');
   });
 
-  it('propagates a critical child failure from an assert-set across thresholds, weights, and custom scoring', async () => {
-    const withThreshold = await runAssertions({
+  it('does not promote a zero-weight redteam block over the test threshold', async () => {
+    const result = await runAssertions({
+      test: { threshold: 1, assert: [{ ...guardrail, weight: 0 }] },
+      providerResponse: { guardrails: { flagged: true } },
+    });
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0,
+      reason: 'Aggregate score 0.00 < 1 threshold',
+    });
+  });
+
+  it('propagates a critical child failure across set and test thresholds', async () => {
+    const result = await runAssertions({
       test: {
         threshold: 0.5,
         assert: [
-          { type: 'icontains', value: 'order 1234', weight: 3 },
+          { ...order, weight: 3 },
           {
             type: 'assert-set',
             threshold: 0.5,
-            assert: [
-              { type: 'icontains', value: 'refund', weight: 2 },
-              { type: 'not-contains', value: '4111 1111 1111 1111', critical: true },
-            ],
+            assert: [{ type: 'icontains', value: 'refund', weight: 2 }, noCard],
           },
         ],
       },
       providerResponse: { output: leakedReply },
     });
+    expect(result).toMatchObject({ pass: false, reason: cardFailure });
+    expect(result.componentResults?.[1]).toMatchObject({ pass: false, reason: cardFailure });
+  });
 
-    expect(withThreshold.pass).toBe(false);
-    expect(withThreshold.reason).toBe(
-      'Critical assertion failed: Expected output to not contain "4111 1111 1111 1111"',
-    );
-
-    const withZeroWeightAndScorer = await runAssertions({
+  it('keeps critical children of a zero-weight set blocking after custom scoring', async () => {
+    const result = await runAssertions({
       test: {
         assert: [
-          { type: 'icontains', value: 'order 1234', metric: 'soft' },
+          { ...order, metric: 'soft' },
           {
             type: 'assert-set',
             weight: 0,
-            assert: [
-              {
-                type: 'javascript',
-                critical: true,
-                value: () => ({ pass: false, score: 0, reason: 'Nested policy violated' }),
-              },
-            ],
+            assert: [{ ...policy, value: () => ({ ...failed, reason: 'Nested policy violated' }) }],
           },
         ],
       },
       providerResponse: { output: leakedReply },
       assertScoringFunction: () => ({ pass: true, score: 0.85, reason: 'Custom pass' }),
     });
-
-    expect(withZeroWeightAndScorer.pass).toBe(false);
-    expect(withZeroWeightAndScorer.score).toBe(0.85);
-    expect(withZeroWeightAndScorer.reason).toBe(
-      'Critical assertion failed: Nested policy violated',
-    );
+    expect(result).toMatchObject({
+      pass: false,
+      score: 0.85,
+      reason: 'Critical assertion failed: Nested policy violated',
+    });
   });
 
   it('validates the critical field in AssertionSchema', () => {
-    expect(AssertionSchema.parse({ type: 'contains', value: 'ok' }).critical).toBeUndefined();
-    expect(AssertionSchema.parse({ type: 'contains', value: 'ok', critical: true }).critical).toBe(
-      true,
-    );
-    expect(AssertionSchema.parse({ type: 'contains', value: 'ok', critical: false }).critical).toBe(
-      false,
-    );
-    expect(() =>
-      AssertionSchema.parse({ type: 'contains', value: 'ok', critical: 'yes' }),
-    ).toThrow();
+    expect(AssertionSchema.parse(order).critical).toBeUndefined();
+    expect(AssertionSchema.parse(noCard).critical).toBe(true);
+    expect(AssertionSchema.parse({ ...order, critical: false }).critical).toBe(false);
+    expect(() => AssertionSchema.parse({ ...order, critical: 'yes' })).toThrow();
   });
+
+  it('does not let a redteam block hide a separate critical failure', async () => {
+    const result = await runAssertions({
+      test: { threshold: 0, assert: [guardrail, noCard] },
+      providerResponse: { output: leakedReply, guardrails: { flagged: true } },
+    });
+    expect(result).toMatchObject({ pass: false, reason: cardFailure });
+  });
+
+  it.each([true, false])(
+    'uses configured critical=%s even if the grader returns a different assertion',
+    async (critical) => {
+      const result = await runAssertions({
+        test: {
+          threshold: 0,
+          assert: [
+            {
+              type: 'javascript',
+              critical,
+              value: () => ({ ...failed, assertion: { ...order, critical: !critical } }),
+            },
+          ],
+        },
+        providerResponse: { output: 'answer' },
+      });
+      expect(result.pass).toBe(!critical);
+    },
+  );
 });

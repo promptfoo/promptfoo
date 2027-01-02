@@ -8,16 +8,14 @@ import { asGradingResult } from './scriptResultNormalization';
 import type { AssertionSet, GradingResult, ScoringFunction } from '../types/index';
 
 export const GUARDRAIL_BLOCKED_REASON = 'Content failed guardrail safety checks';
-const CRITICAL_FAILURE_PREFIX = 'Critical assertion failed';
 
-function formatCriticalFailureReason(reason?: string): string {
-  if (!reason) {
-    return CRITICAL_FAILURE_PREFIX;
-  }
-  if (reason === CRITICAL_FAILURE_PREFIX || reason.startsWith(`${CRITICAL_FAILURE_PREFIX}: `)) {
-    return reason;
-  }
-  return `${CRITICAL_FAILURE_PREFIX}: ${reason}`;
+export function isRedteamBlock(result: GradingResult): boolean {
+  return (
+    !result.pass &&
+    result.assertion?.type === 'guardrails' &&
+    result.assertion.config?.purpose === 'redteam' &&
+    !result.metadata?.graderError
+  );
 }
 
 export const DEFAULT_TOKENS_USED = {
@@ -262,8 +260,8 @@ export class AssertionsResult {
     return this._parentAssertionSet;
   }
 
-  get hasCriticalFailure(): boolean {
-    return this.failedCriticalReason !== undefined;
+  get criticalFailureReason() {
+    return this.failedCriticalReason;
   }
 
   addResult({
@@ -271,27 +269,22 @@ export class AssertionsResult {
     result,
     metric,
     weight = 1,
-    critical,
+    criticalFailureReason,
   }: {
     index: number;
     result: GradingResult;
     metric?: string;
     weight?: number;
-    critical?: boolean;
+    criticalFailureReason?: string;
   }) {
     this.totalScore += result.score * weight;
     this.totalWeight += weight;
     this.componentResults[index] = result;
 
-    const isRedteamGuardrail =
-      result.assertion?.type === 'guardrails' && result.assertion?.config?.purpose === 'redteam';
-    const isCritical = critical === true || result.assertion?.critical === true;
-
-    if (isRedteamGuardrail && !result.pass && !result.metadata?.graderError) {
+    if (isRedteamBlock(result)) {
       this.failedContentSafetyChecks = true;
-    } else if (isCritical && !result.pass) {
-      // Fail closed on any non-passing critical assertion, including grader errors.
-      this.failedCriticalReason ??= formatCriticalFailureReason(result.reason);
+    } else {
+      this.failedCriticalReason ??= criticalFailureReason;
     }
 
     // Zero-weight assertions collect measurements without affecting the aggregate score.
@@ -357,12 +350,6 @@ export class AssertionsResult {
       reason = `Aggregate score ${score.toFixed(2)} ${comparator} ${this.threshold} threshold`;
     }
 
-    if (this.failedCriticalReason !== undefined) {
-      // Critical assertions cannot be overridden by a test-level threshold.
-      pass = false;
-      reason = this.failedCriticalReason;
-    }
-
     // Flatten nested component results, and copy the assertion into the child results.
     const flattenedComponentResults = this.componentResults.flatMap((result) => {
       if (result.componentResults) {
@@ -420,9 +407,8 @@ export class AssertionsResult {
       }),
     };
 
-    if (scoringFunction) {
-      let scoringFunctionError = false;
-      try {
+    try {
+      if (scoringFunction) {
         const scoringResult = asGradingResult(
           await scoringFunction(normalizedNamedScores, {
             threshold: this.threshold,
@@ -446,23 +432,19 @@ export class AssertionsResult {
             ),
           }),
         };
-      } catch (err) {
-        scoringFunctionError = true;
-        this.result.pass = false;
-        this.result.score = 0;
-        this.result.reason = `Scoring function error: ${(err as Error).message}`;
       }
 
-      if (
-        this.failedCriticalReason !== undefined &&
-        !scoringFunctionError &&
-        !this.failedContentSafetyChecks
-      ) {
-        // Keep failed critical assertions blocking even if custom scoring returns pass: true.
-        // Scorer errors and redteam guardrail blocks retain their original verdicts.
+      // Keep the original leaf verdict even if the scorer replaces the components.
+      if (this.failedCriticalReason !== undefined) {
         this.result.pass = false;
-        this.result.reason = this.failedCriticalReason;
+        this.result.reason = this.failedCriticalReason
+          ? `Critical assertion failed: ${this.failedCriticalReason}`
+          : 'Critical assertion failed';
       }
+    } catch (err) {
+      this.result.pass = false;
+      this.result.score = 0;
+      this.result.reason = `Scoring function error: ${(err as Error).message}`;
     }
 
     // Finite inputs can overflow when weighted or accumulated. Check the final

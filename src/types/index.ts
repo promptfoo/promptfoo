@@ -770,7 +770,10 @@ export const AssertionTypeSchema = z.union([
   BaseAssertionTypesSchema,
   NotPrefixedAssertionTypesSchema,
   SpecialAssertionTypesSchema,
-  z.custom<RedteamAssertionTypes>(),
+  // A malformed set must not fall through to a leaf and lose its children.
+  z
+    .custom<RedteamAssertionTypes>((type) => type !== undefined && type !== 'assert-set')
+    .meta({ not: { const: 'assert-set' } }),
 ]);
 
 export type AssertionType = z.infer<typeof AssertionTypeSchema>;
@@ -974,7 +977,7 @@ export const TestCaseSchema = z.object({
   providerOutput: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
 
   // Optional list of automatic checks to run on the LLM output
-  assert: z.array(z.union([AssertionSetSchema, AssertionSchema])).optional(),
+  assert: z.array(AssertionOrSetSchema).optional(),
 
   // Optional scoring function to run on the LLM output
   assertScoringFunction: z

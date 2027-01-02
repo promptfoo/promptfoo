@@ -171,6 +171,11 @@ export function normalizeScriptAssertionResult(
     };
   }
 
+  // A grader error cannot become a successful critical check under not-*.
+  if (assertion.critical === true && result.metadata?.graderError === true) {
+    return { ...result, pass: false, assertion: result.assertion ?? assertion };
+  }
+
   const pass = result.pass !== inverse;
   return {
     ...result,
