@@ -66,7 +66,7 @@ These assertions can check LLM output or provider metadata directly. Configured 
 | [python](/docs/configuration/expected-outputs/python)           | provided Python function validates the output                      |
 | [regex](#regex)                                                 | output matches regex                                               |
 | [rouge-l](#rouge-l)                                             | ROUGE-Lsum score is at least the threshold                         |
-| [rouge-n](#rouge-n)                                             | Rouge-N score is above a given threshold                           |
+| [rouge-n](#rouge-n)                                             | ROUGE-N score is at least the threshold                            |
 | [rouge-s](#rouge-s)                                             | ROUGE-S skip-bigram score is at least the threshold                |
 | [starts-with](#starts-with)                                     | output starts with a string or number as text                      |
 | [trace-span-count](#trace-span-count)                           | Count spans matching names and attributes with min/max thresholds  |
@@ -1327,6 +1327,8 @@ ROUGE stands for **Recall-Oriented Understudy for Gisting Evaluation**. [Learn m
 :::note
 ROUGE is scored case-insensitively (inputs are lowercased before comparison), consistent with the other text-overlap metrics (BLEU, GLEU, METEOR). A difference in capitalization — for example `The Cat Sat` vs `the cat sat` — does not lower the score.
 :::
+
+A score of `0.75` passes at the default threshold and fails `not-rouge-n`.
 
 Example:
 
