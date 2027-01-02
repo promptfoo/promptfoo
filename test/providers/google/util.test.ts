@@ -12,7 +12,9 @@ import {
   loadGoogleTools,
   mergeParts,
   resolveGoogleConfigFileReference,
+  sanitizeSchemaForGemini,
 } from '../../../src/providers/google/util';
+import { InvalidToolSchemaError } from '../../../src/providers/toolSchemaError';
 import { createTempDir, mockProcessEnv, removeTempDir } from '../../util/utils';
 import { mockHttp } from '../mockHttp';
 
@@ -674,4 +676,285 @@ it('leaves invalid usage or rates unpriced for an unlisted Google model', () => 
   expect(calculateGoogleCost('future', { cost: 1e300 }, 1e9, 1e9)).toBeUndefined();
   expect(calculateGoogleCost('future', { cost: 1 }, undefined, 2)).toBeUndefined();
   expect(calculateGoogleCost('future', {}, 0, 0)).toBeUndefined();
+});
+
+describe('sanitizeSchemaForGemini local $ref handling', () => {
+  it('inlines property and item schemas without leaking either definitions map', () => {
+    const schema = {
+      type: 'object',
+      properties: {
+        address: { $ref: '#/$defs/Address' },
+        tags: { type: 'array', items: { $ref: '#/definitions/Tag' } },
+      },
+      required: ['address'],
+      $defs: {
+        Address: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] },
+      },
+      definitions: { Tag: { type: 'string', enum: ['a', 'b'] } },
+    };
+    const original = structuredClone(schema);
+    expect(sanitizeSchemaForGemini(schema)).toEqual({
+      type: 'OBJECT',
+      properties: {
+        address: { type: 'OBJECT', properties: { city: { type: 'STRING' } }, required: ['city'] },
+        tags: { type: 'ARRAY', items: { type: 'STRING', enum: ['a', 'b'] } },
+      },
+      required: ['address'],
+    });
+    expect(schema).toEqual(original);
+  });
+
+  it('combines both references to a nested property and lets sibling annotations win', () => {
+    const result = sanitizeSchemaForGemini({
+      $ref: '#/$defs/Outer',
+      properties: { address: { $ref: '#/$defs/Local', description: 'override' } },
+      $defs: {
+        Outer: { type: 'object', properties: { address: { $ref: '#/$defs/Base' } } },
+        Base: {
+          type: 'object',
+          description: 'original',
+          properties: { city: { type: 'string' } },
+          required: ['city'],
+        },
+        Local: { type: 'object', properties: { zip: { type: 'string' } }, required: ['zip'] },
+      },
+    });
+    expect(result.properties.address).toEqual({
+      type: 'OBJECT',
+      description: 'override',
+      properties: { city: { type: 'STRING' }, zip: { type: 'STRING' } },
+      required: ['city', 'zip'],
+    });
+  });
+
+  it('expands each sibling independently and keeps annotations at the recursion point', () => {
+    const root = { $ref: '#/$defs/Node' };
+    const result = sanitizeSchemaForGemini({
+      properties: { a: root, b: root },
+      $defs: {
+        Node: {
+          type: 'object',
+          properties: {
+            parent: root,
+            children: { type: 'array', items: { ...root, description: 'child nodes' } },
+          },
+        },
+      },
+    });
+    const node = {
+      type: 'OBJECT',
+      properties: {
+        parent: {},
+        children: { type: 'ARRAY', items: { description: 'child nodes' } },
+      },
+    };
+    expect(result.properties).toEqual({ a: node, b: node });
+  });
+
+  it('throws on an empty type intersection', () => {
+    expect(() =>
+      sanitizeSchemaForGemini({
+        $ref: '#/$defs/Value',
+        type: 'string',
+        $defs: { Value: { type: 'integer' } },
+      }),
+    ).toThrow(/Unsatisfiable schema/);
+  });
+
+  it('throws when a reference resolves to false', () => {
+    expect(() =>
+      sanitizeSchemaForGemini({ $ref: '#/$defs/Never', $defs: { Never: false } }),
+    ).toThrow(/resolves to false/);
+  });
+
+  it('keeps siblings when a reference resolves to true', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        $ref: '#/$defs/Anything',
+        type: 'string',
+        $defs: { Anything: true },
+      }),
+    ).toEqual({ type: 'STRING' });
+  });
+
+  it('keeps supported siblings for unresolvable and external references', () => {
+    expect(
+      sanitizeSchemaForGemini({
+        properties: {
+          x: { $ref: '#/$defs/Missing', description: 'keep me' },
+          y: { $ref: 'https://example.com/schema.json' },
+        },
+      }).properties,
+    ).toEqual({ x: { description: 'keep me' }, y: {} });
+  });
+});
+
+describe('Gemini tool schema constraints', () => {
+  it.each([
+    ['integer', 'number', { type: 'INTEGER' }],
+    [['integer', 'number'], 'number', { type: 'NUMBER' }],
+    ['number', ['number', 'integer'], { type: 'NUMBER' }],
+    [['string', 'null'], undefined, { type: 'STRING', nullable: true }],
+    [['number', 'null'], 'integer', { type: 'INTEGER' }],
+    [['null', 'number'], ['integer', 'null'], { type: 'INTEGER', nullable: true }],
+    [['string', 'number'], ['integer', 'boolean'], { type: 'INTEGER' }],
+  ])('intersects %j with %j before choosing a scalar type', (type, sibling, expected) => {
+    expect(
+      sanitizeSchemaForGemini({
+        $defs: { Value: { type } },
+        $ref: '#/$defs/Value',
+        ...(sibling && { type: sibling }),
+      }),
+    ).toEqual(expected);
+  });
+
+  it.each([
+    [
+      ['string', 'number'],
+      ['string', 'integer'],
+    ],
+    [
+      ['string', 'null'],
+      ['integer', 'null'],
+    ],
+  ])('rejects an unrepresentable intersection of %j and %j', (type, sibling) => {
+    expect(() =>
+      sanitizeSchemaForGemini({
+        $defs: { Value: { type } },
+        $ref: '#/$defs/Value',
+        type: sibling,
+      }),
+    ).toThrow(/union/i);
+  });
+
+  it.each([
+    [{ properties: { id: false } }, { properties: { id: { type: 'string' } } }],
+    [{ properties: { id: false }, required: ['id'] }, { properties: { id: true } }],
+    [{ properties: { id: { type: 'string' } } }, { properties: { id: false } }],
+    [{ items: false }, { items: { type: 'string' } }],
+    [{ items: { type: 'string' } }, { items: false }],
+  ])('rejects nested false schemas in %j intersected with %j', (base, sibling) => {
+    expect(() =>
+      sanitizeSchemaForGemini({ $defs: { Base: base }, $ref: '#/$defs/Base', ...sibling }),
+    ).toThrow(/false/);
+  });
+
+  it('intersects item constraints and treats true as unconstrained', () => {
+    const result = sanitizeSchemaForGemini({
+      $ref: '#/$defs/List',
+      $defs: {
+        List: {
+          type: 'array',
+          minItems: 2,
+          maxItems: 5,
+          items: { type: 'string', enum: ['a', 'b'] },
+        },
+      },
+      minItems: 1,
+      maxItems: 3,
+      items: { enum: ['b', 'c'] },
+    });
+    expect(result).toEqual({
+      type: 'ARRAY',
+      minItems: 2,
+      maxItems: 3,
+      items: { type: 'STRING', enum: ['b'] },
+    });
+    expect(sanitizeSchemaForGemini({ $ref: '#/base', base: result, items: true })).toEqual(result);
+  });
+
+  it('resolves encoded separators, escaped tokens and embedded resources using own keys only', () => {
+    const result = sanitizeSchemaForGemini({
+      $defs: Object.assign(Object.create({ inherited: { type: 'number' } }), {
+        'a/b~c': { type: 'integer' },
+        'x~2o': { type: 'string' },
+        child: {
+          $id: 'child',
+          $defs: { Value: { type: 'string' }, Alias: { $ref: '#/$defs/Value' } },
+        },
+        Value: { type: 'number' },
+      }),
+      properties: {
+        ['__proto__']: { $ref: '#/%24defs%2Fa~1b~0c' },
+        bad: { $ref: '#/$defs/x~2o' },
+        broken: { $ref: '#/$defs/%', description: 'kept' },
+        inherited: { $ref: '#/$defs/inherited' },
+        inner: { $ref: '#/$defs/child/$defs/Alias' },
+      },
+    });
+    expect(result.properties).toStrictEqual({
+      ['__proto__']: { type: 'INTEGER' },
+      bad: {},
+      broken: { description: 'kept' },
+      inherited: {},
+      inner: { type: 'STRING' },
+    });
+  });
+
+  it('bounds expansion even when a branching reference graph is acyclic', () => {
+    const defs: Record<string, unknown> = { 0: { type: 'integer' } };
+    for (let i = 1; i <= 12; i++) {
+      const child = { $ref: '#/$defs/' + (i - 1) };
+      defs[i] = { type: 'object', properties: { a: child, b: child } };
+    }
+    expect(() => sanitizeSchemaForGemini({ $defs: defs, $ref: '#/$defs/12' })).toThrow(
+      InvalidToolSchemaError,
+    );
+  });
+
+  it('rejects excessive expansion in either property order instead of omitting later types', () => {
+    const ref = (i: number) => ({ $ref: '#/$defs/' + i });
+    const $defs: Record<string, unknown> = { 0: { type: 'integer' } };
+    for (let i = 1; i <= 15; i++) {
+      $defs[i] = ref(i - 1);
+    }
+    const names = Array.from({ length: 17 }, (_, i) => 'p' + i);
+    for (const order of [names, [...names].reverse()]) {
+      const properties = Object.fromEntries(order.map((name) => [name, ref(15)]));
+      expect(() => sanitizeSchemaForGemini({ type: 'object', properties, $defs })).toThrow(
+        InvalidToolSchemaError,
+      );
+    }
+    const properties = Object.fromEntries(names.map((name) => [name, ref(14)]));
+    expect(sanitizeSchemaForGemini({ properties, $defs }).properties.p16).toEqual({
+      type: 'INTEGER',
+    });
+  });
+
+  it('limits copied fields without charging ignored metadata', () => {
+    const large = 'x'.repeat(65536);
+    const properties = Object.fromEntries(
+      Array.from({ length: 32 }, (_, i) => [i, { $ref: '#/large' }]),
+    );
+    expect(() =>
+      sanitizeSchemaForGemini({ properties, large: { type: 'string', enum: [large] } }),
+    ).toThrow(InvalidToolSchemaError);
+    const result = sanitizeSchemaForGemini({
+      properties,
+      large: { type: 'string', examples: [large] },
+    });
+    expect(result.properties[31]).toEqual({ type: 'STRING' });
+  });
+
+  it('skips disabled portable functions before checking their schemas', async () => {
+    const parameters = { type: 'object', properties: { id: { type: ['string', 'integer'] } } };
+    const tools = [{ type: 'function', function: { name: 'skip', parameters } }];
+    await expect(loadGoogleTools(tools, {}, { toolsDisabled: true })).resolves.toEqual([]);
+    await expect(loadGoogleTools(tools)).rejects.toThrow(InvalidToolSchemaError);
+  });
+
+  it('keeps portable declarations on the native allowlist after inlining', async () => {
+    const parameters = {
+      type: 'object',
+      properties: { city: { $ref: '#/$defs/City' } },
+      $defs: { City: { type: ['string', 'null'], minLength: 1 } },
+    };
+    const tools = await loadGoogleTools([
+      { type: 'function', function: { name: 'lookup', parameters } },
+    ]);
+    expect(tools[0].functionDeclarations?.[0].parameters).toEqual({
+      type: 'OBJECT',
+      properties: { city: { type: 'STRING', nullable: true } },
+    });
+  });
 });

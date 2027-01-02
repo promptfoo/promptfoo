@@ -969,8 +969,11 @@ describe('AI Studio tools', () => {
   });
 
   it('lets a prompt disable inherited declarations and tool modes (#10890)', async () => {
+    const parameters = { type: 'object', properties: { id: { type: ['integer', 'string'] } } };
     const provider = chat({
-      tools: [tool],
+      tools: [
+        { functionDeclarations: [{ name: 'disabled', parameters }], codeExecution: {} },
+      ] as unknown as GoogleProviderConfig['tools'],
       toolConfig: auto,
       tool_config: snakeFlags,
       passthrough: {
@@ -981,7 +984,7 @@ describe('AI Studio tools', () => {
     await provider.callApi('hi', context({ tool_choice: 'none' }));
     const sent = await body();
     expect(sent.toolConfig).toEqual({ ...maps, ...off });
-    expect(sent.tools).toEqual([{ googleSearch: {} }]);
+    expect(sent.tools).toEqual([{ codeExecution: {} }, { googleSearch: {} }]);
   });
 
   it.each(spellings)(

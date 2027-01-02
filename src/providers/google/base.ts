@@ -590,11 +590,13 @@ export abstract class GoogleGenericProvider implements ApiProvider {
    */
   protected async getAllTools(
     context?: CallApiContextParams,
-    options: { skipExecutableToolFiles?: boolean } = {},
+    options: { toolsDisabled?: boolean } = {},
   ): Promise<Tool[]> {
     await this.initializeMCP();
-    // Get MCP tools if client is available
-    const mcpTools = this.mcpClient ? transformMCPToolsToGoogle(this.mcpClient.getAllTools()) : [];
+    const mcpTools =
+      !options.toolsDisabled && this.mcpClient
+        ? transformMCPToolsToGoogle(this.mcpClient.getAllTools())
+        : [];
 
     // Get tools from prompt-level config first, fall back to provider config
     // This allows per-prompt tool overrides in test cases
