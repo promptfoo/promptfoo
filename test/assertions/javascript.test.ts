@@ -234,7 +234,9 @@ describe('JavaScript verdicts and scores', () => {
 
   it('preserves the fields and nested assertion of a frozen custom grade', async () => {
     class CustomGrade {
-      score = 0.4;
+      get score() {
+        return 0.4;
+      }
       namedScores = { safety: 0.7 };
       tokensUsed = { total: 3 };
       get pass() {
@@ -279,6 +281,93 @@ describe('JavaScript verdicts and scores', () => {
       type: 'not-javascript',
     });
     expect(result).toMatchObject({ pass: !pass, score: 0.75, reason: '' });
+  });
+
+  describe('GradingResult threshold enforcement', () => {
+    it('fails a GradingResult object whose score is below threshold while preserving score and metrics', async () => {
+      const result = await grade(
+        `return {
+          pass: true,
+          score: 0.4,
+          reason: 'Matched 2 of 5 checks',
+          namedScores: { coverage: 0.4 },
+        };`,
+        { threshold: 0.8 },
+      );
+      expect(result).toMatchObject({
+        pass: false,
+        score: 0.4,
+        reason: 'JavaScript score 0.4 is less than threshold 0.8: Matched 2 of 5 checks',
+        namedScores: { coverage: 0.4 },
+      });
+    });
+
+    it('uses the threshold message alone when a below-threshold GradingResult has an empty reason', async () => {
+      const result = await grade(() => ({ pass: true, score: 0.25, reason: '' }), {
+        threshold: 0.5,
+      });
+      expect(result).toMatchObject({
+        pass: false,
+        score: 0.25,
+        reason: 'JavaScript score 0.25 is less than threshold 0.5',
+      });
+    });
+
+    it.each([
+      { pass: true, score: 0.8, threshold: 0.8 },
+      { pass: false, score: 0.9, threshold: 0.8 },
+      { pass: true, score: 0, threshold: 0 },
+    ])('keeps pass=$pass at $score', async ({ pass, score, threshold }) => {
+      const returned = Object.freeze({ pass, score, reason: 'original' });
+      expect(await grade(() => returned, { threshold })).toMatchObject(returned);
+    });
+
+    it('enforces a zero threshold on a frozen grade with a negative score', async () => {
+      const returned = Object.freeze({ pass: true, score: -0.25, reason: 'negative' });
+      expect(await grade(() => returned, { threshold: 0 })).toMatchObject({
+        pass: false,
+        score: -0.25,
+        reason: 'JavaScript score -0.25 is less than threshold 0: negative',
+      });
+    });
+
+    it.each([
+      { score: 0.4, pass: true, reason: 'below threshold' },
+      { score: 0.9, pass: false, reason: 'above threshold' },
+    ])('checks $score before inversion', async ({ score, pass, reason }) => {
+      const result = await grade(async () => ({ pass: true, score, reason }), {
+        type: 'not-javascript',
+        threshold: 0.8,
+      });
+      expect(result).toMatchObject({ pass, score, reason });
+    });
+
+    it('keeps the reason from the graded snapshot when inverting', async () => {
+      let reads = 0;
+      const result = await grade(
+        () => ({
+          pass: true,
+          score: 0.4,
+          get reason() {
+            return ++reads <= 2 ? 'partial' : 'changed after grading';
+          },
+        }),
+        { type: 'not-javascript', threshold: 0.8 },
+      );
+      expect(result).toMatchObject({ pass: true, score: 0.4, reason: 'partial' });
+    });
+
+    it('records score and threshold reason without failing when weight is zero', async () => {
+      const result = await grade(() => ({ pass: true, score: 0.4, reason: 'partial' }), {
+        threshold: 0.8,
+        weight: 0,
+      });
+      expect(result).toMatchObject({
+        pass: true,
+        score: 0.4,
+        reason: 'JavaScript score 0.4 is less than threshold 0.8: partial',
+      });
+    });
   });
 });
 

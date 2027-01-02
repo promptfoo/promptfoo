@@ -171,19 +171,28 @@ export function normalizeScriptAssertionResult(
     };
   }
 
-  const pass = result.pass !== inverse;
-  return {
-    ...result,
-    pass,
-    reason: inverse
-      ? pass
-        ? 'Assertion passed'
-        : result.reason && result.reason !== 'Assertion passed'
-          ? result.reason
-          : `${labels.code} returned true`
-      : result.reason,
-    assertion: result.assertion ?? assertion,
-  };
+  // Snapshot the grade once, including inherited or non-enumerable fields.
+  const { pass, score, reason, assertion: nested, ...metadata } = result;
+  const grade = { ...metadata, pass, score, reason, assertion: nested ?? assertion };
+  const { threshold } = assertion;
+  if (threshold !== undefined && grade.score < threshold) {
+    grade.pass = false;
+    const message = `${labels.language} score ${grade.score} is less than threshold ${threshold}`;
+    grade.reason = grade.reason ? `${message}: ${grade.reason}` : message;
+  }
+
+  if (inverse) {
+    grade.pass = !grade.pass;
+    if (labels.language === 'JavaScript') {
+      // Custom JavaScript explanations, even empty ones, survive both inverse outcomes.
+      grade.reason = reason;
+    } else if (grade.pass) {
+      grade.reason = 'Assertion passed';
+    } else if (!grade.reason || grade.reason === 'Assertion passed') {
+      grade.reason = `${labels.code} returned true`;
+    }
+  }
+  return grade;
 }
 
 /**
@@ -205,14 +214,6 @@ export function normalizeScriptObjectResult(
     throw new Error(
       `${labels.language} assertion must return a boolean, number, or {pass, score, reason} object with finite scores and weights. Got type ${typeof result}.`,
     );
-  }
-
-  if (assertion.threshold !== undefined && gradingResult.score < assertion.threshold) {
-    gradingResult.pass = false;
-    const scoreMessage = `${labels.language} score ${gradingResult.score} is less than threshold ${assertion.threshold}`;
-    gradingResult.reason = gradingResult.reason
-      ? `${scoreMessage}: ${gradingResult.reason}`
-      : scoreMessage;
   }
 
   return normalizeScriptAssertionResult(

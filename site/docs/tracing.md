@@ -330,6 +330,8 @@ module.exports = (_output, context) => {
 
 Use this only when the provider's turn index identifies an individual generation and its markers distinguish main-agent from subagent activity. A marker or tool span records instrumented evidence; it does not establish complete coverage of uninstrumented work.
 
+The example above returns a boolean. If your [JavaScript assertion](/docs/configuration/expected-outputs/javascript) returns a grading result instead, it must return `pass: true` and meet any configured `threshold`. For example, `{ pass: true, score: 0.6, reason: '3 of 5 calls batched' }` fails at `threshold: 0.8`. `not-javascript` inverts that verdict after the threshold check and preserves the score and original reason.
+
 Codex SDK and app-server turn markers are still useful for correlating item spans and token usage to a provider turn, but they cannot distinguish batched from sequential tool calls within that turn because those APIs do not expose internal model-generation boundaries.
 
 :::note Caveats
