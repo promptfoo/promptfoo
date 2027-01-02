@@ -4,6 +4,7 @@ import path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import cliState from '../../src/cliState';
 import {
   generateOptimizedPromptCandidates,
   optimizePromptTestSuite,
@@ -14,6 +15,7 @@ import * as time from '../../src/util/time';
 import { createMockProvider } from '../factories/provider';
 
 import type { TestSuite } from '../../src/types/index';
+import type { InternalEvaluateOptions } from '../../src/types/internal';
 
 function candidates(...prompts: string[]) {
   return { output: JSON.stringify({ candidates: prompts.map((prompt) => ({ prompt })) }) };
@@ -137,7 +139,16 @@ it('limits concurrent provider calls and applies the configured delay during opt
     active--;
   });
   await optimizePromptTestSuite(
-    { evaluateOptions: { maxConcurrency: 1, delay: 50, repeat: 2, cache: true } },
+    {
+      evaluateOptions: {
+        maxConcurrency: 8,
+        delay: 50,
+        repeat: 2,
+        cache: true,
+        generateSuggestions: true,
+        suggestionsCount: 2,
+      },
+    },
     suite({ providers: [provider] }),
   );
   expect(peak).toBe(1);
@@ -429,4 +440,149 @@ it('samples ordered examples from the selected prompt', async () => {
   const output = (sample: { output: string }) => sample.output;
   expect(failures.map(output)).toEqual(indices.slice(0, 6).map((index) => 'miss ' + index));
   expect(successes.map(output)).toEqual(indices.slice(0, 3).map((index) => 'better ' + index));
+});
+
+it.each([undefined, 0.5])(
+  'selects the range once with split %s and counts only selected tests',
+  async (validationSplit) => {
+    const tests = Array.from({ length: 5 }, (_, i) => ({ vars: { row: String(i) } }));
+    const input = suite({ tests });
+    const result = await optimizePromptTestSuite(
+      { evaluateOptions: { filterRange: '1:3' } },
+      input,
+      { validationSplit },
+    );
+    expect(result.searchTestCount).toBe(validationSplit ? 1 : 2);
+    expect(result.validationTestCount).toBe(validationSplit ? 1 : 0);
+    const selected = validationSplit ? ['1'] : ['1', '2'];
+    for (const evaluation of [
+      result.baselineEval,
+      ...result.rounds.map((round) => round.candidateEval),
+    ]) {
+      expect(new Set(evaluation.results.map((row) => row.testCase.vars?.row))).toEqual(
+        new Set(selected),
+      );
+    }
+    if (validationSplit) {
+      for (const evaluation of [
+        result.baselineValidationEval,
+        ...result.rounds.map((round) => round.candidateValidationEval),
+      ]) {
+        expect(new Set(evaluation?.results.map((row) => row.testCase.vars?.row))).toEqual(
+          new Set(['2']),
+        );
+      }
+    }
+    expect(input.tests).toHaveLength(5);
+  },
+);
+
+it('lets beforeAll run before a range but rejects ambiguous validation partitions', async () => {
+  const input = suite({
+    tests: [{ vars: { row: 'a' } }, { vars: { row: 'b' } }],
+    extensions: beforeAllHook('suite.tests.reverse()'),
+  });
+  const config = { evaluateOptions: { filterRange: '0:1' } };
+  await expect(optimizePromptTestSuite(config, input, { validationSplit: 0.5 })).rejects.toThrow(
+    /extensions/,
+  );
+  expect(input.providers[0].callApi).not.toHaveBeenCalled();
+  const result = await optimizePromptTestSuite(config, input);
+  expect(result.baselineEval.results.map((row) => row.testCase.vars?.row)).toEqual(['b']);
+});
+
+it('never replaces an empty range with an implicit default row', async () => {
+  const config = { evaluateOptions: { filterRange: '2:4' } };
+  const options = { validationSplit: 0.5 };
+  await expect(
+    optimizePromptTestSuite(config, suite({ tests: [{}, {}] }), options),
+  ).rejects.toThrow(/did not select any tests/);
+  await expect(optimizePromptTestSuite(config, suite(), options)).rejects.toThrow(
+    /No eval test cases ran/,
+  );
+  expect(suggestions.callApi).not.toHaveBeenCalled();
+  const result = await optimizePromptTestSuite(
+    { evaluateOptions: { filterRange: '0:1' } },
+    suite(),
+    options,
+  );
+  expect(result.searchTestCount).toBe(1);
+  expect(result.validationTestCount).toBe(0);
+});
+
+it.each([0, -1, Number.NaN])('preserves concurrency for a disabled delay of %s', async (delay) => {
+  const provider = echo();
+  const seen: Array<number | undefined> = [];
+  const parent = cliState.maxConcurrency;
+  vi.mocked(provider.callApi).mockImplementation(async (prompt) => {
+    seen.push(cliState.maxConcurrency);
+    return { output: prompt };
+  });
+  const sleep = vi.spyOn(time, 'sleep').mockResolvedValue(undefined);
+  await optimizePromptTestSuite(
+    { evaluateOptions: { maxConcurrency: 3, delay } },
+    suite({ providers: [provider], tests: [{}, {}] }),
+    { validationSplit: 0.5 },
+  );
+  expect(seen).toEqual(Array(6).fill(3));
+  expect(sleep).not.toHaveBeenCalled();
+  expect(cliState.maxConcurrency).toBe(parent);
+});
+
+it('stops waiting when the suggestion provider ignores cancellation', async () => {
+  const controller = new AbortController();
+  suggestions.callApi.mockImplementationOnce(async () => {
+    controller.abort();
+    return new Promise<never>(() => {});
+  });
+  await expect(
+    generateOptimizedPromptCandidates({
+      prompt: 'seed',
+      failures: [],
+      successes: [],
+      abortSignal: controller.signal,
+    }),
+  ).rejects.toThrow('Operation cancelled');
+  expect(suggestions.callApi).toHaveBeenCalledWith(expect.any(String), undefined, {
+    abortSignal: controller.signal,
+  });
+});
+
+it('uses the config signal unless an explicit optimizer signal overrides it', async () => {
+  const provider = echo();
+  const input = suite({ providers: [provider] });
+  const evaluateOptions: InternalEvaluateOptions = { abortSignal: AbortSignal.abort() };
+  await expect(optimizePromptTestSuite({ evaluateOptions }, input)).rejects.toThrow(
+    'Operation cancelled',
+  );
+  expect(provider.callApi).not.toHaveBeenCalled();
+  const controller = new AbortController();
+  const result = await optimizePromptTestSuite({ evaluateOptions }, input, {
+    abortSignal: controller.signal,
+  });
+  expect(result.improved).toBe(true);
+  expect(suggestions.callApi).toHaveBeenCalledWith(expect.any(String), undefined, {
+    abortSignal: controller.signal,
+  });
+});
+
+it.each([1, 2])('stops on target call %i without returning a partial result', async (cancelAt) => {
+  const provider = echo();
+  const controller = new AbortController();
+  let calls = 0;
+  vi.mocked(provider.callApi).mockImplementation(async (prompt) => {
+    if (++calls === cancelAt) {
+      controller.abort();
+    }
+    return { output: prompt };
+  });
+  await expect(
+    optimizePromptTestSuite(
+      { evaluateOptions: { maxConcurrency: 1 } },
+      suite({ providers: [provider] }),
+      { abortSignal: controller.signal },
+    ),
+  ).rejects.toThrow('Operation cancelled');
+  expect(suggestions.callApi).toHaveBeenCalledTimes(cancelAt - 1);
+  expect(provider.callApi).toHaveBeenCalledTimes(cancelAt);
 });

@@ -25,14 +25,25 @@ export async function generatePrompts(
   num: number,
   abortSignal?: AbortSignal,
 ): Promise<GeneratePromptsOutput> {
+  return runSuggestionTask(
+    () => generatePromptsWithProvider(prompt, num, abortSignal),
+    abortSignal,
+  );
+}
+
+// Both prompt generation and optimization must stop waiting even if a provider ignores the signal.
+export async function runSuggestionTask<T>(
+  run: () => Promise<T>,
+  abortSignal?: AbortSignal,
+): Promise<T> {
   abortSignal?.throwIfAborted();
   if (!abortSignal) {
-    return generatePromptsWithProvider(prompt, num);
+    return run();
   }
-  return new Promise((resolve, reject) => {
+  return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(abortSignal.reason);
     abortSignal.addEventListener('abort', onAbort, { once: true });
-    generatePromptsWithProvider(prompt, num, abortSignal).then(
+    run().then(
       (result) => {
         abortSignal.removeEventListener('abort', onAbort);
         resolve(result);
