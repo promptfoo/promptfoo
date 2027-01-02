@@ -349,6 +349,78 @@ describe('TheRouter requests', () => {
     });
   });
 
+  it.each([
+    [model, sol],
+    [sol, model],
+    [model, 'openai/gpt-4o'],
+  ])('renders provider effort once for %s with fallback %s', async (primary, fallback) => {
+    const effort = vi.fn().mockReturnValueOnce('high').mockReturnValue('none');
+    const p = provider({ models: [fallback], reasoning_effort: effort, temperature: 0.4 }, primary);
+    await p.callApi('Hi');
+    const body = await request().json();
+    expect(effort).toHaveBeenCalledOnce();
+    expect(body.reasoning_effort).toBe('high');
+    expect(body.temperature).toBe(fallback === 'openai/gpt-4o' ? 0.4 : undefined);
+  });
+
+  it('resolves prompt effort once and skips shadowed callbacks for rendered GPT-6 fallbacks', async () => {
+    const shadowed = vi.fn(() => 'none');
+    const selected = vi
+      .fn()
+      .mockReturnValueOnce('high')
+      .mockImplementation(() => {
+        throw new Error('effort rendered twice');
+      });
+    const target = vi.fn(() => sol);
+    const p = provider({ models: [target], reasoning_effort: shadowed, temperature: 0.4 });
+    await p.callApi('Hi', {
+      vars: {},
+      prompt: { raw: 'Hi', label: 'Hi', config: { reasoning_effort: selected } },
+    });
+    expect(target).toHaveBeenCalledOnce();
+    expect(selected).toHaveBeenCalledOnce();
+    expect(shadowed).not.toHaveBeenCalled();
+    const body = await request().json();
+    expect(body.reasoning_effort).toBe('high');
+    expect(body).not.toHaveProperty('temperature');
+  });
+
+  it('renders each candidate once when an undefined prompt effort falls through', async () => {
+    const omit = vi.fn(() => undefined);
+    const selected = vi.fn(() => 'none');
+    const p = provider({ models: [sol], reasoning_effort: selected, temperature: 0.4 });
+    await p.callApi('Hi', {
+      vars: {},
+      prompt: { raw: 'Hi', label: 'Hi', config: { reasoning_effort: omit } },
+    });
+    expect(omit).toHaveBeenCalledOnce();
+    expect(selected).toHaveBeenCalledOnce();
+    expect(await request().json()).toMatchObject({ reasoning_effort: 'none', temperature: 0.4 });
+  });
+
+  it.each([null, '', undefined])('does not retry a cleared effort callback (%j)', async (value) => {
+    const effort = vi.fn(() => value);
+    const p = provider({ models: [sol], reasoning_effort: effort, temperature: 0.4 });
+    await p.callApi('Hi');
+    expect(effort).toHaveBeenCalledOnce();
+    const body = await request().json();
+    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body).not.toHaveProperty('temperature');
+  });
+
+  it('skips the provider callback for a reasoning primary with prompt passthrough effort', async () => {
+    const shadowed = vi.fn(() => 'none');
+    const selected = vi.fn(() => 'high');
+    const p = provider({ models: [sol], reasoning_effort: shadowed }, 'openai/o3');
+    await p.callApi('Hi', {
+      vars: {},
+      prompt: { raw: 'Hi', label: 'Hi', config: { passthrough: { reasoning_effort: selected } } },
+    });
+    expect(shadowed).not.toHaveBeenCalled();
+    expect(selected).toHaveBeenCalledOnce();
+    expect((await request().json()).reasoning_effort).toBe('high');
+  });
+
   it('honors a rendered DeepSeek fallback without stripping sampling from opaque aliases', async () => {
     const p = provider(
       { temperature: 0.4, models: ['{{ candidate }}'] },

@@ -43,7 +43,9 @@ import { OpenAiGenericProvider } from './';
 import { calculateOpenAIUsageCost, usesAzureOpenAiBilling } from './billing';
 import {
   applyGpt6RequestRules,
+  applyGpt6SamplingRules,
   getGpt6ChatReasoningEffort,
+  getGpt6Variant,
   getShorthandReasoning,
   isGpt6Model,
   resolveGpt6ChatOutputCap,
@@ -57,6 +59,7 @@ import {
   prepareOpenAiReasoningEffort,
   prepareOpenAiResponseFormat,
   prepareOpenAiTools,
+  prepareRouterModels,
 } from './prepare';
 import { assertChatHasNoResponseHistory } from './routing';
 import {
@@ -536,6 +539,18 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       capabilityModelName.includes('/o4');
     const isGPT6Model = isGpt6Model(capabilityModelName);
     const isOpenRouter = this.usesOpenRouter();
+    const system = isOpenRouter ? 'openrouter' : this.getGenAISystem();
+    // TheRouter shares a single effort across the route. Resolve fallbacks before running callbacks.
+    let route: unknown[] | undefined;
+    if (system === 'therouter') {
+      overrides.model ??= this.modelName;
+      route = prepareRouterModels(overrides, system, config, context);
+    }
+    const gpt6Fallbacks = route
+      ?.slice(1)
+      .map(getGpt6Variant)
+      .filter((variant) => variant !== undefined);
+    const useGpt6Effort = isGPT6Model || !!gpt6Fallbacks?.length;
     const isReasoningModel = usesConfiguredCapabilities
       ? this.isReasoningModel()
       : this.isReasoningCapabilityModel(capabilityModelName);
@@ -580,7 +595,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         delete overrides.reasoning_effort;
       }
     } else if (
-      !isGPT6Model &&
+      !useGpt6Effort &&
       !isOpenRouter &&
       config.reasoning_effort &&
       (isReasoningModel || capabilityModelName.includes('gpt-oss'))
@@ -683,7 +698,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
 
     // Whether a native GPT-6 request reasons decides which environment limit applies to it.
     const gpt6Effort =
-      isGPT6Model && !isOpenRouter
+      useGpt6Effort && !isOpenRouter
         ? getGpt6ChatReasoningEffort(this.config, context?.prompt?.config, (value) =>
             renderVarsInObject(value, context?.vars ?? {}),
           )
@@ -731,8 +746,16 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
       bridgesGptChatTools: this.bridgesGptChatTools,
     });
 
-    const system = this.usesOpenRouter() ? 'openrouter' : this.getGenAISystem();
-    applyGatewayRequestRules(body, system, config, context);
+    if (gpt6Fallbacks?.length) {
+      if (!isGPT6Model) {
+        // Keep the field present even when cleared so the gateway cannot render it again.
+        body.reasoning_effort = gpt6Effort || undefined;
+      }
+      for (const variant of gpt6Fallbacks) {
+        applyGpt6SamplingRules(body, variant, body.reasoning_effort);
+      }
+    }
+    applyGatewayRequestRules(body, system, config, context, route);
 
     return {
       body,

@@ -862,8 +862,8 @@ export function applyGatewayRequestRules(
   system: string,
   config: object,
   context?: CallApiContextParams,
+  models = prepareRouterModels(body, system, config, context),
 ): void {
-  const models = prepareRouterModels(body, system, config, context);
   if (
     system === 'therouter' &&
     models.some(
