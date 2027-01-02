@@ -8,9 +8,12 @@ import { deleteCommand } from '../../src/commands/delete';
 import { listCommand } from '../../src/commands/list';
 import { showCommand } from '../../src/commands/show';
 import { getDb } from '../../src/database/index';
+import { evalsTable } from '../../src/database/tables';
 import logger from '../../src/logger';
 import { runDbMigrations } from '../../src/migrate';
 import Eval from '../../src/models/eval';
+import { updateResult } from '../../src/util/database';
+import { oldStyleEval } from '../factories/data/eval/database_records';
 import {
   createCompletedPrompt,
   createEvaluateResult,
@@ -277,4 +280,149 @@ it('reports a failed deletion and leaves the run readable', async () => {
   } finally {
     await db.run('DROP TRIGGER fail_delete');
   }
+});
+
+it('compares saved scores without printing the underlying replies', async () => {
+  const evaluation = await save('eval-pair', 'Rome', 1000, 'First', 'Second');
+  for (const [promptIdx, label] of ['First', 'Second'].entries()) {
+    const prompt = createCompletedPrompt(label);
+    await evaluation.addResult(
+      createEvaluateResult({ testIdx: 1, promptIdx, prompt, score: promptIdx }),
+    );
+  }
+  const { stdout } = await ok('show', 'eval', 'eval-pair', '--compare', '1,0');
+  expect(stdout).toContain('2 paired tests');
+  expect(stdout).toContain('Gap (1 - 0): 0.5000');
+  expect(stdout).toContain('95% CI [0.0000, 1.0000]');
+  expect(stdout).not.toContain('Rome reply');
+});
+
+it('reports a malformed comparison instead of silently showing the default table', async () => {
+  await seed();
+  const result = await run('show', 'eval', '--compare', '0,');
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain('zero-based');
+});
+
+it('pairs older exports using table positions when the flat results have no indices', async () => {
+  const legacy = oldStyleEval();
+  const second = structuredClone(legacy.results.table.body[0]);
+  second.outputs[0].score = 0.5;
+  legacy.results.table.body.push(second);
+  const db = await getDb();
+  await db.insert(evalsTable).values(legacy);
+  const { stdout } = await ok('show', 'eval', legacy.id, '--compare', '0,1');
+  expect(stdout).toContain('2 paired tests');
+  expect(stdout).toContain('Gap (0 - 1): -0.2500');
+});
+
+it('uses saved table ratings for indexed legacy results without writing back vars', async () => {
+  const legacy = oldStyleEval();
+  const { table, results } = legacy.results;
+  table.body.push(structuredClone(table.body[0]));
+  legacy.results.results = [
+    [0.75, 0.75],
+    [1, 0],
+  ]
+    .flatMap((scores, testIdx) =>
+      scores.map((score, promptIdx) => {
+        table.body[testIdx].outputs[promptIdx].score = score;
+        return { ...results[promptIdx], testIdx, promptIdx, score };
+      }),
+    )
+    .reverse();
+  const db = await getDb();
+  await db.insert(evalsTable).values(legacy);
+  const evaluation = await Eval.findById(legacy.id);
+  if (!evaluation) {
+    throw new Error('Missing legacy evaluation');
+  }
+  const edited = await evaluation.getTable();
+  for (const [score, expected] of [
+    [0, '-0.3750'],
+    [1, '0.6250'],
+  ] as const) {
+    for (const row of edited.body) {
+      const pass = score === 1;
+      Object.assign(row.outputs[0], { score, pass, gradingResult: { score, pass } });
+    }
+    await updateResult(legacy.id, undefined, edited);
+    await db.update(evalsTable).set({ vars: null });
+    const { stdout } = await ok('show', 'eval', '--compare', '0,1');
+    expect.soft(stdout).toContain('Gap (0 - 1): ' + expected);
+    expect
+      .soft(await db.select({ vars: evalsTable.vars }).from(evalsTable))
+      .toEqual([{ vars: null }]);
+  }
+});
+
+it('honors per-test repeat overrides in a saved comparison', async () => {
+  const prompts = [createCompletedPrompt('Left'), createCompletedPrompt('Right')];
+  const evaluation = await Eval.create({}, prompts, { runtimeOptions: { repeat: 2 } });
+  for (const testIdx of [0, 1]) {
+    for (const [promptIdx, prompt] of prompts.entries()) {
+      await evaluation.addResult(
+        createEvaluateResult({
+          testIdx,
+          promptIdx,
+          prompt,
+          testCase: { options: { repeat: 1 } },
+          score: promptIdx === 0 ? 1 : testIdx,
+        }),
+      );
+    }
+  }
+  const { stdout } = await ok('show', 'eval', evaluation.id, '--compare', '0,1');
+  expect(stdout).toContain('Gap (0 - 1): 0.5000');
+  expect(stdout).toContain('95% CI [0.0000, 1.0000]');
+
+  // A result with no override still inherits the run-wide repeat count.
+  await evaluation.addResult(createEvaluateResult({ testIdx: 2 }));
+  const result = await run('show', 'eval', evaluation.id, '--compare', '0,1');
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain('Repeated runs');
+});
+
+it.each([
+  { name: 'unindexed repeats', repeated: true, columns: [] },
+  { name: 'partially indexed repeats', repeated: true, columns: [0, 1, 0] },
+  { name: 'partially indexed duplicates', repeated: false, columns: [0, 0, 0] },
+])('rejects legacy $name before using table positions', async ({ repeated, columns }) => {
+  const legacy = oldStyleEval();
+  const { table, results } = legacy.results;
+  table.body.push(structuredClone(table.body[0]));
+  // In mixed exports only the final observation lacks a prompt index.
+  legacy.results.results = [...results, ...results].map((result, i) => ({
+    ...result,
+    ...(repeated && { repeatGroupId: 'same-case' }),
+    ...(columns.length > 0 && { testIdx: Math.floor(i / 2), promptIdx: columns[i] }),
+  }));
+  const db = await getDb();
+  await db.insert(evalsTable).values(legacy);
+  const result = await run('show', 'eval', legacy.id, '--compare', '0,1');
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(repeated ? 'Repeated runs' : 'partially indexed');
+  expect(result.stdout).not.toContain('95% CI');
+});
+
+it('rejects repeated evals saved before per-result repeat IDs', async () => {
+  const legacy = oldStyleEval();
+  legacy.results.table.body.push(structuredClone(legacy.results.table.body[0]));
+  const db = await getDb();
+  await db.insert(evalsTable).values({ ...legacy, runtimeOptions: { repeat: 2 } });
+  const result = await run('show', 'eval', legacy.id, '--compare', '0,1');
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain('Repeated runs');
+  expect(result.stdout).not.toContain('95% CI');
+});
+
+it('keeps a successful manual regrade even when an old assertion message remains', async () => {
+  const evaluation = await save('eval-regrade', 'Rome', 1000, 'First', 'Second');
+  await evaluation.addResult(
+    createEvaluateResult({ testIdx: 1, error: 'old mismatch', success: true, score: 1 }),
+  );
+  await evaluation.addResult(createEvaluateResult({ testIdx: 1, promptIdx: 1, score: 0 }));
+  const { stdout } = await ok('show', 'eval', 'eval-regrade', '--compare', '0,1');
+  expect(stdout).toContain('2 paired tests');
+  expect(stdout).toContain('Gap (0 - 1): 0.5000');
 });

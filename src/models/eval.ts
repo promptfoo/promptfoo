@@ -44,6 +44,7 @@ import {
 import { calculateFilteredMetrics } from '../util/calculateFilteredMetrics';
 import { convertResultsToTable } from '../util/convertEvalResultsToTable';
 import { randomSequence, sha256 } from '../util/createHash';
+import { comparePairedScores } from '../util/eval/pairedScores';
 import { calculateRepeatStability, RepeatStabilityCalculator } from '../util/eval/repeatStability';
 import { convertTestResultsToTableRow } from '../util/exportToFile/index';
 import { isNonTransientHttpStatus, NON_TRANSIENT_HTTP_STATUSES } from '../util/fetch/errors';
@@ -417,7 +418,7 @@ export default class Eval {
    */
   shareableUrl?: string;
 
-  static async latest() {
+  static async latest(options?: { backfillVars?: boolean }) {
     const db = await getDb();
     const db_results = await db
       .select({
@@ -431,10 +432,10 @@ export default class Eval {
       return undefined;
     }
 
-    return await Eval.findById(db_results[0].id);
+    return Eval.findById(db_results[0].id, options);
   }
 
-  static async findById(id: string) {
+  static async findById(id: string, { backfillVars = true } = {}) {
     const db = await getDb();
 
     const evalData = await db.select().from(evalsTable).where(eq(evalsTable.id, id)).all();
@@ -491,7 +492,7 @@ export default class Eval {
     }
 
     // backfill vars
-    if (!eval_.vars || eval_.vars.length === 0) {
+    if (backfillVars && (!eval_.vars || eval_.vars.length === 0)) {
       const vars = await EvalQueries.getVarsFromEval(id);
       evalInstance.setVars(vars);
       await EvalQueries.setVars(id, vars);
@@ -1514,6 +1515,62 @@ export default class Eval {
     );
 
     return stats;
+  }
+
+  private async *scoreBatches() {
+    const repeat = this.runtimeOptions?.repeat ?? this.config.evaluateOptions?.repeat ?? 1;
+    const repeatError = 'Repeated runs are not independent cases. Compare an eval without repeats.';
+    if (!this.useOldResults()) {
+      for await (const batch of this.fetchResultsBatched()) {
+        // The evaluator lets individual tests override the run-wide repeat count.
+        if (batch.some((r) => (r.testCase?.options?.repeat ?? repeat) > 1)) {
+          throw new Error(repeatError);
+        }
+        yield batch;
+      }
+      return;
+    }
+
+    invariant(this.oldResults, 'Old results not found');
+    const { results, table } = this.oldResults;
+    // Older exports may have repeat metadata only on the run or only on the flat results.
+    if (
+      repeat > 1 ||
+      results?.some((r) => r.repeatGroupId !== undefined || (r.repeatIndex ?? 0) > 0)
+    ) {
+      throw new Error(repeatError);
+    }
+    if (results?.some((r) => r.testIdx != null || r.promptIdx != null)) {
+      if (results.some((r) => r.testIdx == null || r.promptIdx == null)) {
+        throw new Error('Cannot pair partially indexed legacy results.');
+      }
+      // Ratings update only the table. Keep execution errors, repeats and duplicate
+      // observations from indexed results, which can arrive in completion order.
+      const rows = new Map(table.body.map((row, i) => [row.testIdx ?? i, row.outputs]));
+      for (const result of results) {
+        const cell = rows.get(result.testIdx)?.[result.promptIdx];
+        if (!cell) {
+          yield [result];
+          continue;
+        }
+        const { score, pass, gradingResult } = cell;
+        yield [
+          { ...result, score, success: pass, gradingResult: gradingResult ?? result.gradingResult },
+        ];
+      }
+      return;
+    }
+
+    // Older exports only identify pairs by position in the table.
+    for (const [i, row] of table.body.entries()) {
+      yield row.outputs.flatMap((cell, promptIdx) =>
+        cell ? [{ ...cell, testIdx: row.testIdx ?? i, promptIdx, success: cell.pass }] : [],
+      );
+    }
+  }
+
+  getPairedScores(left: number, right: number) {
+    return comparePairedScores(this.scoreBatches(), left, right);
   }
 
   async getRepeatStability(): Promise<RepeatStabilitySummary | undefined> {

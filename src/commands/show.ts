@@ -2,6 +2,7 @@ import chalk from 'chalk';
 import logger from '../logger';
 import Eval from '../models/eval';
 import { generateTable, wrapTable } from '../table';
+import telemetry from '../telemetry';
 import { getDatasetFromHash, getPromptFromHash, hasRecentEvalWithIdPrefix } from '../util/database';
 import { printBorder, setupEnv } from '../util/index';
 import type { Command } from 'commander';
@@ -62,8 +63,9 @@ function showPrompt(id: string, prompt: MatchedPrompt | undefined) {
   printResourceHint('dataset');
 }
 
-export async function handleEval(id?: string) {
-  const eval_ = id === undefined ? await Eval.latest() : await Eval.findById(id);
+export async function handleEval(id?: string, compare?: string) {
+  const options = { backfillVars: compare === undefined };
+  const eval_ = id === undefined ? await Eval.latest(options) : await Eval.findById(id, options);
   if (!eval_) {
     if (id === undefined) {
       logger.error('No eval found');
@@ -73,6 +75,36 @@ export async function handleEval(id?: string) {
       logger.info(`Run ${chalk.green('promptfoo list evals')} to see available evaluation IDs.`);
     }
     process.exitCode = 1;
+    return;
+  }
+  if (compare !== undefined) {
+    try {
+      if (!/^\d+,\d+$/.test(compare)) {
+        throw new Error('Expected two zero-based column indices, e.g. --compare 0,1.');
+      }
+      const [left, right] = compare.split(',').map(Number);
+      const { count, missing, invalid, leftMean, rightMean, gap, bootstrap } =
+        await eval_.getPairedScores(left, right);
+      telemetry.record('command_used', { name: 'show eval compare' });
+      logger.info(
+        `Eval ${eval_.id} | ${count} paired tests | ${missing} incomplete, ${invalid} invalid excluded`,
+      );
+      logger.info(
+        `Mean scores: column ${left} = ${leftMean.toFixed(4)}, column ${right} = ${rightMean.toFixed(4)}`,
+      );
+      logger.info(
+        `Gap (${left} - ${right}): ${gap.toFixed(4)} | paired bootstrap 95% CI [${bootstrap.lower.toFixed(4)}, ${bootstrap.upper.toFixed(4)}]`,
+      );
+      logger.info(
+        `Bootstrap leads (${bootstrap.draws} draws, seed ${bootstrap.seed}): column ${left} = ${bootstrap.left}, column ${right} = ${bootstrap.right}, ties = ${bootstrap.tied}`,
+      );
+      if (bootstrap.lower === bootstrap.upper) {
+        logger.info('The interval has zero width. The observed tests may not capture variation.');
+      }
+    } catch (error) {
+      logger.error(`Cannot compare scores: ${error instanceof Error ? error.message : error}`);
+      process.exitCode = 1;
+    }
     return;
   }
   const table = await eval_.getTable();
@@ -176,7 +208,10 @@ export async function showCommand(program: Command) {
   showCommand
     .command('eval [id]')
     .description('Show details of a specific evaluation (defaults to most recent)')
-    .action((id?: string) => handleEval(id || undefined));
+    .option('--compare <columns>', 'Compare mean scores for two zero-based columns, e.g. 0,1')
+    .action((id: string | undefined, options: { compare?: string }) =>
+      handleEval(id || undefined, options.compare),
+    );
 
   showCommand
     .command('prompt <id>')
