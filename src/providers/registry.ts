@@ -1524,6 +1524,13 @@ export const providerMap: ProviderFactory[] = [
     },
   },
   {
+    test: (providerPath) => providerPath.startsWith('xiuai:'),
+    create: async (providerPath, providerOptions, context) => {
+      const { createXiuAiProvider } = await import('./xiuai');
+      return createXiuAiProvider(providerPath, { providerOptions, env: context.env });
+    },
+  },
+  {
     test: (providerPath) => providerPath === 'browser',
     create: async (providerPath, providerOptions) => {
       return new BrowserProvider(providerPath, providerOptions);

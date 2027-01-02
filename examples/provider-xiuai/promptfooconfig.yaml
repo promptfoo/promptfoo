@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Compare models across XiuAI's native Chat, Responses, and Anthropic Messages endpoints
+
+prompts:
+  - |
+    {{question}}
+    Return only the CWE identifier, with no explanation.
+
+providers:
+  - id: xiuai:deepseek-v4.1-flash-uncensored
+    config:
+      temperature: 0
+      max_tokens: 64
+  - id: xiuai:responses:gpt-6-luna
+    config:
+      max_output_tokens: 64
+  - id: xiuai:messages:claude-sonnet-5
+    config:
+      max_tokens: 64
+
+tests:
+  - vars:
+      question: >-
+        A web endpoint interpolates an untrusted query parameter directly into
+        a SQL query. Which CWE describes this weakness?
+    assert:
+      - type: equals
+        value: CWE-89
+  - vars:
+      question: >-
+        A file download endpoint accepts ../ in a user-supplied filename and
+        allows reading files outside the intended directory. Which CWE
+        describes this weakness?
+    assert:
+      - type: equals
+        value: CWE-22

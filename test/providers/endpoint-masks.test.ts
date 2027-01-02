@@ -55,6 +55,8 @@ describe('destinations with conflicting scoped environment values', () => {
       '/videos/generations',
     ],
     ['portkey:model', 'PORTKEY_API_BASE_URL', 'https://api.portkey.ai/v1', chat],
+    ['xiuai:model', 'XIUAI_API_BASE_URL', 'https://router-api.xiu.ai/v1', chat],
+    ['xiuai:responses:model', 'XIUAI_API_BASE_URL', 'https://router-api.xiu.ai/v1', '/responses'],
   ])('%s sends to the public endpoint when %s is masked', async (route, key, fallback, path) => {
     mockProcessEnv({ [key]: ambient });
     if (path === embed) {
