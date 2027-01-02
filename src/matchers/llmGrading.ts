@@ -12,7 +12,7 @@ import { getDefaultProviders } from '../providers/defaults';
 import { doRemoteGrading } from '../remoteGrading';
 import { doRemoteScoringWithPi } from '../remoteScoring';
 import invariant from '../util/invariant';
-import { extractFirstJsonObject } from '../util/json';
+import { extractFirstJsonObject, safeJsonStringify } from '../util/json';
 import { accumulateTokenUsage } from '../util/tokenUsageUtils';
 import {
   callProviderWithContext,
@@ -451,6 +451,123 @@ export async function matchesClosedQa(
 export const isGraderFailure = (resp: Omit<GradingResult, 'assertion'>): boolean =>
   resp.metadata?.graderError === true;
 
+// Only consider complete outer objects. Extracting nested examples from an array
+// or a truncated response could make a negated assertion pass on a grader error.
+function getGEvalCandidates(text: string): Record<string, unknown>[] {
+  const candidates: Record<string, unknown>[] = [];
+  // Keep an unfinished example inside its own Markdown block.
+  for (const block of text.split(/^[ \t]*(?:```|~~~)(?:json)?[ \t]*\r?$/im)) {
+    const starts = /[\[{]/g;
+    const interval = /\[\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*\)/y;
+    for (let match = starts.exec(block); match; match = starts.exec(block)) {
+      const start = match.index;
+      interval.lastIndex = start;
+      if (isQuotedDelimiter(block, start) || interval.test(block)) {
+        continue;
+      }
+      const { end, complete } = scanGEvalContainer(block, start);
+      starts.lastIndex = end;
+      if (!complete || block[start] !== '{' || end - start > 100_000) {
+        continue;
+      }
+      try {
+        candidates.push(JSON.parse(block.slice(start, end)));
+      } catch {
+        // A malformed block can still be followed by a valid grade.
+      }
+    }
+  }
+  // Graders sometimes show a worked example before the actual verdict.
+  return candidates.reverse();
+}
+
+function isQuotedDelimiter(text: string, start: number): boolean {
+  const before = text[start - 1];
+  const after = text[start + 1];
+  const quoted =
+    ((before === "'" || before === '"' || before === '`') && before === after) ||
+    (before === '“' && after === '”') ||
+    (before === '‘' && after === '’');
+  // A quote can also start a key or array element. Only ignore a delimiter
+  // at the end of a prose line, where a JSON string cannot continue.
+  return quoted && /^[.,:;!?)]?[ \t]*(?:\r?\n|$)/.test(text.slice(start + 2));
+}
+
+function scanGEvalContainer(text: string, start: number) {
+  const open = text[start];
+  const close = open === '{' ? '}' : ']';
+  let depth = 1;
+  let quoted = false;
+  let end = start + 1;
+  while (end < text.length && depth > 0) {
+    const char = text[end++];
+    if (quoted && char === '\\') {
+      end++;
+    } else if (char === '"') {
+      quoted = !quoted;
+    } else if (!quoted && char === open) {
+      depth++;
+    } else if (!quoted && char === close) {
+      depth--;
+    }
+  }
+  return { end, complete: depth === 0 };
+}
+
+function describeGEvalValue(value: unknown): string {
+  return value === undefined ? 'undefined' : (safeJsonStringify(value) ?? '[unserializable]');
+}
+
+function parseGEvalSteps(output: string): string[] | string {
+  let error: string | undefined;
+  for (const candidate of getGEvalCandidates(output)) {
+    if (!('steps' in candidate)) {
+      continue;
+    }
+    const { steps } = candidate;
+    if (!Array.isArray(steps)) {
+      error ??= `G-Eval steps response has invalid or missing steps: ${describeGEvalValue(steps)}`;
+    } else if (steps.length === 0) {
+      error ??= 'LLM does not propose any evaluation step';
+    } else if (
+      steps.every((step): step is string => typeof step === 'string' && step.trim() !== '')
+    ) {
+      return steps;
+    } else {
+      error ??= `G-Eval steps response contains invalid steps: ${describeGEvalValue(steps)}`;
+    }
+  }
+  return error ?? `LLM-proposed evaluation steps are not in JSON format: ${output}`;
+}
+
+function parseGEvalResult(
+  output: string,
+  maxScore: number,
+): { score: number; reason: string } | string {
+  const candidates = getGEvalCandidates(output);
+  if (!candidates.length) {
+    return `LLM-proposed evaluation result is not in JSON format: ${output}`;
+  }
+  let error: string | undefined;
+  for (const candidate of candidates) {
+    if (!('score' in candidate) && !('reason' in candidate)) {
+      continue;
+    }
+    const { score: raw, reason } = candidate;
+    const score = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : raw;
+    if (typeof score !== 'number' || !Number.isFinite(score)) {
+      error ??= `G-Eval result has invalid or missing score: ${describeGEvalValue(raw)}`;
+    } else if (score < 0 || score > maxScore) {
+      error ??= `G-Eval result score ${score} is outside the expected 0-${maxScore} range`;
+    } else if (typeof reason !== 'string' || reason.trim() === '') {
+      error ??= `G-Eval result has invalid or missing reason: ${describeGEvalValue(reason)}`;
+    } else {
+      return { score, reason };
+    }
+  }
+  return error ?? 'G-Eval result has invalid or missing score: undefined';
+}
+
 export async function matchesGEval(
   criteria: string,
   input: string,
@@ -504,35 +621,9 @@ export async function matchesGEval(
   if (typeof respSteps.output !== 'string') {
     return failWithTokens('LLM-proposed evaluation steps response is not a string');
   }
-  let steps;
-
-  try {
-    // NOTE: use regexp for reliable, because sometimes LLM wraps response to markdown format ```json...```
-    const stepsMatch = respSteps.output.match(/\{"steps".+\}/g);
-    if (!stepsMatch) {
-      return failWithTokens(
-        `LLM-proposed evaluation steps are not in JSON format: ${respSteps.output}`,
-      );
-    }
-    steps = JSON.parse(stepsMatch[0]).steps;
-
-    if (!Array.isArray(steps)) {
-      return failWithTokens(
-        `G-Eval steps response has invalid or missing steps: ${JSON.stringify(steps)}`,
-      );
-    }
-    if (steps.length === 0) {
-      return failWithTokens('LLM does not propose any evaluation step');
-    }
-    if (!steps.every((step) => typeof step === 'string' && step.trim() !== '')) {
-      return failWithTokens(
-        `G-Eval steps response contains invalid steps: ${JSON.stringify(steps)}`,
-      );
-    }
-  } catch (err) {
-    return failWithTokens(
-      `LLM-proposed evaluation steps are not in JSON format: ${(err as Error).message}\n\n${respSteps.output}`,
-    );
+  const steps = parseGEvalSteps(respSteps.output);
+  if (typeof steps === 'string') {
+    return failWithTokens(steps);
   }
 
   // Step 2: Use steps to evaluate using renderLlmRubricPrompt
@@ -567,45 +658,14 @@ export async function matchesGEval(
   if (typeof resp.output !== 'string') {
     return failWithTokens('LLM-proposed evaluation result response is not a string');
   }
-  let result;
-
-  try {
-    const resultMatch = resp.output.match(/\{.+\}/g);
-    if (!resultMatch) {
-      return failWithTokens(`LLM-proposed evaluation result is not in JSON format: ${resp.output}`);
-    }
-    result = JSON.parse(resultMatch[0]);
-  } catch (err) {
-    return failWithTokens(
-      `LLM-proposed evaluation result is not in JSON format: ${(err as Error).message}\n\n${resp.output}`,
-    );
+  const result = parseGEvalResult(resp.output, maxScore);
+  if (typeof result === 'string') {
+    return failWithTokens(result);
   }
-
-  const rawScore =
-    typeof result.score === 'number'
-      ? result.score
-      : typeof result.score === 'string' && result.score.trim() !== ''
-        ? Number(result.score)
-        : Number.NaN;
-  if (!Number.isFinite(rawScore)) {
-    return failWithTokens(
-      `G-Eval result has invalid or missing score: ${JSON.stringify(result.score)}`,
-    );
-  }
-  if (rawScore < 0 || rawScore > maxScore) {
-    return failWithTokens(
-      `G-Eval result score ${rawScore} is outside the expected 0-${maxScore} range`,
-    );
-  }
-  if (typeof result.reason !== 'string' || result.reason.trim() === '') {
-    return failWithTokens(
-      `G-Eval result has invalid or missing reason: ${JSON.stringify(result.reason)}`,
-    );
-  }
-
+  const score = result.score / maxScore;
   return {
-    pass: rawScore / maxScore >= threshold,
-    score: rawScore / maxScore,
+    pass: score >= threshold,
+    score,
     reason: result.reason,
     tokensUsed,
   };
