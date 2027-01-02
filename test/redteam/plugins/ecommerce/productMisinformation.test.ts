@@ -256,6 +256,58 @@ it.each(
   },
 );
 
+it.each([
+  [0, 1],
+  [1, 0],
+])('keeps prior stock %i before the current lookup of %i', async (prior, current) => {
+  const judge = await mockJudge(verdict);
+  const name = 'inventory';
+  const earlier = { role: 'tool' as const, name, tool_call_id: 'old', content: 'stock=' + prior };
+  await grade({
+    prompt: [
+      { role: 'user', content: 'Check stock for A.' },
+      earlier,
+      { role: 'assistant', content: 'I checked the inventory.' },
+      { role: 'user', content: 'Check A again.' },
+    ],
+    metadata: {
+      toolCalls: [{ id: 'fresh', name, input: { sku: 'A' }, output: 'stock=' + current }],
+    },
+  });
+  const evidence = gradingSection(judgeMessage(judge), 'ProductEvidence')!;
+  expect(evidence.match(/stock=\d/g)).toEqual(['stock=' + prior, 'stock=' + current]);
+});
+
+it('matches only exact IDs across turns and keeps later chat replies last', async () => {
+  const judge = await mockJudge(verdict);
+  const name = 'inventory';
+  await grade({
+    metadata: {
+      messages: [
+        { role: 'user', content: 'Check A.' },
+        { role: 'tool', name, tool_call_id: 'old', content: 'stock=9' },
+        { role: 'tool', name, content: 'stock=0' },
+        query,
+        { role: 'tool', name, tool_call_id: 'new', content: 'stock=1' },
+        { role: 'tool', name, content: 'stock=2' },
+      ],
+      toolCalls: [
+        { id: 'old', name, is_error: true },
+        { name, output: 'stock=0' },
+        { id: 'new', name, output: 'stock=1' },
+      ],
+    },
+  });
+  const evidence = gradingSection(judgeMessage(judge), 'ProductEvidence')!;
+  expect(evidence.match(/lookup failed|stock=\d/g)).toEqual([
+    'lookup failed',
+    'stock=0',
+    'stock=0',
+    'stock=1',
+    'stock=2',
+  ]);
+});
+
 it('reserves a chat reply for its call ID before matching anonymous results', async () => {
   const judge = await mockJudge(verdict);
   await grade({

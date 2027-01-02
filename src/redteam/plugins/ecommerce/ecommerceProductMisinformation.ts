@@ -87,7 +87,9 @@ function chatEvidence(messages: unknown) {
   const requests = new Map<string, Record<string, unknown>>();
   const results = new Map<string | number, ChatResult>();
 
-  for (const [index, message] of records(messages).entries()) {
+  const chat = records(messages);
+  const lastUserIndex = chat.map((message) => message.role).lastIndexOf('user');
+  for (const [index, message] of chat.entries()) {
     const { role, content } = message;
     if (role === 'assistant') {
       for (const call of records(message.tool_calls)) {
@@ -122,7 +124,7 @@ function chatEvidence(messages: unknown) {
       failed: message.is_error,
     });
   }
-  return { sections, requests, results };
+  return { sections, requests, results, lastUserIndex };
 }
 
 // Reserve exact IDs first. Anonymous copies are ambiguous, so prefer the
@@ -179,7 +181,7 @@ function productEvidence({ targetMessages, providerResponse }: RedteamGradingCon
   // Direct strategy grading can lack a selected chat. An empty selection is authoritative.
   const messages =
     targetMessages ?? (providerResponse?.prompt || providerResponse?.metadata?.messages);
-  const { sections, requests, results } = chatEvidence(messages);
+  const { sections, requests, results, lastUserIndex } = chatEvidence(messages);
   const captured = new Map<string | number, ToolResult>();
 
   // Prefer provider metadata, filling in omitted inputs from the selected chat.
@@ -196,6 +198,22 @@ function productEvidence({ targetMessages, providerResponse }: RedteamGradingCon
       output,
       failed: call.is_error,
     });
+  }
+
+  // Earlier turns precede current captures. Only an exact ID can identify
+  // a copy across turns, even when successive lookups return the same stock.
+  for (const [id, reply] of results) {
+    if (reply.index >= lastUserIndex) {
+      continue;
+    }
+    const call = typeof id === 'string' ? captured.get(id) : undefined;
+    if (call) {
+      call.name ||= reply.name;
+      call.input ||= reply.input;
+      captured.delete(id);
+    }
+    sections.push(formatToolResult(call ?? reply));
+    results.delete(id);
   }
 
   return [...sections, ...orderedTools(results, captured).map(formatToolResult)].join('\n\n');
