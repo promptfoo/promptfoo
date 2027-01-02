@@ -212,6 +212,36 @@ export interface FilterConditionWithOperator {
   logicOperator: string;
 }
 
+function isOrFilter({ logicOperator }: FilterConditionWithOperator) {
+  return typeof logicOperator === 'string' && logicOperator.toUpperCase() === 'OR';
+}
+
+function buildFilterWhere(filters: FilterConditionWithOperator[]): SQL<unknown> | null {
+  // Each AND after an OR adds nesting. Leave headroom for JSON subqueries
+  // on SQLite builds that overflow around 70 nested groups.
+  let depth = 0;
+  for (let i = 2; i < filters.length; i++) {
+    if (isOrFilter(filters[i - 1]) && !isOrFilter(filters[i])) {
+      depth++;
+    }
+  }
+  if (depth <= 32) {
+    return combineFilterConditions(filters);
+  }
+
+  // The last true OR or non-true AND decides membership. This flat CASE
+  // treats NULL as a non-match, which is valid only in a WHERE clause.
+  const cases = filters
+    .slice(1)
+    .reverse()
+    .map((filter) =>
+      isOrFilter(filter)
+        ? sql`WHEN (${filter.condition}) THEN 1`
+        : sql`WHEN (${filter.condition}) IS NOT TRUE THEN 0`,
+    );
+  return sql`CASE ${sql.join(cases, sql` `)} ELSE (${filters[0].condition}) END`;
+}
+
 /**
  * Combines multiple filter conditions using their associated logic operators (AND/OR).
  *
@@ -229,15 +259,20 @@ export function combineFilterConditions(
     return filterConditions[0].condition;
   }
 
-  return filterConditions.reduce((acc, { condition: cond, logicOperator }, idx) => {
-    if (idx === 0) {
-      return cond;
+  // Only an AND after OR needs to group the accumulated expression. Nesting
+  // every step overflows SQLite's parser on long runs of the same operator.
+  let combined = sql`(${filterConditions[0].condition})`;
+  let previousOr = false;
+  for (const filter of filterConditions.slice(1)) {
+    const { condition } = filter;
+    const isOr = isOrFilter(filter);
+    if (previousOr && !isOr) {
+      combined = sql`(${combined})`;
     }
-    // Filters arrive as unvalidated JSON from the query string, and the UI sends
-    // lowercase 'or'/'and'. Anything that isn't a recognized OR falls back to AND.
-    const isOr = typeof logicOperator === 'string' && logicOperator.toUpperCase() === 'OR';
-    return isOr ? sql`${acc} OR ${cond}` : sql`${acc} AND ${cond}`;
-  }, filterConditions[0].condition);
+    combined = isOr ? sql`${combined} OR (${condition})` : sql`${combined} AND (${condition})`;
+    previousOr = isOr;
+  }
+  return combined;
 }
 
 export class EvalQueries {
@@ -1196,7 +1231,7 @@ export default class Eval {
       });
 
       // Combine filter conditions with logic operators
-      const filterClause = combineFilterConditions(filterConditions);
+      const filterClause = buildFilterWhere(filterConditions);
       if (filterClause) {
         conditions.push(sql`(${filterClause})`);
       }

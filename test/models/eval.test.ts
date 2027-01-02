@@ -1158,8 +1158,8 @@ describe('evaluator', () => {
     it('combines metric filters with lowercase OR, AND and an independent search and mode', async () => {
       const response = { output: 'needle' };
       const evaluation = await storedRows([
-        { response, namedScores: { accuracy: 0 } },
-        { response, namedScores: { relevance: 1 } },
+        { response, namedScores: { accuracy: 0, quality: 1 } },
+        { response, namedScores: { relevance: 1, quality: 1 } },
         { response, namedScores: { accuracy: 0, relevance: 0 } },
         { namedScores: { relevance: 1 } },
         { response, namedScores: { relevance: 1 }, success: false },
@@ -1183,12 +1183,40 @@ describe('evaluator', () => {
           [2],
         );
       }
+      // The final AND applies to both sides of (accuracy OR relevance).
+      await expectPage(
+        evaluation,
+        { filters: [accuracy, metric('relevance', 'OR'), metric('quality', 'AND')] },
+        [0, 1],
+      );
       await expectPage(
         evaluation,
         {
-          filters: [accuracy, metric('relevance', 'OR'), metric('absent', 'AND')],
+          filters: [
+            accuracy,
+            metric('relevance'),
+            metric('absent', 'OR'),
+            metric('quality', 'AND'),
+          ],
         },
+        [],
+      );
+      await expectPage(
+        evaluation,
+        { filters: Array.from({ length: 128 }, () => accuracy) },
         [0, 2],
+      );
+      // A deeply mixed list must still apply the last AND to every earlier OR.
+      const alternating = Array.from({ length: 80 }, () => [metric('relevance', 'or'), accuracy]);
+      const deep = [metric('quality'), ...alternating.flat()];
+      await expectPage(evaluation, { filters: deep }, [0, 2]);
+      // A missing JSON key yields SQL NULL, which must not pass a trailing AND.
+      const missing = JSON.stringify({ type: 'strategy', operator: 'equals', value: 'other' });
+      await expectPage(evaluation, { filters: [...deep, missing] }, []);
+      await expectPage(
+        evaluation,
+        { filters: [...deep, missing, metric('quality', 'or')] },
+        [0, 1],
       );
       await expectPage(evaluation, { filters: ['bad json'] }, [0, 1, 2, 3, 4, 5]);
       const invalid = JSON.stringify({
@@ -1568,6 +1596,7 @@ describe('evaluator', () => {
     );
   });
 });
+
 it('exports complete CSV rows when interleaved prompts span result batches', async () => {
   const evaluation = new Eval({});
   const prompts = ['one', 'two', 'three'];
