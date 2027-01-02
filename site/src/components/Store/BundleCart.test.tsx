@@ -42,7 +42,7 @@ function group(groupedId: string, quantity: number, variants = selection) {
     groupedBy: { type: 'BUNDLE' as const, groupedId, bundleId: 'bundle' },
   }));
 }
-const pack = group('group-1', 1);
+const pack = group(independent.variant.id, 1);
 const mixed = { ...standalone, items: [independent, ...pack] };
 const independentOrder = { items: [{ variantId: 'shirt-small', quantity: 1 }] };
 function bundleOrder(quantity: number, ids = ['shirt-small', 'sticker-large']) {
@@ -68,6 +68,36 @@ async function chooseLarge() {
   await userEvent.click(screen.getByRole('option', { name: 'Large' }));
   await userEvent.click(button('Add to Cart'));
 }
+
+it('changes and removes an individual item without replacing the cart', async () => {
+  const { post } = renderStore({
+    products,
+    cart: standalone,
+    replies: [
+      failure(),
+      { ...standalone, items: [{ ...independent, quantity: 2 }] },
+      { ...standalone, items: [] },
+    ],
+  });
+  await userEvent.click(await cartButton(1));
+  await userEvent.click(button('Increase quantity'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('API error: 500');
+  expect(button('Decrease quantity')).toBeDisabled();
+  await userEvent.click(button('Increase quantity'));
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(button('Decrease quantity')).toBeEnabled();
+  await userEvent.click(button('Remove item'));
+  const change = [
+    '/v1/carts/existing-cart/change',
+    { items: [{ variantId: 'shirt-small', quantity: 2 }] },
+  ];
+  expect(post.mock.calls).toEqual([
+    change,
+    change,
+    ['/v1/carts/existing-cart/remove', { items: [{ variantId: 'shirt-small' }] }],
+  ]);
+  expect(screen.getByText('Your cart is empty')).toBeVisible();
+});
 
 it('creates a cart with the selected bundle and clears it after removing its only group', async () => {
   const { post } = renderStore({
@@ -116,6 +146,16 @@ it('adds to a saved cart and removes the chosen bundle while preserving its inde
   expect(await cartButton(1)).toBeVisible();
 });
 
+it('shows individual add errors in the open modal and opens the drawer after retry', async () => {
+  renderStore({ products, replies: [failure(), standalone] });
+  await userEvent.click(await screen.findByRole('button', { name: 'View Shirt' }));
+  await userEvent.click(button('Add to Cart'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('API error: 500');
+  await userEvent.click(button('Add to Cart'));
+  expect(button('Checkout')).toBeEnabled();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
 it('retains the chosen size and the saved cart for a retry after a failed addition', async () => {
   const { post } = renderStore({ products, cart: standalone, replies: [failure(), mixed] });
   await chooseLarge();
@@ -128,6 +168,13 @@ it('retains the chosen size and the saved cart for a retry after a failed additi
 });
 
 const soldOut = { type: 'SOLD_OUT' } as const;
+
+it('blocks a sold-out product even if its variant shows stock', async () => {
+  renderStore({ products: [{ ...shirt, state: soldOut }] });
+  await userEvent.click(await screen.findByRole('button', { name: 'View Shirt' }));
+  expect(button('Out of Stock')).toBeDisabled();
+});
+
 it.each([
   ['bundle', { ...bundle, state: soldOut }],
   ['sticker', { ...bundle, offers: [shirt, { ...sticker, state: soldOut }] }],
@@ -139,13 +186,13 @@ it.each([
 });
 
 it('changes only the selected bundle and displays the final replacement subtotal', async () => {
-  const other = group('group-2', 3, [
+  const other = group('individual', 3, [
     variant('shirt-small-other', 'Medium'),
     variant('sticker-large-other', 'Medium'),
   ]);
   const cart = { ...mixed, items: [...mixed.items, ...other] };
   const started = { ...standalone, id: 'replacement-cart' };
-  const second = { ...started, items: [independent, ...group('group-1', 2)] };
+  const second = { ...started, items: [independent, ...group(independent.variant.id, 2)] };
   const complete = {
     ...second,
     items: [...second.items, ...other],
@@ -200,4 +247,18 @@ it('keeps the original cart while a later replacement batch is pending and after
   await userEvent.click(button('Close cart'));
   await userEvent.click(await cartButton(2));
   expect(checkout().searchParams.get('cartId')).toBe('existing-cart');
+});
+
+it('keeps a newly opened bundle visible when an earlier add finishes', async () => {
+  const { promise, resolve } = Promise.withResolvers<Response>();
+  renderStore({ products, replies: [promise] });
+  await userEvent.click(await screen.findByRole('button', { name: 'View Shirt' }));
+  await userEvent.click(button('Add to Cart'));
+  await userEvent.click(button('Close'));
+  await userEvent.click(button('View Sticker Pack'));
+  resolve(Response.json(standalone));
+  expect(await screen.findByRole('button', { name: 'Add to Cart' })).toBeEnabled();
+  expect(stickerOption()).toBeVisible();
+  await userEvent.click(button('Close'));
+  expect(await cartButton(1)).toBeVisible();
 });

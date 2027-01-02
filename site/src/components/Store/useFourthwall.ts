@@ -21,46 +21,39 @@ const MAX_PAGES = 50;
 const PAGE_SIZE = 10;
 
 // Safe localStorage wrapper (handles private browsing mode)
-function safeLocalStorage() {
-  return {
-    getItem(key: string): string | null {
-      try {
-        return localStorage.getItem(key);
-      } catch {
-        return null;
-      }
-    },
-    setItem(key: string, value: string): void {
-      try {
-        localStorage.setItem(key, value);
-      } catch {
-        // Silently fail in private browsing mode
-      }
-    },
-    removeItem(key: string): void {
-      try {
-        localStorage.removeItem(key);
-      } catch {
-        // Silently fail in private browsing mode
-      }
-    },
-  };
-}
+export const storage = {
+  getItem(key: string): string | null {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  setItem(key: string, value: string): void {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      // Silently fail in private browsing mode
+    }
+  },
+  removeItem(key: string): void {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Silently fail in private browsing mode
+    }
+  },
+};
 
 // Input validation helpers
 function validateVariantId(variantId: string): void {
-  if (!variantId || typeof variantId !== 'string' || variantId.trim() === '') {
+  if (typeof variantId !== 'string' || !variantId.trim()) {
     throw new Error('Invalid variant ID');
   }
 }
 
 function validateQuantity(quantity: number): void {
-  if (
-    typeof quantity !== 'number' ||
-    quantity < 1 ||
-    quantity > 99 ||
-    !Number.isInteger(quantity)
-  ) {
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
     throw new Error('Quantity must be an integer between 1 and 99');
   }
 }
@@ -135,7 +128,13 @@ export function useProducts(collectionSlug: string = 'all') {
 
 // Cart operations
 const CART_STORAGE_KEY = 'promptfoo_cart_id';
-const storage = safeLocalStorage();
+
+function addItems(items: FourthwallCartRequestItem[], cartId?: string) {
+  return apiFetch<FourthwallCart>(cartId ? `/carts/${cartId}/add` : '/carts', {
+    method: 'POST',
+    body: JSON.stringify({ items }),
+  });
+}
 
 export function useCart() {
   const [cart, setCart] = useState<FourthwallCart | null>(null);
@@ -157,16 +156,6 @@ export function useCart() {
     }
   }, []);
 
-  const createCart = useCallback(async (items: FourthwallCartRequestItem[]) => {
-    const newCart = await apiFetch<FourthwallCart>('/carts', {
-      method: 'POST',
-      body: JSON.stringify({ items }),
-    });
-    storage.setItem(CART_STORAGE_KEY, newCart.id);
-    setCart(newCart);
-    return newCart;
-  }, []);
-
   const addItemsToCart = useCallback(
     async (items: FourthwallCartRequestItem[]) => {
       for (const item of items) {
@@ -176,23 +165,15 @@ export function useCart() {
       setIsLoading(true);
       setError(null);
       try {
-        if (!cart) {
-          return await createCart(items);
-        }
-        const updatedCart = await apiFetch<FourthwallCart>(`/carts/${cart.id}/add`, {
-          method: 'POST',
-          body: JSON.stringify({ items }),
-        });
+        const updatedCart = await addItems(items, cart?.id);
+        if (cart?.id !== updatedCart.id) storage.setItem(CART_STORAGE_KEY, updatedCart.id);
         setCart(updatedCart);
         return updatedCart;
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to add to cart');
-        throw err;
       } finally {
         setIsLoading(false);
       }
     },
-    [cart, createCart],
+    [cart],
   );
 
   const addToCart = useCallback(
@@ -216,11 +197,11 @@ export function useCart() {
   const replaceBundle = useCallback(
     async (groupedId: string, quantity: number) => {
       if (!cart) return;
-      const batches = new Map<string, FourthwallCartRequestItem[]>();
+      const batches = new Map<string | undefined, FourthwallCartRequestItem[]>();
       for (const item of cart.items) {
         const nextQuantity = item.groupedBy?.groupedId === groupedId ? quantity : item.quantity;
         if (nextQuantity === 0) continue;
-        const key = item.groupedBy?.groupedId ?? 'individual';
+        const key = item.groupedBy?.groupedId;
         const items = batches.get(key) ?? [];
         items.push({
           variantId: item.variant.id,
@@ -229,53 +210,50 @@ export function useCart() {
         });
         batches.set(key, items);
       }
-      if (batches.size === 0) {
-        storage.removeItem(CART_STORAGE_KEY);
-        setCart(null);
-        return;
-      }
       // Each bundle configuration needs its own request. Publish the new cart ID
       // only after every batch succeeds so a failure leaves the original intact.
       let replacement: FourthwallCart | undefined;
       for (const items of batches.values()) {
-        replacement = await apiFetch<FourthwallCart>(
-          replacement ? `/carts/${replacement.id}/add` : '/carts',
-          { method: 'POST', body: JSON.stringify({ items }) },
-        );
+        replacement = await addItems(items, replacement?.id);
       }
       if (replacement) {
         storage.setItem(CART_STORAGE_KEY, replacement.id);
-        setCart(replacement);
+      } else {
+        storage.removeItem(CART_STORAGE_KEY);
       }
+      setCart(replacement ?? null);
       return replacement;
     },
     [cart],
   );
 
-  const removeFromCart = useCallback(
-    async (item: FourthwallCartItem) => {
+  const updateCartItem = useCallback(
+    async (item: FourthwallCartItem, quantity: number | 'remove') => {
       const variantId = item.variant.id;
       if (!cart) return;
 
-      // Validate input
-      validateVariantId(variantId);
-
+      const remove = quantity === 'remove';
       setIsLoading(true);
       setError(null);
       try {
-        if (item.groupedBy) {
-          return await replaceBundle(item.groupedBy.groupedId, 0);
+        validateVariantId(variantId);
+        if (!remove) {
+          validateQuantity(quantity);
         }
-        // API expects: { items: [{ variantId }] }
-        const updatedCart = await apiFetch<FourthwallCart>(`/carts/${cart.id}/remove`, {
+        if (item.groupedBy) {
+          return await replaceBundle(item.groupedBy.groupedId, remove ? 0 : quantity);
+        }
+        const action = remove ? 'remove' : 'change';
+        const items = [remove ? { variantId } : { variantId, quantity }];
+        const updatedCart = await apiFetch<FourthwallCart>(`/carts/${cart.id}/${action}`, {
           method: 'POST',
-          body: JSON.stringify({ items: [{ variantId }] }),
+          body: JSON.stringify({ items }),
         });
         setCart(updatedCart);
         return updatedCart;
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to remove from cart');
-        throw err;
+        const fallback = remove ? 'Failed to remove from cart' : 'Failed to update quantity';
+        setError(err instanceof Error ? err.message : fallback);
       } finally {
         setIsLoading(false);
       }
@@ -283,57 +261,28 @@ export function useCart() {
     [cart, replaceBundle],
   );
 
-  const updateQuantity = useCallback(
-    async (item: FourthwallCartItem, quantity: number) => {
-      const variantId = item.variant.id;
-      if (!cart) return;
-
-      // Validate inputs
-      validateVariantId(variantId);
-      validateQuantity(quantity);
-
-      setIsLoading(true);
-      setError(null);
-      try {
-        if (item.groupedBy) {
-          return await replaceBundle(item.groupedBy.groupedId, quantity);
-        }
-        // API expects: { items: [{ variantId, quantity }] }
-        const updatedCart = await apiFetch<FourthwallCart>(`/carts/${cart.id}/change`, {
-          method: 'POST',
-          body: JSON.stringify({ items: [{ variantId, quantity }] }),
-        });
-        setCart(updatedCart);
-        return updatedCart;
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to update quantity');
-        throw err;
-      } finally {
-        setIsLoading(false);
-      }
-    },
-    [cart, replaceBundle],
-  );
-
-  const countedBundles = new Set<string>();
-  const itemCount =
-    cart?.items.reduce((sum, item) => {
-      if (item.groupedBy) {
-        if (countedBundles.has(item.groupedBy.groupedId)) return sum;
-        countedBundles.add(item.groupedBy.groupedId);
-      }
-      return sum + item.quantity;
-    }, 0) ?? 0;
+  // The badge and drawer count a bundle once, even when its ID also names a variant.
+  const groups = new Map<string, FourthwallCartItem[]>();
+  let itemCount = 0;
+  for (const item of cart?.items ?? []) {
+    const key = item.groupedBy
+      ? `bundle:${item.groupedBy.groupedId}`
+      : `variant:${item.variant.id}`;
+    const items = groups.get(key) ?? [];
+    if (!item.groupedBy || !items.length) itemCount += item.quantity;
+    items.push(item);
+    groups.set(key, items);
+  }
 
   return {
     cart,
+    groups,
     isLoading,
     error,
     itemCount,
     addToCart,
     addBundleToCart,
-    removeFromCart,
-    updateQuantity,
+    updateCartItem,
   };
 }
 

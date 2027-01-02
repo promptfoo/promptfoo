@@ -22,7 +22,6 @@ export default function SecurityLandingPage(): React.ReactElement {
         <Stats />
         <Features />
         <WhyPromptfoo />
-        {/* <Testimonials /> */}
         <FAQ />
         <CallToAction />
       </main>

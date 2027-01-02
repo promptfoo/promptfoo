@@ -123,13 +123,7 @@
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.1);
 }
 
-.heroVideo iframe {
-  width: 100%;
-  height: 100%;
-}
-
-.featureItem,
-.testimonialItem {
+.featureItem {
   background-color: #fff;
   padding: 1.5rem;
   border-radius: 8px;
@@ -139,18 +133,6 @@
 .featureItem h3 {
   color: var(--primary-color);
   margin-bottom: 1rem;
-}
-
-.testimonialGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 2rem;
-}
-
-.testimonialAuthor {
-  font-style: italic;
-  text-align: right;
-  margin-top: 1rem;
 }
 
 .ctaSection {
@@ -184,10 +166,6 @@
 
   .heroSubtitle {
     font-size: 1.25rem;
-  }
-
-  .testimonialGrid {
-    grid-template-columns: 1fr;
   }
 
   .ctaTitle {
@@ -498,7 +476,6 @@
   color: var(--text-color);
 }
 
-[data-theme='dark'] .testimonialItem,
 [data-theme='dark'] .statItem,
 [data-theme='dark'] .faqItem,
 [data-theme='dark'] .featureContent {

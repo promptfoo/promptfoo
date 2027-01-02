@@ -16,6 +16,8 @@ afterEach(() => {
 });
 
 it.each([
+  ['/store?coupon=%20&coupon=save10', '/store'],
+  ['/store?coupon=%20&co%75pon=save10&q=a%20b~', '/store?q=a%20b~'],
   ['/store?coupon=save10#size-guide', '/store#size-guide'],
   ['/store?coupon=save10&utm_source=mail#size-guide', '/store?utm_source=mail#size-guide'],
 ])('shows the coupon and preserves the original history entry at %s', async (entry, remaining) => {
@@ -32,7 +34,9 @@ it.each([
 it('replaces the coupon after navigation, restores it on return and lets the buyer copy or dismiss it', async () => {
   const user = userEvent.setup();
   localStorage.setItem(key, 'SAVE10');
+  history.replaceState(null, '', '/store?coupon=%20');
   const view = await shop();
+  expect(route()).toBe('/store');
   expect(screen.getByText('SAVE10')).toBeVisible();
   act(() => {
     history.pushState(
