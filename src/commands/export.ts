@@ -104,6 +104,16 @@ async function createLogArchive(logFiles: string[], outputPath: string): Promise
 export function exportCommand(program: Command) {
   const exportCmd = program.command('export').description('Export eval records or logs');
 
+  // A required Commander argument would consume the next flag as a filename.
+  exportCmd.hook('preAction', (_, command) => {
+    const { output } = command.opts();
+    if (output === true || output === '') {
+      command.error("error: option '-o, --output <outputPath>' argument missing", {
+        code: 'commander.optionMissingArgument',
+      });
+    }
+  });
+
   exportCmd
     .command('eval <evalId>')
     .description('Export an eval record to a JSON file')
