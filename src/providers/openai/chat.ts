@@ -29,6 +29,7 @@ import {
   getOpenAIDefaultTemperature,
   getRequestTimeoutMs,
   parseChatPrompt,
+  parseToolCallArguments,
   throwIfAborted,
   transformToolChoice,
   waitForPromiseWithAbort,
@@ -156,6 +157,15 @@ export function getOpenAiRateLimitResponse(
       },
     },
   };
+}
+
+/** Parsed arguments for `metadata.toolCalls`, or the raw payload when it is not a JSON object. */
+function getExecutedToolCallInput(rawArgs: unknown): unknown {
+  try {
+    return parseToolCallArguments(rawArgs);
+  } catch {
+    return rawArgs;
+  }
 }
 
 function getChatSearchCitations(
@@ -478,26 +488,6 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
 
   protected supportsTemperatureForCapabilityModel(modelName: string): boolean {
     return !this.isReasoningCapabilityModel(modelName);
-  }
-
-  /**
-   * Executes a function callback with proper error handling
-   */
-  private async executeFunctionCallback(
-    functionName: string,
-    args: string,
-    config: Pick<OpenAiChatConfig, 'functionToolCallbacks'>,
-    callId?: string,
-    abortSignal?: AbortSignal,
-  ): Promise<string> {
-    return executeProviderFunctionCallback({
-      functionName,
-      args,
-      callId,
-      abortSignal,
-      callbacks: config.functionToolCallbacks,
-      cache: this.loadedFunctionCallbacks,
-    });
   }
 
   async getOpenAiBody(
@@ -1300,9 +1290,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
         output = `Thinking: ${reasoning}\n\n${output}`;
       }
 
-      // Executed MCP tool calls, published as `metadata.toolCalls` so assertions can
-      // check tool routing and arguments without wrapping the provider.
-      const mcpToolCalls: McpToolCallEntry[] = [];
+      const toolCalls: McpToolCallEntry[] = [];
       const responseFields = (extraMetadata?: ProviderResponse['metadata']) => ({
         ...completedModelAccounting,
         logProbs,
@@ -1312,7 +1300,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
           ...providerMetadata,
           http: { status, statusText, headers: responseHeaders ?? {} },
           ...extraMetadata,
-          ...(mcpToolCalls.length > 0 && { toolCalls: mcpToolCalls }),
+          ...(toolCalls.length > 0 && { toolCalls }),
         },
       });
 
@@ -1354,7 +1342,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
                 if (isMcpErrorResult(mcpResult)) {
                   const errorMessage = getMcpErrorMessage(mcpResult);
                   results.push(`MCP Tool Error (${functionName}): ${errorMessage}`);
-                  mcpToolCalls.push({
+                  toolCalls.push({
                     id: toolCallId,
                     name: functionName,
                     input: parsedArgs,
@@ -1371,7 +1359,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
                   throwIfAborted(callApiOptions?.abortSignal);
                   const content = normalizeMcpToolContent(mcpResult?.content);
                   results.push(`MCP Tool Result (${functionName}): ${content}`);
-                  mcpToolCalls.push({
+                  toolCalls.push({
                     id: toolCallId,
                     name: functionName,
                     input: parsedArgs,
@@ -1395,7 +1383,7 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
                 }
                 logger.debug(`MCP tool execution failed for ${functionName}: ${error}`);
                 results.push(`MCP Tool Error (${functionName}): ${error}`);
-                mcpToolCalls.push({
+                toolCalls.push({
                   id: toolCallId,
                   name: functionName,
                   // `parsedArgs` is undefined when the argument JSON itself failed to
@@ -1412,17 +1400,28 @@ export class OpenAiChatCompletionProvider extends OpenAiGenericProvider {
 
           // Fall back to regular function callbacks
           if (config.functionToolCallbacks && config.functionToolCallbacks[functionName]) {
+            const args = functionCall.arguments || functionCall.function?.arguments;
+            const callId = functionCall.call_id ?? functionCall.id;
             try {
-              throwIfAborted(callApiOptions?.abortSignal);
-              const functionResult = await this.executeFunctionCallback(
+              const output = await executeProviderFunctionCallback({
                 functionName,
-                functionCall.arguments || functionCall.function?.arguments,
-                config,
-                functionCall.call_id ?? functionCall.id,
-                callApiOptions?.abortSignal,
-              );
+                args,
+                callId,
+                callbacks: config.functionToolCallbacks,
+                cache: this.loadedFunctionCallbacks,
+                abortSignal: callApiOptions?.abortSignal,
+                onResult: (output, isError) => {
+                  toolCalls.push({
+                    id: callId,
+                    name: functionName,
+                    input: getExecutedToolCallInput(args),
+                    output,
+                    is_error: isError,
+                  });
+                },
+              });
               throwIfAborted(callApiOptions?.abortSignal);
-              results.push(functionResult);
+              results.push(output);
               hasSuccessfulCallback = true;
             } catch (error) {
               if (

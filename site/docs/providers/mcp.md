@@ -446,7 +446,8 @@ useful when several tools have overlapping domains and a wrong-but-plausible cal
 produces a plausible-looking answer.
 
 Each entry is `{ id, name, input, output, is_error }`, in call order, and spans every
-continuation round. The key is absent when no MCP tool ran, so guard with `?.`:
+continuation round. On `openai:chat`, executed `functionToolCallbacks` are recorded in the same
+list. The key is absent when no tool ran, so guard with `?.`:
 
 ```yaml
 # Illustrative: requires an authorized local company_server.js fixture.

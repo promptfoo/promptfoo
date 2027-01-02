@@ -1223,6 +1223,10 @@ describe('Chat function callbacks', () => {
     const result = await chat({ functionToolCallbacks: { lookup } }).callApi('Weather?');
     expect(lookup).toHaveBeenCalledExactlyOnceWith(completeArgs);
     expect(result.output).toBe('Weather in New York');
+    expect(result.metadata?.toolCalls).toMatchObject([
+      { name: 'lookup', input: { location: 'New York' }, is_error: false },
+    ]);
+    expect(result.metadata?.toolCallsComplete).toBeUndefined();
     expect(result.tokenUsage).toEqual(freshUsage);
   });
 
@@ -1247,7 +1251,9 @@ describe('Chat function callbacks', () => {
       reply(answer({ tool_calls }));
       return cliState.withBasePath(base, () => provider.callApi('Ready?'));
     };
-    expect((await run()).output).toEqual(calls);
+    const missing = await run();
+    expect(missing.output).toEqual(calls);
+    expect(missing.metadata?.toolCalls).toMatchObject([{ name: 'inline' }]);
     writeFileSync(
       file,
       `module.exports = {
@@ -1259,7 +1265,22 @@ describe('Chat function callbacks', () => {
     );
     const result = await run();
     expect(result).toMatchObject({ output: 'inline report\n1 invoice', tokenUsage: freshUsage });
-    expect(result.metadata?.toolCalls).toBeUndefined();
+    expect(result.metadata?.toolCalls).toEqual([
+      {
+        id: 'call-1',
+        name: 'inline',
+        input: { path: 'report' },
+        output: 'inline report',
+        is_error: false,
+      },
+      {
+        id: 'call-2',
+        name: 'read',
+        input: { path: 'invoice' },
+        output: '1 invoice',
+        is_error: false,
+      },
+    ]);
     expect((await run([toolCall()])).output).toBe('2 report');
   });
 
@@ -1320,15 +1341,46 @@ describe('Chat function callbacks', () => {
 
   it('returns the legacy function_call after a callback throws', async () => {
     const read = vi.fn(() => {
-      throw new Error('Read failed');
+      throw new Error('Read failed with private-token');
     });
     const function_call = toolCall().function;
     reply(answer({ function_call }));
     const result = await chat({ functionToolCallbacks: { read } }).callApi('Ready?');
     expect(read).toHaveBeenCalledWith('{"path":"report"}');
+    expect(result.metadata?.toolCalls).toMatchObject([
+      {
+        name: 'read',
+        input: { path: 'report' },
+        output: 'Function callback failed',
+        is_error: true,
+      },
+    ]);
     expect(result.output).toEqual(function_call);
     expect(result.tokenUsage).toEqual(freshUsage);
   });
+});
+
+it.each(['plain', 'null', '{bad'])('preserves non-object callback input %s', async (args) => {
+  const read = vi.fn().mockResolvedValue('ok');
+  reply(answer({ tool_calls: [toolCall('read', args)] }));
+  const result = await chat({ functionToolCallbacks: { read } }).callApi('Ready?');
+  expect(read).toHaveBeenCalledExactlyOnceWith(args);
+  expect(result.metadata?.toolCalls).toMatchObject([
+    { input: args, output: 'ok', is_error: false },
+  ]);
+});
+
+it('distinguishes a reported tool error from text containing the same JSON', async () => {
+  const failure = { isError: true, error: 'Offline' };
+  const text = JSON.stringify(failure);
+  const read = vi.fn().mockResolvedValueOnce(failure).mockResolvedValueOnce(text);
+  reply(answer({ tool_calls: [toolCall(), toolCall('read', '{}', 'call-2')] }));
+  const result = await chat({ functionToolCallbacks: { read } }).callApi('Ready?');
+  expect(result.output).toBe([text, text].join('\n'));
+  expect(result.metadata?.toolCalls).toMatchObject([
+    { output: text, is_error: true },
+    { output: text, is_error: false },
+  ]);
 });
 
 it.each([

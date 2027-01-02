@@ -14,7 +14,8 @@ export type MCPOAuthClientCredentialsAuth = Extract<
 export type MCPOAuthPasswordAuth = Extract<McpAuthParsed, { type: 'oauth'; grantType: 'password' }>;
 
 /**
- * One MCP tool call a provider executed on the model's behalf, published as
+ * One tool call a provider executed on the model's behalf (an MCP tool, or a
+ * `functionToolCallbacks` entry in OpenAI Chat Completions), published as
  * `metadata.toolCalls` so an assertion can check which tool ran, with which
  * arguments, and what it returned — without wrapping the provider.
  *

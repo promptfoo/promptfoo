@@ -49,6 +49,7 @@ export async function executeProviderFunctionCallback({
   cache,
   logPrefix,
   abortSignal,
+  onResult,
 }: {
   functionName: string;
   args: string;
@@ -60,7 +61,10 @@ export async function executeProviderFunctionCallback({
   logPrefix?: string;
   /** Stops this caller's wait without stopping callback code that has already started. */
   abortSignal?: AbortSignal;
+  /** Record an executed callback, excluding resolution failures such as a missing file. */
+  onResult?: (output: string, isError: boolean) => void;
 }): Promise<string> {
+  let invoked = false;
   const prefix = logPrefix ? `${logPrefix} ` : '';
   try {
     throwIfAborted(abortSignal);
@@ -81,25 +85,21 @@ export async function executeProviderFunctionCallback({
     logger.debug(`${prefix}Executing function '${functionName}' with args: ${args}`);
     const result = await withGenAIToolSpan({ name: functionName, arguments: args, callId }, () => {
       throwIfAborted(abortSignal);
+      invoked = true;
       return waitForPromiseWithAbort(Promise.resolve(callback(args)), abortSignal);
     });
     throwIfAborted(abortSignal);
 
-    if (result === undefined || result === null) {
-      return '';
-    }
-    if (typeof result === 'object') {
-      try {
-        return JSON.stringify(result);
-      } catch (error) {
-        logger.warn(`Error stringifying result from function '${functionName}': ${error}`);
-        return String(result);
-      }
-    }
-    return String(result);
+    const output = formatCallbackOutput(result, functionName);
+    onResult?.(output, result?.isError === true);
+    return output;
   } catch (error: any) {
     if (isCallerAbortError(error, abortSignal, { requireReasonMatch: true })) {
       throwIfAborted(abortSignal);
+    }
+    if (invoked) {
+      // Thrown errors can include credentials. Keep them out of persisted evaluation metadata.
+      onResult?.('Function callback failed', true);
     }
     logger.error(
       `${prefix}Error executing function '${functionName}': ${error.message || String(error)}`,
@@ -107,6 +107,20 @@ export async function executeProviderFunctionCallback({
     // Re-thrown so the caller can apply its own fallback behavior.
     throw error;
   }
+}
+
+function formatCallbackOutput(result: unknown, functionName: string): string {
+  if (result == null) {
+    return '';
+  }
+  if (typeof result === 'object') {
+    try {
+      return JSON.stringify(result);
+    } catch (error) {
+      logger.warn(`Error stringifying result from function '${functionName}': ${error}`);
+    }
+  }
+  return String(result);
 }
 
 /** Adapts configured callbacks and MCP tools to provider function-call formats. */
