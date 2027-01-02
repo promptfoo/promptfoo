@@ -5,7 +5,7 @@ import process from 'process';
 import $RefParser from '@apidevtools/json-schema-ref-parser';
 import chalk from 'chalk';
 import dedent from 'dedent';
-import { globSync } from 'glob/raw';
+import { escape as escapeGlob, globSync } from 'glob/raw';
 import Clone from 'rfdc';
 import { z } from 'zod';
 import { validateAssertions } from '../../assertions/validateAssertions';
@@ -495,13 +495,10 @@ async function prepareCombinedConfig(
   promptReferenceSources?: PromptReferenceSource[],
 ): Promise<{ config: UnifiedConfig; testSources: TestSource[]; promptBasePaths: string[] }> {
   const configSources: { config: UnifiedConfig; basePath: string }[] = [];
+  // Only the selector is a glob. Keep the absolute prefix for ** through linked directories.
+  const cwd = escapeGlob(process.cwd(), { windowsPathsNoEscape: true, magicalBraces: true });
   for (const configPath of configPaths) {
-    const resolvedPath = path.resolve(process.cwd(), configPath);
-
-    const globPaths = globSync(resolvedPath, {
-      windowsPathsNoEscape: true,
-    });
-
+    const globPaths = globSync(path.resolve(cwd, configPath), { windowsPathsNoEscape: true });
     if (globPaths.length === 0) {
       throw new Error(
         `No configuration file found at ${configPath}. Run "${promptfooCommand('init')}" to create one or pass --config path/to/promptfooconfig.yaml.`,

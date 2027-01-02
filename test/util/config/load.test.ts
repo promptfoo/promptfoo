@@ -66,6 +66,50 @@ afterEach(() => {
 });
 
 describe('combining configs', () => {
+  async function resolveFrom(folder: string, selector: string) {
+    const cwd = process.cwd();
+    try {
+      process.chdir(folder);
+      return await resolve({ config: [selector] }, {});
+    } finally {
+      process.chdir(cwd);
+    }
+  }
+
+  it('follows a linked config directory with a leading globstar', async () => {
+    const project = path.join(directory, 'project');
+    const suite = path.join(directory, 'suite');
+    fs.mkdirSync(project);
+    fs.mkdirSync(suite);
+    file('suite/config.yaml', { ...basic, description: 'linked' });
+    fs.symlinkSync(suite, path.join(project, 'linked'), 'junction');
+
+    const { config } = await resolveFrom(project, '**/config.yaml');
+    expect(config.description).toBe('linked');
+  });
+
+  it.each([
+    ['suite[ab]', 'config.yaml'],
+    ['suite{a,b}', 'conf*.yaml'],
+  ])('loads %s as a literal working directory for %s', async (folder, selector) => {
+    for (const name of [folder, 'suitea', 'suiteb']) {
+      fs.mkdirSync(path.join(directory, name));
+      file(`${name}/config.yaml`, { ...basic, description: name });
+    }
+    const { config } = await resolveFrom(path.join(directory, folder), selector);
+    expect(config.description).toBe(folder);
+  });
+
+  it('uses the same working directory for YAML prompt diagnostics', async () => {
+    const folder = path.join(directory, 'project[1]');
+    fs.mkdirSync(folder);
+    file(
+      'project[1]/config.yaml',
+      'providers: [echo]\nprompts: [Hello]\ntests:\n  - prompts: [Missing]\n    vars: { topic: books }\n',
+    );
+    await expect(resolveFrom(folder, 'config.yaml')).rejects.toThrow('config.yaml:4:');
+  });
+
   it('keeps brace roots in authored order, including their recursive matches', async () => {
     for (const group of ['alpha', 'omega']) {
       fs.mkdirSync(path.join(directory, group, 'nested'), { recursive: true });
