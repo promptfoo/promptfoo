@@ -1,5 +1,8 @@
+/// <reference lib="es2024.promise" />
+
 /**
  * Vitest setup file for all backend tests
+ * Node 22 supports Promise.withResolvers while the project target is ES2022.
  *
  * This file configures the test environment for all tests in the test/ directory.
  */

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { failingGrade, passingGrade } from '../factories/gradingResult';
+import { failureContaining } from '../factories/partialMatches';
 import { createTrace, runTraceAssertion } from '../factories/trace';
 
 describe('trace-error-spans', () => {
@@ -16,17 +18,15 @@ describe('trace-error-spans', () => {
     { name: 'success.otel', statusCode: 1 },
   ]);
 
-  it.each([400, '503', 302])(
-    'prefers HTTP response status %s to the legacy status',
-    async (status) => {
-      const attributes = {
-        'http.response.status_code': status,
-        'http.status_code': Number(status) < 400 ? 500 : 200,
-      };
-      const result = await runTraceAssertion({ type }, createTrace([{ name: 'http', attributes }]));
-      expect(result.pass).toBe(Number(status) < 400);
-    },
-  );
+  const statusCases = [400, '503', 302];
+  it.each(statusCases)('prefers HTTP response status %s to the legacy status', async (status) => {
+    const attributes = {
+      'http.response.status_code': status,
+      'http.status_code': Number(status) < 400 ? 500 : 200,
+    };
+    const result = await runTraceAssertion({ type }, createTrace([{ name: 'http', attributes }]));
+    expect(result.pass).toBe(Number(status) < 400);
+  });
   it('counts independent error signals and reports the first three with details', async () => {
     const assertion = { type, value: { max_count: 7 } } as const;
     const result = await runTraceAssertion(assertion, trace);
@@ -37,33 +37,19 @@ describe('trace-error-spans', () => {
 
   it('defaults to zero tolerated errors', async () => {
     const result = await runTraceAssertion({ type, value: { pattern: 'lookup' } }, trace);
-    expect(result).toMatchObject({
-      pass: false,
-      reason: expect.stringContaining('expected at most 0'),
-    });
+    expect(result).toMatchObject(failureContaining('expected at most 0'));
   });
 
   it('excludes errors outside the pattern', async () => {
-    const result = await runTraceAssertion(
-      { type, value: { pattern: 'success.*', max_count: 0 } },
-      trace,
-    );
-    expect(result).toMatchObject({
-      pass: true,
-      score: 1,
-      reason: expect.stringContaining('No errors found in 2 spans'),
-    });
+    const value = { pattern: 'success.*', max_count: 0 };
+    const result = await runTraceAssertion({ type, value }, trace);
+    const expectedText = 'No errors found in 2 spans';
+    expect(result).toMatchObject(passingGrade(1, expect.stringContaining(expectedText)));
   });
 
   it('accepts a numeric maximum error count', async () => {
-    expect(await runTraceAssertion({ type, value: 8 }, trace)).toMatchObject({
-      pass: true,
-      score: 1,
-    });
-    expect(await runTraceAssertion({ type, value: 7 }, trace)).toMatchObject({
-      pass: false,
-      score: 0,
-    });
+    expect(await runTraceAssertion({ type, value: 8 }, trace)).toMatchObject(passingGrade(1));
+    expect(await runTraceAssertion({ type, value: 7 }, trace)).toMatchObject(failingGrade(0));
   });
 
   it('applies the percentage limit even when the error count is within bounds', async () => {
@@ -75,17 +61,14 @@ describe('trace-error-spans', () => {
         { name: 'c', statusCode: 200 },
       ]),
     );
-    expect(result).toMatchObject({ pass: false, score: 0 });
+    expect(result).toMatchObject(failingGrade(0));
     expect(result.reason).toContain('66.7%');
     expect(result.reason).toContain('2 errors out of 3 spans');
   });
 
   it('distinguishes an empty trace from an unavailable trace', async () => {
-    expect(await runTraceAssertion({ type }, createTrace([]))).toMatchObject({
-      pass: true,
-      score: 1,
-      reason: expect.stringContaining('No spans'),
-    });
+    const actual = await runTraceAssertion({ type }, createTrace([]));
+    expect(actual).toMatchObject(passingGrade(1, expect.stringContaining('No spans')));
     await expect(runTraceAssertion({ type })).rejects.toThrow('No trace data available');
   });
 });

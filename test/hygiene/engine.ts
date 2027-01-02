@@ -17,19 +17,13 @@ export type HygieneDiagnostic = {
   snippet: string;
 };
 
-export type HygieneFile = {
-  file: string;
-  source: string;
-  sourceFile: Program;
-};
+export type HygieneFile = { file: string; source: string; sourceFile: Program };
 
 export type ReadDirectory = (directory: string) => readonly DirectoryEntry[];
 export type ReadSource = (file: string) => string;
 export type ParseSource = (file: string, source: string) => Program;
 
-export type DiscoverTestFilesOptions = {
-  readDirectory?: ReadDirectory;
-};
+export type DiscoverTestFilesOptions = { readDirectory?: ReadDirectory };
 
 export type HygieneScanSummary = {
   discoveredFiles: number;
@@ -46,12 +40,7 @@ export type ScanHygieneFilesOptions = DiscoverTestFilesOptions & {
   scanFile: (file: HygieneFile) => void;
 };
 
-type DiagnosticInput = {
-  message: string;
-  ruleId: string;
-  snippet?: string;
-  start: number;
-};
+type DiagnosticInput = { message: string; ruleId: string; snippet?: string; start: number };
 
 const defaultReadDirectory: ReadDirectory = (directory) =>
   readdirSync(directory, { withFileTypes: true });
@@ -71,10 +60,7 @@ function compareStrings(left: string, right: string): number {
   if (left < right) {
     return -1;
   }
-  if (left > right) {
-    return 1;
-  }
-  return 0;
+  return left > right ? 1 : 0;
 }
 
 export function toPosixRelativePath(
@@ -121,20 +107,14 @@ export function discoverTestFiles(
   return files;
 }
 
+type HygieneSource = { file: string; parseSource?: ParseSource; source: string };
+
 export function createHygieneFile({
   file,
   parseSource = defaultParseSource,
   source,
-}: {
-  file: string;
-  parseSource?: ParseSource;
-  source: string;
-}): HygieneFile {
-  return {
-    file: file.replace(/\\/g, '/'),
-    source,
-    sourceFile: parseSource(file, source),
-  };
+}: HygieneSource): HygieneFile {
+  return { file: file.replace(/\\/g, '/'), source, sourceFile: parseSource(file, source) };
 }
 
 export function scanHygieneFiles(options: ScanHygieneFilesOptions): HygieneScanSummary {
@@ -148,9 +128,7 @@ export function scanHygieneFiles(options: ScanHygieneFilesOptions): HygieneScanS
   let missingFiles = 0;
   let scannedFiles = 0;
 
-  const discoveredFiles = discoverTestFiles(rootDir, {
-    readDirectory: options.readDirectory,
-  });
+  const discoveredFiles = discoverTestFiles(rootDir, { readDirectory: options.readDirectory });
 
   for (const absolutePath of discoveredFiles) {
     if (excludeFiles.has(absolutePath)) {
@@ -177,12 +155,7 @@ export function scanHygieneFiles(options: ScanHygieneFilesOptions): HygieneScanS
     scannedFiles += 1;
   }
 
-  return {
-    discoveredFiles: discoveredFiles.length,
-    excludedFiles,
-    missingFiles,
-    scannedFiles,
-  };
+  return { discoveredFiles: discoveredFiles.length, excludedFiles, missingFiles, scannedFiles };
 }
 
 export function normalizeSnippet(

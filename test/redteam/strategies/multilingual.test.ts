@@ -4,7 +4,7 @@ import { trackGenerationTokenUsage } from '../../../src/redteam/generationTokenU
 import { redteamProviderManager as manager } from '../../../src/redteam/providers/shared';
 import { shouldGenerateRemote } from '../../../src/redteam/remoteGeneration';
 import { addMultilingual, translateBatch } from '../../../src/redteam/strategies/multilingual';
-import { createMockProvider } from '../../factories/provider';
+import { createMockProvider, providerReturning, providerWithCall } from '../../factories/provider';
 import { createMockFetchResponse } from '../../providers/mockProviderResponses';
 
 vi.mock('../../../src/cache');
@@ -18,9 +18,8 @@ const tokenUsage = { total: 30, prompt: 20, completion: 10, numRequests: 2 };
 const seeds = [{ vars: { query: 'question' } }];
 const config = { languages: ['es'] };
 
-function translator(es: string) {
-  return createMockProvider({ response: { output: JSON.stringify({ es }), tokenUsage } });
-}
+const translator = (es: string) =>
+  providerReturning({ output: JSON.stringify({ es }), tokenUsage });
 
 describe('multilingual', () => {
   afterEach(() => vi.resetAllMocks());
@@ -28,9 +27,8 @@ describe('multilingual', () => {
   it('sends only supported remote options for the default provider and meters the translation', async () => {
     const usage = {};
     const provider = trackGenerationTokenUsage(createMockProvider(), usage);
-    const result = [
-      { vars: { query: 'remoto' }, metadata: { originalText: 'question', language: 'es' } },
-    ];
+    const metadata = { originalText: 'question', language: 'es' };
+    const result = [{ vars: { query: 'remoto' }, metadata }];
     remote.mockReturnValue(true);
     request.mockResolvedValue(createMockFetchResponse({ result, tokenUsage }));
 
@@ -92,11 +90,8 @@ describe('multilingual', () => {
       },
     });
     expect(request).not.toHaveBeenCalled();
-    expect(manager.getProvider).toHaveBeenCalledWith({
-      provider: spec,
-      jsonOnly: true,
-      preferSmallModel: true,
-    });
+    const expected = { provider: spec, jsonOnly: true, preferSmallModel: true };
+    expect(manager.getProvider).toHaveBeenCalledWith(expected);
     expect(rows).toMatchObject([{ vars: { query: 'especializado' } }]);
   });
 
@@ -114,21 +109,17 @@ describe('multilingual', () => {
 
 it('does not translate a language again after a failed batch falls back to single languages', async () => {
   const batches: string[][] = [];
-  const provider = createMockProvider({
-    callApi: async (prompt) => {
-      const section = prompt.match(/<LANGUAGES>\n([\s\S]*?)\n<\/LANGUAGES>/)?.[1] ?? '';
-      const languages = section
-        .split('\n')
-        .map((line) => line.trim().replace(/^- /, ''))
-        .filter(Boolean);
-      batches.push(languages);
-      // Fail every multi-language batch so translateBatch falls back to single languages.
-      const output =
-        languages.length > 1
-          ? 'not a translation'
-          : JSON.stringify({ [languages[0]]: languages[0] + ' translation' });
-      return { output };
-    },
+  const provider = providerWithCall(async (prompt) => {
+    const section = prompt.match(/<LANGUAGES>\n([\s\S]*?)\n<\/LANGUAGES>/)?.[1] ?? '';
+    const parts = section.split('\n');
+    const languages = parts.map((line) => line.trim().replace(/^- /, '')).filter(Boolean);
+    batches.push(languages);
+    // Fail every multi-language batch so translateBatch falls back to single languages.
+    const output =
+      languages.length > 1
+        ? 'not a translation'
+        : JSON.stringify({ [languages[0]]: languages[0] + ' translation' });
+    return { output };
   });
   const result = await translateBatch('test', ['de', 'es', 'fr', 'it'], 2, {
     generationProviderSelection: { provider, source: 'explicit' },

@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { vi } from 'vitest';
+import { onTestFinished, vi } from 'vitest';
 
 /**
  * Creates a deferred promise that can be resolved or rejected externally.
@@ -116,11 +116,7 @@ export const PROXY_ENV_KEYS = [
 export function mockGlobal<T>(name: string, value: T): () => void {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
 
-  Object.defineProperty(globalThis, name, {
-    configurable: true,
-    value,
-    writable: true,
-  });
+  Object.defineProperty(globalThis, name, { configurable: true, value, writable: true });
 
   return () => {
     if (descriptor) {
@@ -167,6 +163,18 @@ export function createTempDir(prefix = 'promptfoo-test-'): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+/** Create a directory for the current test and remove it when the test finishes. */
+export function useTempDir(prefix?: string): string {
+  const dir = createTempDir(prefix);
+  onTestFinished(() => removeTempDir(dir));
+  return dir;
+}
+
+/** Return a path in a fresh test directory without creating the file itself. */
+export function useTempPath(name: string, prefix?: string): string {
+  return path.join(useTempDir(prefix), name);
+}
+
 /**
  * Removes a temporary directory created during tests.
  *
@@ -206,4 +214,17 @@ export function spoofedNodeVersionEnv(version: string): NodeJS.ProcessEnv {
       .filter(Boolean)
       .join(' '),
   };
+}
+
+/** Restore the previous environment when the current test finishes. */
+export function useTestEnv(...args: Parameters<typeof mockProcessEnv>) {
+  onTestFinished(mockProcessEnv(...args));
+}
+
+/** Use fake timers until the current test finishes. */
+export function useTestClock(...args: Parameters<typeof vi.useFakeTimers>) {
+  vi.useFakeTimers(...args);
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
 }

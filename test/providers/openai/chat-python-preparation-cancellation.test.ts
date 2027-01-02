@@ -6,6 +6,7 @@ import path from 'node:path';
 import { aroundEach, expect, it, vi } from 'vitest';
 import { loadApiProvider } from '../../../src/providers';
 import * as pythonUtils from '../../../src/python/pythonUtils';
+import { throwsError } from '../../util/throwing';
 import { withoutCache } from './shared';
 
 const script = `from pathlib import Path
@@ -43,9 +44,7 @@ it('cancels the Python loader and starts a fresh process on reuse', async () => 
         () => expect(existsSync(started), `Python loader entry marker ${started}`).toBe(true),
         { timeout: 10_000 },
       ),
-      pending.then(() => {
-        throw new Error('Preparation finished before the Python loader started');
-      }),
+      pending.then(throwsError('Preparation finished before the Python loader started')),
     ]);
     controller.abort();
     await expect(pending).rejects.toBe(controller.signal.reason);
@@ -55,13 +54,11 @@ it('cancels the Python loader and starts a fresh process on reuse', async () => 
     expect(fetch).not.toHaveBeenCalled();
 
     await writeFile(release, '');
-    fetch.mockResolvedValueOnce(
-      Response.json({ choices: [{ message: { content: 'Recovered' } }] }),
-    );
+    const choices = [{ message: { content: 'Recovered' } }];
+    fetch.mockResolvedValueOnce(Response.json({ choices }));
     expect((await provider.callApi('fixture')).output).toBe('Recovered');
-    expect(JSON.parse(fetch.mock.lastCall![1]!.body as string).tools[0].function.name).toBe(
-      'lookup',
-    );
+    const actual = JSON.parse(fetch.mock.lastCall![1]!.body as string).tools[0].function.name;
+    expect(actual).toBe('lookup');
     await access(finished);
     expect(fetch).toHaveBeenCalledOnce();
     expect(run).toHaveBeenCalledTimes(2);

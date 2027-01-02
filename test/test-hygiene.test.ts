@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { type CallExpression, type Expression, type Node, visitorKeys } from 'oxc-parser';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   createDiagnostic,
   createHygieneFile,
@@ -13,7 +13,7 @@ import {
   scanHygieneFiles,
   sortDiagnostics,
 } from './hygiene/engine';
-import { createTempDir, removeTempDir } from './util/utils';
+import { useTempDir } from './util/utils';
 
 type TestControlKind = 'only' | 'skip' | 'skipIf';
 
@@ -162,16 +162,13 @@ function isFunctionLikeNode(node: Node): boolean {
   );
 }
 
-function isViCall(node: CallExpression, method: string): boolean {
-  return (
-    node.callee.type === 'MemberExpression' &&
-    !node.callee.computed &&
-    node.callee.object.type === 'Identifier' &&
-    node.callee.object.name === 'vi' &&
-    node.callee.property.type === 'Identifier' &&
-    node.callee.property.name === method
-  );
-}
+const isViCall = (node: CallExpression, method: string): boolean =>
+  node.callee.type === 'MemberExpression' &&
+  !node.callee.computed &&
+  node.callee.object.type === 'Identifier' &&
+  node.callee.object.name === 'vi' &&
+  node.callee.property.type === 'Identifier' &&
+  node.callee.property.name === method;
 
 function findCollectionCallback(
   node: CallExpression,
@@ -194,29 +191,39 @@ function isPersistentMockSetter(node: Node): boolean {
   );
 }
 
+// Search in visitor-key order, stopping at the first match. Some rules only
+// inspect code that runs immediately and must skip nested function bodies.
+function findNode(
+  node: Node,
+  matches: (node: Node) => boolean,
+  skipChild?: (child: Node) => boolean,
+): Node | undefined {
+  if (matches(node)) {
+    return node;
+  }
+  let found: Node | undefined;
+  forEachChild(node, (child) => {
+    if (!found && !skipChild?.(child)) {
+      found = findNode(child, matches, skipChild);
+    }
+  });
+  return found;
+}
+
 // A vi.mock factory runs at module load; other function bodies are deferred.
 function findPersistentMockSetter(
   nodes: readonly Node[],
   opts: { enterRootFunction?: boolean } = {},
 ): Node | undefined {
-  let found: Node | undefined;
-  function visit(current: Node, isRoot: boolean) {
-    if (found || (isFunctionLikeNode(current) && !(isRoot && opts.enterRootFunction))) {
-      return;
-    }
-    if (isPersistentMockSetter(current)) {
-      found = current;
-      return;
-    }
-    forEachChild(current, (child) => visit(child, false));
-  }
   for (const node of nodes) {
-    visit(node, true);
-    if (found) {
-      break;
+    if (opts.enterRootFunction || !isFunctionLikeNode(node)) {
+      const setter = findNode(node, isPersistentMockSetter, isFunctionLikeNode);
+      if (setter) {
+        return setter;
+      }
     }
   }
-  return found;
+  return undefined;
 }
 
 function isSleepNewExpression(node: Node): boolean {
@@ -240,27 +247,15 @@ function isSleepNewExpression(node: Node): boolean {
   if (first.type !== 'Identifier') {
     return false;
   }
-  const resolveName = first.name;
-  let inner = false;
-  function visit(node: Node) {
-    if (inner) {
-      return;
-    }
-    if (
-      node.type === 'CallExpression' &&
-      node.callee.type === 'Identifier' &&
-      node.callee.name === 'setTimeout' &&
-      node.arguments.length >= 1 &&
-      node.arguments[0].type === 'Identifier' &&
-      node.arguments[0].name === resolveName
-    ) {
-      inner = true;
-      return;
-    }
-    forEachChild(node, visit);
-  }
-  visit(executor.body);
-  return inner;
+  return !!findNode(
+    executor.body,
+    (call) =>
+      call.type === 'CallExpression' &&
+      call.callee.type === 'Identifier' &&
+      call.callee.name === 'setTimeout' &&
+      call.arguments[0]?.type === 'Identifier' &&
+      call.arguments[0].name === first.name,
+  );
 }
 
 function findModuleMockFactories(statements: Node[]): Map<string, Node> {
@@ -329,19 +324,13 @@ function findModuleScopePersistentSetter(
 // A reset must execute before each test, not merely appear in a comment,
 // deferred callback, conditional branch, or afterEach hook. Only direct calls
 // count; per-mock resets and restoreAllMocks do not reset every vi.fn().
-function hasEarlyExit(node: Node): boolean {
-  if (isFunctionLikeNode(node)) {
-    return false;
-  }
-  if (node.type === 'ReturnStatement' || node.type === 'ThrowStatement') {
-    return true;
-  }
-  let found = false;
-  forEachChild(node, (child) => {
-    found ||= hasEarlyExit(child);
-  });
-  return found;
-}
+const hasEarlyExit = (node: Node): boolean =>
+  !isFunctionLikeNode(node) &&
+  !!findNode(
+    node,
+    (n) => n.type === 'ReturnStatement' || n.type === 'ThrowStatement',
+    isFunctionLikeNode,
+  );
 
 function callbackResetsAllMocks(callback: Node): boolean {
   if (
@@ -371,11 +360,7 @@ function callbackResetsAllMocks(callback: Node): boolean {
   return false;
 }
 
-type MockResetScope = {
-  hasReset: boolean;
-  hasTests: boolean;
-  children: MockResetScope[];
-};
+type MockResetScope = { hasReset: boolean; hasTests: boolean; children: MockResetScope[] };
 
 function hasBeforeEachMockReset(program: Node): boolean {
   const root: MockResetScope = { hasReset: false, hasTests: false, children: [] };
@@ -469,14 +454,11 @@ function findModuleScopePersistentMockWithoutReset(file: HygieneFile): Node | un
   return undefined;
 }
 
-function isEnvStringLiteral(node: Node): boolean {
-  return (
-    (node.type === 'Literal' && node.value === 'env') ||
-    (node.type === 'TemplateLiteral' &&
-      node.expressions.length === 0 &&
-      node.quasis[0]?.value.cooked === 'env')
-  );
-}
+const isEnvStringLiteral = (node: Node): boolean =>
+  (node.type === 'Literal' && node.value === 'env') ||
+  (node.type === 'TemplateLiteral' &&
+    node.expressions.length === 0 &&
+    node.quasis[0]?.value.cooked === 'env');
 
 function isProcessEnvExpression(node: Node): boolean {
   const expression = node.type === 'ChainExpression' ? node.expression : node;
@@ -496,16 +478,8 @@ function isProcessEnvMemberExpression(node: Node): boolean {
   return expression.type === 'MemberExpression' && isProcessEnvExpression(expression.object);
 }
 
-function containsProcessEnvMutationTarget(node: Node): boolean {
-  if (isProcessEnvExpression(node) || isProcessEnvMemberExpression(node)) {
-    return true;
-  }
-
-  let found = false;
-  forEachChild(node, (child) => {
-    found ||= containsProcessEnvMutationTarget(child);
-  });
-  return found;
+function isProcessEnvTarget(node: Node): boolean {
+  return isProcessEnvExpression(node) || isProcessEnvMemberExpression(node);
 }
 
 function isProcessEnvMutationCall(node: CallExpression): boolean {
@@ -531,23 +505,17 @@ function isProcessEnvMutationCall(node: CallExpression): boolean {
   );
 }
 
-function isDirectProcessEnvMutationNode(node: Node): boolean {
-  return (
-    (node.type === 'AssignmentExpression' && containsProcessEnvMutationTarget(node.left)) ||
-    (node.type === 'UnaryExpression' &&
-      node.operator === 'delete' &&
-      (isProcessEnvExpression(node.argument) || isProcessEnvMemberExpression(node.argument))) ||
-    (node.type === 'UpdateExpression' && isProcessEnvMemberExpression(node.argument)) ||
-    (node.type === 'CallExpression' && isProcessEnvMutationCall(node))
-  );
-}
+const isDirectProcessEnvMutationNode = (node: Node): boolean =>
+  (node.type === 'AssignmentExpression' && !!findNode(node.left, isProcessEnvTarget)) ||
+  (node.type === 'UnaryExpression' &&
+    node.operator === 'delete' &&
+    isProcessEnvTarget(node.argument)) ||
+  (node.type === 'UpdateExpression' && isProcessEnvMemberExpression(node.argument)) ||
+  (node.type === 'CallExpression' && isProcessEnvMutationCall(node));
 
 function isProcessEnvReferenceSnapshotNode(node: Node): boolean {
-  function isSnapshotIdentifier(identifier: Node): boolean {
-    return (
-      identifier.type === 'Identifier' && processEnvSnapshotIdentifierPattern.test(identifier.name)
-    );
-  }
+  const isSnapshotIdentifier = (identifier: Node): boolean =>
+    identifier.type === 'Identifier' && processEnvSnapshotIdentifierPattern.test(identifier.name);
   return (
     (node.type === 'VariableDeclarator' &&
       isSnapshotIdentifier(node.id) &&
@@ -587,9 +555,8 @@ function findBiomeDirectProcessEnvMutationPluginIncludes(): string[] {
   );
 }
 
-function isTestControlKind(name: string): name is TestControlKind {
-  return name === 'only' || name === 'skip' || name === 'skipIf';
-}
+const isTestControlKind = (name: string): name is TestControlKind =>
+  name === 'only' || name === 'skip' || name === 'skipIf';
 
 function hasTestApiBase(expression: Expression, names = testApiNames): boolean {
   let current: Node = expression;
@@ -642,23 +609,13 @@ function findTestControlUsage(
   });
   const fullLineText = sourceLines[diagnostic.line - 1] ?? '';
   const trimmedLineText = fullLineText.trim();
-  return {
-    ...diagnostic,
-    expression,
-    kind: node.property.name,
-    fullLineText,
-    trimmedLineText,
-  };
+  return { ...diagnostic, expression, kind: node.property.name, fullLineText, trimmedLineText };
 }
 
-function isAllowedSkip(usage: TestControlUsage) {
-  return allowedSkippedTests.some(
-    (allowed) =>
-      allowed.file === usage.file &&
-      allowed.kind === usage.kind &&
-      allowed.linePattern.test(usage.trimmedLineText),
-  );
-}
+const matchesSkip = (allowed: AllowedSkip, usage: TestControlUsage) =>
+  allowed.file === usage.file &&
+  allowed.kind === usage.kind &&
+  allowed.linePattern.test(usage.trimmedLineText);
 
 type SyntaxPolicyResults = {
   directProcessEnvMutation?: Node;
@@ -849,8 +806,7 @@ describe('root test hygiene', () => {
   });
 
   it('reports the source of every policy violation across the discovered test files', () => {
-    const root = createTempDir();
-    onTestFinished(() => removeTempDir(root));
+    const root = useTempDir();
     mkdirSync(path.join(root, 'nested'));
     const file = 'nested/fixture.test.ts';
     writeFileSync(path.join(root, 'fixture.test.ts'), 'test.only("first", () => {});');
@@ -927,7 +883,7 @@ describe('root test hygiene', () => {
   it('keeps root skipped tests explicit and allowlisted', () => {
     const unapprovedSkips = rootUsages
       .filter((usage) => usage.kind !== 'only')
-      .filter((usage) => !isAllowedSkip(usage))
+      .filter((usage) => !allowedSkippedTests.some((allowed) => matchesSkip(allowed, usage)))
       .map(formatDiagnostic);
 
     expect(unapprovedSkips).toEqual([]);
@@ -936,31 +892,21 @@ describe('root test hygiene', () => {
   it('keeps the root skip allowlist scoped to active skips', () => {
     const skippedUsages = rootUsages.filter((usage) => usage.kind !== 'only');
     const staleAllowlistEntries = allowedSkippedTests
-      .filter(
-        (allowed) =>
-          !skippedUsages.some(
-            (usage) =>
-              usage.file === allowed.file &&
-              usage.kind === allowed.kind &&
-              allowed.linePattern.test(usage.trimmedLineText),
-          ),
-      )
+      .filter((allowed) => !skippedUsages.some((usage) => matchesSkip(allowed, usage)))
       .map((allowed) => `${allowed.file}: ${allowed.kind} allowlist is stale: ${allowed.reason}`);
 
     expect(staleAllowlistEntries).toEqual([]);
   });
 
-  it.each(['mock.mockReset()', 'vi.resetAllMocks()'])(
-    'allows a hoisted default with %s',
-    (reset) => {
-      const source =
-        'const mock = vi.hoisted(() => vi.fn().mockResolvedValue({ ok: true }));\n' +
-        'beforeEach(() => ' +
-        reset +
-        ');';
-      expect(scanFixturePolicies(source).hoistedPersistentMock).toEqual([]);
-    },
-  );
+  const resetCases = ['mock.mockReset()', 'vi.resetAllMocks()'];
+  it.each(resetCases)('allows a hoisted default with %s', (reset) => {
+    const source =
+      'const mock = vi.hoisted(() => vi.fn().mockResolvedValue({ ok: true }));\n' +
+      'beforeEach(() => ' +
+      reset +
+      ');';
+    expect(scanFixturePolicies(source).hoistedPersistentMock).toEqual([]);
+  });
 
   it.each([
     [
@@ -991,16 +937,13 @@ describe('root test hygiene', () => {
       23,
       'vi.fn().mockReturnValue("unsafe")',
     ],
-  ] as const)(
-    'locates the persistent hoisted setter at collection in %s',
-    (_case, source, line, column, snippet) => {
-      const decoys =
-        'it("safe", () => vi.fn().mockReturnValue("safe"));\nbeforeEach(() => vi.clearAllMocks());\n';
-      expect(scanFixturePolicies(decoys + source).hoistedPersistentMock).toMatchObject([
-        { line, column, snippet },
-      ]);
-    },
-  );
+  ] as const)('locates the persistent hoisted setter at collection in %s', (...row) => {
+    const [_case, source, line, column, snippet] = row;
+    const decoys =
+      'it("safe", () => vi.fn().mockReturnValue("safe"));\nbeforeEach(() => vi.clearAllMocks());\n';
+    const actual = scanFixturePolicies(decoys + source).hoistedPersistentMock;
+    expect(actual).toMatchObject([{ line, column, snippet }]);
+  });
 
   it.each([
     'process.env.OPENAI_API_KEY = "test-key";',
@@ -1086,11 +1029,10 @@ describe('root test hygiene', () => {
     ).toEqual(['smoke/resume.test.ts']);
   });
 
-  it('applies the Biome process.env mutation rule to repo TypeScript and JavaScript files', () => {
+  it('applies the Biome process.env mutation rule to repo TypeScript and JavaScript files', () =>
     expect(findBiomeDirectProcessEnvMutationPluginIncludes()).toEqual(
       directProcessEnvMutationPluginIncludes,
-    );
-  });
+    ));
 
   it.each([
     'await new Promise((resolve) => setTimeout(resolve, 100));',
@@ -1175,11 +1117,7 @@ describe('root test hygiene', () => {
   it('locates eager computed object method keys in hoisted factories', () => {
     const source = 'const helper = vi.hoisted(() => ({ [vi.fn().mockReturnValue("key")]() {} }));';
     expect(scanFixturePolicies(source).hoistedPersistentMock).toMatchObject([
-      {
-        line: 1,
-        column: source.indexOf('vi.fn()') + 1,
-        snippet: 'vi.fn().mockReturnValue("key")',
-      },
+      { line: 1, column: source.indexOf('vi.fn()') + 1, snippet: 'vi.fn().mockReturnValue("key")' },
     ]);
   });
 

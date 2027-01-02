@@ -1,12 +1,12 @@
-import { aroundEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createXAIImageProvider, type XAIImageProvider } from '../../../src/providers/xai/image';
 import { withFetchRetryContext } from '../../../src/util/fetch/retryContext';
-import { createDeferred, mockProcessEnv } from '../../util/utils';
-import { mockHttp } from '../mockHttp';
+import { configuredContext } from '../../factories/literalFixtures';
+import { mockProcessEnv, useTestClock } from '../../util/utils';
+import { mockHttp, queueJson } from '../mockHttp';
 import { withCompletedCache } from '../openai/shared';
 
-const send = mockHttp('OPENAI_');
-aroundEach(withCompletedCache);
+const send = mockHttp('OPENAI_', withCompletedCache);
 const url = 'https://example.com/image.jpg';
 const source = { url: 'https://example.com/source.png' };
 const mask = { url: 'https://example.com/mask.png' };
@@ -20,11 +20,8 @@ const generation = { prompt: 'Cat', n: 1, response_format: 'url' };
 const bill = { data: [{ url }], usage: { cost_in_usd_ticks: 123000000 } };
 const request = () => send.mock.lastCall![0];
 
-function provider(model: string, config: XAIImageProvider['config'] = {}) {
-  return createXAIImageProvider('xai:image:' + model, {
-    config: { apiKey: 'test-key', ...config },
-  });
-}
+const provider = (model: string, config: XAIImageProvider['config'] = {}) =>
+  createXAIImageProvider('xai:image:' + model, { config: { apiKey: 'test-key', ...config } });
 
 describe('xAI image', () => {
   beforeEach(() => {
@@ -35,9 +32,8 @@ describe('xAI image', () => {
   it('requires a model and an xAI credential', async () => {
     expect(() => provider('')).toThrow('Model name is required');
     mockProcessEnv({ OPENAI_API_KEY: 'other-key' });
-    await expect(provider(legacy, { apiKey: undefined }).callApi('Cat')).rejects.toThrow(
-      'XAI_API_KEY',
-    );
+    const pending = provider(legacy, { apiKey: undefined }).callApi('Cat');
+    await expect(pending).rejects.toThrow('XAI_API_KEY');
     expect(send).not.toHaveBeenCalled();
   });
 
@@ -81,15 +77,13 @@ describe('xAI image', () => {
     [v2, v2, { quality: 'low', resolution: '2k' }, 0.06],
     [v2, v2, { quality: 'medium', resolution: '1k' }, 0.06],
     [v2, v2, { quality: 'medium', resolution: '2k' }, 0.08],
-  ] as const)(
-    'routes %s to %s and prices generation with %j',
-    async (model, sent, options, cost) => {
-      const client = provider(model, options);
-      expect(client.id()).toBe('xai:image:' + model);
-      expect(await client.callApi('Cat')).toMatchObject({ output: `![Cat](${url})`, cost });
-      expect(await request().json()).toEqual({ model: sent, ...generation, ...options });
-    },
-  );
+  ] as const)('routes %s to %s and prices generation with %j', async (...row) => {
+    const [model, sent, options, cost] = row;
+    const client = provider(model, options);
+    expect(client.id()).toBe('xai:image:' + model);
+    expect(await client.callApi('Cat')).toMatchObject({ output: `![Cat](${url})`, cost });
+    expect(await request().json()).toEqual({ model: sent, ...generation, ...options });
+  });
 
   it.each([
     [imagine, { image: source, mask, quality: 'high' }, 0.022],
@@ -120,16 +114,10 @@ describe('xAI image', () => {
   });
 
   it('honors the prompt count at the configured proxy and returns all images', async () => {
-    send.mockResolvedValueOnce(Response.json({ data: [{ url }, source] }));
-    const image = provider(legacy, {
-      region: 'eu-west-1',
-      apiBaseUrl: 'https://proxy.example/v1',
-      n: 3,
-    });
-    const result = await image.callApi('Cat', {
-      prompt: { raw: 'Cat', label: 'Cat', config: { n: 2 } },
-      vars: {},
-    });
+    queueJson(send, { data: [{ url }, source] });
+    const config = { region: 'eu-west-1', apiBaseUrl: 'https://proxy.example/v1', n: 3 };
+    const image = provider(legacy, config);
+    const result = await image.callApi('Cat', configuredContext('Cat', { n: 2 }));
     expect(request().url).toBe('https://proxy.example/v1/images/generations');
     expect((await request().json()).n).toBe(2);
     expect(result).toEqual({
@@ -145,9 +133,7 @@ describe('xAI image', () => {
   });
 
   it('sends the configured count and base64 format and returns structured images', async () => {
-    send.mockResolvedValueOnce(
-      Response.json({ data: [{ b64_json: 'AA==' }, { b64_json: 'AQ==' }, { b64_json: 'Ag==' }] }),
-    );
+    queueJson(send, { data: [{ b64_json: 'AA==' }, { b64_json: 'AQ==' }, { b64_json: 'Ag==' }] });
     const image = provider(legacy, { n: 3, response_format: 'b64_json' });
     expect(await image.callApi('Cat')).toMatchObject({
       output: 'data:image/png;base64,AA==',
@@ -165,19 +151,13 @@ describe('xAI image', () => {
   });
 
   it('replays a billed image from a public proxy for free', async () => {
-    send.mockResolvedValueOnce(Response.json(bill));
-    const image = provider(legacy, {
-      apiKeyRequired: false,
-      apiKey: undefined,
-      apiBaseUrl: 'https://proxy.example/v1',
-    });
+    queueJson(send, bill);
+    const apiBaseUrl = 'https://proxy.example/v1';
+    const image = provider(legacy, { apiKeyRequired: false, apiKey: undefined, apiBaseUrl });
     expect(await image.callApi('Cat')).toMatchObject({ cached: false, cost: 0.0123 });
-    expect(await image.callApi('Cat')).toMatchObject({
-      output: `![Cat](${url})`,
-      images: [{ data: url, mimeType: 'image/jpeg' }],
-      cached: true,
-      cost: 0,
-    });
+    const actual = await image.callApi('Cat');
+    const images = [{ data: url, mimeType: 'image/jpeg' }];
+    expect(actual).toMatchObject({ output: `![Cat](${url})`, images, cached: true, cost: 0 });
     expect(send).toHaveBeenCalledOnce();
     expect(request().headers.has('authorization')).toBe(false);
   });
@@ -186,34 +166,25 @@ describe('xAI image', () => {
     ['url', 'No image URL'],
     ['b64_json', 'No base64 image data'],
   ] as const)('reports a missing %s payload', async (response_format, error) => {
-    send.mockResolvedValueOnce(Response.json({ data: [{}] }));
+    queueJson(send, { data: [{}] });
     expect((await provider(legacy, { response_format }).callApi('Cat')).error).toContain(error);
   });
 
+  const errorPayload = { error: { message: 'Invalid prompt' } };
   it.each([
-    [
-      400,
-      'Bad Request',
-      { error: { message: 'Invalid prompt' } },
-      /400 Bad Request.*Invalid prompt/s,
-    ],
+    [400, 'Bad Request', errorPayload, /400 Bad Request.*Invalid prompt/s],
     [500, 'Internal Server Error', 'Unavailable', /500 Internal Server Error.*Unavailable/s],
-  ] as const)(
-    'includes HTTP %s and upstream details',
-    async (status, statusText, data, message) => {
-      send.mockResolvedValueOnce(Response.json(data, { status, statusText }));
-      const result = await withFetchRetryContext(0, () => provider(legacy).callApi('Cat'));
-      expect(result.error).toMatch(message);
-    },
-  );
+  ])('includes HTTP %s and upstream details', async (status, statusText, data, message) => {
+    queueJson(send, data, { status, statusText });
+    const result = await withFetchRetryContext(0, () => provider(legacy).callApi('Cat'));
+    expect(result.error).toMatch(message);
+  });
 
   it('aborts a stalled image request at the configured timeout', async () => {
-    vi.useFakeTimers();
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
+    useTestClock();
+
     mockProcessEnv({ REQUEST_TIMEOUT_MS: '10' });
-    const started = createDeferred<void>();
+    const started = Promise.withResolvers<void>();
     send.mockImplementationOnce(() => {
       started.resolve();
       return new Promise(() => {});
@@ -223,8 +194,7 @@ describe('xAI image', () => {
     await vi.advanceTimersByTimeAsync(9);
     expect(request().signal.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
-    const result = await pending;
-    expect(result.error).toMatch(/API call error.*timed out after 10 ms/);
+    expect((await pending).error).toMatch(/API call error.*timed out after 10 ms/);
     expect(request().signal.aborted).toBe(true);
   });
 });

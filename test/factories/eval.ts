@@ -14,9 +14,7 @@ import { createGradingResult } from './gradingResult';
 import { createProviderResponse, createTokenUsage } from './provider';
 import { createAtomicTestCase, createPrompt } from './testSuite';
 
-function createResultTokenUsage() {
-  return Object.assign(createEmptyTokenUsage(), createTokenUsage());
-}
+const createResultTokenUsage = () => Object.assign(createEmptyTokenUsage(), createTokenUsage());
 
 export function createPromptMetrics(overrides: Partial<PromptMetrics> = {}): PromptMetrics {
   return {
@@ -80,13 +78,8 @@ export function createEvaluateResult(overrides: Partial<EvaluateResult> = {}): E
 }
 
 export function createEvaluateStats(overrides: Partial<EvaluateStats> = {}): EvaluateStats {
-  return {
-    successes: 1,
-    failures: 0,
-    errors: 0,
-    tokenUsage: createResultTokenUsage(),
-    ...overrides,
-  };
+  const tokenUsage = createResultTokenUsage();
+  return { successes: 1, failures: 0, errors: 0, tokenUsage, ...overrides };
 }
 
 export function createEvaluateTableOutput(
@@ -114,35 +107,20 @@ export function createEvaluateTableOutput(
 export function createEvaluateTableRow(
   overrides: Partial<EvaluateTableRow> = {},
 ): EvaluateTableRow {
-  return {
-    outputs: [createEvaluateTableOutput()],
-    vars: [],
-    test: createAtomicTestCase(),
-    testIdx: 0,
-    ...overrides,
-  };
+  const outputs = [createEvaluateTableOutput()];
+  return { outputs, vars: [], test: createAtomicTestCase(), testIdx: 0, ...overrides };
 }
 
 export function createEvaluateTable(overrides: Partial<EvaluateTable> = {}): EvaluateTable {
-  return {
-    head: {
-      prompts: [createCompletedPrompt()],
-      vars: [],
-    },
-    body: [createEvaluateTableRow()],
-    ...overrides,
-  };
+  const head = { prompts: [createCompletedPrompt()], vars: [] };
+  return { head, body: [createEvaluateTableRow()], ...overrides };
 }
 
 export function createEvaluateSummaryV2(
   overrides: Partial<EvaluateSummaryV2> = {},
 ): EvaluateSummaryV2 {
-  return {
-    version: 2,
-    timestamp: new Date(0).toISOString(),
-    results: [createEvaluateResult()],
-    table: createEvaluateTable(),
-    stats: createEvaluateStats(),
-    ...overrides,
-  };
+  const timestamp = new Date(0).toISOString();
+  const results = [createEvaluateResult()];
+  const table = createEvaluateTable();
+  return { version: 2, timestamp, results, table, stats: createEvaluateStats(), ...overrides };
 }

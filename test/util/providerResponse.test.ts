@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getActualPrompt, getActualPromptWithFallback } from '../../src/util/providerResponse';
+import * as msg from '../factories/messages';
 
 import type { ProviderResponse } from '../../src/types/providers';
 
@@ -23,21 +24,16 @@ describe('getActualPrompt', () => {
 
   it('serializes the full conversation compactly and supports indented display', () => {
     const response: ProviderResponse = {
-      prompt: [
-        { role: 'system', content: 'Be brief' },
-        { role: 'user', content: 'Hello' },
-      ],
+      prompt: msg.withSystem('Be brief', 'Hello'),
       metadata,
     };
-    expect(getActualPrompt(response)).toBe(
-      '[{"role":"system","content":"Be brief"},{"role":"user","content":"Hello"}]',
-    );
+    const expected = '[{"role":"system","content":"Be brief"},{"role":"user","content":"Hello"}]';
+    expect(getActualPrompt(response)).toBe(expected);
     const display = getActualPrompt(response, { formatted: true });
     expect(display).toContain('\n  ');
     expect(JSON.parse(display!)).toEqual(response.prompt);
   });
 });
 
-it('uses the rendered prompt when there is no provider response', () => {
-  expect(getActualPromptWithFallback(undefined, 'original')).toBe('original');
-});
+it('uses the rendered prompt when there is no provider response', () =>
+  expect(getActualPromptWithFallback(undefined, 'original')).toBe('original'));
