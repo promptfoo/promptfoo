@@ -110,3 +110,45 @@ it('strips the BOM from headerless single-column prompts', async () => {
     { raw: 'Explain gravity', label: 'Prompt 2 - Explain gravity' },
   ]);
 });
+
+it.each([
+  ['no header', ''],
+  ['a prompt header', 'prompt\n'],
+  ['a capitalized prompt header', 'Prompt\n'],
+])('keeps quoted single-column prompts with %s', async (_, header) => {
+  const firstPrompt = 'Compare red, green, and blue\nInclude examples';
+  expect(await csv(`${header}"${firstPrompt}"\nExplain gravity`)).toEqual([
+    { raw: firstPrompt, label: `Prompt 1 - ${firstPrompt}` },
+    { raw: 'Explain gravity', label: 'Prompt 2 - Explain gravity' },
+  ]);
+});
+
+it('reports no prompts for multi-column CSV without a prompt column', async () => {
+  await expect(csv('query,label\nExplain gravity,Science')).rejects.toThrow('There are no prompts');
+});
+
+it.each(['Say ""yes""', 'Say ""yes"", please'])(
+  'keeps indentation next to the quoted prompt %s',
+  async (quoted) => {
+    const rows = await csv(`  \n prompt \n"${quoted}\nand explain"\n  \n  plain text  `);
+    expect(rows.map((row) => row.raw)).toEqual([
+      `${quoted.replaceAll('""', '"')}\nand explain`,
+      '  plain text  ',
+    ]);
+  },
+);
+
+it('ignores padding outside quoted prompts while preserving whitespace inside', async () => {
+  const rows = await csv('prompt\r\n  "  Compare red, green\r\nand blue  " \r\n\r\n  End  ');
+  expect(rows.map((row) => row.raw)).toEqual(['  Compare red, green\r\nand blue  ', '  End  ']);
+});
+
+it('keeps Unicode indentation and ignores blank rows around a padded quoted field', async () => {
+  const rows = await csv('\uFEFF\u00a0\n\u00a0"café"\n\u2002日本語');
+  expect(rows.map((row) => row.raw)).toEqual(['café', '\u2002日本語']);
+});
+
+it('excludes mixed line endings from plain prompts while keeping quoted newlines', async () => {
+  const rows = await csv('prompt\n"A,\r\nB"\r\n  x  \r\n');
+  expect(rows.map((row) => row.raw)).toEqual(['A,\r\nB', '  x  ']);
+});
