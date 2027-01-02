@@ -123,6 +123,214 @@ describe('rendering', () => {
     expect(await render('{{message}}', vars)).toBe('cost ' + price + ' then ' + price);
   });
 
+  it('pre-renders a variable whose template loops over a dotted iterable', async () => {
+    const vars = {
+      output: '{% for item in data.items %}{{ item }}{% endfor %}',
+      data: { items: ['a', 'b'] },
+    };
+    expect(await render('Result: {{ output }}', vars)).toBe('Result: ab');
+  });
+
+  it('pre-renders a variable whose template only uses Nunjucks globals', async () => {
+    const vars = { output: '{{ "" | default(range(3) | join(","), true) }}' };
+    expect(await render('Result: {{ output }}', vars)).toBe('Result: 0,1,2');
+  });
+
+  it('keeps an undefined conversation placeholder literal when pre-rendering', async () => {
+    expect(await render('Result: {{ output }}', { output: '{{ _conversation }}' })).toBe(
+      'Result: {{ _conversation }}',
+    );
+  });
+
+  it('pre-renders a filtered Unicode iterable with loop metadata', async () => {
+    const output = '{% for x in 数据["items"] | reverse %}{{ loop.index }}{{ x }}{% endfor %}';
+    expect(await render('{{ output }}', { output, 数据: { items: ['a', 'b'] } })).toBe('1b2a');
+  });
+
+  it.each([
+    '{% for item in 数据.items %}{{ item }}{% endfor %}',
+    '{% for item in data[locale].items %}{{ item }}{% endfor %}',
+    '{% for item in data.items %}{{ item | truncate(limit) }}{% endfor %}',
+    '{% for item in data.items %}{{ optional | trim is defined }}{% endfor %}',
+    '{% for item in data.items %}{{ optional[key | trim] is not defined }}{% endfor %}',
+    '{% for item in data.items %}{{ item is undefined(arg | trim) }}{% endfor %}',
+    '{% for item in data.items %}{{ optional is upper }}{% endfor %}',
+    '{% for item in data.items %}{{ item | default(backup, flag | trim) }}{% endfor %}',
+    '{% for item in data.items %}{{ item | default(missing().label) }}{% endfor %}',
+    '{% for item in data.items %}{{ item | default((defaults | trim)[locale]) }}{% endfor %}',
+    '{% for item in data.items %}{{ item | default(defaults[locale | trim]) }}{% endfor %}',
+    '{% for item in data.items %}{{ item | default(backup | d(missing | trim)) }}{% endfor %}',
+    '{% for item in data.items %}{{ item | default((backup | d("B")) | truncate(limit)) }}{% endfor %}',
+    '{% for item in data.items %}{{ missing | default(backup.label) }}{% endfor %}',
+    '{% for item in data.items %}{{ _conversation }}{% endfor %}',
+    '{% for item in data.items %}{{ item }}{% endif %}',
+  ])('preserves unresolved or malformed loop text %s', async (output) => {
+    expect(await render('{{ output }}', { output, data: { items: ['a'] } })).toBe(output);
+  });
+
+  it.each([
+    ['optional is defined', 'falseA', 'trueA'],
+    ['optional is not undefined', 'falseA', 'trueA'],
+    ['optional is defined()', 'falseA', 'trueA'],
+    ['optional.name is undefined', 'trueA', 'falseA'],
+    ['optional.name is not defined', 'trueA', 'falseA'],
+  ])(
+    'renders the existence test %s with and without its operand',
+    async (test, absent, present) => {
+      const output = `{% for x in values %}{{ ${test} }}{{ x }}{% endfor %}`;
+      const vars = { output, values: ['A'] };
+      expect(await render('{{ output }}', vars)).toBe(absent);
+      expect(await render('{{ output }}', { ...vars, optional: { name: '' } })).toBe(present);
+    },
+  );
+
+  it.each([
+    ['{{ x if true else backup }}', 'A'],
+    ['{{ backup if false else x }}', 'A'],
+    ['{{ false and backup }}', 'false'],
+    ['{{ (true and false) and backup }}', 'false'],
+    ['{{ x if ((true or false)) else backup }}', 'A'],
+    ['{{ x if false or (true or backup) else other }}', 'A'],
+    ['{{ true or backup() }}', 'true'],
+    ['{{ false or (not false) or backup }}', 'true'],
+    ['{% if true or backup %}{{ x }}{% else %}{{ other }}{% endif %}', 'A'],
+    ['{% if true %}{{ x }}{% else %}{{ backup }}{% endif %}', 'A'],
+    ['{% if false %}{{ backup }}{% else %}{{ x }}{% endif %}', 'A'],
+  ])('ignores unreachable dependencies when rendering %s in a loop', async (body, expected) => {
+    const output = `{% for x in values %}${body}{% endfor %}`;
+    expect(await render('{{ output }}', { output, values: ['A'] })).toBe(expected);
+  });
+
+  it('keeps conditional assignments in the enclosing loop', async () => {
+    const output =
+      '{% for x in values %}{% if enabled %}{% set repl = "B" %}{% endif %}{{ x | replace("A", repl) }}{% endfor %}';
+    const vars = { output, values: ['A'] };
+    expect(await render('{{ output }}', { ...vars, enabled: true })).toBe('B');
+    expect(await render('{{ output }}', vars)).toBe(output);
+    expect(await render('{{ output }}', { ...vars, enabled: false })).toBe(output);
+  });
+
+  it.each([
+    ['{% if enabled %}{{ note | trim }}{% endif %}{% set enabled = true %}', 'B'],
+    [
+      '{% if x %}{% set enabled = true %}{% endif %}{% if enabled %}{{ note | trim }}{% endif %}',
+      'BB',
+    ],
+  ])('checks dependencies when a loop can reassign its flag in %s', async (body, expected) => {
+    const output = `{% for x in values %}${body}{% endfor %}`;
+    const vars = { output, values: ['A', 'B'], enabled: false };
+    expect(await render('{{ output }}', vars)).toBe(output);
+    expect(await render('{{ output }}', { ...vars, note: ' B ' })).toBe(expected);
+  });
+
+  it('requires the first operand of a grouped condition before short-circuiting', async () => {
+    const preview =
+      '{% for label in labels %}{{ label if (enabled or true) else backup }}{% endfor %}';
+    const vars = { preview, labels: ['A'] };
+    expect(await render('{{preview}}', vars)).toBe(preview);
+    expect(await render('{{preview}}', { ...vars, enabled: false })).toBe('A');
+  });
+
+  it.each([
+    '{{ x if false else backup }}',
+    '{{ true and backup }}',
+    '{{ false or backup }}',
+    '{{ backup or true or unreachable }}',
+    '{% if true %}{{ backup }}{% else %}{{ x }}{% endif %}',
+  ])('requires the reachable dependency when rendering %s in a loop', async (body) => {
+    const output = `{% for x in values %}${body}{% endfor %}`;
+    const vars = { output, values: ['A'] };
+    expect(await render('{{ output }}', vars)).toBe(output);
+    expect(await render('{{ output }}', { ...vars, backup: 'B' })).toBe('B');
+  });
+
+  it('preserves an unresolved call chain during variable pre-rendering', async () => {
+    const output = `{{ make()${'.x()'.repeat(3000)} }}`;
+    expect(await render('{{ output }}', { output })).toBe(output);
+  });
+
+  it.each([
+    '{{ prompt | default(backup) }}',
+    '{% for x in values %}{{ x | default(backup) }}{% endfor %}',
+    '{% for x in values %}{{ x | d(backup) }}{% endfor %}',
+    '{% for x in values %}{{ x | default(defaults.label) }}{% endfor %}',
+    '{% for x in values %}{{ x | d(defaults["label"]) }}{% endfor %}',
+    '{% for x in values %}{{ x | default(defaults[locale]) }}{% endfor %}',
+  ])('renders a supplied value without an unused fallback in %s', async (output) => {
+    const vars = { output, prompt: 'given', values: ['given'] };
+    expect(await render('{{ output }}', vars)).toBe('given');
+  });
+
+  it('keeps a nested default optional through a filter', async () => {
+    const output =
+      '{% for x in values %}{{ x | default((backup | d("B")) | upper, true) }}{% endfor %}';
+    const vars = { output, values: [''] };
+    expect(await render('{{ output }}', vars)).toBe('B');
+    expect(await render('{{ output }}', { ...vars, backup: 'c' })).toBe('C');
+  });
+
+  it('requires a value before passing a nested default to trim', async () => {
+    const output =
+      '{% for x in values %}{{ x | default((backup | d(other)) | trim, true) }}{% endfor %}';
+    const vars = { output, values: [''] };
+    expect(await render('{{ output }}', vars)).toBe(output);
+    expect(await render('{{ output }}', { ...vars, other: ' B ' })).toBe('B');
+    expect(await render('{{ output }}', { ...vars, backup: ' C ' })).toBe('C');
+  });
+
+  it('checks a fallback that can change between loop iterations', async () => {
+    const body = '{{ x | default((backup | d(other)) | trim, true) }}';
+    const output = `{% for x in data.values %}${body}{% set other = null %}{% endfor %}`;
+    const vars = { output, data: { values: ['', ''] }, other: ' B ' };
+    expect(await render('{{ output }}', vars)).toBe(output);
+    expect(await render('{{ output }}', { ...vars, backup: ' C ' })).toBe('CC');
+    expect(
+      await render('{{ output }}', {
+        ...vars,
+        output: `{% for x in data.values %}${body}{% endfor %}`,
+      }),
+    ).toBe('BB');
+  });
+
+  it.each(['fallback | default("D")', '(fallback.label | d("D"))'])(
+    'resolves a nested optional fallback in %s',
+    async (fallback) => {
+      const output = `{% for x in values %}{{ x | default(${fallback}, true) }}{% endfor %}`;
+      expect(await render('{{ output }}', { output, values: [''] })).toBe('D');
+    },
+  );
+
+  it.each([
+    'defaults["en"]',
+    'defaults[locale]',
+    'defaults[locale | trim]',
+    'defaults[locale].label',
+  ])('allows an absent fallback object in %s', async (fallback) => {
+    const preview = `{% for x in labels %}{{ x | default(${fallback}) }}{% endfor %}`;
+    expect(await render('{{preview}}', { preview, labels: ['A'], locale: 'en' })).toBe('A');
+  });
+
+  it('checks computed keys in a fallback before rendering', async () => {
+    const output = '{% for x in values %}{{ x | default(defaults[key | trim], true) }}{% endfor %}';
+    const vars = { output, values: [''], defaults: { label: 'B' } };
+    expect(await render('{{ output }}', vars)).toBe(output);
+    expect(await render('{{ output }}', { ...vars, key: ' label ' })).toBe('B');
+  });
+
+  it.each(['default', 'd'])('checks eagerly evaluated %s fallback expressions', async (filter) => {
+    const output = `{% for x in data.items %}{{ x | ${filter}(backup | trim) }}{% endfor %}`;
+    const vars = { output, data: { items: ['A'] } };
+    expect(await render('{{ output }}', vars)).toBe(output);
+    expect(await render('{{ output }}', { ...vars, backup: 'B' })).toBe('A');
+  });
+
+  it('leaves skipped loop templates literal and propagates failures in active loops', async () => {
+    const output = '{% for item in data.items %}{{ item | unknownFilter }}{% endfor %}';
+    const vars = { output, data: { items: ['a'] } };
+    expect(await render('{{ output }}', vars, ['output'])).toBe(output);
+    await expect(render('{{ output }}', vars)).rejects.toThrow(/unknownFilter/);
+  });
+
   it('sends literal Nunjucks to the target when the suite disables templating', async () => {
     const target = createMockProvider();
     await evaluateSuite({

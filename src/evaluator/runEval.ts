@@ -65,7 +65,7 @@ import { withSingleAttempt } from '../util/fetch/retryContext';
 import invariant from '../util/invariant';
 import { safeJsonStringify } from '../util/json';
 import { getProviderIdentifier, sanitizeProviderIdForLog } from '../util/provider';
-import { analyzeTemplateReference, extractVariablesFromTemplate } from '../util/templates';
+import { analyzeTemplateReference, extractInjectionVariables } from '../util/templates';
 import { TokenUsageTracker } from '../util/tokenUsage';
 import {
   accumulateGradingTokenUsage,
@@ -173,7 +173,7 @@ function getRedteamInjectVar(test: AtomicTestCase, prompt: Prompt, testSuite?: T
   }
 
   const promptTemplate = prompt.template ?? prompt.raw;
-  const promptVars = extractVariablesFromTemplate(promptTemplate);
+  const promptVars = extractInjectionVariables([promptTemplate]);
 
   if (
     testSuite?.redteam &&

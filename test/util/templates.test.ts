@@ -4,6 +4,7 @@ import { getEnvString, getProcessEnv } from '../../src/envars';
 import { getEnvOverridesProvider, setEnvOverridesProvider } from '../../src/envOverrides';
 import {
   analyzeTemplateReference,
+  extractVariablesFromTemplate,
   extractVariablesFromTemplates,
   getNunjucksEngine,
   templateReferencesVariable,
@@ -27,6 +28,7 @@ describe('conversation-dependent templates', () => {
     '{{ fn(local=_conversation) }}',
     '{{ _conversation | local | length }}',
     '{{ input | local(_conversation) }}',
+    '{% for local in rows %}{{ local | default(_conversation) }}{% endfor %}',
     '{{ input is local(_conversation) }}',
     '{{ _conversation is local }}',
     '{% for i in _conversation %}{% set local = [] %}{{ local }}{% endfor %}',
@@ -192,4 +194,113 @@ it.each([
   const template = `{% for ${item} in ${iterable} %}{{ ${item} }}{% endfor %}`;
 
   expect(extractVariablesFromTemplates([template])).toEqual([iterable]);
+});
+
+it.each([
+  ['dotted', '{% for item in data.items %}{{ item }}{% endfor %}', 'data.items'],
+  ['property access', '{% for item in data.items %}{{ item.name }}{% endfor %}', 'data.items'],
+  ['bracketed', '{% for item in data["items"] %}{{ item }}{% endfor %}', 'data.items'],
+  ['filtered', '{% for item in data.items | reverse %}{{ item }}{% endfor %}', 'data.items'],
+  ['whitespace control', '{%- for item in data.items -%}{{ item }}{%- endfor -%}', 'data.items'],
+  ['key/value', '{% for key, value in data.items %}{{ key }}{{ value }}{% endfor %}', 'data.items'],
+])(
+  'extracts the iterable from a %s loop without adding the loop binding',
+  (_, template, iterable) => {
+    expect(extractVariablesFromTemplate(template)).toEqual([iterable]);
+  },
+);
+
+it('does not treat a nested loop iterable from an outer binding as a template variable', () => {
+  const template =
+    '{% for row in data.rows %}{% for cell in row.cells %}{{ cell }}{% endfor %}{% endfor %}';
+
+  expect(extractVariablesFromTemplate(template)).toEqual(['data.rows']);
+});
+
+it('keeps free references outside a loop binding scope', () => {
+  const template = '{{ item.name }}{% for item in values %}{{ item }}{% endfor %}';
+
+  expect(extractVariablesFromTemplate(template)).toEqual(['item.name', 'values']);
+});
+
+it('treats the implicit loop object as bound inside the loop body', () => {
+  const template = '{% for c in query %}{{ c }}{{ loop.index }}{% endfor %}';
+
+  expect(extractVariablesFromTemplate(template)).toEqual(['query']);
+  expect(extractVariablesFromTemplate('{{ loop.index }}')).toEqual(['loop.index']);
+});
+
+it('collects free variables from compound loop iterable expressions', () => {
+  const template = '{% for item in [missing] %}{{ item }}{% endfor %}';
+
+  expect(extractVariablesFromTemplate(template)).toEqual(['missing']);
+});
+
+it('collects dynamic index dependencies from nested loop iterable paths', () => {
+  const template = '{% for item in data[locale].items %}{{ item }}{% endfor %}';
+
+  expect(extractVariablesFromTemplate(template)).toEqual(['data[locale].items', 'locale']);
+});
+
+it.each([
+  ['lookups', '.x'.repeat(5000)],
+  ['calls and lookups', '.x()'.repeat(3000)],
+  ['filters', ' | trim'.repeat(3000)],
+  ['additions', '+1'.repeat(8000)],
+])('walks deep %s in a loop without overflowing the stack', (_, chain) => {
+  const template = `{% for item in make()${chain} %}{{ item }}{% endfor %}`;
+
+  expect(extractVariablesFromTemplate(template)).toEqual(['make']);
+  expect(analyzeTemplateReference(template, 'make')).toEqual({ referenced: true, parsed: true });
+});
+
+it('collects unresolved references after many local set bindings', () => {
+  const bindings = Array.from({ length: 6000 }, (_, index) => `{% set x${index} = 1 %}`).join('');
+  const template = `${bindings}{% for item in data.rows %}{{ x5999 }}{{ missing }}{% endfor %}`;
+
+  expect(extractVariablesFromTemplate(template)).toEqual(['data.rows', 'missing']);
+});
+
+it.each([
+  ['{% macro show(value=missing) %}{{ value }}{% endmacro %}{{ show() }}', ['missing']],
+  ['{% call(value=missing) show() %}{{ value }}{% endcall %}', ['show', 'missing']],
+  ['{% import missingTemplate as m %}{{ m.render() }}', ['missingTemplate']],
+  ['{% from missingTemplate import fn as local %}{{ local() }}', ['missingTemplate']],
+])('keeps free variables in a loop containing %s', (body, dependencies) => {
+  const template = `{% for row in data.rows %}${body}{% endfor %}`;
+  expect(extractVariablesFromTemplate(template)).toEqual(['data.rows', ...dependencies]);
+});
+
+it('does not backtrack on an unterminated for tag', () => {
+  expect(extractVariablesFromTemplate(`{% for ${' '.repeat(4000)}`)).toEqual([]);
+});
+
+it('keeps index dependencies on loop locals and free names in the else branch and after the loop', () => {
+  const template =
+    '{% for row in data.rows %}{{ row[key] }}{% else %}{{ row.fallback }}{% endfor %}{{ row.name }}';
+  expect(extractVariablesFromTemplate(template)).toEqual([
+    'data.rows',
+    'key',
+    'row.fallback',
+    'row.name',
+  ]);
+});
+
+it('keeps existing bracket spelling and filter inputs outside loops', () => {
+  expect(extractVariablesFromTemplate('{{ data["name"] }}{{ prompt | default(backup) }}')).toEqual([
+    'data["name"]',
+    'prompt',
+  ]);
+});
+
+it('keeps filter and bracket behavior when a comment contains a loop', () => {
+  const template =
+    '{# {% for x in data.items %}{{ x }}{% endfor %} #}{{ data["name"] | default(backup) }}';
+  expect(extractVariablesFromTemplate(template)).toEqual(['data["name"]']);
+});
+
+it('excludes renderer globals and conversation history from loop inputs', () => {
+  const template =
+    '{% for row in data.rows %}{{ row | default(env.X) }}{{ range(2) }}{{ cycler(1) }}{{ joiner() }}{{ _conversation }}{{ namespace }}{% endfor %}';
+  expect(extractVariablesFromTemplates([template])).toEqual(['data.rows', 'namespace']);
 });
