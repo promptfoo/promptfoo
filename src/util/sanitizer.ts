@@ -455,6 +455,11 @@ export function looksLikeSecret(value: string): boolean {
     return true;
   }
 
+  // GitLab personal access tokens (glpat-...), which can appear inside text or vars.
+  if (/\bglpat-[a-zA-Z0-9_-]{12,}/.test(value)) {
+    return true;
+  }
+
   // Generic API key patterns (key-...)
   if (/^key-[a-zA-Z0-9]{20,}/.test(value)) {
     return true;

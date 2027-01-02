@@ -60,6 +60,7 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
   expect(
     hasSensitiveCacheValue('[{"reference":"ghp_' + 'a'.repeat(36) + '","reference":"ok"}]'),
   ).toBe(true);
+  expect(hasSensitiveCacheValue('Use glpat-AbCdEfGhIjKlMnOpQrSt for this request')).toBe(true);
   expect(hasSensitiveCacheValue(JSON.stringify(JSON.stringify({ apiKey: 'opaque' })))).toBe(true);
   expect(hasSensitiveCacheValue(JSON.stringify(JSON.stringify({ temperature: 1.0 })))).toBe(false);
   expect(hasSensitiveCacheValue('data=%7B%22apiKey%22%3A%22opaque%22%7D')).toBe(true);
@@ -284,6 +285,13 @@ it('rejects curl credential options while keeping benign curl commands cacheable
     'curl --pass "private key passphrase" https://example.test',
     'curl --proxy-pass "proxy key passphrase" https://example.test',
     'curl --proxy-header "X-Company-Header: opaque" https://example.test',
+    'curl user:password@example.test',
+    'curl user@example.test',
+    'curl user:password@example.test/path?x=1',
+    ['curl', 'user:password@example.test'],
+    'curl --url user:password@example.test',
+    'curl --url=user:password@example.test',
+    'curl -- user:password@example.test',
     'curl --cert client.pem:testing123 https://example.test',
     'curl --proxy-cert client.pem:testing123 https://example.test',
     'curl -Eclient.pem:testing123 https://example.test',
@@ -305,6 +313,13 @@ it('rejects curl credential options while keeping benign curl commands cacheable
     expect(hasSensitiveCacheValue(request)).toBe(true);
   }
   for (const request of [
+    'curl example.test',
+    'curl example.test/path?email=user@example.test',
+    'curl -d user@example.test https://example.test',
+    "curl --data-raw 'email=user@example.test' https://example.test",
+    ['curl', '--data', 'user@example.test', 'https://example.test'],
+    'curl --user-agent user@example.test https://example.test',
+    'curl -H "From: user@example.test" https://example.test',
     'curl --user-agent "cache-test-agent" https://example.test',
     'curl -A "cache-test-agent" https://example.test',
     'curl -Auser-agent https://example.test',

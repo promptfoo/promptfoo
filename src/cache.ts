@@ -89,6 +89,15 @@ const CURL_LONG_CREDENTIAL_OPTION_RE =
   /^(?:--(?:proxy-)?(?:user|cert)|--(?:oauth2-bearer|cookie|proxy-pass|pass|tlspassword))(?:=|$)/;
 const CURL_LONG_HEADER_OPTION_RE = /^--(?:proxy-)?header(?:=(.*))?$/s;
 const CURL_LONG_PROXY_OPTION_RE = /^--(?:pre)?proxy(?:=(.*))?$/s;
+const CURL_URL_OPTION_RE = /^--url(?:=(.*))?$/s;
+// Long curl options that consume the next token as their argument. Kept
+// explicit so option values containing `@` (data, user agent, etc.) are not
+// mistaken for scheme-less destination URLs. See `curl --help all`.
+const CURL_LONG_OPTIONS_WITH_ARGUMENT = new Set(
+  '--abstract-unix-socket --alt-svc --aws-sigv4 --cacert --capath --cert --cert-type --ciphers --config --connect-timeout --connect-to --continue-at --cookie --cookie-jar --create-file-mode --crlfile --curves --data --data-ascii --data-binary --data-raw --data-urlencode --delegation --dns-interface --dns-ipv4-addr --dns-ipv6-addr --dns-servers --doh-url --dump-header --ech --egd-file --engine --etag-compare --etag-save --expect100-timeout --form --form-string --ftp-account --ftp-alternative-to-user --ftp-method --ftp-port --ftp-ssl-ccc-mode --happy-eyeballs-timeout-ms --haproxy-clientip --header --help --hostpubmd5 --hostpubsha256 --hsts --interface --ip-tos --ipfs-gateway --json --keepalive-cnt --keepalive-time --key --key-type --knownhosts --krb --libcurl --limit-rate --local-port --login-options --mail-auth --mail-from --mail-rcpt --max-filesize --max-redirs --max-time --netrc-file --noproxy --oauth2-bearer --output --output-dir --parallel-max --parallel-max-host --pass --pinnedpubkey --preproxy --proto --proto-default --proto-redir --proxy --proxy-cacert --proxy-capath --proxy-cert --proxy-cert-type --proxy-ciphers --proxy-crlfile --proxy-header --proxy-key --proxy-key-type --proxy-pass --proxy-pinnedpubkey --proxy-service-name --proxy-tls13-ciphers --proxy-tlsauthtype --proxy-tlspassword --proxy-tlsuser --proxy-user --proxy1.0 --pubkey --quote --random-file --range --rate --referer --request --request-target --resolve --retry --retry-delay --retry-max-time --sasl-authzid --service-name --sigalgs --socks4 --socks4a --socks5 --socks5-gssapi-service --socks5-hostname --speed-limit --speed-time --ssl-sessions --stderr --telnet-option --tftp-blksize --time-cond --tls-max --tls13-ciphers --tlsauthtype --tlspassword --tlsuser --trace --trace-ascii --trace-config --unix-socket --upload-file --upload-flags --url --url-query --user --user-agent --variable --vlan-priority --write-out'.split(
+    ' ',
+  ),
+);
 // Short curl options that consume the rest of the token (or the next token) as
 // their argument. Used to parse bundled short options such as `-sSuuser:pass`
 // without misreading an earlier option's argument as another flag.
@@ -230,23 +239,7 @@ function isSensitiveCurlHeaderArgument(argument: string): boolean {
   );
 }
 
-function hasCurlProxyCredentials(argument: string): boolean {
-  let text = argument.trim();
-  if (
-    text.length >= 2 &&
-    ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'")))
-  ) {
-    text = text.slice(1, -1).trim();
-  }
-  if (hasUrlUserinfo(text)) {
-    return true;
-  }
-  // curl also accepts scheme-less proxy URLs: [user:password@]host[:port].
-  // Stop at the first path/query/fragment character so an `@` in a path is
-  // not mistaken for userinfo; scheme-bearing URLs were checked above.
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
-    return false;
-  }
+function hasSchemeLessUrlUserinfo(text: string): boolean {
   let userinfoLength = 0;
   for (let i = 0; i < text.length; i++) {
     const char = text[i];
@@ -265,14 +258,60 @@ function hasCurlProxyCredentials(argument: string): boolean {
   return false;
 }
 
+/**
+ * Curl accepts both proxies and destination URLs without a leading scheme:
+ * `[user:password@]host[:port][/path]`. Stop at the first path/query/fragment
+ * character so an `@` in a path is not mistaken for userinfo; scheme-bearing
+ * URLs are handled by `hasUrlUserinfo`.
+ */
+function hasCurlUrlCredentials(argument: string): boolean {
+  let text = argument.trim();
+  if (
+    text.length >= 2 &&
+    ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'")))
+  ) {
+    text = text.slice(1, -1).trim();
+  }
+  if (hasUrlUserinfo(text)) {
+    return true;
+  }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+    return false;
+  }
+  return hasSchemeLessUrlUserinfo(text);
+}
+
+function curlOptionConsumesNextArgument(token: string): boolean {
+  if (token.startsWith('--')) {
+    return !token.includes('=') && CURL_LONG_OPTIONS_WITH_ARGUMENT.has(token);
+  }
+  if (!token.startsWith('-') || token.length < 2) {
+    return false;
+  }
+  for (let i = 1; i < token.length; i++) {
+    const flag = token[i];
+    if (flag === 'u' || flag === 'U' || flag === 'b' || flag === 'E') {
+      return false;
+    }
+    if (flag === 'x' || flag === 'H' || CURL_SHORT_OPTIONS_WITH_ARGUMENT.has(flag)) {
+      return i === token.length - 1;
+    }
+  }
+  return false;
+}
+
 function isCurlCredentialOptionToken(token: string, nextToken?: string): boolean {
   const proxyMatch = CURL_LONG_PROXY_OPTION_RE.exec(token);
   if (proxyMatch) {
-    return hasCurlProxyCredentials(proxyMatch[1] ?? nextToken ?? '');
+    return hasCurlUrlCredentials(proxyMatch[1] ?? nextToken ?? '');
   }
   const headerMatch = CURL_LONG_HEADER_OPTION_RE.exec(token);
   if (headerMatch) {
     return isSensitiveCurlHeaderArgument(headerMatch[1] ?? nextToken ?? '');
+  }
+  const urlMatch = CURL_URL_OPTION_RE.exec(token);
+  if (urlMatch) {
+    return hasCurlUrlCredentials(urlMatch[1] ?? nextToken ?? '');
   }
   if (CURL_LONG_CREDENTIAL_OPTION_RE.test(token)) {
     return true;
@@ -287,7 +326,7 @@ function isCurlCredentialOptionToken(token: string, nextToken?: string): boolean
     }
     if (flag === 'x') {
       const attached = token.slice(i + 1);
-      return hasCurlProxyCredentials(attached || nextToken || '');
+      return hasCurlUrlCredentials(attached || nextToken || '');
     }
     if (flag === 'H') {
       const attached = token.slice(i + 1);
@@ -324,7 +363,18 @@ function tokensHaveCurlCredentialOption(tokens: string[]): boolean {
     return false;
   }
   for (let i = curlIndex + 1; i < tokens.length; i++) {
-    if (isCurlCredentialOptionToken(tokens[i], tokens[i + 1])) {
+    const token = tokens[i];
+    if (isCurlCredentialOptionToken(token, tokens[i + 1])) {
+      return true;
+    }
+    if (token === '--') {
+      return tokens.slice(i + 1).some(hasCurlUrlCredentials);
+    }
+    if (curlOptionConsumesNextArgument(token)) {
+      i++;
+      continue;
+    }
+    if (!token.startsWith('-') && hasCurlUrlCredentials(token)) {
       return true;
     }
   }

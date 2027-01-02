@@ -874,6 +874,15 @@ describe('sanitizeUrl', () => {
       }
     });
 
+    it('detects GitLab personal access tokens', () => {
+      expect(looksLikeSecret('glpat-AbCdEfGhIjKlMnOpQrSt')).toBe(true);
+      expect(looksLikeSecret('Use glpat-AbCdEfGhIjKlMnOpQrSt for this request')).toBe(true);
+      expect(sanitizeObject({ note: 'glpat-AbCdEfGhIjKlMnOpQrSt' })).toEqual({
+        note: '[REDACTED]',
+      });
+      expect(looksLikeSecret('glpat-short')).toBe(false);
+    });
+
     it('redacts Basic credentials followed by punctuation', () => {
       expect(looksLikeSecret('Basic dXNlcjpwYXNzd29yZA==,')).toBe(true);
       expect(sanitizeObject({ note: 'Basic dXNlcjpwYXNzd29yZA==,' })).toEqual({

@@ -151,6 +151,9 @@ it('caches each set of vars separately and reuses entries across eval runs', asy
 it.each<CallApiContextParams['vars']>([
   { password: 'hunter2' },
   { message: 'Use sk-' + 'a'.repeat(48) },
+  { message: 'Use glpat-AbCdEfGhIjKlMnOpQrSt for this request' },
+  { request: 'curl user:password@example.test' },
+  { request: ['curl', 'user:password@example.test'] },
   { request: 'Authorization: Basic dTpwYXNz' },
   { request: 'Basic dTpwYXNz' },
   { request: 'GET / HTTP/1.1\r\nHost: example.test\r\nX-Honeycomb-Team: opaque' },
@@ -350,6 +353,8 @@ it.each<CallApiContextParams['vars']>([
   { request: 'curl -sSXPOST https://example.test' },
   { request: 'curl -sS https://example.test' },
   { request: 'curl https://example.test | cut -b 1-10' },
+  { request: 'curl example.test' },
+  { request: 'curl -d user@example.test https://example.test' },
   { request: ['curl', 'https://example.test'] },
   { request: ['curl', 'https://example.test/?a=1&b=2'] },
   { request: ['curl', 'https://example.test', '|', 'cut', '-b', '1-10'] },
