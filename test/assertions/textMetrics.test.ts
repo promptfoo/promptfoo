@@ -299,6 +299,17 @@ describe('ROUGE', () => {
 });
 
 describe('Levenshtein distance', () => {
+  it.each([-1, Number.NaN, Infinity, -Infinity])(
+    'rejects invalid threshold %s before inversion',
+    async (threshold) => {
+      for (const type of ['levenshtein', 'not-levenshtein'] as const) {
+        await expect(grade({ type, value: 'hello', threshold }, 'hello')).rejects.toThrow(
+          'threshold must be a finite, non-negative number',
+        );
+      }
+    },
+  );
+
   it('accepts up to five edits by default', async () => {
     const assertion = { type: 'levenshtein', value: '' } as const;
     await expect(grade(assertion, '12345')).resolves.toMatchObject({ pass: true, score: 1 });

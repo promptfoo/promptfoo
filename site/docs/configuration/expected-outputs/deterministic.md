@@ -60,7 +60,7 @@ These assertions can check LLM output or provider metadata directly. Configured 
 | [is-xml](#is-xml)                                               | output is a supported well-formed XML document                     |
 | [javascript](/docs/configuration/expected-outputs/javascript)   | provided Javascript function validates the output                  |
 | [latency](#latency)                                             | Latency is below a threshold (milliseconds)                        |
-| [levenshtein](#levenshtein-distance)                            | Levenshtein distance is below a threshold                          |
+| [levenshtein](#levenshtein-distance)                            | Levenshtein distance is at most the threshold                      |
 | [perplexity-score](#perplexity-score)                           | Normalized perplexity                                              |
 | [perplexity](#perplexity)                                       | Perplexity is below a threshold                                    |
 | [python](/docs/configuration/expected-outputs/python)           | provided Python function validates the output                      |
@@ -1031,7 +1031,7 @@ Note that `latency` requires that the [cache is disabled](/docs/configuration/ca
 
 ### Levenshtein distance
 
-The `levenshtein` assertion checks if the LLM output is within a given edit distance from an expected value.
+The `levenshtein` assertion checks if the LLM output is within a given edit distance from an expected value. `threshold` defaults to `5` and must be a finite, non-negative number for both `levenshtein` and `not-levenshtein`.
 
 Levenshtein distance counts insertions, deletions, and substitutions of UTF-16 code units. Adding `🙂` to `hello` takes two insertions, so a threshold of `1` fails and `2` passes. Use this metric when small differences are acceptable.
 
