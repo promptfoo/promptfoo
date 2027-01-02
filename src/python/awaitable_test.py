@@ -157,8 +157,8 @@ class TestAwaitableProviders(unittest.TestCase):
                     RuntimeError("span exit failed")
                 )
 
-                async def cancel():
-                    raise exception
+                async def cancel(error: BaseException = exception) -> None:
+                    raise error
 
                 provider = MagicMock(side_effect=lambda *_: cancel())
                 with self.assertRaises(type(exception)):

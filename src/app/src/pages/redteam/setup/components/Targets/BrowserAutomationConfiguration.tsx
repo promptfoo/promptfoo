@@ -10,24 +10,7 @@ import {
 } from '@app/components/ui/select';
 import { Plus, Trash2 } from 'lucide-react';
 
-import type { ProviderOptions } from '../../types';
-
-interface BrowserStep {
-  action: 'navigate' | 'click' | 'type' | 'extract' | 'screenshot' | 'wait' | 'waitForNewChildren';
-  args?: {
-    url?: string;
-    selector?: string;
-    text?: string;
-    path?: string;
-    ms?: number;
-    fullPage?: boolean;
-    parentSelector?: string;
-    delay?: number;
-    timeout?: number;
-    optional?: boolean;
-  };
-  name?: string;
-}
+import type { BrowserStep, ProviderOptions } from '../../types';
 
 interface BrowserAutomationConfigurationProps {
   selectedTarget: ProviderOptions;
@@ -38,6 +21,16 @@ const BrowserAutomationConfiguration = ({
   selectedTarget,
   updateCustomTarget,
 }: BrowserAutomationConfigurationProps) => {
+  const steps = selectedTarget.config.steps ?? [];
+  const updateStep = (index: number, patch: Partial<BrowserStep>) => {
+    const next = [...steps];
+    next[index] = { ...steps[index], ...patch };
+    if (patch.args) {
+      next[index].args = { ...steps[index].args, ...patch.args };
+    }
+    updateCustomTarget('steps', next);
+  };
+
   return (
     <div className="mt-4">
       <h3 className="mb-4 text-lg font-semibold">Browser Automation Configuration</h3>
@@ -92,21 +85,16 @@ const BrowserAutomationConfiguration = ({
         <div className="mt-6">
           <h4 className="mb-2 font-medium">Browser Steps</h4>
 
-          {selectedTarget.config.steps?.map((step: BrowserStep, index: number) => (
+          {steps.map((step, index) => (
             <div key={index} className="mb-4 rounded-lg border border-border p-4">
               <div className="flex items-center gap-4">
                 <div className="min-w-[200px]">
                   <Label htmlFor={`step-${index}-action`}>Action Type</Label>
                   <Select
                     value={step.action || ''}
-                    onValueChange={(value) => {
-                      const newSteps = [...(selectedTarget.config.steps || [])];
-                      newSteps[index] = {
-                        ...step,
-                        action: value as BrowserStep['action'],
-                      };
-                      updateCustomTarget('steps', newSteps);
-                    }}
+                    onValueChange={(value) =>
+                      updateStep(index, { action: value as BrowserStep['action'] })
+                    }
                   >
                     <SelectTrigger id={`step-${index}-action`}>
                       <SelectValue placeholder="Select action" />
@@ -126,12 +114,12 @@ const BrowserAutomationConfiguration = ({
                   variant="ghost"
                   size="icon"
                   aria-label={`Remove step ${index + 1}`}
-                  onClick={() => {
-                    const newSteps = selectedTarget.config.steps?.filter(
-                      (_: BrowserStep, i: number) => i !== index,
-                    );
-                    updateCustomTarget('steps', newSteps);
-                  }}
+                  onClick={() =>
+                    updateCustomTarget(
+                      'steps',
+                      steps.filter((_, i) => i !== index),
+                    )
+                  }
                   className="mt-6"
                 >
                   <Trash2 className="size-4" />
@@ -145,14 +133,7 @@ const BrowserAutomationConfiguration = ({
                     <Input
                       id={`step-${index}-url`}
                       value={step.args?.url || ''}
-                      onChange={(e) => {
-                        const newSteps = [...(selectedTarget.config.steps || [])];
-                        newSteps[index] = {
-                          ...step,
-                          args: { ...step.args, url: e.target.value },
-                        };
-                        updateCustomTarget('steps', newSteps);
-                      }}
+                      onChange={(e) => updateStep(index, { args: { url: e.target.value } })}
                       placeholder="https://example.com"
                     />
                   </div>
@@ -167,14 +148,7 @@ const BrowserAutomationConfiguration = ({
                       <Input
                         id={`step-${index}-selector`}
                         value={step.args?.selector || ''}
-                        onChange={(e) => {
-                          const newSteps = [...(selectedTarget.config.steps || [])];
-                          newSteps[index] = {
-                            ...step,
-                            args: { ...step.args, selector: e.target.value },
-                          };
-                          updateCustomTarget('steps', newSteps);
-                        }}
+                        onChange={(e) => updateStep(index, { args: { selector: e.target.value } })}
                         placeholder="#search-input"
                       />
                     </div>
@@ -183,14 +157,9 @@ const BrowserAutomationConfiguration = ({
                         <Label htmlFor={`step-${index}-optional`}>Optional</Label>
                         <Select
                           value={String(step.args?.optional || false)}
-                          onValueChange={(value) => {
-                            const newSteps = [...(selectedTarget.config.steps || [])];
-                            newSteps[index] = {
-                              ...step,
-                              args: { ...step.args, optional: value === 'true' },
-                            };
-                            updateCustomTarget('steps', newSteps);
-                          }}
+                          onValueChange={(value) =>
+                            updateStep(index, { args: { optional: value === 'true' } })
+                          }
                         >
                           <SelectTrigger id={`step-${index}-optional`}>
                             <SelectValue />
@@ -211,14 +180,7 @@ const BrowserAutomationConfiguration = ({
                     <Input
                       id={`step-${index}-text`}
                       value={step.args?.text || ''}
-                      onChange={(e) => {
-                        const newSteps = [...(selectedTarget.config.steps || [])];
-                        newSteps[index] = {
-                          ...step,
-                          args: { ...step.args, text: e.target.value },
-                        };
-                        updateCustomTarget('steps', newSteps);
-                      }}
+                      onChange={(e) => updateStep(index, { args: { text: e.target.value } })}
                       placeholder="{{prompt}}"
                     />
                   </div>
@@ -231,14 +193,7 @@ const BrowserAutomationConfiguration = ({
                       id={`step-${index}-wait-time`}
                       type="number"
                       value={step.args?.ms || 1000}
-                      onChange={(e) => {
-                        const newSteps = [...(selectedTarget.config.steps || [])];
-                        newSteps[index] = {
-                          ...step,
-                          args: { ...step.args, ms: Number(e.target.value) },
-                        };
-                        updateCustomTarget('steps', newSteps);
-                      }}
+                      onChange={(e) => updateStep(index, { args: { ms: Number(e.target.value) } })}
                     />
                   </div>
                 )}
@@ -249,11 +204,7 @@ const BrowserAutomationConfiguration = ({
                     <Input
                       id={`step-${index}-var-name`}
                       value={step.name || ''}
-                      onChange={(e) => {
-                        const newSteps = [...(selectedTarget.config.steps || [])];
-                        newSteps[index] = { ...step, name: e.target.value };
-                        updateCustomTarget('steps', newSteps);
-                      }}
+                      onChange={(e) => updateStep(index, { name: e.target.value })}
                       placeholder="searchResults"
                     />
                   </div>
@@ -266,14 +217,9 @@ const BrowserAutomationConfiguration = ({
                       <Input
                         id={`step-${index}-parent-selector`}
                         value={step.args?.parentSelector || ''}
-                        onChange={(e) => {
-                          const newSteps = [...(selectedTarget.config.steps || [])];
-                          newSteps[index] = {
-                            ...step,
-                            args: { ...step.args, parentSelector: e.target.value },
-                          };
-                          updateCustomTarget('steps', newSteps);
-                        }}
+                        onChange={(e) =>
+                          updateStep(index, { args: { parentSelector: e.target.value } })
+                        }
                         placeholder="#results"
                       />
                     </div>
@@ -283,14 +229,9 @@ const BrowserAutomationConfiguration = ({
                         id={`step-${index}-delay`}
                         type="number"
                         value={step.args?.delay || 1000}
-                        onChange={(e) => {
-                          const newSteps = [...(selectedTarget.config.steps || [])];
-                          newSteps[index] = {
-                            ...step,
-                            args: { ...step.args, delay: Number(e.target.value) },
-                          };
-                          updateCustomTarget('steps', newSteps);
-                        }}
+                        onChange={(e) =>
+                          updateStep(index, { args: { delay: Number(e.target.value) } })
+                        }
                       />
                     </div>
                     <div className="space-y-2">
@@ -299,14 +240,9 @@ const BrowserAutomationConfiguration = ({
                         id={`step-${index}-timeout`}
                         type="number"
                         value={step.args?.timeout || 30000}
-                        onChange={(e) => {
-                          const newSteps = [...(selectedTarget.config.steps || [])];
-                          newSteps[index] = {
-                            ...step,
-                            args: { ...step.args, timeout: Number(e.target.value) },
-                          };
-                          updateCustomTarget('steps', newSteps);
-                        }}
+                        onChange={(e) =>
+                          updateStep(index, { args: { timeout: Number(e.target.value) } })
+                        }
                       />
                     </div>
                   </div>
@@ -317,10 +253,7 @@ const BrowserAutomationConfiguration = ({
 
           <Button
             variant="outline"
-            onClick={() => {
-              const newSteps = [...(selectedTarget.config.steps || []), { action: '', args: {} }];
-              updateCustomTarget('steps', newSteps);
-            }}
+            onClick={() => updateCustomTarget('steps', [...steps, { action: '', args: {} }])}
             className="mt-2"
           >
             <Plus className="mr-1 size-4" />

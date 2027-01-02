@@ -232,9 +232,9 @@ def _traced_call(method_callable, args, function_name):
     if not traceparent:
         return call_method(method_callable, args)
 
-    pending = object()
-    result = pending
     provider_error = None
+    call_completed = False
+    result = None
     try:
         from opentelemetry.propagate import extract
         from opentelemetry.trace import SpanKind, Status, StatusCode
@@ -277,7 +277,13 @@ def _traced_call(method_callable, args, function_name):
 
             try:
                 # Execute the user's function
-                result = call_method(method_callable, args)
+                try:
+                    result = call_method(method_callable, args)
+                    call_completed = True
+                finally:
+                    if not call_completed:
+                        # Save the provider failure before span cleanup can mask it.
+                        provider_error = sys.exc_info()[1]
 
                 # Set response attributes
                 if isinstance(result, dict):
@@ -330,28 +336,24 @@ def _traced_call(method_callable, args, function_name):
 
                 return result
 
-            except BaseException as e:
-                if result is pending:
-                    # A failing span exit must not turn cancellation into a retry.
-                    provider_error = e
-                if isinstance(e, Exception):
-                    span.record_exception(e)
-                    span.set_status(Status(StatusCode.ERROR, str(e)))
+            except Exception as e:
+                # Record exception and set error status
+                span.record_exception(e)
+                span.set_status(Status(StatusCode.ERROR, str(e)))
                 raise
 
     except Exception as tracing_error:
-        # The span recorder or context manager can itself raise during error reporting.
         if provider_error is not None:
-            if tracing_error is provider_error:
-                raise
-            raise provider_error from None
-        # Only setup failures can fall back to a first, untraced provider call.
+            raise provider_error
+
+        # Only fall back before the provider runs. A telemetry failure after
+        # completion must preserve the result without repeating side effects.
         print(
             f"[PythonProvider] Tracing error (continuing without trace): {tracing_error}",
             file=sys.stderr,
             flush=True,
         )
-        if result is not pending:
+        if call_completed:
             return result
         return call_method(method_callable, args)
 

@@ -7,9 +7,10 @@ prompts: |
   Describe what you see.
 
 providers:
-  - id: vertex:gemini-3.6-flash
+  - id: vertex:gemini-3.8-flash
     config:
       region: global
+      expressMode: false
       generationConfig:
         maxOutputTokens: 1024
         thinkingConfig:
@@ -18,6 +19,7 @@ providers:
   - id: vertex:gemini-3.5-flash-lite
     config:
       region: global
+      expressMode: false
       generationConfig:
         maxOutputTokens: 1024
         thinkingConfig:

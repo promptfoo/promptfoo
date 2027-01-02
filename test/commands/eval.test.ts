@@ -1500,6 +1500,19 @@ describe('exit status and provider cleanup', () => {
     return { providers: providers as unknown as UnifiedConfig['providers'] };
   }
 
+  it('accepts 29 of 50 passes at a 58 percent threshold', async () => {
+    vi.stubEnv('PROMPTFOO_PASS_RATE_THRESHOLD', '58');
+    const tests = Array.from({ length: 50 }, (_, i) => ({
+      vars: { i },
+      assert: [{ type: 'equals' as const, value: i < 29 ? 'hello' : 'wrong' }],
+    }));
+
+    const result = await run({ write: false }, { tests }, cli);
+
+    expect(result.getStats()).toMatchObject({ successes: 29, failures: 21, errors: 0 });
+    expect(process.exitCode).toBeUndefined();
+  });
+
   it.each([
     ['75', 42],
     ['50', undefined],
@@ -1675,5 +1688,22 @@ it.each([false, true])(
     for (const text of [description, 'Results:', 'Duration:']) {
       expect(info).toHaveBeenCalledWith(expect.stringContaining(text));
     }
+  },
+);
+
+it.each(['caller', 'suite', 'restricted'] as const)(
+  'preserves worker revision permissions for %s settings',
+  async (source) => {
+    const inspect = vi.spyOn(await import('../../src/evaluator'), 'evaluate');
+    const envPath = [file('host.env', 'TICKET_FIXTURE=1')];
+    const evaluateOptions = { allowedMetaTicketRevisions: ['public'], showProgressBar: false };
+    await run(
+      { write: false, ...(source === 'caller' && { envPath }) },
+      { evaluateOptions, ...(source !== 'restricted' && { commandLineOptions: { envPath } }) },
+      { allowedMetaTicketRevisions: source === 'restricted' ? [] : ['blind'] },
+    );
+    expect(inspect.mock.lastCall![2]?.allowedMetaTicketRevisions).toEqual(
+      source === 'caller' ? ['blind'] : [],
+    );
   },
 );
