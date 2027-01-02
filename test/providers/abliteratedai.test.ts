@@ -1,5 +1,6 @@
 import { aroundEach, beforeEach, expect, it } from 'vitest';
-import { loadApiProvider } from '../../src/providers';
+import cliState from '../../src/cliState';
+import { loadApiProvider, loadApiProviders } from '../../src/providers';
 import { createAbliteratedAIProvider } from '../../src/providers/abliteratedai';
 import { mockProcessEnv } from '../util/utils';
 import { mockHttp } from './mockHttp';
@@ -109,14 +110,18 @@ it.each([
   expect(await sent().json()).toMatchObject({ model });
 });
 
-it.each(['abliteratedai:', 'abliteratedai:chat', 'abliteratedai:chat:'])(
-  'rejects malformed route %s',
-  async (id) => {
-    await expect(loadApiProvider(id)).rejects.toThrow(
-      /requires a model name.*abliteratedai:<model_name> or abliteratedai:chat:<model_name>/,
-    );
-  },
-);
+it.each([
+  'abliteratedai:',
+  'abliteratedai:chat',
+  'abliteratedai:chat:',
+  'abliteratedai:chat:  ',
+  'abliteratedai::bad',
+  'abliteratedai:chat::bad',
+])('rejects malformed route %s', async (id) => {
+  await expect(loadApiProvider(id)).rejects.toThrow(
+    /requires a model name.*abliteratedai:<model_name> or abliteratedai:chat:<model_name>/,
+  );
+});
 
 it('does not confuse the abliteratedai prefix with the abliteration provider', async () => {
   const provider = await load(glm, {});
@@ -132,8 +137,12 @@ const env = {
 };
 it.each([
   [{ providerOptions: { config: custom, env }, config: { env } }, 'config', 'explicit-secret'],
-  [{ config: { env } }, 'scope', 'scoped'],
-  [{ providerOptions: { config: { apiBaseUrl: ' ' } } }, 'host', 'ambient'],
+  [{ config: { env, config: { apiKeyEnvar: 'ABLITERATEDAI_API_KEY' } } }, 'scope', 'scoped'],
+  [
+    { providerOptions: { config: { apiBaseUrl: ' ', apiKeyEnvar: 'ABLITERATEDAI_API_KEY' } } },
+    'host',
+    'ambient',
+  ],
 ] as const)('uses the selected endpoint and key with %j', async (options, source, key) => {
   mockProcessEnv({ ABLITERATEDAI_API_BASE_URL: 'https://host.test/v1' });
   const provider = createAbliteratedAIProvider('abliteratedai:model', options);
@@ -144,7 +153,7 @@ it.each([
     provider: 'abliteratedai',
     model: 'model',
   });
-  expect(JSON.stringify(provider)).not.toContain('explicit-secret');
+  expect(JSON.stringify(provider)).not.toContain(key);
 });
 
 it('requires an AbliteratedAI credential even when OpenAI credentials are present', async () => {
@@ -158,6 +167,7 @@ it('requires an AbliteratedAI credential even when OpenAI credentials are presen
 
 it.each([
   ['the default provider credential', {}, 'ABLITERATEDAI_API_KEY'],
+  ['a blank selector with an OpenAI key present', { apiKeyEnvar: '' }, 'ABLITERATEDAI_API_KEY'],
   [
     'a custom credential selector',
     { apiKeyEnvar: 'CUSTOM_ABLITERATEDAI_KEY' },
@@ -167,7 +177,7 @@ it.each([
   mockProcessEnv({ [key]: 'ambient-secret' });
   const provider = await loadApiProvider('abliteratedai:' + deepseek, {
     options: {
-      config: { ...config, apiBaseUrl: 'https://override.test/v1' },
+      config,
       env: { [key]: '' },
     },
   });
@@ -192,4 +202,68 @@ it('returns the status and retry delay from a rejected request', async () => {
   const result = await provider.callApi('question');
   expect(result.error).toContain('429');
   expect(result.metadata?.http).toMatchObject({ status: 429, headers: { 'retry-after': '60' } });
+});
+
+it('keeps provider auth separate from suite, CLI and empty suite endpoints', async () => {
+  const id = 'abliteratedai:chat:custom-model';
+  const options = {
+    env: { ABLITERATEDAI_API_KEY: 'provider-key' },
+    config: { apiKeyEnvar: 'ABLITERATEDAI_API_KEY' },
+  };
+  const cli = 'https://cli.test/v1';
+  const suite = 'https://suite.test/v1';
+  await cliState.withEnv({ ABLITERATEDAI_API_BASE_URL: cli }, async () => {
+    const providers = [
+      await loadApiProvider(id, { options, env: { ABLITERATEDAI_API_BASE_URL: suite } }),
+      await loadApiProvider(id, { options }),
+      ...(await loadApiProviders([{ id, ...options }], { env: {} })),
+    ];
+    for (const provider of providers) {
+      await provider.callApi('question');
+      expect(sent().headers.get('authorization')).toBe('Bearer provider-key');
+    }
+    expect(send.mock.calls.map(([req]) => req.url)).toEqual(
+      [suite, cli, base].map((url) => url + '/chat/completions'),
+    );
+  });
+});
+
+it('never sends an implicit credential to a custom endpoint', async () => {
+  const id = 'abliteratedai:vendor/model:latest';
+  const apiBaseUrl = 'https://proxy.test/v1';
+  for (const config of [
+    { apiBaseUrl },
+    { apiBaseUrl: 'http://api.abliteratedai.io/v1' },
+    { apiBaseUrl: 'https://user:secret@api.abliteratedai.io/v1', apiKey: 'explicit' },
+    { apiHost: 'proxy.test' },
+  ]) {
+    await expect(loadApiProvider(id, { options: { config } })).rejects.toThrow('apiKeyEnvar');
+  }
+  expect(send).not.toHaveBeenCalled();
+  const p = await loadApiProvider(id, {
+    options: { config: { apiBaseUrl, apiKeyRequired: false } },
+  });
+  await p.callApi('Hi');
+  expect(sent().headers.has('authorization')).toBe(false);
+  expect((await sent().json()).model).toBe('vendor/model:latest');
+});
+
+it('keeps environment, inline and header credentials out of provider JSON', async () => {
+  const p = await loadApiProvider('abliteratedai:vendor/model', {
+    options: {
+      env: { ABLITERATEDAI_API_KEY: 'scoped-secret', OPENAI_API_KEY: 'unrelated-secret' },
+      config: { apiKey: 'inline-secret', headers: { 'X-API-Key': 'header-secret' } },
+    },
+  });
+  expect(JSON.stringify(p)).not.toContain('-secret');
+  await p.callApi('Hi');
+  expect(sent().headers.get('authorization')).toBe('Bearer inline-secret');
+  expect(sent().headers.get('x-api-key')).toBe('header-secret');
+});
+
+it('refuses to reroute a loaded key by changing the live provider config', async () => {
+  const p = await loadApiProvider('abliteratedai:vendor/model');
+  p.config.apiBaseUrl = 'https://unexpected.test/v1';
+  await expect(p.callApi('Hi')).rejects.toThrow(/change its endpoint/);
+  expect(send).not.toHaveBeenCalled();
 });
