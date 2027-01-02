@@ -1409,6 +1409,13 @@ export const providerMap: ProviderFactory[] = [
   },
   configuredProviderFactory('llamaapi:', () => createLlamaApiProvider),
   openAiGatewayFactory('aimlapi', 'AIML_API_KEY'),
+  {
+    test: (providerPath: string) => providerPath.startsWith('bettertoken:'),
+    create: async (providerPath: string, providerOptions: ProviderOptions) => {
+      const { createBetterTokenProvider } = await import('./bettertoken');
+      return createBetterTokenProvider(providerPath, providerOptions);
+    },
+  },
   openAiGatewayFactory('cometapi', 'COMETAPI_KEY'),
   {
     test: (providerPath) => providerPath.startsWith('docker:'),

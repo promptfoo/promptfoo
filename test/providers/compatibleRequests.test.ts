@@ -25,6 +25,7 @@ beforeEach(() =>
         'FIREWORKS_',
         'NVIDIA_',
         'NSCALE_',
+        'BETTERTOKEN_',
         'COMETAPI_',
         'AIML_',
         'TOGETHER_',
@@ -80,6 +81,7 @@ const aliases = [...textRoutes, ['embeddings', embedding], ['default', chat]] as
 const imageRoutes = [...aliases, ['image', image]] as const;
 const imageVendors = [
   ['nscale', 'NSCALE_SERVICE_TOKEN', 'https://inference.api.nscale.com/v1', imageRoutes],
+  ['bettertoken', 'BETTERTOKEN_API_KEY', 'https://bettertoken.ai/v1', imageRoutes],
   [
     'cometapi',
     'COMETAPI_KEY',
@@ -135,7 +137,7 @@ describe.each(vendors)('%s requests', (family, vendorKey, base, modes) => {
     expect(JSON.stringify(provider.config)).not.toContain('-secret');
     expect(await invoke(provider, operation.endpoint)).toMatchObject(operation.result);
     const { url, headers, body } = await requestFor('provider-secret');
-    if (family === 'aimlapi' || family === 'cometapi') {
+    if (family === 'aimlapi' || family === 'cometapi' || family === 'bettertoken') {
       expect(headers.has('openai-organization')).toBe(false);
     }
     expect(url).toBe(`${base}/${operation.endpoint}`);
