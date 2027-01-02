@@ -52,7 +52,7 @@ it.each([
     { 'Sec-Fetch-Site': 'same-site', Origin: 'https://docs.viewer.example' },
   ],
   ['legacy same hostname', host, { Origin: 'https://viewer.example' }],
-  ['hosted local UI', 'localhost:15500', { ...crossSite, Origin: 'https://local.promptfoo.app' }],
+  ['hosted local UI', 'LOCALHOST:15500', { ...crossSite, Origin: 'https://local.promptfoo.app' }],
   ['IPv6 loopback', '[::1]:15500', { ...crossSite, Origin: 'http://127.0.0.1' }],
   ['legacy localhost alias', '127.0.0.1', { Origin: 'http://localhost:15500' }],
   ['allowlisted UI', host, { ...crossSite, Origin: 'https://trusted.example' }],

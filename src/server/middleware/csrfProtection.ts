@@ -1,3 +1,5 @@
+import type { IncomingHttpHeaders } from 'node:http';
+
 import { getEnvString } from '../../envars';
 import logger from '../../logger';
 import type { NextFunction, Request, Response } from 'express';
@@ -6,48 +8,60 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 // Hostnames that all resolve to the local machine.
 // Requests between these are treated as same-origin equivalent.
-const KNOWN_LOCAL_HOSTS = new Set([
-  'localhost',
-  '127.0.0.1',
-  '[::1]',
-  '::1',
-  'local.promptfoo.app',
-]);
+const KNOWN_LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]', 'local.promptfoo.app'];
 
 function isLocalHost(hostname: string): boolean {
-  return KNOWN_LOCAL_HOSTS.has(hostname);
+  return hostname === '::1' || KNOWN_LOCAL_HOSTS.includes(hostname);
 }
 
-function getAllowedOrigins(): Set<string> {
-  const envOrigins = getEnvString('PROMPTFOO_CSRF_ALLOWED_ORIGINS', '');
-  if (!envOrigins) {
-    return new Set();
+export function createViewerOriginPolicy(allowlist: string[]) {
+  const trusted = new Set<string>();
+  const trustedHosts = new Set<string>();
+  for (const origin of allowlist) {
+    const url = URL.parse(origin);
+    if (url?.origin === origin && (url.protocol === 'http:' || url.protocol === 'https:')) {
+      trusted.add(origin);
+      trustedHosts.add(url.host);
+      if (!url.port) {
+        trustedHosts.add(`${url.host}:${url.protocol === 'https:' ? 443 : 80}`);
+      }
+    }
   }
-  return new Set(
-    envOrigins
-      .split(',')
-      .map((o) => o.trim())
-      .filter(Boolean),
-  );
-}
 
-function stripPort(host: string): string {
-  return host.replace(/:\d+$/, '');
-}
-
-function isAllowedCrossSite(origin: string, host: string): boolean {
-  // Check localhost equivalence
-  try {
-    const originHostname = new URL(origin).hostname;
-    const targetHostname = stripPort(host);
-    if (isLocalHost(originHostname) && isLocalHost(targetHostname)) {
+  return function allowed({ origin, host }: IncomingHttpHeaders, port?: number): boolean {
+    if (origin && trusted.has(origin)) {
       return true;
     }
-  } catch {
+    const authority = host?.toLowerCase() ?? '';
+    const local =
+      Boolean(port) &&
+      KNOWN_LOCAL_HOSTS.some(
+        (alias) => authority === `${alias}:${port}` || (port === 80 && authority === alias),
+      );
+    // Browsers omit Origin on same-origin reads, including after DNS rebinding.
+    if (origin === undefined) {
+      return local || trustedHosts.has(authority);
+    }
+    const suffix = port === 80 ? '' : `:${port}`;
+    return local && KNOWN_LOCAL_HOSTS.some((alias) => origin === `http://${alias}${suffix}`);
+  };
+}
+
+function allowedOrigin(origin: string, host: string, legacy: boolean): boolean {
+  const url = URL.parse(origin);
+  if (!url) {
     return false;
   }
-  // Check env var allowlist
-  return getAllowedOrigins().has(origin);
+  const target = host.toLowerCase().replace(/:\d+$/, '');
+  if (legacy && url.hostname === target) {
+    return true;
+  }
+  if (isLocalHost(url.hostname) && isLocalHost(target)) {
+    return true;
+  }
+  return getEnvString('PROMPTFOO_CSRF_ALLOWED_ORIGINS', '')
+    .split(',')
+    .some((value) => value.trim() === origin);
 }
 
 export function csrfProtection(req: Request, res: Response, next: NextFunction): void {
@@ -55,61 +69,24 @@ export function csrfProtection(req: Request, res: Response, next: NextFunction):
     return next();
   }
 
-  const secFetchSite = req.headers['sec-fetch-site'] as string | undefined;
-  const origin = req.headers['origin'] as string | undefined;
-  // Only trust the Host header — X-Forwarded-Host is attacker-controllable
-  // unless a trusted reverse proxy strips/overwrites it.
-  const host = req.headers.host || '';
-
-  // Path 1: Browser sent Sec-Fetch-Site (forbidden header, can't be spoofed by JS)
-  if (secFetchSite) {
-    if (secFetchSite !== 'cross-site') {
-      // same-origin, same-site, none — all safe.
-      // Note: same-site permits sibling subdomains (e.g., evil.example.com →
-      // app.example.com). This is acceptable because same-site already shares
-      // cookies, and non-localhost deployments should use a reverse proxy with
-      // its own CSRF protection.
-      return next();
-    }
-    // cross-site — check if it's a known-safe cross-site (localhost aliases)
-    if (origin && isAllowedCrossSite(origin, host)) {
-      return next();
-    }
-    logger.warn('[CSRF] Blocked cross-site request', {
-      method: req.method,
-      path: req.path,
-      origin,
-      host,
-      secFetchSite,
-    });
-    res.status(403).json({ error: 'Cross-site requests are not allowed' });
-    return;
+  const secFetchSite = req.headers['sec-fetch-site'];
+  const { origin, host = '' } = req.headers;
+  // Modern browsers report the relationship directly. Older browsers send
+  // Origin alone. Clients without either header are outside the CSRF check.
+  if (secFetchSite ? secFetchSite !== 'cross-site' : !origin) {
+    return next();
   }
-
-  // Path 2: No Sec-Fetch-Site but Origin present (older browser)
-  if (origin) {
-    try {
-      const originHostname = new URL(origin).hostname;
-      const targetHostname = stripPort(host);
-      if (originHostname === targetHostname) {
-        return next();
-      }
-      if (isAllowedCrossSite(origin, host)) {
-        return next();
-      }
-    } catch {
-      // Malformed Origin header — fall through to block
-    }
-    logger.warn('[CSRF] Blocked cross-origin request', {
-      method: req.method,
-      path: req.path,
-      origin,
-      host,
-    });
-    res.status(403).json({ error: 'Cross-origin requests are not allowed' });
-    return;
+  // Only trust Host. A client can supply its own X-Forwarded-Host.
+  if (origin && allowedOrigin(origin, host, !secFetchSite)) {
+    return next();
   }
-
-  // Path 3: No browser headers — non-browser client (curl, scripts, SDKs)
-  return next();
+  const reason = secFetchSite ? 'Cross-site' : 'Cross-origin';
+  logger.warn(`[CSRF] Blocked ${reason.toLowerCase()} request`, {
+    method: req.method,
+    path: req.path,
+    origin,
+    host,
+    secFetchSite,
+  });
+  res.status(403).json({ error: `${reason} requests are not allowed` });
 }

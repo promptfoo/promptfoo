@@ -45,11 +45,12 @@ export function registerRedteamBrowserCommand(
           );
         }
 
-        const isRunning = await checkServerRunning();
+        const port = Number(cmdObj.port);
+        const isRunning = await checkServerRunning(port);
         if (isRunning) {
-          await openBrowser(config.browserBehavior);
+          await openBrowser(config.browserBehavior, port);
         } else {
-          await startServer(cmdObj.port as unknown as number, config.browserBehavior);
+          await startServer(port, config.browserBehavior);
         }
       },
     );

@@ -40,11 +40,9 @@ describe.each([
     const warn = vi.spyOn(logger, 'warn');
     const previousDir = getConfigDirectoryPath();
     vi.mocked(checkServerRunning).mockResolvedValue(true);
-    await run();
-    expect(openBrowser).toHaveBeenCalledTimes(1);
-    const [behavior, port = getDefaultPort()] = vi.mocked(openBrowser).mock.calls[0];
-    expect(Number(port)).toBe(getDefaultPort());
-    expect(behavior).toBe(destination);
+    await run('--port', '3017');
+    expect(checkServerRunning).toHaveBeenCalledExactlyOnceWith(3017);
+    expect(openBrowser).toHaveBeenCalledExactlyOnceWith(destination, 3017);
     expect(startServer).not.toHaveBeenCalled();
     expect(telemetry.record).toHaveBeenCalledExactlyOnceWith('redteam ' + name, {});
     expect(getConfigDirectoryPath()).toBe(previousDir);

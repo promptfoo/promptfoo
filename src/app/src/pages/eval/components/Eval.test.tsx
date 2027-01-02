@@ -12,7 +12,7 @@ import { useResultsViewSettingsStore, useTableStore } from './store';
 // The grid manages its own pagination requests and detail hashes.
 vi.mock('./ResultsTable', () => ({ default: () => null }));
 
-type Signal = { evalId: string } | { deletedEvalIds: string[] } | null;
+type Signal = { evalId?: string } | { deletedEvalIds: string[] } | null;
 const socket = {
   handlers: new Map<string, (signal: Signal) => Promise<void>>(),
   on(name: string, handler: (signal: Signal) => Promise<void>) {
@@ -132,6 +132,15 @@ it('waits on the local root for socket initialization and follows new evaluation
   expect(url()).toBe('/eval');
   await send(null);
   expectEmpty();
+});
+
+it('recovers an unscoped init from recents and preserves the table if that read fails', async () => {
+  await visit('/eval');
+  await act(() => socket.handlers.get('init')!({}));
+  expectResults('first');
+  recents = null;
+  await act(() => socket.handlers.get('init')!({}));
+  expectResults('first');
 });
 
 it('shows the loading notice until the pinned table arrives', async () => {
