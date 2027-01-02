@@ -342,3 +342,35 @@ it.each([
     ]);
   },
 );
+
+it('matches large prior runs in config order and verifies collisions before restoring runtime variables', async () => {
+  const tests = Array.from({ length: 70 }, (_, i) => ({
+    vars: { slot: i % 4, nested: { i } },
+    provider: 'echo',
+  }));
+  const stored = tests.map(({ vars }, i) => ({
+    vars: { nested: vars.nested, slot: vars.slot, sessionId: 's' + i },
+    provider: { id: 'echo' },
+    success: false,
+  }));
+  const file = resultsFile([
+    { ...stored[0], provider: { id: 'other' }, vars: { ...stored[0].vars, sessionId: 'wrong' } },
+    { ...stored[1], vars: tests[1].vars },
+    ...[...stored].reverse(),
+    // Matching merged defaults must suppress extraction of the original file reference.
+    {
+      ...stored[0],
+      vars: { ...stored[0].vars, lang: 'en' },
+      testCase: { vars: { input: 'file://original.txt' } },
+    },
+    { success: false, vars: { extra: true }, testCase: { vars: { extra: true } } },
+  ]);
+  const results = await filterTests(
+    { ...suite, tests, defaultTest: { vars: { lang: 'en' } } },
+    { failing: file },
+  );
+  expect(results).toEqual([
+    ...tests.map((test, i) => ({ ...test, vars: { ...test.vars, sessionId: 's' + i } })),
+    { vars: { extra: true } },
+  ]);
+});
