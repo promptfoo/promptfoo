@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest';
+import { runAssertion, runAssertions } from '../../src/assertions';
 import { selectMaxScore } from '../../src/matchers/comparison';
 
-import type { Assertion, GradingResult } from '../../src/types';
+import type { Assertion, AssertionOrSet, GradingResult } from '../../src/types';
 
 const unavailable = { unavailable: true };
 const grade = (type: Assertion['type'], score: number): GradingResult => ({
@@ -122,4 +123,225 @@ it.each(['average', 'sum'])('retains fractional and zero weights with %s', async
     maxScore: method === 'average' ? 1 : 0.5,
     totalWeight: 0.5,
   });
+});
+
+it.each(['average', 'sum'])(
+  'ignores zero-weight assertions with %s even with a type weight',
+  async (method) => {
+    const measurement = (score: number): GradingResult => ({
+      pass: true,
+      score,
+      reason: 'ok',
+      assertion: { type: 'icontains', value: 'sorry', metric: 'apology', weight: 0 },
+    });
+    const result = await rank(
+      [target(grade('contains', 1), measurement(0)), target(grade('contains', 1), measurement(1))],
+      { method, weights: { icontains: 5 } },
+    );
+    expect(result.map((r) => r.pass)).toEqual([true, false]);
+    expect(result[0].namedScores).toMatchObject({ maxScore: 1, totalWeight: 1, assertionCount: 2 });
+  },
+);
+
+it.each(['average', 'sum'])(
+  'ignores assertions inside a zero-weight assert-set with %s',
+  async (method) => {
+    const maxScore: Assertion = { type: 'max-score', value: { method } };
+    const assert: AssertionOrSet[] = [
+      maxScore,
+      { type: 'contains', value: 'Paris' },
+      {
+        type: 'assert-set',
+        weight: 0,
+        assert: [{ type: 'icontains', value: 'sorry', metric: 'apology' }],
+      },
+    ];
+    const outputs = ['Paris', 'Sorry, Paris'];
+    const gradingResults = await Promise.all(
+      outputs.map((output) =>
+        runAssertions({ prompt: 'capital', providerResponse: { output }, test: { assert } }),
+      ),
+    );
+    expect(gradingResults.map((r) => r.namedScores?.apology)).toEqual([0, 1]);
+
+    const result = await selectMaxScore(
+      outputs,
+      gradingResults.map((gradingResult) => ({ gradingResult })),
+      maxScore,
+    );
+    expect(result.map((r) => r.pass)).toEqual([true, false]);
+    expect(result.map((r) => r.namedScores)).toMatchObject([
+      { maxScore: 1, totalWeight: 1 },
+      { maxScore: 1, totalWeight: 1 },
+    ]);
+  },
+);
+
+it.each([true, false])(
+  'keeps delegated measurements out of ranking (nested: %s)',
+  async (nested) => {
+    const outputs = ['Paris', 'Sorry, Paris'];
+    const assert: Assertion[] = [
+      {
+        type: 'javascript',
+        weight: 0,
+        metric: 'apology',
+        value: (output: string) =>
+          nested
+            ? runAssertions({
+                prompt: 'capital',
+                providerResponse: { output },
+                test: { assert: [{ type: 'icontains', value: 'sorry' }] },
+              })
+            : runAssertion({
+                test: {},
+                providerResponse: { output },
+                assertion: { type: 'icontains', value: 'sorry' },
+              }),
+      },
+      { type: 'contains', value: 'Paris' },
+    ];
+    const grades = await Promise.all(
+      outputs.map((output) =>
+        runAssertions({ prompt: 'capital', providerResponse: { output }, test: { assert } }),
+      ),
+    );
+    expect(grades.map((grade) => grade.namedScores?.apology)).toEqual([0, 1]);
+
+    const ranked = await rank(grades.map((gradingResult) => ({ gradingResult })));
+    expect(ranked.map((result) => result.pass)).toEqual([true, false]);
+    expect(ranked[0].namedScores).toMatchObject({
+      maxScore: 1,
+      totalWeight: 1,
+      assertionCount: nested ? 3 : 2,
+    });
+  },
+);
+
+it('keeps scored siblings beside a measurement with nested details', async () => {
+  const grades = await Promise.all(
+    [0, 1].map((score) =>
+      runAssertions({
+        prompt: 'capital',
+        providerResponse: { output: 'answer' },
+        test: {
+          assert: [
+            {
+              type: 'javascript',
+              value: () => ({
+                pass: true,
+                score: 1,
+                reason: 'scored parent',
+                componentResults: [
+                  {
+                    ...grade('javascript', 1),
+                    assertion: { type: 'javascript', weight: 0 },
+                    componentResults: [grade('contains', 1)],
+                  },
+                  grade('contains', score),
+                ],
+              }),
+            },
+          ],
+        },
+      }),
+    ),
+  );
+  const ranked = await rank(grades.map((gradingResult) => ({ gradingResult })));
+  expect(ranked.map((result) => result.pass)).toEqual([false, true]);
+  expect(ranked[1].namedScores).toMatchObject({ maxScore: 1, totalWeight: 2 });
+});
+
+it('ranks a saved zero-weight set and a fresh result the same on resume', async () => {
+  const child = grade('icontains', 0);
+  const set: GradingResult = {
+    pass: true,
+    score: 0,
+    reason: 'saved',
+    metadata: { assertionSet: { weight: 0 } },
+    componentResults: [child],
+  };
+  const ranked = await rank([target(grade('contains', 1), set, child), candidate(1)]);
+  expect(ranked.map((r) => r.pass)).toEqual([true, false]);
+});
+
+it('uses the scored wrapper weight when delegating to a zero-weight check', async () => {
+  const graded = await Promise.all(
+    ['no', 'yes'].map((output) =>
+      runAssertions({
+        prompt: 'question',
+        providerResponse: { output },
+        test: {
+          assert: [
+            {
+              type: 'javascript',
+              value: () =>
+                runAssertion({
+                  test: {},
+                  providerResponse: { output },
+                  assertion: { type: 'equals', value: 'yes', weight: 0 },
+                }),
+            },
+          ],
+        },
+      }),
+    ),
+  );
+  expect(graded.map((result) => result.score)).toEqual([0, 1]);
+  const ranked = await rank(graded.map((gradingResult) => ({ gradingResult })));
+  expect(ranked.map((result) => result.pass)).toEqual([false, true]);
+});
+
+it('inherits the scored wrapper weight only for details without their own weight', async () => {
+  const graded = await Promise.all(
+    [0, 1].map((score) => {
+      const value = () => ({
+        ...grade('javascript', 1),
+        assertion: { type: 'javascript', weight: 0 },
+        componentResults: [
+          { pass: true, score, reason: 'inherited' },
+          { ...grade('equals', 1 - score), assertion: { type: 'equals', weight: 0 } },
+        ],
+      });
+      return runAssertions({
+        prompt: 'question',
+        providerResponse: { output: 'yes' },
+        test: { assert: [{ type: 'javascript', value }] },
+      });
+    }),
+  );
+  const targets = graded.map((gradingResult) => ({ gradingResult }));
+  for (const rows of [targets, JSON.parse(JSON.stringify(targets))]) {
+    const ranked = await rank(rows);
+    expect(ranked.map((result) => result.pass)).toEqual([false, true]);
+    expect(ranked.map((result) => result.namedScores?.maxScore)).toEqual([0.5, 1]);
+  }
+});
+
+it('keeps independent scores after unflattened custom measurements', async () => {
+  const graded = await Promise.all(
+    [0, 1].map((score) =>
+      runAssertions({
+        prompt: 'question',
+        providerResponse: { output: 'yes' },
+        test: { assert: [{ type: 'equals', value: 'yes' }] },
+        assertScoringFunction: () => ({
+          pass: true,
+          score,
+          reason: 'custom',
+          componentResults: [
+            {
+              ...grade('javascript', 1),
+              assertion: { type: 'javascript', weight: 0 },
+              componentResults: [grade('contains', 1)],
+            },
+            grade('contains', score),
+          ],
+        }),
+      }),
+    ),
+  );
+  const ranked = await rank(graded.map((gradingResult) => ({ gradingResult })));
+  expect(ranked.map((result) => result.pass)).toEqual([false, true]);
+  expect(ranked[1].namedScores).toMatchObject({ maxScore: 1, totalWeight: 1 });
 });

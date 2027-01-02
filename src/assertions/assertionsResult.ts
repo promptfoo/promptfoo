@@ -211,6 +211,41 @@ function normalizeWeightedScore(totalScore: number, totalWeight: number): number
   return totalWeight > 0 ? totalScore / totalWeight : 0;
 }
 
+// Nested diagnostics supplied by a grader are not flattened again. Mark their
+// parent so replay won't mistake an identical sibling for a legacy child copy.
+function markMeasurementParent(result: GradingResult): GradingResult {
+  if (
+    result?.componentResults?.length &&
+    result.metadata?.measurementOnly === undefined &&
+    (result.assertion?.weight === 0 || result.metadata?.assertionSet?.weight === 0)
+  ) {
+    return { ...result, metadata: { ...result.metadata, measurementOnly: true } };
+  }
+  return result;
+}
+
+// Mark only the copies we flatten. A custom scorer can reorder these grades.
+function flattenComponentResult(result: GradingResult) {
+  if (!result.componentResults) {
+    return result;
+  }
+  const measurementOnly = result.metadata?.measurementOnly;
+  const children = result.componentResults.map((child) => {
+    const copy = { ...child, assertion: child.assertion || result.assertion };
+    // A child without its own assertion inherits the applied weight too.
+    // Explicit measurements on either the wrapper or the child take priority.
+    const inheritsWeight =
+      !child.assertion &&
+      child.metadata?.measurementOnly === undefined &&
+      child.metadata?.assertionSet?.weight !== 0;
+    if (measurementOnly === true || (measurementOnly === false && inheritsWeight)) {
+      copy.metadata = { ...child.metadata, measurementOnly };
+    }
+    return markMeasurementParent(copy);
+  });
+  return [result, ...children];
+}
+
 export class AssertionsResult {
   static noAssertsResult(): GradingResult {
     return {
@@ -263,7 +298,15 @@ export class AssertionsResult {
   }) {
     this.totalScore += result.score * weight;
     this.totalWeight += weight;
-    this.componentResults[index] = result;
+    // A JS assertion can return a different assertion's grade. Keep the weight
+    // applied here without changing the original assertion or its named metrics.
+    this.componentResults[index] =
+      weight === 0 ||
+      result.assertion?.weight === 0 ||
+      result.metadata?.measurementOnly === true ||
+      result.metadata?.assertionSet?.weight === 0
+        ? { ...result, metadata: { ...result.metadata, measurementOnly: weight === 0 } }
+        : result;
 
     const isRedteamGuardrail =
       result.assertion?.type === 'guardrails' && result.assertion?.config?.purpose === 'redteam';
@@ -335,20 +378,7 @@ export class AssertionsResult {
       reason = `Aggregate score ${score.toFixed(2)} ${comparator} ${this.threshold} threshold`;
     }
 
-    // Flatten nested component results, and copy the assertion into the child results.
-    const flattenedComponentResults = this.componentResults.flatMap((result) => {
-      if (result.componentResults) {
-        return [
-          result,
-          ...result.componentResults.map((subResult) => ({
-            ...subResult,
-            assertion: subResult.assertion || result.assertion,
-          })),
-        ];
-      } else {
-        return result;
-      }
-    });
+    const flattenedComponentResults = this.componentResults.flatMap(flattenComponentResult);
 
     if (this.failedContentSafetyChecks) {
       // Filtering a reply cannot undo a committed action. Keep the measured failure
@@ -408,6 +438,9 @@ export class AssertionsResult {
         this.result = {
           ...this.result,
           ...scoringResult,
+          ...(scoringResult.componentResults && {
+            componentResults: scoringResult.componentResults.map(markMeasurementParent),
+          }),
           tokensUsed: mergeScoringTokenUsage(this.result.tokensUsed, scoringResult),
           ...((this.result.metadata || scoringResult.metadata) && {
             metadata: mergeScoringMetadata(

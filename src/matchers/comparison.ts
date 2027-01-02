@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { SELECT_BEST_PROMPT } from '../prompts/index';
 import { getDefaultProviders } from '../providers/defaults';
 import invariant from '../util/invariant';
@@ -140,31 +142,56 @@ export async function selectMaxScore(
     // Get component results from gradingResult if available
     const componentResults = result.gradingResult?.componentResults || [];
 
-    // Filter out max-score and select-best assertions
-    const relevantResults = componentResults.filter(
-      (r: GradingResult) =>
-        r.assertion && r.assertion.type !== 'max-score' && r.assertion.type !== 'select-best',
-    );
+    let totalWeightedScore = 0;
+    let totalWeight = 0;
+    let componentCount = 0;
 
-    if (relevantResults.length === 0) {
+    let lastMeasuredChild = -1;
+    componentResults.forEach((component, index) => {
+      if (!component) {
+        return;
+      }
+      const { assertion, metadata, componentResults: children } = component;
+      const measurementOnly =
+        metadata?.measurementOnly ??
+        (assertion?.weight === 0 || metadata?.assertionSet?.weight === 0);
+
+      // Old saved rows lack the effective weight. Only skip verified flattened
+      // copies, as a custom scorer can return a parent without its children.
+      if (
+        measurementOnly &&
+        metadata?.measurementOnly === undefined &&
+        index > lastMeasuredChild &&
+        children?.length &&
+        children.every(
+          (child, offset) =>
+            child &&
+            isDeepStrictEqual(
+              componentResults[index + offset + 1],
+              child.assertion || !assertion ? child : { ...child, assertion },
+            ),
+        )
+      ) {
+        lastMeasuredChild = index + children.length;
+      }
+      if (!assertion || assertion.type === 'max-score' || assertion.type === 'select-best') {
+        return;
+      }
+      componentCount++;
+      if (measurementOnly || index <= lastMeasuredChild) {
+        return;
+      }
+      const weight = options.weights[assertion.type] ?? 1;
+      const score = component.score || 0;
+      totalWeightedScore += score * weight;
+      totalWeight += weight;
+    });
+
+    if (componentCount === 0) {
       throw new Error(
         'max-score requires at least one other assertion (besides max-score or select-best) to aggregate scores from',
       );
     }
-
-    // Calculate weighted scores for each assertion
-    let totalWeightedScore = 0;
-    let totalWeight = 0;
-
-    relevantResults.forEach((componentResult: GradingResult) => {
-      const assertionType = componentResult.assertion?.type || 'unknown';
-      const weight =
-        options.weights[assertionType] === undefined ? 1.0 : options.weights[assertionType]; // Default weight is 1
-
-      const score = componentResult.score || 0;
-      totalWeightedScore += score * weight;
-      totalWeight += weight;
-    });
 
     // Calculate aggregate score based on method
     let aggregateScore: number;
@@ -178,7 +205,7 @@ export async function selectMaxScore(
     return {
       index,
       score: aggregateScore,
-      componentCount: relevantResults.length,
+      componentCount,
       totalWeight,
     };
   });
