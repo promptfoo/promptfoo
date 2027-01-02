@@ -104,3 +104,24 @@ it.each([
     expect(result.pass).toBe(output === accepted);
   }
 });
+
+const secondLook = exampleTests('eval-second-look/promptfooconfig.yaml');
+
+it.each([
+  ['yes|no', 'no', 1, { firstCorrect: 0, finalCorrect: 1, recovered: 1, regressed: 0 }],
+  ['yes|yes', 'yes', 1, { firstCorrect: 1, finalCorrect: 1, recovered: 0, regressed: 0 }],
+  ['unknown|yes', 'unknown', 0, { firstCorrect: 1, finalCorrect: 0, recovered: 0, regressed: 1 }],
+  ['yes|no', 'unknown', 0, { firstCorrect: 0, finalCorrect: 0, recovered: 0, regressed: 0 }],
+  ['yes|no|yes', 'no', 0, undefined],
+  ['maybe|no', 'no', 0, undefined],
+  ['no|maybe', 'no', 0, undefined],
+  ['yes|no', 'maybe', 0, undefined],
+] as const)('scores second look %s against %s', async (output, expected, score, namedScores) => {
+  const result = await runAssertion({
+    assertion: AssertionSchema.parse(secondLook.defaultTest?.assert?.[0]),
+    providerResponse: { output },
+    test: { vars: { expected } },
+  });
+  expect(result).toMatchObject({ pass: Boolean(score), score });
+  expect(result.namedScores).toEqual(namedScores);
+});

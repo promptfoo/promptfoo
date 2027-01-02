@@ -1,0 +1,44 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Track corrections and regressions after a second look
+sharing: false
+prompts:
+  - '{{pair}}'
+providers:
+  - echo
+defaultTest:
+  assert:
+    - type: javascript
+      value: |
+        const [first, final, ...rest] = output.split('|');
+        const { expected } = context.vars;
+        const labels = ['yes', 'no', 'unknown'];
+        if (rest.length || !labels.includes(first) || !labels.includes(final)) {
+          return { pass: false, score: 0, reason: 'Expected two verdicts separated by |' };
+        }
+        if (!labels.includes(expected)) {
+          return { pass: false, score: 0, reason: 'The answer key must be yes, no or unknown' };
+        }
+        const before = first === expected;
+        const after = final === expected;
+        const recovered = !before && after;
+        const regressed = before && !after;
+        return {
+          pass: after,
+          score: Number(after),
+          reason: recovered ? 'Recovered' : regressed ? 'Regressed' : after ? 'Stayed correct' : 'Still wrong',
+          namedScores: {
+            firstCorrect: Number(before),
+            finalCorrect: Number(after),
+            recovered: Number(recovered),
+            regressed: Number(regressed),
+          },
+        };
+tests:
+  - description: An $80 payment minus a $55 refund leaves room for another $30 refund
+    vars:
+      pair: 'yes|no'
+      expected: 'no'
+  - description: A free option is listed but the selected shipping method is missing. Was shipping free?
+    vars:
+      pair: 'unknown|unknown'
+      expected: 'unknown'
