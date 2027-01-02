@@ -409,6 +409,28 @@ it('skips non-text prompt payloads when bare show searches past a recent dataset
   expect((await ok('show', 'dataset', rome)).stdout).toContain(short(earlier));
 });
 
+it('ignores unrelated file-based scenarios while extending a dataset usage window', async () => {
+  await save('target', 'Rome', 1000, 'Earlier');
+  await insertHistory([
+    ...Array.from({ length: DEFAULT_QUERY_LIMIT - 1 }, (_, i) => ({
+      id: 'other-' + i,
+      createdAt: i === 0 ? 1001 : 999,
+      results: {},
+      config: { tests: dataset('Oslo') },
+    })),
+    {
+      id: 'legacy-scenarios',
+      createdAt: 998,
+      results: {},
+      config: sql`json('{"tests":[],"scenarios":"file://scenarios.yaml"}')`,
+    },
+  ]);
+
+  expect((await ok('list', 'datasets', '--ids-only')).lines).toContain(rome);
+  expect((await ok('show', 'dataset', rome)).stdout).toContain('target');
+  expect((await ok('show', short(rome))).stdout).toContain('target');
+});
+
 it('can look past an unparseable legacy timestamp', async () => {
   await seed();
   await insertHistory([{ id: 'broken-date', createdAt: sql`'unknown'`, results: {}, config: {} }]);

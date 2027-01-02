@@ -191,7 +191,7 @@ export async function getPromptsForTestCasesHash(
   return groupPrompts(await Eval.getMany(limit), (datasetId) => datasetId === testCasesSha256);
 }
 
-function groupTestCases(evals: Eval[]): TestCasesWithMetadata[] {
+function groupTestCases(evals: Eval[], hashPrefix = ''): TestCasesWithMetadata[] {
   const groupedTestCases: Record<
     string,
     Omit<TestCasesWithMetadata, 'prompts'> & {
@@ -201,6 +201,11 @@ function groupTestCases(evals: Eval[]): TestCasesWithMetadata[] {
 
   for (const evl of evals) {
     const { id: evalId, config, createdAt } = evl;
+    // Hash the stored tests so output stripping does not change dataset identity.
+    const id = sha256(JSON.stringify(config.tests || []));
+    if (!id.startsWith(hashPrefix)) {
+      continue;
+    }
     // Same config projection as toResultsFile, without loading result rows.
     const { tests: testCases } = sanitizeConfigForOutput(config, getStripFlags(config.env));
     if (!testCases) {
@@ -211,8 +216,6 @@ function groupTestCases(evals: Eval[]): TestCasesWithMetadata[] {
       continue;
     }
 
-    // Hash the stored tests so output stripping does not change dataset identity.
-    const id = sha256(JSON.stringify(config.tests || []));
     const dataset = (groupedTestCases[id] ??= {
       id,
       count: 0,
@@ -278,7 +281,7 @@ export function getPromptFromHash(hash: string) {
 }
 
 export function getDatasetFromHash(hash: string) {
-  return findInEvalPages(hash, groupTestCases);
+  return findInEvalPages(hash, (evals) => groupTestCases(evals, hash));
 }
 
 export async function hasRecentEvalWithIdPrefix(prefix: string): Promise<boolean> {
