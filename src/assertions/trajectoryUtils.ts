@@ -143,10 +143,11 @@ function extractToolName(span: TraceSpan): string | undefined {
   }
 
   for (const [key, value] of Object.entries(attributes)) {
+    // OpenTelemetry records the instrumented method here, even on non-tool spans.
     const isNameKey =
       /tool.?name|function.?name/i.test(key) ||
       (/(^|[._])tool($|[._])/i.test(key) && !/result|output|definition/i.test(key));
-    if (!isNameKey || typeof value !== 'string') {
+    if (key === 'code.function.name' || !isNameKey || typeof value !== 'string') {
       continue;
     }
     const trimmed = value.trim();

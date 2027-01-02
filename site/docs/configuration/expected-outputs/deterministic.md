@@ -778,7 +778,7 @@ Missing or malformed `skillCalls` is treated as an empty list. Consequently, `no
 Trajectory assertions require trace data. Enable tracing for the eval and use a provider that emits tool-oriented spans or attributes.
 :::
 
-Promptfoo identifies tool names from attributes such as `tool.name`, `function.name`, and Vercel AI SDK telemetry's `ai.toolCall.name`.
+Promptfoo identifies tool names from attributes such as `tool.name`, `function.name`, and Vercel AI SDK telemetry's `ai.toolCall.name`. OpenTelemetry's `code.function.name` identifies the instrumented method. It doesn't count as a tool call.
 
 Example:
 
