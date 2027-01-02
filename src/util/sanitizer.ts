@@ -359,6 +359,20 @@ export function sanitizeRuntimeOptions(
   return sanitized;
 }
 
+// Recognizable credentials can be shorter than the opaque-token threshold below.
+const CREDENTIAL_PREFIXES = [
+  /^sk-[a-zA-Z0-9_-]{20,}/, // Includes project and Anthropic keys
+  /^key-[a-zA-Z0-9]{20,}/,
+  /^(?:AKIA|ASIA)[A-Z0-9]{16}/, // AWS access keys and temporary credentials
+  /^gh[pousr]_[A-Za-z0-9]{36,}/,
+  /^ghs_\d+_eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/, // GitHub app JWT
+  /^github_pat_[A-Za-z0-9_]{82}/,
+  /^hf_[A-Za-z0-9]{34,}/, // Hugging Face
+  /^gsk_[A-Za-z0-9]{48,}/, // Groq
+  /^r8_[A-Za-z0-9]{37,}/, // Replicate
+  /^AIza[a-zA-Z0-9_-]{35}/, // Google
+];
+
 /**
  * Check if a value looks like a secret based on common patterns.
  * Detects API keys, tokens, and other credential patterns.
@@ -368,54 +382,22 @@ export function looksLikeSecret(value: string): boolean {
     return false;
   }
 
-  // OpenAI API keys (sk-...)
-  if (/^sk-[a-zA-Z0-9-_]{20,}/.test(value)) {
+  // Keep the existing auth heuristic, but don't confuse indented prose with a padded token.
+  if (/^(?:Basic|Bearer)\s+.{20,}/i.test(value) || /^\s+(?:Basic|Bearer)\s+\S{20,}/i.test(value)) {
     return true;
   }
 
-  // OpenAI project keys (sk-proj-...)
-  if (/^sk-proj-[a-zA-Z0-9-_]{20,}/.test(value)) {
-    return true;
+  // Allow leading whitespace only for recognizable credential formats.
+  const token = value.trimStart();
+  for (const pattern of CREDENTIAL_PREFIXES) {
+    if (pattern.test(token)) {
+      return true;
+    }
   }
 
-  // Anthropic keys (sk-ant-...)
-  if (/^sk-ant-[a-zA-Z0-9-_]{20,}/.test(value)) {
-    return true;
-  }
-
-  // Generic API key patterns (key-...)
-  if (/^key-[a-zA-Z0-9]{20,}/.test(value)) {
-    return true;
-  }
-
-  // Bearer tokens
-  if (/^Bearer\s+.{20,}/i.test(value)) {
-    return true;
-  }
-
-  // Basic auth
-  if (/^Basic\s+.{20,}/i.test(value)) {
-    return true;
-  }
-
-  // AWS-style access keys (AKIA...)
-  if (/^AKIA[A-Z0-9]{16}/.test(value)) {
-    return true;
-  }
-
-  // Google API keys (AIza...)
-  if (/^AIza[a-zA-Z0-9_-]{35}/.test(value)) {
-    return true;
-  }
-
-  // Long base64-like strings (likely tokens/keys) - 64+ chars of alphanumeric
-  // Using 64 chars to reduce false positives on concatenated IDs, base64 content, or long model names
-  // Scan for disallowed characters without growing the regex stack for large values.
-  if (value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value)) {
-    return true;
-  }
-
-  return false;
+  // Require 64 characters for opaque tokens to avoid redacting short IDs and model names.
+  // Test for a disallowed character so large values don't grow the regex stack.
+  return value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value);
 }
 
 // Headers with standard non-credential meanings; other custom headers may authenticate a gateway.
@@ -1241,16 +1223,12 @@ function sanitizeJsonString(
       return JSON.stringify(sanitizeJsonString(parsed, depth + 1, maxDepth, sanitizeUrls));
     }
   } catch {
-    if (looksLikeUrlEncodedFormData(str)) {
-      const sanitizedUrlEncoded = sanitizeUrlEncodedString(str);
-      if (sanitizedUrlEncoded !== str) {
-        return sanitizedUrlEncoded;
-      }
-    }
-
-    // Not JSON - check if it looks like a secret
+    // As for object fields, check the whole credential before treating it as a form key.
     if (looksLikeSecret(str)) {
       return REDACTED;
+    }
+    if (looksLikeUrlEncodedFormData(str)) {
+      return sanitizeUrlEncodedString(str);
     }
   }
   return str;

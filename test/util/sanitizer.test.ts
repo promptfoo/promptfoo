@@ -428,6 +428,49 @@ describe('sanitizeObject', () => {
       expect(sanitized).toContain('[REDACTED]');
     });
 
+    // The generic length check misses short tokens, dotted values and padded credentials.
+    it.each([
+      ['Basic auth', `Basic ${'a1B2'.repeat(6)}`],
+      ['a bearer token', `Bearer ${'a1B2'.repeat(6)}`],
+      ['an AWS temporary access key ID', `ASIA${'A'.repeat(16)}`],
+      ['a GitHub personal access token', `ghp_${'a1B2'.repeat(9)}`],
+      ['a GitHub app installation token', `ghs_${'a1B2'.repeat(9)}`],
+      [
+        'a stateless GitHub app installation token',
+        `ghs_123456_eyJ${'hbGciOiJSUzI1NiJ9'}.${'eyJpc3MiOiIxMjM0NTYifQ'}.${'a1B2-c3D4_'.repeat(4)}`,
+      ],
+      ['a GitHub fine-grained access token', `github_pat_${'a1B2_c3D4e5'.repeat(7)}${'F6g7H'}`],
+      ['a Hugging Face token', `hf_${'a1B2'.repeat(9)}`],
+      ['a Groq API key', `gsk_${'a1B2'.repeat(13)}`],
+      ['a Replicate API token', `r8_${'a1B2'.repeat(10)}`],
+    ])('redacts %s under a field name that is not secret', (_name, secret) => {
+      const output = sanitizeObject({ note: secret });
+      expect(output).toEqual({ note: '[REDACTED]' });
+      expect(sanitizeObject({ note: ` \t${secret}\n` })).toEqual({ note: '[REDACTED]' });
+    });
+
+    it.each([
+      ' Basic arithmetic exercises',
+      'ghp_short',
+      'ghs_123456_eyJ',
+      'github_pat_short',
+      'hf_model-name',
+      'ASIAN cuisine',
+      'r8_tag',
+    ])('keeps %s, which only shares a prefix', (value) => {
+      expect(sanitizeObject({ note: value })).toEqual({ note: value });
+    });
+
+    it('redacts credentials before an equals sign on the first export', () => {
+      const value = `ASIA${'A'.repeat(16)}`;
+      const entries = [
+        `sk-${'a'.repeat(20)}=${value}`,
+        `${'a'.repeat(64)}=${value}`,
+        `note=${value}`,
+      ];
+      expect(sanitizeObject(entries)).toEqual(['[REDACTED]', '[REDACTED]', 'note=%5BREDACTED%5D']);
+    });
+
     it('should return invalid JSON strings unchanged', () => {
       const invalidJson = '{invalid json}';
       expect(sanitizeObject(invalidJson)).toBe(invalidJson);
