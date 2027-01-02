@@ -10,12 +10,16 @@ defaultTest:
     - type: javascript
       value: |
         const [first, final, ...rest] = output.split('|');
+        const { expected } = context.vars;
         const labels = ['yes', 'no', 'unknown'];
         if (rest.length || !labels.includes(first) || !labels.includes(final)) {
           return { pass: false, score: 0, reason: 'Expected two verdicts separated by |' };
         }
-        const before = first === context.vars.expected;
-        const after = final === context.vars.expected;
+        if (!labels.includes(expected)) {
+          return { pass: false, score: 0, reason: 'The answer key must be yes, no or unknown' };
+        }
+        const before = first === expected;
+        const after = final === expected;
         const recovered = !before && after;
         const regressed = before && !after;
         return {

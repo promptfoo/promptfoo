@@ -1,19 +1,20 @@
 # eval-second-look (Score a second look)
 
-Did a second attempt fix a mistake or spoil a correct answer? Two evaluations can have the same final accuracy even if one recovered a case and lost another.
+A second attempt can fix one mistake and introduce another without changing accuracy. The echo provider replays two synthetic verdicts per claim. No model or API key is required.
 
 ```sh
 npx promptfoo@latest init --example eval-second-look
 cd eval-second-look
-npx promptfoo@latest eval --no-cache
+npx promptfoo@latest eval --no-cache -o results.json
+node -p "require('./results.json').results.prompts[0].metrics.namedScores"
 ```
 
-The echo provider replays synthetic verdicts. No model or API key is required. Each `pair` is the first verdict followed by the revised verdict, separated by `|`. Keep the expected answer in the test variables, outside the prompt.
+In `promptfooconfig.yaml`, each `pair` contains the first and final verdicts separated by `|`. Both use the same answer key, `expected`, which stays out of the prompt. Use `yes`, `no` or `unknown` for all three values. An invalid pair or answer key fails the test without contributing to the named scores.
 
-The first case corrects a refund promise. Only $25 remains. The second correctly leaves shipping unresolved. Both tests pass because the final verdict is correct. The assertion reports `firstCorrect`, `finalCorrect`, `recovered` and `regressed` as zero or one per case.
+For valid inputs, the score is 1 if the final verdict is correct and 0 otherwise. Both tests pass. The refund answer changes from `yes` to `no` because only $25 remains. The shipping answer stays `unknown`.
+
+The last command prints the totals across cases. You should see `firstCorrect: 1`, `finalCorrect: 2`, `recovered: 1` and `regressed: 0`.
 
 ## See a regression
 
-Change the second pair to `'unknown|yes'` and run the evaluation again. The second test fails with `Regressed`. One correction and one regression cancel out, leaving one correct answer on each pass. Compare those two counts before deciding whether to keep a retry step.
-
-When adapting this example, record both decisions for the same claim under the same answer key. Use only synthetic examples. Invalid pairs fail without a transition score.
+Change the shipping pair to `'unknown|yes'` and rerun the last two commands. The evaluation exits with a failure. The shipping result in `results.json` says `Regressed`. All four totals are now 1. Each attempt got one answer right, but on different claims.
