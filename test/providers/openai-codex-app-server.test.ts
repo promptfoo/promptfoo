@@ -159,26 +159,32 @@ describe('OpenAICodexAppServerProvider', () => {
       null,
     ],
     [{ type: 'mcpToolCall', status: 'failed', error: null }, 'Item failed'],
-    [{ type: 'mcpToolCall', error: { message: 'Permission denied' } }, 'Permission denied'],
-    [{ type: 'mcpToolCall', status: 'failed', error: 'Upstream timeout' }, 'Upstream timeout'],
+    [{ type: 'mcpToolCall', error: { message: 'Permission denied' } }, 'Item failed'],
+    [{ type: 'mcpToolCall', status: 'failed', error: 'Upstream timeout' }, 'Item failed'],
     [{ type: 'dynamicToolCall', status: 'completed', success: true, error: null }, null],
     [{ type: 'dynamicToolCall', status: 'completed', success: false }, 'Item failed'],
-    [{ type: 'error', message: 'Tool runner crashed' }, 'Tool runner crashed'],
+    [{ type: 'error', message: 'Tool runner crashed' }, 'Item failed'],
     [{ type: 'error', severity: 'warning', message: 'Deprecated option' }, null],
-    [{ type: 'error', severity: 'warning', error: 'Request failed' }, 'Request failed'],
+    [{ type: 'error', severity: 'warning', error: 'Request failed' }, 'Item failed'],
     [{ type: 'commandExecution', status: 'failed' }, 'Item failed'],
     [{ type: 'commandExecution', status: 'declined', exitCode: null }, 'Item failed'],
     [{ type: 'commandExecution', status: 'completed', exitCode: 7 }, 'Command exited with code 7'],
     [{ type: 'commandExecution', status: 'completed', exitCode: 0 }, null],
     [
-      { type: 'mcpToolCall', error: { message: 'Denied for user@example.org' } },
-      'Denied for [REDACTED]',
+      { type: 'commandExecution', exitCode: 42, error: { message: 'Private diagnostic' } },
+      'Command exited with code 42',
     ],
+    [{ type: 'mcpToolCall', error: { message: 'Denied for user@example.org' } }, 'Item failed'],
+    [{ type: 'mcpToolCall', error: 'Authorization: Bearer test-token' }, 'Item failed'],
+    [{ type: 'error', message: 'Tool failed: token=test-token' }, 'Item failed'],
+    [{ type: 'error', message: 'OAuth refresh failed: access_token=opaque-value' }, 'Item failed'],
     [
-      { type: 'mcpToolCall', error: 'Authorization: Bearer test-token' },
-      'Authorization: [REDACTED]',
+      {
+        type: 'error',
+        message: String.raw`{"message":"GET /lookup?code\u003dopaque-value failed"}`,
+      },
+      'Item failed',
     ],
-    [{ type: 'error', message: 'Tool failed: token=test-token' }, 'Tool failed: token=[REDACTED]'],
   ] as const)('sets the span status for completed item %j', async (item, message) => {
     const spans = installTracerSpy();
     const turn = await startMockTurn();
@@ -218,18 +224,20 @@ describe('OpenAICodexAppServerProvider', () => {
     }
   });
 
-  it.each([4096, 4097])('bounds a %i-character item span error', async (length) => {
+  it.each([4096, 4097])('omits %i-character tool diagnostics from spans', async (length) => {
     const spans = installTracerSpy();
     const turn = await startMockTurn();
-    const message = 'Retry '.repeat(700).slice(0, length);
-    turn.item({ id: 'step', type: 'error', message });
+    turn.item({
+      id: 'step',
+      type: 'dynamicToolCall',
+      success: false,
+      error: 'Refresh failed: refresh_token=opaque-value'.padStart(length, 'retry '),
+    });
     await turn.complete();
 
     const span = spans.find((span) => span.attributes['codex.app_server.item.id'] === 'step');
-    expect(span?.status.message).toHaveLength(4096);
-    expect(span?.status.message).toEqual(
-      length === 4096 ? message : expect.stringMatching(/\[truncated\]$/),
-    );
+    expect(span?.status).toEqual({ code: SpanStatusCode.ERROR, message: 'Item failed' });
+    expect(JSON.stringify(span?.attributes)).not.toContain('opaque-value');
   });
 
   it.each([

@@ -579,7 +579,7 @@ export function sanitizeBody(body: string): string {
  * @param body - The body string to process
  * @param sanitize - Whether to sanitize sensitive data (defaults to true)
  */
-export function truncateBody(body: string, sanitize: boolean = true): string {
+function truncateBody(body: string, sanitize: boolean = true): string {
   // Sanitize sensitive data if requested
   const processed = sanitize ? sanitizeBody(body) : body;
 

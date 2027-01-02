@@ -16,7 +16,6 @@ import {
   type GenAISpanResult,
   getTraceparent,
   openTurnSpan,
-  truncateBody,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
 import { createDeferred, type Deferred } from '../../util/deferred';
@@ -3451,30 +3450,22 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
   }
 
   private getItemErrorMessage(item: any): string | undefined {
-    const nonzeroExit =
-      item.type === 'commandExecution' && typeof item.exitCode === 'number' && item.exitCode !== 0;
+    // App-server diagnostics can contain credentials. Only emit provider-generated messages.
+    if (
+      item.type === 'commandExecution' &&
+      typeof item.exitCode === 'number' &&
+      item.exitCode !== 0
+    ) {
+      return `Command exited with code ${item.exitCode}`;
+    }
     const failed =
-      nonzeroExit ||
       item.status === 'failed' ||
       item.status === 'declined' ||
       (item.type === 'error' && item.severity !== 'warning') ||
       // The app-server serializes absent item errors as `error: null`.
       item.error != null ||
       (item.type === 'dynamicToolCall' && item.success === false);
-    if (!failed) {
-      return undefined;
-    }
-
-    const detail = [item.error?.message, item.error, item.message].find(
-      (value): value is string => typeof value === 'string' && value.length > 0,
-    );
-    const fallback = nonzeroExit ? `Command exited with code ${item.exitCode}` : 'Item failed';
-    // Free-form diagnostics can embed credentials in URLs, including relative query strings.
-    if (!detail || /\/\/|[?#][^?#\s=]*=/.test(detail)) {
-      return fallback;
-    }
-    const message = this.sanitizeTraceText(detail, 'Codex app-server item error');
-    return message ? truncateBody(message) : fallback;
+    return failed ? 'Item failed' : undefined;
   }
 
   private getSkillRootPrefixes(
