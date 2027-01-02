@@ -11,7 +11,6 @@ import {
 import { useForcedTheme } from '@site/src/hooks/useForcedTheme';
 import Layout from '@theme/Layout';
 import page from '../../components/Events/EventPage.module.css';
-import { SITE_CONSTANTS } from '../../constants';
 import styles from './bsides-seattle-2026.module.css';
 
 // Event configuration
@@ -171,7 +170,7 @@ export default function BSidesSeattle2026(): React.ReactElement {
                   <TargetIcon />
                 </div>
                 <h3>Our Talks</h3>
-                <p>Our engineers ran a session on Red Teaming for AI at 2:30PM each day.</p>
+                <p>Our engineers discussed red teaming for AI at the event.</p>
               </a>
               <a
                 href="https://discord.gg/gHPS9jjfbs"
@@ -238,8 +237,8 @@ export default function BSidesSeattle2026(): React.ReactElement {
         <section className={styles.statsSection}>
           <div className={page.container}>
             <div className={page.statsGrid}>
-              <EventStat label="Developers">{SITE_CONSTANTS.USER_COUNT_DISPLAY}+</EventStat>
-              <EventStat label="Fortune 500">{SITE_CONSTANTS.FORTUNE_500_COUNT}</EventStat>
+              <EventStat label="Open-source project">CLI</EventStat>
+              <EventStat label="Configured evals">Tests</EventStat>
               <EventStat label="MIT Licensed" valueClassName={styles.statNumberText}>
                 Open Source
               </EventStat>

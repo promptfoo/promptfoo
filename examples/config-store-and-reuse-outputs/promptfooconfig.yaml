@@ -5,7 +5,7 @@ prompts:
   - 'Respond to the user: {{message}}'
 
 providers:
-  - openai:gpt-4o
+  - openai:gpt-6.1-terra
 
 tests:
   - vars:
