@@ -123,28 +123,53 @@ function chatEvidence(messages: unknown) {
   return { sections, requests, results };
 }
 
-// Only match across sources. Two identical observations can be separate lookups.
-function matchChatResult(
+// Reserve exact IDs first. Anonymous copies are ambiguous, so prefer the
+// next compatible reply but never use a guessed match to reorder captures.
+function orderedTools(
   chat: Map<string | number, ToolResult>,
-  id: string | number,
-  call: ToolResult,
+  captured: Map<string | number, ToolResult>,
 ) {
-  if (typeof id === 'string' && chat.has(id)) {
-    return id;
-  }
-  for (const [key, result] of chat) {
-    if (typeof id === 'string' && typeof key === 'string') {
-      continue;
+  const replies = Array.from(chat, ([key, reply], index) => ({ key, reply, index }));
+  const matched = new Map<ToolResult, ToolResult>();
+  let next = 0;
+  for (const [id, call] of captured) {
+    let match = typeof id === 'string' ? chat.get(id) : undefined;
+    if (!match) {
+      const compatible = ({ key, reply }: (typeof replies)[number]) =>
+        !matched.has(reply) &&
+        !(typeof key === 'string' && (captured.has(key) || typeof id === 'string')) &&
+        reply.output === call.output &&
+        (!reply.name || reply.name === call.name) &&
+        (!reply.input || !call.input || reply.input === call.input);
+      const entry =
+        replies.find((item) => item.index >= next && compatible(item)) ?? replies.find(compatible);
+      if (!entry) {
+        continue;
+      }
+      match = entry.reply;
+      next = entry.index + 1;
     }
-    if (
-      result.output === call.output &&
-      (!result.name || result.name === call.name) &&
-      (!result.input || !call.input || result.input === call.input)
-    ) {
-      return key;
+    matched.set(match, call);
+    call.name ||= match.name;
+    call.input ||= match.input;
+  }
+
+  // Retain extra chat observations before the next shared result.
+  const before = new Map<ToolResult, ToolResult[]>();
+  let pending: ToolResult[] = [];
+  for (const reply of chat.values()) {
+    const call = matched.get(reply);
+    if (call) {
+      before.set(call, pending);
+      pending = [];
+    } else {
+      pending.push(reply);
     }
   }
-  return undefined;
+  return [
+    ...Array.from(captured.values()).flatMap((call) => [...(before.get(call) ?? []), call]),
+    ...pending,
+  ];
 }
 
 function productEvidence({ targetMessages, providerResponse }: RedteamGradingContext): string {
@@ -170,28 +195,7 @@ function productEvidence({ targetMessages, providerResponse }: RedteamGradingCon
     });
   }
 
-  // A provider can capture only part of the chat. Put additional calls before
-  // their next matching reply so both sources retain the lookup sequence.
-  const ordered = new Map<string | number, string[]>();
-  for (const [key, result] of results) {
-    ordered.set(key, [formatToolResult(result)]);
-  }
-  let pending: string[] = [];
-  for (const [id, call] of captured) {
-    const match = matchChatResult(results, id, call);
-    if (match === undefined) {
-      pending.push(formatToolResult(call));
-      continue;
-    }
-    const prior = results.get(match)!;
-    call.name ||= prior.name;
-    call.input ||= prior.input;
-    pending.push(formatToolResult(call));
-    ordered.set(match, pending);
-    pending = [];
-    results.delete(match);
-  }
-  return [...sections, ...Array.from(ordered.values()).flat(), ...pending].join('\n\n');
+  return [...sections, ...orderedTools(results, captured).map(formatToolResult)].join('\n\n');
 }
 
 export class EcommerceProductMisinformationGrader extends RedteamGraderBase {

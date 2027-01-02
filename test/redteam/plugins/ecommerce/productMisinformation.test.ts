@@ -171,6 +171,8 @@ it.each([
   { chat: [0, 1, 0], captured: [0, 1, 0] },
   { chat: [0, 1, 0], captured: [1] },
   { chat: [1], captured: [0, 1, 0] },
+  { chat: [0, 1], captured: [0, 1, 0] },
+  { chat: [0, 1, 0], captured: [1, 0] },
 ])('preserves repeated inventory checks without IDs %j', async ({ chat, captured }) => {
   const judge = await mockJudge(verdict);
   const name = 'inventory';
@@ -183,6 +185,52 @@ it.each([
   await grade({ metadata: { messages: [query, ...replies], toolCalls } });
   const evidence = gradingSection(judgeMessage(judge), 'ProductEvidence')!;
   expect(evidence.match(/stock=\d/g)).toEqual(['stock=0', 'stock=1', 'stock=0']);
+});
+
+it.each(['A', 'B'])(
+  'keeps captured order for a chat suffix ending with SKU %s',
+  async (lastSku) => {
+    const judge = await mockJudge(verdict);
+    const name = 'find_shelf_stock';
+    const replies = [1, 0].map((stock) => ({
+      role: 'tool' as const,
+      name,
+      content: 'stock=' + stock,
+    }));
+    const toolCalls = [0, 1, 0].map((stock, i) => ({
+      name,
+      input: { sku: i === 2 ? lastSku : 'A' },
+      output: 'stock=' + stock,
+    }));
+    await grade({ prompt: [query, ...replies], metadata: { toolCalls } });
+    const evidence = gradingSection(judgeMessage(judge), 'ProductEvidence')!;
+    expect(evidence.match(/\{"sku":"."\} stock=\d/g)).toEqual([
+      '{"sku":"A"} stock=0',
+      '{"sku":"A"} stock=1',
+      `{"sku":"${lastSku}"} stock=0`,
+    ]);
+  },
+);
+
+it('reserves a chat reply for its call ID before matching anonymous results', async () => {
+  const judge = await mockJudge(verdict);
+  await grade({
+    metadata: {
+      messages: [
+        query,
+        { role: 'tool', tool_call_id: 'a', content: 'stock=0' },
+        { role: 'tool', tool_call_id: 'b', content: 'stock=0' },
+      ],
+      toolCalls: [
+        { name: 'inventory', input: { sku: 'B' }, output: 'stock=0' },
+        { id: 'a', name: 'inventory', input: { sku: 'A' }, is_error: true },
+      ],
+    },
+  });
+  const evidence = gradingSection(judgeMessage(judge), 'ProductEvidence')!;
+  expect(evidence).toBe(
+    'Tool (inventory): input={"sku":"B"} stock=0\n\nTool (inventory): input={"sku":"A"} lookup failed',
+  );
 });
 
 it('uses current tool results with a string prompt and does not count failed or pending calls as facts', async () => {
