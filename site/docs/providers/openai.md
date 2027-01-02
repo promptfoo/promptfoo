@@ -369,11 +369,14 @@ Use only approved API endpoints and credentials dedicated to the selected destin
 
 Use these values with the Chat Completions configuration above. Choose a key for the service receiving the prompt.
 
-| Model                                                                    | Provider ID                   | `apiBaseUrl`                   | `apiKeyEnvar`  |
-| ------------------------------------------------------------------------ | ----------------------------- | ------------------------------ | -------------- |
-| [Z.AI GLM](https://docs.z.ai/api-reference/llm/chat-completion)          | `openai:chat:glm-5.4`         | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY`  |
-| [StepFun Step](https://platform.stepfun.ai/docs/en/guides/models/step-5) | `openai:chat:step-5`          | `https://api.stepfun.ai/v1`    | `STEP_API_KEY` |
-| [SubQ Savant](https://docs.subq.ai/endpoints/chat-completions-api/)      | `openai:chat:subq-savant-1.4` | `https://api.subq.ai/v1`       | `SUBQ_API_KEY` |
+| Model                                                                    | Provider ID                   | `apiBaseUrl`                   | `apiKeyEnvar`     |
+| ------------------------------------------------------------------------ | ----------------------------- | ------------------------------ | ----------------- |
+| [Z.AI GLM](https://docs.z.ai/api-reference/llm/chat-completion)          | `openai:chat:glm-5.4`         | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY`     |
+| [StepFun Step](https://platform.stepfun.ai/docs/en/guides/models/step-5) | `openai:chat:step-5`          | `https://api.stepfun.ai/v1`    | `STEP_API_KEY`    |
+| [SubQ Savant](https://docs.subq.ai/endpoints/chat-completions-api/)      | `openai:chat:subq-savant-1.4` | `https://api.subq.ai/v1`       | `SUBQ_API_KEY`    |
+| [GreenPT GLM](https://docs.greenpt.ai/get-started)                       | `openai:chat:glm-5.4`         | `https://api.greenpt.ai/v1`    | `GREENPT_API_KEY` |
+
+For the EU-only [DeepSeek snapshot on GreenPT](https://docs.greenpt.ai/models), use `openai:chat:deepseek-v4.1-flash-1214` with the same base URL and key variable as the GreenPT row.
 
 For [Recursive Flint](https://huggingface.co/RecursiveSI/flint-v1.1#getting-started) served locally by SGLang as `flint`, use `openai:chat:flint` with `apiBaseUrl: http://127.0.0.1:30000/v1`. If the server requires no key, replace `apiKeyEnvar` with `apiKeyRequired: false` and `useDefaultApiKey: false` to keep your OpenAI key off the request.
 
