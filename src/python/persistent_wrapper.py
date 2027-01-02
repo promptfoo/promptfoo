@@ -178,8 +178,15 @@ def call_method(method_callable, args):
     """Call the method, handling both sync and async functions."""
     if inspect.iscoroutinefunction(method_callable):
         return asyncio.run(method_callable(*args))
-    else:
-        return method_callable(*args)
+    result = method_callable(*args)
+    if inspect.isawaitable(result):
+
+        async def resolve_result():
+            return await result
+
+        # Reuse the native async dispatch so adapters share its event-loop policy.
+        return call_method(resolve_result, [])
+    return result
 
 
 def _json_default(value):
