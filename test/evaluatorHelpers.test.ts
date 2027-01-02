@@ -152,6 +152,9 @@ describe('rendering', () => {
     '{% for item in data[locale].items %}{{ item }}{% endfor %}',
     '{% for item in data.items %}{{ item | truncate(limit) }}{% endfor %}',
     '{% for item in data.items %}{{ item | default(backup, flag | trim) }}{% endfor %}',
+    '{% for item in data.items %}{{ item | default(missing().label) }}{% endfor %}',
+    '{% for item in data.items %}{{ item | default(backup | d(missing | trim)) }}{% endfor %}',
+    '{% for item in data.items %}{{ missing | default(backup.label) }}{% endfor %}',
     '{% for item in data.items %}{{ _conversation }}{% endfor %}',
     '{% for item in data.items %}{{ item }}{% endif %}',
   ])('preserves unresolved or malformed loop text %s', async (output) => {
@@ -167,9 +170,26 @@ describe('rendering', () => {
     '{{ prompt | default(backup) }}',
     '{% for x in values %}{{ x | default(backup) }}{% endfor %}',
     '{% for x in values %}{{ x | d(backup) }}{% endfor %}',
+    '{% for x in values %}{{ x | default(defaults.label) }}{% endfor %}',
+    '{% for x in values %}{{ x | d(defaults["label"]) }}{% endfor %}',
   ])('renders a supplied value without an unused fallback in %s', async (output) => {
     const vars = { output, prompt: 'given', values: ['given'] };
     expect(await render('{{ output }}', vars)).toBe('given');
+  });
+
+  it.each(['fallback | default("D")', '(fallback.label | d("D"))'])(
+    'resolves a nested optional fallback in %s',
+    async (fallback) => {
+      const output = `{% for x in values %}{{ x | default(${fallback}, true) }}{% endfor %}`;
+      expect(await render('{{ output }}', { output, values: [''] })).toBe('D');
+    },
+  );
+
+  it('checks computed keys in a fallback before rendering', async () => {
+    const output = '{% for x in values %}{{ x | default(defaults[key | trim], true) }}{% endfor %}';
+    const vars = { output, values: [''], defaults: { label: 'B' } };
+    expect(await render('{{ output }}', vars)).toBe(output);
+    expect(await render('{{ output }}', { ...vars, key: ' label ' })).toBe('B');
   });
 
   it.each(['default', 'd'])('checks eagerly evaluated %s fallback expressions', async (filter) => {

@@ -115,6 +115,38 @@ function lookupReference(node: NunjucksAstNode, pending: unknown[]): VariableRef
   return undefined;
 }
 
+function isDefaultFilter(node: NunjucksAstNode): boolean {
+  const name = getSymbolName(node.name);
+  return node.typename === 'Filter' && (name === 'default' || name === 'd');
+}
+
+// Static lookups on a missing fallback return undefined. Unwrap those and nested
+// defaults iteratively, but keep eager expressions like backup | trim for the walker.
+function defaultRenderDependencies(args: NunjucksAstNode[]): NunjucksAstNode[] {
+  const required = [args[0]];
+  const pending: unknown[] = args.slice(1);
+  while (pending.length) {
+    const arg = pending.pop();
+    if (!isNunjucksAstNode(arg) || arg.typename === 'Symbol' || arg.typename === 'Literal') {
+      continue;
+    }
+    if (
+      arg.typename === 'LookupVal' &&
+      isNunjucksAstNode(arg.val) &&
+      arg.val.typename === 'Literal'
+    ) {
+      pending.push(arg.target);
+    } else if (arg.typename === 'Group' || isDefaultFilter(arg)) {
+      for (const child of childrenOf(arg.args ?? arg)) {
+        pending.push(child);
+      }
+    } else {
+      required.push(arg);
+    }
+  }
+  return required;
+}
+
 function expressionChildren(node: NunjucksAstNode, mode: ReferenceMode): unknown[] {
   switch (node.typename) {
     case 'Block':
@@ -123,17 +155,11 @@ function expressionChildren(node: NunjucksAstNode, mode: ReferenceMode): unknown
       return [node.value];
     case 'Filter': {
       const args = childrenOf(node.args);
-      const filter = getSymbolName(node.name);
       // Redteam injects into the operand, never a filter argument like truncate(limit).
       if (mode === 'inputs') {
         return [args[0]];
       }
-      // Bare fallback names may be absent. Nunjucks still evaluates expressions
-      // like backup | trim even when the operand is defined.
-      if (mode === 'render' && (filter === 'default' || filter === 'd')) {
-        return args.filter((arg, index) => index === 0 || arg.typename !== 'Symbol');
-      }
-      return args;
+      return mode === 'render' && isDefaultFilter(node) ? defaultRenderDependencies(args) : args;
     }
     case 'FunCall': {
       const name = getSymbolName(node.name);
