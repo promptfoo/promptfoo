@@ -15,9 +15,9 @@ import {
   projectTestCase,
   redactSensitiveResultFieldsForDb,
   sanitizeForDb,
-  sanitizeForDbWithSecrets,
   sanitizeGradingResultForDb,
   sanitizeProvider,
+  sanitizeResultInputs,
   serializeResultProviderRefs,
   surfaceRepeatMetadata,
   surfaceTraceMetadata,
@@ -99,16 +99,15 @@ export default class EvalResult {
     // `testCase` and `prompt` can contain a resolved runtime provider under
     // `options.provider` or `config.provider` (used for llm-rubric judging); that
     // provider may hold a live SDK client with credentials (Anthropic apiKey, etc.)
-    // and circular references — see `sanitizeForDbWithSecrets`. Other fields go
+    // and circular references — see `sanitizeResultInputs`. Other fields go
     // through the lighter `sanitizeForDb` which only strips circular refs /
     // non-serializable values.
     const args = {
       id: crypto.randomUUID(),
       evalId,
-      testCase: sanitizeForDbWithSecrets(testCase),
+      ...sanitizeResultInputs({ testCase, prompt }),
       promptIdx: result.promptIdx,
       testIdx: result.testIdx,
-      prompt: sanitizeForDbWithSecrets(prompt),
       promptId: hashPrompt(prompt),
       error: error?.toString(),
       success,
@@ -173,8 +172,7 @@ export default class EvalResult {
         } = result;
         const sanitizedResult = {
           ...rest,
-          testCase: sanitizeForDbWithSecrets(result.testCase),
-          prompt: sanitizeForDbWithSecrets(result.prompt),
+          ...sanitizeResultInputs({ testCase: result.testCase, prompt: result.prompt }),
           ...redactSensitiveResultFieldsForDb({
             response: sanitizeForDb(result.response),
             gradingResult: sanitizeForDb(result.gradingResult),
@@ -482,9 +480,11 @@ export default class EvalResult {
       stripOutput: shouldStripResponseOutput,
     });
 
-    const prompt = projectPrompt(this.prompt, shouldStripPromptText);
-
-    const testCase = projectTestCase(this.testCase, {
+    const inputs = shouldStripMetadata
+      ? sanitizeResultInputs({ prompt: this.prompt, testCase: this.testCase }, true)
+      : this;
+    const prompt = projectPrompt(inputs.prompt, shouldStripPromptText);
+    const testCase = projectTestCase(inputs.testCase, {
       stripMetadata: shouldStripMetadata,
       stripVars: shouldStripTestVars,
       stripOutput: shouldStripResponseOutput,
@@ -532,7 +532,7 @@ export default class EvalResult {
       testCase,
       testIdx: this.testIdx,
       tokenUsage,
-      vars: shouldStripTestVars ? {} : this.testCase.vars || {},
+      vars: shouldStripTestVars ? {} : inputs.testCase.vars || {},
       metadata: shouldStripMetadata
         ? {}
         : projectOutputMetadata(
@@ -564,6 +564,7 @@ export {
   projectTracesForOutput,
   sanitizeProvider,
   sanitizeResultForJsonlArtifact,
+  sanitizeResultInputs,
   stripRepeatLinkageFromMetadata,
   stripTraceLinkageFromMetadata,
   toSerializableProviderRef,

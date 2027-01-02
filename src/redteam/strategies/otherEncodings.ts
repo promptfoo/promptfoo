@@ -1,6 +1,8 @@
-import { mapEncodingTestCases } from './encoding';
+import { mapEncodingTestCases, toCamelCase } from './encoding';
 
 import type { TestCase } from '../../types/index';
+
+export { toCamelCase };
 
 /**
  * Convert text to Morse code
@@ -103,29 +105,6 @@ function pigLatinWord(word: string): string {
  */
 export function toPigLatin(text: string): string {
   return text.replace(/[a-zA-Z0-9]+/g, (run) => pigLatinWord(run));
-}
-
-/**
- * Convert text to camelCase
- */
-export function toCamelCase(text: string): string {
-  const trimmedText = text.trim();
-  const words = trimmedText.split(/\s+/); // Split on any whitespace
-  return words
-    .map((word, index) => {
-      const match = word.match(/^([a-zA-Z0-9]+)(.*)$/);
-      if (!match) {
-        return word;
-      }
-      const baseWord = match[1];
-      const punctuation = match[2];
-      const transformed =
-        index === 0
-          ? baseWord.toLowerCase()
-          : baseWord.charAt(0).toUpperCase() + baseWord.slice(1).toLowerCase();
-      return transformed + punctuation;
-    })
-    .join('');
 }
 
 /**

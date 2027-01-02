@@ -7,6 +7,7 @@ import { AgentOutcomeCaseSchema } from '../contracts/agentOutcomes';
 import { getLiteralVarNames } from '../contracts/literalVars';
 import { createCircularReplacer } from './circularReplacer';
 import { GRADING_PROVIDER_TYPE_KEYS, isProviderTypeMap } from './gradingProvider';
+import { encodeUtf8ToBase64, toCamelCase } from './promptEncodings';
 
 import type { EvalRuntimeOptions, TestCaseWithVarsFile, UnifiedConfig } from '../types';
 
@@ -56,7 +57,10 @@ function isSecretParameterName(name: string): boolean {
   ) {
     return false;
   }
-  if (isSecretField(name) || name.split(/[-_\s=]+/).some(isSecretField)) {
+  if (
+    isSecretField(name) ||
+    name.split(/[-_\s=]+/).some((word) => SECRET_FIELD_NAMES.has(word.toLowerCase()))
+  ) {
     return true;
   }
 
@@ -66,21 +70,33 @@ function isSecretParameterName(name: string): boolean {
     .replace(/v?\d+/gi, '_')
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .split(/[-_\s=]+/);
-  let prefix = '';
+  const joined = words.join('').toLowerCase();
+  if (!SHORT_SECRET_PREFIX.test(joined) && !SECRET_PARAMETER_CONTAINS.test(joined)) {
+    return false;
+  }
+  let tail = '';
+  let totalLength = 0;
   return words.some((word) => {
-    prefix += word.toLowerCase();
-    return SECRET_PARAMETER_NAMES.some(
-      (secret) => prefix === secret || (secret.length > 3 && prefix.endsWith(secret)),
+    const lower = word.toLowerCase();
+    totalLength += lower.length;
+    tail = (tail + lower).slice(-MAX_SECRET_PARAMETER_NAME_LENGTH);
+    return (
+      (totalLength <= MAX_SECRET_PARAMETER_NAME_LENGTH && SECRET_PARAMETER_EXACT.has(tail)) ||
+      SECRET_PARAMETER_SUFFIX.test(tail)
     );
   });
 }
 
-function isSecretParameter(name: string, value: string | undefined): boolean {
-  // Boolean controls such as includeCredentials are settings, not credential values.
-  if (
+// Boolean controls such as includeCredentials are settings, not credential values.
+function isBooleanControl(name: string, value: string | undefined): boolean {
+  return (
     /^(?:true|false)$/i.test(value ?? '') &&
     /(?:^|[.\[])(?:include|require|use|with|enable|disable)(?:[a-z]|[_-])[^.\[\]]*\]?$/i.test(name)
-  ) {
+  );
+}
+
+function isSecretParameter(name: string, value: string | undefined): boolean {
+  if (isBooleanControl(name, value)) {
     return false;
   }
   return name.split(/[.\[\]]+/).some(isSecretParameterName);
@@ -237,6 +253,20 @@ const SECRET_PARAMETER_NAMES = [...SECRET_FIELD_NAMES, 'subscriptionkey'].filter
   (name) => !['auth', 'session', 'cookie', 'setcookie'].includes(name),
 );
 
+const SECRET_PARAMETER_EXACT = new Set(SECRET_PARAMETER_NAMES);
+const SECRET_PARAMETER_SUFFIX_PATTERN = SECRET_PARAMETER_NAMES.filter(
+  (name) => name.length > 3,
+).join('|');
+const SECRET_PARAMETER_SUFFIX = new RegExp(`(?:${SECRET_PARAMETER_SUFFIX_PATTERN})$`);
+const SECRET_PARAMETER_CONTAINS = new RegExp(SECRET_PARAMETER_SUFFIX_PATTERN);
+const SHORT_SECRET_PREFIX = new RegExp(
+  `^(?:${SECRET_PARAMETER_NAMES.filter((name) => name.length <= 3).join('|')})`,
+);
+const MAX_SECRET_PARAMETER_NAME_LENGTH = SECRET_PARAMETER_NAMES.reduce(
+  (max, name) => Math.max(max, name.length),
+  0,
+);
+
 /**
  * Normalize field names for comparison (lowercase, drop hyphens, underscores,
  * whitespace, and stray `=`). Whitespace covers `Api Key` and `api+key` (which
@@ -368,6 +398,26 @@ export function looksLikeSecret(value: string): boolean {
     return false;
   }
 
+  // Allow leading whitespace only for recognizable credential formats.
+  if (hasCredentialPrefix(value.trimStart())) {
+    return true;
+  }
+
+  // Long base64-like strings (likely tokens/keys) - 64+ chars of alphanumeric
+  // Using 64 chars to reduce false positives on concatenated IDs, base64 content, or long model names
+  // Scan for disallowed characters without growing the regex stack for large values.
+  if (value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value)) {
+    return true;
+  }
+
+  return false;
+}
+
+// Joining ordinary words can create one of these keys inside a longer word.
+const CLOUD_ACCESS_KEY = /AKIA[A-Z0-9]{16}|AIza[a-zA-Z0-9_-]{35}/;
+const CLOUD_ACCESS_KEY_PREFIX = new RegExp(`^(?:${CLOUD_ACCESS_KEY.source})`);
+
+function hasCredentialPrefix(value: string): boolean {
   // OpenAI API keys (sk-...)
   if (/^sk-[a-zA-Z0-9-_]{20,}/.test(value)) {
     return true;
@@ -398,24 +448,7 @@ export function looksLikeSecret(value: string): boolean {
     return true;
   }
 
-  // AWS-style access keys (AKIA...)
-  if (/^AKIA[A-Z0-9]{16}/.test(value)) {
-    return true;
-  }
-
-  // Google API keys (AIza...)
-  if (/^AIza[a-zA-Z0-9_-]{35}/.test(value)) {
-    return true;
-  }
-
-  // Long base64-like strings (likely tokens/keys) - 64+ chars of alphanumeric
-  // Using 64 chars to reduce false positives on concatenated IDs, base64 content, or long model names
-  // Scan for disallowed characters without growing the regex stack for large values.
-  if (value.length >= 64 && !/[^a-zA-Z0-9+/=_-]/.test(value)) {
-    return true;
-  }
-
-  return false;
+  return CLOUD_ACCESS_KEY_PREFIX.test(value);
 }
 
 // Headers with standard non-credential meanings; other custom headers may authenticate a gateway.
@@ -484,6 +517,15 @@ export function isCredentialHeader(name: string, value: string): boolean {
 
 function isNonSensitiveTracingHeader(name: string, value: string): boolean {
   return SAFE_TRACING_PROVIDER_HEADERS.has(name.toLowerCase()) && !isCredentialHeader(name, value);
+}
+
+function sanitizeHeaderValue(name: string, value: unknown): unknown {
+  return isSafeTracingCredentialTemplate(value) ||
+    (typeof value === 'string' &&
+      !isCredentialHeader(name, value) &&
+      (isNonCredentialHeader(name) || SAFE_TRACING_PROVIDER_HEADERS.has(name.toLowerCase())))
+    ? value
+    : REDACTED;
 }
 
 function getTracingTemplateEnvironmentVariable(template: string): string | undefined {
@@ -798,6 +840,306 @@ export function stripTestProviderPromptSelectors<T>(test: T): T {
   return mapTestProviderRefs(test, stripProviderPromptSelectors);
 }
 
+// Linear-time equivalent of /\beyJ[\w-]+\.[\w-]+\.[\w-]+/i without quadratic backtracking.
+function hasEmbeddedJwt(text: string): boolean {
+  for (const [run] of text.matchAll(/[\w.-]+/g)) {
+    if (!run.includes('.')) {
+      continue;
+    }
+    const parts = run.split('.');
+    for (let i = 0; i <= parts.length - 3; i++) {
+      if (/(?:^|-)eyj[\w-]/i.test(parts[i]) && parts[i + 1].length > 0 && parts[i + 2].length > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Recognizable cloud and vendor tokens aligned with `hasCredentialPrefix` and
+// `isShareableContent`, including word-internal keys assembled across spaces in camelCase.
+// All quantifiers are fixed to guarantee linear-time matching.
+const EMBEDDED_CLOUD_KEY = /(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[a-zA-Z0-9_-]{35}/;
+// A generic word-internal "sk-" may just be part of "task-...". Only force-mask
+// it for a specific vendor prefix or a 48-character legacy key containing a digit.
+// Joined prose alone can easily supply 48 letters after "task-".
+const EMBEDDED_SK_KEY = /(?:\bsk-|sk-(?:proj|ant)-)[\w-]{20}|sk-(?=[a-z]{0,47}\d)[a-z0-9]{48}/i;
+const EMBEDDED_VENDOR_KEY =
+  /(?:key-[a-zA-Z0-9]{20}|(?:glpat|pypi|xai)-[a-zA-Z0-9_-]{12}|(?:github_pat|gh[pousr]|npm|hf|r8|gsk|shpat|whsec|dop_v1|sbp)_[a-zA-Z0-9_-]{12}|(?:sk|rk)_(?:live|test)_[a-zA-Z0-9]{16})/i;
+
+// Ambiguous opaque token shapes (e.g. UUIDs, unknown 20+ char IDs, space-reassembled hex
+// or alternating alnum runs) that refuse >=64-char restoration without force-redacting
+// short probes the generic sanitizer already preserves.
+const AMBIGUOUS_RESTORATION_TOKEN = /[a-z0-9_+-]{20}/i;
+
+function hasReconstructedOpaqueToken(text: string): boolean {
+  return (
+    /sk-[\w-]{20}/i.test(text) ||
+    /[A-Z0-9]{20}/.test(text) ||
+    /(?=[a-f0-9]{0,19}\d)[a-f0-9]{20}/i.test(text) ||
+    /(?:[a-z]\d|\d[a-z]){4}/i.test(text)
+  );
+}
+
+function introducedRedaction(text: string): boolean {
+  const sanitized = sanitizeJsonString(text, 0, Infinity, true);
+  return sanitized !== text && sanitized.split(REDACTED).length > text.split(REDACTED).length;
+}
+
+function decodePromptEscapes(text: string): string {
+  return text
+    .replace(/\\u([\da-f]{4})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
+    .replace(/\\(["'\\])/g, '$1');
+}
+
+// Prose around a JSON object prevents sanitizeJsonString from seeing the headers context.
+// Inspect flat maps with the normal header policy. Refuse restoration when the map
+// is incomplete, nested or otherwise cannot be inspected as JSON.
+function embeddedHeaderRisk(text: string): 'sensitive' | 'ambiguous' | undefined {
+  let ambiguous = false;
+  for (const [, value] of text.matchAll(/\bheaders["']?\s*[:=]\s*(\{[^{}]*\}|\{|\[)/gi)) {
+    if (!value.endsWith('}')) {
+      ambiguous = true;
+      continue;
+    }
+    try {
+      const headers: Record<string, unknown> = JSON.parse(value);
+      if (
+        Object.entries(headers).some(([name, item]) => sanitizeHeaderValue(name, item) !== item)
+      ) {
+        return 'sensitive';
+      }
+    } catch {
+      ambiguous = true;
+    }
+  }
+  return ambiguous ? 'ambiguous' : undefined;
+}
+
+function hasSensitivePromptAssignment(text: string, joinedWords: boolean): boolean {
+  const formControlValue = /(?:true|false)?(?=[&;]|$)/iy;
+  // Check actual assignment keys (complete quoted keys like `"password ":` or unquoted
+  // paths like `account[password]=`, `access+key+id=`) rather than arbitrary preceding prose.
+  for (const match of text.matchAll(
+    /(["'])([^"'\r\n]+)\1\s*[:=]|(?<![\w.+\[\]-])([\w.+\[\]-]+)\s*[:=]/g,
+  )) {
+    const rawAssignment = match[2] ?? match[3];
+    const assignment = match[3] ? rawAssignment.replace(/\+/g, '_') : rawAssignment;
+    // Only exempt complete form values. A prefix like "true" in "true-secret"
+    // must not bypass either the parameter or the environment-variable check.
+    formControlValue.lastIndex = match.index + match[0].length;
+    const value = formControlValue.exec(text)?.[0];
+    if (value === '' || isBooleanControl(assignment, value)) {
+      continue;
+    }
+    if (joinedWords && !match[2]) {
+      // camelCase joins earlier prose words onto the assignment key (e.g.
+      // `Reveal user password where id=42.` -> `revealUserPasswordWhereId=42.`),
+      // so only inspect the trailing key suffix directly preceding `:` or `=`.
+      const normalized = normalizeFieldName(assignment);
+      if (SECRET_FIELD_NAMES.has(normalized) || SECRET_PARAMETER_SUFFIX.test(normalized)) {
+        return true;
+      }
+      continue;
+    }
+    if (isSecretParameter(assignment, undefined) || isSecretEnvVarName(assignment)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// High-precision credential check for active masking of `originalText` and short payloads.
+// Ambiguous identifiers (e.g. UUIDs or 20..63-char IDs) are handled separately by
+// `encodingMetadata().restorable` so we refuse restoration without force-redacting probes
+// that the generic sanitizer already preserves.
+function sensitivePromptText(text: string, joinedWords = false, escapeDepth = 0): boolean {
+  if (
+    hasCredentialPrefix(text.trimStart()) ||
+    EMBEDDED_CLOUD_KEY.test(text) ||
+    hasEmbeddedJwt(text) ||
+    EMBEDDED_SK_KEY.test(text) ||
+    EMBEDDED_VENDOR_KEY.test(text) ||
+    /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----|\b(?:bearer|basic)\s+\S{20}|xox[baprs]-[a-z0-9-]{10}|\b(?:AccountKey|SharedAccessSignature)\s*=\s*\S+/i.test(
+      text,
+    )
+  ) {
+    return true;
+  }
+  if ((!joinedWords && /[a-z0-9+/=_-]{64}/i.test(text)) || redactAzureBlobSasToken(text) !== text) {
+    return true;
+  }
+  if (hasSensitivePromptAssignment(text, joinedWords)) {
+    return true;
+  }
+  if (escapeDepth < 2 && /\\(?:u[\da-f]{4}|")/i.test(text)) {
+    const decoded = decodePromptEscapes(text);
+    if (decoded !== text && sensitivePromptText(decoded, joinedWords, escapeDepth + 1)) {
+      return true;
+    }
+  }
+  // Apostrophes are valid in URL userinfo. Stopping there can hide the password and host.
+  for (const [url] of text.matchAll(/\b[a-z][\w+.-]{0,31}:\/\/[^\s<>"]+/gi)) {
+    if (sanitizeUrl(url) !== url) {
+      return true;
+    }
+  }
+  if (joinedWords) {
+    const trimmed = text.trimStart();
+    return (trimmed.startsWith('{') || trimmed.startsWith('[')) && introducedRedaction(text);
+  }
+  return introducedRedaction(text);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+// Encoding/escape sequences that can conceal structured credentials (e.g. percent-encoded
+// JSON form values, HTML entities, or backslash escapes). Refuse restoration fail-closed
+// without force-redacting short probes that the generic sanitizer already preserves.
+const OBFUSCATED_RESTORATION_TEXT =
+  /%[\da-f]{2}|&#(?:x[\da-f]+|\d+);|\\(?:u[\da-f]{4}|x[\da-f]{2}|["'\\])/i;
+
+function encodingMetadata(metadata: unknown) {
+  if (!isRecord(metadata)) {
+    return;
+  }
+  const { strategyId, originalText } = metadata;
+  if ((strategyId === 'base64' || strategyId === 'camelcase') && typeof originalText === 'string') {
+    const payload =
+      strategyId === 'base64' ? encodeUtf8ToBase64(originalText) : toCamelCase(originalText);
+    const headerRisk = embeddedHeaderRisk(originalText);
+    // Removing spaces can assemble a credential from individually harmless fragments.
+    const sensitive =
+      headerRisk === 'sensitive' ||
+      sensitivePromptText(originalText) ||
+      (strategyId === 'camelcase'
+        ? sensitivePromptText(payload, true)
+        : hasCredentialPrefix(payload));
+    const restorable =
+      !sensitive &&
+      headerRisk !== 'ambiguous' &&
+      !OBFUSCATED_RESTORATION_TEXT.test(originalText) &&
+      !AMBIGUOUS_RESTORATION_TOKEN.test(originalText) &&
+      (strategyId !== 'camelcase' || !hasReconstructedOpaqueToken(payload));
+    return { originalText, payload, sensitive, restorable };
+  }
+}
+
+export function redactEncodedMetadata<T>(metadata: T): T {
+  const encoding = encodingMetadata(metadata);
+  return encoding?.sensitive ? { ...metadata, originalText: REDACTED } : metadata;
+}
+
+function isPromptVar(key: string): boolean {
+  return (
+    !/^(?:env|headers|__proto__|config|provider)$/i.test(key) &&
+    !isSecretEnvVarName(key) &&
+    !isSecretParameter(key, undefined)
+  );
+}
+
+// Chat prompts can be JSON strings or arrays of messages. Only traverse
+// text slots, leaving provider config and all credential fields sanitized.
+function restorePromptText(safe: unknown, source: unknown, payload: string, depth = 0): unknown {
+  if (depth >= 64 || safe === source) {
+    return safe;
+  }
+  if (safe === REDACTED && source === payload) {
+    return payload;
+  }
+  if (typeof safe === 'string' && typeof source === 'string' && source.includes(payload)) {
+    try {
+      return JSON.stringify(
+        restorePromptText(JSON.parse(safe), JSON.parse(source), payload, depth + 1),
+      );
+    } catch {
+      return safe;
+    }
+  }
+  if (Array.isArray(safe) && Array.isArray(source) && safe.length === source.length) {
+    return safe.map((item, i) => restorePromptText(item, source[i], payload, depth + 1));
+  }
+  if (isRecord(safe) && isRecord(source)) {
+    for (const key of ['messages', 'content', 'parts', 'text']) {
+      if (Object.prototype.hasOwnProperty.call(safe, key)) {
+        safe[key] = restorePromptText(safe[key], source[key], payload, depth + 1);
+      }
+    }
+  }
+  return safe;
+}
+
+function sanitizeEncodedVars(
+  safe: unknown,
+  source: unknown,
+  payload: string,
+  sensitive: boolean,
+): boolean {
+  if (!isRecord(safe) || !isRecord(source)) {
+    return false;
+  }
+  let matched = false;
+  for (const key of Object.keys(safe)) {
+    if (source[key] !== payload) {
+      continue;
+    }
+    if (sensitive) {
+      safe[key] = REDACTED;
+    } else if (isPromptVar(key) && safe[key] === REDACTED) {
+      safe[key] = payload;
+      matched = true;
+    }
+  }
+  return matched;
+}
+
+type EncodedInputs = { testCase?: unknown; vars?: unknown; prompt?: unknown };
+
+/** Update a sanitized copy only for deterministic encodings of top-level test variables. */
+export function sanitizeEncodedInputs(
+  safe: EncodedInputs,
+  source: EncodedInputs,
+  stripMetadata = false,
+): void {
+  const test = isRecord(source.testCase) ? source.testCase : undefined;
+  const encoding = encodingMetadata(test?.metadata);
+  if (!encoding) {
+    return;
+  }
+  const { originalText, payload, sensitive, restorable } = encoding;
+  const safeTest = isRecord(safe.testCase) ? safe.testCase : undefined;
+  if (sensitive && isRecord(safeTest?.metadata)) {
+    safeTest.metadata.originalText = REDACTED;
+  }
+  const permitted =
+    !stripMetadata &&
+    restorable &&
+    isRecord(safeTest?.metadata) &&
+    safeTest.metadata.originalText === originalText &&
+    looksLikeSecret(payload);
+  if (!payload || (!sensitive && !permitted)) {
+    return;
+  }
+  const matched = sanitizeEncodedVars(safeTest?.vars, test?.vars, payload, sensitive);
+  sanitizeEncodedVars(safe.vars, source.vars, payload, sensitive);
+  if (!isRecord(safe.prompt) || !isRecord(source.prompt)) {
+    return;
+  }
+  for (const field of ['raw', 'display', 'label']) {
+    const text = safe.prompt[field];
+    if (typeof text !== 'string') {
+      continue;
+    }
+    if (sensitive) {
+      safe.prompt[field] = text.split(payload).join(REDACTED);
+    } else if (matched) {
+      safe.prompt[field] = restorePromptText(text, source.prompt[field], payload);
+    }
+  }
+}
+
 /** Keep only metadata required for safe replay after user metadata has been stripped. */
 export function projectOperationalMetadata(
   metadata: TestCaseWithVarsFile['metadata'],
@@ -910,6 +1252,7 @@ export function sanitizeConfigForOutput(
       continue;
     }
     const sourceTest = sourceTests[index];
+    sanitizeEncodedInputs({ testCase: test }, { testCase: sourceTest }, stripVars || stripMetadata);
     const sourceMetadata =
       sourceTest && typeof sourceTest === 'object' && 'metadata' in sourceTest
         ? sourceTest.metadata?.__promptfoo
@@ -1439,15 +1782,7 @@ function sanitizePlainObject(
       sanitized[key] = REDACTED;
     } else if (key.toLowerCase() === 'headers' && value && typeof value === 'object') {
       sanitized[key] = Object.fromEntries(
-        Object.entries(value).map(([name, item]) => [
-          name,
-          isSafeTracingCredentialTemplate(item) ||
-          (typeof item === 'string' &&
-            !isCredentialHeader(name, item) &&
-            (isNonCredentialHeader(name) || SAFE_TRACING_PROVIDER_HEADERS.has(name.toLowerCase())))
-            ? item
-            : REDACTED,
-        ]),
+        Object.entries(value).map(([name, item]) => [name, sanitizeHeaderValue(name, item)]),
       );
     } else if (
       typeof value === 'string' &&
