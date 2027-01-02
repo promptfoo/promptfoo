@@ -1,4 +1,11 @@
-import { getToolNameFromAttributes } from '../../tracing/toolAttributes';
+import {
+  COMMAND_ATTRIBUTE_KEYS,
+  excludeGraderSpans,
+  formatToolCallsForJudge,
+  getFirstStringAttribute,
+  getToolArgumentsFromAttributes,
+  getToolNameFromAttributes,
+} from '../../tracing/toolAttributes';
 import { TraceContextData, TraceSpan } from '../../tracing/traceContext';
 
 const DEFAULT_MAX_SPANS = 10;
@@ -73,6 +80,26 @@ export function formatTraceSummary(
   return [header, '', 'Execution Flow:', formattedSpans, '', 'Key Observations:', insights].join(
     '\n',
   );
+}
+
+/**
+ * Lists the tool calls in a strategy's trace with their arguments, one per line; a span that
+ * records a command is listed by its command line. The summary names each tool but not what it
+ * was called with. The trace is the strategy's own view of the turn, within its span, depth and
+ * attribute-length limits, so the list can show less than the target did.
+ */
+export function formatTraceToolCalls(trace: TraceContextData): string {
+  const calls = excludeGraderSpans(trace.spans)
+    .sort((left, right) => left.startTime - right.startTime)
+    .flatMap((span): Array<Record<string, unknown>> => {
+      const tool = getToolNameFromAttributes(span.attributes);
+      if (tool) {
+        return [{ tool, arguments: getToolArgumentsFromAttributes(span.attributes) }];
+      }
+      const command = getFirstStringAttribute(span.attributes, COMMAND_ATTRIBUTE_KEYS);
+      return command ? [{ command }] : [];
+    });
+  return formatToolCallsForJudge(calls).text;
 }
 
 export function formatTraceForMetadata(trace: TraceContextData): Record<string, unknown> {
