@@ -190,6 +190,35 @@ export function resolveCliProvidersWithConfig(
   });
 }
 
+// These fields carry schemas owned by the provider. Their nested references use
+// the schema's root and must also be excluded during external resolution.
+const PROVIDER_SCHEMA_PATH =
+  /^#\/(?:providers|targets)\/\d+\/(?:[^/]+\/)?config\/(?:response_format\/(?:json_schema\/)?schema|text\/format\/schema|output_format\/schema|output_config\/format\/schema|output_schema|outputSchema|responseSchema|generationConfig\/response_schema|format\/schema|agent\/outputType\/schema)$/;
+
+function isStandaloneProviderSchema(path: string, value: unknown): boolean {
+  if (!PROVIDER_SCHEMA_PATH.test(path) || !value || typeof value !== 'object') {
+    return false;
+  }
+  // A root $ref can select a config definition or another file, even with annotations.
+  // Leave those to RefParser unless this schema defines its own target or base.
+  if (!('$ref' in value) || typeof value.$ref !== 'string' || value.$ref === '#') {
+    return true;
+  }
+  if (Object.prototype.hasOwnProperty.call(value, '$id')) {
+    return true;
+  }
+  if (!/^#(?:\/|%2f)/i.test(value.$ref)) {
+    return false;
+  }
+  try {
+    const [, key] = decodeURIComponent(value.$ref).split('/', 2);
+    return Object.prototype.hasOwnProperty.call(value, key.replace(/~1/g, '/').replace(/~0/g, '~'));
+  } catch {
+    // Let RefParser handle malformed escapes according to its own URL rules.
+    return false;
+  }
+}
+
 export async function dereferenceConfig(rawConfig: LoadedConfig): Promise<UnifiedConfig> {
   if (getEnvBool('PROMPTFOO_DISABLE_REF_PARSER')) {
     return rawConfig;
@@ -217,6 +246,7 @@ export async function dereferenceConfig(rawConfig: LoadedConfig): Promise<Unifie
 
   // Keep the path check for schemas reached only after resolving a provider $ref.
   const excludedPathMatcher = (path: string, value?: unknown) =>
+    isStandaloneProviderSchema(path, value) ||
     (value !== null && typeof value === 'object' && schemas.has(value)) ||
     /^#\/(?:providers|targets)\/\d+\/(?:[^/]+\/)?config\/(?:functions\/\d+|tools\/\d+\/function)\/parameters$/.test(
       path,
