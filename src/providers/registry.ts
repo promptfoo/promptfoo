@@ -1367,7 +1367,11 @@ export const providerMap: ProviderFactory[] = [
       );
     },
   },
-  configuredProviderFactory('therouter:', () => createTheRouterProvider),
+  {
+    test: (providerPath) => providerPath.startsWith('therouter:'),
+    create: async (providerPath, providerOptions) =>
+      createTheRouterProvider(providerPath, { providerOptions }),
+  },
   configuredProviderFactory('truefoundry:', () => createTrueFoundryProvider),
   {
     test: (providerPath) => providerPath.startsWith('typesafe:'),

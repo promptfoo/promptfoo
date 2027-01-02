@@ -153,6 +153,7 @@ describe('provider environment scopes', () => {
   it.each([
     ['openai:chat:fixture', 'OPENAI_API_KEY', 'OPENAI_API_KEY', bearer],
     ['google:gemini-2.5-flash', 'GOOGLE_API_KEY', 'GEMINI_API_KEY', googleKey],
+    ['therouter:fixture', 'THEROUTER_API_KEY', 'THEROUTER_API_KEY', bearer],
     ['fireworks:fixture', 'FIREWORKS_API_KEY', 'FIREWORKS_API_KEY', bearer],
   ] as const)(
     'preserves credential scopes through the %s loader',
@@ -175,6 +176,8 @@ describe('provider environment scopes', () => {
       const explicit = await override({ [registeredKey]: 'explicit-key' });
       expect(read(await request(explicit))).toBe('explicit-key');
       await denied(await override({ [key]: '', [registeredKey]: '' }));
+      register({ [key]: '', [registeredKey]: '' });
+      await denied(provider);
     },
   );
 
@@ -293,10 +296,10 @@ describe('provider environment scopes', () => {
 
   it.each([
     ['anthropic:messages:claude-sonnet-4-5', 'ANTHROPIC_BASE_URL'],
+    ['therouter:fixture', 'THEROUTER_API_BASE_URL', 'https://api.therouter.ai'],
     ['f5:fixture', 'F5_API_BASE_URL'],
-  ])('keeps the registered endpoint ahead of suite configuration: %s', async (route, key) => {
-    register({ [key]: 'https://registered.example' });
-    for (const explicit of [undefined, 'https://explicit.example']) {
+  ])('prefers registered endpoints to suite defaults for %s', async (route, key, fallback) => {
+    async function destination(explicit?: string) {
       const provider = await loadApiProvider(route, {
         env: { [key]: 'https://suite.example' },
         options: {
@@ -304,9 +307,16 @@ describe('provider environment scopes', () => {
           env: explicit ? { [key]: explicit } : undefined,
         },
       });
-      respond(chatReply);
       const sent = await request(provider);
-      expect(new URL(sent.url).origin).toBe(explicit ?? 'https://registered.example');
+      return new URL(sent.url).origin;
+    }
+    register({ [key]: 'https://registered.example' });
+    respond(chatReply);
+    expect(await destination()).toBe('https://registered.example');
+    expect(await destination('https://explicit.example')).toBe('https://explicit.example');
+    if (fallback) {
+      register({ [key]: '' });
+      expect(await destination()).toBe(fallback);
     }
   });
 
