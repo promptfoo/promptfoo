@@ -1,0 +1,51 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Replay support decisions against two price cards
+
+prompts:
+  - 'Review the support report for {{ticket}}.'
+
+providers:
+  # Fictional USD rates per million tokens.
+  - id: file://replay.cjs
+    label: Plan A
+    config:
+      inputRate: 8
+      outputRate: 40
+  - id: file://replay.cjs
+    label: Plan B
+    config:
+      inputRate: 6
+      outputRate: 48
+
+defaultTest:
+  assert:
+    - type: equals
+      value: '{{expected}}'
+    - type: cost
+      threshold: 0.11
+
+tests:
+  - vars:
+      ticket: Duplicate charge
+      observed: billing
+      expected: billing
+      inputTokens: 10000
+      outputTokens: 1000
+  - vars:
+      ticket: Account recovery
+      observed: access
+      expected: access
+      inputTokens: 2000
+      outputTokens: 2300
+  - vars:
+      ticket: Missing invoice
+      observed: access
+      expected: billing
+      inputTokens: 2000
+      outputTokens: 200
+  - vars:
+      ticket: Password reset
+      observed: access
+      expected: access
+      inputTokens: 11250
+      outputTokens: 500
