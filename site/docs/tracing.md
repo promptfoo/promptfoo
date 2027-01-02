@@ -7,7 +7,7 @@ description: Collect OpenTelemetry spans for evaluation cases, inspect trace ass
 
 Collect OpenTelemetry spans when an evaluation needs evidence about recorded tool calls, execution paths, timing, or errors. Assertions can inspect those spans, and selected red-team strategies can send a trace summary to an attacker or grader.
 
-For a runnable example that checks tool use, execution order, and latency, see [Trace-Based Agent Evals](/docs/guides/trace-based-agent-evals).
+For a runnable example that checks tool use, execution order, and latency, see [Trace-Based Agent Evals](/docs/guides/trace-based-agent-evals). In [CSV tests](/docs/configuration/test-cases/#csv-with-assertions), set an explicit limit for end-to-end latency in milliseconds, for example `latency(1000)`.
 
 Use traces to check tool calls and execution paths, give graders more context, guide red-team attacks, and explore the full timeline alongside your results.
 

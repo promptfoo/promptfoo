@@ -355,6 +355,10 @@ Here `"1,000"` is a single search term (the comma is preserved), while `in stock
 At the assertion-string level, escape a literal double quote inside a quoted value as `\"` or `""`. In a CSV file, remember to apply CSV escaping as well by doubling every double quote in the cell.
 :::
 
+If an `__expected` cell omits its threshold, the assertion uses the same default or validation as in YAML. To keep a specific cutoff, write it explicitly, for example `similar(0.8):Paris` or `levenshtein(0):Paris`. Supply a limit for `cost` and `latency`, such as `cost(0.001)` or `latency(1000)` (milliseconds).
+
+Bare `perplexity` and `perplexity-score` no longer enforce a cutoff of `0.75`. To make perplexity decide whether a row passes, specify a threshold for positive and inverse checks, for example `perplexity(3)` or `not-perplexity-score(0.25)`.
+
 ### Special CSV Columns
 
 | Column                                                      | Purpose                                                  | Example                                                           |
