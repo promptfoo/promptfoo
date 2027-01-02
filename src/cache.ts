@@ -86,7 +86,7 @@ const CURL_HEADER_ARG_RE =
 // Curl options that take credentials or passphrases as an argument. Their
 // values must never reach a persistent cache key, even as a hash.
 const CURL_LONG_CREDENTIAL_OPTION_RE =
-  /^(?:--(?:proxy-)?(?:user|cert)|--(?:oauth2-bearer|cookie|proxy-pass|pass|tlspassword))(?:=|$)/;
+  /^(?:--(?:proxy-)?(?:user|cert|pass|tlspassword|tlsuser)|--(?:oauth2-bearer|cookie))(?:=|$)/;
 const CURL_LONG_HEADER_OPTION_RE = /^--(?:proxy-)?header(?:=(.*))?$/s;
 const CURL_LONG_PROXY_OPTION_RE = /^--(?:pre)?proxy(?:=(.*))?$/s;
 const CURL_URL_OPTION_RE = /^--url(?:=(.*))?$/s;
@@ -106,7 +106,7 @@ const SHELL_SEGMENT_OPERATOR_TOKENS = new Set(['|', '||', '&&', ';', '&', '(', '
 // Exec vars can hold only the argument fragment while the command lives in the
 // provider config, so also recognize a credential option at the start.
 const LEADING_CURL_CREDENTIAL_OPTION_RE =
-  /^[ \t]*(?:(?:--(?:proxy-)?(?:user|cert)|--(?:oauth2-bearer|cookie|proxy-pass|pass|tlspassword))(?:[ \t]+|=)|-[uUb](?:[ \t]+|=)|-E(?:[ \t]+|=|[^\s]*:[^\s]*))/;
+  /^[ \t]*(?:(?:--(?:proxy-)?(?:user|cert|pass|tlspassword|tlsuser)|--(?:oauth2-bearer|cookie))(?:[ \t]+|=)|-[uUb](?:[ \t]+|=)|-E(?:[ \t]+|=|[^\s]*:[^\s]*))/;
 const LEADING_CURL_PROXY_OPTION_RE = /^[ \t]*(?:--(?:pre)?proxy(?:=|[ \t]|$)|-x)/;
 const SHELL_ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const SHELL_WRAPPER_COMMANDS = new Set([
@@ -211,8 +211,12 @@ function tokenizeShellSegments(text: string): string[][] {
   return segments;
 }
 
+function commandBasename(token: string): string {
+  return token.slice(Math.max(token.lastIndexOf('/'), token.lastIndexOf('\\')) + 1);
+}
+
 function isCurlCommandToken(token: string): boolean {
-  const base = token.slice(token.lastIndexOf('/') + 1);
+  const base = commandBasename(token);
   return base === 'curl' || base === 'curl.exe';
 }
 
@@ -351,7 +355,7 @@ function tokensHaveCurlCredentialOption(tokens: string[]): boolean {
   let curlIndex = -1;
   if (isCurlCommandToken(command)) {
     curlIndex = start;
-  } else if (SHELL_WRAPPER_COMMANDS.has(command.slice(command.lastIndexOf('/') + 1))) {
+  } else if (SHELL_WRAPPER_COMMANDS.has(commandBasename(command))) {
     for (let i = start + 1; i < tokens.length; i++) {
       if (isCurlCommandToken(tokens[i])) {
         curlIndex = i;
@@ -948,6 +952,14 @@ function hasSensitiveFormValue(text: string, fieldName: string, depth: number): 
   return false;
 }
 
+function isShortBasicCredentialToken(token: string): boolean {
+  if (token.length < 4 || token.length % 4 === 1 || !/^[A-Za-z0-9+/]+={0,2}$/.test(token)) {
+    return false;
+  }
+  const decoded = Buffer.from(token, 'base64').toString('latin1');
+  return /^[^\x00-\x1f\x7f:]+:[^\x00-\x1f\x7f]*$/.test(decoded);
+}
+
 function hasSensitiveCacheText(
   text: string,
   fieldName: string,
@@ -979,10 +991,11 @@ function hasSensitiveCacheText(
   ) {
     return true;
   }
-  // Short Basic credentials still encode "user:password". Check the
-  // separator to avoid classifying phrases like "basic math" as credentials.
+  // Short Basic credentials still encode "user:password". Validate that the
+  // token decodes to printable credential text so phrases such as
+  // "Basic Options" are not mistaken for credentials.
   for (const [, token] of text.matchAll(/\bbasic\s+["']?([\w+/=-]{1,19})/gi)) {
-    if (Buffer.from(token, 'base64').includes(':')) {
+    if (isShortBasicCredentialToken(token)) {
       return true;
     }
   }

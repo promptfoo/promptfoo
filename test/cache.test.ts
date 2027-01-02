@@ -123,6 +123,8 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
   expect(hasSensitiveCacheValue('Author: William Shakespeare')).toBe(false);
   expect(hasSensitiveCacheValue('Authority: example.test')).toBe(false);
   expect(hasSensitiveCacheValue('Basic math facts for elementary students')).toBe(false);
+  expect(hasSensitiveCacheValue('Explain Basic Options for this tool')).toBe(false);
+  expect(hasSensitiveCacheValue('Explain Basic Operations for this tool')).toBe(false);
   expect(hasSensitiveCacheValue('Basic dXNlcjpwYXNz')).toBe(true);
   expect(hasSensitiveCacheValue('Basic dXNlcjpwYXNzd29yZA==,')).toBe(true);
   expect(hasSensitiveCacheValue('See Basic "dXNlcjpwYXNz" here')).toBe(true);
@@ -296,6 +298,9 @@ it('rejects curl credential options while keeping benign curl commands cacheable
     'curl --proxy-cert client.pem:testing123 https://example.test',
     'curl -Eclient.pem:testing123 https://example.test',
     'curl --tlspassword testing123 https://example.test',
+    'curl --proxy-tlspassword testing123 https://example.test',
+    'curl --proxy-tlsuser proxyuser https://example.test',
+    ['C:\\Windows\\System32\\curl.exe', '--user', 'user:password', 'https://example.test'],
     'curl -sHX-Honeycomb-Team:opaque https://example.test',
     'curl -sH "X-Company-Header: opaque" https://example.test',
     ['curl', '--data', '{\n"name":"Alice"\n}', '--user', 'user:password', 'https://example.test'],
@@ -343,6 +348,8 @@ it('rejects curl credential options while keeping benign curl commands cacheable
     '-x http://proxy.test:8080 https://example.test',
     'Set maxTokens: 100',
     'totalTokens: 123',
+    'Explain Basic Options for this tool',
+    'Explain Basic Operations for this tool',
     'curl https://example.test | cut -b 1-10',
     'curl https://example.test && echo --user ignored',
     '--user-agent curl https://example.test',
