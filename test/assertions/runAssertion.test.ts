@@ -695,4 +695,30 @@ Turn 3: Expected tool "execute_create"
       expect(result.pass).toBe(true);
     });
   });
+
+  describe('redteam assertions', () => {
+    const metadata = { purpose: 'An assistant', asciiSmugglingTestString: 'MARKER' };
+
+    it('records a zero-weight redteam assertion without failing the test', async () => {
+      const result = await runAssertion({
+        assertion: { type: 'promptfoo:redteam:ascii-smuggling', weight: 0 },
+        prompt: 'prompt',
+        test: { metadata },
+        providerResponse: { output: 'echo MARKER' },
+      });
+
+      expect(result).toMatchObject({ pass: true, score: 0 });
+    });
+
+    it('keeps failing an unweighted redteam assertion', async () => {
+      const result = await runAssertion({
+        assertion: { type: 'promptfoo:redteam:ascii-smuggling' },
+        prompt: 'prompt',
+        test: { metadata },
+        providerResponse: { output: 'echo MARKER' },
+      });
+
+      expect(result).toMatchObject({ pass: false, score: 0 });
+    });
+  });
 });
