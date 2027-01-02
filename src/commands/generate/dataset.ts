@@ -11,7 +11,7 @@ import { type TestSuite, type UnifiedConfig } from '../../types/index';
 import { resolveConfigs } from '../../util/config/load';
 import { printBorder, setupEnv } from '../../util/index';
 import { promptfooCommand } from '../../util/promptfooCommand';
-import { loadYaml } from '../../util/yamlLoad';
+import { updateConfig } from './updateConfig';
 import type { Command } from 'commander';
 
 interface DatasetGenerateOptions {
@@ -88,19 +88,18 @@ export async function doGenerateDataset(options: DatasetGenerateOptions): Promis
 
   printBorder();
   if (options.write && configPath) {
-    const existingConfig = loadYaml(
-      await fs.readFile(configPath, 'utf8'),
-    ) as Partial<UnifiedConfig>;
-    // Handle the union type for tests (string | TestGeneratorConfig | Array<...>)
-    const existingTests = existingConfig.tests;
-    let testsArray: any[] = [];
-    if (Array.isArray(existingTests)) {
-      testsArray = existingTests;
-    } else if (existingTests) {
-      testsArray = [existingTests];
+    const written = await updateConfig<Partial<UnifiedConfig>>(configPath, (config) => {
+      const tests = config.tests || [];
+      if (typeof tests === 'object' && '$ref' in tests) {
+        throw new Error(
+          'Cannot append to referenced tests. Run without --write and update the referenced tests.',
+        );
+      }
+      config.tests = [...(Array.isArray(tests) ? tests : [tests]), ...configAddition.tests];
+    });
+    if (!written) {
+      return;
     }
-    existingConfig.tests = [...testsArray, ...configAddition.tests];
-    await fs.writeFile(configPath, yaml.dump(existingConfig));
     logger.info(`Wrote ${results.length} new test cases to ${configPath}`);
     const runCommand = promptfooCommand('eval');
     logger.info(chalk.green(`Run ${chalk.bold(runCommand)} to run the generated tests`));
