@@ -32,6 +32,8 @@ Remote generation must be enabled. Promptfoo's service is the default coordinato
 | `maxBacktracks` | `10`    | Backtrack limit in replay mode; backtracking is not used when `stateful: true`.                                                      |
 | `stateful`      | `false` | Replay history when false; send only the newest turn when true. The provider must preserve a real target session in the latter mode. |
 
+In replay mode with backtracking enabled, a refusal rolls back the current turn, including the first. It counts against the backtrack limit only. Hydra stops when it reaches that limit. Use a finite `maxBacktracks` value or set it to `0` to disable backtracking.
+
 ## How It Works
 
 The coordinator can receive the goal, purpose, modifiers, conversation history, grading pass/score, scan and test IDs, input schema and optional trace summary. `excludeTargetOutputFromAgenticAttackGeneration` replaces assistant response content in the history sent for coordination; trace feedback and other derived observations remain separate disclosure paths. The target receives the proposed turn or replayed transcript, and the plugin grader may contact its configured or default remote service.
