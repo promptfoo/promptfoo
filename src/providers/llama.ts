@@ -85,7 +85,7 @@ export class LlamaProvider implements ApiProvider {
     };
 
     const url = (
-      resolveProviderEnv(this.env, ['LLAMA_BASE_URL'])?.value || 'http://localhost:8080'
+      resolveProviderEnv(this.env, ['LLAMA_BASE_URL'])?.value || 'http://localhost:9931'
     ).replace(/\/+$/, '');
 
     let response;

@@ -96,7 +96,7 @@ const getProviderConfig = (providerType?: string): ProviderConfig => {
     'llama.cpp': {
       title: 'llama.cpp',
       helpText:
-        'Start the native llama.cpp server. The target ID is a label for the loaded model. Set LLAMA_BASE_URL on the Promptfoo server to change http://localhost:8080; apiBaseUrl in this JSON is not used by the native adapter.',
+        'Start the native llama.cpp server. The target ID is a label for the loaded model. The default is http://localhost:9931. Set LLAMA_BASE_URL=http://localhost:8080 on the Promptfoo server for older servers that use port 8080. The native adapter ignores apiBaseUrl in this JSON.',
     },
     llamafile: {
       title: 'Llamafile',
