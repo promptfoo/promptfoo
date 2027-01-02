@@ -66,6 +66,15 @@ afterEach(() => {
 });
 
 describe('A2A requests', () => {
+  it('reports completed streaming HTTP error diagnostics', async () => {
+    send.mockResolvedValueOnce(
+      new Response('bad request details', { status: 400, statusText: 'Bad Request' }),
+    );
+    expect((await provider({ mode: 'stream' }).callApi('hi')).error).toContain(
+      'HTTP 400 Bad Request: bad request details',
+    );
+  });
+
   it('uses the shorthand URL with a blank config.url and returns the reply session', async () => {
     json({ message: { ...message, contextId: 'reply-session' } });
     const loaded = await loadApiProvider(`a2a:${endpoint}`, {
@@ -474,12 +483,17 @@ describe('A2A tasks', () => {
   });
 
   it.each([
-    { status: 200, stop: 'deadline' },
-    { status: 400, stop: 'deadline' },
-    { status: 200, stop: 'caller cancellation' },
-  ])('stops an unfinished HTTP $status poll body on $stop', async ({ status, stop }) => {
+    { mode: 'poll', status: 200, stop: 'deadline' },
+    { mode: 'poll', status: 400, stop: 'deadline' },
+    { mode: 'poll', status: 200, stop: 'caller cancellation' },
+    { mode: 'stream', status: 400, stop: 'deadline' },
+    { mode: 'stream', status: 400, stop: 'caller cancellation' },
+  ])('stops an unfinished HTTP $status $mode body on $stop', async ({ mode, status, stop }) => {
     vi.useFakeTimers();
-    json({ task: workingTask });
+    const polling = mode === 'poll';
+    if (polling) {
+      json({ task: workingTask });
+    }
     let body!: ReadableStreamDefaultController<Uint8Array>;
     send.mockImplementationOnce(async (req) => {
       const stream = new ReadableStream<Uint8Array>({
@@ -495,7 +509,9 @@ describe('A2A tasks', () => {
     });
     const caller = new AbortController();
     let result: Awaited<ReturnType<A2AProvider['callApi']>> | undefined;
-    const pending = provider({ timeoutMs: 5000, polling: { timeoutMs: 100 } })
+    const pending = provider(
+      polling ? { timeoutMs: 5000, polling: { timeoutMs: 100 } } : { mode, timeoutMs: 100 },
+    )
       .callApi('hi', undefined, { abortSignal: caller.signal })
       .then((value) => {
         result = value;
@@ -503,7 +519,7 @@ describe('A2A tasks', () => {
 
     try {
       await vi.advanceTimersByTimeAsync(99);
-      expect(send).toHaveBeenCalledTimes(2);
+      expect(send).toHaveBeenCalledTimes(polling ? 2 : 1);
       expect(result).toBeUndefined();
       if (stop === 'caller cancellation') {
         caller.abort(new Error('stop this evaluation'));
@@ -513,9 +529,9 @@ describe('A2A tasks', () => {
         await vi.advanceTimersByTimeAsync(1);
         expect(result?.error).toContain('Request timed out after 100 ms');
       }
-      expect(request(1).signal.aborted).toBe(true);
+      expect(request(-1).signal.aborted).toBe(true);
       expect(caller.signal.aborted).toBe(stop === 'caller cancellation');
-      expect(send).toHaveBeenCalledTimes(2);
+      expect(send).toHaveBeenCalledTimes(polling ? 2 : 1);
     } finally {
       body.error(new Error('test cleanup'));
       await pending;
