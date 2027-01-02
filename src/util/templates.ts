@@ -59,6 +59,11 @@ function parseNunjucksTemplate(template: string): ParseResult {
   }
 }
 
+/** Check whether the Nunjucks parser accepts a template. */
+export function isParsableTemplate(template: string): boolean {
+  return parseNunjucksTemplate(template).ok;
+}
+
 function isNonReferenceSymbol(parent?: NunjucksParentContext): boolean {
   if (!parent) {
     return false;
