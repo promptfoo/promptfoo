@@ -144,6 +144,7 @@ checkContract(
     {
       max_tokens: 0,
       max_completion_tokens: 10,
+      stream: true,
       frequency_penalty: 0,
       presence_penalty: 0,
       stop: ['end'],

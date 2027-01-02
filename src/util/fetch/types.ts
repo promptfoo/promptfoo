@@ -2,6 +2,8 @@
  * Extended RequestInit options with additional features
  */
 export interface FetchOptions extends RequestInit {
+  /** Read a live body once via fetchWithCache, bypassing cache reuse and response logging. */
+  readBody?: (response: Response) => Promise<string | object>;
   /** Require verified TLS or direct loopback HTTP and refuse redirects in fetchWithProxy. */
   requireSecureTransport?: true;
 
