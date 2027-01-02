@@ -1995,6 +1995,60 @@ assert:
       max: 200
 ```
 
+## Checking an externally observed effect
+
+A tool can report `{"ok":true}` while a task is still open. Read the task independently after the call and pass the observation to a [JavaScript assertion](/docs/configuration/expected-outputs/javascript.md) through provider metadata. Use a trusted task ID from the test case and disable caching so each run makes a fresh observation.
+
+This example simulates a successful receipt. Place a SQLite database named `tasks.db` beside the provider with a table `tasks(id TEXT PRIMARY KEY, status TEXT)`.
+
+```javascript title="provider.cjs"
+const { DatabaseSync } = require('node:sqlite');
+const path = require('node:path');
+
+module.exports = class TaskProvider {
+  id() {
+    return 'task-provider';
+  }
+
+  async callApi(taskId) {
+    const output = '{"ok":true}';
+    let db;
+    try {
+      db = new DatabaseSync(path.join(__dirname, 'tasks.db'), { readOnly: true });
+      const row = db.prepare('SELECT status FROM tasks WHERE id = ?').get(taskId);
+      return { output, metadata: { observedStatus: row?.status } };
+    } catch (error) {
+      if (error.code !== 'ERR_SQLITE_ERROR') {
+        throw error;
+      }
+      return { output };
+    } finally {
+      db?.close();
+    }
+  }
+};
+```
+
+```yaml title="promptfooconfig.yaml"
+prompts:
+  - 'task-1'
+providers:
+  - file://provider.cjs
+tests:
+  - assert:
+      - type: javascript
+        value: |
+          const status = context.metadata?.observedStatus;
+          if (status == null) {
+            return { pass: false, score: 0, reason: 'UNKNOWN: no observation' };
+          }
+          return status === 'closed'
+            ? { pass: true, score: 1, reason: 'Task is closed' }
+            : { pass: false, score: 0, reason: 'MISMATCH: task is ' + status };
+```
+
+Run `npx promptfoo@latest eval --no-cache`. A closed `task-1` passes. An open task fails with `MISMATCH`. A missing row, null status, or unreadable database fails with `UNKNOWN`. These are reasons on ordinary assertion results, not separate result types.
+
 ## See Also
 
 - [JavaScript Assertions](/docs/configuration/expected-outputs/javascript.md) - Using custom JavaScript functions for validation
