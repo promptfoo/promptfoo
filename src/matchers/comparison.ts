@@ -70,8 +70,26 @@ export async function matchesSelectBest(
 
   invariant(typeof resp.output === 'string', 'select-best produced malformed response');
 
-  const firstIntegerMatch = resp.output.trim().match(/\d+/);
-  const verdict = firstIntegerMatch ? Number.parseInt(firstIntegerMatch[0], 10) : Number.NaN;
+  // Keep out-of-range references. Discarding an invalid winner can promote a loser.
+  // Confidence scores and out-of-range counts are not candidate references.
+  const reply = resp.output
+    .replace(/\bconfidence:?\s+\d+[.,]\d+\b/gi, '')
+    .replace(/\b(?:all|the|for)\s+(\d+)\s+(?:texts|criteria)\b/gi, (phrase, count) =>
+      Number(count) < outputs.length ? phrase : '',
+    );
+  const indexPattern =
+    /(?<![\p{L}\p{M}\p{N}\p{Pc}.+−-])(_{0,3})(?<!\d,)([+−-]?(?:\d*[.,])?\d+)(?![.,+−-]\d)\1(?![\p{L}\p{M}\p{N}\p{Pc}])/gu;
+  let verdict = Number.NaN;
+  for (const [, , token] of reply.matchAll(indexPattern)) {
+    if (!/^\d+$/.test(token)) {
+      return failureResults(() => 'Invalid select-best verdict: invalid index');
+    }
+    const index = Number(token);
+    if (!Number.isNaN(verdict) && verdict !== index) {
+      return failureResults(() => 'Ambiguous select-best verdict: multiple output indexes');
+    }
+    verdict = index;
+  }
 
   if (Number.isNaN(verdict) || verdict < 0 || verdict >= outputs.length) {
     return failureResults(() => `Invalid select-best verdict: ${verdict}`);
