@@ -201,13 +201,19 @@ function groupTestCases(evals: Eval[], hashPrefix = ''): TestCasesWithMetadata[]
 
   for (const evl of evals) {
     const { id: evalId, config, createdAt } = evl;
+    if (!config.tests) {
+      continue;
+    }
     // Hash the stored tests so output stripping does not change dataset identity.
-    const id = sha256(JSON.stringify(config.tests || []));
+    const id = sha256(JSON.stringify(config.tests));
     if (!id.startsWith(hashPrefix)) {
       continue;
     }
-    // Same config projection as toResultsFile, without loading result rows.
-    const { tests: testCases } = sanitizeConfigForOutput(config, getStripFlags(config.env));
+    // Only project the tests. Legacy scenarios can be file paths rather than arrays.
+    const { tests: testCases } = sanitizeConfigForOutput(
+      { tests: config.tests },
+      getStripFlags(config.env),
+    );
     if (!testCases) {
       continue;
     }

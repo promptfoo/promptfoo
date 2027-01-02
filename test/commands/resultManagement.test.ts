@@ -409,27 +409,68 @@ it('skips non-text prompt payloads when bare show searches past a recent dataset
   expect((await ok('show', 'dataset', rome)).stdout).toContain(short(earlier));
 });
 
-it('ignores unrelated file-based scenarios while extending a dataset usage window', async () => {
-  await save('target', 'Rome', 1000, 'Earlier');
-  await insertHistory([
-    ...Array.from({ length: DEFAULT_QUERY_LIMIT - 1 }, (_, i) => ({
-      id: 'other-' + i,
-      createdAt: i === 0 ? 1001 : 999,
-      results: {},
-      config: { tests: dataset('Oslo') },
-    })),
-    {
-      id: 'legacy-scenarios',
-      createdAt: 998,
-      results: {},
-      config: sql`json('{"tests":[],"scenarios":"file://scenarios.yaml"}')`,
-    },
-  ]);
+it.each([
+  { tests: dataset('Rome'), legacyTests: [], matches: false },
+  { tests: [], legacyTests: undefined, matches: false },
+  { tests: [], legacyTests: [], matches: true },
+])(
+  'extends dataset $tests past file-based scenarios with tests $legacyTests',
+  async ({ tests, legacyTests, matches }) => {
+    const hash = id(JSON.stringify(tests));
+    const legacy = { tests: legacyTests, scenarios: 'file://scenarios.yaml' };
+    await insertHistory([
+      {
+        id: 'target',
+        createdAt: 1000,
+        results: {},
+        config: { tests },
+        prompts: [createCompletedPrompt('Earlier')],
+      },
+      ...Array.from({ length: DEFAULT_QUERY_LIMIT - 1 }, (_, i) => ({
+        id: 'other-' + i,
+        createdAt: i === 0 ? 1001 : 999,
+        results: {},
+        config: { tests: dataset('Oslo') },
+      })),
+      {
+        id: 'legacy-scenarios',
+        createdAt: 998,
+        results: {},
+        config: sql`${JSON.stringify(legacy)}`,
+        prompts: [createCompletedPrompt('Legacy')],
+      },
+    ]);
 
-  expect((await ok('list', 'datasets', '--ids-only')).lines).toContain(rome);
-  expect((await ok('show', 'dataset', rome)).stdout).toContain('target');
-  expect((await ok('show', short(rome))).stdout).toContain('target');
-});
+    expect((await ok('list', 'datasets', '--ids-only')).lines).toContain(hash);
+    for (const args of [['dataset', hash], [short(hash)]]) {
+      const { stdout } = await ok('show', ...args);
+      expect(stdout).toContain('target');
+      expect(stdout.includes('legacy')).toBe(matches);
+    }
+  },
+);
+
+it.each(['config', 'prompts'])(
+  'keeps paging past malformed historical %s JSON without losing a recent dataset',
+  async (column) => {
+    await save('newest', 'Oslo', 3000, 'Latest');
+    await save('oldest', 'Rome', 1, 'Earlier');
+    // A whole damaged second page must still advance the cursor to the third.
+    await insertHistory(
+      Array.from({ length: 2 * DEFAULT_QUERY_LIMIT - 1 }, (_, i) => ({
+        id: 'other-' + i,
+        createdAt: 2000 - i,
+        results: {},
+        config: {},
+        ...(i >= DEFAULT_QUERY_LIMIT - 1 && { [column]: sql`'{'` }),
+      })),
+    );
+
+    expect((await ok('show', short(oslo))).stdout).toContain('newest');
+    expect((await ok('show', 'prompt', earlier)).stdout).toContain('oldest');
+    expect((await ok('show', 'dataset', rome)).stdout).toContain('oldest');
+  },
+);
 
 it('can look past an unparseable legacy timestamp', async () => {
   await seed();

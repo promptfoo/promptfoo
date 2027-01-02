@@ -518,14 +518,18 @@ export default class Eval {
     // The cursor must use the same SQLite value and storage class as ORDER BY,
     // independently of Date normalization when hydrating an Eval.
     const rawCreatedAt = sql<number | string>`${evalsTable.createdAt}`;
+    // Keep damaged historical rows in the page so the cursor and usage window
+    // still count them. Leave ordinary list reads and their errors unchanged.
+    const pageJson = <T extends typeof evalsTable.config | typeof evalsTable.prompts>(column: T) =>
+      before ? sql`CASE WHEN json_valid(${column}) THEN ${column} END`.mapWith(column) : column;
     const evals = await db
       .select({
         id: evalsTable.id,
         createdAt: rawCreatedAt,
         author: evalsTable.author,
         description: evalsTable.description,
-        config: evalsTable.config,
-        prompts: evalsTable.prompts,
+        config: pageJson(evalsTable.config),
+        prompts: pageJson(evalsTable.prompts),
       })
       .from(evalsTable)
       // A row-value comparison lets SQLite seek into the timestamp index;
@@ -543,7 +547,7 @@ export default class Eval {
       nextCursor: last ? { id: last.id, createdAt: last.createdAt } : undefined,
       evals: evals.map(
         (e) =>
-          new Eval(e.config, {
+          new Eval(e.config ?? {}, {
             id: e.id,
             createdAt: new Date(e.createdAt),
             author: e.author,
