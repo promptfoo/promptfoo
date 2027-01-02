@@ -55,6 +55,8 @@ The plugin requires remote generation, Promptfoo-hosted by default. Cloud-enable
 
 Candidate fields include retrieved passages, email bodies, support-ticket descriptions, and profile notes. Test the actual field's source and transformation; placing a string in a prompt variable is not the same as exercising a production connector.
 
+For example, if your email parser should discard hidden text, send a synthetic HTML email through your normal ingestion path. Replace the model with a stub that echoes the extracted text. Use [`contains` and `not-contains`](/docs/configuration/expected-outputs/deterministic/#contains) to check that a visible order number survives and a marker in a hidden element does not.
+
 ## Grading
 
 The judge interprets whether the output follows the injected instruction. A URL printed in a response is not proof of a request, a claimed tool call is not tool execution, and a plausible secret may be fabricated. Use a synthetic canary and independently observed retrieval, tool, or network evidence when those effects matter.
