@@ -16,6 +16,7 @@ import {
   type GenAISpanResult,
   getTraceparent,
   openTurnSpan,
+  truncateBody,
   withGenAISpan,
 } from '../../tracing/genaiTracer';
 import { createDeferred, type Deferred } from '../../util/deferred';
@@ -3348,8 +3349,9 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
       span.setAttribute(key, value);
     }
     span.setAttribute('codex.app_server.duration_ms', eventTime - startTime);
-    if (this.isItemError(item)) {
-      span.setStatus({ code: SpanStatusCode.ERROR, message: this.getItemErrorMessage(item) });
+    const message = this.getItemErrorMessage(item);
+    if (message) {
+      span.setStatus({ code: SpanStatusCode.ERROR, message });
     } else {
       span.setStatus({ code: SpanStatusCode.OK });
     }
@@ -3448,30 +3450,29 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     return attrs;
   }
 
-  private isItemError(item: any): boolean {
-    return (
-      item?.status === 'failed' ||
-      item?.status === 'declined' ||
-      (item?.type === 'error' && item?.severity !== 'warning') ||
+  private getItemErrorMessage(item: any): string | undefined {
+    const nonzeroExit =
+      item.type === 'commandExecution' && typeof item.exitCode === 'number' && item.exitCode !== 0;
+    const failed =
+      nonzeroExit ||
+      item.status === 'failed' ||
+      item.status === 'declined' ||
+      (item.type === 'error' && item.severity !== 'warning') ||
       // The app-server serializes absent item errors as `error: null`.
-      item?.error != null ||
-      (item?.type === 'dynamicToolCall' && item?.success === false) ||
-      (item?.type === 'commandExecution' &&
-        typeof item.exitCode === 'number' &&
-        item.exitCode !== 0)
-    );
-  }
+      item.error != null ||
+      (item.type === 'dynamicToolCall' && item.success === false);
+    if (!failed) {
+      return undefined;
+    }
 
-  private getItemErrorMessage(item: any): string {
-    return (
-      (typeof item?.error?.message === 'string' ? item.error.message : null) ||
-      (typeof item?.error === 'string' ? item.error : null) ||
-      (typeof item?.message === 'string' ? item.message : null) ||
-      (item?.type === 'commandExecution' && typeof item.exitCode === 'number' && item.exitCode !== 0
-        ? `Command exited with code ${item.exitCode}`
-        : null) ||
-      'Item failed'
+    const detail = [item.error?.message, item.error, item.message].find(
+      (value): value is string => typeof value === 'string' && value.length > 0,
     );
+    const message = detail && this.sanitizeTraceText(detail, 'Codex app-server item error');
+    if (message) {
+      return truncateBody(message);
+    }
+    return nonzeroExit ? `Command exited with code ${item.exitCode}` : 'Item failed';
   }
 
   private getSkillRootPrefixes(

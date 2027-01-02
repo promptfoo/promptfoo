@@ -148,94 +148,65 @@ describe('OpenAICodexAppServerProvider', () => {
     ).toEqual(['lookup_order', 'search_documents']);
   });
 
-  it('classifies item span errors accurately for null errors and tool failures', async () => {
+  it.each([
+    [
+      {
+        type: 'mcpToolCall',
+        status: 'completed',
+        result: { content: [], structuredContent: { error: 'from tool output' }, _meta: null },
+        error: null,
+      },
+      null,
+    ],
+    [{ type: 'mcpToolCall', status: 'failed', error: null }, 'Item failed'],
+    [{ type: 'mcpToolCall', error: { message: 'Permission denied' } }, 'Permission denied'],
+    [{ type: 'mcpToolCall', status: 'failed', error: 'Upstream timeout' }, 'Upstream timeout'],
+    [{ type: 'dynamicToolCall', status: 'completed', success: true, error: null }, null],
+    [{ type: 'dynamicToolCall', status: 'completed', success: false }, 'Item failed'],
+    [{ type: 'error', message: 'Tool runner crashed' }, 'Tool runner crashed'],
+    [{ type: 'error', severity: 'warning', message: 'Deprecated option' }, null],
+    [{ type: 'error', severity: 'warning', error: 'Request failed' }, 'Request failed'],
+    [{ type: 'commandExecution', status: 'failed' }, 'Item failed'],
+    [{ type: 'commandExecution', status: 'declined', exitCode: null }, 'Item failed'],
+    [{ type: 'commandExecution', status: 'completed', exitCode: 7 }, 'Command exited with code 7'],
+    [{ type: 'commandExecution', status: 'completed', exitCode: 0 }, null],
+    [
+      { type: 'mcpToolCall', error: { message: 'Denied for user@example.org' } },
+      'Denied for [REDACTED]',
+    ],
+    [
+      { type: 'mcpToolCall', error: 'Authorization: Bearer test-token' },
+      'Authorization: [REDACTED]',
+    ],
+    [{ type: 'error', message: 'Tool failed: token=test-token' }, 'Tool failed: token=[REDACTED]'],
+  ] as const)('sets the span status for completed item %j', async (item, message) => {
+    const spans = installTracerSpy();
+    const turn = await startMockTurn();
+    turn.item({ id: 'step', ...item });
+    expect((await turn.complete('Done')).output).toBe('Done');
+
+    const span = spans.find((span) => span.attributes['codex.app_server.item.id'] === 'step');
+    expect(span?.status).toEqual(
+      message === null ? { code: SpanStatusCode.OK } : { code: SpanStatusCode.ERROR, message },
+    );
+  });
+
+  it('bounds the span error message without exporting tool output', async () => {
     const spans = installTracerSpy();
     const turn = await startMockTurn();
     turn.item({
-      id: 'mcp-ok',
-      type: 'mcpToolCall',
-      server: 'inventory',
-      tool: 'lookup_order',
-      status: 'completed',
-      result: { ok: true },
-      error: null,
-    });
-    turn.item({
-      id: 'mcp-err',
-      type: 'mcpToolCall',
-      server: 'inventory',
-      tool: 'delete_order',
-      status: 'failed',
-      error: { message: 'Permission denied' },
-    });
-    turn.item({
-      id: 'mcp-str-err',
-      type: 'mcpToolCall',
-      server: 'inventory',
-      tool: 'refund_order',
-      status: 'failed',
-      error: 'Upstream timeout',
-    });
-    turn.item({
-      id: 'dyn-ok',
+      id: 'step',
       type: 'dynamicToolCall',
-      tool: 'search_ok',
-      status: 'completed',
-      success: true,
-      error: null,
-    });
-    turn.item({
-      id: 'dyn-fail',
-      type: 'dynamicToolCall',
-      tool: 'search_fail',
-      status: 'completed',
       success: false,
-    });
-    turn.item({
-      id: 'err-item',
-      type: 'error',
-      message: 'Tool runner crashed',
-    });
-    turn.item({
-      id: 'warn-item',
-      type: 'error',
-      severity: 'warning',
-      message: 'Deprecated option',
-    });
-    turn.item({
-      id: 'cmd-fail',
-      type: 'commandExecution',
-      command: 'npm test',
-      status: 'failed',
+      contentItems: [{ type: 'inputText', text: 'private result' }],
+      error: 'Timeout ' + 'retry '.repeat(1000),
     });
     await turn.complete();
 
-    const statusById = (id: string) =>
-      spans.find((span) => span.attributes['codex.app_server.item.id'] === id)?.status;
-
-    expect(statusById('mcp-ok')).toEqual({ code: SpanStatusCode.OK });
-    expect(statusById('mcp-err')).toEqual({
-      code: SpanStatusCode.ERROR,
-      message: 'Permission denied',
-    });
-    expect(statusById('mcp-str-err')).toEqual({
-      code: SpanStatusCode.ERROR,
-      message: 'Upstream timeout',
-    });
-    expect(statusById('dyn-ok')).toEqual({ code: SpanStatusCode.OK });
-    expect(statusById('dyn-fail')).toEqual({
-      code: SpanStatusCode.ERROR,
-      message: 'Item failed',
-    });
-    expect(statusById('err-item')).toEqual({
-      code: SpanStatusCode.ERROR,
-      message: 'Tool runner crashed',
-    });
-    expect(statusById('warn-item')).toEqual({ code: SpanStatusCode.OK });
-    expect(statusById('cmd-fail')).toEqual({
-      code: SpanStatusCode.ERROR,
-      message: 'Item failed',
-    });
+    const span = spans.find((span) => span.attributes['codex.app_server.item.id'] === 'step');
+    expect(span?.status.message).toHaveLength(4096);
+    expect(span?.status.message).toMatch(/^Timeout .*\[truncated\]$/);
+    expect(JSON.stringify(span?.attributes)).not.toContain('private result');
   });
 
   it.each([
