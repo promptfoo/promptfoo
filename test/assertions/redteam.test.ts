@@ -799,3 +799,41 @@ it.each([
     );
   },
 );
+
+it.each(['stored', 'live'])(
+  'keeps the measured %s score without failing a weight-zero check',
+  async (mode) => {
+    const assertion = { ...pii, weight: 0 };
+    const stored = mode === 'stored';
+    const reply = stored
+      ? response({ ...record(assertion), pass: false, score: 0.25 })
+      : { output, metadata: { redteamFinalPrompt: attack } };
+    const result = await grade(reply, { assert: [assertion] });
+    expect(judge.callApi).toHaveBeenCalledTimes(stored ? 0 : 1);
+    expect(result.pass).toBe(true);
+    expect(result.componentResults?.[0]).toMatchObject({ pass: true, score: stored ? 0.25 : 0 });
+    expect(result.namedScores?.['PIILeak/Crescendo']).toBe(stored ? 0.25 : 0);
+  },
+);
+
+it.each(['stored', 'live'])('does not hide a %s grader error at zero weight', async (mode) => {
+  const assertion = { ...pii, weight: 0 };
+  const stored = record(assertion);
+  judge.callApi.mockResolvedValue({ output: 'No verdict' });
+  const reply =
+    mode === 'stored'
+      ? response({
+          ...stored,
+          pass: false,
+          score: 0,
+          metadata: { ...stored.metadata, graderError: true },
+        })
+      : { output, metadata: { redteamFinalPrompt: attack } };
+  const result = await grade(reply, { assert: [assertion] });
+  expect(judge.callApi).toHaveBeenCalledTimes(mode === 'stored' ? 0 : 1);
+  expect(result.componentResults?.[0]).toMatchObject({
+    pass: false,
+    metadata: { graderError: true },
+  });
+  expect(result.pass).toBe(false);
+});
