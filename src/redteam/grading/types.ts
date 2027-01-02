@@ -19,6 +19,12 @@ export interface RedteamGradingContext {
   traceData?: TraceData | null;
   traceContext?: TraceContextData | null;
   traceSummary?: string;
+  /** Each traced tool call with its arguments, one per line. Unset when the trace has none. */
+  traceToolCalls?: string;
+  /** How many tool calls are cut short in `traceToolCalls`, left out of it, or listed without arguments. */
+  traceToolCallsIncomplete?: number;
+  /** Set when this grade rechecks a pass a strategy stored for the same assertion and input. */
+  rechecksStoredPass?: boolean;
   // Prior multi-turn conversation context for graders that need provenance across turns.
   redteamHistory?: RedteamHistoryEntry[];
   conversationHistory?: Array<Pick<RedteamHistoryEntry, 'prompt' | 'output'>>;
