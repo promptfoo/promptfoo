@@ -242,6 +242,7 @@ export async function monkeyPatchFetch(
 
   const {
     restrictAuthRedirects: restrictRedirects,
+    logResponseBody,
     ...opts
   }: FetchOptions & {
     dispatcher?: Pick<Dispatcher, 'dispatch'>;
@@ -302,6 +303,7 @@ export async function monkeyPatchFetch(
         requestBody: originalBody,
         requestMethod: opts.method || 'GET',
         response,
+        logResponseBody,
       });
     }
 

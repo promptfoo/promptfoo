@@ -2,6 +2,9 @@
  * Extended RequestInit options with additional features
  */
 export interface FetchOptions extends RequestInit {
+  /** Log request and response metadata without consuming a copy of the response body. */
+  logResponseBody?: boolean;
+
   /** Require verified TLS or direct loopback HTTP and refuse redirects in fetchWithProxy. */
   requireSecureTransport?: true;
 

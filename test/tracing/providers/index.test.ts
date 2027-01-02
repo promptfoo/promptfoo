@@ -1,6 +1,7 @@
 import { STATUS_CODES } from 'node:http';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import logger from '../../../src/logger';
 import { createTraceProvider, isExternalTraceProvider } from '../../../src/tracing/providers';
 
 import type { TraceProviderConfig } from '../../../src/tracing/providers/types';
@@ -30,9 +31,7 @@ it('routes local and endpoint-less configurations to the store and rejects unsup
   );
 });
 
-describe.each(configs)('$id trace reader', (settings) => {
-  // Exercise stream ownership without the transport's debug logger cloning the response.
-  const config = { ...settings, headers: { 'x-promptfoo-silent': 'true' } };
+describe.each(configs)('$id trace reader', (config) => {
   it('rejects unsafe or incomplete endpoints and invalid timeouts', () => {
     for (const url of [
       undefined,
@@ -102,27 +101,42 @@ describe.each(configs)('$id trace reader', (settings) => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it('cancels a declared or streamed body exceeding 10 MiB', async () => {
-    const size = 10 * 1024 * 1024 + 1;
-    const network = vi.spyOn(globalThis, 'fetch');
-    for (const declared of [String(size), '1', undefined]) {
+  const oversize = String(10 * 1024 * 1024 + 1);
+  it.each([oversize, '1', undefined])(
+    'stops reading oversized responses with default logging (content-length: %s)',
+    async (length) => {
+      const debug = vi.spyOn(logger, 'debug');
       const cancel = vi.fn();
+      const chunk = new Uint8Array(1024 * 1024);
+      let pulls = 0;
       const body = new ReadableStream({
-        start(controller) {
-          if (declared !== String(size)) {
-            controller.enqueue(new Uint8Array(size));
+        pull(controller) {
+          if (++pulls <= 32) {
+            controller.enqueue(pulls === 11 ? new Uint8Array(1) : chunk);
+          } else {
+            controller.close();
           }
         },
         cancel,
       });
-      const headers = declared ? { 'content-length': declared } : undefined;
-      network.mockResolvedValueOnce(new Response(body, { headers }));
+      const headers = length ? { 'content-length': length } : undefined;
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(body, { headers }));
+
       await expect(createTraceProvider(config).fetchTrace(trace)).rejects.toThrow(
         'maximum response size',
       );
       expect(cancel).toHaveBeenCalledOnce();
-    }
-  });
+      // Allow for stream prefetch beyond the header check or 10 MiB limit.
+      expect(pulls).toBeLessThan(length === oversize ? 3 : 15);
+      expect(debug).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          status: 200,
+          method: config.id === 'braintrust' ? 'POST' : 'GET',
+        }),
+      );
+    },
+  );
 
   it('blocks redirects and forwards caller cancellation to the network', async () => {
     const caller = new AbortController();
