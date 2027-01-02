@@ -5,13 +5,16 @@ import { ToastProvider } from '@app/contexts/ToastContext';
 import useApiConfig from '@app/stores/apiConfig';
 import { deferred } from '@app/tests/apiMocks';
 import { mockBrowserProperty } from '@app/tests/browserMocks';
+import { captureDownloads } from '@app/tests/downloads';
 import { renderWithProviders } from '@app/utils/testutils';
 import { FILE_METADATA_KEY } from '@promptfoo/providers/constants';
 import { EVAL_TABLE_MAX_PAGE_SIZE } from '@promptfoo/types/evalConstants';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import * as yaml from 'js-yaml';
 import { BrowserRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DownloadDialog } from './DownloadMenu';
 import ResultsTable from './ResultsTable';
 import { useResultsViewSettingsStore as settings, useTableStore as store } from './store';
 import type {
@@ -799,6 +802,122 @@ describe('local and persisted grades', () => {
     ]);
     expect(writes()).toEqual([]);
   });
+
+  it('keeps ratings separate when a comparison result appears in two columns', async () => {
+    settings.setState({ inComparisonMode: true, comparisonEvalIds: ['other', 'other'] });
+    const comparison = { ...output, id: 'other', text: 'Comparison' };
+    const data = {
+      head: { ...head, prompts: [prompt, prompt, prompt] },
+      body: [{ ...row, outputs: [output, comparison, { ...comparison }] }],
+    };
+    const view = renderTable(data);
+    await userEvent.click(screen.getAllByRole('button', { name: bad })[1]);
+    view.unmount();
+    const files = captureDownloads();
+    request.mockResolvedValueOnce(Response.json(data));
+    renderWithProviders(
+      <ToastProvider>
+        <DownloadDialog open onClose={() => {}} />
+      </ToastProvider>,
+    );
+    await userEvent.click(button('DPO JSON'));
+    expect(pages()[0].getAll('comparisonEvalIds')).toEqual(['other', 'other']);
+    expect(JSON.parse(await files[0].blob!.text())[0]).toMatchObject({
+      chosen: ['First answer', 'Comparison'],
+      rejected: ['Comparison'],
+    });
+  });
+
+  it.each([200, 500])(
+    'exports the latest rating while the first save is pending (HTTP %s)',
+    async (status) => {
+      if (status === 500) {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+      }
+      const view = renderGrade(high);
+      const first = deferred<Response>();
+      request.mockReturnValueOnce(first.promise);
+      await userEvent.click(button(good));
+      await userEvent.click(button(bad));
+      expect(button(bad)).toHaveAttribute('aria-pressed', 'true');
+      const pending = writes();
+      view.unmount();
+
+      const files = captureDownloads();
+      const download = deferred<Response>();
+      request.mockReturnValueOnce(download.promise);
+      renderWithProviders(
+        <ToastProvider>
+          <DownloadDialog open onClose={() => {}} />
+        </ToastProvider>,
+      );
+      await userEvent.click(button('DPO JSON'));
+      // The full table was read before the second verdict reached the server.
+      await act(async () => first.resolve(new Response(null, { status })));
+      await act(async () => download.resolve(Response.json(table)));
+      await waitFor(() => expect(files).toHaveLength(1));
+      expect(JSON.parse(await files[0].blob!.text())[0]).toMatchObject({
+        chosen: [],
+        rejected: ['First answer'],
+      });
+      expect(pending).toHaveLength(1);
+      expect(writes().map(({ body }) => body.pass)).toEqual([true, false]);
+    },
+  );
+
+  it.each([3, 4])('keeps queued ratings on the original server for v%s', async (version) => {
+    store.setState({ version });
+    const view = renderGrade(high);
+    const first = deferred<Response>();
+    request.mockReturnValueOnce(first.promise);
+    await userEvent.click(button(good));
+    await userEvent.click(button(bad));
+    view.unmount();
+    expect(writes()).toHaveLength(1);
+
+    vi.spyOn(useApiConfig, 'getState').mockReturnValue({
+      ...useApiConfig.getState(),
+      apiBaseUrl: '/another-server',
+    });
+    await act(async () => first.resolve(Response.json({})));
+    const [original, queued] = writes();
+    expect(queued.path).toBe(original.path);
+  });
+
+  it.each(['comparison', 'pending', 'failed'])(
+    'exports the visible %s rating across pages',
+    async (mode) => {
+      settings.setState({
+        inComparisonMode: mode === 'comparison',
+        comparisonEvalIds: mode === 'comparison' ? ['other'] : [],
+      });
+      const view = renderGrade({ ...high, comment: 'Compare' });
+      const save = deferred<Response>();
+      if (mode === 'pending') {
+        request.mockReturnValueOnce(save.promise);
+      } else if (mode === 'failed') {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        request.mockResolvedValueOnce(new Response(null, { status: 500 }));
+      }
+      await userEvent.click(button(bad));
+      // The full export has another page first and still contains the original, passing verdict.
+      view.unmount();
+      const files = captureDownloads();
+      const other = { ...row, testIdx: 1, outputs: [{ ...output, id: 'other' }] };
+      request.mockResolvedValueOnce(Response.json({ head, body: [other, row] }));
+      renderWithProviders(
+        <ToastProvider>
+          <DownloadDialog open onClose={() => {}} />
+        </ToastProvider>,
+      );
+      await userEvent.click(button('Human Eval YAML'));
+      save.resolve(Response.json({}));
+      expect(yaml.load(await files[0].blob!.text())).toMatchObject([
+        { assert: [{ value: 'JSON.parse(output).pass' }] },
+        { vars: { comment: 'Compare' }, assert: [{ value: '!JSON.parse(output).pass' }] },
+      ]);
+    },
+  );
 });
 
 describe('variable cells', () => {

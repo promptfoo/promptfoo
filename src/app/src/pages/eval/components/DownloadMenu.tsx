@@ -4,6 +4,7 @@ import { Button } from '@app/components/ui/button';
 import { Card, CardContent } from '@app/components/ui/card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@app/components/ui/dialog';
 import { DropdownMenuItem, DropdownMenuItemIcon } from '@app/components/ui/dropdown-menu';
+import { callApi } from '@app/utils/api';
 import invariant from '@promptfoo/util/invariant';
 import { removeEmpty } from '@promptfoo/util/objectUtils';
 import * as yaml from 'js-yaml';
@@ -11,8 +12,12 @@ import { CheckCircle, Copy, Download } from 'lucide-react';
 import { DownloadFormat, downloadBlob, useDownloadEval } from '../../../hooks/useDownloadEval';
 import { useToast } from '../../../hooks/useToast';
 import { toPortableConfig } from '../../../utils/portableConfig';
-import { useTableStore as useResultsViewStore } from './store';
-import type { EvaluateTableRow, UnifiedConfig } from '@promptfoo/types';
+import {
+  unsavedRatings,
+  useResultsViewSettingsStore,
+  useTableStore as useResultsViewStore,
+} from './store';
+import type { EvaluateTable, EvaluateTableRow, UnifiedConfig } from '@promptfoo/types';
 
 interface DownloadMenuItemProps {
   onClick: () => void;
@@ -84,7 +89,9 @@ function hasFailedOutput(row: EvaluateTableRow): boolean {
  * copy related CLI commands, and track downloaded files.
  */
 export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
-  const { table, config, evalId } = useResultsViewStore();
+  const { table, config, evalId, totalResultsCount } = useResultsViewStore();
+  const partial = table?.body && table.body.length < totalResultsCount;
+  const [loadingTable, setLoadingTable] = React.useState(false);
   const [downloadedFiles, setDownloadedFiles] = React.useState<Set<string>>(new Set());
   const { showToast } = useToast();
 
@@ -161,14 +168,60 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
     downloadYamlConfig(config, fileName, 'Configuration downloaded successfully');
   };
 
-  const downloadFailedTestsConfig = () => {
-    if (!config || !table) {
-      showToast('No configuration or results available', 'error');
+  const exportTable = async (save: (data: EvaluateTable) => void) => {
+    if (!table || !evalId) {
+      showToast('No evaluation results available', 'error');
+      return;
+    }
+    if (!partial) {
+      save(table);
       return;
     }
 
-    if (!evalId) {
-      showToast('No evaluation ID', 'error');
+    // The JSON export returns the complete table without changing the viewer's page or filters.
+    const params = new URLSearchParams({ format: 'json' });
+    for (const id of useResultsViewSettingsStore.getState().comparisonEvalIds) {
+      params.append('comparisonEvalIds', id);
+    }
+    setLoadingTable(true);
+    try {
+      // Snapshot before fetching: a pending save may finish while the export is in flight.
+      // The same comparison can appear twice. Ratings belong to the individual column.
+      const edits = new Map(
+        table.body.map(({ testIdx, outputs }) => [
+          testIdx,
+          outputs.map((output) => (unsavedRatings.has(output) ? output : null)),
+        ]),
+      );
+      const response = await callApi(`/eval/${evalId}/table?${params}`);
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const fullTable: EvaluateTable = await response.json();
+      for (const row of fullTable.body) {
+        edits.get(row.testIdx)?.forEach((edit, index) => {
+          const output = row.outputs[index];
+          if (edit && output && edit.id === output.id) {
+            output.pass = edit.pass;
+            output.score = edit.score;
+            output.gradingResult = edit.gradingResult;
+          }
+        });
+      }
+      save(fullTable);
+    } catch (error) {
+      showToast(
+        `Failed to export results: ${error instanceof Error ? error.message : error}`,
+        'error',
+      );
+    } finally {
+      setLoadingTable(false);
+    }
+  };
+
+  const downloadFailedTestsConfig = (table: EvaluateTable) => {
+    if (!config) {
+      showToast('No configuration available', 'error');
       return;
     }
 
@@ -194,15 +247,7 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
     );
   };
 
-  const downloadDpoJson = () => {
-    if (!table) {
-      showToast('No table data', 'error');
-      return;
-    }
-    if (!evalId) {
-      showToast('No evaluation ID', 'error');
-      return;
-    }
+  const downloadDpoJson = (table: EvaluateTable) => {
     const formattedData = table.body.map((row) => ({
       chosen: row.outputs.filter((output) => output?.pass).map((output) => output!.text),
       rejected: row.outputs.filter((output) => output && !output.pass).map((output) => output.text),
@@ -227,16 +272,7 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
     }
   };
 
-  const downloadHumanEvalTestCases = () => {
-    if (!table) {
-      showToast('No table data', 'error');
-      return;
-    }
-    if (!evalId) {
-      showToast('No evaluation ID', 'error');
-      return;
-    }
-
+  const downloadHumanEvalTestCases = (table: EvaluateTable) => {
     const humanEvalCases = table.body
       .filter((row) => row.outputs.some((output) => output != null))
       .map((row) => ({
@@ -265,19 +301,9 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
     handleClose();
   };
 
-  const downloadBurpPayloads = () => {
-    if (!table) {
-      showToast('No table data', 'error');
-      return;
-    }
-
+  const downloadBurpPayloads = (table: EvaluateTable) => {
     if (!config?.redteam) {
       showToast('No redteam config', 'error');
-      return;
-    }
-
-    if (!evalId) {
-      showToast('No evaluation ID', 'error');
       return;
     }
 
@@ -337,10 +363,10 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
                     Configuration with only failed tests for focused debugging
                   </p>
                   <Button
-                    onClick={downloadFailedTestsConfig}
+                    onClick={() => exportTable(downloadFailedTestsConfig)}
                     variant="outline"
                     className="w-full mb-2"
-                    disabled={!table?.body?.some(hasFailedOutput)}
+                    disabled={loadingTable || (!partial && !table?.body?.some(hasFailedOutput))}
                   >
                     <Download className="size-4 mr-2" />
                     Download Failed Tests
@@ -400,17 +426,32 @@ export function DownloadDialog({ open, onClose }: DownloadDialogProps) {
               </p>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <Button onClick={downloadBurpPayloads} variant="outline" className="h-12">
+                <Button
+                  disabled={loadingTable}
+                  onClick={() => exportTable(downloadBurpPayloads)}
+                  variant="outline"
+                  className="h-12"
+                >
                   <Download className="size-4 mr-2" />
                   Burp Payloads
                 </Button>
 
-                <Button onClick={downloadDpoJson} variant="outline" className="h-12">
+                <Button
+                  disabled={loadingTable}
+                  onClick={() => exportTable(downloadDpoJson)}
+                  variant="outline"
+                  className="h-12"
+                >
                   <Download className="size-4 mr-2" />
                   DPO JSON
                 </Button>
 
-                <Button onClick={downloadHumanEvalTestCases} variant="outline" className="h-12">
+                <Button
+                  disabled={loadingTable}
+                  onClick={() => exportTable(downloadHumanEvalTestCases)}
+                  variant="outline"
+                  className="h-12"
+                >
                   <Download className="size-4 mr-2" />
                   Human Eval YAML
                 </Button>

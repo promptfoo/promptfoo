@@ -18,11 +18,15 @@ import type {
   EvalTableDTO,
   EvaluateStats,
   EvaluateTable,
+  EvaluateTableOutput,
   PromptMetrics,
   RedteamPluginObject,
   UnifiedConfig,
 } from '@promptfoo/types';
 import type { VisibilityState } from '@tanstack/react-table';
+
+// Track edits by output identity so a completed save cannot clear a newer rating.
+export const unsavedRatings = new WeakSet<EvaluateTableOutput>();
 
 function computeHighlightCount(table: EvaluateTable | null): number {
   if (!table) {
