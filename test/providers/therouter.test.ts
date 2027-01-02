@@ -489,3 +489,84 @@ it('refuses to reroute a loaded key by changing the live provider config', async
   await expect(p.callApi('Hi')).rejects.toThrow(/change its endpoint/);
   expect(fetch).not.toHaveBeenCalled();
 });
+
+describe('TheRouter fallback pricing', () => {
+  const primary = 'openai/gpt-4o';
+  const mini = 'openai/gpt-4o-mini';
+  const usage = { prompt_tokens: 1000, completion_tokens: 250, total_tokens: 1250 };
+  function reply(model: unknown, tokens: object = usage) {
+    fetch.mockResolvedValueOnce(
+      Response.json({ model, usage: tokens, choices: [{ message: { content: 'ok' } }] }),
+    );
+  }
+
+  it.each([
+    [primary, mini, 0.005, 0.0003],
+    [mini, primary, 0.0003, 0.005],
+  ] as const)(
+    'prices %s with fallback %s by the returned model',
+    async (first, fallback, primaryCost, fallbackCost) => {
+      const p = await loadApiProvider(`therouter:${first}`, {
+        options: { config: { models: [fallback] } },
+      });
+      for (const [model, cost] of [
+        [fallback, fallbackCost],
+        [first, primaryCost],
+      ] as const) {
+        reply(model);
+        const result = await p.callApi('Hi');
+        expect(await request().json()).toMatchObject({ model: first, models: [fallback] });
+        expect(result.tokenUsage).toMatchObject({ prompt: 1000, completion: 250, total: 1250 });
+        expect(result.cost).toBeCloseTo(cost, 10);
+      }
+    },
+  );
+
+  it('honors a prompt input rate and prices output without rerunning the routing callback', async () => {
+    reply('gpt-4o-mini-2024-07-18');
+    const models = vi.fn(({ vars }) => [vars.fallback]);
+    const p = provider({ passthrough: { model: primary } });
+    const result = await p.callApi('Hi', {
+      vars: { fallback: mini },
+      prompt: { raw: 'Hi', label: 'Hi', config: { models, inputCost: 0 } },
+    });
+    expect(models).toHaveBeenCalledOnce();
+    expect(await request().json()).toMatchObject({ model: primary, models: [mini] });
+    expect(result.cost).toBeCloseTo(0.00015, 10);
+  });
+
+  it.each([
+    [mini, 0],
+    ['vendor/unknown', 0.000001],
+  ] as const)('respects explicit rates for %s', async (fallback, cost) => {
+    reply(fallback);
+    const result = await provider({ models: [fallback], cost }, primary).callApi('Hi');
+    expect(result.cost).toBeCloseTo(1250 * cost, 10);
+  });
+
+  it.each([
+    undefined,
+    'vendor/unknown',
+    'openai/constructor',
+    'openai/gpt-4o-search-preview-fictional',
+  ])('skips a catalog estimate for an unpriced response model (%s)', async (model) => {
+    reply(model);
+    const p = provider({ passthrough: { models: ['vendor/unknown'] } }, primary);
+    const result = await p.callApi('Hi');
+    expect(result.output).toBe('ok');
+    expect(result.cost).toBeUndefined();
+  });
+
+  it('does not infer a billable split from a total alone', async () => {
+    reply(mini, { total_tokens: 1250 });
+    const result = await provider({ models: [mini] }, primary).callApi('Hi');
+    expect(result.tokenUsage?.total).toBe(1250);
+    expect(result.cost).toBeUndefined();
+  });
+
+  it('retains single-model pricing when no fallbacks are configured', async () => {
+    reply(undefined);
+    const result = await provider({ models: [] }, primary).callApi('Hi');
+    expect(result.cost).toBeCloseTo(0.005, 10);
+  });
+});

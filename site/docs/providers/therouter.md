@@ -72,6 +72,11 @@ a DeepSeek R1 fallback removes `temperature`. A Claude Opus 4.7 fallback also
 removes `top_p` and `top_k`. On GPT-6 Sol, `reasoning_effort: none` allows
 sampling when the selected models support it.
 
+With fallbacks enabled, Promptfoo estimates cost using the model TheRouter
+returns and the reported input and output token counts. If the model is missing
+or has no catalog price, set `cost` or both `inputCost` and `outputCost` to
+supply your own per-token rates.
+
 ## Provider Selection Policies (`provider`)
 
 Control upstream provider preference and failover rules per request with `provider`:
