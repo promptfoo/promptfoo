@@ -65,6 +65,8 @@ Use `trajectory:goal-success` when you care about whether an agent actually comp
 
 This assertion requires trace data. Promptfoo summarizes the traced trajectory, includes the final output, and asks a grading model whether the run achieved the goal you specify.
 
+For long trajectories, the judge sees the first and last 12 steps after repeated steps are combined. If any omitted steps have OpenTelemetry `ERROR` status, the [trace summary](/docs/tracing/) reports how many failed and where the first failure occurred. The judge can still pass a run that recovered.
+
 ```yaml
 tests:
   - vars:

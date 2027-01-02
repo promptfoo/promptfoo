@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { runAssertion } from '../../src/assertions/index';
+import { summarizeTrajectoryForJudge } from '../../src/assertions/trajectoryUtils';
 import { createMockProvider } from '../factories/provider';
 import { createTrace, runTraceAssertion } from '../factories/trace';
 
@@ -12,6 +13,26 @@ const trace = createTrace(steps);
 const type = 'trajectory:goal-success';
 
 describe(type, () => {
+  it('distinguishes an omitted tool failure from a successful 25-step trace', () => {
+    const summarize = (statusCode: number) => {
+      const spans = Array.from({ length: 25 }, (_, i) => ({
+        name: 'execute_tool',
+        attributes: { 'gen_ai.tool.name': i === 12 ? 'reserve_seat' : `lookup_${i}` },
+        statusCode: i === 12 ? statusCode : 1,
+      }));
+      return JSON.parse(summarizeTrajectoryForJudge(createTrace(spans))).steps;
+    };
+
+    expect(summarize(1)[12]).toEqual({ omittedCount: 1 });
+    const failed = summarize(2);
+    expect(failed).toHaveLength(25);
+    expect(failed[12]).toEqual({
+      omittedCount: 1,
+      omittedErrorCount: 1,
+      firstOmittedErrorIndex: 13,
+    });
+  });
+
   it('renders the resolved goal, observed steps and actual output for the configured judge', async () => {
     const tokenUsage = { total: 9, prompt: 5, completion: 4 };
     const provider = createMockProvider({ id: 'agent' });
@@ -25,6 +46,8 @@ describe(type, () => {
       name: 'tool.call',
       attributes: { 'tool.name': `tool_${i + 5}` },
     }));
+    const failedTool = { ...tools[7], statusCode: 2 };
+    tools.splice(7, 1, failedTool, failedTool);
     const longTrace = createTrace([query, query, query, query, failedQuery, ...steps, ...tools]);
     const assertion = { type, value: 'Resolve order {{ orderId }}' } as const;
     const result = await runAssertion({
@@ -52,7 +75,7 @@ describe(type, () => {
     const [goal, orderId, output, trajectory] = prompt.split('|');
     expect([goal, orderId, output]).toEqual(['Resolve order 123', '123', 'Shipped']);
     const summary = JSON.parse(trajectory);
-    expect(summary).toMatchObject({ stepCount: 29, compactedStepCount: 26 });
+    expect(summary).toMatchObject({ stepCount: 30, compactedStepCount: 26 });
     expect(summary.steps).toHaveLength(25);
     expect(summary.steps.slice(0, 5)).toMatchObject([
       {
@@ -69,10 +92,10 @@ describe(type, () => {
     ]);
     expect(summary.steps.slice(11, 14)).toMatchObject([
       { index: 15 },
-      { omittedCount: 2 },
-      { index: 18 },
+      { omittedCount: 2, omittedErrorCount: 2, firstOmittedErrorIndex: 16 },
+      { index: 19 },
     ]);
-    expect(summary.steps.at(-1)).toMatchObject({ index: 29, type: 'tool', name: 'tool_25' });
+    expect(summary.steps.at(-1)).toMatchObject({ index: 30, type: 'tool', name: 'tool_25' });
     expect(context).toMatchObject({
       originalProvider: provider,
       prompt: { label: type, raw: prompt },

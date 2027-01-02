@@ -210,7 +210,7 @@ Similarity assertions require non-empty embedding vectors containing only finite
 | [context-recall](/docs/configuration/expected-outputs/model-graded)                                  | ask a judge which expected-answer statements are supported by context            |
 | [context-relevance](/docs/configuration/expected-outputs/model-graded)                               | ask a judge to select relevant context units                                     |
 | [conversation-relevance](/docs/configuration/expected-outputs/model-graded)                          | ask a judge to grade growing or sliding conversation windows                     |
-| [trajectory:goal-success](/docs/configuration/expected-outputs/model-graded/#trajectorygoal-success) | Use an LLM judge to decide whether the traced agent run achieved its goal        |
+| [trajectory:goal-success](/docs/configuration/expected-outputs/model-graded/#trajectorygoal-success) | Judge goal completion from the trace summary, including errors in omitted steps  |
 | [factuality](/docs/configuration/expected-outputs/model-graded/factuality)                           | LLM output adheres to the given facts, using Factuality method from OpenAI eval  |
 | [model-graded-factuality](/docs/configuration/expected-outputs/model-graded/factuality)              | Alias for `factuality`                                                           |
 | [model-graded-closedqa](/docs/configuration/expected-outputs/model-graded)                           | LLM output adheres to given criteria, using Closed QA method from OpenAI eval    |
