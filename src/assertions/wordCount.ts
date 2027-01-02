@@ -77,12 +77,17 @@ export const handleWordCount = ({
     }
   } else {
     // Handle number format: exact count
-    invariant(
-      typeof value === 'number' || (typeof value === 'string' && !Number.isNaN(Number(value))),
-      '"word-count" assertion value must be a number or an object with min/max properties',
-    );
+    const expectedCount =
+      typeof value === 'number'
+        ? value
+        : typeof value === 'string' && value.trim() !== ''
+          ? Number(value)
+          : NaN;
 
-    const expectedCount = typeof value === 'number' ? value : Number(value);
+    invariant(
+      Number.isFinite(expectedCount),
+      '"word-count" assertion value must be a finite number or an object with min/max properties',
+    );
     const basePass = wordCount === expectedCount;
     pass = inverse ? !basePass : basePass;
     if (!pass) {

@@ -1970,7 +1970,7 @@ Echo makes no target API calls; the comparison sends both authored responses to 
 
 The `word-count` assertion checks whether the LLM output has a specific number of words or falls within a range. It counts each run of non-whitespace characters as one word, so `こんにちは世界` counts as one word.
 
-Range bounds (`min` and `max`) must be finite numbers. Omit a bound to leave it unconstrained; a blank YAML value (`null`) is an error, including with `not-word-count`.
+Exact counts and range bounds (`min` and `max`) must be finite numbers. Omit a bound to leave it unconstrained; a blank YAML value (`null`) is an error, including with `not-word-count`.
 
 ```yaml
 assert:
