@@ -342,3 +342,70 @@ it.each([
     ]);
   },
 );
+
+it.each([true, false])(
+  'keeps named and reordered cases when the first succeeds: %s',
+  async (firstSucceeds) => {
+    const tests = [
+      { ...failed, description: 'first' },
+      { ...failed, description: 'second' },
+      { ...errored, description: 'Row #1', threshold: 0.5 },
+    ];
+    const file = resultsFile(
+      tests.map((test, index) => ({
+        vars: test.vars,
+        success: index === 0 && firstSucceeds,
+        testCase: index === 2 ? { ...test, description: 'Row #3', threshold: 1 } : test,
+      })),
+    );
+    expect(await filterTests({ ...suite, tests }, { failing: file })).toEqual(
+      firstSucceeds ? tests.slice(1) : tests,
+    );
+  },
+);
+
+it('restores each named failure from its own saved session in config order', async () => {
+  const left = { description: 'left', vars: { input: 'same', lang: 'es' } };
+  const right = { description: 'right', vars: { lang: 'es', input: 'same' } };
+  const failing = resultsFile(
+    [right, left].map((testCase) => ({
+      testCase,
+      vars: { ...testCase.vars, sessionId: testCase.description },
+      success: false,
+    })),
+  );
+  const tests = [left, right];
+  expect(await filterTests({ ...suite, tests }, { failing })).toEqual(
+    tests.map((test) => ({ ...test, vars: { ...test.vars, sessionId: test.description } })),
+  );
+});
+
+it('prefers an exact session to renamed rows and does not replay legacy duplicates', async () => {
+  const first = { ...failed, description: 'first' };
+  const second = { ...failed, description: 'second' };
+  const row = { vars: { ...failed.vars, sessionId: 'current' }, testCase: first, success: false };
+  const legacy = { ...failed, success: false };
+  const failing = resultsFile([row, legacy]);
+  expect(await filterTests({ ...suite, tests: [first, second] }, { failing })).toEqual([
+    { ...first, vars: row.vars },
+  ]);
+  const renamed = resultsFile([
+    { ...row, testCase: second, vars: { ...failed.vars, sessionId: 'old' } },
+    row,
+  ]);
+  expect(await filterTests({ ...suite, tests: [first] }, { failing: renamed })).toEqual([
+    { ...first, vars: row.vars },
+  ]);
+});
+
+it('prefers an exact name, then the current unnamed case over stale saved settings', async () => {
+  const current = { ...failed, threshold: 0.4 };
+  const sibling = { ...failed, description: 'other' };
+  const named = { ...failed, description: 'saved' };
+  const failing = resultsFile([
+    { ...failed, testCase: { ...named, threshold: 1 }, success: false },
+  ]);
+  const tests = [current, sibling];
+  expect(await filterTests({ ...suite, tests }, { failing })).toEqual([current]);
+  expect(await filterTests({ ...suite, tests: [...tests, named] }, { failing })).toEqual([named]);
+});
