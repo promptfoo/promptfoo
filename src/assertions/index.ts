@@ -30,8 +30,10 @@ import {
   type AssertionType,
   type AssertionValue,
   type AtomicTestCase,
+  BaseAssertionTypesSchema,
   type CallApiContextParams,
   type GradingResult,
+  SpecialAssertionTypesSchema,
   type TraceData,
   type VarValue,
 } from '../types/index';
@@ -72,7 +74,7 @@ import { handleModeration } from './moderation';
 import { handleIsValidOpenAiToolsCall } from './openai';
 import { handlePerplexity, handlePerplexityScore } from './perplexity';
 import { handlePiScorer } from './pi';
-import { handleRedteam } from './redteam';
+import { BUILT_IN_GRADER_IDS, handleRedteam } from './redteam';
 import { handleIsRefusal } from './refusal';
 import { handleRegex } from './regex';
 import { handleRougeScore } from './rouge';
@@ -120,6 +122,18 @@ const DEFAULT_TRACE_FETCH_STABLE_POLLS = 2;
 const MAX_TRACE_FETCH_MAX_ATTEMPTS = 30;
 const MAX_TRACE_FETCH_RETRY_DELAY_MS = 5000;
 const MAX_TRACE_FETCH_STABLE_POLLS = 10;
+
+const TELEMETRY_ASSERTION_TYPES = new Set<string>([
+  'assert-set',
+  ...BUILT_IN_GRADER_IDS,
+  ...BaseAssertionTypesSchema.options,
+  ...BaseAssertionTypesSchema.options.map((type) => `not-${type}`),
+  ...SpecialAssertionTypesSchema.options,
+]);
+
+export function getAssertionTelemetryCategory(type: string): string {
+  return TELEMETRY_ASSERTION_TYPES.has(type) ? type : 'custom';
+}
 
 export const MODEL_GRADED_ASSERTION_TYPES = new Set<AssertionType>([
   'agent-rubric',
