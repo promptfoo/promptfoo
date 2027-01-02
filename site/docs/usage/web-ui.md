@@ -81,6 +81,8 @@ Ratings and comments persist and are included in exports—use them to build tra
 | Human Eval YAML   | Human labeling workflows         |
 | Burp payloads     | Security testing (red team only) |
 
+To export part of the CSV, click **Choose CSV columns** in the download dialog. Clear the columns you don't need, then click **Download selected columns**. The numbers follow the CSV column order, so you can distinguish repeated headers such as **Status**. Your browser fetches the full CSV and filters it locally.
+
 - **Copy** - Duplicate eval
 - **Share** - Generate URL (see [Sharing](#sharing))
 - **Delete**

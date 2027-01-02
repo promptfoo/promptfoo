@@ -141,6 +141,28 @@ it('keeps the download command and its copy button readable on a phone', async (
   );
 });
 
+it('selects a column on a phone without overflowing the dialog', async () => {
+  await page.viewport(375, 667);
+  renderView();
+  await button('Eval actions').click();
+  await page.getByRole('menuitem', { name: 'Download' }).click();
+  vi.mocked(globalThis.fetch).mockResolvedValueOnce(
+    new Response(
+      'Status,"a long prompt label that would push the download controls past the edge of the phone",Status\npass,foo,fail\n',
+    ),
+  );
+  await button('Choose CSV columns').click();
+  await button('Clear all').click();
+  const download = button('Download selected columns');
+  await expect.element(download).toBeDisabled();
+  await page.getByRole('checkbox', { name: '3. Status' }).click();
+  await expect.element(download).toBeEnabled();
+  const dialog = page.getByRole('dialog').element();
+  expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth);
+  await button('Cancel').click();
+  await expect.element(button('Choose CSV columns')).toBeEnabled();
+});
+
 it('changes output and comment colors in dark highlighted cells while preserving badge colors', async () => {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ isEnabled: false }));
   useResultsViewSettingsStore.setState(useResultsViewSettingsStore.getInitialState(), true);

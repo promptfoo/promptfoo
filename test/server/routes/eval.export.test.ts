@@ -370,7 +370,7 @@ it.each([
   },
 );
 
-it('leaves room for a missing first or last prompt and its metric columns in the file', async () => {
+it('leaves room for a missing first or last prompt and its metric columns in both exports', async () => {
   const record = await save(
     [
       { ...first, metrics: createPromptMetrics({ namedScoresCount: { one: 1, two: 1 } }) },
@@ -382,6 +382,7 @@ it('leaves room for a missing first or last prompt and its metric columns in the
     ],
   );
   const [headers, left, right] = await file(record);
+  expect(await download(record)).toEqual([headers, left, right]);
   expect(headers).toEqual([
     ...columns('[echo] first', 'Metric: one', 'Metric: two'),
     ...columns('second', 'Metric: three'),
@@ -400,6 +401,7 @@ it('downloads the corresponding comparison row for a search that only matches th
       { testIdx: 1, promptIdx: 1, response: { output: 'match' } },
       { testIdx: 2, response: { output: 'match left' }, namedScores: { fit: 0.7 } },
       { testIdx: 2, promptIdx: 1, response: { output: 'next' } },
+      { testIdx: 3, response: { output: 'match first only' } },
     ],
   );
   const other = await save(
@@ -408,6 +410,7 @@ it('downloads the corresponding comparison row for a search that only matches th
       { response: { output: 'wrong' } },
       { testIdx: 1, response: { output: 'compared' } },
       { testIdx: 2, response: { output: 'last' } },
+      { testIdx: 3, response: { output: 'still compared' } },
     ],
   );
   const csv = (id: string) =>
@@ -430,6 +433,7 @@ it('downloads the corresponding comparison row for a search that only matches th
       ...passed('next'),
       ...passed('last'),
     ],
+    [...passed('match first only'), ...Array(7).fill(''), ...passed('still compared')],
   ]);
   await csv('missing').expect(404, { error: 'Comparison eval not found' });
 });

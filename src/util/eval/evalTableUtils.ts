@@ -353,11 +353,23 @@ export function tableRowToCsvValues(
     namedScoreNamesByPrompt?: string[][];
   } = {},
 ): (string | number | boolean)[] {
+  // Filtered tests can skip any prompt, including the last one.
+  const metrics = options.namedScoreNamesByPrompt ?? [];
+  const columns = Array.from(metrics.keys());
+  if (row.outputs.length > metrics.length) {
+    // Preserve results from imports with incomplete headers without expanding untrusted gaps.
+    for (const index of Object.keys(row.outputs).map(Number)) {
+      if (index >= metrics.length) {
+        columns.push(index);
+      }
+    }
+  }
   const rowValues: (string | number | boolean)[] = [
     ...(options.hasDescriptions ? [row.test.description || ''] : []),
     ...row.vars,
-    ...row.outputs.flatMap((output, outputIndex) => {
-      const namedScoreNames = options.namedScoreNamesByPrompt?.[outputIndex] || [];
+    ...columns.flatMap((outputIndex) => {
+      const output = row.outputs[outputIndex];
+      const namedScoreNames = metrics[outputIndex] ?? [];
       if (!output) {
         return ['', '', '', '', ...namedScoreNames.map(() => ''), '', ''];
       }
@@ -605,16 +617,18 @@ export function mergeComparisonTables(
       vars: mainTable.head.vars,
     },
     body: mainTable.body.map((row) => {
-      const testIdx = row.testIdx;
-      // Find matching rows in comparison tables by test index
-      const matchingRows = comparisonData
-        .map(({ table }) => table.body.find((compRow) => compRow.testIdx === testIdx))
-        .filter((r): r is EvaluateTableRow => r !== undefined);
-
-      return {
-        ...row,
-        outputs: [...row.outputs, ...matchingRows.flatMap((r) => r.outputs)],
-      };
+      // Reserve each evaluation's prompt slots even when a result or an entire test is missing.
+      const outputs = row.outputs.slice();
+      let offset = mainTable.head.prompts.length;
+      for (const { table } of comparisonData) {
+        const match = table.body.find((other) => other.testIdx === row.testIdx);
+        offset = Math.max(offset, outputs.length);
+        match?.outputs.forEach((output, index) => {
+          outputs[offset + index] = output;
+        });
+        offset += table.head.prompts.length;
+      }
+      return { ...row, outputs };
     }),
   };
 }
