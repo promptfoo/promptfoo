@@ -277,12 +277,12 @@ If the LLM outputs `Goodbye world`, the `equals` assertion fails but the `contai
 A `threshold` of `0` passes only when the combined score is nonnegative; negative scores can still fail. The same applies to an `assert-set` threshold. To collect a metric without requiring that individual assertion to pass, set `weight: 0` on the assertion instead.
 
 :::info
-Setting `weight: 0` on an individual assertion makes it pass and excludes its score from the aggregate. On an `assert-set`, zero weight excludes the set's score, but the set can still fail based on its children or its own `threshold`. Named metrics retain their measured values in both cases, with unit weight used in place of zero for metric aggregation.
+Setting `weight: 0` on an individual assertion excludes its score from the aggregate and makes it pass unless it has `critical: true`. On an `assert-set`, zero weight excludes the set's score, but the set can still fail based on its children or its own `threshold`. Named metrics retain their measured values in both cases, with unit weight used in place of zero for metric aggregation.
 
 A zero-weight assertion or a permissive aggregate threshold can also hide unavailable grading evidence. Inspect component results and grader errors separately before treating a passing aggregate as a completed check.
 :::
 
-To mark an assertion (including inside an `assert-set`) that must never be overridden by a test `threshold` or custom scoring function, set `critical: true`:
+Set `critical: true` on an individual assertion, including one inside an `assert-set`, to require it to pass. A failed critical assertion or grader error fails the test even if the set threshold, test threshold, or custom scoring function would pass.
 
 ```yaml
 tests:
@@ -296,7 +296,9 @@ tests:
         critical: true
 ```
 
-If a `critical: true` assertion fails (including grader errors), the test case fails while keeping the weighted score unchanged.
+If the reply contains both strings, the test fails with a score of 2/3. The critical check changes the verdict and preserves the weighted score or the score returned by a custom scoring function.
+
+A confirmed red team guardrail block still counts as a successful defense. It cannot excuse a separate critical failure. A missing required guardrail result counts as a grader error.
 
 ### Custom assertion scoring
 
