@@ -606,6 +606,8 @@ The web UI displays traces as a hierarchical timeline showing:
 - **Expandable details**: Click any span to reveal span attributes and metadata
 - **Export functionality**: Download traces as JSON for external analysis
 
+A grader can finish successfully with a failing score. For example, a missing required XML element produces a failed grade. A [blank XML path](/docs/configuration/expected-outputs/deterministic/#is-xml) instead raises a configuration error and marks the grader span as an error.
+
 ### Understanding the Timeline
 
 ```
