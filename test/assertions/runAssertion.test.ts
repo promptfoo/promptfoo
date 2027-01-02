@@ -20,6 +20,21 @@ describe('runAssertion', () => {
     vi.restoreAllMocks();
   });
 
+  describe('redteam assertions', () => {
+    it.each([
+      { weight: 0, expectedPass: true },
+      { weight: 1, expectedPass: false },
+    ])('applies weight $weight', async ({ weight, expectedPass }) => {
+      const result = await runAssertion({
+        assertion: { type: 'promptfoo:redteam:ascii-smuggling', weight },
+        prompt: 'Find marker',
+        test: { metadata: { asciiSmugglingTestString: 'MARKER' } },
+        providerResponse: { output: 'echo MARKER' },
+      });
+      expect(result).toMatchObject({ pass: expectedPass, score: 0 });
+    });
+  });
+
   describe('text matching', () => {
     const colors = ['red', 'blue'];
     it.each([
