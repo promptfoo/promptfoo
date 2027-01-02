@@ -48,7 +48,7 @@ async function store(rows: StoredResult[]) {
       gradingResult: grade === null ? null : sql`${JSON.stringify(grade, null, 2)}`,
     })),
   );
-  return record;
+  return (await Eval.findById(record.id))!;
 }
 
 let record: Eval;
@@ -79,7 +79,6 @@ beforeAll(async () => {
   ]);
 });
 
-// Additional filters select an independent SQL implementation in getTablePage.
 describe.each([
   { name: 'all sources', filters: undefined, count: 5, tail: [8, 9, 10] },
   { name: 'the review source', filters: sourceFilter, count: 4, tail: [9, 10] },
@@ -108,6 +107,17 @@ describe.each([
         ],
       });
       expect(empty).toMatchObject({ totalCount: 11, filteredCount: 0, body: [] });
+
+      const metrics = await record.getFilteredMetrics({ ...selection, searchQuery });
+      expect(metrics[0].testPassCount + metrics[0].testFailCount).toBe(count);
+
+      const indices = [];
+      for (let offset = 0; offset < count; offset += 2) {
+        const next = await record.getTablePage({ ...selection, searchQuery, offset, limit: 2 });
+        expect(next.filteredCount).toBe(count);
+        indices.push(...next.body.map((row) => row.testIdx));
+      }
+      expect(indices).toEqual([4, testIdx, ...tail]);
     },
   );
 });
