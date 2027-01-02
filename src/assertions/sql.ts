@@ -4,23 +4,24 @@ import type { Parser as SqlParser, Option as sqlParserOption } from 'node-sql-pa
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
-const STANDARD_SELECT_MODIFIER_PATTERN = '(?:all|distinct)';
-const MYSQL_SELECT_MODIFIER_PATTERN =
-  '(?:all|distinct(?:row)?|high_priority|straight_join|sql_(?:big_result|buffer_result|cache|calc_found_rows|no_cache|small_result))';
+// Skip SELECT modifiers and unary operators before looking for adjacent column names.
+const STANDARD_SELECT_PREFIX_PATTERN = '(?:all|distinct|not)';
+const MYSQL_SELECT_PREFIX_PATTERN =
+  '(?:all|binary|distinct(?:row)?|high_priority|not|straight_join|sql_(?:big_result|buffer_result|cache|calc_found_rows|no_cache|small_result))';
 const IDENTIFIER_PATTERN = '[A-Za-z_][A-Za-z0-9_]*';
 
-function createLikelyMissingCommaPattern(selectModifierPattern: string): RegExp {
+function createLikelyMissingCommaPattern(prefix: string): RegExp {
   return new RegExp(
-    String.raw`\bselect\s+(?:${selectModifierPattern}\s+)*(?!${selectModifierPattern}\b)${IDENTIFIER_PATTERN}\s+${IDENTIFIER_PATTERN}\s+from\b`,
+    String.raw`\bselect\s+(?:${prefix}\s+)*(?!${prefix}\b)${IDENTIFIER_PATTERN}\s+${IDENTIFIER_PATTERN}\s+from\b`,
     'i',
   );
 }
 
 const STANDARD_LIKELY_MISSING_COMMA_PATTERN = createLikelyMissingCommaPattern(
-  STANDARD_SELECT_MODIFIER_PATTERN,
+  STANDARD_SELECT_PREFIX_PATTERN,
 );
 const MYSQL_LIKELY_MISSING_COMMA_PATTERN = createLikelyMissingCommaPattern(
-  MYSQL_SELECT_MODIFIER_PATTERN,
+  MYSQL_SELECT_PREFIX_PATTERN,
 );
 const MYSQL_FAMILY_DATABASES = new Set(['MySQL', 'MariaDB']);
 const BRACKET_IDENTIFIER_DATABASES = new Set(['TransactSQL', 'Sqlite']);
@@ -180,8 +181,8 @@ export const handleIsSql = async ({
     );
   }
   // node-sql-parser accepts a missing comma as implicit aliasing. Ignore leading
-  // SELECT modifiers and SQL-looking text inside literals or comments, then check
-  // the first two column tokens.
+  // SELECT prefixes and SQL-looking text inside literals or comments, then
+  // check the first two column tokens.
   const sqlForHeuristics = stripIgnoredSqlText(normalizedSql, databaseType);
   const likelyMissingCommaPattern = getLikelyMissingCommaPattern(databaseType);
   if (likelyMissingCommaPattern.test(sqlForHeuristics)) {

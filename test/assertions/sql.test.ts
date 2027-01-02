@@ -11,13 +11,16 @@ describe('SQL syntax', () => {
   it.each([
     'select distinct id from users',
     'SELECT DISTINCT SQL_NO_CACHE name FROM users',
+    'SELECT NOT active FROM users',
+    'SELECT DISTINCT NOT active FROM users',
+    'SELECT id FROM users WHERE verified IN (SELECT NOT active FROM accounts)',
     "SELECT 'it''s select distinct first_name last_name from employees' AS sample",
     "SELECT 'it\\'s select distinct first_name last_name from employees' AS sample",
     'SELECT 1 /* select distinct first_name last_name from employees */',
     'SELECT 1 -- select distinct first_name last_name from employees\n',
     'SELECT 1 # select distinct first_name last_name from employees\n',
     'SELECT `select distinct first_name last_name from employees` AS sample',
-  ])('ignores modifiers and quoted or commented tokens in %s', async (query) => {
+  ])('ignores modifiers, NOT, and quoted or commented tokens in %s', async (query) => {
     expect(await grade('is-sql', query)).toMatchObject({ pass: true, score: 1 });
   });
 
@@ -27,6 +30,9 @@ describe('SQL syntax', () => {
     'SELECT SQL_NO_CACHE first_name last_name FROM employees',
     'SELECT first_name /* separator */ last_name FROM employees',
     'SELECT DISTINCTIVE name FROM users',
+    'SELECT NOT first_name last_name FROM employees',
+    'SELECT NOT binary_id name FROM users',
+    'SELECT NOTES name FROM users',
     'SELECT * FROM `employees',
     '   ',
     'SELECT * FROM table_name WHERE id IN (SELECT generate_series(1, 5));',
@@ -42,9 +48,13 @@ describe('SQL syntax', () => {
   const ilike = "SELECT name FROM employees WHERE name ILIKE 'john%'";
   it.each([
     ['MariaDB', modifier, true],
+    ['MySQL', 'SELECT NOT BINARY active FROM users', true],
+    ['MariaDB', 'SELECT DISTINCT NOT BINARY active FROM users', true],
+    ['PostgreSQL', 'SELECT BINARY active FROM users', false],
     ['PostgreSQL', modifier, false],
     ['TransactSQL', modifier, false],
     ['BigQuery', modifier, false],
+    ['PostgreSQL', 'SELECT NOT active FROM users', true],
     ['PostgreSQL', ilike, true],
     ['MySQL', ilike, false],
     ['PostgreSQL', 'SELECT * FROM employees WHERE id = 1 LOCK IN SHARE MODE', false],
