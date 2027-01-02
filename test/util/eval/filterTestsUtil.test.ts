@@ -2,6 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { runAssertions } from '../../../src/assertions/index';
 import { runDbMigrations } from '../../../src/migrate';
 import Eval from '../../../src/models/eval';
 import { doEval } from '../../../src/node/doEval';
@@ -10,7 +11,7 @@ import { filterTests } from '../../../src/util/eval/filterTests';
 import { createEvaluateResult } from '../../factories/eval';
 import { createTempDir, removeTempDir } from '../utils';
 
-import type { EvaluateResult, Vars } from '../../../src/types/index';
+import type { AtomicTestCase, EvaluateResult, Vars } from '../../../src/types/index';
 
 const { ASSERT, ERROR, NONE } = ResultFailureReason;
 const passed = { vars: { input: 'passed' } };
@@ -247,6 +248,46 @@ it.each([
     );
   },
 );
+
+it.each([
+  { threshold: 0.9, assertionPass: true, pass: false },
+  { threshold: 0, assertionPass: false, pass: true },
+  { threshold: undefined, assertionPass: true, pass: true },
+  { threshold: undefined, assertionPass: false, pass: false },
+])(
+  'preserves grading for a generated case with threshold $threshold and assertion pass=$assertionPass',
+  async ({ threshold, assertionPass, pass }) => {
+    const testCase: AtomicTestCase = {
+      ...failed,
+      threshold,
+      assert: [
+        { type: 'javascript', value: `({ pass: ${assertionPass}, score: 0.8, reason: 'custom' })` },
+      ],
+    };
+    const failing = resultsFile([{ ...failed, testCase, success: false }]);
+    const tests = await filterTests({ ...suite, tests: [] }, { failing });
+    expect(tests).toHaveLength(1);
+    expect(tests[0].threshold).toBe(threshold);
+    const grade = (test: AtomicTestCase) =>
+      runAssertions({ test, providerResponse: { output: 'saved' } });
+    const grading = await grade(tests[0] as AtomicTestCase);
+    expect(grading).toEqual(await grade(testCase));
+    expect(grading).toMatchObject({
+      pass,
+      score: 0.8,
+      componentResults: [{ pass: assertionPass, score: 0.8 }],
+    });
+  },
+);
+
+it('prefers a current threshold to the saved threshold', async () => {
+  const current = { ...failed, threshold: 0.7 };
+  const failing = resultsFile([
+    { ...failed, success: false, testCase: { ...failed, threshold: 0.9 } },
+  ]);
+  const tests = await filterTests({ ...suite, tests: [current] }, { failing });
+  expect(tests).toEqual([current]);
+});
 
 it('rebuilds generated cases once without stale credentials or runtime state', async () => {
   const inputs = { prompt: 'generated', session_id: 'authored', profile: { name: 'alex' } };
