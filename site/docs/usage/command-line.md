@@ -598,12 +598,22 @@ Export eval records or logs.
 
 ### `promptfoo export eval <evalId>`
 
-Export an eval record to JSON format. To export the most recent, use `latest`.
+Save a report without rerunning providers. Use the ID printed by `promptfoo eval` or `promptfoo import --new-id`. The keyword `latest` selects by creation time, so it can miss an older eval you just imported.
 
 | Option                    | Description                                             |
 | ------------------------- | ------------------------------------------------------- |
-| `-o, --output <filepath>` | File to write. Writes to stdout by default.             |
+| `-o, --output <filepath>` | The file extension selects the format.                  |
 | `--include-media`         | Embed referenced blob media bytes for portable imports. |
+
+Replace `eval-abc123` with your eval ID and choose new filenames to avoid overwriting reports.
+
+```sh
+promptfoo export eval eval-abc123 -o report.json
+promptfoo export eval eval-abc123 -o report.html
+promptfoo export eval eval-abc123 -o report.csv
+```
+
+For [import](#promptfoo-import-filepath), use the JSON file. Without `-o`, console output can include update notices. CSV can be empty for legacy imports with `results.version` 2.
 
 Exports always redact config secrets before writing. Media bytes are opt-in because they can make the export much larger and may contain sensitive user content. Without `--include-media`, blob references remain in the exported results and resolve only when the target Promptfoo data directory already has the referenced blobs.
 
