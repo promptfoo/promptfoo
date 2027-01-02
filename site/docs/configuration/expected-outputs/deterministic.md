@@ -1972,6 +1972,8 @@ The `word-count` assertion checks whether the LLM output has a specific number o
 
 Range bounds (`min` and `max`) must be finite numbers. Omit a bound to leave it unconstrained; a blank YAML value (`null`) is an error, including with `not-word-count`.
 
+An exact count must be a finite number or a numeric string. Blank strings, including empty template results, cause a configuration error even for `not-word-count`. Use `value: 0` to check for zero words.
+
 ```yaml
 assert:
   # Exact count
