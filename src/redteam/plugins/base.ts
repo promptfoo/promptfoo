@@ -497,6 +497,7 @@ export abstract class RedteamGraderBase {
     invariant(test.metadata?.purpose, 'Test is missing purpose metadata');
     const {
       providerResponse: gradingProviderResponse,
+      targetMessages: _targetMessages,
       imageOutputs,
       ...templateGradingContext
     } = gradingContext ?? {};

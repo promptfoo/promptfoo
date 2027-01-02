@@ -639,6 +639,7 @@ export class CrescendoProvider implements ApiProvider {
             // Build grading context with image outputs, tracing, and exfil tracking data.
             let gradingContext: RedteamGradingContext | undefined = {
               providerResponse: lastResponse,
+              targetMessages: lastResponseMessages,
               ...(lastResponse.images?.length ? { imageOutputs: lastResponse.images } : {}),
             };
 

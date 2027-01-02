@@ -354,6 +354,8 @@ export const handleRedteam = async (
     providerResponse,
     conversationTranscript: gradesCurrentTurnOnly ? undefined : conversationTranscript,
   });
+  // An empty selection is authoritative too. Never recover discarded history from metadata.
+  gradingContext.targetMessages = gradesCurrentTurnOnly ? [] : (gradingMessages ?? []);
   gradingContext.codingAgentTransformedAnswer = transformedAnswer;
   if (matchesStoredInput && storedResult?.metadata?.codingAgentTurnId) {
     gradingContext.storedCodingAgentTurnId = storedResult.metadata.codingAgentTurnId;
