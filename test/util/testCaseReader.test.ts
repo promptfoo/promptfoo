@@ -185,9 +185,9 @@ describe('local tabular test files', () => {
       path.join(__dirname, '../fixtures'),
     );
     // The date formats share serial 45293 with the numeric cell. #12731 escapes y as _x0079_.
-    const date = String(new Date(Date.UTC(2024, 0, 2)));
+    const date = '2024-01-02';
     // A time alone is on day zero in Excel's 1900 date system.
-    const time = String(new Date(Date.UTC(1899, 11, 31, 6)));
+    const time = '06:00:00';
     expect(rows).toHaveLength(2);
     expect(rows.map((row) => row.vars)).toEqual(
       expect.arrayContaining([
@@ -197,7 +197,7 @@ describe('local tabular test files', () => {
           number: '45293',
           iso_date: date,
           time_only: time,
-          first_day: String(new Date(Date.UTC(1900, 0, 1))),
+          first_day: '1900-01-01',
           compact_date: date, // yyyymmdd
           compact_time: time, // hhmm
         },
@@ -210,7 +210,7 @@ describe('local tabular test files', () => {
   it('reads ISO and serial times with the 1904 Excel date system', async () => {
     // The variable is an ISO time-only cell. The expectation is a time-formatted serial 0.25.
     const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-time-1904.xlsx'));
-    const time = String(new Date(Date.UTC(1904, 0, 1, 6)));
+    const time = '06:00:00';
     expect(rows).toMatchObject([
       { vars: { time_only: time }, assert: [{ type: 'equals', value: time }] },
     ]);
@@ -228,7 +228,7 @@ describe('local tabular test files', () => {
     // Both rows store 0.25: elapsed uses [sss] / [ssss].000, expectations use h:mm:ss.
     // Mixed [hms] and unsupported [d] / [dd] formats must remain numeric.
     const rows = await readTests(path.join(__dirname, '../fixtures/xlsx-elapsed-formats.xlsx'));
-    const time = String(new Date(Date.UTC(1899, 11, 31, 6)));
+    const time = '06:00:00';
     expect(rows).toHaveLength(2);
     for (const row of rows) {
       expect(row.vars).toEqual({
