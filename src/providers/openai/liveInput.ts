@@ -1,8 +1,7 @@
 import { parseChatPrompt } from '../shared';
 
 export type LiveAudioFormat =
-  | { type: 'audio/pcm'; rate: 16_000 | 24_000 }
-  | { type: 'audio/pcmu' | 'audio/pcma'; rate: 8_000 };
+  { type: 'audio/pcm'; rate: 16_000 | 24_000 } | { type: 'audio/pcmu' | 'audio/pcma'; rate: 8_000 };
 
 export interface LiveInputMessage {
   type: 'message';

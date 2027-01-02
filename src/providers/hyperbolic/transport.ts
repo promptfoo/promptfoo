@@ -42,8 +42,7 @@ export function getHyperbolicMediaCost(cached: boolean, rate?: number, units = 1
 }
 
 type JsonResult<T> =
-  | { ok: true; data: T; cached: boolean; latencyMs?: number }
-  | { ok: false; error: string };
+  { ok: true; data: T; cached: boolean; latencyMs?: number } | { ok: false; error: string };
 
 // Model validation and media parsing remain in the provider classes.
 export async function requestHyperbolicJson<T>(

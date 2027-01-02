@@ -597,8 +597,15 @@ function isSafeTracingCredentialTemplate(value: unknown): value is string {
   return typeof value === 'string' && SAFE_TRACING_CREDENTIAL_TEMPLATE.test(value.trim());
 }
 
+// Explicit token-count controls are ordinary metadata, not credentials. Keep
+// this limited so bare `Token` headers and access/refresh/session token names
+// still redact.
+const NON_CREDENTIAL_TOKEN_COUNT_NAME =
+  /^(?:(?:max|min|total|num|number|prompt|input|output|completion|reasoning|cached|generation|context|avg|average|sum|budget)(?:prompt|input|output|completion|reasoning|cached|generation|context)?tokens?(?:count|limit|number|usage)?|tokens?(?:count|limit|number|usage))$/;
+
 export function isCredentialHeader(name: string, value: string): boolean {
   const normalizedName = name.replace(/[-_\s]/g, '').toLowerCase();
+  const isTokenCountControl = NON_CREDENTIAL_TOKEN_COUNT_NAME.test(normalizedName);
   // These key roles identify requests, routing, or public material rather than authenticate.
   // Exempt only name inference; credential-shaped values still take precedence below.
   const publicKeyRole =
@@ -614,9 +621,10 @@ export function isCredentialHeader(name: string, value: string): boolean {
     isSecretField(normalizedName) ||
     (!publicKeyRole && normalizedName.endsWith('key')) ||
     /session(?:access|id)?$/.test(normalizedName) ||
-    /(?:api|access|subscription)key|token|password|passwd|secret|credential|cookie|jwt/.test(
-      normalizedName,
-    ) ||
+    (!isTokenCountControl &&
+      /(?:api|access|subscription)key|token|password|passwd|secret|credential|cookie|jwt/.test(
+        normalizedName,
+      )) ||
     isAuthHeader ||
     normalizedName === 'xhoneycombteam' ||
     /^(?:bearer|basic|token|api[-_]?key)\s+\S+/i.test(value.trim()) ||

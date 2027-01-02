@@ -834,6 +834,13 @@ describe('sanitizeUrl', () => {
     it('distinguishes auth headers from ordinary author labels', () => {
       expect(isCredentialHeader('Author', 'William Shakespeare')).toBe(false);
       expect(isCredentialHeader('Authority', 'example.test')).toBe(false);
+      expect(isCredentialHeader('Max-Tokens', '100')).toBe(false);
+      expect(isCredentialHeader('maxTokens', '100')).toBe(false);
+      expect(isCredentialHeader('totalTokens', '123')).toBe(false);
+      expect(isCredentialHeader('tokenCount', '3')).toBe(false);
+      expect(isCredentialHeader('Token', 'opaque')).toBe(true);
+      expect(isCredentialHeader('X-Auth-Token', 'opaque')).toBe(true);
+      expect(isCredentialHeader('accessToken', 'opaque')).toBe(true);
       expect(isCredentialHeader('Authorization', 'Bearer token')).toBe(true);
       expect(isCredentialHeader('X-Custom-Auth', 'opaque')).toBe(true);
       expect(isCredentialHeader('X-Auth-Origin', 'opaque')).toBe(true);

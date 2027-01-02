@@ -87,6 +87,8 @@ const CURL_HEADER_ARG_RE =
 // values must never reach a persistent cache key, even as a hash.
 const CURL_LONG_CREDENTIAL_OPTION_RE =
   /^(?:--(?:proxy-)?(?:user|cert)|--(?:oauth2-bearer|cookie|proxy-pass|pass|tlspassword))(?:=|$)/;
+const CURL_LONG_HEADER_OPTION_RE = /^--(?:proxy-)?header(?:=(.*))?$/s;
+const CURL_LONG_PROXY_OPTION_RE = /^--(?:pre)?proxy(?:=(.*))?$/s;
 // Short curl options that consume the rest of the token (or the next token) as
 // their argument. Used to parse bundled short options such as `-sSuuser:pass`
 // without misreading an earlier option's argument as another flag.
@@ -96,6 +98,7 @@ const SHELL_SEGMENT_OPERATOR_TOKENS = new Set(['|', '||', '&&', ';', '&', '(', '
 // provider config, so also recognize a credential option at the start.
 const LEADING_CURL_CREDENTIAL_OPTION_RE =
   /^[ \t]*(?:(?:--(?:proxy-)?(?:user|cert)|--(?:oauth2-bearer|cookie|proxy-pass|pass|tlspassword))(?:[ \t]+|=)|-[uUb](?:[ \t]+|=)|-E(?:[ \t]+|=|[^\s]*:[^\s]*))/;
+const LEADING_CURL_PROXY_OPTION_RE = /^[ \t]*(?:--(?:pre)?proxy(?:=|[ \t]|$)|-x)/;
 const SHELL_ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const SHELL_WRAPPER_COMMANDS = new Set([
   'command',
@@ -227,7 +230,50 @@ function isSensitiveCurlHeaderArgument(argument: string): boolean {
   );
 }
 
+function hasCurlProxyCredentials(argument: string): boolean {
+  let text = argument.trim();
+  if (
+    text.length >= 2 &&
+    ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'")))
+  ) {
+    text = text.slice(1, -1).trim();
+  }
+  if (hasUrlUserinfo(text)) {
+    return true;
+  }
+  // curl also accepts scheme-less proxy URLs: [user:password@]host[:port].
+  // Stop at the first path/query/fragment character so an `@` in a path is
+  // not mistaken for userinfo; scheme-bearing URLs were checked above.
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+    return false;
+  }
+  let userinfoLength = 0;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    const code = char.charCodeAt(0);
+    if (code === 0x09 || code === 0x0a || code === 0x0d) {
+      continue;
+    }
+    if (char === '/' || char === '?' || char === '#') {
+      return false;
+    }
+    if (char === '@' && userinfoLength > 0) {
+      return true;
+    }
+    userinfoLength++;
+  }
+  return false;
+}
+
 function isCurlCredentialOptionToken(token: string, nextToken?: string): boolean {
+  const proxyMatch = CURL_LONG_PROXY_OPTION_RE.exec(token);
+  if (proxyMatch) {
+    return hasCurlProxyCredentials(proxyMatch[1] ?? nextToken ?? '');
+  }
+  const headerMatch = CURL_LONG_HEADER_OPTION_RE.exec(token);
+  if (headerMatch) {
+    return isSensitiveCurlHeaderArgument(headerMatch[1] ?? nextToken ?? '');
+  }
   if (CURL_LONG_CREDENTIAL_OPTION_RE.test(token)) {
     return true;
   }
@@ -238,6 +284,10 @@ function isCurlCredentialOptionToken(token: string, nextToken?: string): boolean
     const flag = token[i];
     if (flag === 'u' || flag === 'U' || flag === 'b' || flag === 'E') {
       return true;
+    }
+    if (flag === 'x') {
+      const attached = token.slice(i + 1);
+      return hasCurlProxyCredentials(attached || nextToken || '');
     }
     if (flag === 'H') {
       const attached = token.slice(i + 1);
@@ -302,6 +352,12 @@ function argvHasCurlCredentialOption(argv: string[]): boolean {
 function hasCurlCredentialOption(text: string): boolean {
   if (LEADING_CURL_CREDENTIAL_OPTION_RE.test(text)) {
     return true;
+  }
+  if (LEADING_CURL_PROXY_OPTION_RE.test(text)) {
+    const [segment] = tokenizeShellSegments(text);
+    if (segment?.length && isCurlCredentialOptionToken(segment[0], segment[1])) {
+      return true;
+    }
   }
   if (!text.includes('curl')) {
     return false;

@@ -194,6 +194,11 @@ it.each<CallApiContextParams['vars']>([
   { request: 'curl -u user:password https://example.test' },
   { request: 'curl -sSuuser:password https://example.test' },
   { request: 'curl --proxy-user user:password https://example.test' },
+  { request: 'curl --proxy user:password@proxy.test:8080 https://example.test' },
+  { request: 'curl -x user:password@proxy.test:8080 https://example.test' },
+  { request: ['curl', '--proxy', 'user:password@proxy.test:8080', 'https://example.test'] },
+  { request: 'curl --header "Company-Header: opaque" https://example.test' },
+  { request: ['curl', '--header', 'Company-Header: opaque', 'https://example.test'] },
   { request: 'curl --proxy-header "X-Company-Header: opaque" https://example.test' },
   { request: 'curl --cert client.pem:testing123 https://example.test' },
   { request: 'curl --proxy-cert client.pem:testing123 https://example.test' },
@@ -313,6 +318,8 @@ it.each([
   'Basic math facts for elementary students',
   'Respond with:\nresponse_format: JSON',
   'Please set max_tokens: 100',
+  'Set maxTokens: 100',
+  'totalTokens: 123',
 ])('reuses text prompt %s', async (instruction) => {
   enableCache();
   const scriptFile = path.join(dir, 'custom_provider_completion.cjs');
@@ -332,6 +339,13 @@ it.each<CallApiContextParams['vars']>([
     request:
       'curl -H "Content-Type: application/json" -H "Accept: application/json" https://example.test',
   },
+  { request: 'curl --proxy http://proxy.test:8080 https://example.test' },
+  { request: 'curl -x http://proxy.test:8080 https://example.test' },
+  { request: ['curl', '--proxy', 'http://proxy.test:8080', 'https://example.test'] },
+  { request: 'curl --header "Content-Type: application/json" https://example.test' },
+  { request: ['curl', '--header', 'Content-Type: application/json', 'https://example.test'] },
+  { request: 'Set maxTokens: 100' },
+  { request: 'totalTokens: 123' },
   { request: 'curl --user-agent "cache-test-agent" https://example.test' },
   { request: 'curl -sSXPOST https://example.test' },
   { request: 'curl -sS https://example.test' },

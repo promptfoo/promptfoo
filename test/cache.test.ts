@@ -213,6 +213,9 @@ it('keeps non-secret JSON spellings cacheable while rejecting duplicate keys', (
   expect(hasSensitiveCacheValue('Accept-Language: en-US,en;q=0.9')).toBe(false);
   expect(hasSensitiveCacheValue('Respond with:\nresponse_format: JSON')).toBe(false);
   expect(hasSensitiveCacheValue('Please set max_tokens: 100 and top_p: 0.9')).toBe(false);
+  expect(hasSensitiveCacheValue('Set maxTokens: 100')).toBe(false);
+  expect(hasSensitiveCacheValue('totalTokens: 123')).toBe(false);
+  expect(hasSensitiveCacheValue('maxOutputTokens: 4096')).toBe(false);
   expect(hasSensitiveCacheValue({ instruction: 'Respond with:\nresponse_format: JSON' })).toBe(
     false,
   );
@@ -258,6 +261,23 @@ it('rejects curl credential options while keeping benign curl commands cacheable
     'curl -sS --user user:password https://example.test',
     'curl --proxy-user user:password https://example.test',
     "curl --proxy-user='user:password' https://example.test",
+    'curl --proxy user:password@proxy.test:8080 https://example.test',
+    'curl --proxy=user:password@proxy.test:8080 https://example.test',
+    'curl --proxy "user:password@proxy.test:8080" https://example.test',
+    'curl -x user:password@proxy.test:8080 https://example.test',
+    'curl -xuser:password@proxy.test:8080 https://example.test',
+    'curl -sx user:password@proxy.test:8080 https://example.test',
+    'curl --preproxy user:password@proxy.test:8080 https://example.test',
+    'curl --header "Company-Header: opaque" https://example.test',
+    'curl --header=Company-Header:opaque https://example.test',
+    'curl --proxy-header "Company-Header: opaque" https://example.test',
+    ['curl', '--proxy', 'user:password@proxy.test:8080', 'https://example.test'],
+    ['curl', '--header', 'Company-Header: opaque', 'https://example.test'],
+    ['curl', '--header=Company-Header: opaque', 'https://example.test'],
+    ['curl', '--proxy-header', 'Company-Header: opaque', 'https://example.test'],
+    '--proxy user:password@proxy.test:8080 https://example.test',
+    '--proxy=user:password@proxy.test:8080 https://example.test',
+    '-x user:password@proxy.test:8080 https://example.test',
     'curl -U user:password https://example.test',
     'curl --oauth2-bearer opaque https://example.test',
     'curl -b session=opaque https://example.test',
@@ -294,6 +314,20 @@ it('rejects curl credential options while keeping benign curl commands cacheable
     'curl -sHContent-Type:application/json https://example.test',
     'curl -sH "Content-Type: application/json" https://example.test',
     'curl --cert-type PEM https://example.test',
+    'curl --proxy http://proxy.test:8080 https://example.test',
+    'curl --proxy proxy.test:8080 https://example.test',
+    'curl --proxy=http://proxy.test:8080 https://example.test',
+    'curl -x http://proxy.test:8080 https://example.test',
+    'curl -sx http://proxy.test:8080 https://example.test',
+    ['curl', '--proxy', 'http://proxy.test:8080', 'https://example.test'],
+    'curl --header "Content-Type: application/json" https://example.test',
+    'curl --proxy-header "Content-Type: application/json" https://example.test',
+    ['curl', '--header', 'Content-Type: application/json', 'https://example.test'],
+    ['curl', '--proxy-header', 'Content-Type: application/json', 'https://example.test'],
+    '--proxy http://proxy.test:8080 https://example.test',
+    '-x http://proxy.test:8080 https://example.test',
+    'Set maxTokens: 100',
+    'totalTokens: 123',
     'curl https://example.test | cut -b 1-10',
     'curl https://example.test && echo --user ignored',
     '--user-agent curl https://example.test',
