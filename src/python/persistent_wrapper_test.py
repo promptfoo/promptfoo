@@ -201,6 +201,110 @@ class TestTracing(unittest.TestCase):
         )
 
 
+class TestTracedCallExecution(unittest.TestCase):
+    """Tracing failures must never replay a provider invocation."""
+
+    def setUp(self) -> None:
+        self.tracer = MagicMock()
+        self.manager = self.tracer.start_as_current_span.return_value
+        self.span = self.manager.__enter__.return_value
+        self.args = [
+            "prompt",
+            {},
+            {"traceparent": "00-" + "1" * 32 + "-" + "2" * 16 + "-01"},
+        ]
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        modules = {
+            "opentelemetry.propagate": MagicMock(),
+            "opentelemetry.trace": MagicMock(),
+        }
+        stack.enter_context(patch.dict(sys.modules, modules))
+        stack.enter_context(
+            patch.multiple(
+                persistent_wrapper, _tracer=self.tracer, _tracing_enabled=True
+            )
+        )
+        stack.enter_context(redirect_stderr(io.StringIO()))
+
+    def assert_single_call(self, result=None, error=None, asynchronous=False) -> None:
+        provider = MagicMock(return_value=result, side_effect=error)
+
+        async def async_provider(*args):
+            return provider(*args)
+
+        method = async_provider if asynchronous else provider
+        if error is None:
+            self.assertIs(
+                persistent_wrapper._traced_call(method, self.args, "call_api"), result
+            )
+        else:
+            with self.assertRaises(type(error)) as raised:
+                persistent_wrapper._traced_call(method, self.args, "call_api")
+            self.assertIs(raised.exception, error)
+        provider.assert_called_once_with(*self.args)
+
+    def test_provider_errors_are_not_retried(self) -> None:
+        for operation in (
+            None,
+            self.span.record_exception,
+            self.span.set_status,
+            self.manager.__exit__,
+        ):
+            if operation is not None:
+                operation.side_effect = RuntimeError("telemetry failed")
+            for asynchronous in (False, True):
+                with self.subTest(operation=operation, asynchronous=asynchronous):
+                    self.assert_single_call(
+                        error=ValueError("provider failed"), asynchronous=asynchronous
+                    )
+            if operation is not None:
+                operation.side_effect = None
+
+    def test_process_control_exceptions_are_not_retried(self) -> None:
+        for failure in (None, RuntimeError("span exit failed")):
+            self.manager.__exit__.side_effect = failure
+            for error in (KeyboardInterrupt(), SystemExit()):
+                with self.subTest(failure=failure, error=error):
+                    self.assert_single_call(error=error)
+
+    def test_completed_result_survives_telemetry_errors(self) -> None:
+        def fail_on_response(name, _value):
+            if name == "promptfoo.response.body":
+                raise RuntimeError("response attribute failed")
+
+        for operation, failure in (
+            (self.span.set_attribute, fail_on_response),
+            (self.span.set_status, RuntimeError("span status failed")),
+            (self.manager.__exit__, RuntimeError("span exit failed")),
+        ):
+            operation.side_effect = failure
+            for asynchronous in (False, True):
+                with self.subTest(operation=operation, asynchronous=asynchronous):
+                    self.assert_single_call(
+                        result={"output": "done"}, asynchronous=asynchronous
+                    )
+            operation.side_effect = None
+
+    def test_completed_none_result_is_not_retried(self) -> None:
+        self.manager.__exit__.side_effect = RuntimeError("span exit failed")
+        self.assert_single_call()
+
+    def test_setup_failure_falls_back_once(self) -> None:
+        for operation in (self.manager.__enter__, self.span.set_attribute):
+            with self.subTest(operation=operation):
+                operation.side_effect = RuntimeError("setup failed")
+                self.assert_single_call(result={"output": "done"})
+                operation.side_effect = None
+
+    def test_untraced_calls_execute_once(self) -> None:
+        with patch.object(persistent_wrapper, "_tracing_enabled", False):
+            self.assert_single_call()
+        self.args[2] = {}
+        self.assert_single_call()
+        self.tracer.start_as_current_span.assert_not_called()
+
+
 class TestWorkerProtocol(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

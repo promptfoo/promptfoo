@@ -72,8 +72,20 @@ async function processPromptFile(
       // File is executable
       return await processExecutableFile(filePath, prompt, functionName, labelPath);
     }
-  } catch (_e) {
-    // File doesn't exist or can't be accessed, fall through
+  } catch (error) {
+    // A decimal suffix can look like a file extension. Explicit paths and
+    // absolute paths from glob expansion still refer to files.
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      (error.code === 'ENOENT' || error.code === 'ENAMETOOLONG') &&
+      prompt.raw &&
+      !path.isAbsolute(prompt.raw) &&
+      !/^(?:file:\/\/|\.\.?[\\/])/.test(prompt.raw) &&
+      /\d\.\d+$/.test(prompt.raw)
+    ) {
+      return processString(prompt);
+    }
   }
   return [];
 }
