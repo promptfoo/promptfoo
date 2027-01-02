@@ -36,6 +36,16 @@ it('recognizes raw Langfuse tool observations without a separate tool name attri
   expect(step(span)).toMatchObject({ type: 'tool', name: 'read', args: { target: 'ci.log' } });
 });
 
+it('distinguishes tools that return identical Langfuse outputs', async () => {
+  const output = { 'langfuse.observation.output': '{"ok":true}' };
+  const read = createTrace([observation('tool', output, 'read_file')]);
+  const remove = createTrace([observation('tool', output, 'delete_file')]);
+  const assertion = { type: 'trajectory:tool-used', value: 'delete_file' } as const;
+
+  expect((await runTraceAssertion(assertion, read)).pass).toBe(false);
+  expect((await runTraceAssertion(assertion, remove)).pass).toBe(true);
+});
+
 it('preserves explicit tool names and arguments ahead of Langfuse fallbacks', () => {
   const span = observation('TOOL', { 'gen_ai.tool.name': 'lookup', 'tool.args': '{"id":4}' });
   expect(step(span)).toMatchObject({ type: 'tool', name: 'lookup', args: { id: 4 } });
