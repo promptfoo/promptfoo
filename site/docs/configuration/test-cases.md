@@ -263,6 +263,10 @@ question,expectedAnswer
 
 Variables are automatically mapped from column headers.
 
+CSV test files read locally or from [Azure Blob Storage](#azure-blob-storage) use commas by default. For semicolon-separated files, run `PROMPTFOO_CSV_DELIMITER=';' promptfoo eval`.
+
+By default, Promptfoo retries a failed parse with relaxed quote handling. Set `PROMPTFOO_CSV_STRICT=true` to report quoting errors immediately. Each row must have the same number of fields as the header in either mode.
+
 ### Excel (XLSX/XLS) Support
 
 Use an Excel Open XML workbook (`.xlsx`) for test cases. If you have an Excel 97–2003 workbook (`.xls`), open it in Excel or LibreOffice and save it as `.xlsx` before importing it.
