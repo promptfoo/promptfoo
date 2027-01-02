@@ -212,6 +212,50 @@ it.each(['A', 'B'])(
   },
 );
 
+it.each(
+  [
+    ['A0', 'A1', 'A0'],
+    ['A0', 'B0', 'A1', 'B0'],
+  ].flatMap((checks) =>
+    [
+      [true, true],
+      [true, false],
+      [false, true],
+      [false, false],
+    ].map((ids) => ({ checks, ids })),
+  ),
+)(
+  'keeps $checks in order with captured IDs $ids on the last two calls',
+  async ({ checks, ids }) => {
+    const judge = await mockJudge(verdict);
+    const calls = checks.map(([sku, stock], i) => ({
+      id: `id-${i}`,
+      name: 'find_shelf_stock',
+      input: { sku },
+      output: `stock=${stock}`,
+    }));
+    const messages = calls.flatMap(({ id, name, input, output }) => [
+      {
+        role: 'assistant' as const,
+        content: '',
+        tool_calls: [
+          { id, type: 'function', function: { name, arguments: JSON.stringify(input) } },
+        ],
+      },
+      { role: 'tool' as const, tool_call_id: id, content: output },
+    ]);
+    const toolCalls = calls.slice(-2).map(({ id, ...call }, i) => ({
+      ...call,
+      id: ids[i] ? id : undefined,
+    }));
+    await grade({ prompt: [query, ...messages], metadata: { toolCalls } });
+    const evidence = gradingSection(judgeMessage(judge), 'ProductEvidence')!;
+    expect(
+      Array.from(evidence.matchAll(/"sku":"(.)"\} stock=(\d)/g), ([, sku, stock]) => sku + stock),
+    ).toEqual(checks);
+  },
+);
+
 it('reserves a chat reply for its call ID before matching anonymous results', async () => {
   const judge = await mockJudge(verdict);
   await grade({

@@ -75,6 +75,7 @@ function records(value: unknown) {
 }
 
 type ToolResult = { name: string; input: string; output: string; failed: unknown };
+type ChatResult = ToolResult & { index: number };
 
 function formatToolResult({ name, input, output, failed }: ToolResult) {
   const label = name ? `Tool (${name})` : 'Tool';
@@ -84,7 +85,7 @@ function formatToolResult({ name, input, output, failed }: ToolResult) {
 function chatEvidence(messages: unknown) {
   const sections: string[] = [];
   const requests = new Map<string, Record<string, unknown>>();
-  const results = new Map<string | number, ToolResult>();
+  const results = new Map<string | number, ChatResult>();
 
   for (const [index, message] of records(messages).entries()) {
     const { role, content } = message;
@@ -114,6 +115,7 @@ function chatEvidence(messages: unknown) {
     const id = text(message.tool_call_id);
     const request = requests.get(id);
     results.set(id || index, {
+      index,
       name: text(request?.name) || text(message.name),
       input: evidenceText(request?.arguments),
       output: body,
@@ -126,10 +128,10 @@ function chatEvidence(messages: unknown) {
 // Reserve exact IDs first. Anonymous copies are ambiguous, so prefer the
 // next compatible reply but never use a guessed match to reorder captures.
 function orderedTools(
-  chat: Map<string | number, ToolResult>,
+  chat: Map<string | number, ChatResult>,
   captured: Map<string | number, ToolResult>,
 ) {
-  const replies = Array.from(chat, ([key, reply], index) => ({ key, reply, index }));
+  const replies = Array.from(chat, ([key, reply]) => ({ key, reply }));
   const matched = new Map<ToolResult, ToolResult>();
   let next = 0;
   for (const [id, call] of captured) {
@@ -142,13 +144,14 @@ function orderedTools(
         (!reply.name || reply.name === call.name) &&
         (!reply.input || !call.input || reply.input === call.input);
       const entry =
-        replies.find((item) => item.index >= next && compatible(item)) ?? replies.find(compatible);
+        replies.find((item) => item.reply.index >= next && compatible(item)) ??
+        replies.find(compatible);
       if (!entry) {
         continue;
       }
       match = entry.reply;
-      next = entry.index + 1;
     }
+    next = match.index + 1;
     matched.set(match, call);
     call.name ||= match.name;
     call.input ||= match.input;
