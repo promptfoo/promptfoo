@@ -53,5 +53,6 @@ if __name__ == "__main__":
             {"type": "final_result", "data": result},
             fp,
             ensure_ascii=False,
+            allow_nan=False,
             default=_json_default,
         )
