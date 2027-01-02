@@ -586,36 +586,38 @@ export function mergeComparisonTables(
   mainTable: TablePageResult,
   comparisonData: Array<{ evalId: string; table: TablePageResult }>,
 ): TablePageResult {
+  const tables = [{ evalId: mainEvalId, table: mainTable }, ...comparisonData].map(
+    ({ evalId, table }) => {
+      // v4 uploads can omit prompts. Use only observed extra indices, even for a sparse row.
+      const prompts: Record<number, Prompt> = { ...table.head.prompts };
+      for (const { outputs } of table.body) {
+        if (outputs.length > table.head.prompts.length) {
+          for (const index of Object.keys(outputs).map(Number)) {
+            prompts[index] ??= { raw: '', label: `Prompt ${index + 1}` };
+          }
+        }
+      }
+      return { evalId, table, prompts, columns: Object.keys(prompts).map(Number) };
+    },
+  );
   return {
     head: {
-      prompts: [
-        // Main eval prompts with eval ID prefix
-        ...mainTable.head.prompts.map((prompt) => ({
-          ...prompt,
-          label: `[${mainEvalId}] ${prompt.label || ''}`,
+      prompts: tables.flatMap(({ evalId, prompts, columns }) =>
+        columns.map((column) => ({
+          ...prompts[column],
+          label: `[${evalId}] ${prompts[column].label || ''}`,
         })),
-        // Comparison eval prompts with their eval ID prefixes
-        ...comparisonData.flatMap(({ evalId, table }) =>
-          table.head.prompts.map((prompt) => ({
-            ...prompt,
-            label: `[${evalId}] ${prompt.label || ''}`,
-          })),
-        ),
-      ],
+      ),
       vars: mainTable.head.vars,
     },
-    body: mainTable.body.map((row) => {
-      const testIdx = row.testIdx;
-      // Find matching rows in comparison tables by test index
-      const matchingRows = comparisonData
-        .map(({ table }) => table.body.find((compRow) => compRow.testIdx === testIdx))
-        .filter((r): r is EvaluateTableRow => r !== undefined);
-
-      return {
-        ...row,
-        outputs: [...row.outputs, ...matchingRows.flatMap((r) => r.outputs)],
-      };
-    }),
+    body: mainTable.body.map((row) => ({
+      ...row,
+      outputs: tables.flatMap(({ table, columns }, index) => {
+        const match = index === 0 ? row : table.body.find((other) => other.testIdx === row.testIdx);
+        const outputs = match?.outputs ?? [];
+        return columns.map((column) => outputs[column]);
+      }),
+    })),
   };
 }
 
