@@ -121,6 +121,11 @@ function isDefaultFilter(node: NunjucksAstNode): boolean {
   return node.typename === 'Filter' && (name === 'default' || name === 'd');
 }
 
+function isExistenceTest(node: NunjucksAstNode): boolean {
+  const name = getSymbolName(node.typename === 'FunCall' ? node.name : node);
+  return name === 'defined' || name === 'undefined';
+}
+
 // A later set can change an input before the next iteration. Collect targets
 // independently of lexical bindings, including assignments in conditional bodies.
 function collectSetTargets(root: NunjucksAstNode): Set<string> {
@@ -158,10 +163,10 @@ function knownInput(node: unknown, { vars, assigned }: RenderInputs, scope: Set<
     : undefined;
 }
 
-// Missing names on either side of a fallback lookup are safe. Check both sides
-// for eagerly evaluated expressions like the filter in defaults[locale | trim].
-function defaultRenderDependencies(
-  args: NunjucksAstNode[],
+// Default fallbacks and existence tests accept missing names and lookups.
+// Expressions inside them, such as the filter in defaults[locale | trim], still run.
+function optionalRenderDependencies(
+  pending: unknown[],
   inputs: RenderInputs,
   scope: Set<string>,
 ): NunjucksAstNode[] {
@@ -177,8 +182,7 @@ function defaultRenderDependencies(
     );
   }
 
-  const required = [args[0]];
-  const pending: unknown[] = args.slice(1);
+  const required: NunjucksAstNode[] = [];
   while (pending.length) {
     const arg = pending.pop();
     if (!isNunjucksAstNode(arg) || arg.typename === 'Symbol' || arg.typename === 'Literal') {
@@ -288,7 +292,7 @@ function expressionChildren(
         return [args[0]];
       }
       return typeof mode === 'object' && isDefaultFilter(node)
-        ? defaultRenderDependencies(args, mode, scope)
+        ? [args[0], optionalRenderDependencies(args.slice(1), mode, scope)]
         : args;
     }
     case 'FunCall': {
@@ -301,6 +305,9 @@ function expressionChildren(
     }
     case 'Is': {
       const right = node.right;
+      if (typeof mode === 'object' && isNunjucksAstNode(right) && isExistenceTest(right)) {
+        return [optionalRenderDependencies([node.left], mode, scope), childrenOf(right.args)];
+      }
       if (!isNunjucksAstNode(right) || right.typename === 'Symbol') {
         return [node.left];
       }

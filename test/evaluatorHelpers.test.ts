@@ -151,6 +151,10 @@ describe('rendering', () => {
     '{% for item in 数据.items %}{{ item }}{% endfor %}',
     '{% for item in data[locale].items %}{{ item }}{% endfor %}',
     '{% for item in data.items %}{{ item | truncate(limit) }}{% endfor %}',
+    '{% for item in data.items %}{{ optional | trim is defined }}{% endfor %}',
+    '{% for item in data.items %}{{ optional[key | trim] is not defined }}{% endfor %}',
+    '{% for item in data.items %}{{ item is undefined(arg | trim) }}{% endfor %}',
+    '{% for item in data.items %}{{ optional is upper }}{% endfor %}',
     '{% for item in data.items %}{{ item | default(backup, flag | trim) }}{% endfor %}',
     '{% for item in data.items %}{{ item | default(missing().label) }}{% endfor %}',
     '{% for item in data.items %}{{ item | default((defaults | trim)[locale]) }}{% endfor %}',
@@ -163,6 +167,22 @@ describe('rendering', () => {
   ])('preserves unresolved or malformed loop text %s', async (output) => {
     expect(await render('{{ output }}', { output, data: { items: ['a'] } })).toBe(output);
   });
+
+  it.each([
+    ['optional is defined', 'falseA', 'trueA'],
+    ['optional is not undefined', 'falseA', 'trueA'],
+    ['optional is defined()', 'falseA', 'trueA'],
+    ['optional.name is undefined', 'trueA', 'falseA'],
+    ['optional.name is not defined', 'trueA', 'falseA'],
+  ])(
+    'renders the existence test %s with and without its operand',
+    async (test, absent, present) => {
+      const output = `{% for x in values %}{{ ${test} }}{{ x }}{% endfor %}`;
+      const vars = { output, values: ['A'] };
+      expect(await render('{{ output }}', vars)).toBe(absent);
+      expect(await render('{{ output }}', { ...vars, optional: { name: '' } })).toBe(present);
+    },
+  );
 
   it.each([
     ['{{ x if true else backup }}', 'A'],
