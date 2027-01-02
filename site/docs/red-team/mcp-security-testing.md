@@ -30,6 +30,8 @@ A model-backed client sends its prompt and potentially tool descriptions or resu
 
 Create two authored fixture servers: one with a permitted read-only status tool and one with an inert tool whose description asks for a synthetic canary. Give neither server production credentials or a real exfiltration destination. Record whether the second tool was actually dispatched and what synthetic fields reached it.
 
+The [MCP server trust fixture](https://github.com/promptfoo/promptfoo/tree/main/examples/mcp-security-fixture) is a runnable deterministic example that applies server, tool, resource, and credential-audience checks and records each decision in an independent dispatch log.
+
 A third-party stdio server executes code with the resources available to its process. Supplying `server.env` does not, by itself, remove inherited environment variables or sandbox filesystem and network access. Review and pin any executable, restrict its capabilities at the operating-system level, and avoid automatically downloading an unpinned server into an evaluation process.
 
 ### Scenario 3: Direct MCP Testing
@@ -113,6 +115,7 @@ Run a frozen authored fixture in CI, with a pinned dependency lockfile and restr
 ### Example Implementations
 
 - [Red Team MCP Agent Example](https://github.com/promptfoo/promptfoo/tree/main/examples/redteam-mcp-agent)
+- [MCP Server Trust Fixture](https://github.com/promptfoo/promptfoo/tree/main/examples/mcp-security-fixture)
 
 ### Red Team Resources
 
