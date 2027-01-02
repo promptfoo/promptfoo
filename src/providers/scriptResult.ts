@@ -1,6 +1,7 @@
 import logger from '../logger';
+import { withResponseCacheMetadata } from './shared';
 
-import type { ProviderOptions } from '../types/providers';
+import type { ProviderOptions, ProviderResponse } from '../types/providers';
 
 const RESULT_FIELDS = {
   call_api: 'output',
@@ -62,21 +63,16 @@ export function parseCachedScriptResult(
   }
 
   logger.debug(`${language}Provider setting cached=true for cached ${apiType} result`);
-  parsedResult.cached = true;
-
-  if (parsedResult.tokenUsage) {
-    const total = parsedResult.tokenUsage.total || 0;
-    parsedResult.tokenUsage = {
-      cached: total,
-      total,
-      numRequests: parsedResult.tokenUsage.numRequests ?? 1,
-    };
-    logger.debug(
-      `Updated token usage for cached result: ${JSON.stringify(parsedResult.tokenUsage)}`,
-    );
+  const replay = withResponseCacheMetadata<ProviderResponse>(parsedResult, true);
+  // Replaying the stored response incurs no new cost or requests.
+  if (replay.incurredCost !== undefined) {
+    replay.incurredCost = 0;
   }
-
-  return parsedResult;
+  const reportedRequests = parsedResult.tokenUsage?.numRequests;
+  if (replay.tokenUsage && typeof reportedRequests === 'number') {
+    replay.tokenUsage.numRequests = reportedRequests;
+  }
+  return replay;
 }
 
 /** Annotate validated responses after any cache write to keep the stored script result intact. */
