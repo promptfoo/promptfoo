@@ -54,6 +54,7 @@ import {
   type RenderedHttpMultipartBody,
   renderHttpMultipartBody,
 } from './httpMultipart';
+import { estimateStreamingTokensPerSecond, processStreamingResponse } from './httpStreaming';
 import {
   createTransformRequest,
   createTransformResponse,
@@ -79,6 +80,8 @@ import type {
   ProviderResponse,
   TokenUsage,
 } from '../types/index';
+
+type StreamingMetrics = NonNullable<ProviderResponse['streamingMetrics']>;
 
 const AUTH_TOKEN_CACHE_HMAC_CONTEXT = 'promptfoo:http-auth-token-cache-key';
 const AUTH_TOKEN_CACHE_HMAC_KEY = crypto.randomBytes(32);
@@ -1583,6 +1586,19 @@ async function createHttpsAgent(
   }).compose(createDecompressionInterceptor());
 }
 
+function requestsStreamingTransport(body: unknown): boolean {
+  if (typeof body === 'string') {
+    try {
+      body = JSON.parse(body);
+    } catch {
+      return false;
+    }
+  }
+  return (
+    typeof body === 'object' && body !== null && (body as Record<string, unknown>).stream === true
+  );
+}
+
 export class HttpProvider implements ApiProvider {
   url: string;
   config: HttpProviderConfig;
@@ -2417,17 +2433,46 @@ export class HttpProvider implements ApiProvider {
       logger.debug('[HTTP Provider]: Using custom HTTPS agent for TLS connection');
     }
     const { url, authKey } = this.requestUrl(request.url, request.vars);
-    return fetchWithCache<string>(
-      url,
-      fetchOptions,
-      getRequestTimeoutMs(),
-      'text',
-      {
-        bust: (!raw && !!request.multipartBody) || shouldBustProviderCache(context),
-        sensitiveQueryKey: authKey,
-      },
-      this.config.maxRetries,
-    );
+    const controller = requestsStreamingTransport(body) ? new AbortController() : undefined;
+    let streamingMetrics: StreamingMetrics | undefined;
+    const start = Date.now();
+    const readBody = async (response: Response) => {
+      const result = await processStreamingResponse(response, start, {
+        streamFormat: this.config.streamFormat,
+      });
+      streamingMetrics = result.streamingMetrics;
+      return result.text;
+    };
+    try {
+      const response = await fetchWithCache<string>(
+        url,
+        controller
+          ? {
+              ...fetchOptions,
+              readBody,
+              signal: fetchOptions.signal
+                ? AbortSignal.any([fetchOptions.signal, controller.signal])
+                : controller.signal,
+            }
+          : fetchOptions,
+        getRequestTimeoutMs(),
+        'text',
+        {
+          bust: (!raw && !!request.multipartBody) || shouldBustProviderCache(context),
+          sensitiveQueryKey: authKey,
+        },
+        this.config.maxRetries,
+      );
+      return {
+        ...response,
+        streamingMetrics,
+        // TTFT and total latency share a start time, including retries and body reads.
+        latencyMs: controller ? Date.now() - start : response.latencyMs,
+      };
+    } catch (error) {
+      controller?.abort(error);
+      throw error;
+    }
   }
 
   async callApi(
@@ -2445,6 +2490,7 @@ export class HttpProvider implements ApiProvider {
       statusText,
       headers: responseHeaders,
       latencyMs,
+      streamingMetrics,
     } = await this.sendRequest(request, context, options);
 
     logger.debug(`[HTTP Provider]: Response (HTTP ${status}) received`, {
@@ -2470,7 +2516,13 @@ export class HttpProvider implements ApiProvider {
       }),
     };
     const metadata: NonNullable<ProviderResponse['metadata']> = { http };
-    const ret: ProviderResponse = { latencyMs, cached, metadata, ...(includeRaw && { raw: data }) };
+    const ret: ProviderResponse = {
+      latencyMs,
+      cached,
+      metadata,
+      ...(streamingMetrics && { streamingMetrics }),
+      ...(includeRaw && { raw: data }),
+    };
     if (context?.debug) {
       metadata.transformedRequest =
         raw && !this.config.transformRequest
@@ -2536,6 +2588,27 @@ export class HttpProvider implements ApiProvider {
     prompt: string,
     originalResponse?: unknown,
   ): Promise<ProviderResponse> {
+    // Only the HTTP reader can measure stream timing, not the transformed response.
+    const { streamingMetrics: _ignoredMetrics, ...normalizedOutput } =
+      normalizeResponseTransformResult(parsedOutput);
+    const completionText =
+      typeof normalizedOutput.output === 'string' ? normalizedOutput.output : undefined;
+    const metrics = ret.streamingMetrics;
+    // Without an explicit transform the output can contain SSE framing.
+    if (
+      metrics &&
+      (this.config.transformResponse || this.config.responseParser) &&
+      completionText !== undefined
+    ) {
+      metrics.completionChars = completionText.length;
+      if (metrics.multiChunkDelivery) {
+        metrics.tokensPerSecond = estimateStreamingTokensPerSecond(
+          completionText.length,
+          metrics.totalStreamTime,
+        );
+      }
+    }
+
     const originalTokenUsage =
       originalResponse &&
       typeof originalResponse === 'object' &&
@@ -2544,14 +2617,11 @@ export class HttpProvider implements ApiProvider {
       typeof originalResponse.tokenUsage === 'object'
         ? (originalResponse.tokenUsage as Partial<TokenUsage>)
         : undefined;
-    const normalizedOutput = normalizeResponseTransformResult(parsedOutput);
     // Estimate tokens if enabled
     let estimatedTokenUsage: Partial<TokenUsage> | undefined;
     if (this.config.tokenEstimation?.enabled) {
       const promptText = typeof transformedPrompt === 'string' ? transformedPrompt : prompt;
-      const completionText =
-        typeof normalizedOutput.output === 'string' ? normalizedOutput.output : rawText;
-      estimatedTokenUsage = await this.estimateTokenUsage(promptText, completionText);
+      estimatedTokenUsage = await this.estimateTokenUsage(promptText, completionText ?? rawText);
     }
 
     const result = {
