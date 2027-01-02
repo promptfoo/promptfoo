@@ -52,6 +52,43 @@ it.each([
     ),
   );
 });
+
+it('preserves the mean of equal scores at an inclusive cutoff', async () => {
+  const repeated = (score: number) => target(...Array(3).fill(grade('javascript', score)));
+  const result = await rank([repeated(0.7), candidate(0.7)], { threshold: 0.7 });
+  expect(result.map((r) => r.pass)).toEqual([true, false]);
+  expect(result[0].namedScores?.maxScore).toBe(0.7);
+
+  // A naive average rounds three 0.1s up to the next representable number.
+  const below = await rank([repeated(0.1), candidate(0)], { threshold: 0.10000000000000002 });
+  expect(below.map((r) => r.pass)).toEqual([false, false]);
+});
+
+it('ignores zero-weight grades when checking for equal scores', async () => {
+  const first = target(grade('regex', 1), grade('contains', 0.1), grade('equals', 0.1));
+  const result = await rank([first, candidate(0)], {
+    threshold: 0.1,
+    weights: { regex: 0, contains: 0.7, equals: 0.3 },
+  });
+  expect(result[0]).toMatchObject({
+    pass: true,
+    namedScores: { maxScore: 0.1, assertionCount: 3, totalWeight: 1 },
+  });
+});
+
+it('keeps the weighted quotient for different scores at the cutoff', async () => {
+  const result = await rank([target(grade('contains', 0), grade('equals', 0.5)), candidate(0)], {
+    threshold: 0.2,
+    weights: { contains: 3, equals: 2 },
+  });
+  expect(result[0]).toMatchObject({ pass: true, namedScores: { maxScore: 0.2 } });
+});
+
+it('keeps a zero mean if equal scores have no positive total weight', async () => {
+  const result = await rank([candidate(1), candidate(0)], { weights: { contains: 0 } });
+  expect(result[0].namedScores).toMatchObject({ maxScore: 0, totalWeight: 0 });
+});
+
 it('uses only ordinary assertions and accounts for explicit zero weights, weighted mean and sum', async () => {
   const candidates = [
     target(

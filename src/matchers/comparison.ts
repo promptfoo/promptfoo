@@ -155,6 +155,8 @@ export async function selectMaxScore(
     // Calculate weighted scores for each assertion
     let totalWeightedScore = 0;
     let totalWeight = 0;
+    let firstScore: number | undefined;
+    let equalScores = true;
 
     relevantResults.forEach((componentResult: GradingResult) => {
       const assertionType = componentResult.assertion?.type || 'unknown';
@@ -162,6 +164,10 @@ export async function selectMaxScore(
         options.weights[assertionType] === undefined ? 1.0 : options.weights[assertionType]; // Default weight is 1
 
       const score = componentResult.score || 0;
+      if (weight !== 0) {
+        firstScore ??= score;
+        equalScores &&= score === firstScore;
+      }
       totalWeightedScore += score * weight;
       totalWeight += weight;
     });
@@ -170,6 +176,10 @@ export async function selectMaxScore(
     let aggregateScore: number;
     if (options.method === 'sum') {
       aggregateScore = totalWeightedScore;
+    } else if (totalWeight > 0 && equalScores && typeof firstScore === 'number') {
+      // The mean of identical scores is exact. Multiplying and dividing can
+      // otherwise move it across an inclusive cutoff (e.g. three 0.7s).
+      aggregateScore = firstScore;
     } else {
       // Average method (default)
       aggregateScore = totalWeight > 0 ? totalWeightedScore / totalWeight : 0;
