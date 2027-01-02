@@ -298,7 +298,7 @@ See [`is-sql`](#is-sql) for parser installation, database types, and allowlists 
 
 ### Cost
 
-The `cost` assertion checks whether the cost reported by the selected provider is at or below a specified threshold. Missing, negative, or non-finite costs produce an error for both `cost` and `not-cost`.
+The `cost` assertion passes when the provider’s cost is at or below the threshold. Both `cost` and `not-cost` require a finite, non-negative cost and threshold for pass/fail checks.
 
 This requires the provider to return cost information; an unknown cost cannot be checked. Use `--no-cache` when comparing fresh inference costs, because response-cache cost reporting depends on the provider.
 
@@ -312,7 +312,7 @@ defaultTest:
       threshold: 0.001
 ```
 
-To record the provider's cost in USD without a pass/fail limit, omit `threshold` and set a named `metric` with `weight: 0`. This metric-only form rejects missing, negative, or non-finite costs. The threshold-based form checks only the comparison and does not validate every numeric value; validate provider metadata before using it as a cost gate.
+To record the provider's cost in USD without a pass/fail limit, omit `threshold` and set a named `metric` with `weight: 0`. This metric-only form rejects missing, negative, or non-finite costs.
 
 ```yaml
 defaultTest:
