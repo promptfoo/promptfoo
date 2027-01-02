@@ -3468,11 +3468,13 @@ export class OpenAICodexAppServerProvider implements ApiProvider {
     const detail = [item.error?.message, item.error, item.message].find(
       (value): value is string => typeof value === 'string' && value.length > 0,
     );
-    const message = detail && this.sanitizeTraceText(detail, 'Codex app-server item error');
-    if (message) {
-      return truncateBody(message);
+    const fallback = nonzeroExit ? `Command exited with code ${item.exitCode}` : 'Item failed';
+    // Free-form diagnostics can embed credentials in URLs, including relative query strings.
+    if (!detail || /\/\/|[?#][^?#\s=]*=/.test(detail)) {
+      return fallback;
     }
-    return nonzeroExit ? `Command exited with code ${item.exitCode}` : 'Item failed';
+    const message = this.sanitizeTraceText(detail, 'Codex app-server item error');
+    return message ? truncateBody(message) : fallback;
   }
 
   private getSkillRootPrefixes(

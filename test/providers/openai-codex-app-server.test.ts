@@ -191,22 +191,45 @@ describe('OpenAICodexAppServerProvider', () => {
     );
   });
 
-  it('bounds the span error message without exporting tool output', async () => {
+  it('keeps URL credentials and tool output out of item span errors', async () => {
     const spans = installTracerSpy();
     const turn = await startMockTurn();
+    const url = 'https://example.invalid/lookup?access_token=qa_fake_oauth_0123456789ABCDEF';
+    turn.item({ id: 'oauth-prose', type: 'error', message: `GET ${url} failed` });
     turn.item({
-      id: 'step',
+      id: 'mcp',
+      type: 'mcpToolCall',
+      error: { message: 'GET /lookup?access_token=abc' },
+    });
+    turn.item({
+      id: 'tool',
       type: 'dynamicToolCall',
       success: false,
       contentItems: [{ type: 'inputText', text: 'private result' }],
-      error: 'Timeout ' + 'retry '.repeat(1000),
+      error: 'retry '.repeat(670) + url,
     });
+    await turn.complete();
+
+    const items = spans.filter((span) => span.attributes['codex.app_server.item.id']);
+    expect(items).toHaveLength(3);
+    for (const span of items) {
+      expect(span.status).toEqual({ code: SpanStatusCode.ERROR, message: 'Item failed' });
+      expect(JSON.stringify(span.attributes)).not.toContain('private result');
+    }
+  });
+
+  it.each([4096, 4097])('bounds a %i-character item span error', async (length) => {
+    const spans = installTracerSpy();
+    const turn = await startMockTurn();
+    const message = 'Retry '.repeat(700).slice(0, length);
+    turn.item({ id: 'step', type: 'error', message });
     await turn.complete();
 
     const span = spans.find((span) => span.attributes['codex.app_server.item.id'] === 'step');
     expect(span?.status.message).toHaveLength(4096);
-    expect(span?.status.message).toMatch(/^Timeout .*\[truncated\]$/);
-    expect(JSON.stringify(span?.attributes)).not.toContain('private result');
+    expect(span?.status.message).toEqual(
+      length === 4096 ? message : expect.stringMatching(/\[truncated\]$/),
+    );
   });
 
   it.each([
