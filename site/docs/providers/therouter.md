@@ -1,18 +1,20 @@
 ---
 title: TheRouter
 sidebar_label: TheRouter
-description: 'Use TheRouter with promptfoo to evaluate models behind one OpenAI-compatible gateway, configure ordered fallback chains, select upstream providers, and switch between global and APAC edge endpoints.'
+description: 'Evaluate models through TheRouter with Promptfoo using Chat Completions. Select upstream providers, set ordered fallback models, and route requests through APAC.'
+sidebar_position: 85
 ---
 
 # TheRouter
 
-[TheRouter](https://therouter.ai/) is an OpenAI-compatible LLM routing and governance gateway providing unified access to models from OpenAI, Anthropic, Google, DeepSeek, Qwen, and other upstream providers with automatic failover and per-request provider selection.
-
-TheRouter follows the OpenAI Chat Completions format — see the [OpenAI provider documentation](/docs/providers/openai/) for shared request options.
+Use `therouter:<model>` to call [TheRouter](https://therouter.ai/) through its
+OpenAI-compatible Chat Completions endpoint. See the [OpenAI provider](/docs/providers/openai/)
+for shared settings and review [upstream data policies](https://therouter.ai/docs/guides/privacy/logging/)
+before sending sensitive data.
 
 ## Setup
 
-1. Create an API key in the [TheRouter console](https://therouter.ai/).
+1. Create an API key in [TheRouter](https://therouter.ai/).
 2. Set `THEROUTER_API_KEY` in your environment, or pass `apiKey` / `apiKeyEnvar` in provider config:
 
 ```bash
@@ -30,22 +32,18 @@ providers:
     config:
       temperature: 0.2
       max_tokens: 1000
-
-  - id: therouter:anthropic/claude-sonnet-4.5
-    config:
-      max_tokens: 2000
-
-  - id: therouter:openai/gpt-6.2-astra
-    config:
-      max_tokens: 1000
 ```
 
 ## Endpoints and APAC Edge Routing
 
-By default, requests target TheRouter's global endpoint (`https://api.therouter.ai/v1`). To route through TheRouter's APAC Hong Kong edge gateway (`https://hk-api.therouter.ai/v1`) or a custom gateway URL, use `region: apac`, `THEROUTER_API_BASE_URL`, or `apiBaseUrl`:
+Requests go to `https://api.therouter.ai/v1` by default. Set `region: apac`
+to use `https://hk-api.therouter.ai/v1`. An explicit `apiBaseUrl` takes priority
+over the region, which takes priority over `THEROUTER_API_BASE_URL`.
 
-- Resolution order: `config.apiBaseUrl` → `config.region: apac` (`https://hk-api.therouter.ai/v1`) → `THEROUTER_API_BASE_URL` → `https://api.therouter.ai/v1`
-- Generic `OPENAI_API_KEY`, `OPENAI_API_HOST`, `OPENAI_API_BASE_URL`, and `OPENAI_BASE_URL` environment variables are ignored so OpenAI settings never misroute TheRouter traffic.
+For a different origin, explicitly select a credential with `apiKeyEnvar` or
+`apiKey`. For an unauthenticated proxy, set `apiKeyRequired: false`. Reload
+the provider to change its endpoint. OpenAI credentials and endpoint environment
+variables do not apply by default.
 
 ```yaml
 providers:
@@ -56,7 +54,7 @@ providers:
 
 ## Automatic Model Fallbacks (`models`)
 
-Configure an ordered fallback chain with `models`. When the primary `model` fails due to downtime, 429 rate limits, or 5xx errors, TheRouter walks the fallback candidates in priority order:
+Use `models` for [ordered fallbacks](https://therouter.ai/docs/guides/routing/model-fallbacks/). TheRouter tries these models if the primary model is unavailable.
 
 ```yaml
 providers:
@@ -67,7 +65,12 @@ providers:
         - google/gemini-3.8-flash
 ```
 
-Both provider-level and prompt-level `config.models` support Nunjucks variable substitution (for example `{{ fallback_model }}`). Promptfoo also inspects both the effective model and fallback candidates so unsupported sampling parameters (such as `temperature` on DeepSeek Reasoner/R1 and Claude models with deprecated sampling controls such as Opus 4.7+) are omitted automatically, while models that accept sampling (such as `anthropic/claude-opus-4.6`) retain `temperature` when configured.
+The provider and prompt settings for `models` and `provider` accept templates
+such as `{{ fallback_model }}`. Prompt settings take priority. Promptfoo checks
+the primary and fallback models before sending sampling parameters. For example,
+a DeepSeek R1 fallback removes `temperature`. A Claude Opus 4.7 fallback also
+removes `top_p` and `top_k`. On GPT-6 Sol, `reasoning_effort: none` allows
+sampling when the selected models support it.
 
 ## Provider Selection Policies (`provider`)
 
