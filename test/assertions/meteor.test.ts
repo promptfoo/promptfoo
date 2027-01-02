@@ -136,6 +136,26 @@ describe('METEOR matching', () => {
     expect(result.score).toBe(101 / 128);
   });
 
+  it.each(['。', '．', '.。．'])('strips trailing full stops %s in either text', async (suffix) => {
+    const sentence = '北京 今天 下雨';
+    // Three exact matches in one chunk give F-mean 1 with a fragmentation penalty of 1/54.
+    expect((await score(sentence + suffix, sentence)).score).toBeCloseTo(53 / 54, 12);
+    expect((await score(sentence, sentence + suffix)).score).toBeCloseTo(53 / 54, 12);
+    expect((await score(`北京${suffix}今天`, '北京今天')).score).toBe(0);
+  });
+
+  it('does not count standalone full stops as matched words', async () => {
+    // Only 北京 matches, so the single-word fragmentation penalty applies.
+    expect((await score('北京 。', '北京 ．')).score).toBe(0.5);
+    expect((await score('北京 .', '北京 。')).score).toBe(0.5);
+  });
+
+  it('ignores surrounding whitespace and full-stop tokens across references', async () => {
+    const result = await score('  北京 。 今天．\n', ['other', '北京 今天']);
+    expect(result.score).toBeCloseTo(15 / 16, 12);
+    expect((await score('。 ．', '.')).score).toBe(0);
+  });
+
   it('inverts the computed score and threshold result', async () => {
     const result = await score('cat dog', 'cat dog bird', { inverse: true, threshold: 0.7 });
 

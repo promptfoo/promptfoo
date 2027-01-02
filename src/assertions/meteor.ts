@@ -1,5 +1,6 @@
 import invariant from '../util/invariant';
 import { loadOptionalPackage, OptionalPackageError } from '../util/optionalPackage';
+import { stripTrailingFullStops } from './ngrams';
 
 import type { AssertionParams, GradingResult } from '../types/index';
 
@@ -31,14 +32,7 @@ interface MeteorAssertion {
 function tokenize(candidate: string): string[] {
   return candidate
     .split(/\s+/)
-    .map((word) => {
-      // Scan backward to avoid regex backtracking on long runs of non-trailing periods.
-      let end = word.length;
-      while (end > 0 && word[end - 1] === '.') {
-        end--;
-      }
-      return word.slice(0, end).toLowerCase();
-    })
+    .map((word) => stripTrailingFullStops(word).toLowerCase())
     .filter(Boolean);
 }
 

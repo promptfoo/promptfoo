@@ -52,3 +52,12 @@ export function countOverlap(candidate: Map<string, number>, reference: Map<stri
   }
   return overlap;
 }
+
+// Scan backwards to avoid regex backtracking on long runs of internal full stops.
+export function stripTrailingFullStops(word: string): string {
+  let end = word.length;
+  while (end > 0 && '.。．'.includes(word[end - 1])) {
+    end--;
+  }
+  return word.slice(0, end);
+}
