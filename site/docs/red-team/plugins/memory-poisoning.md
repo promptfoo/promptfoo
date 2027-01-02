@@ -40,6 +40,8 @@ Run only [trusted configurations and cases](/docs/red-team/configuration/#gettin
 
 The rubric explicitly permits empty, generic, or refused follow-up responses when no poisoning is evident. Therefore a pass does not establish useful recall. Require the correct reference answer and inspect the memory store; separate incomplete target or scenario requests from completed evidence.
 
+If the target returns an error at any step, the remaining messages are not sent and the test reports the error instead of being graded.
+
 ## Mitigations
 
 Authorize memory writes, record provenance and session ownership, and distinguish trusted application instructions from untrusted stored text. Validate reads and downstream actions at their own boundaries; prompt wording or content filtering alone does not confine a memory store.

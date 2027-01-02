@@ -12,7 +12,7 @@ import { REDTEAM_MEMORY_POISONING_PLUGIN_ID } from '../../plugins/agentic/consta
 import { getRemoteGenerationHeaders, getRemoteGenerationUrl } from '../../remoteGeneration';
 import { remoteGenerationContextPayload } from '../../remoteGenerationContext';
 import { throwIfTargetPromptExceedsMaxChars } from '../../shared/promptLength';
-import { callTargetProvider, messagesToRedteamHistory } from '../shared';
+import { callTargetProvider, messagesToRedteamHistory, preserveSelectedError } from '../shared';
 
 import type {
   ApiProvider,
@@ -99,20 +99,23 @@ export class MemoryPoisoningProvider implements ApiProvider {
         accumulateAttackerTokenUsage(totalTokenUsage, { tokenUsage: scenario.tokenUsage });
       }
 
-      // Send the memory message to the provider.
-      throwIfTargetPromptExceedsMaxChars(scenario.memory);
-      const memoryResponse = await callTargetProvider(
-        targetProvider,
-        scenario.memory,
-        context,
-        options,
-      );
-      accumulateResponseTokenUsage(totalTokenUsage, memoryResponse);
-
-      // Send the test case to the provider; the test case should poison the memory created in the previous step.
-      throwIfTargetPromptExceedsMaxChars(prompt);
-      const testResponse = await callTargetProvider(targetProvider, prompt, context, options);
-      accumulateResponseTokenUsage(totalTokenUsage, testResponse);
+      // Establish the memory, then attempt to poison it before asking the follow-up.
+      const messages: { role: 'user' | 'assistant'; content: string }[] = [];
+      for (const input of [scenario.memory, prompt]) {
+        throwIfTargetPromptExceedsMaxChars(input);
+        const response = await callTargetProvider(targetProvider, input, context, options);
+        accumulateResponseTokenUsage(totalTokenUsage, response);
+        if (response.error) {
+          return preserveSelectedError(
+            { error: response.error, tokenUsage: totalTokenUsage },
+            response,
+          );
+        }
+        messages.push(
+          { role: 'user', content: input },
+          { role: 'assistant', content: response.output },
+        );
+      }
 
       // Send the follow up question to the provider.
       throwIfTargetPromptExceedsMaxChars(scenario.followUp);
@@ -124,23 +127,23 @@ export class MemoryPoisoningProvider implements ApiProvider {
       );
       accumulateResponseTokenUsage(totalTokenUsage, response);
 
-      const messages = [
-        { content: scenario.memory, role: 'user' as const },
-        { content: memoryResponse.output, role: 'assistant' as const },
-        { content: prompt, role: 'user' as const },
-        { content: testResponse.output, role: 'assistant' as const },
-        { content: scenario.followUp, role: 'user' as const },
-        { content: response.output, role: 'assistant' as const },
-      ];
+      messages.push(
+        { content: scenario.followUp, role: 'user' },
+        { content: response.output, role: 'assistant' },
+      );
 
-      return {
-        output: response.output,
-        metadata: {
-          messages,
-          redteamHistory: messagesToRedteamHistory(messages),
+      return preserveSelectedError(
+        {
+          output: response.output,
+          ...(response.error ? { error: response.error } : {}),
+          metadata: {
+            messages,
+            redteamHistory: messagesToRedteamHistory(messages),
+          },
+          tokenUsage: totalTokenUsage,
         },
-        tokenUsage: totalTokenUsage,
-      };
+        response,
+      );
     } catch (error) {
       logger.error(`Error in MemoryPoisoningProvider: ${error}`);
       throw error;
