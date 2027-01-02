@@ -68,3 +68,49 @@ it.each([{ tools: undefined }, { tools: [] }])(
     expect(sentJson().choice).toBe('required');
   },
 );
+
+function sendGoogleTool(parameters: Record<string, unknown>) {
+  return call(
+    post(
+      { tools: '{{tools}}' },
+      {
+        tools: [{ type: 'function', function: { name: 'lookup', parameters } }],
+        transformToolsFormat: 'google',
+      },
+    ),
+  );
+}
+
+it('renders Google references and retains HTTP-only constraints and NULL alternatives', async () => {
+  const parameters = {
+    type: 'object',
+    properties: {
+      scores: { type: 'array', items: { $ref: '#/$defs/Score', maximum: 1 } },
+      choice: { anyOf: [{ $ref: '#/$defs/Score' }, { type: 'null' }] },
+    },
+    $defs: { Score: { type: ['integer', 'number'], minimum: 0, default: 0 } },
+  };
+  await sendGoogleTool(parameters);
+  expect(sentJson().tools[0].functionDeclarations[0].parameters).toEqual({
+    type: 'OBJECT',
+    properties: {
+      scores: { type: 'ARRAY', items: { type: 'NUMBER', minimum: 0, maximum: 1 } },
+      choice: { anyOf: [{ type: 'NUMBER', minimum: 0 }, { type: 'NULL' }] },
+    },
+  });
+});
+
+it.each([
+  [{ items: false }, { items: { type: 'string' } }],
+  [{ pattern: '^a' }, { pattern: 'b$' }],
+  [{ anyOf: [{ type: 'string' }] }, { anyOf: [{ type: 'number' }] }],
+])('fails before sending incompatible Google constraints %j and %j', async (base, sibling) => {
+  await expect(
+    sendGoogleTool({
+      type: 'object',
+      properties: { value: { $ref: '#/base', ...sibling } },
+      base,
+    }),
+  ).rejects.toThrow(/schema/i);
+  expect(fetch).not.toHaveBeenCalled();
+});

@@ -22,16 +22,18 @@ import { resolveProviderEnv } from '../env';
 import { encodePcmToWav } from '../pcm';
 import {
   clampCachedTokens,
+  isOpenAIToolArray,
+  openaiToolsToGoogle,
   type ProviderConfig,
   parseChatPrompt,
   parseToolCallArguments,
   transformToolChoice,
-  transformTools,
 } from '../shared';
 import { InvalidToolSchemaError } from '../toolSchemaError';
 import { loadCredentials } from './auth';
 import { GEMINI_4_MODELS, GEMINI_4_XHIGH_MODELS, GEMINI_FLASH_MODELS } from './modelCatalog';
 import { GOOGLE_MODELS, type GoogleModel, type GoogleModelCost } from './shared';
+import { sanitizeGoogleToolSchema } from './toolSchema';
 import { VALID_SCHEMA_TYPES } from './types';
 import type { AnySchema } from 'ajv';
 
@@ -577,12 +579,13 @@ export async function loadGoogleTools(
         options.abortSignal,
       )
     : [];
-  const transformedTools = Array.isArray(loadedTools)
-    ? (transformTools(loadedTools, 'google') as Tool[])
-    : loadedTools
-      ? [loadedTools]
-      : [];
-  return normalizeTools(transformedTools);
+  if (isOpenAIToolArray(loadedTools)) {
+    // Keep references intact until normalizeTools has selected the declarations to send.
+    return normalizeTools(openaiToolsToGoogle(loadedTools, 'native') as Tool[]);
+  }
+  return normalizeTools(
+    Array.isArray(loadedTools) ? loadedTools : loadedTools ? [loadedTools] : [],
+  );
 }
 
 function getServiceTierCacheRead(
@@ -2462,321 +2465,8 @@ export function validateFunctionCall(
   }
 }
 
-/**
- * Properties supported by Gemini's function calling API.
- * Based on Google's Schema type definition and API documentation.
- * @see https://ai.google.dev/api/caching#Schema
- */
-const GEMINI_SUPPORTED_SCHEMA_PROPERTIES = new Set([
-  'type',
-  'format',
-  'description',
-  'nullable',
-  'enum',
-  'maxItems',
-  'minItems',
-  'properties',
-  'required',
-  'propertyOrdering',
-  'items',
-]);
-
-/**
- * Valid JSON Schema types mapped to Gemini's expected format (uppercase).
- */
-const JSON_SCHEMA_TYPE_MAP: Record<string, string> = {
-  string: 'STRING',
-  number: 'NUMBER',
-  integer: 'INTEGER',
-  boolean: 'BOOLEAN',
-  array: 'ARRAY',
-  object: 'OBJECT',
-  null: 'STRING', // Gemini doesn't support null type, fall back to STRING
-};
-
-/**
- * Resolves a local JSON Pointer reference (e.g. `#/$defs/Address`) against the
- * root schema. Returns undefined for external or unresolvable references.
- */
-function resolveLocalSchemaRef(
-  ref: string,
-  root: Record<string, any>,
-): Record<string, any> | boolean | undefined {
-  if (!ref.startsWith('#/')) {
-    return undefined;
-  }
-
-  let current: any = root;
-  for (const rawSegment of ref.slice(2).split('/')) {
-    let segment: string;
-    try {
-      segment = decodeURIComponent(rawSegment).replace(/~1/g, '/').replace(/~0/g, '~');
-    } catch {
-      return undefined;
-    }
-    if (!current || typeof current !== 'object' || !(segment in current)) {
-      return undefined;
-    }
-    current = current[segment];
-  }
-
-  if (typeof current === 'boolean') {
-    return current;
-  }
-  return current && typeof current === 'object' && !Array.isArray(current) ? current : undefined;
-}
-
-function resolveRefOrThrow(
-  ref: string,
-  root: Record<string, any>,
-): Record<string, any> | true | undefined {
-  const resolved = resolveLocalSchemaRef(ref, root);
-  if (resolved === false) {
-    throw new Error(`Unsatisfiable schema: ${ref} resolves to false, which Gemini cannot express`);
-  }
-  return resolved;
-}
-
-function intersectSchemaTypes(resolvedValue: any, siblingValue: any): string | string[] {
-  const normalize = (value: any): string[] =>
-    (Array.isArray(value) ? value : [value])
-      .filter((type): type is string => typeof type === 'string')
-      .map((type) => type.toLowerCase());
-  const resolvedTypes = normalize(resolvedValue);
-  const siblingTypes = normalize(siblingValue);
-  if (resolvedTypes.length === 0 || siblingTypes.length === 0) {
-    return siblingValue;
-  }
-  const intersection = resolvedTypes.filter(
-    (type) =>
-      siblingTypes.includes(type) ||
-      (type === 'integer' && siblingTypes.includes('number')) ||
-      (type === 'number' && siblingTypes.includes('integer')),
-  );
-  const narrowed = intersection.map((type) =>
-    type === 'number' && (resolvedTypes.includes('integer') || siblingTypes.includes('integer'))
-      ? 'integer'
-      : type,
-  );
-  const unique = [...new Set(narrowed)];
-  if (unique.length === 0) {
-    throw new Error(
-      `Unsatisfiable schema: type ${resolvedTypes.join('|')} does not intersect ${siblingTypes.join('|')}`,
-    );
-  }
-  return unique.length === 1 ? unique[0] : unique;
-}
-
-function convertSchemaType(value: any): any {
-  if (typeof value === 'string') {
-    return JSON_SCHEMA_TYPE_MAP[value.toLowerCase()] || value.toUpperCase();
-  }
-  if (Array.isArray(value)) {
-    return value.map((type) => (typeof type === 'string' ? convertSchemaType(type) : type));
-  }
-  return value;
-}
-
-/**
- * Merges a referenced schema with the sibling keywords next to its `$ref`.
- * Under JSON Schema semantics both sides apply, so constraint keywords are
- * combined instead of letting the sibling replace the referenced constraint:
- * `required`/`propertyOrdering` union, `properties`/`items` merge
- * recursively, `enum` intersects, and item-count bounds keep the stricter
- * value. Annotation keywords such as `description` let the sibling win.
- */
-function isSchemaRecord(value: any): value is Record<string, any> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function mergeSchemaProperties(
-  resolved: Record<string, any>,
-  siblings: Record<string, any>,
-  root: Record<string, any>,
-  activeRefs: ReadonlySet<string>,
-): Record<string, any> {
-  const properties: Record<string, any> = { ...resolved };
-  for (const [propName, propSchema] of Object.entries(siblings)) {
-    const existing = properties[propName];
-    properties[propName] =
-      isSchemaRecord(existing) && isSchemaRecord(propSchema)
-        ? mergeReferencedSchema(existing, propSchema, root, activeRefs)
-        : propSchema;
-  }
-  return properties;
-}
-
-function mergeSchemaKeyword(
-  key: string,
-  resolvedValue: any,
-  siblingValue: any,
-  root: Record<string, any>,
-  activeRefs: ReadonlySet<string>,
-): any {
-  switch (key) {
-    case 'type':
-      return intersectSchemaTypes(resolvedValue, siblingValue);
-    case 'required':
-    case 'propertyOrdering':
-      return Array.isArray(resolvedValue) && Array.isArray(siblingValue)
-        ? [...new Set([...resolvedValue, ...siblingValue])]
-        : siblingValue;
-    case 'enum':
-      return Array.isArray(resolvedValue) && Array.isArray(siblingValue)
-        ? resolvedValue.filter((value) => siblingValue.includes(value))
-        : siblingValue;
-    case 'minItems':
-      return typeof resolvedValue === 'number'
-        ? Math.max(resolvedValue, siblingValue)
-        : siblingValue;
-    case 'maxItems':
-      return typeof resolvedValue === 'number'
-        ? Math.min(resolvedValue, siblingValue)
-        : siblingValue;
-    case 'properties':
-      return isSchemaRecord(resolvedValue) && isSchemaRecord(siblingValue)
-        ? mergeSchemaProperties(resolvedValue, siblingValue, root, activeRefs)
-        : siblingValue;
-    case 'items':
-      return isSchemaRecord(resolvedValue) && isSchemaRecord(siblingValue)
-        ? mergeReferencedSchema(resolvedValue, siblingValue, root, activeRefs)
-        : siblingValue;
-    case 'nullable':
-      return Boolean(resolvedValue) && Boolean(siblingValue);
-    default:
-      return siblingValue;
-  }
-}
-
-/**
- * Expands a local `$ref` on one side of a merge so its constraints take
- * part in the merge instead of being overwritten by the other side's
- * `$ref` (e.g. a nested property referenced from both the referenced
- * schema and its sibling `properties`). Recursive or unresolvable
- * references are left as-is for the sanitizer to drop.
- */
-function expandSchemaRef(
-  schema: Record<string, any>,
-  root: Record<string, any>,
-  activeRefs: ReadonlySet<string>,
-): Record<string, any> {
-  if (typeof schema.$ref === 'string' && !activeRefs.has(schema.$ref)) {
-    const resolved = resolveRefOrThrow(schema.$ref, root);
-    if (resolved === true) {
-      const { $ref: _ref, ...siblings } = schema;
-      return siblings;
-    }
-    if (resolved) {
-      const { $ref: _ref, ...siblings } = schema;
-      return mergeReferencedSchema(resolved, siblings, root, new Set([...activeRefs, schema.$ref]));
-    }
-  }
-  return schema;
-}
-
-function mergeReferencedSchema(
-  resolved: Record<string, any>,
-  siblings: Record<string, any>,
-  root: Record<string, any>,
-  activeRefs: ReadonlySet<string>,
-): Record<string, any> {
-  const left = expandSchemaRef(resolved, root, activeRefs);
-  const right = expandSchemaRef(siblings, root, activeRefs);
-  const merged: Record<string, any> = { ...left };
-  for (const [key, siblingValue] of Object.entries(right)) {
-    merged[key] =
-      left[key] === undefined
-        ? siblingValue
-        : mergeSchemaKeyword(key, left[key], siblingValue, root, activeRefs);
-  }
-  return merged;
-}
-
-function sanitizeSchemaForGeminiInternal(
-  schema: Record<string, any>,
-  root: Record<string, any>,
-  activeRefs: ReadonlySet<string>,
-): Record<string, any> {
-  if (!schema || typeof schema !== 'object') {
-    return schema;
-  }
-
-  // Gemini's Schema subset cannot express $ref/$defs, so inline local
-  // references instead of dropping them (which would empty the property).
-  // Sibling keywords merge with the referenced schema (see
-  // mergeReferencedSchema). A reference already being expanded on this
-  // branch is recursive and cannot be inlined finitely, so it falls
-  // through like an unresolvable reference: the $ref is dropped but any
-  // supported sibling keywords (e.g. description) are kept.
-  if (typeof schema.$ref === 'string' && !activeRefs.has(schema.$ref)) {
-    const resolved = resolveRefOrThrow(schema.$ref, root);
-    if (resolved === true) {
-      const { $ref: _ref, ...siblings } = schema;
-      return sanitizeSchemaForGeminiInternal(siblings, root, activeRefs);
-    }
-    if (resolved) {
-      const { $ref: _ref, ...siblings } = schema;
-      const expandedRefs = new Set([...activeRefs, schema.$ref]);
-      return sanitizeSchemaForGeminiInternal(
-        mergeReferencedSchema(resolved, siblings, root, expandedRefs),
-        root,
-        expandedRefs,
-      );
-    }
-    // External or unresolvable reference: fall through and keep any
-    // supported sibling keywords, dropping the $ref itself.
-  }
-
-  const result: Record<string, any> = {};
-
-  for (const [key, value] of Object.entries(schema)) {
-    // Skip properties not supported by Gemini
-    if (!GEMINI_SUPPORTED_SCHEMA_PROPERTIES.has(key)) {
-      continue;
-    }
-
-    if (key === 'type') {
-      result[key] = convertSchemaType(value);
-    } else if (key === 'properties' && typeof value === 'object' && value !== null) {
-      // Recursively sanitize each property schema
-      result[key] = {};
-      for (const [propName, propSchema] of Object.entries(value)) {
-        if (typeof propSchema === 'object' && propSchema !== null) {
-          result[key][propName] = sanitizeSchemaForGeminiInternal(
-            propSchema as Record<string, any>,
-            root,
-            activeRefs,
-          );
-        } else {
-          result[key][propName] = propSchema;
-        }
-      }
-    } else if (key === 'items' && typeof value === 'object' && value !== null) {
-      // Recursively sanitize array item schema
-      result[key] = sanitizeSchemaForGeminiInternal(value as Record<string, any>, root, activeRefs);
-    } else {
-      // Pass through allowed primitive values (enum, required, maxItems, etc.)
-      result[key] = value;
-    }
-  }
-
-  return result;
-}
-
-/**
- * Recursively sanitizes a JSON Schema for Gemini API compatibility.
- *
- * - Removes unsupported properties (additionalProperties, $schema, default, title, etc.)
- * - Inlines local $ref references (e.g. `#/$defs/...`) against the root schema,
- *   since Gemini cannot express them; recursive references collapse to `{}`
- * - Converts type values to uppercase (string → STRING, object → OBJECT)
- * - Recursively processes nested schemas in 'properties' and 'items'
- *
- * @param schema - The JSON Schema object to sanitize
- * @returns A sanitized schema compatible with Gemini's function calling API
- */
 export function sanitizeSchemaForGemini(schema: Record<string, any>): Record<string, any> {
-  return sanitizeSchemaForGeminiInternal(schema, schema, new Set());
+  return sanitizeGoogleToolSchema(schema, 'native');
 }
 
 /**

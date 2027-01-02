@@ -46,8 +46,9 @@ describe.each([
           type: 'object' as const,
           additionalProperties: false,
           required: ['prompts'],
+          $defs: { Limit: { type: ['number', 'integer'], default: 5 } },
           properties: {
-            limit: { type: 'number' },
+            limit: { $ref: '#/$defs/Limit' },
             prompts: {
               type: 'array',
               items: {
