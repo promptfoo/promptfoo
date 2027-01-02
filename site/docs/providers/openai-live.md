@@ -90,6 +90,8 @@ Output audio is capped by the configured format and capture duration, with a max
 
 ## Backend delegation
 
+In `instructions`, tell `gpt-live-1.2` and `gpt-live-1.1` when to delegate in plain language, for example, `Delegate to the backend when the caller asks about an order.` For `gpt-live-1`, use `Generate <|SpawnThinking|> when...` instead. See [OpenAI's prompting guide](https://developers.openai.com/api/docs/guides/live-prompting).
+
 For managed Responses delegation, set `delegation.type: responses` and `delegation.responses.model` to a nonempty string of at most 256 UTF-8 bytes. The backend can use `function` and `web_search` tools. It has its own instructions, token limit, reasoning settings, and service tier. Follow [OpenAI's delegation configuration](https://developers.openai.com/api/docs/guides/live-delegation) for supported settings.
 
 To send up to 15 seconds of audio from the end of the latest caller turn alongside the transcript, set `delegation.responses.include_input_audio: true` and choose an audio-capable backend such as `gpt-6.3-astra`. The default is `false`.
@@ -146,6 +148,6 @@ Safety interventions are graded as refusals rather than errors. A moderation err
 
 `metadata.voiceSeconds` is the latest valid cumulative usage snapshot. Usage must be finite, nonnegative, and no greater than `REQUEST_TIMEOUT_MS` rounded up to seconds. `metadata.finalUsageConfirmed` is true only when `session.closed` supplies valid final usage. A dropped connection preserves partial output and observed usage, and reports an error. Numeric overflow in voice, backend, or total cost reports an error and omits the affected cost.
 
-For the models listed above, voice cost uses the reported seconds and the [active audio rate](https://developers.openai.com/api/docs/pricing#live-session-duration). Set `costPerMinute` to override that rate or price another model. Responses token usage and model cost are accumulated separately from nested backend events. `cost` includes confirmed voice and backend model costs, excluding hosted-tool fees. Client-managed backend costs are unknown, so those sessions expose voice cost in `metadata.voiceCost` and omit total cost.
+For the models listed above, voice cost uses the reported seconds and the [active audio rate](https://developers.openai.com/api/docs/pricing#live-session-duration). Set `costPerMinute` to override that rate or price another model. The standby rate applies to paused WebRTC sessions, not this WebSocket provider. Responses token usage and model cost are accumulated separately from nested backend events. `cost` includes confirmed voice and backend model costs, excluding hosted-tool fees. Client-managed backend costs are unknown, so those sessions expose voice cost in `metadata.voiceCost` and omit total cost.
 
 See the [runnable example](https://github.com/promptfoo/promptfoo/tree/main/examples/openai-live) and [OpenAI's Live session guide](https://developers.openai.com/api/docs/guides/live-conversations).

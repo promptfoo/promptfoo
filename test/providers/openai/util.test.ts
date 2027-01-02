@@ -1,6 +1,7 @@
 import OpenAI from 'openai';
 import { describe, expect, it } from 'vitest';
 import { calculateOpenAIUsageCost } from '../../../src/providers/openai/billing';
+import { isKnownOpenAiLiveModel } from '../../../src/providers/openai/routing';
 import {
   assertOpenAiApiModel,
   calculateOpenAICost,
@@ -32,6 +33,30 @@ it('preserves the message from a non-SDK failure', () => {
 
 const chat = OPENAI_CHAT_MODELS.map((m) => m.id);
 const realtime = OPENAI_REALTIME_MODELS.map((m) => m.id);
+
+describe('isKnownOpenAiLiveModel', () => {
+  it.each([
+    'gpt-live-1',
+    'gpt-live-1.1',
+    'gpt-live-1.2',
+    'gpt-live-1-2026-09-01',
+    'gpt-live-1.1-2026-11-20',
+  ])('matches %s', (model) => {
+    expect(isKnownOpenAiLiveModel(model)).toBe(true);
+  });
+
+  it.each([
+    'gpt-live-transcribe',
+    'gpt-live-1-preview',
+    'gpt-live-1.10',
+    'gpt-live-1x1',
+    'gpt-live-11',
+    'gpt-live-9.99-fakemodel',
+    'vendor/gpt-live-1.1',
+  ])('does not match %s', (model) => {
+    expect(isKnownOpenAiLiveModel(model)).toBe(false);
+  });
+});
 
 describe('model lifecycle', () => {
   it.each([

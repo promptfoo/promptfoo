@@ -751,9 +751,11 @@ describe('OpenAiLiveProvider', () => {
   it.each([
     ['gpt-live-1-2026-09-01', 0.025],
     ['gpt-live-1.1', 0.025],
+    ['gpt-live-1.1-2026-11-20', 0.025],
     ['gpt-live-1.2', 0.025],
     ['gpt-live-1.2-2026-12-18', 0.025],
     ['gpt-live-1.3', undefined],
+    ['gpt-live-9.99-fakemodel', undefined],
     ['gpt-live-1-preview', undefined],
   ] as const)('resolves the voice rate for %s', async (model, expected) => {
     const { finish, socket } = await open(provider({}, model));
