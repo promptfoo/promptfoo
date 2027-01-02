@@ -8,6 +8,21 @@ description: Troubleshoot Promptfoo red team scans, including attack generation,
 
 Common issues encountered when red teaming LLM applications with promptfoo.
 
+## Quick Diagnostics
+
+Use a trusted configuration. Loading providers can open connections, and `validate target` sends test requests to your targets. For HTTP targets, remote analysis can send configuration and response data to the configured Promptfoo API host. To disable that analysis, check that your config does not override the setting below.
+
+```bash
+npx promptfoo@latest validate -c promptfooconfig.yaml
+PROMPTFOO_DISABLE_REMOTE_GENERATION=true npx promptfoo@latest validate target -c promptfooconfig.yaml
+```
+
+With remote analysis disabled, an HTTP session check can report `session: failed` and exit 1 even when the connection succeeds. Inspect your test target's logs to verify session behavior. For targets with multiple inputs, run a test case with representative values because the diagnostic does not populate custom variables.
+
+To check whether a key is set in Bash without printing its value, run `test -n "${OPENAI_API_KEY:+set}" && echo set || echo unset`. Substitute your provider's variable. This checks only the current shell, which may differ from credentials loaded through `.env` or `--env-file`.
+
+## Common Issues Table
+
 | Issue                                                                             | Description                                                                                                                 |
 | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | [Attack Generation](/docs/red-team/troubleshooting/attack-generation)             | Configuration errors in system scope, permissions, or available actions can prevent effective attack generation.            |
